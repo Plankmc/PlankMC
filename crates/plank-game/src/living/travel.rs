@@ -260,7 +260,7 @@ impl TravelInput {
             .mob
             .equipment
             .get(plank_items::components::equippable::EquipmentSlot::Feet);
-        input.walks_on_powder_snow = leather_boots().is_some_and(|boots| feet.item() == boots);
+        input.walks_on_powder_snow = can_walk_on_powder_snow(base.type_id, feet);
         let baby = mob.mob.ageable.is_some_and(|a| a.age < 0);
         let eyes = u16::try_from(base.type_id)
             .ok()
@@ -271,6 +271,26 @@ impl TravelInput {
             input.fluid_jump_threshold = 0.0;
         }
         input
+    }
+}
+
+/// `PowderSnowBlock.canEntityWalkOnPowderSnow`: the entity type is in
+/// `#powder_snow_walkable_mobs`, or the entity wears leather boots.
+pub fn can_walk_on_powder_snow(type_id: i32, feet: &plank_items::ItemStack) -> bool {
+    crate::entity::mob::tick::type_tagged(type_id, "minecraft:powder_snow_walkable_mobs")
+        || leather_boots().is_some_and(|boots| feet.item() == boots)
+}
+
+/// [`can_walk_on_powder_snow`] of a stored entity: its type tag, or a mob's leather boots.
+pub fn entity_walks_on_powder_snow(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Mob(mob) => can_walk_on_powder_snow(
+            entity.base.type_id,
+            mob.mob
+                .equipment
+                .get(plank_items::components::equippable::EquipmentSlot::Feet),
+        ),
+        _ => false,
     }
 }
 
@@ -993,8 +1013,24 @@ impl TravelBody for MobTravelBody<'_> {
     }
 
     fn context(&self) -> CollisionContext {
+        // `PowderSnowBlock.canEntityWalkOnPowderSnow` of the mob (its type tag or boots).
+        let walks_on_powder_snow =
+            self.world
+                .context_ref()
+                .entities
+                .get(self.id)
+                .is_some_and(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => can_walk_on_powder_snow(
+                        entity.base.type_id,
+                        mob.mob
+                            .equipment
+                            .get(plank_items::components::equippable::EquipmentSlot::Feet),
+                    ),
+                    _ => false,
+                });
         match self.base() {
             Some(base) => CollisionContext {
+                walks_on_powder_snow,
                 stands_on_lava: crate::entity::mob::kinds::strider::stands_on_lava(
                     self.world.as_dyn(),
                     self.id,

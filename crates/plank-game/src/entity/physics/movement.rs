@@ -644,6 +644,12 @@ pub fn move_with(
     let is_passenger = base(world, id).is_some_and(|b| b.vehicle.is_some());
     // M11c1 NF: the strider's `canStandOnFluid(lava)`.
     context.stands_on_lava = crate::entity::mob::kinds::strider::stands_on_lava(world, id);
+    // `PowderSnowBlock.canEntityWalkOnPowderSnow`: the type tag or leather boots.
+    context.walks_on_powder_snow = world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(crate::living::travel::entity_walks_on_powder_snow);
     if facts.no_physics {
         let pos = add(start.pos, delta);
         set_pos(world, id, pos);

@@ -50,6 +50,9 @@ pub struct PathMob {
     pub in_floatable: bool,
     /// `canStandOnFluid(lava)` (M11c1 NF: the strider).
     pub stands_on_lava: bool,
+    /// `PowderSnowBlock.canEntityWalkOnPowderSnow` (the type tag or leather boots): powder
+    /// snow is solid for it.
+    pub walks_on_powder_snow: bool,
     /// `maxUpStep`.
     pub step_height: f32,
     /// The maluses.
