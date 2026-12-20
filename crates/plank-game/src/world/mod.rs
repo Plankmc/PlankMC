@@ -619,6 +619,11 @@ pub struct Environment {
     /// The dimension type id, e.g. `minecraft:the_nether` (M12: the bed rule and the respawn
     /// anchors read its attributes).
     pub dimension: &'static str,
+    /// The level's dimension key (`Level.dimension()`), e.g. `minecraft:overworld`: the
+    /// dimension a `GlobalPos` names (a lodestone compass, a respawn configuration). Equal to
+    /// [`Environment::dimension`] for every vanilla dimension, different for a custom
+    /// dimension type.
+    pub level_id: &'static str,
     /// `gameplay/fast_lava` (the nether).
     pub fast_lava: bool,
     /// `gameplay/water_evaporates` (the nether).
@@ -673,6 +678,7 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             dimension: "minecraft:overworld",
+            level_id: "minecraft:overworld",
             fast_lava: false,
             water_evaporates: false,
             has_skylight: true,

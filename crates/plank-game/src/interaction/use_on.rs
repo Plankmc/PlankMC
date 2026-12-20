@@ -344,6 +344,10 @@ fn item_use_on(
     {
         return outcome;
     }
+    // `CompassItem.useOn`: a compass clicked on a lodestone locks onto it.
+    if let Some(outcome) = super::compass::use_on(world, context, stack, hit) {
+        return outcome;
+    }
     let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
     let events_before = world.context_ref().events.events().len();
     let Placed { result, replies } =
@@ -1647,6 +1651,143 @@ mod tests {
         let mut stack = item("powder_snow_bucket", 1);
         let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(5.0));
         assert_eq!(outcome.result, InteractionResult::Pass);
+    }
+
+    /// Clicks `stack` on the top face of `pos` for `who`.
+    fn click_item(
+        world: &mut MemoryWorld,
+        who: &Placer,
+        stack: &mut ItemStack,
+        pos: BlockPos,
+    ) -> UseOutcome {
+        with_context(who, |context| {
+            use_item_on(
+                world,
+                context,
+                Hand::Main,
+                stack,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        })
+    }
+
+    /// The tracker of a compass stack.
+    fn tracker_of(stack: &ItemStack) -> plank_items::components::records::LodestoneTracker {
+        use plank_items::components::{ComponentType, ComponentValue};
+
+        match stack.get(ComponentType::LODESTONE_TRACKER) {
+            Some(ComponentValue::LodestoneTracker(tracker)) => (**tracker).clone(),
+            other => panic!("no lodestone tracker: {other:?}"),
+        }
+    }
+
+    /// `CompassItem.useOn`: a compass clicked on a lodestone binds to it in place (the
+    /// tracker component, the lock sound, the used statistic); another block binds nothing.
+    #[test]
+    fn compass_binds_to_a_lodestone() {
+        use plank_items::components::records::{GlobalPos, LodestoneTracker, Pos};
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("lodestone"));
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+
+        // One compass: the held stack itself becomes the bound compass.
+        let mut stack = item("compass", 1);
+        let outcome = click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.item().name(), "minecraft:compass");
+        assert_eq!(stack.count(), 1);
+        assert_eq!(
+            tracker_of(&stack),
+            LodestoneTracker {
+                target: Some(GlobalPos {
+                    dimension: plank_types::Identifier::parse("minecraft:overworld").unwrap(),
+                    pos: Pos { x: 0, y: 0, z: 0 },
+                }),
+                tracked: true,
+            }
+        );
+        assert!(outcome.replies.is_empty());
+        assert_eq!(
+            sounds(&world),
+            [Heard {
+                name: "minecraft:item.lodestone_compass.lock".to_owned(),
+                pos: [0.5, 0.5, 0.5],
+                volume: 1.0,
+                pitch: 1.0,
+                except: None
+            }]
+        );
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == &format!("award:{ME}:Used:minecraft:compass:1")),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|line| line.starts_with(&format!("item_used_on_block:{ME}:"))),
+            "{log:?}"
+        );
+
+        // A compass on anything else is not bound and keeps its stack.
+        let mut stack = item("compass", 1);
+        let outcome = click_item(&mut world, &who, &mut stack, p(5, 5, 5));
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert!(
+            stack
+                .get(plank_items::components::ComponentType::LODESTONE_TRACKER)
+                .is_none()
+        );
+    }
+
+    /// The binding of a stack (one is used, a bound compass goes to the inventory) and of a
+    /// creative player (the stack stays), with the level's dimension key written.
+    #[test]
+    fn a_compass_stack_binds_into_a_new_compass() {
+        use plank_items::components::ComponentType;
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("lodestone"));
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+
+        // A stack of two: one is used and a bound compass goes to the inventory.
+        let mut stack = item("compass", 2);
+        let outcome = click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 1);
+        assert!(stack.get(ComponentType::LODESTONE_TRACKER).is_none());
+        let [UseReply::GiveItem { stack: given, .. }] = outcome.replies.as_slice() else {
+            panic!("one bound compass to the inventory: {:?}", outcome.replies);
+        };
+        assert_eq!(given.count(), 1);
+        assert_eq!(given.item().name(), "minecraft:compass");
+        assert!(tracker_of(given).tracked);
+
+        // Creative keeps the compass and gets the bound one.
+        let who = looking_down(GameMode::Creative, 0.5, 0.5);
+        let mut stack = item("compass", 1);
+        let outcome = click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 1);
+        assert!(stack.get(ComponentType::LODESTONE_TRACKER).is_none());
+        assert!(matches!(
+            outcome.replies.as_slice(),
+            [UseReply::GiveItem { .. }]
+        ));
+
+        // The level's dimension is the one written (not the dimension type's name).
+        world.context().environment.level_id = "plank:custom_level";
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("compass", 1);
+        click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(
+            tracker_of(&stack).target.unwrap().dimension,
+            plank_types::Identifier::parse("plank:custom_level").unwrap()
+        );
     }
 
     #[test]

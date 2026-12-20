@@ -7,6 +7,7 @@ pub mod bottle;
 pub mod bucket;
 pub mod bundle;
 pub mod clip;
+pub mod compass;
 pub mod consume;
 pub mod destroy_speed;
 pub mod dig;

@@ -74,6 +74,7 @@ impl ServerState {
         let biome_zoom_seed = hashed_seed(level.seed());
         let sea_level = self.world.generator().sea_level();
         let environment: &mut Environment = &mut self.block_changes.context.environment;
+        environment.level_id = self.world.name();
         environment.raining = raining;
         environment.thundering = thundering;
         environment.rain_level = levels.rain_level;
