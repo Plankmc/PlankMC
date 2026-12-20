@@ -188,39 +188,20 @@ pub enum PaletteError {
 /// palette lists the stored values in index order of first occurrence (unused entries dropped,
 /// duplicates merged), then the new value, like vanilla's `onResize` and `Data.copyFrom`.
 /// (Vanilla never shrinks a container on its own; neither does this one.)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PalettedContainer {
     kind: ContainerKind,
     palette: Palette,
     storage: BitStorage,
-    /// The last `(global id, palette index)` that [`PalettedContainer::set`] resolved, or
-    /// [`PalettedContainer::NO_LAST_SET`]: a run of writes of one id then costs one palette
-    /// search, not one per block. Only an indirect palette uses it; every palette change
-    /// clears it (see the `last_set` assignments in `set_many`, `grow` and `grow_flat`).
-    last_set: (u32, u32),
 }
-
-impl PartialEq for PalettedContainer {
-    /// The cached lookup is derived state: two containers with the same kind, palette and
-    /// storage are equal whether or not either remembers a write.
-    fn eq(&self, other: &Self) -> bool {
-        self.kind == other.kind && self.palette == other.palette && self.storage == other.storage
-    }
-}
-
-impl Eq for PalettedContainer {}
 
 impl PalettedContainer {
-    /// No cached palette lookup.
-    const NO_LAST_SET: (u32, u32) = (0, u32::MAX);
-
     /// A container where every entry is `value`.
     pub fn filled(kind: ContainerKind, value: u32) -> Self {
         Self {
             kind,
             palette: Palette::Single(value),
             storage: BitStorage::new(0, kind.size()),
-            last_set: Self::NO_LAST_SET,
         }
     }
 
@@ -260,7 +241,6 @@ impl PalettedContainer {
                     kind,
                     palette: Palette::Indirect(palette),
                     storage,
-                    last_set: Self::NO_LAST_SET,
                 }
             }
             PaletteType::Global => {
@@ -275,7 +255,6 @@ impl PalettedContainer {
                     kind,
                     palette: Palette::Global,
                     storage,
-                    last_set: Self::NO_LAST_SET,
                 }
             }
         }
@@ -322,7 +301,6 @@ impl PalettedContainer {
                 kind,
                 palette: Palette::Indirect(palette),
                 storage: disk,
-                last_set: Self::NO_LAST_SET,
             });
         }
         let mut storage = BitStorage::new(memory_bits, kind.size());
@@ -344,7 +322,6 @@ impl PalettedContainer {
                 Palette::Indirect(palette)
             },
             storage,
-            last_set: Self::NO_LAST_SET,
         })
     }
 
@@ -480,22 +457,13 @@ impl PalettedContainer {
         let write = match &mut self.palette {
             Palette::Global => Some(value),
             Palette::Indirect(ids) => {
-                // Writes come in runs of one state: the remembered index saves the scan.
-                // The entry is checked against the palette so a stale hint can only cost
-                // a scan, never a wrong index.
-                if self.last_set.0 == value && ids.get(self.last_set.1 as usize) == Some(&value) {
-                    Some(self.last_set.1)
-                } else if let Some(i) = ids.iter().position(|&id| id == value) {
-                    let id = u32::try_from(i).unwrap_or_default();
-                    self.last_set = (value, id);
-                    Some(id)
+                if let Some(i) = ids.iter().position(|&id| id == value) {
+                    Some(u32::try_from(i).unwrap_or_default())
                 } else {
                     let capacity = 1usize << self.storage.bits();
                     if ids.len() < capacity {
                         ids.push(value);
-                        let id = u32::try_from(ids.len() - 1).unwrap_or_default();
-                        self.last_set = (value, id);
-                        Some(id)
+                        Some(u32::try_from(ids.len() - 1).unwrap_or_default())
                     } else {
                         None
                     }
@@ -524,9 +492,6 @@ impl PalettedContainer {
         writes: impl Iterator<Item = (usize, u32)>,
         mut changed: impl FnMut(usize, u32, u32),
     ) {
-        // The batch has its own last-value cache and can grow the palette: the container's
-        // remembered lookup is stale afterwards.
-        self.last_set = Self::NO_LAST_SET;
         let mut bits = self.storage.bits();
         let mut grew = false;
         let mut flat: Vec<u32> = Vec::new();
@@ -600,7 +565,6 @@ impl PalettedContainer {
     /// [`PalettedContainer::grow`] on the flat storage: reconfigures the palette for one more
     /// entry, re-encodes `flat` in place and updates `bits`.
     fn grow_flat(&mut self, flat: &mut [u32], bits: &mut u32, added: u32) -> u32 {
-        self.last_set = Self::NO_LAST_SET;
         let old_bits = *bits;
         let (palette_type, new_bits) = self.kind.configuration((1usize << old_bits) + 1);
         *bits = new_bits;
@@ -675,7 +639,6 @@ impl PalettedContainer {
         };
         self.palette = palette;
         self.storage = storage;
-        self.last_set = Self::NO_LAST_SET;
         id
     }
 
@@ -1691,260 +1654,5 @@ mod tests {
         let filled = PalettedContainer::filled(ContainerKind::Biomes, 3);
         assert_eq!(filled.count_matching(|v| v == 3), 64);
         assert_eq!(filled.count_matching(|v| v != 3), 0);
-    }
-
-    /// The body of [`PalettedContainer::set`] before the last-value cache, kept verbatim as
-    /// the oracle the cached implementation is checked against.
-    fn set_uncached(container: &mut PalettedContainer, index: usize, value: u32) -> u32 {
-        let slot = container.storage.slot(index);
-        let old = match &container.palette {
-            Palette::Single(single) => *single,
-            Palette::Indirect(ids) => ids
-                .get(container.storage.get_at(slot) as usize)
-                .copied()
-                .unwrap_or_default(),
-            Palette::Global => container.storage.get_at(slot),
-        };
-        if old == value {
-            return old;
-        }
-        let write = match &mut container.palette {
-            Palette::Global => Some(value),
-            Palette::Indirect(ids) => {
-                if let Some(i) = ids.iter().position(|&id| id == value) {
-                    Some(u32::try_from(i).unwrap_or_default())
-                } else {
-                    let capacity = 1usize << container.storage.bits();
-                    if ids.len() < capacity {
-                        ids.push(value);
-                        Some(u32::try_from(ids.len() - 1).unwrap_or_default())
-                    } else {
-                        None
-                    }
-                }
-            }
-            Palette::Single(_) => None,
-        };
-        if let Some(palette_index) = write {
-            container.storage.set_at(slot, palette_index);
-        } else {
-            let id = container.grow((1usize << container.storage.bits()) + 1, value);
-            container.storage.set(index, id);
-        }
-        old
-    }
-
-    /// Ids for the randomized write sequences: mostly runs of one id, repeats of earlier
-    /// ones, and fresh ones, so palettes grow through every width and values recur.
-    struct ValuePool {
-        next_new: u32,
-        limit: u32,
-        seen: Vec<u32>,
-        last: u32,
-    }
-
-    impl ValuePool {
-        fn new(limit: u32) -> Self {
-            Self {
-                next_new: 1,
-                limit,
-                seen: Vec::new(),
-                last: 0,
-            }
-        }
-
-        fn next(&mut self, rng: &mut XorShift) -> u32 {
-            let value = match rng.next() % 6 {
-                // A run of the last id.
-                0 | 1 | 2 if !self.seen.is_empty() => self.last,
-                // An id used before.
-                3 if !self.seen.is_empty() => self.seen[rng.next() as usize % self.seen.len()],
-                // A fresh id, kept inside the global id space so a global storage can
-                // hold it.
-                _ => {
-                    let value = self.next_new % self.limit;
-                    self.next_new = self.next_new.wrapping_add(1);
-                    value
-                }
-            };
-            self.last = value;
-            if !self.seen.contains(&value) {
-                self.seen.push(value);
-            }
-            value
-        }
-    }
-
-    /// A container in one of the shapes a section reaches: one value, packed from a value
-    /// list, or loaded from disk with duplicates and unused entries in its palette.
-    fn random_start(kind: ContainerKind, rng: &mut XorShift) -> PalettedContainer {
-        let limit = u32::try_from(kind.global_size()).unwrap();
-        match rng.next() % 3 {
-            0 => PalettedContainer::filled(kind, rng.next() % limit),
-            1 => {
-                let values: Vec<u32> = (0..kind.size()).map(|_| rng.next() % limit).collect();
-                PalettedContainer::from_values(kind, &values)
-            }
-            _ => {
-                let n = 2 + rng.next() as usize % 32;
-                let n_u32 = u32::try_from(n).unwrap();
-                let palette: Vec<u32> = (0..n).map(|_| rng.next() % limit).collect();
-                let mut storage = BitStorage::new(kind.disk_bits(n).max(1), kind.size());
-                for i in 0..kind.size() {
-                    storage.set(i, rng.next() % n_u32);
-                }
-                PalettedContainer::from_disk(kind, palette, Some(storage.into_words())).unwrap()
-            }
-        }
-    }
-
-    /// Randomized sequences of `set`, `set_many`, `get`, clone and disk reload on all three
-    /// container kinds, from every starting palette shape: after every step the container
-    /// must equal the pre-cache implementation's (same return values, palette, storage bits
-    /// and words, and serialised form).
-    #[test]
-    fn cached_set_matches_the_uncached_implementation() {
-        plank_mojang::testing::install_registries().expect("official server jar");
-        for (case, kind) in [
-            ContainerKind::Biomes,
-            ContainerKind::BlockBiomes,
-            ContainerKind::BlockStates,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let limit = u32::try_from(kind.global_size()).unwrap();
-            for seed in 0..2u32 {
-                let mut rng = XorShift(
-                    0xC0DE_0000
-                        ^ (u32::try_from(case).unwrap() << 8)
-                        ^ seed.wrapping_mul(0x9E37_79B9),
-                );
-                let mut subject = random_start(kind, &mut rng);
-                let mut oracle = subject.clone();
-                let mut pool = ValuePool::new(limit);
-                for step in 0..300 {
-                    let what = format!("{kind:?} seed {seed} step {step}");
-                    match rng.next() % 12 {
-                        0..=5 => {
-                            let index = rng.next() as usize % kind.size();
-                            let value = pool.next(&mut rng);
-                            let got = subject.set(index, value);
-                            let want = set_uncached(&mut oracle, index, value);
-                            assert_eq!(got, want, "set return {what}");
-                        }
-                        6..=8 => {
-                            let len = 1 + rng.next() as usize % 64;
-                            let writes: Vec<(usize, u32)> = (0..len)
-                                .map(|_| (rng.next() as usize % kind.size(), pool.next(&mut rng)))
-                                .collect();
-                            let mut got_changes = Vec::new();
-                            let mut want_changes = Vec::new();
-                            subject.set_many(writes.iter().copied(), |i, old, new| {
-                                got_changes.push((i, old, new));
-                            });
-                            oracle.set_many(writes.iter().copied(), |i, old, new| {
-                                want_changes.push((i, old, new));
-                            });
-                            assert_eq!(got_changes, want_changes, "set_many changes {what}");
-                        }
-                        9 => {
-                            let index = rng.next() as usize % kind.size();
-                            assert_eq!(subject.get(index), oracle.get(index), "get {what}");
-                        }
-                        10 => {
-                            // A clone keeps the cached lookup valid: it must still behave.
-                            subject = subject.clone();
-                            oracle = oracle.clone();
-                        }
-                        _ => {
-                            // A disk round trip: the cache starts empty again.
-                            let disk = subject.to_disk();
-                            let reloaded =
-                                PalettedContainer::from_disk(kind, disk.palette, disk.data)
-                                    .expect("a saved container loads");
-                            let disk = oracle.to_disk();
-                            let want = PalettedContainer::from_disk(kind, disk.palette, disk.data)
-                                .expect("a saved container loads");
-                            assert_eq!(reloaded, want, "reload {what}");
-                            subject = reloaded;
-                            oracle = want;
-                        }
-                    }
-                    assert_eq!(subject.palette(), oracle.palette(), "palette {what}");
-                    assert_eq!(
-                        subject.storage().bits(),
-                        oracle.storage().bits(),
-                        "bits {what}"
-                    );
-                    assert_eq!(
-                        subject.storage().words(),
-                        oracle.storage().words(),
-                        "words {what}"
-                    );
-                    assert_eq!(subject.to_disk(), oracle.to_disk(), "disk {what}");
-                }
-            }
-        }
-    }
-
-    /// Every palette change either clears the cached lookup or keeps it right, and the
-    /// constructors start without one.
-    #[test]
-    fn every_palette_change_clears_the_last_value_cache() {
-        let none = PalettedContainer::NO_LAST_SET;
-        // A single-valued palette grows on its first write: nothing cached yet.
-        let mut c = PalettedContainer::filled(ContainerKind::BlockStates, 0);
-        assert_eq!(c.last_set, none);
-        c.set(0, 7);
-        assert_eq!(c.last_set, none);
-        // A found value is remembered, and a run reuses it.
-        c.set(1, 7);
-        assert_eq!(c.last_set, (7, 1));
-        c.set(2, 7);
-        assert_eq!(c.last_set, (7, 1));
-        // set_many repacks the storage: cleared.
-        c.set_many([(3, 7)].into_iter(), |_, _, _| {});
-        assert_eq!(c.last_set, none);
-        // Filling the palette remembers each pushed id; the growth clears it.
-        c.set(4, 7);
-        assert_eq!(c.last_set, (7, 1));
-        for value in 100..114u32 {
-            c.set(value as usize, value);
-        }
-        assert_eq!(c.storage().bits(), 4);
-        assert_eq!(c.last_set, (113, 15));
-        c.set(500, 114);
-        assert_eq!(c.storage().bits(), 5);
-        assert_eq!(c.last_set, none);
-        // On to the global palette: every growth clears it, and a global write never sets
-        // it.
-        let mut value = 1000u32;
-        while !matches!(c.palette(), Palette::Global) {
-            c.set(usize::try_from(value).unwrap(), value);
-            value += 1;
-        }
-        assert_eq!(c.last_set, none);
-        c.set(0, value);
-        assert_eq!(c.last_set, none);
-        // The constructors start without one.
-        let values: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 40).unwrap()).collect();
-        assert_eq!(
-            PalettedContainer::from_values(ContainerKind::BlockStates, &values).last_set,
-            none
-        );
-        let disk = c.to_disk();
-        assert_eq!(
-            PalettedContainer::from_disk(ContainerKind::BlockStates, disk.palette, disk.data)
-                .unwrap()
-                .last_set,
-            none
-        );
-        // A clone keeps a valid one (same palette and storage).
-        let mut cached = PalettedContainer::filled(ContainerKind::Biomes, 41);
-        cached.set(0, 7);
-        cached.set(1, 7);
-        let clone = cached.clone();
-        assert_eq!(clone.last_set, cached.last_set);
     }
 }

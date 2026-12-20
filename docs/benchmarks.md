@@ -5322,3 +5322,28 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
+
+## 2026-12-20 - Palette last-value cache for single block writes (rejected)
+
+`PalettedContainer::set` remembered the last `(global id, palette index)` it resolved, so a
+run of writes of one state cost one palette search instead of one per block; palette order,
+growth points, storage width and return values stayed unchanged and every palette change
+cleared the cache. Arms BASE (`8ba1edd`), BASE2 (BASE again, the noise band) and S, four
+cells on a 6-vCPU cloud VM with the server pinned to 4 CPUs: 26.4 bulk r32 w1, 26.4 bulk
+r32 w4, cold view r32 and 26.3 bulk r32 w1, three rotated blocks, seed 1234567. Primary
+metric: server user+sys CPU per unique chunk. Chunk payloads were identical to BASE in the
+single-worker cells (4,225 chunks each, both versions, every block).
+
+CPU ms/chunk, medians over blocks:
+
+| cell | BASE | BASE2/BASE noise band | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.96 | 0.6 % | 0.993 [0.992-1.001] |
+| bulk r32 w4 (26.4) | 19.52 | 0.8 % | 0.996 [0.996-1.000] |
+| view r32 (26.4) | 16.94 | 0.5 % | 0.997 [0.993-0.998] |
+| bulk r32 w1 (26.3) | 14.15 | 0.1 % | 0.997 [0.994-1.006] |
+
+The cache moves 26.4 CPU by 0.3-0.7 % at the median, but only the 26.4 bulk w1 cell is
+narrowly beyond its band and one block there is neutral; peak RSS rises 0.4-0.8 % (8 bytes
+per paletted container, beyond its band). Not kept: no clear CPU win beyond the noise band,
+and without one the RSS rule forbids the rise.
