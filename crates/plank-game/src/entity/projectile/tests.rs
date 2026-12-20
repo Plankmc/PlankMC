@@ -1453,7 +1453,15 @@ fn stored(name: &str) -> Compound {
         "minecraft:experience_bottle" => out.with("Item", stack_tag("minecraft:experience_bottle")),
         "minecraft:splash_potion" => out.with("Item", stack_tag("minecraft:splash_potion")),
         "minecraft:lingering_potion" => out.with("Item", stack_tag("minecraft:lingering_potion")),
-        "minecraft:eye_of_ender" => out.with("Item", stack_tag("minecraft:ender_eye")),
+        // The eye is no projectile in vanilla: its saved data is the entity's common
+        // keys plus `Item` only (no `Owner`/`HasBeenShot`/`can_break`).
+        "minecraft:eye_of_ender" => {
+            let mut bare = out;
+            for key in ["Owner", "LeftOwner", "HasBeenShot", "can_break"] {
+                bare.remove(key);
+            }
+            bare.with("Item", stack_tag("minecraft:ender_eye"))
+        }
         "minecraft:small_fireball" => out
             .with("acceleration_power", 0.05)
             .with("Item", stack_tag("minecraft:fire_charge")),
@@ -1504,11 +1512,22 @@ fn nbt_round_trip_every_kind_in_26_4() {
         let EntityKind::Projectile(projectile) = &record.kind else {
             panic!("{name} is a projectile");
         };
-        assert_eq!(projectile.common.owner, Some(0x77), "{name}");
-        assert!(
-            projectile.common.left_owner && projectile.common.has_been_shot,
-            "{name}"
-        );
+        if name == "minecraft:eye_of_ender" {
+            // Not a projectile officially: no projectile common fields are read.
+            assert_eq!(projectile.common.owner, None, "{name}");
+            assert!(
+                !projectile.common.left_owner
+                    && !projectile.common.has_been_shot
+                    && projectile.common.can_break.is_none(),
+                "{name}"
+            );
+        } else {
+            assert_eq!(projectile.common.owner, Some(0x77), "{name}");
+            assert!(
+                projectile.common.left_owner && projectile.common.has_been_shot,
+                "{name}"
+            );
+        }
         assert_eq!(
             record.base.unknown.len(),
             2,
@@ -1517,6 +1536,12 @@ fn nbt_round_trip_every_kind_in_26_4() {
         let encoded = encode_entity(&record).unwrap();
         let keys = |c: &Compound| c.iter().map(|(k, _)| k.to_owned()).collect::<Vec<_>>();
         assert_eq!(keys(&encoded), keys(&stored), "{name}: key order");
+        if name == "minecraft:eye_of_ender" {
+            // The official key set: nothing of `Projectile`'s codec is written.
+            for key in ["Owner", "LeftOwner", "HasBeenShot", "can_break"] {
+                assert!(!encoded.contains_key(key), "{name}: {key} written");
+            }
+        }
         for (key, value) in stored.iter() {
             assert_eq!(encoded.get(key), Some(value), "{name}: {key}");
         }

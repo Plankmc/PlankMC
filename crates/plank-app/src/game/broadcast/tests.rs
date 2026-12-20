@@ -291,6 +291,58 @@ fn global_level_events_follow_global_sound_events() {
     assert_eq!(event.pos, near);
 }
 
+/// Paper's end-portal spawn event (1038): not vanilla's 32-block clamp but its own
+/// relative placement — the event's block position within the view distance (2 chunks =
+/// 32 blocks here), else that far toward it horizontally, at the event's own height,
+/// always with `global` set; with the gamerule off it reaches only this level within
+/// the sound radius (64 blocks by default).
+#[test]
+fn end_portal_spawn_event_uses_paper_relative_positions() {
+    let (mut state, _storage, _channel, recorder) = ready();
+    let push = |state: &mut ServerState, pos: BlockPos| {
+        state
+            .block_changes
+            .context
+            .events
+            .push(WorldEvent::LevelEvent {
+                event: 1038,
+                pos,
+                data: 0,
+                global: true,
+                except: None,
+            });
+        state.tick(Instant::now());
+    };
+    // Far: 100 blocks east and 60 up. Paper moves the position 32 blocks toward it
+    // horizontally (the player is at (0.5, -60, 0.5)) and keeps the event's height.
+    push(&mut state, BlockPos::new(100, 0, 0));
+    let sent = only(&packets(&recorder), &[cb::LEVEL_EVENT]);
+    assert_eq!(sent.len(), 1);
+    let event: LevelEvent = decode(&sent[0].1);
+    assert!(event.global);
+    assert_eq!(event.pos, BlockPos::new(32, 0, 0));
+    // Near: inside the view distance the position is the event's own.
+    recorder.0.lock().unwrap().clear();
+    push(&mut state, BlockPos::new(10, -60, 0));
+    let sent = only(&packets(&recorder), &[cb::LEVEL_EVENT]);
+    assert_eq!(sent.len(), 1);
+    let event: LevelEvent = decode(&sent[0].1);
+    assert!(event.global);
+    assert_eq!(event.pos, BlockPos::new(10, -60, 0));
+    // Gamerule off: beyond the 64-block sound radius nothing arrives; inside it the
+    // packet still carries `global` at the event's own position.
+    state.console_command("gamerule global_sound_events false");
+    recorder.0.lock().unwrap().clear();
+    push(&mut state, BlockPos::new(100, 0, 0));
+    assert!(only(&packets(&recorder), &[cb::LEVEL_EVENT]).is_empty());
+    push(&mut state, BlockPos::new(30, -60, 10));
+    let sent = only(&packets(&recorder), &[cb::LEVEL_EVENT]);
+    assert_eq!(sent.len(), 1);
+    let event: LevelEvent = decode(&sent[0].1);
+    assert!(event.global);
+    assert_eq!(event.pos, BlockPos::new(30, -60, 10));
+}
+
 #[test]
 fn direct_sounds_go_inline_by_name() {
     use plank_game::world::events::SoundSource;
