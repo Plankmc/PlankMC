@@ -80,7 +80,9 @@
 //! list, an inline list runs as written, and the chain stops or falls through exactly as the
 //! official `DispenseBehavior.dispense` runs it (the smoke, then the behaviour's success or
 //! failure sound; a chain that runs out clicks failed before the smoke). Without the
-//! component the table above stays, as it does for every stack in 26.3.
+//! component the official chain is empty and runs out at once (the failed click, then the
+//! smoke, the stack kept); the table above is 26.3's routing, and in 26.4 it is reached
+//! only through each item's default component value.
 //!
 //! # Droppers
 //!
@@ -394,17 +396,18 @@ fn dispense_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     };
     if in_26_4() {
         // 26.4 (`DispenserBlock.getDispenseMethods`): the stack's `dispense_behavior`
-        // holder names the chain (a registry reference or an inline list). Without the
-        // component the built-in table below runs, as it does in 26.3.
-        if let Some(ComponentValue::DispenseBehavior(holder)) =
-            stack.get(ComponentType::DISPENSE_BEHAVIOR)
-        {
-            let list = resolve_behaviours(holder);
-            let result = dispense_chain(world, &mut source, slot, stack, &list);
-            source.set_item(slot, result);
-            source.close(world);
-            return;
-        }
+        // holder names the chain (a registry reference or an inline list); without the
+        // component (removed, or an item that has none) the chain is empty and runs out
+        // at once, keeping the stack. Every item's default component supplies its chain
+        // here, so the built-in table below is 26.3's routing.
+        let list = match stack.get(ComponentType::DISPENSE_BEHAVIOR) {
+            Some(ComponentValue::DispenseBehavior(holder)) => resolve_behaviours(holder),
+            _ => Vec::new(),
+        };
+        let result = dispense_chain(world, &mut source, slot, stack, &list);
+        source.set_item(slot, result);
+        source.close(world);
+        return;
     }
     let behaviour = behaviour_of(world.as_dyn(), &source, &stack);
     if behaviour == Behaviour::Projectile {
@@ -6300,10 +6303,11 @@ mod tests {
         });
     }
 
-    /// 26.4 without the component: the built-in table still runs (a removed component does
-    /// not silence the dispenser).
+    /// 26.4 without the component (`!minecraft:dispense_behavior`): the official chain is
+    /// empty, so it runs out at once — the failed click before the smoke, the item kept
+    /// and nothing dropped or fed to the cube in front.
     #[test]
-    fn dispense_without_component_uses_the_builtin_table_26_4() {
+    fn dispense_without_component_runs_out_empty_26_4() {
         use plank_data::GameVersion;
 
         plank_data::game_data::with_version(GameVersion::V26_4, || {
@@ -6313,17 +6317,18 @@ mod tests {
             dispenser(&mut world, "north", &[(0, dirt)]);
             let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
             fire(&mut world);
-            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert!(spawned(&world).is_empty(), "nothing dropped");
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
             let EntityKind::Mob(mob) = &world.context_ref().entities.get(cube).unwrap().kind else {
                 panic!("a mob");
             };
-            assert_eq!(
+            assert!(
                 mob.mob
                     .equipment
                     .get(plank_items::components::equippable::EquipmentSlot::Body)
-                    .item()
-                    .name(),
-                "minecraft:dirt"
+                    .is_empty(),
+                "the cube ate nothing"
             );
         });
     }
