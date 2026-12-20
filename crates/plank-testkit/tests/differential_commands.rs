@@ -49,9 +49,10 @@ use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
     ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelChunkWithLight,
-    LevelParticles, NumberFormat, PlayerChat, PlayerLookAt, PlayerPosition, PlayerRotation,
-    ResetScore, SetCamera, SetDisplayObjective, SetObjective, SetPassengers, SetPlayerTeam,
-    SetScore, ShowDialog, SwingAnimation, TickingState, TickingStep, Waypoint,
+    LevelParticles, NumberFormat, PlayerChat, PlayerInput, PlayerLookAt, PlayerPosition,
+    PlayerRotation, ResetScore, SetCamera, SetDisplayObjective, SetObjective, SetPassengers,
+    SetPlayerTeam, SetScore, ShowDialog, SwingAnimation, TickingState, TickingStep, Waypoint,
+    input_flags,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, decode_exact};
@@ -3669,10 +3670,14 @@ async fn scoreboard_script(server: &Server) -> Report {
     }
     // Text components: score, nbt, keybind, object and selector, plus /say over entities.
     s.quietly("summon minecraft:villager 2 -60 0");
+    s.quietly("setblock 4 -60 4 minecraft:command_block");
+    s.quietly("data merge block 4 -60 4 {Command:\"block-words\",Words:[\"one\",\"two\"]}");
     for command in [
         "tellraw @a {\"score\":{\"name\":\"Alpha\",\"objective\":\"points\"}}",
         "execute as Alpha run tellraw @s {\"score\":{\"name\":\"@s\",\"objective\":\"points\"}}",
         "tellraw @a {\"nbt\":\"msg\",\"storage\":\"test:store\"}",
+        // An nbt component with a block source reads the block entity's data.
+        "tellraw @a {\"nbt\":\"Command\",\"block\":\"4 -60 4\"}",
         "tellraw @a {\"keybind\":\"key.jump\"}",
         "tellraw @a {\"object\":\"atlas\",\"sprite\":\"minecraft:stone\"}",
         "tellraw @a {\"selector\":\"@e[type=minecraft:villager]\"}",
@@ -3693,18 +3698,24 @@ async fn scoreboard_script(server: &Server) -> Report {
         )
     };
     s.quietly(&format!(
-        "summon minecraft:wolf 3 -60 0 {{Owner:{alpha_words}}}"
+        "summon minecraft:wolf 3 -60 0 {{Owner:{alpha_words},NoAI:1b}}"
     ));
     s.quietly(&format!(
-        "summon minecraft:pig 4 -60 0 {{Owner:{alpha_words}}}"
+        "summon minecraft:pig 4 -60 0 {{Owner:{alpha_words},NoAI:1b}}"
     ));
     s.quietly(&format!(
         "summon minecraft:arrow 5 -60 0 {{Owner:{alpha_words}}}"
     ));
     s.quietly("summon minecraft:husk 6 -60 0 {NoAI:1b}");
+    s.quietly(&format!(
+        "summon minecraft:camel 7 -60 0 {{Owner:{alpha_words},NoAI:1b}}"
+    ));
     for command in [
         "execute as @e[type=minecraft:wolf] on owner run scoreboard players set @s points 3",
         "execute as @e[type=minecraft:pig] on owner run scoreboard players set @s points 9",
+        "execute as @e[type=minecraft:camel] on owner run scoreboard players set @s points 21",
+        "execute store result storage test:store r int 1 run scoreboard players get Alpha points",
+        "data get storage test:store r",
         "execute as @e[type=minecraft:arrow] on origin run scoreboard players set @s points 4",
         "damage @e[type=minecraft:husk,limit=1] 1 minecraft:generic by Alpha",
         "execute as @e[type=minecraft:husk,limit=1] on attacker run scoreboard players set @s points 5",
@@ -3727,9 +3738,47 @@ async fn scoreboard_script(server: &Server) -> Report {
         "execute if block 10 -58 10 minecraft:stone run say stand-eyes",
         "execute as @e[tag=eyes] at @s anchored feet run setblock ^ ^ ^ minecraft:dirt",
         "execute if block 10 -60 10 minecraft:dirt run say stand-feet",
+        // A baby zombie's eyes (0.775) from y=-59.7 reach block -59, not the
+        // adult zombie's -58.
+        "summon minecraft:zombie 12 -59.7 12 {IsBaby:1b,NoAI:1b,Tags:[\"babyeyes\"]}",
+        "execute as @e[tag=babyeyes] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
+        "execute if block 12 -59 12 minecraft:stone run say baby-eyes",
+        "execute if block 12 -58 12 minecraft:stone run say baby-not-up",
     ] {
         s.rcon(command).await;
     }
+    // A sneaking player's eyes (1.27) from the slab top (-60.5) reach block -60,
+    // where the standing player's (1.62) reach -59.
+    s.quietly("fill 20 -62 20 20 -61 20 minecraft:stone");
+    s.quietly("setblock 20 -61 20 minecraft:stone_slab");
+    s.quietly("tp Alpha 20.5 -60.5 20.5 0 0");
+    for command in [
+        "execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
+        "execute if block 20 -59 20 minecraft:stone run say player-stand-eyes",
+    ] {
+        s.rcon(command).await;
+    }
+    s.quietly("setblock 20 -59 20 minecraft:air");
+    s.quietly("setblock 20 -60 20 minecraft:air");
+    s.session("Alpha")
+        .send(&PlayerInput {
+            flags: input_flags::SHIFT,
+        })
+        .await
+        .unwrap();
+    s.settle().await;
+    for command in [
+        "execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
+        "execute if block 20 -60 20 minecraft:stone run say player-sneak-eyes",
+        "execute if block 20 -59 20 minecraft:stone run say player-sneak-not-up",
+    ] {
+        s.rcon(command).await;
+    }
+    s.session("Alpha")
+        .send(&PlayerInput { flags: 0 })
+        .await
+        .unwrap();
+    s.settle().await;
     // Criteria: read-only refusal, then a death: deathCount, kills, player kills, team kills.
     s.quietly("effect give @a minecraft:instant_health 1 10");
     s.rcon("scoreboard players set Alpha hp 3").await;
@@ -3747,6 +3796,12 @@ async fn scoreboard_script(server: &Server) -> Report {
         ("kbtd", "Alpha"),
         ("hp", "Alpha"),
     ] {
+        if objective == "hp" {
+            // Alpha's respawn fall makes his health 14 or 15 by the tick it lands
+            // on; heal him so the criteria value read below is a whole 20 on both.
+            s.quietly("effect give Alpha minecraft:instant_health 1 10");
+            s.rcon("scoreboard players get Alpha deaths").await;
+        }
         s.rcon(&format!(
             "execute store result storage test:store r int 1 run scoreboard players get {holder} {objective}"
         ))
@@ -3961,6 +4016,24 @@ const KNOWN_SB: &[Known] = &[
         paper: Expect::HasOrLate("waypoint Track"),
         plank: Expect::IsOrLate("-"),
         why: "a waypoint remake from the earlier death lands in this row's window on Paper",
+    },
+    Known {
+        label: "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Alpha",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "swing packets (and the kill advancement behind them) from the earlier husk steps land in this row's window on Paper",
+    },
+    Known {
+        label: "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Bravo",
+        paper: Expect::HasOrLate("swing_animation"),
+        plank: Expect::HasOrLate("swing_animation"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone @Bravo",
+        paper: Expect::Has("waypoint Untrack"),
+        plank: Expect::Has("waypoint Track"),
+        why: "Alpha's teleport onto the slab remakes his waypoint link: Paper sends the untrack with the track here, Plank only the track",
     },
 ];
 
