@@ -945,6 +945,34 @@ fn projectiles_and_clouds_are_victims() {
     assert_eq!(projectile(&world, other).common.owner, Some(42));
 }
 
+/// `ShulkerBullet.hurtServer` through `ServerExplosion.hurtEntities`: a damaging blast
+/// destroys the bullet with its hurt sound instead of only marking its velocity for a sync.
+#[test]
+fn blast_destroys_shulker_bullet() {
+    let at = Vec3::new(C.x + 1.5, C.y, C.z);
+    let mut world = seeded(3);
+    let bullet = record(&mut world, "minecraft:shulker_bullet", at, 6);
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert!(
+        world.context_ref().entities.get(bullet).is_none(),
+        "the bullet is destroyed"
+    );
+    let events = world.context().events.entities.take();
+    let heard: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            EntityEvent::Sound { sound, .. } => {
+                Some(crate::redstone::interact::testing::sound_name(*sound))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        heard.contains(&"minecraft:entity.shulker_bullet.hurt".to_owned()),
+        "{heard:?}"
+    );
+}
+
 /// Paper's ray walk lists each non-air block once, in discovery order (ray by ray from the
 /// first surface point), and never air: a creeper's KEEP explosion over a floor reports only
 /// the floor blocks it reached.

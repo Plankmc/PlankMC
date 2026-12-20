@@ -1094,6 +1094,12 @@ pub(crate) fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSo
         crate::entity::mob::living::hurt_stored(world, id, source, amount);
         return;
     }
+    // A shulker bullet's own hurtServer destroys it (with its hurt sound) whatever the source:
+    // the generic projectile branch below would only mark its velocity for a sync.
+    if crate::entity::projectile::shulker_bullet::is_bullet(world.as_dyn(), id) {
+        crate::entity::projectile::shulker_bullet::hurt_server(world, id);
+        return;
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
