@@ -583,6 +583,89 @@ fn m11d_gt_goat_spawn_lines_match_the_oracle() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// With one horn left there is no side draw: the motion's three draws (x, y, z) start
+/// from the seed. With both horns the side draw comes first and decides the cleared side.
+#[test]
+fn m11d_gt_goat_horn_motion_draws_follow_the_side_rule() {
+    use crate::util::java_random::JavaRandom;
+
+    fn between(random: &mut JavaRandom, min: f32, max: f32) -> f64 {
+        f64::from(min + random.next_float() * (max - min))
+    }
+    fn horn_motion(world: &MemoryWorld) -> Vec3 {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .find_map(|entity| match &entity.kind {
+                crate::entity::EntityKind::Item(stack)
+                    if stack.stack().item() == item("minecraft:goat_horn") =>
+                {
+                    Some(entity.base.motion)
+                }
+                _ => None,
+            })
+            .expect("the horn item")
+    }
+    fn set_horns(world: &mut MemoryWorld, id: i32, mut f: impl FnMut(&mut GoatData)) {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        let Species::Goat(data) = &mut mob.species else {
+            panic!("a goat");
+        };
+        f(data);
+    }
+    // One horn: no boolean draw before the motion.
+    {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:goat", AT);
+        set_horns(&mut world, id, |data| data.has_right_horn = false);
+        world.context().entity_random = JavaRandom::new(4242);
+        let mut reference = JavaRandom::new(4242);
+        let expected = Vec3::new(
+            between(&mut reference, -0.2, 0.2),
+            between(&mut reference, 0.3, 0.7),
+            between(&mut reference, -0.2, 0.2),
+        );
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(drop_horn(&mut cx));
+        let data = goat_data(&cx).unwrap();
+        assert!(!data.has_left_horn && !data.has_right_horn);
+        assert_eq!(horn_motion(&world), expected);
+    }
+    // Both horns: the boolean draw comes first, true clearing the left horn.
+    {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:goat", AT);
+        world.context().entity_random = JavaRandom::new(4242);
+        let mut reference = JavaRandom::new(4242);
+        let dropped_left = reference.next_boolean();
+        let expected = Vec3::new(
+            between(&mut reference, -0.2, 0.2),
+            between(&mut reference, 0.3, 0.7),
+            between(&mut reference, -0.2, 0.2),
+        );
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(drop_horn(&mut cx));
+        let data = goat_data(&cx).unwrap();
+        assert_eq!(data.has_left_horn, !dropped_left);
+        assert_eq!(data.has_right_horn, dropped_left);
+        assert_eq!(horn_motion(&world), expected);
+    }
+}
+
 fn placement_name(placement: crate::entity::mob::placement::Placement) -> &'static str {
     use crate::entity::mob::placement::Placement;
     match placement {

@@ -129,3 +129,46 @@ fn m11d_ct_ocelot_trust_needs_food_and_three_blocks() {
     untouched.next_int(3);
     assert_eq!(cx.e().next_int(1000), untouched.next_int(1000));
 }
+
+#[test]
+fn m11d_ct_ocelot_at_exactly_three_blocks_just_misses_the_roll() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:ocelot", Vec3::new(0.5, 64.0, 0.5));
+    let mut edge = PlayerFacts::standing(PLAYER, Vec3::new(3.5, 64.0, 0.5));
+    edge.hands[0] = plank_items::ItemId::from_name("minecraft:cod").unwrap();
+    world.set_players(vec![edge]);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    // Squared distance 9 is not inside the boundary: no draw, no trust.
+    let mut reference = cx.e().clone();
+    assert_eq!(
+        interact(&mut cx, PLAYER, Hand::Main),
+        InteractionResult::Pass
+    );
+    assert_eq!(cx.e().next_int(1000), reference.next_int(1000));
+}
+
+#[test]
+fn m11d_ct_ocelot_trust_events_follow_the_roll() {
+    for (want_success, event) in [(true, 41_u8), (false, 40_u8)] {
+        let seed = (0..1000)
+            .find(|seed| (JavaRandom::new(*seed).next_int(3) == 0) == want_success)
+            .unwrap();
+        let mut h = harness();
+        give(&mut h, "minecraft:cod");
+        h.world.context().entity_random = JavaRandom::new(seed);
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+        assert_eq!(trusting(&mut h), want_success);
+        let events = h.world.context_ref().events.entities.events();
+        assert!(
+            events.iter().any(|e| matches!(e,
+                crate::entity::events::EntityEvent::EntityEvent { id, event: code }
+                if *id == h.id && *code == i8::try_from(event).unwrap())),
+            "event {event} for the roll"
+        );
+    }
+}

@@ -13,7 +13,7 @@ use crate::entity::data::DataValue;
 use crate::entity::mob::spawn::{self, SpawnGroupData};
 use crate::entity::players::NoPlayers;
 use crate::hooks::SpawnReason;
-use crate::loot::random::{LegacyRandom, RandomSource};
+use crate::loot::random::{LegacyRandom, RandomSequences, RandomSource, sequence};
 use crate::util::java_random::JavaRandom;
 use crate::world::difficulty::DifficultyInstance;
 use crate::world::memory::MemoryWorld;
@@ -1021,21 +1021,33 @@ fn m11d_pn_the_sit_goal_sits_with_food_and_drops_it() {
     assert!(goal.cooldown > 0, "the wait after dropping the item");
 }
 
+/// The sneeze gift is one slime ball in 700 (`gameplay/panda_sneeze`: the ball at
+/// weight 1 against an empty entry at weight 699, picked by `nextInt(700)` of the
+/// table's own sequence): over 700 sneezes the panda drops exactly the sequence's
+/// zeroes, not one ball per sneeze.
 #[test]
-fn m11d_pn_a_sneeze_drops_the_gift() {
+fn m11d_pn_a_sneeze_drops_a_slime_ball_once_in_700() {
     let (mut world, id) = world_with();
-    edit_panda(&mut world, id, |data| {
-        data.sneeze(true);
-        data.sneeze_counter = 20;
-    });
-    {
-        let mut players = NoPlayers;
-        let mut cx = MobCtx {
-            world: &mut world,
-            players: &mut players,
-            id,
-        };
-        tick(&mut cx);
+    world.context().loot_sequences = RandomSequences::new(7);
+    let mut mirror = sequence(7, "minecraft:gameplay/panda_sneeze");
+    let mut expected = 0;
+    for _ in 0..700 {
+        edit_panda(&mut world, id, |data| {
+            data.sneeze(true);
+            data.sneeze_counter = 20;
+        });
+        {
+            let mut players = NoPlayers;
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            tick(&mut cx);
+        }
+        if mirror.next_int_bounded(700) == 0 {
+            expected += 1;
+        }
     }
     let data = panda_of(&world, id);
     assert!(!data.is_sneezing());
@@ -1046,7 +1058,7 @@ fn m11d_pn_a_sneeze_drops_the_gift() {
         .iter()
         .filter(|entity| matches!(entity.kind, EntityKind::Item(_)))
         .count();
-    assert_eq!(items, 1, "the panda_sneeze gift");
+    assert_eq!(items, expected, "the panda_sneeze gift over 700 sneezes");
 }
 
 /// The panda's `R` lines in the `ds_` fixtures of `d_spawn.fx` hash to `spawn_d.digest`.

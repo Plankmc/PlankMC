@@ -818,3 +818,35 @@ fn heightmap_name(kind: plank_world::HeightmapKind) -> &'static str {
         _ => "MOTION_BLOCKING_NO_LEAVES",
     }
 }
+
+/// The rider's Breath of the Nautilus is ambient, visible and icon-shown (`AbstractNautilus`
+/// in both versions), so its particles are faint.
+#[test]
+fn the_rider_effect_is_ambient() {
+    let (mut world, id) = world_with(item("minecraft:air"));
+    let mut players = MemoryPlayers::new();
+    players.add(facts(item("minecraft:air")));
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .passenger_ids = vec![PLAYER];
+    {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        abstract_nautilus::apply_rider_effect(&mut cx);
+    }
+    let effect =
+        u32::from(plank_data::effects::mob_effect_id("minecraft:breath_of_the_nautilus").unwrap());
+    let state = &players.get(PLAYER).unwrap().state;
+    let instance = state.effects.get(effect).expect("the rider has the effect");
+    assert!(instance.ambient, "ambient");
+    assert!(instance.visible, "visible");
+    assert!(instance.show_icon, "show icon");
+    assert_eq!(instance.duration, 60);
+}

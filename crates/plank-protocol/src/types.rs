@@ -1306,7 +1306,9 @@ impl Decode for DelimitedStack {
         let item = VarInt::decode(input)?.0;
         let added_count = read_length(input)?;
         let removed_count = read_length(input)?;
-        let mut added = Vec::with_capacity(added_count);
+        // Reserve like vanilla's patch map (its initial capacity is the count capped at
+        // 65536): a forged count grows the vectors only as entries actually arrive.
+        let mut added = Vec::with_capacity(added_count.min(65_536));
         for _ in 0..added_count {
             let component_type = VarInt::decode(input)?.0;
             let len = read_length(input)?;
@@ -1315,7 +1317,7 @@ impl Decode for DelimitedStack {
                 value: Bytes::copy_from_slice(take(input, len)?),
             });
         }
-        let mut removed = Vec::with_capacity(removed_count);
+        let mut removed = Vec::with_capacity(removed_count.min(65_536));
         for _ in 0..removed_count {
             removed.push(VarInt::decode(input)?.0);
         }

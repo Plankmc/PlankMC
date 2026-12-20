@@ -417,6 +417,10 @@ fn check(seed: i64, expected: &str, wanted: impl Fn(&str) -> bool) {
             .into_iter()
             .map(|l| {
                 let position = l.split_whitespace().take(5).collect::<Vec<_>>().join(" ");
+                // Paper marks feature-placed spike crystals with its generated tag; the
+                // vanilla jar's saved form has no such key. (The tag itself is asserted
+                // in the feature's own unit test.)
+                let l = l.replace(",Paper.GeneratedByDragonFight:1b", "");
                 if l.starts_with("E ") && placeholders.contains(&position) {
                     format!("{position} DUMMY")
                 } else {

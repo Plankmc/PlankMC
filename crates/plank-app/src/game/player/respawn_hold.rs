@@ -15,12 +15,15 @@
 //! the hold began. A player who leaves, or stops waiting (the respawn ran another way), is
 //! dropped from the hold.
 
-use plank_game::living::respawn::{RespawnTarget, find_respawn_with, world_spawn_unloaded_chunk};
+use plank_game::living::respawn::{
+    RespawnTarget, find_respawn_with, spawn_radius_for_border, world_spawn_unloaded_chunk,
+};
 use plank_game::loot::random::RandomSource;
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::{BlockPos, ChunkPos};
 
 use super::super::ServerState;
+use super::respawn::SpawnWalk;
 
 /// How far around a configured respawn block the respawn reads (a bed's or an anchor's
 /// stand-up spots), in blocks.
@@ -78,9 +81,29 @@ impl ServerState {
                 return RespawnReadiness::Go(self.held_respawns.remove(&connection).flatten());
             }
         }
-        // The world spawn walk.
+        // The world spawn. A default game mode that skips the walk reads at most the
+        // spawn column (adventure's fix-up) or nothing at all (spectator since 26.4).
         let level = self.spawn_level();
         let spawn = self.world.level_state.spawn().pos;
+        match self.spawn_walk() {
+            SpawnWalk::Centre => {
+                self.held_respawns.remove(&connection);
+                return RespawnReadiness::Go(None);
+            }
+            SpawnWalk::Fixup => {
+                let chunk = BlockPos::new(spawn.x, 0, spawn.z).chunk();
+                let ready = self
+                    .in_level(level, true, |state| state.chunks_loaded_or_wait(&[chunk]))
+                    .unwrap_or(true);
+                if !ready {
+                    self.held_respawns.entry(connection).or_insert(None);
+                    return RespawnReadiness::Hold;
+                }
+                self.held_respawns.remove(&connection);
+                return RespawnReadiness::Go(None);
+            }
+            SpawnWalk::Walk => {}
+        }
         let radius = self
             .world
             .level_state
@@ -89,6 +112,14 @@ impl ServerState {
             .unwrap_or(10);
         let held = self.held_respawns.get(&connection).copied().flatten();
         let waiting = self.in_level(level, true, |state| {
+            // The radius cut to the floored distance to the world border, as the walk runs.
+            let radius = spawn_radius_for_border(
+                radius,
+                state
+                    .world
+                    .border()
+                    .distance_to_border(f64::from(spawn.x), f64::from(spawn.z)),
+            );
             let first = held.unwrap_or_else(|| {
                 let side = radius.max(0).saturating_mul(2).saturating_add(1);
                 let count = side.saturating_mul(side).max(1);

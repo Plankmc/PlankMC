@@ -275,6 +275,64 @@ fn creative_slots_need_creative_mode_and_valid_stacks() {
     assert!(game.state.players[&ALEX].is_disconnected());
 }
 
+#[test]
+fn a_survival_players_creative_stack_is_never_decoded() {
+    // Vanilla skips the whole packet outside creative mode before the stack codec runs,
+    // so even an undecodable stack is simply ignored: no kick, nothing sent.
+    let mut game = Game::new(None);
+    game.take();
+    game.packet(play::Serverbound::SetCreativeModeSlot(
+        SetCreativeModeSlot {
+            slot: 36,
+            stack: DelimitedStack::Item(DelimitedItem {
+                item: 1,
+                count: 1,
+                added: vec![plank_protocol::types::DelimitedComponent {
+                    component_type: 3,
+                    value: Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]),
+                }],
+                removed: Vec::new(),
+            }),
+        },
+    ));
+    assert!(!game.state.players[&ALEX].is_disconnected());
+    assert!(game.take().is_empty());
+    assert!(game.inv().stack(0).unwrap().is_empty());
+}
+
+#[test]
+fn an_oversized_creative_stack_kicks_in_creative_mode() {
+    // In creative mode the stack is decoded, and a custom_data component whose NBT is
+    // over the network quota is a protocol error, as vanilla's decoder refuses it.
+    let count: i32 = 1_000_000;
+    let mut value = vec![10, 0, 1, b'l', 9, 10];
+    value.extend_from_slice(&count.to_be_bytes());
+    value.resize(value.len() + 1_000_000, 0);
+    value.push(0);
+    let mut game = Game::new(None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game.take();
+    game.packet(play::Serverbound::SetCreativeModeSlot(
+        SetCreativeModeSlot {
+            slot: 36,
+            stack: DelimitedStack::Item(DelimitedItem {
+                item: i32::from(ItemId::from_name("minecraft:stone").unwrap().raw()),
+                count: 1,
+                added: vec![plank_protocol::types::DelimitedComponent {
+                    component_type: 0,
+                    value: Bytes::from(value),
+                }],
+                removed: Vec::new(),
+            }),
+        },
+    ));
+    assert!(game.state.players[&ALEX].is_disconnected());
+}
+
 /// The canonical names of the first `n` items whose 26.3 id differs from the canonical one.
 fn shifted_items(n: usize) -> Vec<&'static str> {
     let table = plank_data::translation::registry("minecraft:item").unwrap();

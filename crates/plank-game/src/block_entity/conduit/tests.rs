@@ -168,3 +168,37 @@ fn effects_reach_wet_players_in_range() {
         .collect();
     assert_eq!(targets, [1]);
 }
+
+/// The conduit asks with `Player`'s default predicate, which excludes spectators
+/// (`EntitySelector.NO_SPECTATORS`, both versions).
+#[test]
+fn spectators_get_no_conduit_power() {
+    use plank_types::{GameMode, Vec3};
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    world.put(pos, state::default_of("minecraft:conduit").unwrap());
+    let water = state::default_of("minecraft:water").unwrap();
+    world.put(BlockPos::new(8, 64, 9), water);
+    world.add_player(crate::world::PlayerFacts::standing(
+        1,
+        Vec3::new(8.5, 64.0, 9.5),
+    ));
+    let mut spectator = crate::world::PlayerFacts::standing(3, Vec3::new(8.5, 64.0, 9.5));
+    spectator.game_mode = GameMode::Spectator;
+    spectator.spectator = true;
+    world.add_player(spectator);
+    let frame: Vec<BlockPos> = (0..24).map(|i| BlockPos::new(i, 64, 8)).collect();
+    apply_effects(&mut world, pos, &frame);
+    let targets: Vec<i32> = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::PlayerEffect { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [1]);
+}
