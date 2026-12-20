@@ -627,7 +627,7 @@ fn map_made_in_overworld_shown_in_nether() {
 // A banner marker after a restart
 // =============================================================================================
 
-/// The rendered lines of `name` in TickScript records `from..` that `keep` accepts (sorted).
+/// The rendered lines of `name` in `TickScript` records `from..` that `keep` accepts (sorted).
 fn script_lines(
     s: &TickScript<'_>,
     from: usize,
