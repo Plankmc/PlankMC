@@ -3372,6 +3372,7 @@ mod tests {
                     entity_data: data,
                     ticks_in_hive: 0,
                     min_ticks_in_hive: 0,
+                    exit_tick_counter: 0,
                 }],
                 saved_flower_pos: None,
             };

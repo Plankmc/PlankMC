@@ -1026,6 +1026,17 @@ impl ServerState {
                     .and_then(kinds::sulfur_cube::bucket_stack),
                 _ => None,
             };
+            // The stew a bowl takes from a mooshroom, taken before the interaction
+            // clears its stored effects.
+            let stew = if before.item().name() == "minecraft:bowl" {
+                self.block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .and_then(plank_game::entity::mob::kinds::mooshroom::stew_stack)
+            } else {
+                None
+            };
             let result = {
                 let (mut world, mut players) = self.entity_phase_parts();
                 let mut cx = MobCtx {
@@ -1073,6 +1084,7 @@ impl ServerState {
                         before: &before,
                         age_lock_toggled: toggled,
                         caught,
+                        stew,
                         saddle_equipped,
                         sheared_equipment,
                         result,
@@ -1104,7 +1116,11 @@ impl ServerState {
         if super::super::village::merchant::trading_started(self, id, player_id) {
             super::super::village::merchant::open_merchant_screen(self, connection, id);
         }
-        if let InteractionResult::Success(SwingSource::Server) = result {
+        if matches!(
+            result,
+            InteractionResult::Success(SwingSource::Server)
+                | InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        ) {
             // `SUCCESS_SERVER`: the client did not predict the swing, so the server sends it
             // to the actor too (vanilla's `sendToSelf`).
             self.swing_for_server_and_self(connection, hand);

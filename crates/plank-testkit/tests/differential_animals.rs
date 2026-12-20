@@ -538,6 +538,81 @@ async fn mooshroom_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Alpha's main-hand stack as its client sees it (`<item> x<count>`): the hand
+/// after an interaction, read from the traced menus.
+fn hand_row(lab: &mut Lab<'_>) -> Result<String> {
+    let stack = lab.s.session(ALPHA)?.menu_view()?.slot(0, 36);
+    Ok(format!("{} x{}", stack.item().name(), stack.count()))
+}
+
+/// Milking in survival: a goat's bucket fills with milk, and so does a mooshroom's
+/// (whose bowl already gives stew in [`mooshroom`]).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn milking() {
+    differential("animals_milking", |lab| Box::pin(milking_body(lab)));
+}
+
+/// The same lanes on the official 26.4 server.
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn milking_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "animals_milking_26_4", |lab| {
+        Box::pin(milking_body(lab))
+    });
+}
+
+async fn milking_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 2.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let goat = lab
+        .summon(
+            "goat",
+            "goat",
+            [2.5, -60.0, 2.5],
+            "{Tags:[\"g\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
+        )
+        .await?;
+    lab.cmd("give Alpha minecraft:bucket 1").await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("milk goat", &goat).await?;
+    lab.steps("after", 3).await?;
+    {
+        let row = hand_row(lab)?;
+        lab.out.push(format!("goat hand {row}"));
+    }
+    lab.cmd("kill @e[tag=g]").await?;
+    lab.cmd("clear Alpha").await?;
+    lab.steps("clear", 22).await?;
+
+    let mooshroom = lab
+        .summon(
+            "mooshroom",
+            "mooshroom",
+            [2.5, -60.0, 2.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
+        )
+        .await?;
+    lab.cmd("give Alpha minecraft:bucket 1").await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("milk mooshroom", &mooshroom).await?;
+    lab.steps("after", 3).await?;
+    {
+        let row = hand_row(lab)?;
+        lab.out.push(format!("mooshroom hand {row}"));
+    }
+    Ok(())
+}
+
 /// Replaces every `#<digits>` entity id (an entity that never spawned in view) with `#<e>`:
 /// the raw ids depend on how many entities each server allocated before.
 fn hash_ids(l: &str) -> String {

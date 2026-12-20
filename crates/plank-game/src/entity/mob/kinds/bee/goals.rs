@@ -1177,38 +1177,23 @@ fn count_pollination_success_and_sound(cx: &mut AiCx<'_, '_>) {
     }
 }
 
-/// `findNearbyFlower`: the nearest attracting block within a Manhattan radius of five whose
-/// path reaches it. A flower whose path fails is remembered as unreachable for 600 ticks
-/// (`unreachableFlowerCache`): inside that time it is skipped without a path attempt. Each
-/// search replaces the cache with the entries it met, so an expired one is retried, a
-/// reachable flower is not kept, and one no longer examined is dropped.
+/// `findNearbyFlower`: the first attracting block of the official box scan, whose
+/// path reaches it. The box is every position within five on each axis, visited in
+/// Manhattan-depth order (see [`box_by_manhattan_distance`]). A flower whose path
+/// fails is remembered as unreachable for 600 ticks (`unreachableFlowerCache`): inside
+/// that time it is skipped without a path attempt. Each search replaces the cache with
+/// the entries it met, so an expired one is retried, a reachable flower is not kept, and
+/// one no longer examined is dropped.
 fn find_nearby_flower(cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
     let pos = cx.mob.base().block_pos();
     let now = cx.mob.world.game_time();
     let cached = bee_state(cx).map_or_else(HashMap::new, |data| data.unreachable_flower_cache);
-    let mut candidates = Vec::new();
-    for dx in -FLOWER_SEARCH_RADIUS..=FLOWER_SEARCH_RADIUS {
-        for dy in -FLOWER_SEARCH_RADIUS..=FLOWER_SEARCH_RADIUS {
-            for dz in -FLOWER_SEARCH_RADIUS..=FLOWER_SEARCH_RADIUS {
-                if dx.abs() + dy.abs() + dz.abs() > FLOWER_SEARCH_RADIUS {
-                    continue;
-                }
-                let at = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-                if attracts_bees(cx.mob.world.as_dyn(), at) {
-                    candidates.push(at);
-                }
-            }
-        }
-    }
-    let squared = |a: BlockPos| {
-        i64::from(a.x - pos.x).pow(2)
-            + i64::from(a.y - pos.y).pow(2)
-            + i64::from(a.z - pos.z).pow(2)
-    };
-    candidates.sort_by_key(|&a| squared(a));
     let mut kept = HashMap::new();
     let mut found = None;
-    for flower in candidates {
+    for flower in box_by_manhattan_distance(pos, FLOWER_SEARCH_RADIUS) {
+        if !attracts_bees(cx.mob.world.as_dyn(), flower) {
+            continue;
+        }
         if let Some(&until) = cached.get(&flower)
             && now < until
         {
@@ -1227,6 +1212,30 @@ fn find_nearby_flower(cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
     }
     set(cx, |data| data.unreachable_flower_cache = kept);
     found
+}
+
+/// The positions of the box around `origin` with every axis within `reach`, in the
+/// official order (`BlockPos.withinBoxByManhattanDistance`): by Manhattan depth, then x
+/// ascending, then y ascending, and for each the positive z before its mirror.
+fn box_by_manhattan_distance(origin: BlockPos, reach: i32) -> Vec<BlockPos> {
+    let mut positions = Vec::new();
+    for depth in 0..=reach * 3 {
+        let max_x = reach.min(depth);
+        for x in -max_x..=max_x {
+            let max_y = reach.min(depth - x.abs());
+            for y in -max_y..=max_y {
+                let z = depth - x.abs() - y.abs();
+                if z > reach {
+                    continue;
+                }
+                positions.push(BlockPos::new(origin.x + x, origin.y + y, origin.z + z));
+                if z != 0 {
+                    positions.push(BlockPos::new(origin.x + x, origin.y + y, origin.z - z));
+                }
+            }
+        }
+    }
+    positions
 }
 
 // =============================================================================================

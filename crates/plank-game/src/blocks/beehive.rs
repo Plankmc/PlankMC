@@ -128,22 +128,19 @@ pub fn hive_contains_bees(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         .is_some_and(|entity| !beehive::BeehiveLive::decode(&entity.nbt).is_empty())
 }
 
-/// `BeehiveBlock.angerNearbyBees`: every bee of the 8×6×8 box around the hive without a
-/// target picks a random player of the box (one level-random draw per bee).
+/// `BeehiveBlock.angerNearbyBees`: every bee of the area around the hive without a
+/// target picks a random player of the area (one level-random draw per bee). The
+/// area is `new AABB(pos).inflate(8, 6, 8)`: the block cube [pos, pos+1] grown by
+/// those amounts, [pos-8, pos+9] on x and z.
 pub fn anger_nearby_bees(world: &mut dyn BlockWorld, pos: BlockPos) {
-    let centre = plank_types::Vec3::new(
-        f64::from(pos.x) + 0.5,
-        f64::from(pos.y) + 0.5,
-        f64::from(pos.z) + 0.5,
-    );
     let area = inflate(
         [
-            centre.x,
-            centre.y,
-            centre.z,
-            centre.x + 1.0,
-            centre.y + 1.0,
-            centre.z + 1.0,
+            f64::from(pos.x),
+            f64::from(pos.y),
+            f64::from(pos.z),
+            f64::from(pos.x) + 1.0,
+            f64::from(pos.y) + 1.0,
+            f64::from(pos.z) + 1.0,
         ],
         8.0,
         6.0,

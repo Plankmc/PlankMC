@@ -694,6 +694,53 @@ fn m11d_be_unreachable_flower_is_cached_for_six_hundred_ticks() {
     );
 }
 
+/// `findNearbyFlower` scans the whole box around the bee (each axis within five), not only
+/// the blocks within a Manhattan distance of five: a flower at (5, 5, 0) is found.
+#[test]
+fn m11d_be_flower_search_scans_the_whole_box() {
+    let mut h = harness();
+    let daisy = plank_data::blocks::default_state("minecraft:oxeye_daisy").unwrap();
+    let flower = BlockPos::new(5, 69, 0);
+    h.world.put(flower, daisy);
+    h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+        Vec::new(),
+        flower,
+        true,
+    ));
+    let mut goal = goals::PollinateGoal::default();
+    assert!(
+        pollinate_search(&mut h, &mut goal, 100),
+        "a flower at Manhattan distance 10 is inside the scanned box"
+    );
+    let saved = h.mob(|cx| bee_data(cx).expect("the bee").flower_pos);
+    assert_eq!(saved, Some(flower));
+}
+
+/// The box is visited in the official order (Manhattan depth, then x, then y, the positive z
+/// before the negative), not by nearest Euclidean distance: (0, 0, 2) comes before (1, 1, 0).
+#[test]
+fn m11d_be_flower_search_follows_the_manhattan_order() {
+    let mut h = harness();
+    let daisy = plank_data::blocks::default_state("minecraft:oxeye_daisy").unwrap();
+    let first = BlockPos::new(0, 64, 2);
+    let nearer = BlockPos::new(1, 65, 0);
+    h.world.put(first, daisy);
+    h.world.put(nearer, daisy);
+    h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+        Vec::new(),
+        first,
+        true,
+    ));
+    let mut goal = goals::PollinateGoal::default();
+    assert!(pollinate_search(&mut h, &mut goal, 100));
+    let saved = h.mob(|cx| bee_data(cx).expect("the bee").flower_pos);
+    assert_eq!(
+        saved,
+        Some(first),
+        "the official scan order, not the nearest flower"
+    );
+}
+
 /// `Bee.getWalkTargetValue`: an air block is worth 10 whatever the light, any other block 0
 /// (it overrides the animal's grass-and-light value).
 #[test]
@@ -967,6 +1014,37 @@ fn m11d_be_pollinate_stop_waits_two_hundred_ticks() {
         search, expected,
         "stopping the pollinate goal sets a {COOLDOWN_BEFORE_LOCATING_NEW_FLOWER}-tick \
          wait: the next search belongs at tick {expected}, not {search}"
+    );
+}
+
+/// Hurting a pollinating bee stops the pollination (`Bee.hurtServer`'s
+/// `stopPollinating`, Paper's form: only when the hurt lands). A hurt that does
+/// not land (an invulnerable bee) leaves it pollinating.
+#[test]
+fn m11d_be_a_landed_hurt_stops_pollinating() {
+    let mut h = harness();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.pollinating = true);
+    });
+    let source = crate::living::damage::DamageSource::of("minecraft:cactus");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut h.world, h.id, &source, 1.0);
+    assert!(outcome.hurt, "the cactus hurt lands");
+    assert!(
+        !h.mob(|cx| bee_data(cx).expect("the bee").pollinating),
+        "pollinating stopped"
+    );
+
+    // Invulnerable: the hurt is refused and pollinating stands (Paper's gate).
+    let mut h = harness();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.pollinating = true);
+        cx.base_mut().invulnerable = true;
+    });
+    let outcome = crate::entity::mob::living::hurt_stored(&mut h.world, h.id, &source, 1.0);
+    assert!(!outcome.hurt, "an invulnerable bee is not hurt");
+    assert!(
+        h.mob(|cx| bee_data(cx).expect("the bee").pollinating),
+        "pollinating stands when the hurt does not land"
     );
 }
 
@@ -1464,6 +1542,76 @@ fn m11d_be_ai_step_counters_rolling_and_periodic_hive_check() {
         h.mob(|cx| bee_data(cx).expect("the bee").hive_pos),
         None,
         "on the twentieth tick the invalid hive is dropped"
+    );
+}
+
+/// `Bee.tick`'s falling nectar: a nectar bee under the crop limit draws one of its
+/// floats; a passing draw sheds one or two `falling_nectar` drips at its middle
+/// height, each placed by two level doubles. At the crop limit nothing is drawn.
+#[test]
+fn m11d_be_falling_nectar_particles_draw_from_both_randoms() {
+    use crate::world::events::{Particle, WorldEvent};
+
+    let seed = (0..1_000_000)
+        .find(|seed| crate::util::java_random::JavaRandom::new(*seed).next_float() < 0.05)
+        .expect("a passing float seed");
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(seed);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.has_nectar = true;
+            data.crops_grown_since_pollination = 0;
+        });
+    });
+    let height = h.mob(|cx| cx.base().height);
+    let base = h.mob(|cx| cx.base().pos);
+    h.mob(post_tick);
+    let falling = plank_data::registry::static_registry("minecraft:particle_type")
+        .and_then(|registry| registry.id_of("minecraft:falling_nectar"))
+        .unwrap();
+    let sent: Vec<(Particle, [f64; 3], i32)> = h
+        .world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::Particles {
+                particle,
+                pos,
+                count,
+                ..
+            } => Some((*particle, *pos, *count)),
+            _ => None,
+        })
+        .collect();
+    assert!((1..=2).contains(&sent.len()), "one or two drips: {sent:?}");
+    for (particle, pos, count) in &sent {
+        assert_eq!(*particle, Particle::Simple(falling));
+        assert_eq!(*count, 1);
+        assert!((pos[0] - base.x).abs() <= 0.3, "x within the bee: {pos:?}");
+        assert!((pos[2] - base.z).abs() <= 0.3, "z within the bee: {pos:?}");
+        assert_eq!(pos[1], base.y + f64::from(height) * 0.5);
+    }
+
+    // At ten grown crops the draw itself is skipped.
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(seed);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.has_nectar = true;
+            data.crops_grown_since_pollination = 10;
+        });
+    });
+    h.mob(post_tick);
+    assert!(
+        h.world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .all(|event| !matches!(event, WorldEvent::Particles { .. })),
+        "no drip at the crop limit"
     );
 }
 

@@ -648,7 +648,7 @@ fn mule_skeleton_horse_and_zombie_horse_pairs_never_mate() {
 }
 
 #[test]
-fn llama_pair_produces_a_llama_and_a_trader_pair_a_plain_llama() {
+fn llama_pair_produces_a_llama_and_a_trader_pair_a_trader_llama() {
     let (mut world, mother) = world_with("llama", "stick");
     tame(&mut world, mother);
     set_in_love_pair(&mut world, mother);
@@ -657,15 +657,15 @@ fn llama_pair_produces_a_llama_and_a_trader_pair_a_plain_llama() {
     let child = spawn_pair_child(&mut world, mother, partner).expect("a llama calf");
     assert_baby(&world, child, "llama");
 
-    // `TraderLlama` inherits `Llama.getBreedOffspring`, whose `makeNewLlama` creates a
-    // plain llama.
+    // `TraderLlama.makeNewLlama` creates a trader llama (persistent): a trader
+    // pair breeds a trader calf.
     let (mut world, mother) = world_with("trader_llama", "stick");
     tame(&mut world, mother);
     set_in_love_pair(&mut world, mother);
     let partner = add_partner(&mut world, "trader_llama", true);
     assert!(can_mate_pair(&mut world, mother, partner));
     let child = spawn_pair_child(&mut world, mother, partner).expect("a llama calf");
-    assert_baby(&world, child, "llama");
+    assert_baby(&world, child, "trader_llama");
 }
 
 #[test]
@@ -830,6 +830,56 @@ fn turtle_pair_awards_bred_animals_without_a_child() {
             .any(|&(_, stat, amount)| stat == crate::stat::custom::ANIMALS_BRED && amount == 1),
         "the animals_bred statistic was awarded"
     );
+}
+
+/// Paper awards the statistic and fires `bred_animals` before adding the child:
+/// a refused spawn (`entity.spawn` cancelled) still counts the breeding, and the
+/// parents still age out of love.
+#[test]
+fn a_refused_child_spawn_still_awards_the_breeding() {
+    let (mut world, mother) = world_with("cow", "wheat");
+    assert!(
+        feed(&mut world, mother).consumes_action(),
+        "the mother is fed"
+    );
+    let partner = add_partner(&mut world, "cow", false);
+    let awards = RecordingBredAwards::default();
+    let bred = awards.bred.clone();
+    let stats = awards.stats.clone();
+    world.context().award = Box::new(awards);
+    let hooks = std::sync::Arc::new(crate::hooks::recording::RecordingHooks::new());
+    hooks.answer(
+        crate::hooks::HookId::EntitySpawn,
+        crate::hooks::recording::Answer::Cancel,
+    );
+    world.context().hooks = hooks;
+    assert_eq!(spawn_pair_child(&mut world, mother, partner), None);
+    assert_eq!(
+        *bred.lock().unwrap(),
+        [(
+            PLAYER,
+            Some("minecraft:cow".to_owned()),
+            "minecraft:cow".to_owned(),
+            "minecraft:cow".to_owned()
+        )],
+        "the trigger fired before the refused add"
+    );
+    assert!(
+        stats
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|&(_, stat, amount)| stat == crate::stat::custom::ANIMALS_BRED && amount == 1),
+        "the animals_bred statistic was awarded"
+    );
+    for parent in [mother, partner] {
+        let ageable = mob_of(&world, parent).mob.ageable.expect("ageable");
+        assert_eq!(
+            (ageable.age, ageable.in_love),
+            (6000, 0),
+            "the parents aged out of love"
+        );
+    }
 }
 
 #[test]

@@ -1378,7 +1378,8 @@ fn m11d_pn_a_scared_panda_refuses_food_before_the_on_back_answer() {
         };
         assert_eq!(
             interact(&mut cx, PLAYER, Hand::Main),
-            InteractionResult::Pass
+            InteractionResult::PassNoSuper,
+            "a scared panda refuses without calling its super"
         );
     }
     let data = panda_of(&world, id);
@@ -1387,6 +1388,43 @@ fn m11d_pn_a_scared_panda_refuses_food_before_the_on_back_answer() {
         "the scared answer comes first: still on its back"
     );
     assert!(!data.is_sitting() && !data.is_eating());
+}
+
+/// A scared (worried, thundering) adult panda clicked with bamboo goes nowhere:
+/// the dispatcher's breeding fallback must not run (`Panda.mobInteract` returns
+/// `PASS` without its super), so it neither falls in love nor eats.
+#[test]
+fn m11d_pn_a_scared_panda_is_not_fed_into_love() {
+    use crate::interaction::use_on::InteractionResult;
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    let (mut world, id) = world_with_player(bamboo);
+    edit_panda(&mut world, id, |data| {
+        data.main_gene = Gene::Worried;
+        data.hidden_gene = Gene::Worried;
+    });
+    world.context().environment.thundering = true;
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert_eq!(
+            crate::entity::mob::kinds::interact(&mut cx, PLAYER, Hand::Main),
+            InteractionResult::Pass
+        );
+    }
+    assert_eq!(
+        mob_of(&world, id)
+            .mob
+            .ageable
+            .map_or(-1, |ageable| ageable.in_love),
+        0,
+        "the scared panda did not fall in love"
+    );
+    assert!(!panda_of(&world, id).is_eating(), "and did not eat");
 }
 
 #[test]
@@ -1405,7 +1443,8 @@ fn m11d_pn_offering_food_to_a_panda_on_its_back_only_stands_it_up() {
         };
         assert_eq!(
             interact(&mut cx, PLAYER, Hand::Main),
-            InteractionResult::Success(SwingSource::Client)
+            InteractionResult::SuccessWithoutItem(SwingSource::Client),
+            "waking a panda on its back does not use the offered item"
         );
     }
     let data = panda_of(&world, id);

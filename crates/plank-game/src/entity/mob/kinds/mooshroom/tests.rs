@@ -259,7 +259,7 @@ fn m11d_dm_mooshroom_brown_flower_stores_its_effect() {
     give(&mut h, "minecraft:cornflower");
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::Success(SwingSource::Client)
+        InteractionResult::SuccessWithoutItem(SwingSource::Client)
     );
     assert_eq!(
         stew_effects_of(&h),
