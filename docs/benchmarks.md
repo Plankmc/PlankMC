@@ -5154,3 +5154,43 @@ allowance that applies with a clear CPU win). The rise is the remembered set its
 one short sorted slice per retained proto chunk, dropped with the chunk, with no
 retention beyond the chunk's lifetime in the decoration window or the finished cache.
 Region files: 40.4 MiB median in every 26.4 arm and 36.3 MiB in 26.3.
+
+## 2026-12-20 - Surface program loop: prepared conditions and slice walk (rejected)
+
+Base `714231981`; arms BASE (base), BASE2 (base again, the noise band) and S on a
+6-vCPU cloud VM, seed 1234567, server pinned to 4 CPUs, three rotated blocks. Cells:
+26.4 bulk r32 w1/w4, cold view r32, 26.3 bulk r32 w1, and a 26.4 nether bulk r16 w1
+cell driven by a measurement-only pregen change that uses the nether level's own
+generator. Primary metric: server user+sys CPU per unique chunk. Four forms of the
+surface walk were measured and none was kept. (A) Conditions prepared once per
+column in compact form (decided results for the column-fixed kinds, folded limits
+and thresholds for the rest), evaluated lazily: inlined it cost +7 % in bulk w1 and
++21 % in the nether cell (one full block, all five cells slower: bulk w1 1.072, w4
+1.038, view 1.070, 26.3 bulk 1.049); kept out of line it still cost +3.2 % in bulk w1
+and +4 to +6 % in the nether cell in single-block smokes. A whole residual program
+built per column (decided branches eliminated) cost +8.6 % in bulk w1 and +4.8 % in
+the nether cell in a smoke, because building it prepares every condition in every
+column, including branches this column's blocks never reach. (B) Walking the
+remaining ops slice instead of a bounds-checked index fetch was neutral to within
+noise in the 26.4 cells and 0.9 % slower in 26.3 bulk, beyond its band, over the
+full three blocks:
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE (slice walk) |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.99 | 1.003 [1.003-1.004], band 0.4 % | 0.997 [0.996-1.000] |
+| bulk r32 w4 (26.4) | 19.72 | 0.996 [0.992-1.000], band 0.8 % | 0.995 [0.991-1.001] |
+| view r32 default (26.4) | 17.04 | 1.000 [0.999-1.000], band 0.1 % | 1.002 [0.999-1.009] |
+| nether bulk r16 w1 (26.4) | 7.03 | 1.001 [0.994-1.007], band 0.7 % | 1.004 [0.997-1.012] |
+| bulk r32 w1 (26.3) | 14.15 | 1.000 [1.000-1.004], band 0.4 % | 1.009 [1.009-1.011] |
+
+Absolute medians (CPU ms/chunk): 26.4 bulk w1 BASE 13.99, S 13.95; w4 BASE 19.72,
+S 19.66; view BASE 17.04, S 17.16; nether BASE 7.03, S 7.06; 26.3 bulk w1 BASE
+14.15, S 14.27. Peak RSS stayed within band in every cell (S/BASE medians 0.998 to
+1.002). Decompressed chunk payloads were identical by position to BASE in the
+single-worker bulk cells (4,225 chunks in both versions, 1,089 in the nether) in
+every block; the four-worker bulk cell differed between duplicate base runs as
+well (11 to 84 chunks), and the view cell's payloads differ run to run even for
+the same binary (live chunk timestamps), with FULL counts identical (4,225 bulk,
+1,089 nether, 3,725 received and 4,489 FULL in view). The slice walk needs no
+bounds check by the builder invariant (every step moves forward), but in the
+release build it buys nothing measurable, so the loop is left as it was.

@@ -1695,52 +1695,35 @@ impl<'a> SurfaceGenerator<'a> {
     }
 
     /// The program loop: the first returning step wins, with `condition` answering one
-    /// condition step. The walk moves only forward over the ops: a true condition or a
-    /// missed ore vein falls through one step, a false condition jumps to its `else_pc`,
-    /// which the builder sets just past the condition's subtree, so every reachable
-    /// position is the start of the remaining slice (or its end, which ends the walk).
-    /// Matching the slice head lets the compiler drop the per-step bounds check on the
-    /// op fetch without any unchecked access.
+    /// condition step.
     fn run_program(
         &self,
         context: &MaterialContext<'_>,
         mut condition: impl FnMut(usize) -> bool,
     ) -> Option<u16> {
         let program = &*self.program;
-        let mut rest = &program.ops[..];
         let mut pc = 0;
         loop {
-            match rest {
-                [
-                    Operation::Condition {
-                        condition: index,
-                        else_pc,
-                    },
-                    ..,
-                ] => {
-                    let (index, else_pc) = (*index, *else_pc);
+            match *program.ops.get(pc)? {
+                Operation::Condition {
+                    condition: index,
+                    else_pc,
+                } => {
                     if condition(index) {
-                        rest = &rest[1..];
                         pc += 1;
                     } else {
-                        rest = &rest[else_pc - pc..];
                         pc = else_pc;
                     }
                 }
-                [Operation::Block(state), ..] => return Some(*state),
-                [Operation::Bandlands, ..] => {
-                    return Some(self.band(context.x, context.y, context.z));
-                }
-                [Operation::OreVein(vein), ..] => {
-                    let vein = *vein;
+                Operation::Block(state) => return Some(state),
+                Operation::Bandlands => return Some(self.band(context.x, context.y, context.z)),
+                Operation::OreVein(vein) => {
                     if let Some(state) = self.evaluate_ore_vein(vein, &program.veins[vein], context)
                     {
                         return Some(state);
                     }
-                    rest = &rest[1..];
                     pc += 1;
                 }
-                [] => return None,
             }
         }
     }
@@ -2720,176 +2703,6 @@ mod column_walk_tests {
         assert_eq!(cached, oracle);
         for (a, b) in cached.sections().iter().zip(oracle.sections()) {
             assert_eq!(a.random_ticks(), b.random_ticks(), "random-tick order");
-        }
-    }
-}
-#[cfg(test)]
-mod prepared_walk_tests {
-    use std::collections::BTreeSet;
-
-    use plank_data::dimension::dimension_type;
-    use plank_data::{GameVersion, game_data, registry};
-    use plank_types::ChunkPos;
-
-    use super::*;
-    use crate::biome::BiomeSource;
-    use crate::density::NoiseGenerator;
-
-    /// A fixed-seed picker for the per-block fields a context can carry.
-    struct Picker(u64);
-
-    impl Picker {
-        fn next(&mut self) -> u64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            self.0 >> 11
-        }
-
-        fn between(&mut self, lo: i32, hi: i32) -> i32 {
-            let span = u64::try_from(hi - lo + 1).unwrap_or(1);
-            lo + i32::try_from(self.next() % span).unwrap_or(0)
-        }
-    }
-
-    fn dimension_id(settings_id: &str) -> &'static str {
-        match settings_id {
-            "minecraft:nether" => "minecraft:the_nether",
-            "minecraft:end" => "minecraft:the_end",
-            _ => "minecraft:overworld",
-        }
-    }
-
-    fn biome_source(settings_id: &str) -> BiomeSource {
-        match settings_id {
-            "minecraft:nether" => BiomeSource::multi_noise("minecraft:nether").unwrap(),
-            "minecraft:end" => BiomeSource::the_end().unwrap(),
-            _ => BiomeSource::multi_noise("minecraft:overworld").unwrap(),
-        }
-    }
-
-    /// The specialised (prepared) walk, the plain program walk and the tree walk agree on
-    /// many columns and block heights of real generated chunks, in both versions and every
-    /// dimension's surface rules. The per-block fields (stone depths, water height,
-    /// biome) are varied from sample to sample within a column, so a prepared entry must
-    /// never have captured one of them; the column fields (surface depth, secondary
-    /// noise, gradients) are held at the pass's own values for the column.
-    #[test]
-    fn the_prepared_walk_matches_the_plain_and_tree_walks() {
-        plank_mojang::testing::install_templates().expect("official server jar");
-        let biome_count = i32::try_from(
-            registry::synced_registry("minecraft:worldgen/biome")
-                .expect("biome registry")
-                .len(),
-        )
-        .unwrap_or(1);
-        for version in [GameVersion::V26_3, GameVersion::V26_4] {
-            game_data::with_version(version, || {
-                for (seed, settings_id, chunk) in [
-                    (0, "minecraft:overworld", (0, 0)),
-                    (1_234_567, "minecraft:overworld", (-5, 7)),
-                    (0, "minecraft:nether", (0, 0)),
-                    (1_234_567, "minecraft:nether", (-3, 5)),
-                    (0, "minecraft:end", (0, 0)),
-                    (1_234_567, "minecraft:end", (-7, 9)),
-                ] {
-                    check_chunk(version, seed, settings_id, chunk, biome_count);
-                }
-            });
-        }
-    }
-
-    fn check_chunk(
-        version: GameVersion,
-        seed: i64,
-        settings_id: &str,
-        chunk: (i32, i32),
-        biome_count: i32,
-    ) {
-        let dimension = dimension_type(dimension_id(settings_id)).unwrap();
-        let generator = NoiseGenerator::new(seed, settings_id).unwrap();
-        let settings = generator.settings();
-        let pos = ChunkPos::new(chunk.0, chunk.1);
-        let volume = settings
-            .chunk_volume(pos, dimension.min_y, dimension.height)
-            .unwrap();
-        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
-        let mut filled = generator.fill(&noise, pos, dimension);
-        biome_source(settings_id).fill_chunk(settings.router(), &mut filled);
-        let surface = SurfaceGenerator::new(seed, settings_id, settings).unwrap();
-        let samples = MaterialSamples::new(&noise, &surface.program, volume);
-        let min_y = filled.min_y().max(settings.min_y());
-        let max_y = (filled.min_y() + i32::try_from(filled.height()).unwrap_or(0))
-            .min(settings.min_y() + settings.height());
-        // Heights to read in every column: a stride plus the anchor heights the rules use.
-        let mut heights: BTreeSet<i32> = (min_y..max_y).step_by(5).collect();
-        for y in [min_y, min_y + 1, 0, 1, 32, 35, 63, 64, 74, 97, max_y - 1] {
-            if y >= min_y && y < max_y {
-                heights.insert(y);
-            }
-        }
-        let mut column = ColumnConditions::new(surface.program.conditions.len());
-        let mut picker = Picker(0x9E37_79B9_7F4A_7C15 ^ seed.cast_unsigned());
-        for x in 0..16 {
-            for z in 0..16 {
-                column.reset();
-                let world_x = pos.x * 16 + i32::try_from(x).unwrap_or(0);
-                let world_z = pos.z * 16 + i32::try_from(z).unwrap_or(0);
-                let surface_depth = surface.surface_depth(world_x, world_z);
-                let surface_secondary =
-                    f64::from(surface.noise("minecraft:surface_secondary").get(
-                        f64::from(world_x),
-                        0.0,
-                        f64::from(world_z),
-                    ));
-                let gradient_x = column_height(&filled, x.min(14) + 1, z, min_y, max_y)
-                    - column_height(&filled, x.saturating_sub(1), z, min_y, max_y);
-                let gradient_z = column_height(&filled, x, z.min(14) + 1, min_y, max_y)
-                    - column_height(&filled, x, z.saturating_sub(1), min_y, max_y);
-                for &y in &heights {
-                    let stone_depth_above = picker.between(0, 400);
-                    let stone_depth_below = picker.between(0, 400);
-                    let water_height = if picker.next().is_multiple_of(3) {
-                        i32::MIN
-                    } else {
-                        y + picker.between(-12, 48)
-                    };
-                    let biome = picker.between(0, biome_count - 1).cast_unsigned();
-                    let context = MaterialContext {
-                        x: world_x,
-                        y,
-                        z: world_z,
-                        min_y,
-                        height: max_y - min_y,
-                        surface_depth,
-                        surface_secondary,
-                        samples: &samples,
-                        stone_depth_above,
-                        stone_depth_below,
-                        water_height,
-                        gradient_x,
-                        gradient_z,
-                        biome,
-                    };
-                    let prepared = match version {
-                        GameVersion::V26_3 => {
-                            surface.evaluate_program_prepared::<false>(&context, &mut column)
-                        }
-                        GameVersion::V26_4 => {
-                            surface.evaluate_program_prepared::<true>(&context, &mut column)
-                        }
-                    };
-                    let plain = surface.evaluate_program(&context);
-                    let tree = surface.evaluate_tree(&surface.rule, &context);
-                    let whereabouts = format!(
-                        "{version:?} {settings_id} seed {seed} chunk {chunk:?} at {world_x} {y} {world_z} \
-                         stone {stone_depth_above}/{stone_depth_below} water {water_height} biome {biome}"
-                    );
-                    assert_eq!(prepared, plain, "prepared != plain: {whereabouts}");
-                    assert_eq!(prepared, tree, "prepared != tree: {whereabouts}");
-                }
-            }
         }
     }
 }
