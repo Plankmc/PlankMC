@@ -773,6 +773,21 @@ impl Viewer {
             self.max_y = row;
         }
     }
+
+    /// Advances the decoration tick when decorations are pending and reports whether this attempt is due.
+    fn take_decoration_turn(&mut self) -> bool {
+        if !self.dirty_decorations {
+            return false;
+        }
+        let attempt = self.tick;
+        self.tick = self.tick.wrapping_add(1);
+        if attempt % 5 == 0 {
+            self.dirty_decorations = false;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// The live state of one map: its decorations, tracked count and viewers. Never saved.
@@ -896,38 +911,33 @@ impl MapRuntime {
 
     /// `HoldingPlayer.nextUpdatePacket`: the viewer's next update, if any (a colour patch
     /// when its rectangle is dirty, decorations at most every five packet attempts).
-    pub fn next_update(&mut self, data: &MapData, id: MapId, viewer: u64) -> Option<MapUpdate> {
-        let tick = {
-            let v = self.viewers.iter_mut().find(|v| v.id == viewer)?;
-            if v.dirty_decorations {
-                let tick = v.tick;
-                v.tick = v.tick.wrapping_add(1);
-                if tick % 5 == 0 {
-                    v.dirty_decorations = false;
-                    Some(tick)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+    pub fn next_update(&mut self, data: &MapData, id: MapId, viewer_id: u64) -> Option<MapUpdate> {
+        // The viewer's tick advances only while its decorations are pending, and the
+        // markers go out only on a due attempt; the colour patch is taken either way.
+        let decorations_due = {
+            let holder = self.viewers.iter_mut().find(|v| v.id == viewer_id)?;
+            holder.take_decoration_turn()
         };
-        let decorations = tick.map(|_| {
-            self.decorations
-                .iter()
-                .map(|(_, decoration)| decoration.clone())
-                .collect::<Vec<_>>()
-        });
-        let patch = self.take_patch(data, viewer);
-        if decorations.is_none() && patch.is_none() {
+        let markers = if decorations_due {
+            Some(
+                self.decorations
+                    .iter()
+                    .map(|(_, decoration)| decoration.clone())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let colour_patch = self.take_patch(data, viewer_id);
+        if markers.is_none() && colour_patch.is_none() {
             return None;
         }
         Some(MapUpdate {
             id,
             scale: data.scale,
             locked: data.locked,
-            decorations,
-            patch,
+            decorations: markers,
+            patch: colour_patch,
         })
     }
 }
