@@ -311,7 +311,20 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         return None;
     }
     if let EntityKind::Static(stored) = &entity.kind {
-        return Some(stored.raw.clone());
+        // `Entity.save` writes the common keys from the live fields, then the kind's own
+        // `addAdditionalSaveData` (an armor stand's flags, pose, equipment and disabled slots
+        // among them) from the stand's stored state; keys Plank does not own stay unchanged.
+        let name = types::type_name(entity.base.type_id)?;
+        let mut out = stored.raw.clone();
+        // `Passengers` is written by `encode_root` from the live graph (or kept as stored).
+        for key in COMMON_KEYS.iter().filter(|key| **key != "Passengers") {
+            out.remove(*key);
+        }
+        let live = encode_common(name, &entity.base);
+        for (key, value) in live.iter() {
+            out.insert(key, value.clone());
+        }
+        return Some(out);
     }
     // M11d SK-V: a vehicle keeps its stored compound as the baseline of the common keys
     // and writes the live ones back when they changed ([`vehicle::nbt`]'s ownership rule).
