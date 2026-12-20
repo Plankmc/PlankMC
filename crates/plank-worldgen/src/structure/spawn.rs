@@ -1125,9 +1125,10 @@ fn set_memory(nbt: &mut Compound, key: &str, value: Tag, ttl: Option<i64>) {
 }
 
 /// Spawns the entities a template placement produced: each one loaded and saved
-/// ([`normalize`]), finalized when the placement asks for it (drawing from the
-/// placement's own `random`: the decoration stream while generating, the live level
-/// random for a command's placement), and stored in its chunk.
+/// ([`normalize`]), finalized when the placement asks for it, and stored in its chunk.
+/// Finalization draws from the placement's own `random` in a recording (live)
+/// placement — the live level random, as a command's placement draws — and from the
+/// region random while generating, as the decoration paths always have.
 pub(crate) fn spawn_template_entities(
     level: &mut FeatureLevel<'_>,
     entities: &[PlacedEntity],
@@ -1136,7 +1137,15 @@ pub(crate) fn spawn_template_entities(
     for entity in entities {
         let mut nbt = normalize(entity.nbt.clone());
         if entity.finalize_spawn {
-            finalize_spawn(level, random, &mut nbt, Place::Elsewhere);
+            if level.records_writes() {
+                finalize_spawn(level, random, &mut nbt, Place::Elsewhere);
+            } else {
+                // Generation: the region random (the decoration stream's other twin),
+                // exactly as the decoration paths have always drawn it.
+                let mut region = std::mem::replace(level.region_random(), Random::legacy(0));
+                finalize_spawn(level, &mut region, &mut nbt, Place::Elsewhere);
+                *level.region_random() = region;
+            }
         }
         level.add_entity(nbt);
     }

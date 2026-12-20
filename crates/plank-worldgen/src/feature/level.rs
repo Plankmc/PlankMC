@@ -781,6 +781,13 @@ impl<'a> FeatureLevel<'a> {
         &mut self.region_random
     }
 
+    /// Whether this level records its writes (a command's `/place` capture): the
+    /// placement random is then the live level random, against the generation
+    /// region random of a plain decoration level.
+    pub fn records_writes(&self) -> bool {
+        self.writes.is_some()
+    }
+
     /// `BlockState.canSurvive(level, pos)` through the game rules.
     pub fn can_survive(&self, state: u16, pos: BlockPos) -> bool {
         plank_game::blocks::families::can_survive(self, state, pos)
