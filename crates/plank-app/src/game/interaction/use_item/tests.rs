@@ -654,3 +654,29 @@ fn written_book_with_consumable_component_opens_and_is_not_eaten() {
         Some(&book)
     );
 }
+
+/// `ItemStack.use`: an instant use applies the pre-use stack's `use_remainder`: throwing
+/// the last snowball of a stack whose remainder is a bowl leaves the bowl in the hand.
+#[test]
+fn an_instant_use_applies_the_remainder() {
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:snowball", 1);
+    let mut snowball = stack_of("minecraft:snowball", 1);
+    let bowl = stack_of("minecraft:bowl", 1);
+    let template = plank_items::ItemStackTemplate::from_stack(&bowl).unwrap();
+    snowball.set(
+        plank_items::components::ComponentType::USE_REMAINDER,
+        plank_items::components::ComponentValue::UseRemainder(Arc::new(template)),
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, snowball);
+    use_item(&mut state, 1);
+    assert_eq!(
+        state.players[&1].inventory().items.stack(0).as_ref(),
+        Some(&bowl)
+    );
+}

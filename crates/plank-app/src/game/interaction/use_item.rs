@@ -49,8 +49,8 @@ use plank_game::inventory::cooldowns;
 use plank_game::inventory::player::{CONTAINER_SIZE, PlayerInventory};
 use plank_game::menu::MenuOutput;
 use plank_game::stat::{StatKey, StatKind};
-use plank_items::ItemStack;
 use plank_items::components::ComponentType;
+use plank_items::{ComponentValue, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::{OpenBook, UseItem};
@@ -171,13 +171,13 @@ impl ServerState {
         }
         self.send_use_replies(connection, &outcome);
         self.flush_world_events();
-        // M10b B35 (X1 S2): the thrower's `use_cooldown` after its entity and sound, before
-        // the slot (`applyAfterUseComponentSideEffects` of an item without use time).
-        if outcome.result.consumes_action()
+        // M10b B35 (X1 S2): `ItemStack.use`'s `applyAfterUseComponentSideEffects` of a
+        // successful instant use: the remainder, then the cooldown, after the entity and
+        // sound and before the slot.
+        if matches!(outcome.result, InteractionResult::Success(_))
             && item_use::use_duration(&before).is_none()
-            && let Some((group, ticks)) = cooldowns::use_cooldown(&before)
         {
-            self.start_cooldown(connection, &group, ticks);
+            self.apply_after_use_components(connection, &before, &mut stack);
         }
         if let Some(give) = item_use.give.take() {
             self.give_after_use(connection, give);
@@ -323,6 +323,42 @@ impl ServerState {
     /// `ItemUtils.createFilledResult`'s inventory part: a creative player's stack is added
     /// unless an equal one is there (`Inventory.contains`; what does not fit is destroyed);
     /// otherwise what does not fit is thrown from the player (`drop(stack, false, PREDICTED)`).
+    /// `ItemStack.applyAfterUseComponentSideEffects`: the pre-use stack's `use_remainder`
+    /// when the use lowered the count (none with infinite materials), then its
+    /// `use_cooldown`.
+    pub(super) fn apply_after_use_components(
+        &mut self,
+        connection: ConnectionId,
+        before: &ItemStack,
+        stack: &mut ItemStack,
+    ) {
+        let infinite = self
+            .players
+            .get(&connection)
+            .is_some_and(|player| player.game_mode() == GameMode::Creative);
+        if !infinite
+            && stack.count() < before.count()
+            && let Some(ComponentValue::UseRemainder(template)) =
+                before.get(ComponentType::USE_REMAINDER)
+        {
+            let remainder = template.create();
+            if stack.is_empty() {
+                *stack = remainder;
+            } else {
+                self.give_after_use(
+                    connection,
+                    GiveItem {
+                        stack: remainder,
+                        unless_present: false,
+                    },
+                );
+            }
+        }
+        if let Some((group, ticks)) = cooldowns::use_cooldown(before) {
+            self.start_cooldown(connection, &group, ticks);
+        }
+    }
+
     pub(super) fn give_after_use(&mut self, connection: ConnectionId, give: GiveItem) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
