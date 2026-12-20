@@ -153,21 +153,29 @@ fn flaming_arrow(world: &dyn BlockWorld, source: &DamageSource) -> Option<f64> {
 /// `MinecartTNT.tick` after the shared cart tick: the fuse counts down (exploding at zero),
 /// and a fast cart that hit a block explodes.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
-    let fuse = fuse(world, id);
-    if fuse > 0 {
-        set_fuse(world, id, fuse - 1);
-    } else if fuse == 0 {
-        let speed_sqr = horizontal_distance_sqr(motion(world, id));
-        let ignition = ignition(world.as_dyn(), id);
-        explode_with(world, id, ignition.as_ref(), speed_sqr);
+    match fuse(world, id) {
+        remaining if remaining > 0 => set_fuse(world, id, remaining - 1),
+        0 => {
+            let flat_speed_sqr = horizontal_distance_sqr(motion(world, id));
+            let ignition = ignition(world.as_dyn(), id);
+            explode_with(world, id, ignition.as_ref(), flat_speed_sqr);
+            return;
+        }
+        _ => {}
+    }
+    explode_on_hard_collision(world, id);
+}
+
+/// A cart that ran into a block at speed explodes: the horizontal collision is read first,
+/// then the squared horizontal speed is compared with the threshold.
+fn explode_on_hard_collision(world: &mut dyn BlockWorld, id: i32) {
+    if !horizontal_collision(world, id) {
         return;
     }
-    if horizontal_collision(world, id) {
-        let speed_sqr = horizontal_distance_sqr(motion(world, id));
-        if speed_sqr >= f64::from(0.01_f32) {
-            let ignition = ignition(world.as_dyn(), id);
-            explode_with(world, id, ignition.as_ref(), speed_sqr);
-        }
+    let flat_speed_sqr = horizontal_distance_sqr(motion(world, id));
+    if flat_speed_sqr >= f64::from(0.01_f32) {
+        let ignition = ignition(world.as_dyn(), id);
+        explode_with(world, id, ignition.as_ref(), flat_speed_sqr);
     }
 }
 
