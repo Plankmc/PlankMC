@@ -194,33 +194,61 @@ fn update_neighbours(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 fn check_pressed(
     world: &mut dyn BlockWorld,
     kind: PlateKind,
-    state: u16,
-    pos: BlockPos,
-    old_signal: i32,
-    source: Option<EntityRef>,
+    plate_state: u16,
+    plate_pos: BlockPos,
+    previous_signal: i32,
+    triggering_entity: Option<EntityRef>,
 ) {
-    let new_signal = signal_strength(world.as_dyn(), kind, pos);
-    let was_pressed = old_signal > 0;
-    let pressed = new_signal > 0;
-    if old_signal != new_signal {
-        let new_state = set_signal_for_state(kind, state, new_signal);
-        world.set_block_default(pos, new_state, UpdateFlags::CLIENTS);
-        update_neighbours(world, new_state, pos);
+    let fresh_signal = signal_strength(world.as_dyn(), kind, plate_pos);
+    let previously_on = previous_signal > 0;
+    let now_on = fresh_signal > 0;
+    if previous_signal != fresh_signal {
+        let updated_state = set_signal_for_state(kind, plate_state, fresh_signal);
+        world.set_block_default(plate_pos, updated_state, UpdateFlags::CLIENTS);
+        update_neighbours(world, updated_state, plate_pos);
     }
-    if pressed != was_pressed {
-        let sound = click_sound(kind, state, pressed);
-        play_sound(world, pos, &sound, SoundSource::Blocks, 1.0, 1.0, None);
-        let event = if pressed {
-            GameEvent::BLOCK_ACTIVATE
-        } else {
-            GameEvent::BLOCK_DEACTIVATE
-        };
-        let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
-        world.post_game_event(event, block_center(pos), &context);
+    if now_on != previously_on {
+        announce_transition(
+            world,
+            kind,
+            plate_state,
+            plate_pos,
+            now_on,
+            triggering_entity,
+        );
     }
-    if pressed {
-        schedule_block_tick(world, pos, state, pressed_time(kind));
+    if now_on {
+        schedule_block_tick(world, plate_pos, plate_state, pressed_time(kind));
     }
+}
+
+/// A plate transition's click sound, then its game event.
+fn announce_transition(
+    world: &mut dyn BlockWorld,
+    kind: PlateKind,
+    plate_state: u16,
+    plate_pos: BlockPos,
+    now_on: bool,
+    triggering_entity: Option<EntityRef>,
+) {
+    let click_name = click_sound(kind, plate_state, now_on);
+    play_sound(
+        world,
+        plate_pos,
+        &click_name,
+        SoundSource::Blocks,
+        1.0,
+        1.0,
+        None,
+    );
+    let posted_event = if now_on {
+        GameEvent::BLOCK_ACTIVATE
+    } else {
+        GameEvent::BLOCK_DEACTIVATE
+    };
+    let event_context =
+        triggering_entity.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(posted_event, block_center(plate_pos), &event_context);
 }
 
 /// `BasePressurePlateBlock.entityInside`: an unpowered plate checks whether it is pressed.

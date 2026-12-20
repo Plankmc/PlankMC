@@ -153,20 +153,33 @@ fn check_pressed(world: &mut dyn BlockWorld, pos: BlockPos, pressed: bool) {
 
 /// `TripWireBlock.updateSource`: south, then west, the first hook facing back along strings
 /// recalculates with this string (`state`) as its source.
-pub fn update_source(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
-    for direction in [Direction::South, Direction::West] {
-        for i in 1..WIRE_DIST_MAX {
-            let test_pos = offset(pos, direction, i);
-            let test = world.state(test_pos);
-            if is_hook(test) {
-                if get_dir(test, "facing") == Some(direction.opposite()) {
-                    calculate_state(world, test_pos, test, false, true, i, Some(state));
-                }
-                break;
+pub fn update_source(world: &mut dyn BlockWorld, string_pos: BlockPos, source_state: u16) {
+    for side in [Direction::South, Direction::West] {
+        // The first block past the run of strings in this direction, reached in step
+        // order. The other side is scanned only after this side is settled, because
+        // telling a hook can change the world the next scan reads.
+        let first_non_string = (1..WIRE_DIST_MAX).find_map(|steps_out| {
+            let probed_pos = offset(string_pos, side, steps_out);
+            let probed_state = world.state(probed_pos);
+            if is_string(probed_state) {
+                None
+            } else {
+                Some((probed_pos, probed_state, steps_out))
             }
-            if !is_string(test) {
-                break;
-            }
+        });
+        if let Some((hook_pos, hook_state, distance)) = first_non_string
+            && is_hook(hook_state)
+            && get_dir(hook_state, "facing") == Some(side.opposite())
+        {
+            calculate_state(
+                world,
+                hook_pos,
+                hook_state,
+                false,
+                true,
+                distance,
+                Some(source_state),
+            );
         }
     }
 }
@@ -291,40 +304,53 @@ pub fn calculate_state(
 /// matching game event.
 fn emit_state(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    (attached, powered): (bool, bool),
-    (was_attached, was_powered): (bool, bool),
+    hook_pos: BlockPos,
+    (armed_now, firing_now): (bool, bool),
+    (armed_before, firing_before): (bool, bool),
 ) {
-    let (sound, pitch, event) = if powered && !was_powered {
-        (
-            "minecraft:block.tripwire.click_on",
-            0.6,
-            GameEvent::BLOCK_ACTIVATE,
-        )
-    } else if !powered && was_powered {
-        (
-            "minecraft:block.tripwire.click_off",
-            0.5,
-            GameEvent::BLOCK_DEACTIVATE,
-        )
-    } else if attached && !was_attached {
-        (
-            "minecraft:block.tripwire.attach",
-            0.7,
-            GameEvent::BLOCK_ATTACH,
-        )
-    } else if !attached && was_attached {
-        let draw = world.context().random.next_float();
-        (
-            "minecraft:block.tripwire.detach",
-            1.2 / (draw * 0.2 + 0.9),
-            GameEvent::BLOCK_DETACH,
-        )
-    } else {
-        return;
-    };
-    play_sound(world, pos, sound, SoundSource::Blocks, 0.4, pitch, None);
-    world.post_game_event(event, block_center(pos), &GameEventContext::default());
+    // The transition table, top row first: where several transitions coincide the
+    // earliest row wins, and only the detach row draws a pitch random.
+    let (click_name, click_pitch, posted_event) =
+        match (firing_now, firing_before, armed_now, armed_before) {
+            (true, false, _, _) => (
+                "minecraft:block.tripwire.click_on",
+                0.6,
+                GameEvent::BLOCK_ACTIVATE,
+            ),
+            (false, true, _, _) => (
+                "minecraft:block.tripwire.click_off",
+                0.5,
+                GameEvent::BLOCK_DEACTIVATE,
+            ),
+            (_, _, true, false) => (
+                "minecraft:block.tripwire.attach",
+                0.7,
+                GameEvent::BLOCK_ATTACH,
+            ),
+            (_, _, false, true) => {
+                let random_draw = world.context().random.next_float();
+                (
+                    "minecraft:block.tripwire.detach",
+                    1.2 / (random_draw * 0.2 + 0.9),
+                    GameEvent::BLOCK_DETACH,
+                )
+            }
+            _ => return,
+        };
+    play_sound(
+        world,
+        hook_pos,
+        click_name,
+        SoundSource::Blocks,
+        0.4,
+        click_pitch,
+        None,
+    );
+    world.post_game_event(
+        posted_event,
+        block_center(hook_pos),
+        &GameEventContext::default(),
+    );
 }
 
 /// `TripWireHookBlock.notifyNeighbors`: six-neighbour updates around the hook, then around its
@@ -396,7 +422,7 @@ mod tests {
     use plank_types::Vec3;
 
     use super::*;
-    use crate::redstone::interact::testing::{clear_events, p, s, sound_names, sw};
+    use crate::redstone::interact::testing::{clear_events, p, s, sound_names, sounds, sw};
     use crate::redstone::plate::tests::item_at;
     use crate::world::memory::MemoryWorld;
 
@@ -560,5 +586,50 @@ mod tests {
         let state = world.state(west);
         hook_set_placed_by(&mut world, state, west);
         assert!(!get_bool(world.state(west), "attached"));
+    }
+
+    /// The emission branches keep their precedence where transitions coincide, and only
+    /// the detach branch draws its pitch random.
+    #[test]
+    fn emit_state_precedence_and_detach_draw() {
+        fn seeded() -> MemoryWorld {
+            let mut world = MemoryWorld::new();
+            world.context().seed_lockstep(7);
+            world
+        }
+        let at = p(0, 64, 0);
+        // Powering up while detaching: the power branch wins and no draw is consumed.
+        let mut world = seeded();
+        emit_state(&mut world, at, (false, true), (true, false));
+        assert_eq!(sound_names(&world), ["minecraft:block.tripwire.click_on"]);
+        assert_eq!(
+            world.context().random.next_float(),
+            seeded().context().random.next_float()
+        );
+        // Powering down while attaching: the power branch wins over the attach branch.
+        let mut world = seeded();
+        emit_state(&mut world, at, (true, false), (false, true));
+        assert_eq!(sound_names(&world), ["minecraft:block.tripwire.click_off"]);
+        // Detach alone: exactly one draw, spent on the pitch.
+        let mut world = seeded();
+        emit_state(&mut world, at, (false, false), (true, false));
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].name, "minecraft:block.tripwire.detach");
+        let mut fresh = seeded();
+        let draw = fresh.context().random.next_float();
+        assert_eq!(heard[0].pitch, 1.2 / (draw * 0.2 + 0.9));
+        assert_eq!(
+            world.context().random.next_float(),
+            fresh.context().random.next_float()
+        );
+        // No transition: silent, and the random is untouched.
+        let mut world = seeded();
+        emit_state(&mut world, at, (true, true), (true, true));
+        assert!(sounds(&world).is_empty());
+        assert_eq!(
+            world.context().random.next_float(),
+            seeded().context().random.next_float()
+        );
     }
 }
