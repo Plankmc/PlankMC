@@ -33,14 +33,16 @@ impl TickThrottler {
         }
     }
 
-    /// The command spam throttler (`TickThrottler(20, 20 * threshold seconds)`).
-    pub const fn commands() -> Self {
-        Self::new(20, 20 * COMMAND_SPAM_THRESHOLD_SECONDS)
+    /// The command spam throttler (`TickThrottler(20, 20 * threshold seconds)`), where
+    /// `threshold_seconds` is `command-spam-threshold-seconds`.
+    pub const fn commands(threshold_seconds: i32) -> Self {
+        Self::new(20, 20i32.wrapping_mul(threshold_seconds))
     }
 
-    /// The chat spam throttler (`TickThrottler(20, 20 * threshold seconds)`).
-    pub const fn chat() -> Self {
-        Self::new(20, 20 * CHAT_SPAM_THRESHOLD_SECONDS)
+    /// The chat spam throttler (`TickThrottler(20, 20 * threshold seconds)`), where
+    /// `threshold_seconds` is `chat-spam-threshold-seconds`.
+    pub const fn chat(threshold_seconds: i32) -> Self {
+        Self::new(20, 20i32.wrapping_mul(threshold_seconds))
     }
 
     /// Paper's tab-completion spam throttler.
@@ -77,14 +79,14 @@ mod tests {
 
     #[test]
     fn ten_commands_in_a_burst_then_one_per_second() {
-        let mut throttler = TickThrottler::commands();
+        let mut throttler = TickThrottler::commands(COMMAND_SPAM_THRESHOLD_SECONDS);
         for _ in 0..9 {
             assert!(throttler.increment_and_under_threshold());
         }
         // The tenth reaches 200, the threshold.
         assert!(!throttler.increment_and_under_threshold());
 
-        let mut throttler = TickThrottler::commands();
+        let mut throttler = TickThrottler::commands(COMMAND_SPAM_THRESHOLD_SECONDS);
         for _ in 0..9 {
             assert!(throttler.increment_and_under_threshold());
         }
@@ -97,11 +99,35 @@ mod tests {
 
     #[test]
     fn chat_throttle_kicks_after_ten_messages() {
-        let mut throttler = TickThrottler::chat();
+        let mut throttler = TickThrottler::chat(CHAT_SPAM_THRESHOLD_SECONDS);
         for _ in 0..9 {
             assert!(throttler.increment_and_under_threshold());
         }
         assert!(!throttler.increment_and_under_threshold());
+    }
+
+    /// The threshold is 20 × the configured seconds, so the kick point moves with the
+    /// setting; zero and negative seconds disable the throttler (`TickThrottler`).
+    #[test]
+    fn configured_threshold_seconds_scale_the_kick_point() {
+        let mut five = TickThrottler::chat(5);
+        for _ in 0..4 {
+            assert!(five.increment_and_under_threshold());
+        }
+        assert!(!five.increment_and_under_threshold());
+
+        let mut thirty = TickThrottler::commands(30);
+        for _ in 0..29 {
+            assert!(thirty.increment_and_under_threshold());
+        }
+        assert!(!thirty.increment_and_under_threshold());
+
+        for seconds in [0, -3] {
+            let mut off = TickThrottler::chat(seconds);
+            for _ in 0..100 {
+                assert!(off.increment_and_under_threshold());
+            }
+        }
     }
 
     #[test]

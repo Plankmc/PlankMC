@@ -475,6 +475,39 @@ fn senders_with_reduced_chat_get_red_notices() {
 }
 
 #[test]
+fn configured_chat_spam_threshold_kicks() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        let (mut state, storage, rx) = state_full(
+            2,
+            |_| {},
+            info(),
+            |settings| {
+                settings.chat_spam_threshold_seconds = 2;
+                settings.game_version = version;
+            },
+            test_ports(),
+        );
+        let alpha = join_full(&mut state, &storage, &rx, 1, "Alpha");
+        say(&mut state, 1, "one", 0);
+        assert!(
+            !state.players[&1].is_disconnected(),
+            "{version:?}: one message is under the threshold"
+        );
+        say(&mut state, 1, "two", 0);
+        assert!(
+            kicked_with(
+                &alpha,
+                TextComponent::translatable("disconnect.spam", vec![])
+            ),
+            "{version:?}: the configured threshold kicks"
+        );
+    }
+}
+
+#[test]
 fn illegal_characters_and_bad_acknowledgements_kick() {
     let (mut state, storage, rx) = state(2);
     let alpha = join_full(&mut state, &storage, &rx, 1, "Alpha");

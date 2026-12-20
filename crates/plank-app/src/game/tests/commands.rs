@@ -326,6 +326,38 @@ fn command_spam_kicks_non_ops() {
 }
 
 #[test]
+fn configured_command_spam_threshold_kicks() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        let (mut state, storage, rx) = state_full(
+            2,
+            |_| {},
+            info(),
+            |settings| {
+                settings.command_spam_threshold_seconds = 5;
+                settings.game_version = version;
+            },
+            test_ports(),
+        );
+        join(&mut state, &storage, &rx, 1, "Alex");
+        for _ in 0..4 {
+            command(&mut state, 1, "list");
+        }
+        assert!(
+            !state.players[&1].is_disconnected(),
+            "{version:?}: four commands are under the threshold"
+        );
+        command(&mut state, 1, "list");
+        assert!(
+            state.players[&1].is_disconnected(),
+            "{version:?}: the fifth command kicks"
+        );
+    }
+}
+
+#[test]
 fn illegal_characters_disconnect() {
     let (mut state, storage, rx) = state(2);
     join(&mut state, &storage, &rx, 1, "Alex");

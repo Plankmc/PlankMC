@@ -480,10 +480,13 @@ impl ServerState {
                 command: command.to_owned(),
             });
         }
+        let command_spam_threshold_seconds = self.settings.command_spam_threshold_seconds;
         let under = self
             .command_players
             .entry(connection)
-            .or_default()
+            .or_insert_with(|| {
+                super::suggest::PlayerCommandState::new(command_spam_threshold_seconds)
+            })
             .commands
             .increment_and_under_threshold();
         if !under

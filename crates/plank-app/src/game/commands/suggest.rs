@@ -48,18 +48,18 @@ pub struct PlayerCommandState {
     pub has_budget: bool,
 }
 
-impl Default for PlayerCommandState {
-    fn default() -> Self {
+impl PlayerCommandState {
+    /// A fresh state; `command_spam_threshold_seconds` is vanilla's
+    /// `command-spam-threshold-seconds`.
+    pub fn new(command_spam_threshold_seconds: i32) -> Self {
         Self {
-            commands: TickThrottler::commands(),
+            commands: TickThrottler::commands(command_spam_threshold_seconds),
             tab_completions: TickThrottler::tab_completion(),
             request: None,
             has_budget: true,
         }
     }
-}
 
-impl PlayerCommandState {
     /// Queues a request, replacing any older one; returns the request to process now if the
     /// budget allows (vanilla's `request` + `trySchedule`).
     pub fn queue(&mut self, id: i32, command: String) -> Option<(i32, String)> {
@@ -206,7 +206,11 @@ impl ServerState {
         // `Player.canUseGameMasterBlocks`: creative (instabuild) and level 2.
         let command_blocks = player.game_mode() == GameMode::Creative && level >= 2;
         let is_op = self.is_op(uuid);
-        let state = self.command_players.entry(connection).or_default();
+        let command_spam_threshold_seconds = self.settings.command_spam_threshold_seconds;
+        let state = self
+            .command_players
+            .entry(connection)
+            .or_insert_with(|| PlayerCommandState::new(command_spam_threshold_seconds));
         match admit(state, &command, command_blocks, is_op) {
             Admission::Accept => {
                 if let Some((id, command)) = state.queue(id, command) {
@@ -264,6 +268,7 @@ mod tests {
     use plank_types::Vec3;
 
     use super::*;
+    use crate::game::commands::throttle::COMMAND_SPAM_THRESHOLD_SECONDS;
     use crate::game::commands::{CommandRegistry, PermissionSet};
 
     fn source(level: u8) -> CommandSource {
@@ -274,7 +279,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_request_is_answered_once_per_tick() {
-        let mut state = PlayerCommandState::default();
+        let mut state = PlayerCommandState::new(COMMAND_SPAM_THRESHOLD_SECONDS);
         // Budget available: the first request is processed at once.
         assert_eq!(state.queue(1, "/a".into()), Some((1, "/a".into())));
         // No budget left this tick: requests coalesce, the newest wins.
@@ -288,7 +293,7 @@ mod tests {
 
     #[test]
     fn paper_limits() {
-        let mut state = PlayerCommandState::default();
+        let mut state = PlayerCommandState::new(COMMAND_SPAM_THRESHOLD_SECONDS);
         let long = format!("/{}", "a".repeat(300));
         assert_eq!(admit(&mut state, &long, false, false), Admission::Skip);
         assert_eq!(admit(&mut state, &long, true, true), Admission::Kick);
@@ -301,7 +306,7 @@ mod tests {
         );
         assert_eq!(admit(&mut state, "/help", false, false), Admission::Accept);
 
-        let mut spammer = PlayerCommandState::default();
+        let mut spammer = PlayerCommandState::new(COMMAND_SPAM_THRESHOLD_SECONDS);
         for _ in 0..499 {
             assert_eq!(admit(&mut spammer, "/l", false, false), Admission::Accept);
         }

@@ -217,6 +217,7 @@ impl Player {
         spawn: PlayerSpawn,
         now: Instant,
         tick: u64,
+        chat_spam_threshold_seconds: i32,
     ) -> Self {
         let pos = spawn.pos;
         let client_view_distance = request
@@ -325,7 +326,7 @@ impl Player {
             address: request.address,
             skin_parts,
             chat,
-            chat_spam: TickThrottler::chat(),
+            chat_spam: TickThrottler::chat(chat_spam_threshold_seconds),
             packet_limiter: PacketLimiter::default(),
             signed_chat: PlayerChatState::default(),
             // Replaced in `send_join_sequence` once the server view distance is known.

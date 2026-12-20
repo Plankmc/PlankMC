@@ -6,6 +6,11 @@ use plank_types::{Difficulty, GameMode, TextComponent};
 
 use crate::game::light::LightSettings;
 
+/// Vanilla's default `command-spam-threshold-seconds`.
+pub const DEFAULT_COMMAND_SPAM_THRESHOLD_SECONDS: i32 = 10;
+/// Vanilla's default `chat-spam-threshold-seconds`.
+pub const DEFAULT_CHAT_SPAM_THRESHOLD_SECONDS: i32 = 10;
+
 /// Everything the application needs to know about how the server is configured.
 #[derive(Debug, Clone)]
 #[allow(
@@ -77,6 +82,12 @@ pub struct ServerSettings {
     pub broadcast_console_to_ops: bool,
     /// `broadcast-rcon-to-ops` (default true): RCON command feedback reaches ops.
     pub broadcast_rcon_to_ops: bool,
+    /// `command-spam-threshold-seconds` (vanilla default 10): the command spam counter rises
+    /// by 20 per command and its threshold is 20 × this, so a non-operator is kicked at the
+    /// (10 × this)th command of a burst.
+    pub command_spam_threshold_seconds: i32,
+    /// `chat-spam-threshold-seconds` (vanilla default 10): the same for chat messages.
+    pub chat_spam_threshold_seconds: i32,
     /// `spawn-protection` (default 16): the square radius around the world spawn where only
     /// operators may break blocks; 0 or less turns it off, and so does an empty op list.
     pub spawn_protection: i32,
@@ -138,6 +149,8 @@ impl Default for ServerSettings {
             function_permission_level: 2,
             broadcast_console_to_ops: true,
             broadcast_rcon_to_ops: true,
+            command_spam_threshold_seconds: DEFAULT_COMMAND_SPAM_THRESHOLD_SECONDS,
+            chat_spam_threshold_seconds: DEFAULT_CHAT_SPAM_THRESHOLD_SECONDS,
             spawn_protection: 16,
             player_idle_timeout: 0,
             max_chained_neighbor_updates: 1_000_000,

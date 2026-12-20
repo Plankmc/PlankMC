@@ -250,6 +250,8 @@ impl LaunchConfig {
             function_permission_level: props.function_permission_level,
             broadcast_console_to_ops: props.broadcast_console_to_ops,
             broadcast_rcon_to_ops: props.broadcast_rcon_to_ops,
+            command_spam_threshold_seconds: props.command_spam_threshold_seconds,
+            chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
             spawn_protection: props.spawn_protection,
             player_idle_timeout: props.player_idle_timeout,
             max_chained_neighbor_updates: props.max_chained_neighbor_updates,
