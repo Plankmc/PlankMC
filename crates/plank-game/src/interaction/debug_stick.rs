@@ -16,10 +16,9 @@ use plank_items::ItemStack;
 use plank_items::components::nbt::DebugStickState;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::registry::{Blocks, Ref};
-use plank_types::{BlockPos, GameMode};
+use plank_types::BlockPos;
 
 use crate::blocks::families::state;
-use crate::interaction::rules::can_use_game_master_blocks;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
 
@@ -71,28 +70,44 @@ fn select_property<'a>(
     let index = current.and_then(|name| properties.iter().position(|p| p.name == name));
     match (index, backward) {
         (Some(index), false) => properties[(index + 1) % properties.len()],
-        (Some(0), true) => properties[properties.len() - 1],
+        (Some(0) | None, true) => properties[properties.len() - 1],
         (Some(index), true) => properties[index - 1],
         (None, false) => properties[0],
-        (None, true) => properties[properties.len() - 1],
     }
 }
 
-/// `DebugStickItem.handleInteraction`: with `cycle`, set the selected property of the
-/// block at `pos` to its next value; otherwise select the next property of the block and
-/// store it on `stack`. `backward` is the sneak key.
+/// One debug stick interaction.
+#[derive(Debug, Clone, Copy)]
+pub struct Click {
+    /// The clicked block.
+    pub pos: BlockPos,
+    /// Its state.
+    pub state: u16,
+    /// Set the selected property's value (a right-click) instead of selecting the next
+    /// property (a left-click).
+    pub cycle: bool,
+    /// `isSecondaryUseActive`: the sneak key walks the lists backwards.
+    pub backward: bool,
+}
+
+/// `DebugStickItem.handleInteraction`: with `click.cycle`, set the selected property of
+/// the clicked block to its next value; otherwise select the next property of the block
+/// and store it on `stack`. `may_use_game_master_blocks` is the player's
+/// `canUseGameMasterBlocks`.
 pub fn handle_interaction(
     world: &mut dyn BlockWorld,
     stack: &mut ItemStack,
-    state: u16,
-    pos: BlockPos,
-    cycle: bool,
-    backward: bool,
-    mode: GameMode,
-    op_level: u8,
+    click: Click,
+    may_use_game_master_blocks: bool,
 ) -> Interaction {
+    let Click {
+        pos,
+        state,
+        cycle,
+        backward,
+    } = click;
     let none = Interaction::default();
-    if !can_use_game_master_blocks(mode, op_level) {
+    if !may_use_game_master_blocks {
         return none;
     }
     let Some(block) = state::block(state) else {

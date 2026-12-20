@@ -326,6 +326,15 @@ mod tests {
         use_without_item(world, &mut context, state, hit).unwrap()
     }
 
+    /// An overlay message reply.
+    fn message(key: &'static str) -> UseReply {
+        UseReply::Message {
+            key,
+            args: Vec::new(),
+            overlay: true,
+        }
+    }
+
     #[test]
     fn bed_spawn_then_sleep_refused() {
         let mut world = MemoryWorld::new();
@@ -351,11 +360,7 @@ mod tests {
                     pos: BlockPos::new(0, 0, 1),
                     anchor: false
                 },
-                UseReply::Message {
-                    key: "block.minecraft.bed.no_sleep",
-                    args: Vec::new(),
-                    overlay: true
-                }
+                message("block.minecraft.bed.no_sleep")
             ]
         );
         // Night: the spawn, then the sleep.
@@ -380,25 +385,14 @@ mod tests {
         let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), Vec3::new(5.0, 0.0, 0.5));
         assert_eq!(
             outcome.replies,
-            [UseReply::Message {
-                key: "block.minecraft.bed.too_far_away",
-                args: Vec::new(),
-                overlay: true
-            }]
+            [message("block.minecraft.bed.too_far_away")]
         );
         world.put(
             BlockPos::new(0, 1, 0),
             plank_data::blocks::default_state("minecraft:stone").unwrap(),
         );
         let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), near);
-        assert_eq!(
-            outcome.replies,
-            [UseReply::Message {
-                key: "block.minecraft.bed.obstructed",
-                args: Vec::new(),
-                overlay: true
-            }]
-        );
+        assert_eq!(outcome.replies, [message("block.minecraft.bed.obstructed")]);
         // M12: in the nether (and the end) the bed explodes, occupied or not, at any distance:
         // both parts go, and nothing sets the spawn.
         world.put(BlockPos::new(0, 1, 0), 0);

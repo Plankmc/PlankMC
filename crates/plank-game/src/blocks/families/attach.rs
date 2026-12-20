@@ -268,7 +268,9 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
 }
 
 /// `updateShape` of the attachment families: the block is removed when the support on its
-/// attachment side cannot hold it any more.
+/// attachment side cannot hold it any more. A wall hanging sign never is: its
+/// `updateShape` consults `canSurvive`, which `WallHangingSignBlock` does not override
+/// (always true), so the attachment rule is a placement check only.
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     let state = update.state;
     let direction = update.direction;
@@ -283,10 +285,6 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | Family::CoralWallFan
         | Family::Ladder => facing.map(Direction::opposite) == Some(direction),
         Family::CeilingHangingSign | Family::Hanging { .. } => direction == Direction::Up,
-        // `WallHangingSignBlock.updateShape` consults `canSurvive`, which the class does
-        // not override (always true): the attachment rule is a placement check only, so a
-        // sign whose support goes stays.
-        Family::WallHangingSign => false,
         Family::FaceAttached { .. } => {
             face_connected(state).map(Direction::opposite) == Some(direction)
         }

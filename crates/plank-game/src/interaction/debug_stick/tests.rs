@@ -6,6 +6,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, GameMode};
 
 use super::*;
+use crate::interaction::rules::can_use_game_master_blocks;
 use crate::world::memory::MemoryWorld;
 
 const POS: BlockPos = BlockPos::new(0, 64, 0);
@@ -47,12 +48,13 @@ fn select_then_cycle_properties() {
     let done = handle_interaction(
         &mut world,
         &mut stick,
-        stairs,
-        POS,
-        false,
-        false,
-        GameMode::Survival,
-        2,
+        Click {
+            pos: POS,
+            state: stairs,
+            cycle: false,
+            backward: false,
+        },
+        can_use_game_master_blocks(GameMode::Survival, 2),
     );
     assert_eq!(done, Interaction::default());
     assert_eq!(stored(&stick), None);
@@ -60,12 +62,13 @@ fn select_then_cycle_properties() {
     let done = handle_interaction(
         &mut world,
         &mut stick,
-        stairs,
-        POS,
-        false,
-        false,
-        GameMode::Creative,
-        2,
+        Click {
+            pos: POS,
+            state: stairs,
+            cycle: false,
+            backward: false,
+        },
+        can_use_game_master_blocks(GameMode::Creative, 2),
     );
     assert!(done.handled);
     assert_eq!(message(&done), Some((SELECT, vec!["facing", "north"])));
@@ -77,24 +80,26 @@ fn select_then_cycle_properties() {
     let done = handle_interaction(
         &mut world,
         &mut stick,
-        stairs,
-        POS,
-        false,
-        false,
-        GameMode::Creative,
-        2,
+        Click {
+            pos: POS,
+            state: stairs,
+            cycle: false,
+            backward: false,
+        },
+        can_use_game_master_blocks(GameMode::Creative, 2),
     );
     assert_eq!(message(&done), Some((SELECT, vec!["half", "bottom"])));
     // Cycle half: bottom goes to top (the values are top, bottom).
     let done = handle_interaction(
         &mut world,
         &mut stick,
-        stairs,
-        POS,
-        true,
-        false,
-        GameMode::Creative,
-        2,
+        Click {
+            pos: POS,
+            state: stairs,
+            cycle: true,
+            backward: false,
+        },
+        can_use_game_master_blocks(GameMode::Creative, 2),
     );
     assert!(done.handled);
     assert_eq!(message(&done), Some((UPDATE, vec!["half", "top"])));
@@ -104,24 +109,26 @@ fn select_then_cycle_properties() {
     let done = handle_interaction(
         &mut world,
         &mut stick,
-        current,
-        POS,
-        false,
-        true,
-        GameMode::Creative,
-        2,
+        Click {
+            pos: POS,
+            state: current,
+            cycle: false,
+            backward: true,
+        },
+        can_use_game_master_blocks(GameMode::Creative, 2),
     );
     assert_eq!(message(&done), Some((SELECT, vec!["facing", "north"])));
     let current = world.state(POS);
     let done = handle_interaction(
         &mut world,
         &mut stick,
-        current,
-        POS,
-        true,
-        true,
-        GameMode::Creative,
-        2,
+        Click {
+            pos: POS,
+            state: current,
+            cycle: true,
+            backward: true,
+        },
+        can_use_game_master_blocks(GameMode::Creative, 2),
     );
     assert_eq!(message(&done), Some((UPDATE, vec!["facing", "east"])));
     assert_eq!(state::get(world.state(POS), "facing"), Some("east"));
@@ -138,12 +145,13 @@ fn empty_properties_and_missing_component() {
     let done = handle_interaction(
         &mut world,
         &mut stick,
-        stone,
-        POS,
-        true,
-        false,
-        GameMode::Creative,
-        2,
+        Click {
+            pos: POS,
+            state: stone,
+            cycle: true,
+            backward: false,
+        },
+        can_use_game_master_blocks(GameMode::Creative, 2),
     );
     assert!(!done.handled);
     assert_eq!(message(&done), Some((EMPTY, vec!["minecraft:stone"])));
@@ -152,12 +160,13 @@ fn empty_properties_and_missing_component() {
     let done = handle_interaction(
         &mut world,
         &mut bare,
-        block_state("oak_stairs"),
-        POS,
-        false,
-        false,
-        GameMode::Creative,
-        2,
+        Click {
+            pos: POS,
+            state: block_state("oak_stairs"),
+            cycle: false,
+            backward: false,
+        },
+        can_use_game_master_blocks(GameMode::Creative, 2),
     );
     assert_eq!(done, Interaction::default());
 }

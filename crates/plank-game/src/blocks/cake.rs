@@ -81,10 +81,7 @@ pub fn use_item_on(
                 block_center(hit.pos),
                 &GameEventContext::of(EntityRef::Player(player)),
             );
-            world
-                .context()
-                .award
-                .award(player, StatKind::Used, &item, 1);
+            world.context().award.award(player, StatKind::Used, item, 1);
             return Some(UseOutcome::of(SUCCESS));
         }
         return Some(UseOutcome::of(InteractionResult::TryWithEmptyHand));

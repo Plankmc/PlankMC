@@ -382,12 +382,13 @@ fn m9b_item_use_on(
         let done = super::debug_stick::handle_interaction(
             world,
             stack,
-            state,
-            hit.pos,
-            true,
-            placer.secondary_use,
-            placer.mode,
-            placer.op_level,
+            super::debug_stick::Click {
+                pos: hit.pos,
+                state,
+                cycle: true,
+                backward: placer.secondary_use,
+            },
+            super::rules::can_use_game_master_blocks(placer.mode, placer.op_level),
         );
         return Some(UseOutcome {
             result: if done.handled {
@@ -396,16 +397,14 @@ fn m9b_item_use_on(
             } else {
                 InteractionResult::Fail
             },
-            replies: done
-                .message
-                .map(|(key, args)| {
-                    vec![UseReply::Message {
-                        key,
-                        args,
-                        overlay: true,
-                    }]
-                })
-                .unwrap_or_default(),
+            replies: match done.message {
+                Some((key, args)) => vec![UseReply::Message {
+                    key,
+                    args,
+                    overlay: true,
+                }],
+                None => Vec::new(),
+            },
         });
     }
     match stack.item().name() {
@@ -1842,10 +1841,20 @@ mod tests {
                 .any(|line| line == "award:7:Used:minecraft:shears:1"),
             "{log:?}"
         );
+    }
 
-        // A side click faces the carved pumpkin that way; the seeds leave that face.
+    /// Shears on a pumpkin's side face make the carved pumpkin face that way, and the
+    /// seeds leave that face.
+    #[test]
+    fn shears_carve_a_pumpkin_from_a_side() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
         world.put(pos, s("pumpkin"));
-        world.context().events.drain();
+        let mut stack = item("minecraft:shears", 1);
+        let who = Placer {
+            yaw: 0.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
         let hit = Hit {
             pos,
             face: Direction::East,
@@ -1867,7 +1876,7 @@ mod tests {
             world.state(pos),
             sw("carved_pumpkin", &[("facing", "east")])
         );
-        assert_eq!(stack.damage(), 2);
+        assert_eq!(stack.damage(), 1);
         let seed_at = world
             .context()
             .events

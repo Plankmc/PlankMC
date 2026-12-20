@@ -486,24 +486,8 @@ pub fn destroy_block(
     if block_action_restricted(digger.mode, digger.main_hand, world.as_dyn(), pos) {
         return false;
     }
-    // `DebugStickItem.canDestroyBlock`: the stick never breaks a block; a left-click
-    // selects the block's next property instead (and may change the held stack).
     if digger.main_hand.item().name() == "minecraft:debug_stick" {
-        let mut stack = digger.main_hand.clone();
-        let done = super::debug_stick::handle_interaction(
-            world,
-            &mut stack,
-            state,
-            pos,
-            false,
-            digger.secondary_use,
-            digger.mode,
-            digger.op_level,
-        );
-        if stack != *digger.main_hand {
-            out.held_item = Some(stack);
-        }
-        out.message = done.message;
+        debug_stick_destroy(world, digger, state, pos, out);
         return false;
     }
     if !can_destroy_block(digger.main_hand, digger.mode) {
@@ -593,6 +577,33 @@ pub fn destroy_block(
     }
     out.broke = changed;
     true
+}
+
+/// `DebugStickItem.canDestroyBlock`: the stick never breaks a block; a left-click selects
+/// the block's next property instead (and may change the held stack).
+fn debug_stick_destroy(
+    world: &mut dyn BlockWorld,
+    digger: &Digger<'_>,
+    state: u16,
+    pos: BlockPos,
+    out: &mut DigOutcome,
+) {
+    let mut stack = digger.main_hand.clone();
+    let done = super::debug_stick::handle_interaction(
+        world,
+        &mut stack,
+        super::debug_stick::Click {
+            pos,
+            state,
+            cycle: false,
+            backward: digger.secondary_use,
+        },
+        can_use_game_master_blocks(digger.mode, digger.op_level),
+    );
+    if stack != *digger.main_hand {
+        out.held_item = Some(stack);
+    }
+    out.message = done.message;
 }
 
 /// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first;

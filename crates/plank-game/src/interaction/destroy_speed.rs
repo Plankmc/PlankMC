@@ -40,6 +40,7 @@ impl MiningAttributes {
     /// This map plus what the held stack's Efficiency enchantment adds (its attribute
     /// effect: `level² + 1` to `mining_efficiency`). The map's other values are the
     /// player's live attributes, which `/attribute` writes.
+    #[must_use]
     pub fn with_tool_enchantments(mut self, tool: &ItemStack) -> Self {
         let level = plank_items::registry::id_of("minecraft:enchantment", "minecraft:efficiency")
             .map_or(0, |id| crate::loot::eval::enchantment_level(tool, id));
