@@ -630,15 +630,44 @@ fn headless_piston_base(
 // Entities
 // =============================================================================================
 
+/// What an explosion's source is, as the wind rules see it: `EntityTypes.WIND_CHARGE` or
+/// `EntityTypes.BREEZE_WIND_CHARGE` (`canTriggerBlocks` tests the breeze one,
+/// `shouldAffectBlocklikeEntities` both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindSource {
+    /// No wind charge (any other entity, or none).
+    Other,
+    /// A thrown or summoned wind charge.
+    WindCharge,
+    /// A breeze's wind charge.
+    BreezeWindCharge,
+}
+
+/// The [`WindSource`] of an explosion's source entity.
+pub fn wind_source(world: &dyn BlockWorld, source: Option<EntityRef>) -> WindSource {
+    let Some(EntityRef::Stored(id)) = source else {
+        return WindSource::Other;
+    };
+    match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Projectile(projectile)) => match &projectile.kind {
+            ProjectileKind::WindCharge(charge) if charge.breeze => WindSource::BreezeWindCharge,
+            ProjectileKind::WindCharge(_) => WindSource::WindCharge,
+            _ => WindSource::Other,
+        },
+        _ => WindSource::Other,
+    }
+}
+
 /// `ServerExplosion.shouldAffectBlocklikeEntities`: with `mob_griefing`, every explosion but a
 /// wind charge's (the TRIGGER interaction); without, only the destroying interactions.
-pub fn affects_blocklike_entities(rules: &Rules, interaction: BlockInteraction) -> bool {
-    let not_wind = interaction != BlockInteraction::TriggerBlock;
+pub fn affects_blocklike_entities(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
+    let rules = &world.context_ref().rules;
+    let not_wind = params.interaction != BlockInteraction::TriggerBlock;
     if rules.mob_griefing {
         not_wind
     } else {
         matches!(
-            interaction,
+            params.interaction,
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
         ) && not_wind
     }
@@ -695,7 +724,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         f64::from(floor(c.y + reach + 1.0)),
         f64::from(floor(c.z + reach + 1.0)),
     ];
-    let blocklike = affects_blocklike_entities(&world.context_ref().rules, params.interaction);
+    let blocklike = affects_blocklike_entities(world.as_dyn(), params);
     let entities = &world.context_ref().entities;
     let source = params.source.map(EntityRef::id);
     let mut out = Vec::new();
