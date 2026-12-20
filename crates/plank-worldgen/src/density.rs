@@ -752,6 +752,16 @@ impl NoiseRouter {
             .map(|sampler| sample_uncached(sampler, pos, DensityContext::EMPTY))
     }
 
+    /// Whether the router's `erosion` output is the Y-independent end islands function:
+    /// sampling it once at a chunk-derived column gives the value at every Y of that
+    /// column. Any other router (another dimension's erosion, a missing output) keeps
+    /// the per-cell sampling.
+    pub(crate) fn erosion_is_end_islands(&self) -> bool {
+        self.fields
+            .get("erosion")
+            .is_some_and(|sampler| sampler.is_end_islands_erosion())
+    }
+
     /// Samples one named density-function definition.
     pub fn sample_density(&self, name: &str, pos: DensityPos) -> Option<f32> {
         self.densities
@@ -2586,6 +2596,33 @@ mod aquifer_reference {
                 }
             }
             assert_eq!([first, second, third, fourth], nearest, "round {round}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod erosion_islands_tests {
+    use super::*;
+    use plank_data::{GameVersion, game_data};
+
+    /// The End biome fill may sample `erosion` once per chunk only for the end router:
+    /// its erosion is the Y-independent islands function in both versions, and the
+    /// overworld and nether erosions are not.
+    #[test]
+    fn end_erosion_is_the_y_independent_islands_function() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let end = DensityCompiler::new(1_234_567)
+                    .compile_settings("minecraft:end")
+                    .unwrap();
+                assert!(end.router().erosion_is_end_islands(), "{version}");
+                for id in ["minecraft:overworld", "minecraft:nether"] {
+                    let other = DensityCompiler::new(1_234_567)
+                        .compile_settings(id)
+                        .unwrap();
+                    assert!(!other.router().erosion_is_end_islands(), "{version} {id}");
+                }
+            });
         }
     }
 }
