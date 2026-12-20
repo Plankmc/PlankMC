@@ -46,6 +46,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// Flush the writer buffer early once it grows past this size.
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
+/// Capacity the writer buffer keeps between bursts: its initial size. A join burst appends
+/// hundreds of KiB before the soft limit flushes, so the buffer grows several times over;
+/// once the traffic is small again the excess is given back instead of staying allocated
+/// for the connection's life.
+const WRITE_BUFFER_RETAINED_CAPACITY: usize = 64 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
 /// Packets one connection may have waiting between its reader and the game. When the queue
@@ -1686,7 +1691,15 @@ async fn flush_writer<W: AsyncWrite + Unpin>(
         cipher.encrypt(buffer);
     }
     writer.write_all(buffer).await?;
+    let flushed = buffer.len();
     buffer.clear();
+    // Capacity is kept while it is being used: a burst flushes large buffers, and
+    // shrinking after those would only realloc and copy the same space back on the next
+    // packets. A flush that fits the retained capacity means the burst is over, so the
+    // excess (the join-burst growth) is returned here.
+    if flushed <= WRITE_BUFFER_RETAINED_CAPACITY {
+        buffer.shrink_to(WRITE_BUFFER_RETAINED_CAPACITY);
+    }
     Ok(())
 }
 
@@ -1990,5 +2003,96 @@ mod tests {
         task.await.unwrap();
         drain.await.unwrap();
         assert_eq!(pending.load(Ordering::Relaxed), 0);
+    }
+
+    /// A join-sized burst keeps every byte and its order through the writer, and the capacity
+    /// it grew to is given back once the traffic is small again.
+    #[tokio::test]
+    async fn a_join_burst_keeps_its_bytes_but_not_its_capacity() {
+        use plank_protocol::Encode as _;
+        use plank_protocol::types::VarInt;
+
+        let version = plank_data::GameVersion::parse(plank_data::version::NAME).expect("version");
+        let adapter = VersionAdapter::explicit(version, version);
+        let encoder = FrameEncoder::new();
+        let (mut writer, mut reader) = duplex(16 * 1024 * 1024);
+        let mut buffer = Vec::with_capacity(WRITE_BUFFER_RETAINED_CAPACITY);
+        let mut cipher = None;
+        let dropped = AtomicU64::new(0);
+
+        // An id the canonical play table does not know: the identity adapter forwards it
+        // untouched, so the writer frames it like any opaque packet.
+        let packet = |size: usize| {
+            let mut bytes = Vec::with_capacity(size + 2);
+            VarInt(9999).encode(&mut bytes).expect("id");
+            bytes.extend((0..size).map(|i| u8::try_from(i % 251).expect("mod 251 fits u8")));
+            Outbound::Packet(Bytes::from(bytes))
+        };
+        let mut expected = Vec::new();
+        // Six 100 KiB packets: the buffer passes the soft limit twice and grows to 512 KiB,
+        // the size a 473-chunk join leaves behind.
+        for _ in 0..6 {
+            let message = packet(100 * 1024);
+            if let Outbound::Packet(bytes) = &message {
+                encoder.encode(bytes, &mut expected).expect("frame");
+            }
+            assert!(
+                write_message(
+                    message,
+                    &mut writer,
+                    &encoder,
+                    &mut buffer,
+                    &mut cipher,
+                    &adapter,
+                    &dropped,
+                )
+                .await
+            );
+        }
+        assert!(
+            buffer.capacity() > WRITE_BUFFER_RETAINED_CAPACITY,
+            "the burst grew the buffer past the retained capacity: {}",
+            buffer.capacity()
+        );
+        // The traffic after the burst is small again: one keep-alive-sized packet, flushed.
+        let message = packet(64);
+        if let Outbound::Packet(bytes) = &message {
+            encoder.encode(bytes, &mut expected).expect("frame");
+        }
+        assert!(
+            write_message(
+                message,
+                &mut writer,
+                &encoder,
+                &mut buffer,
+                &mut cipher,
+                &adapter,
+                &dropped,
+            )
+            .await
+        );
+        assert!(
+            write_message(
+                Outbound::Flush,
+                &mut writer,
+                &encoder,
+                &mut buffer,
+                &mut cipher,
+                &adapter,
+                &dropped,
+            )
+            .await
+        );
+        assert!(
+            buffer.capacity() <= WRITE_BUFFER_RETAINED_CAPACITY,
+            "the burst's capacity outlived the burst: {}",
+            buffer.capacity()
+        );
+        let mut written = vec![0u8; expected.len()];
+        reader.read_exact(&mut written).await.expect("read");
+        assert_eq!(
+            written, expected,
+            "packet bytes and their order are unchanged"
+        );
     }
 }
