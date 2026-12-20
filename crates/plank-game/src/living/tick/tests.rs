@@ -243,6 +243,31 @@ fn suffocation_eye_box() {
     assert!(rig.hurts(1).is_empty());
 }
 
+/// `Entity.isInWall` probes with 0.8 × the entity's current width, so a wider (scaled)
+/// player suffocates where the normal-width probe misses.
+#[test]
+fn the_suffocation_probe_uses_the_scaled_width() {
+    let feet = Vec3::new(0.55, 0.0, 0.5);
+    let mut rig = Rig::new(feet);
+    // Twice the normal width: the 0.96-wide probe reaches the wall at x = 1.
+    rig.input.bounding_box = [
+        feet.x - 0.6,
+        feet.y,
+        feet.z - 0.6,
+        feet.x + 0.6,
+        feet.y + 1.8,
+        feet.z + 0.6,
+    ];
+    rig.world
+        .put(BlockPos::new(1, 1, 0), state_of("minecraft:sand"));
+    assert_eq!(rig.hurts(1).len(), 1);
+    // The normal width does not reach it.
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(1, 1, 0), state_of("minecraft:sand"));
+    assert!(rig.hurts(1).is_empty());
+}
+
 #[test]
 fn air_and_drowning_cadence() {
     let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
