@@ -109,38 +109,52 @@ fn exit_centres(cell: BlockPos, first: Exit, second: Exit) -> (Vec3, Vec3) {
 /// `OldMinecartBehavior.getPosOffs`: [`get_pos`] moved `offs` along the horizontal track
 /// direction, without the y adjustment (a slope sits at its rail's y+1).
 pub fn get_pos_offs(world: &dyn BlockWorld, pos: Vec3, offs: f64) -> Option<Vec3> {
-    let (mut x, z) = (pos.x, pos.z);
-    let mut y;
     let cell = floor_pos(pos);
-    let mut yt = cell.y;
-    let xt = cell.x;
-    let zt = cell.z;
-    if is_rail(world.state(BlockPos::new(xt, yt - 1, zt))) {
-        yt -= 1;
+    let mut base_y = cell.y;
+    if is_rail(world.state(BlockPos::new(cell.x, base_y - 1, cell.z))) {
+        base_y -= 1;
     }
-    let state = world.state(BlockPos::new(xt, yt, zt));
-    if !is_rail(state) {
+    let cell_state = world.state(BlockPos::new(cell.x, base_y, cell.z));
+    if !is_rail(cell_state) {
         return None;
     }
-    let rail_shape = shape(state);
-    y = f64::from(yt);
-    if rail_shape.is_slope() {
-        y += 1.0;
+    let found_shape = shape(cell_state);
+    // A slope's lookup starts one block above its rail cell.
+    let mut height = f64::from(base_y);
+    if found_shape.is_slope() {
+        height += 1.0;
     }
-    let (exit0, exit1) = exits(rail_shape);
-    let mut x_d = f64::from(exit1.0 - exit0.0);
-    let mut z_d = f64::from(exit1.2 - exit0.2);
-    let dd = (x_d * x_d + z_d * z_d).sqrt();
-    x_d /= dd;
-    z_d /= dd;
-    x += x_d * offs;
-    let z = z + z_d * offs;
-    if exit0.1 != 0 && floor(x) - xt == exit0.0 && floor(z) - zt == exit0.2 {
-        y += f64::from(exit0.1);
-    } else if exit1.1 != 0 && floor(x) - xt == exit1.0 && floor(z) - zt == exit1.2 {
-        y += f64::from(exit1.1);
+    let (first_exit, second_exit) = exits(found_shape);
+    let (along_x, along_z) = track_direction(first_exit, second_exit);
+    let moved_x = pos.x + along_x * offs;
+    let moved_z = pos.z + along_z * offs;
+    // The first exit's height test runs before the second's.
+    if let Some(drop) = exit_height_drop(first_exit, moved_x, moved_z, cell) {
+        height += drop;
+    } else if let Some(drop) = exit_height_drop(second_exit, moved_x, moved_z, cell) {
+        height += drop;
     }
-    get_pos(world, Vec3::new(x, y, z))
+    get_pos(world, Vec3::new(moved_x, height, moved_z))
+}
+
+/// The unit horizontal direction from a rail's first exit to its second: the exit
+/// difference divided by its length, x first and then z.
+fn track_direction(first: Exit, second: Exit) -> (f64, f64) {
+    let span_x = f64::from(second.0 - first.0);
+    let span_z = f64::from(second.2 - first.2);
+    let span = (span_x * span_x + span_z * span_z).sqrt();
+    (span_x / span, span_z / span)
+}
+
+/// The height change of `exit` when the moved position lands in the exit's cell: the
+/// exit's own height offset, or nothing when the exit is level or the position is
+/// elsewhere.
+fn exit_height_drop(exit: Exit, moved_x: f64, moved_z: f64, cell: BlockPos) -> Option<f64> {
+    if exit.1 != 0 && floor(moved_x) - cell.x == exit.0 && floor(moved_z) - cell.z == exit.2 {
+        Some(f64::from(exit.1))
+    } else {
+        None
+    }
 }
 
 /// `Mth.floor` of a coordinate, as an `i32` (saturating like the Java cast).
