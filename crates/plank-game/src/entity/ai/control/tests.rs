@@ -396,6 +396,21 @@ fn smooth_swimming_out_of_water_slows_by_the_turn_left() {
 }
 
 #[test]
+fn smooth_swimming_tiny_distance_only_zeroes_the_forward_input() {
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    let mut moves = MoveControl::default();
+    // A wanted spot a hair away: the forward input is zeroed and nothing else is set.
+    moves.set_wanted_position(0.5 + 1.0e-7, 64.0, 0.5, 1.0);
+    let out = smooth_control().step(&mut moves, &smooth_input(pos, true), false);
+    assert_eq!(out.zza, Some(0.0));
+    assert_eq!(out.yaw, None);
+    assert_eq!(out.pitch, None);
+    assert_eq!(out.speed, None);
+    assert_eq!(out.yya, None);
+    assert_eq!(out.xxa, None);
+}
+
+#[test]
 fn smooth_swimming_tick_writes_the_mob() {
     let mut h = Harness::new("minecraft:tadpole", Vec3::new(0.5, 64.0, 0.5));
     h.run(|cx| {

@@ -235,6 +235,89 @@ fn tempt_walks_to_the_player_and_stops_close() {
     assert_eq!(h.nav.requests.last(), Some(&NavRequest::Stop));
 }
 
+/// `can_continue` with the real player port (the harness runs on a no-players port, which
+/// never reports a pose, so the scare branch cannot be reached through it).
+fn tempt_continue(
+    h: &mut Harness,
+    goal: &mut TemptGoal,
+    port: &mut crate::world::memory::MemoryPlayers,
+) -> bool {
+    let mut mob = crate::entity::mob::MobCtx {
+        world: &mut h.world,
+        players: port,
+        id: h.id,
+    };
+    let mut cx = crate::entity::ai::AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    goal.can_continue(&mut cx)
+}
+
+#[test]
+fn tempt_scare_reacts_to_a_close_player_who_moved_or_turned() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let cow = crate::entity::types::type_id("minecraft:cow").expect("cow");
+    let mut goal = TemptGoal::new(1.25, cow, true);
+    let mut facts = crate::world::PlayerFacts::standing(100, Vec3::new(2.5, 64.0, 0.5));
+    facts.hands[0] = item("wheat");
+    let mut port = crate::world::memory::MemoryPlayers::new();
+    port.add(facts.clone());
+    h.world.add_player(facts);
+    goal.player = Some(EntityRef::Player(100));
+    // Close, and the remembered spot is elsewhere: scared off, and the remembered
+    // rotation is left alone (the scare exit comes before the rotation update).
+    goal.player_pos = Vec3::new(10.5, 64.0, 0.5);
+    goal.player_rot = (1.0, 2.0);
+    assert!(!tempt_continue(&mut h, &mut goal, &mut port));
+    assert_eq!(goal.player_rot, (1.0, 2.0));
+    assert_eq!(goal.player_pos, Vec3::new(10.5, 64.0, 0.5));
+    // Close, same spot, but the player turned: also scared off before any update.
+    goal.player_pos = Vec3::new(2.5, 64.0, 0.5);
+    goal.player_rot = (0.0, 0.0);
+    port.get_mut(100).expect("player").yaw = 30.0;
+    assert!(!tempt_continue(&mut h, &mut goal, &mut port));
+    assert_eq!(goal.player_rot, (0.0, 0.0));
+    assert_eq!(goal.player_pos, Vec3::new(2.5, 64.0, 0.5));
+    // Close, same spot, same look: falls through to the use check, which finds the
+    // wheat holder, and the rotation is refreshed.
+    port.get_mut(100).expect("player").yaw = 0.0;
+    assert!(tempt_continue(&mut h, &mut goal, &mut port));
+    assert_eq!(goal.player_rot, (0.0, 0.0));
+    // Six blocks or more away the spot is refreshed instead of scaring, even after a
+    // jump; the use check then still finds the holder within tempt range.
+    let far = Vec3::new(7.5, 64.0, 0.5);
+    port.get_mut(100).expect("player").facts.feet = far;
+    let mut world_facts = crate::world::PlayerFacts::standing(100, far);
+    world_facts.hands[0] = item("wheat");
+    h.world.set_players(vec![world_facts]);
+    goal.player_rot = (30.0, 0.0);
+    assert!(tempt_continue(&mut h, &mut goal, &mut port));
+    assert_eq!(goal.player_pos, far);
+    assert_eq!(goal.player_rot, (0.0, 0.0));
+}
+
+#[test]
+fn follow_parent_rejects_an_adult_closer_than_three_blocks() {
+    let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+    let me = h.id;
+    let mut goal = FollowParentGoal::new(1.25);
+    add_mob(&mut h, "cow", Vec3::new(2.5, 64.0, 0.5));
+    crate::entity::mob::breeding::set_age_of(
+        h.world.context().entities.get_mut(me).expect("me"),
+        -24000,
+    );
+    assert!(
+        !h.run(|cx| goal.can_use(cx)),
+        "two blocks away is too close"
+    );
+    assert_eq!(goal.parent, None);
+}
+
 #[test]
 fn follow_parent_follows_the_nearest_adult_from_three_blocks() {
     let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
