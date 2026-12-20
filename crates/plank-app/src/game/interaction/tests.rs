@@ -730,3 +730,44 @@ fn survival_ore_break_pairs_the_drop_then_the_orbs_before_the_block_update() {
         .collect();
     assert_eq!(resent, paired, "{interesting:?}");
 }
+
+/// The digging eye point follows the pose: a crouching player's eyes are at the
+/// crouching height, not the standing one, and the submerged-mining check reads them.
+#[test]
+fn the_digging_eye_point_follows_the_crouching_pose() {
+    let (mut state, _storage, _channel, _recorder, _target) = setup(|_| {});
+    let feet = state.players[&1].pos();
+    // Water one block above the feet, at a height between the two eye points: the
+    // standing eyes are above its surface, the crouching eyes below it.
+    #[allow(clippy::cast_possible_truncation)]
+    let above = BlockPos::new(
+        feet.x.floor() as i32,
+        feet.y.floor() as i32 + 1,
+        feet.z.floor() as i32,
+    );
+    let water = plank_data::blocks::block("minecraft:water")
+        .unwrap()
+        .state_with(&[("level", "5")])
+        .unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(above, water, UpdateFlags::ALL)
+    );
+    let stack = plank_items::ItemStack::EMPTY;
+    let standing = state.digger_of(1, &stack).unwrap();
+    assert!(!standing.conditions.eyes_in_water);
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::PlayerInput(play::PlayerInput {
+                flags: play::input_flags::SHIFT,
+            }),
+        },
+        Instant::now(),
+    );
+    state.tick(Instant::now());
+    let crouching = state.digger_of(1, &stack).unwrap();
+    assert!(crouching.eyes.y < standing.eyes.y);
+    assert!(crouching.conditions.eyes_in_water);
+}

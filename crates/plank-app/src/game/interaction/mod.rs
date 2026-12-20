@@ -28,7 +28,7 @@ use plank_game::interaction::destroy_speed::{DigConditions, MiningAttributes};
 use plank_game::interaction::dig::{DigState, Digger, lag_compensation_tick};
 use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{
-    DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, SpawnProtection, eyes_in_water,
+    DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection, eyes_in_water,
 };
 use plank_game::inventory::durability::{Durability, hurt_and_break};
 use plank_game::loot::DropRandom;
@@ -552,8 +552,8 @@ impl ServerState {
     ) -> Option<Digger<'a>> {
         let player = self.players.get(&connection)?;
         let feet = player.pos();
-        // Eye height of a standing player; crouching and swimming poses are not tracked here.
-        let eyes = Vec3::new(feet.x, feet.y + STANDING_EYE_HEIGHT, feet.z);
+        // `getEyePosition`: the pose's eye height (crouching, swimming, ...).
+        let eyes = Vec3::new(feet.x, feet.y + player.eye_height(), feet.z);
         let uuid = player.uuid();
         let spawn_point = self.world.level_state.spawn();
         let spawn = spawn_point.pos;
