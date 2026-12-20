@@ -371,29 +371,32 @@ impl VaultSharedData {
     pub fn update_connected_players_within_range(
         &mut self,
         world: &dyn BlockWorld,
-        pos: BlockPos,
-        server: &VaultServerData,
+        vault_pos: BlockPos,
+        reward_record: &VaultServerData,
         _config: &VaultConfig,
-        limit: f64,
+        reach: f64,
     ) {
-        let range = limit * limit;
-        let current: Vec<u128> = world
-            .players()
-            .iter()
-            .filter(|player| !player.spectator)
-            .filter(|player| {
-                block_distance_squared(pos, super::conduit::containing(player.feet)) < range
-            })
-            .map(|player| player.uuid)
-            .filter(|uuid| !server.rewarded_players.contains(uuid))
-            .collect();
+        let reach_sqr = reach * reach;
+        let mut nearby_unrewarded: Vec<u128> = Vec::new();
+        for player in world.players() {
+            if player.spectator {
+                continue;
+            }
+            // Within reach of the vault (block positions, Euclidean) and not rewarded yet.
+            let feet_cell = super::conduit::containing(player.feet);
+            if block_distance_squared(vault_pos, feet_cell) < reach_sqr
+                && !reward_record.rewarded_players.contains(&player.uuid)
+            {
+                nearby_unrewarded.push(player.uuid);
+            }
+        }
         // The linked set compares as a set; the order is kept for the particles and the save.
-        let same = current.len() == self.connected_players.len()
-            && current
+        let unchanged = nearby_unrewarded.len() == self.connected_players.len()
+            && nearby_unrewarded
                 .iter()
                 .all(|uuid| self.connected_players.contains(uuid));
-        if !same {
-            self.connected_players = current;
+        if !unchanged {
+            self.connected_players = nearby_unrewarded;
             self.dirty = true;
         }
     }
