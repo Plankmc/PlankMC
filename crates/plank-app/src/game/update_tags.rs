@@ -52,7 +52,7 @@ pub(crate) fn update_tag(kind: u32, state: u16, saved: &Compound) -> Option<Comp
         // load defaults for what the saved compound lacks, so the client screen reads a
         // complete block entity when the structure screen opens.
         "minecraft:structure_block" => {
-            plank_game::blocks::structure_block::Fields::decode(saved).encode(&mut tag);
+            plank_game::blocks::structure_block::Fields::decode_live(saved).encode(&mut tag);
         }
         // Jigsaws (`getUpdateTag` is `saveCustomOnly`): every field, with the load
         // defaults for what the saved compound lacks (the joint from the block state's
