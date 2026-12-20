@@ -310,24 +310,26 @@ pub fn before_ai_step(cx: &mut MobCtx<'_>) {
 /// bright spot under the open sky makes it drop its target and teleport (`E.nextFloat × 30 <
 /// (light − 0.4) × 2`, after Paper's `RUNAWAY` escape).
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>) {
-    let tick_count = cx.mob.base().tick_count;
-    let change = data(cx.mob.mob()).map_or(0, |data| data.target_change_time);
-    if !crate::entity::ai::goal::movement::is_bright_outside(cx.mob)
-        || tick_count < change + MIN_DEAGGRESSION_TIME
-    {
+    let now = cx.mob.base().tick_count;
+    let last_change = data(cx.mob.mob()).map_or(0, |data| data.target_change_time);
+    if !crate::entity::ai::goal::movement::is_bright_outside(cx.mob) {
         return;
     }
-    let light = light_value(cx.mob);
-    if light <= 0.5 {
+    if now < last_change + MIN_DEAGGRESSION_TIME {
         return;
     }
-    let feet = cx.mob.base().block_pos();
-    if !crate::entity::ai::goal::movement::can_see_sky(cx.mob.world.as_dyn(), feet) {
+    let brightness = light_value(cx.mob);
+    if brightness <= 0.5 {
         return;
     }
-    if cx.mob.e().next_float() * 30.0 < (light - 0.4) * 2.0
-        && try_escape(cx.mob, EscapeReason::Runaway)
-    {
+    let spot = cx.mob.base().block_pos();
+    if !crate::entity::ai::goal::movement::can_see_sky(cx.mob.world.as_dyn(), spot) {
+        return;
+    }
+    // The roll is spent before the escape is asked (draw order matters).
+    let threshold = (brightness - 0.4) * 2.0;
+    let roll = cx.mob.e().next_float() * 30.0;
+    if roll < threshold && try_escape(cx.mob, EscapeReason::Runaway) {
         cx.mob.set_target(None, TargetReason::Unknown);
         teleport(cx.mob, Some(&mut *cx.nav));
     }
