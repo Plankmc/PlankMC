@@ -5322,3 +5322,47 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
+
+## 2026-12-20 - Aquifer substance: early-out hoist and candidate walk measured, not kept
+
+Base `8ba1edd5d`. Two exact within-chunk variants of the aquifer path in the
+density fill: (A) answering the skip-above and lava early-outs from the
+settings' global fluid before borrowing the aquifer grid (about 59,600 of
+68,955 gated blocks per chunk leave through those early-outs), plus ranking
+the four nearest cells in one walk instead of two passes; and (B) the hoist
+alone (the fused walk charges its extra branches to the 68 % of searches that
+never need the third/fourth cells). Arms BASE (base), BASE2 (base again, the
+noise band) and S, cells 26.4 bulk r32 w1, 26.4 bulk r32 w4, cold view r32
+and 26.3 bulk r32 w1, server pinned to 4 CPUs on a 6-vCPU cloud VM, three
+rotated blocks for B (A was dropped after one block). Primary metric: server
+user+sys CPU per chunk.
+
+| variant B (hoist only), 3 blocks | BASE ms/ch | BASE2/BASE band | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 14.00 | 0.7 % | 0.997 [0.995-1.000] |
+| bulk r32 w4 (26.4) | 19.53 | 1.5 % | 1.002 [0.992-1.005] |
+| view r32 (26.4) | 17.07 | 0.1 % | 0.999 [0.999-1.002] |
+| bulk r32 w1 (26.3) | 14.18 | 0.2 % | 1.003 [1.000-1.003] |
+
+Variant A's single block read bulk w1 1.001 (band 0.2 %), w4 1.002 (0.4 %),
+view 1.003 (0.9 %) and 26.3 bulk 1.006 (0.1 %). No variant beats its band in
+a 26.4 cell, and B is 0.3 % slower in 26.3 bulk, beyond that cell's band, so
+both are dropped and the code is the base code. Peak RSS medians stayed
+within 0.2 % of BASE in every cell. Decompressed chunk payloads in the
+single-worker bulk cells (4,225 chunks, both versions, every block) are
+identical to BASE for BASE2 and S; the four-worker and view cells are not
+run-to-run deterministic even between the two base arms.
+
+The audit behind the variant choice: a cell's fluid status is not a pure
+function of seed, settings, version and cell position in the current call
+path. No beardifier node is reachable from the six aquifer fields (barrier,
+floodedness, spread and lava are plain noises; exclusion and the preliminary
+surface level reach only erosion/continents/ridges/offset/factor/shift
+caches), but those cache nodes are served from the chunk's own sampler
+caches, whose volume-buffered values can differ from fresh point values, so
+which chunk computes a shared border cell can change its status at a
+boundary. Cross-chunk reuse of cell statuses was therefore not attempted.
+Probe counts per chunk (bulk r32 fill, seed 1234567): 68,955 gated substance
+calls, 9,355 searches, 2,952 second-pass rankings, 17,394 status calls, and
+only 40 computed cell statuses (31.7 outside the chunk footprint, 8.4
+inside) out of 315 grid cells.
