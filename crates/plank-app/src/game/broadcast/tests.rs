@@ -238,7 +238,8 @@ fn join_second(
 
 /// `global_sound_events` (`ServerLevel.globalLevelEvent`): on, a global level event reaches
 /// every player with `global` set and a position clamped to 32 blocks from each; off, it is a
-/// plain level event within 64 blocks.
+/// plain level event within 64 blocks. (Event 1028, the dragon death sound: a global event
+/// Paper does not reroute the way it does 1023 and 1038.)
 #[test]
 fn global_level_events_follow_global_sound_events() {
     let (mut state, storage, channel, recorder) = ready();
@@ -249,7 +250,7 @@ fn global_level_events_follow_global_sound_events() {
         .context
         .events
         .push(WorldEvent::LevelEvent {
-            event: 1023,
+            event: 1028,
             pos: far,
             data: 0,
             global: true,
@@ -276,7 +277,7 @@ fn global_level_events_follow_global_sound_events() {
             .context
             .events
             .push(WorldEvent::LevelEvent {
-                event: 1023,
+                event: 1028,
                 pos,
                 data: 0,
                 global: true,

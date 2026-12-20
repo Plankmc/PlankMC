@@ -31,6 +31,9 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use plank_protocol::State;
+use plank_protocol::decode_exact;
+use plank_protocol::packets::play::LevelEvent;
 use plank_testkit::fixtures::copy_tree;
 use plank_testkit::harness::TempWorld;
 use plank_testkit::inventory_cases::{Report, side_by_side};
@@ -179,7 +182,11 @@ fn differential_world(test: &str, version: plank_data::GameVersion, base: &Path,
 
 /// Joins both players on the flat world, frozen.
 async fn start_flat(server: &TickServer) -> Result<TickScript<'_>> {
-    let mut s = TickScript::start(server, &[ALPHA, BRAVO]).await?;
+    // A wide quiet window: under load a server can take over a second to process a
+    // use, and its packets must land in the action's record, not the next step's.
+    let mut s = TickScript::start(server, &[ALPHA, BRAVO])
+        .await?
+        .with_quiet(Duration::from_secs(2));
     s.set_options(RenderOptions {
         pitch: false,
         ..RenderOptions::default()
@@ -376,7 +383,9 @@ fn locate_coords(answer: &str) -> Result<(i32, i32)> {
 /// same platform 10 blocks north: it sees the spawn at once (the thrower's own bundle
 /// waits two ticks on Paper), which also pins the throw to before the first step.
 async fn throw_script(server: &TickServer) -> Result<Report> {
-    let mut s = TickScript::start(server, &[ALPHA, BRAVO]).await?;
+    let mut s = TickScript::start(server, &[ALPHA, BRAVO])
+        .await?
+        .with_quiet(Duration::from_secs(2));
     s.set_options(RenderOptions {
         pitch: false,
         ..RenderOptions::default()
@@ -523,6 +532,97 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
         .find(|line| line.contains("add_entity") && line.contains("eye_of_ender"))
         .context("Bravo never saw the eye spawn")?;
     report.put("eye spawn bundle".to_owned(), spawn);
+    // Exactly one fate branch ran: the dropped item or the shatter event. (Which one is
+    // the unseeded survive roll, so it is not compared.) The branch's evidence is
+    // observed over a few further steps: the death tick itself is asserted exact
+    // above, but a loaded server's item save or event packet can lag a tick behind
+    // the disappearance that ended the watch.
+    let mut dropped = false;
+    let mut shattered = false;
+    let mut entities = Vec::new();
+    let mut lines = Vec::new();
+    // The shatter event packet, read straight from the traces: in 26.4 its wire id
+    // differs from 26.3's, so the rendered lines alone can lose it.
+    let level_event_id =
+        plank_protocol::version_ids::table(s.version().name(), "play", "clientbound")
+            .and_then(|table| table.id_of("minecraft:level_event"));
+    for _ in 0..8 {
+        entities = s.saved_entity_list(&chunks).await?;
+        dropped = entities.iter().any(|entity| {
+            entity.string("id") == Some("minecraft:item")
+                && entity.compound("Item").and_then(|item| item.string("id"))
+                    == Some("minecraft:ender_eye")
+        });
+        lines = all_lines(&s);
+        shattered = lines.iter().any(|line| line.contains("level_event 2003"));
+        if !shattered && let Some(id) = level_event_id {
+            'players: for name in [ALPHA, BRAVO] {
+                for packet in &s.session(name)?.trace().packets {
+                    if packet.state == State::Play
+                        && packet.id == id
+                        && let Ok(event) = decode_exact::<LevelEvent>(&packet.body)
+                        && event.event == 2003
+                    {
+                        shattered = true;
+                        break 'players;
+                    }
+                }
+            }
+        }
+        if dropped ^ shattered {
+            break;
+        }
+        s.steps("fate watch", 1).await?;
+    }
+    let items: Vec<String> = entities
+        .iter()
+        .filter(|entity| entity.string("id") == Some("minecraft:item"))
+        .map(|entity| {
+            entity
+                .compound("Item")
+                .and_then(|item| item.string("id"))
+                .unwrap_or("<no item id>")
+                .to_owned()
+        })
+        .collect();
+    let all_ids: Vec<String> = entities
+        .iter()
+        .filter_map(|entity| entity.string("id").map(str::to_owned))
+        .collect();
+    let player_lines = |name: &str| {
+        s.records()
+            .iter()
+            .filter_map(|record| {
+                record
+                    .players
+                    .iter()
+                    .find(|player| player.name == name)
+                    .map(|player| player.early.iter().chain(player.lines.iter()))
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let alpha_lines = player_lines(ALPHA);
+    let bravo_lines = player_lines(BRAVO);
+    let remove_lines: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("remove ["))
+        .collect();
+    ensure!(
+        dropped ^ shattered,
+        "fate: dropped={dropped} shattered={shattered} death_age={death_age:?} items={items:?} lines2003={} deathsound={} removes_tail={:?} alpha_lines={} bravo_lines={} alpha_tail={:?} age80={:?} entities={all_ids:?}",
+        lines.iter().filter(|line| line.contains("2003")).count(),
+        lines
+            .iter()
+            .filter(|line| line.contains("ender_eye.death"))
+            .count(),
+        &remove_lines[remove_lines.len().saturating_sub(3)..],
+        alpha_lines.len(),
+        bravo_lines.len(),
+        &alpha_lines[alpha_lines.len().saturating_sub(3)..],
+        report.rows.iter().find(|(l, _)| l == "eye at age 80"),
+    );
+    report.put("eye fate branch".to_owned(), "exactly one".to_owned());
     let alpha_pos = s.command("data get entity Alpha Pos").await?;
     report.put(
         "Alpha Pos at the end".to_owned(),
@@ -533,21 +633,6 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
         "locate from the platform".to_owned(),
         platform_locate.trim().to_owned(),
     );
-    // Exactly one fate branch ran: the dropped item or the shatter event. (Which one is
-    // the unseeded survive roll, so it is not compared.)
-    let entities = s.saved_entity_list(&chunks).await?;
-    let dropped = entities.iter().any(|entity| {
-        entity.string("id") == Some("minecraft:item")
-            && entity.compound("Item").and_then(|item| item.string("id"))
-                == Some("minecraft:ender_eye")
-    });
-    let lines = all_lines(&s);
-    let shattered = lines.iter().any(|line| line.contains("level_event 2003"));
-    ensure!(
-        dropped ^ shattered,
-        "fate: dropped={dropped} shattered={shattered}"
-    );
-    report.put("eye fate branch".to_owned(), "exactly one".to_owned());
     let answer = s.command("clear Alpha minecraft:ender_eye").await?;
     let left = answer
         .split_whitespace()

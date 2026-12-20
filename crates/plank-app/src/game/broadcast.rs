@@ -407,17 +407,20 @@ fn broadcast_global_level_event(
     }
 }
 
-/// The end-portal spawn level event (`LevelEvent.SOUND_END_PORTAL_SPAWN`): Paper sends
-/// it with its own relative placement instead of `globalLevelEvent` (see
-/// [`broadcast_paper_relative_level_event`]).
+/// The level events Paper sends with its own relative placement instead of
+/// `globalLevelEvent` (see [`broadcast_paper_relative_level_event`]): the end-portal
+/// spawn (`LevelEvent.SOUND_END_PORTAL_SPAWN`, its `EnderEyeItem` patch) and the wither
+/// spawn (`LevelEvent.SOUND_WITHER_BOSS_SPAWN`, its twin patch).
 pub(crate) const END_PORTAL_SPAWN_EVENT: i32 = 1038;
+/// The wither spawn level event (`LevelEvent.SOUND_WITHER_BOSS_SPAWN`).
+pub(crate) const WITHER_SPAWN_EVENT: i32 = 1023;
 
-/// Paper's end-portal spawn sound (its `EnderEyeItem` patch, replacing the vanilla
-/// `globalLevelEvent` call): with `global_sound_events` on, every player of every level
-/// gets the event with `global` set; off, only this level's players within the sound
-/// radius (the configured radius, 64 blocks by default here). The position is the
-/// event's own block within the view distance (horizontal), else that far from the
-/// player toward it horizontally, at the event's height.
+/// Paper's relative placement for the end-portal and wither spawn sounds (replacing the
+/// vanilla `globalLevelEvent` call at those sites): with `global_sound_events` on, every
+/// player of every level gets the event with `global` set; off, only this level's
+/// players within the sound radius (the configured radius, 64 blocks by default here).
+/// The position is the event's own block within the view distance (horizontal), else
+/// that far from the player toward it horizontally, at the event's height.
 #[allow(clippy::too_many_arguments)] // the packet's fields and the rule
 fn broadcast_paper_relative_level_event(
     players: &mut FxHashMap<ConnectionId, Player>,
@@ -507,8 +510,9 @@ fn send_sound(
 }
 
 /// One `level_event` outbox entry: `ServerLevel.globalLevelEvent` reads the rule; off,
-/// the event is a plain `levelEvent`. The end-portal spawn event is Paper's own relative
-/// placement in both rule states (see [`broadcast_paper_relative_level_event`]).
+/// the event is a plain `levelEvent`. The end-portal and wither spawn events are Paper's
+/// own relative placement in both rule states (see
+/// [`broadcast_paper_relative_level_event`]).
 #[allow(clippy::too_many_arguments)] // the packet's fields and the rule
 fn send_level_event(
     players: &mut FxHashMap<ConnectionId, Player>,
@@ -521,7 +525,7 @@ fn send_level_event(
     global: bool,
     except: Option<i32>,
 ) {
-    if global && event == END_PORTAL_SPAWN_EVENT {
+    if global && (event == END_PORTAL_SPAWN_EVENT || event == WITHER_SPAWN_EVENT) {
         broadcast_paper_relative_level_event(
             players,
             except,
