@@ -1028,22 +1028,25 @@ impl LookForPlayer {
     }
 
     fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if let Some(pending) = self.pending {
-            let Some(facts) = cx.mob.living(pending) else {
+        if let Some(waiting) = self.pending {
+            let Some(snapshot) = cx.mob.living(waiting) else {
                 return false;
             };
-            if !Self::anger_inducing(cx.mob, &facts) {
+            let provoked = Self::anger_inducing(cx.mob, &snapshot);
+            if !provoked {
                 return false;
             }
-            mob_look_at(cx.mob, pending, 10.0, 10.0);
+            let look_cap = 10.0;
+            mob_look_at(cx.mob, waiting, look_cap, look_cap);
             return true;
         }
-        if let Some(target) = self.target
-            && let Some(facts) = cx.mob.living(target)
-            && TargetingConditions::combat()
+        let held_facts = self.target.and_then(|held| cx.mob.living(held));
+        let engageable = held_facts.as_ref().is_some_and(|snapshot| {
+            TargetingConditions::combat()
                 .ignore_line_of_sight()
-                .test(cx.mob, None, &facts)
-        {
+                .test(cx.mob, None, snapshot)
+        });
+        if engageable {
             return true;
         }
         self.base.can_continue(cx)
