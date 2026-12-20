@@ -1113,41 +1113,40 @@ impl LookForPlayer {
 /// `EndermanTakeBlockGoal.tick` (see the module documentation).
 fn take_block_tick(cx: &mut AiCx<'_, '_>) {
     let pos = cx.mob.base().pos;
+    // Draw order matters: x, y, z, spent even when the candidate turns out unloaded.
     let xt = floor(pos.x - 2.0 + cx.mob.e().next_double() * 4.0);
     let yt = floor(pos.y + cx.mob.e().next_double() * 3.0);
     let zt = floor(pos.z - 2.0 + cx.mob.e().next_double() * 4.0);
-    let at = BlockPos::new(xt, yt, zt);
+    let spot = BlockPos::new(xt, yt, zt);
     let world = cx.mob.world.as_dyn();
     // Paper: an unloaded block is left alone.
-    if !world.is_loaded(at) {
+    if !world.is_loaded(spot) {
         return;
     }
-    let state = world.state(at);
+    let sampled = world.state(spot);
     let feet = cx.mob.base().block_pos();
-    let from = Vec3::new(
-        f64::from(feet.x) + 0.5,
-        f64::from(yt) + 0.5,
-        f64::from(feet.z) + 0.5,
-    );
-    let to = Vec3::new(
-        f64::from(xt) + 0.5,
-        f64::from(yt) + 0.5,
-        f64::from(zt) + 0.5,
-    );
-    // A miss reports the block holding `to`: reachable.
-    let reachable =
-        crate::interaction::clip::clip(world, from, to, crate::interaction::clip::ClipFluid::None)
-            .is_none_or(|hit| hit.pos == at);
-    if !crate::blocks::families::state::in_tag(state, "minecraft:enderman_holdable") || !reachable {
+    let centre = |axis: i32| f64::from(axis) + 0.5;
+    let origin = Vec3::new(centre(feet.x), centre(yt), centre(feet.z));
+    let aim = Vec3::new(centre(xt), centre(yt), centre(zt));
+    // A miss reports the block holding the aim point: that still counts as in reach.
+    let in_reach = crate::interaction::clip::clip(
+        world,
+        origin,
+        aim,
+        crate::interaction::clip::ClipFluid::None,
+    )
+    .is_none_or(|hit| hit.pos == spot);
+    let holdable = crate::blocks::families::state::in_tag(sampled, "minecraft:enderman_holdable");
+    if !holdable || !in_reach {
         return;
     }
-    let left = crate::fluids::state::fluid_state(state).legacy_block();
-    if !change_block(cx.mob, at, left) {
+    let replacement = crate::fluids::state::fluid_state(sampled).legacy_block();
+    if !change_block(cx.mob, spot, replacement) {
         return;
     }
     cx.mob
-        .set_block(at, left, crate::world::flags::UpdateFlags::ALL);
-    let carried = plank_data::blocks::block_of_state(state).map_or(state, |b| b.default_state);
+        .set_block(spot, replacement, crate::world::flags::UpdateFlags::ALL);
+    let carried = plank_data::blocks::block_of_state(sampled).map_or(sampled, |b| b.default_state);
     set_carried(cx.mob, Some(carried));
 }
 
