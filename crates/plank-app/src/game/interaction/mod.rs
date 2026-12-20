@@ -572,12 +572,12 @@ impl ServerState {
             secondary_use: player.shift_key_down(),
             conditions: DigConditions {
                 attributes: MiningAttributes {
-                    // `getAttributeValue` of the live map (the attribute command writes it).
+                    // `getAttributeValue` of the live map: `/attribute` writes it, and the
+                    // equipment modifiers (the held item's Efficiency) are already in it.
                     mining_efficiency: attribute("minecraft:mining_efficiency"),
                     block_break_speed: attribute("minecraft:block_break_speed"),
                     submerged_mining_speed: attribute("minecraft:submerged_mining_speed"),
-                }
-                .with_tool_enchantments(main_hand),
+                },
                 eyes_in_water: in_water,
                 on_ground: player.on_ground(),
                 effect_factors: plank_game::living::effects::behaviour::dig_speed_factors(
