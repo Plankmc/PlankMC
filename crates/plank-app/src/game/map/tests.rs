@@ -269,3 +269,44 @@ fn the_seam_reads_scales_and_post_processes_crafted_maps() {
     );
     assert_eq!(maps.get(8).expect("the scaled map").data.scale, 1);
 }
+
+/// The crafting-table extending recipe accepts a locked map below the largest scale, and
+/// its `SCALE` post-processing scales it into a fresh unlocked map (vanilla `scaleMap`
+/// does not refuse locked maps; the cartography menu refuses them before ever offering a
+/// scale result). The paper is never consumed for the unchanged locked map.
+#[test]
+fn the_seam_scales_a_locked_map_into_a_fresh_unlocked_one() {
+    use plank_items::components::scalar::MapPostProcessing;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut maps = Maps::new();
+    let mut index = MapIndex::with_last(6);
+    let id = maps.create(&mut index, 0.0, 0.0, 0, true, false, overworld());
+    maps.get_mut(id).unwrap().data.locked = true;
+    let generator = std::sync::Arc::new(MapGenerator {
+        structure: plank_types::BlockPos::new(0, 64, 0),
+        biome: overworld(),
+    });
+    let seam = MapSeam::new(generator, &mut maps, &mut index, overworld());
+    let mut stack = ItemStack::of(
+        ItemId::from_name("minecraft:filled_map").expect("filled map"),
+        1,
+    );
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    stack.set(
+        ComponentType::MAP_POST_PROCESSING,
+        ComponentValue::Enum(MapPostProcessing::Scale as u8),
+    );
+    seam.crafted_map_post_process(&mut stack);
+    drop(seam);
+    assert!(!stack.has(ComponentType::MAP_POST_PROCESSING));
+    assert_eq!(
+        stack.get(ComponentType::MAP_ID),
+        Some(&ComponentValue::Int(8)),
+        "the locked map was not scaled into a fresh map"
+    );
+    let scaled = &maps.get(8).expect("the scaled map").data;
+    assert!(!scaled.locked);
+    assert_eq!(scaled.scale, 1);
+}

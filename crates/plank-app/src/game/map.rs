@@ -614,7 +614,9 @@ impl ServerState {
     }
 
     /// Cartography table "scale up" (paper): gives `stack` a map one scale larger under a new
-    /// id. A locked or maximum-scale map is left alone (the menu does not offer it).
+    /// id. The menu refuses locked and maximum-scale maps before offering a result; the
+    /// crafted-map post-processing this shares scales any map it is given (see
+    /// [`scale_stack`]).
     #[allow(dead_code, reason = "the cartography table menu (v1/menus) calls it")]
     pub(crate) fn scale_map(&mut self, stack: &mut ItemStack) -> bool {
         scale_stack(&mut self.maps, &mut self.map_index, stack)
@@ -749,9 +751,12 @@ fn lock_stack(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) -> b
     true
 }
 
-/// `MapItemSavedData.scaled` under a fresh id on `stack` (the cartography scale-up and the
-/// crafted-map `SCALE` post-processing share this): a locked or maximum-scale map is left
-/// alone here; the crafting paths that may scale a locked map are the caller's to allow.
+/// `MapItem.scaleMap` under a fresh id on `stack` (the cartography scale-up and the
+/// crafted-map `SCALE` post-processing share this): like vanilla's, it refuses nothing —
+/// a locked map scales into a fresh unlocked one (the crafting-table recipe accepts locked
+/// maps), and the scale clamps at the largest. The gates live where vanilla puts them:
+/// the cartography menu refuses locked and maximum-scale maps, and the extending recipe
+/// refuses the largest scale, before either creates a result.
 fn scale_stack(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) -> bool {
     let Some(id) = stack_map_id(stack) else {
         return false;
@@ -759,9 +764,6 @@ fn scale_stack(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) -> 
     let Some(entry) = maps.get(id) else {
         return false;
     };
-    if entry.data.locked || entry.data.scale >= plank_game::map::MAX_SCALE {
-        return false;
-    }
     let data = entry.data.scaled();
     let new_id = index.next_id();
     maps.insert(new_id, data);
