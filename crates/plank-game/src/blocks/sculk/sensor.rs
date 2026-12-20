@@ -93,15 +93,6 @@ pub fn active_ticks(state: u16) -> i32 {
     }
 }
 
-/// Builds the live state (active phase first, then the counted power), writes it,
-/// schedules the active tick for it and updates the neighbours around and below.
-fn switch_activation_on(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, output_power: i32) {
-    let live_state = state::with_int(with_phase(state, "active"), "power", output_power);
-    world.set_block_default(pos, live_state, UpdateFlags::ALL);
-    schedule_block_tick(world, pos, live_state, active_ticks(state));
-    update_neighbours(world, pos, live_state);
-}
-
 /// `SculkSensorBlock.activate`: the active phase, the power, the tick, the neighbours, the
 /// resonance, the tendrils event and the click.
 pub fn activate(
@@ -112,7 +103,10 @@ pub fn activate(
     output_power: i32,
     heard_frequency: i32,
 ) {
-    switch_activation_on(world, pos, state, output_power);
+    let live_state = state::with_int(with_phase(state, "active"), "power", output_power);
+    world.set_block_default(pos, live_state, UpdateFlags::ALL);
+    schedule_block_tick(world, pos, live_state, active_ticks(state));
+    update_neighbours(world, pos, live_state);
     try_resonate_vibration(world, source, pos, heard_frequency);
     let source_context = source.map_or_else(GameEventContext::default, GameEventContext::of);
     world.post_game_event(
