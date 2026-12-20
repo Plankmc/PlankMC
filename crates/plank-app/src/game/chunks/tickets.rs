@@ -201,10 +201,11 @@ impl ChunkManager {
         self.add_timed_ticket(TimedTicket::Spawn, center);
     }
 
-    /// Whether every chunk of the `player_spawn` square around `center` is `Ready` (vanilla's
-    /// `getChunkRangeFuture` to `FULL`).
+    /// Whether every chunk of the `player_spawn` square around `center` is `Ready` and lit
+    /// (vanilla's `getChunkRangeFuture` to `FULL`, which follows lighting; Plank's `Ready`
+    /// precedes the lighting queue, so readiness alone would open the gate over unlit chunks).
     pub(in crate::game) fn spawn_area_ready(&self, center: ChunkPos) -> bool {
-        Self::square_of(center, SPAWN_TICKET_RADIUS).all(|pos| self.is_ready(pos))
+        Self::square_of(center, SPAWN_TICKET_RADIUS).all(|pos| self.is_lit(pos))
     }
 
     /// Adds or refreshes a ticket of `kind` at `center` (see
