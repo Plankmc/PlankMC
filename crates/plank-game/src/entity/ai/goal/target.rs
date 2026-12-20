@@ -424,35 +424,28 @@ impl TargetBase {
     pub fn can_attack(
         &mut self,
         cx: &mut AiCx<'_, '_>,
-        candidate: &LivingFacts,
-        rules: &TargetingConditions,
+        facts: &LivingFacts,
+        conditions: &TargetingConditions,
     ) -> bool {
-        if !rules.test(cx.mob, Some(&mut *cx.sensing), candidate) {
+        if !conditions.test(cx.mob, Some(&mut *cx.sensing), facts) {
             return false;
         }
-        if !within_home(cx.mob, block_of(candidate.pos)) {
+        if !within_home(cx.mob, block_of(facts.pos)) {
             return false;
         }
-        // Only a must-reach goal pays for a path search, and only once its cached
-        // verdict has run out.
-        if self.must_reach && self.reach_cache_rejects(cx, candidate) {
-            return false;
+        if self.must_reach {
+            self.reach_cache_time -= 1;
+            if self.reach_cache_time <= 0 {
+                self.reach_cache = 0;
+            }
+            if self.reach_cache == 0 {
+                self.reach_cache = if self.can_reach(cx, facts) { 1 } else { 2 };
+            }
+            if self.reach_cache == 2 {
+                return false;
+            }
         }
         true
-    }
-
-    /// Spends one reach-cache tick and reports whether the cached verdict rejects the
-    /// candidate: the countdown goes first, an expired cache is cleared, and a fresh
-    /// failure rejects without a new search.
-    fn reach_cache_rejects(&mut self, cx: &mut AiCx<'_, '_>, candidate: &LivingFacts) -> bool {
-        self.reach_cache_time -= 1;
-        if self.reach_cache_time <= 0 {
-            self.reach_cache = 0;
-        }
-        if self.reach_cache == 0 {
-            self.reach_cache = if self.can_reach(cx, candidate) { 1 } else { 2 };
-        }
-        self.reach_cache == 2
     }
 
     /// `canReach(target)`: a fresh reach cache time (one draw), then a path to the target
