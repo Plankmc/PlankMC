@@ -11,6 +11,8 @@
 //! * [`mob_buckets`]: an axolotl into its bucket and back into water.
 //! * [`golem_build`]: the iron, snow and copper golem patterns.
 //! * [`snow_trail`]: a snow golem leaves snow wherever it walks.
+//! * [`frog_magma_cube_loot`]: a frog's kill of a magma cube drops the variant froglight only
+//!   with mob drops on.
 //! * [`mooshroom`]: shearing and the bowl.
 //!
 //! ```text
@@ -465,6 +467,81 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
         "the snow golem left no snow layer in 1000 ticks ({rule})"
     );
     lab.out.push(format!("snow appeared {snow}"));
+    Ok(())
+}
+
+// =============================================================================================
+// Frog and magma cube
+// =============================================================================================
+
+/// A frog's kill of a magma cube drops the variant froglight as death loot: none with
+/// `doMobLoot` off, the matching color for each frog variant with it on. The cube is hurt by
+/// the frog through `/damage ... by`, so the loot condition's source entity is the frog.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frog_magma_cube_loot() {
+    differential("animals_frog_magma_cube", |lab| Box::pin(frog_body(lab)));
+}
+
+async fn frog_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 10.5 0 0",
+        "difficulty normal",
+    ])
+    .await?;
+    let cases = [
+        (false, "temperate"),
+        (true, "temperate"),
+        (true, "cold"),
+        (true, "warm"),
+    ];
+    for (index, (drops, variant)) in cases.into_iter().enumerate() {
+        let rule = lab.cmd(&format!("gamerule mob_drops {drops}")).await?;
+        lab.out.push(format!("{index} mob_drops {drops}: {rule}"));
+        lab.summon(
+            &format!("cube{index}"),
+            "magma_cube",
+            [3.5, -60.0, 0.5],
+            &format!("{{Tags:[\"m\",\"c{index}\"],Size:0,NoAI:1b,PersistenceRequired:1b}}"),
+        )
+        .await?;
+        lab.summon(
+            &format!("frog{index}"),
+            "frog",
+            [2.5, -60.0, 0.5],
+            &format!(
+                "{{Tags:[\"m\",\"f{index}\"],NoAI:1b,PersistenceRequired:1b,variant:\"minecraft:{variant}\"}}"
+            ),
+        )
+        .await?;
+        let reply = lab
+            .cmd(&format!(
+                "damage @e[tag=c{index},limit=1] 100 minecraft:player_attack by @e[tag=f{index},limit=1]"
+            ))
+            .await?;
+        lab.out.push(format!("{index} damage: {reply}"));
+        lab.steps(&format!("settle {index}"), 10).await?;
+        let item = lab
+            .cmd("data get entity @e[type=minecraft:item,limit=1] Item")
+            .await?;
+        if drops {
+            anyhow::ensure!(
+                item.contains("froglight"),
+                "{variant}: the kill dropped no froglight ({item}; damage {reply})"
+            );
+        } else {
+            anyhow::ensure!(
+                !item.contains("froglight"),
+                "mob drops off but a froglight dropped ({item}; damage {reply})"
+            );
+        }
+        lab.out.push(format!("{index} item: {item}"));
+        lab.cmds(&["kill @e[tag=m]", "kill @e[type=minecraft:item]"])
+            .await?;
+        // The death animation keeps a killed mob in the level for 20 ticks.
+        lab.steps(&format!("clear {index}"), 25).await?;
+    }
     Ok(())
 }
 
