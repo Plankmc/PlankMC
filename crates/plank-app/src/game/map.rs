@@ -259,7 +259,14 @@ fn banner_color(block: &str) -> Option<plank_items::components::scalar::DyeColor
 }
 
 /// The map ids of a stack's inventory, with whether it is in a hand.
-fn map_stacks(player: &Player) -> Vec<(usize, MapId, bool)> {
+fn map_stacks(
+    player: &Player,
+) -> Vec<(
+    usize,
+    MapId,
+    bool,
+    Option<std::sync::Arc<plank_items::components::nbt::MapDecorations>>,
+)> {
     use plank_game::inventory::player::{CONTAINER_SIZE, SLOT_OFFHAND};
 
     let items = &player.inventory().items;
@@ -271,7 +278,14 @@ fn map_stacks(player: &Player) -> Vec<(usize, MapId, bool)> {
         };
         if let Some(ComponentValue::Int(id)) = stack.get(ComponentType::MAP_ID) {
             let in_hand = index == selected || index == SLOT_OFFHAND;
-            out.push((index, *id, in_hand));
+            // The item's static decorations (an explorer map's target), which the inventory
+            // tick processes exactly like the frame tick does (`MapItem.inventoryTick`
+            // passes the stack to `tickCarriedBy`).
+            let decorations = match stack.get(ComponentType::MAP_DECORATIONS) {
+                Some(ComponentValue::MapDecorations(decorations)) => Some(decorations.clone()),
+                _ => None,
+            };
+            out.push((index, *id, in_hand, decorations));
         }
     }
     out
@@ -451,7 +465,7 @@ impl ServerState {
                 dimension: self.world.dimension(),
                 game_time,
             };
-            for (_, id, in_hand) in stacks {
+            for (_, id, in_hand, decorations) in stacks {
                 let Some(entry) = self.maps.get_mut(id) else {
                     continue;
                 };
@@ -459,7 +473,7 @@ impl ServerState {
                     &mut entry.runtime,
                     id,
                     viewer,
-                    None,
+                    decorations.as_deref(),
                     None,
                     &holders,
                     &world,

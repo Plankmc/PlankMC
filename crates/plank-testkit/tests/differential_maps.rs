@@ -166,6 +166,53 @@ fn frame_marker_removed_when_the_frame_is_destroyed() {
     });
 }
 
+/// An explorer map held (not framed) sends its target destination decoration to the holder.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn carried_explorer_map_shows_its_target() {
+    differential("maps_explorer_carried", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmd("give Alpha minecraft:map 1").await?;
+            lab.steps("settle", 10).await?;
+            let marks = lab.s.begin();
+            lab.s
+                .session(ALPHA)?
+                .send(&UseItem {
+                    hand: InteractionHand::MainHand,
+                    sequence: VarInt(0),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                })
+                .await?;
+            lab.s.end("use the empty map", &marks).await?;
+            lab.steps("paint", 15).await?;
+            // A copy of the same map carrying a mansion target at (10, 10): on the map
+            // (centre 0, scale 0) that is the decoration at (20, 20). His first packet can
+            // follow within a tick of the give, so collect from the trace at the give.
+            let mark = lab.s.session(ALPHA)?.mark();
+            lab.cmd(
+                "give Alpha minecraft:filled_map[minecraft:map_id=0,minecraft:map_decorations={\"+\":{type:\"minecraft:mansion\",x:10.0f,z:10.0f,rotation:180.0f}}] 1",
+            )
+            .await?;
+            lab.steps("hold", 25).await?;
+            let mut labels = lab.s.labels().clone();
+            let lines = trace_lines(lab.s.session(ALPHA)?.trace(), mark, &mut labels, |line| {
+                line.starts_with("map ")
+            });
+            assert!(
+                lines.iter().any(|line| line.contains("@20,20:")),
+                "no target decoration line was compared: {lines:?}"
+            );
+            for line in &lines {
+                lab.out.push(format!("explorer {line}"));
+            }
+            Ok(())
+        })
+    });
+}
+
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn held_map_paints_the_flat_world() {

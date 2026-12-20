@@ -343,6 +343,61 @@ fn locking_a_map_keeps_its_banner_and_frame_decorations() {
     );
 }
 
+/// A carried explorer map sends its target (destination) decoration to its holder, not only
+/// when it sits in a frame: the inventory tick processes the item's static decorations.
+#[test]
+fn a_carried_explorer_map_sends_its_target_decoration() {
+    use plank_game::map::{DecorationType, MapData};
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+    use plank_types::BlockPos;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let dimension = Identifier::parse("minecraft:overworld").unwrap();
+    let id = state
+        .maps
+        .create(&mut state.map_index, 0.0, 0.0, 0, true, true, dimension);
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(id));
+    let mansion = DecorationType::from_name("minecraft:mansion").unwrap();
+    MapData::add_target_decoration(&mut stack, BlockPos::new(10, 64, 10), "+", mansion);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack);
+    alex.0.lock().unwrap().clear();
+    run(&mut state, &storage, &rx, 3);
+    let mut found = false;
+    for outbound in alex.0.lock().unwrap().iter() {
+        let plank_ports::Outbound::Packet(bytes) = outbound else {
+            continue;
+        };
+        let mut body: &[u8] = bytes;
+        let Ok(id) = VarInt::decode(&mut body) else {
+            continue;
+        };
+        if id.0 != cb::MAP_ITEM_DATA {
+            continue;
+        }
+        let Ok(update) = plank_protocol::decode_exact::<play::MapItemData>(body) else {
+            continue;
+        };
+        if let Some(decorations) = &update.decorations
+            && decorations
+                .iter()
+                .any(|d| d.kind == i32::try_from(mansion.id()).unwrap_or(-1))
+        {
+            found = true;
+        }
+    }
+    assert!(found, "the holder got no mansion target decoration");
+}
+
 /// The shutdown saves the chunks of every level: here only the nether has any.
 #[test]
 fn shutdown_saves_every_levels_chunks() {
