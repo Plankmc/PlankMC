@@ -412,38 +412,31 @@ impl SmoothSwimming {
             ..SmoothOutput::default()
         };
         if moves.operation == MoveOperation::MoveTo && !nav_done {
-            let xd = moves.wanted.x - input.pos.x;
-            let yd = moves.wanted.y - input.pos.y;
-            let zd = moves.wanted.z - input.pos.z;
-            let dd = xd * xd + yd * yd + zd * zd;
-            if dd < f64::from(MIN_SPEED_SQR) {
+            let east_gap = moves.wanted.x - input.pos.x;
+            let climb_gap = moves.wanted.y - input.pos.y;
+            let south_gap = moves.wanted.z - input.pos.z;
+            let gap_sq = east_gap * east_gap + climb_gap * climb_gap + south_gap * south_gap;
+            if gap_sq < f64::from(MIN_SPEED_SQR) {
                 out.zza = Some(0.0);
             } else {
-                let y_rot_d = yaw_toward(xd, zd);
-                out.yaw = Some(rotlerp(input.yaw, y_rot_d, self.max_turn_y));
+                // The yaw is settled before any speed is picked; the water and land
+                // branches then each pick theirs from the same base speed.
+                let wished_yaw = yaw_toward(east_gap, south_gap);
+                out.yaw = Some(rotlerp(input.yaw, wished_yaw, self.max_turn_y));
                 #[allow(clippy::cast_possible_truncation)] // vanilla's (float) cast
-                let speed = (moves.speed_modifier * input.movement_speed) as f32;
+                let base_speed = (moves.speed_modifier * input.movement_speed) as f32;
                 if input.in_water {
-                    out.speed = Some(speed * self.in_water_speed_modifier);
-                    let sqrt = (xd * xd + zd * zd).sqrt();
-                    if yd.abs() > 1.0e-5 || sqrt.abs() > 1.0e-5 {
-                        #[allow(clippy::cast_possible_truncation)] // vanilla's (float) cast
-                        let x_rot_d = -((crate::util::mth::atan2(yd, sqrt) * 180.0
-                            / f64::from(PI_F32)) as f32);
-                        let x_rot_d =
-                            clamp(wrap_degrees(x_rot_d), -self.max_turn_x, self.max_turn_x);
-                        out.pitch = Some(rotate_towards(input.pitch, x_rot_d, 5.0));
-                    }
-                    let pitch = out.pitch.unwrap_or(input.pitch);
-                    let radians = pitch * (PI_F32 / 180.0);
-                    out.zza = Some(cos(radians) * speed);
-                    out.yya = Some(-sin(radians) * speed);
+                    let drive = self.water_drive(input, base_speed, east_gap, climb_gap, south_gap);
+                    out.speed = drive.speed;
+                    out.pitch = drive.pitch;
+                    out.zza = drive.zza;
+                    out.yya = drive.yya;
                 } else {
-                    let left_to_turn = wrap_degrees(input.yaw - y_rot_d).abs();
-                    let factor = turning_speed_factor(left_to_turn);
-                    let speed = speed * self.outside_water_speed_modifier * factor;
-                    out.speed = Some(speed);
-                    out.zza = Some(speed);
+                    let turn_left = wrap_degrees(input.yaw - wished_yaw).abs();
+                    let factor = turning_speed_factor(turn_left);
+                    let land_speed = base_speed * self.outside_water_speed_modifier * factor;
+                    out.speed = Some(land_speed);
+                    out.zza = Some(land_speed);
                 }
             }
         } else {
@@ -453,6 +446,40 @@ impl SmoothSwimming {
             out.zza = Some(0.0);
         }
         out
+    }
+
+    /// The in-water drive from the base speed: the water speed, the pitch turned toward
+    /// the wanted spot, and the forward and vertical inputs along that pitch.
+    fn water_drive(
+        &self,
+        input: &SmoothInput,
+        base_speed: f32,
+        east_gap: f64,
+        climb_gap: f64,
+        south_gap: f64,
+    ) -> SmoothOutput {
+        let flat_gap = (east_gap * east_gap + south_gap * south_gap).sqrt();
+        let mut pitch_out = None;
+        if climb_gap.abs() > 1.0e-5 || flat_gap.abs() > 1.0e-5 {
+            #[allow(clippy::cast_possible_truncation)] // vanilla's (float) cast
+            let wished_pitch = -((crate::util::mth::atan2(climb_gap, flat_gap) * 180.0
+                / f64::from(PI_F32)) as f32);
+            let wished_pitch = clamp(
+                wrap_degrees(wished_pitch),
+                -self.max_turn_x,
+                self.max_turn_x,
+            );
+            pitch_out = Some(rotate_towards(input.pitch, wished_pitch, 5.0));
+        }
+        let pitch = pitch_out.unwrap_or(input.pitch);
+        let radians = pitch * (PI_F32 / 180.0);
+        SmoothOutput {
+            speed: Some(base_speed * self.in_water_speed_modifier),
+            pitch: pitch_out,
+            zza: Some(cos(radians) * base_speed),
+            yya: Some(-sin(radians) * base_speed),
+            ..SmoothOutput::default()
+        }
     }
 
     /// `tick` on the mob: reads it, runs [`SmoothSwimming::step`], writes the result back
