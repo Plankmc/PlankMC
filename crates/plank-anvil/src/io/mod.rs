@@ -35,7 +35,7 @@ use plank_ports::{
     PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, ShutdownReport, StorageBacklog,
     StorageError, StorageErrorKind, WorldStorage,
 };
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::compression::RegionCompression;
@@ -276,11 +276,26 @@ fn list_structure_templates(generated: &std::path::Path) -> Vec<String> {
 }
 
 /// Reads a structure template file back (`NbtIo.readCompressed` with an unlimited
-/// accounter).
+/// accounter), gated by its `DataVersion` like every other saved object: a template
+/// saved by a version Plank does not read directly is refused (and named in the log),
+/// so the manager falls through to its next source instead of decoding it as current.
 fn read_structure_file(path: &std::path::Path) -> Option<plank_nbt::Compound> {
     let bytes = std::fs::read(path).ok()?;
     let (raw, _) = RegionCompression::Gzip.decompress_prefix(&bytes, usize::MAX);
-    plank_nbt::from_file_bytes(&raw).ok().map(|(_, tag)| tag)
+    let (_, tag) = plank_nbt::from_file_bytes(&raw).ok()?;
+    let found = crate::gate::data_version(&tag);
+    if let crate::gate::Gate::Refuse { found } =
+        crate::gate::gate(crate::gate::DataKind::StructureTemplate, found)
+    {
+        let (min, max) = crate::gate::supported_range(crate::gate::DataKind::StructureTemplate);
+        warn!(
+            "Structure template {} holds DataVersion {found:?}, outside the supported \
+             range {min}..={max}; refusing to load it",
+            path.display()
+        );
+        return None;
+    }
+    Some(tag)
 }
 
 impl WorldStorage for AnvilStorage {
@@ -860,6 +875,35 @@ mod tests {
             ["minecraft:igloo/bottom", "test:build", "test:deep/wall"]
         );
         assert!(list_structure_templates(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn structure_template_files_are_gated_by_data_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("build.nbt");
+        let write = |version: Option<i32>| {
+            let mut tag = plank_nbt::Compound::new().with("size", plank_nbt::Tag::List(Vec::new()));
+            if let Some(version) = version {
+                tag.insert("DataVersion", plank_nbt::Tag::Int(version));
+            }
+            assert!(write_structure_file(&path, &tag));
+            read_structure_file(&path)
+        };
+        // Older than the oldest format Plank reads directly (and missing or newer than
+        // the running version): refused, so the load falls through like a failed read.
+        assert!(write(Some(100)).is_none(), "a pre-5016 template is refused");
+        assert!(write(Some(5015)).is_none());
+        assert!(write(None).is_none(), "a versionless template is refused");
+        assert!(write(Some(5024)).is_none(), "a newer template is refused");
+        assert!(write(Some(5016)).is_some());
+        assert!(write(Some(5023)).is_some());
+        // In 26.4 mode a 26.3 template still opens (its palette format is unchanged),
+        // and a 26.4 one does; anything newer does not.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert!(write(Some(5023)).is_some());
+            assert!(write(Some(5136)).is_some());
+            assert!(write(Some(5137)).is_none());
+        });
     }
 
     #[test]
