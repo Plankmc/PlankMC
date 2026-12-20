@@ -118,9 +118,15 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let show_messages = rules.get_bool("show_death_messages");
         let game_time = self.world.level_state.game_time();
-        // The killer's entity type, for the `killed_by` statistic and the advancement
-        // triggers (a player, or a stored entity).
-        let killer = source.causing.or(source.direct);
+        // `ServerPlayer.die` reads `getKillCredit()`: the remembered player first, then the
+        // remembered mob, not the final damage source (a lava death after a hit).
+        let killer = self.players.get(&connection).and_then(|player| {
+            player
+                .living
+                .kill_credit_at(game_time)
+                .map(plank_game::entity::EntityRef::Player)
+                .or_else(|| player.living.mob_credit_at(game_time))
+        });
         let killer_type = killer.map(|entity| self.entity_type_name(entity));
         let killer_id = killer.map(plank_game::entity::EntityRef::id);
         // M11d SK-R3: a dying player leaves its vehicle first.
