@@ -737,6 +737,63 @@ fn m11d_cg_transport_takes_from_a_copper_chest() {
     assert_eq!(hand.count(), 16);
 }
 
+/// `matchesLeavingItemsRequirement` is checked again at the transfer: a destination chest
+/// holding only another item refuses the deposit, so the golem keeps its stack.
+#[test]
+fn m11d_cg_refuses_a_chest_with_another_item_at_the_transfer() {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let chest_pos = BlockPos::new(1, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    h.world.put(chest_pos, chest_state);
+    let iron = ItemId::from_name("minecraft:iron_ingot").unwrap();
+    let mut slots = vec![plank_items::ItemSlot::Empty; 27];
+    slots[0] = plank_items::ItemSlot::from_stack(plank_items::ItemStack::of(iron, 1));
+    let mut chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest_pos.x,
+        chest_pos.y,
+        chest_pos.z,
+    )
+    .unwrap();
+    chest.nbt.insert(
+        "Items",
+        crate::container::block_entity::items_tag(&slots, false)
+            .unwrap()
+            .unwrap(),
+    );
+    h.world.put_block_entity(chest_pos, chest);
+    let cobble = plank_items::ItemStack::of(ItemId::from_name("minecraft:cobblestone").unwrap(), 5);
+    h.run(|cx| {
+        set_main_hand(cx.mob, cobble.clone());
+    });
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        for tick in 0..63 {
+            behavior.tick(cx, &mut memories, i64::from(tick));
+        }
+    });
+    let hand = main_hand(mob_in(&mut h.world, h.id));
+    assert_eq!(hand.item(), cobble.item());
+    assert_eq!(
+        hand.count(),
+        5,
+        "nothing was deposited in the other-item chest"
+    );
+}
+
 /// The copper golem's `R` placement lines in the `ds_` fixtures hash to `spawn_d.digest`.
 #[test]
 fn m11d_cg_spawn_lines_match_the_oracle() {

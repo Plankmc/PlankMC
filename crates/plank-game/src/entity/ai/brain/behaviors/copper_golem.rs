@@ -555,6 +555,18 @@ impl TransportItemsBetweenContainers {
             }
         } else {
             let hand = copper_golem::main_hand(cx.mob.mob());
+            // `matchesLeavingItemsRequirement` is checked again at the transfer: a chest that
+            // changed while the golem walked to it (another item, no matching slot) is
+            // refused, as `putDownItem` is not called.
+            let accepted = block_entity::with_live(cx.mob.world, pos, |_world, live| {
+                live.storage()
+                    .is_some_and(|storage| container_accepts(&storage, &hand))
+            })
+            .unwrap_or(false);
+            if !accepted {
+                self.stop_targeting_current_target(cx, memories);
+                return;
+            }
             let leftover = block_entity::with_live(cx.mob.world, pos, |_world, live| {
                 let Some(mut storage) = live.storage() else {
                     return hand.clone();
