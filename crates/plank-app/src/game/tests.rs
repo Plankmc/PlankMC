@@ -445,6 +445,8 @@ fn moving_moves_the_tickets() {
 /// instead of waiting for the next overload jump (about 10 s).
 #[test]
 fn overdue_ticks_still_handle_waiting_messages() {
+    use plank_ports::RconGateway;
+
     plank_mojang::testing::install_registries().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(NullStorage::new(inbox.io_sink()));
@@ -466,7 +468,6 @@ fn overdue_ticks_still_handle_waiting_messages() {
     }
     let frontend = server.frontend();
     let (reply, answer) = flume::bounded(1);
-    use plank_ports::RconGateway;
     frontend.command(1, "list".to_owned(), reply);
     let got = answer.recv_timeout(Duration::from_secs(5));
     server.shutdown();
