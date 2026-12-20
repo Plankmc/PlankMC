@@ -450,9 +450,17 @@ fn apply_consume_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect
         ConsumeEffect::ClearAllEffects => {
             effects::remove_all_effects(state, ctx);
         }
-        ConsumeEffect::TeleportRandomly { diameter, .. } => {
+        ConsumeEffect::TeleportRandomly {
+            diameter,
+            directional_particles,
+        } => {
+            // 26.4 skips the teleport sound for a silent user; 26.3 plays it always.
+            let silent = plank_data::game_data::current() == plank_data::GameVersion::V26_4
+                && ctx.is_silent();
             state.use_state.after_use.push(AfterUse::Teleport {
                 diameter: *diameter,
+                directional_particles: *directional_particles,
+                silent,
             });
         }
         ConsumeEffect::PlaySound(sound) => {

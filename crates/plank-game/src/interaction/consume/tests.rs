@@ -366,7 +366,11 @@ fn chorus_teleport_search() {
     assert_eq!(
         chorus.state.use_state.after_use,
         [
-            AfterUse::Teleport { diameter: 16.0 },
+            AfterUse::Teleport {
+                diameter: 16.0,
+                directional_particles: true,
+                silent: false,
+            },
             AfterUse::Cooldown {
                 group: "minecraft:chorus_fruit".to_owned(),
                 ticks: 20,
@@ -400,6 +404,60 @@ fn chorus_teleport_search() {
         teleport_randomly(&mut walls, Vec3::new(0.5, -60.0, 0.5), 0.6, 1.8, 16.0),
         None
     );
+}
+
+/// R2-B2: the teleport keeps `directional_particles`, and a silent user only skips its sound
+/// in 26.4 (`isSilent` is not read in 26.3).
+#[test]
+fn chorus_teleport_keeps_its_direction_and_silence() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        for silent in [false, true] {
+            game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                world.add_player(PlayerFacts::standing(ID, Vec3::new(0.5, 0.0, 0.5)));
+                let mut ctx = Ctx {
+                    world: &mut world,
+                    main: ItemStack::EMPTY,
+                    off: ItemStack::EMPTY,
+                    empty: ItemStack::EMPTY,
+                    abilities: Abilities::default(),
+                    events: LivingEvents::new(),
+                    silent,
+                    kind: "minecraft:player",
+                };
+                let mut state = LivingState::new_player();
+                for directional_particles in [false, true] {
+                    apply_consume_effect(
+                        &mut state,
+                        &mut ctx,
+                        &ConsumeEffect::TeleportRandomly {
+                            diameter: 16.0,
+                            directional_particles,
+                        },
+                    );
+                }
+                let expected_silent = version == GameVersion::V26_4 && silent;
+                assert_eq!(
+                    state.use_state.after_use,
+                    [
+                        AfterUse::Teleport {
+                            diameter: 16.0,
+                            directional_particles: false,
+                            silent: expected_silent,
+                        },
+                        AfterUse::Teleport {
+                            diameter: 16.0,
+                            directional_particles: true,
+                            silent: expected_silent,
+                        },
+                    ],
+                    "{version:?} silent {silent}"
+                );
+            });
+        }
+    }
 }
 
 /// D30, S15: milk clears every effect (one removal each), no food sounds or `set_health`, the
