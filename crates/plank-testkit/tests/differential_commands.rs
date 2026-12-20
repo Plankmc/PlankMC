@@ -3074,6 +3074,322 @@ async fn commands_2_script(server: &Server) -> Report {
         "fetchprofile id 069a79f4-44e9-4726-a5be-fca90e38aaf5",
     )
     .await;
+
+    // Command result counters: `execute store result|success` over commands whose
+    // targets only partly change, so the stored value and the printed count are the
+    // changed count, not the target count. Each stored value is read back with an
+    // `execute if score ... run say` row (the same say text on both servers when the
+    // counter agrees).
+    s.quietly("scoreboard objectives add counter dummy");
+    // Amplifier 2 first, so the amplifier 1 gives below are refused however many
+    // ticks have passed since (a same-amplifier refresh would be timing-dependent).
+    s.quietly("effect give Alpha minecraft:speed 30 2");
+    s.quietly("give Alpha minecraft:diamond_sword 1");
+    s.quietly("enchant Alpha minecraft:sharpness 3");
+    s.quietly("xp set Bravo 5 levels");
+    s.settle().await;
+    // effect give again: nothing applies (the stronger effect is already there).
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run effect give @s minecraft:speed 30 1",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-effect",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store success score #res counter run effect give @s minecraft:speed 30 1",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-effect-ok",
+    )
+    .await;
+    // enchant again: incompatible for the single target, plain failure over @a.
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run enchant @s minecraft:sharpness 3",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-enchant",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run enchant @a minecraft:sharpness",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-enchant-all",
+    )
+    .await;
+    // xp set points: Bravo (level 5) accepts 10, Alpha (level 0) does not.
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run xp set @a 10 points",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 1 run say counter-xp-set",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run xp set @a 3 levels",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 2 run say counter-xp-levels",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run xp add @a 0 points",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 2 run say counter-xp-add",
+    )
+    .await;
+    // attribute base set returns 1 even when the value does not change.
+    s.run("Alpha", "execute store result score #res counter run attribute @s minecraft:generic.movement_speed base set 0.1").await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 1 run say counter-attribute",
+    )
+    .await;
+    s.run("Alpha", "execute store result score #res counter run attribute @s minecraft:generic.movement_speed base set 0.1").await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 1 run say counter-attribute-again",
+    )
+    .await;
+    // gamemode to the mode already held changes nobody: result and success are 0.
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run gamemode survival @s",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-gamemode",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store success score #res counter run gamemode survival @a",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-gamemode-ok",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run gamemode creative @s",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 1 run say counter-gamemode-change",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run gamemode survival @s",
+    )
+    .await;
+    // playsound: Bravo far away hears nothing at volume 1; a far source fails.
+    s.quietly("tp Bravo 100 -60 0");
+    s.run("Alpha", "execute store success score #res counter run playsound minecraft:entity.generic.explode master @a ~ ~ ~ 1 1").await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 1 run say counter-sound",
+    )
+    .await;
+    s.run("Alpha", "execute store success score #res counter run playsound minecraft:entity.generic.explode master @a ~-100 ~ ~ 1 1").await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-sound-far",
+    )
+    .await;
+    s.quietly("tp Bravo 2 -60 0");
+    // scoreboard players: set tracks the value, add/remove/operation track the
+    // resulting scores, reset prints objective and holder, get returns the score.
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run scoreboard players set @a counter 0",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-set0",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run scoreboard players set Alpha counter 7",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 7 run say counter-set",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run scoreboard players add @a counter 1",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 9 run say counter-add",
+    )
+    .await;
+    s.quietly("scoreboard players set #b counter 10");
+    s.run("Alpha", "execute store result score #res counter run scoreboard players operation @a counter += #b counter").await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 29 run say counter-operation",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run scoreboard players get Alpha counter",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 18 run say counter-get",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run scoreboard players reset Alpha counter",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 1 run say counter-reset",
+    )
+    .await;
+    // team leave counts only members: Alpha in, Bravo out; a second leave changes none.
+    s.quietly("team add counterteam");
+    s.quietly("team join counterteam Alpha");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run team leave @a",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 1 run say counter-leave",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run team leave @a",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-leave-none",
+    )
+    .await;
+    // bossbar returns: the new value/maximum, 0 for toggles, the player count, get.
+    s.quietly("bossbar add counter:bar Counter");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run bossbar set counter:bar value 7",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 7 run say counter-bossbar-value",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run bossbar get counter:bar value",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 7 run say counter-bossbar-get",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run bossbar set counter:bar visible false",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 0 run say counter-bossbar-visible",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run bossbar set counter:bar players @a",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 2 run say counter-bossbar-players",
+    )
+    .await;
+    // trigger returns the amount (set) and the new score (add, plain).
+    s.quietly("scoreboard objectives add trigg trigger");
+    s.quietly("scoreboard players set Alpha trigg 10");
+    s.quietly("scoreboard players enable Alpha trigg");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run trigger trigg set 42",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 42 run say counter-trigger-set",
+    )
+    .await;
+    s.quietly("scoreboard players enable Alpha trigg");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run trigger trigg add 8",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 50 run say counter-trigger-add",
+    )
+    .await;
+    s.quietly("scoreboard players enable Alpha trigg");
+    s.settle().await;
+    s.run(
+        "Alpha",
+        "execute store result score #res counter run trigger trigg",
+    )
+    .await;
+    s.run(
+        "Alpha",
+        "execute if score #res counter matches 51 run say counter-trigger",
+    )
+    .await;
     s.finish().await
 }
 

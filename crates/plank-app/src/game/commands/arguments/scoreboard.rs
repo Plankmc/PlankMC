@@ -323,16 +323,21 @@ impl From<&PlayerView> for ScoreHolderName {
     fn from(player: &PlayerView) -> Self {
         Self {
             name: player.name.clone(),
-            // `ScoreHolder.getFeedbackDisplayName`: the display name with its hover
-            // replaced by the plain scoreboard name as text.
-            display: player
-                .display_name
-                .clone()
-                .hover(plank_types::text::HoverEvent::ShowText(Box::new(
-                    TextComponent::text(player.name.clone()),
-                ))),
+            display: feedback_display_name(player),
         }
     }
+}
+
+/// `ScoreHolder.getFeedbackDisplayName` for an online player: its display name with
+/// the hover replaced by the plain scoreboard name as text (never the `show_entity`
+/// hover of `Entity.getDisplayName`).
+fn feedback_display_name(player: &PlayerView) -> TextComponent {
+    player
+        .display_name
+        .clone()
+        .hover(plank_types::text::HoverEvent::ShowText(Box::new(
+            TextComponent::text(player.name.clone()),
+        )))
 }
 
 /// Resolves the `score_holder` argument `name` (`ScoreHolderArgument.getNames`): a selector's
@@ -368,7 +373,7 @@ pub fn score_holder_names(
                         name: name.clone(),
                         display: world.player_by_name(name).map_or_else(
                             || TextComponent::text(name.clone()),
-                            |player| player.display_name.clone(),
+                            |player| feedback_display_name(&player),
                         ),
                     }]
                 }

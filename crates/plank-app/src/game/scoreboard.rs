@@ -27,6 +27,28 @@ use plank_types::TextComponent;
 use super::Player;
 use super::ServerState;
 
+/// `ComponentUtils.formatList`: an empty component for an empty list, the only component
+/// itself for one, or an empty root joining them with the gray `, ` separator
+/// (`ComponentUtils.DEFAULT_SEPARATOR`).
+pub(crate) fn format_list(components: Vec<TextComponent>) -> TextComponent {
+    use plank_types::text::{NamedColor, TextColor};
+    match components.as_slice() {
+        [] => TextComponent::default(),
+        [only] => only.clone(),
+        _ => {
+            let mut list = TextComponent::default();
+            for (index, component) in components.into_iter().enumerate() {
+                if index > 0 {
+                    list.extra
+                        .push(TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)));
+                }
+                list.extra.push(component);
+            }
+            list
+        }
+    }
+}
+
 /// The live scoreboard, its criteria registry and whether it changed since the last save.
 #[derive(Debug)]
 pub(crate) struct ScoreboardState {

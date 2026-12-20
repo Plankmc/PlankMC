@@ -26,6 +26,7 @@ use crate::game::commands::arguments::world::PlayerView;
 use crate::game::commands::arguments::{EntityArgument, ResourceKeyArgument, ResourceRef};
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    command_error_key_with,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -196,15 +197,15 @@ fn run_criterion(
             (Action::Revoke, true) => "commands.advancement.revoke.criterion.to.one.failure",
             (Action::Revoke, false) => "commands.advancement.revoke.criterion.to.many.failure",
         };
-        return Err(command_error_key(
+        return Err(command_error_key_with(
             failure,
             vec![
-                TextComponent::text(criterion.to_owned()),
-                name,
+                TranslationArg::Component(TextComponent::text(criterion.to_owned())),
+                TranslationArg::Component(name),
                 if targets.len() == 1 {
-                    targets[0].display_name.clone()
+                    TranslationArg::Component(targets[0].display_name.clone())
                 } else {
-                    TextComponent::text(targets.len().to_string())
+                    TranslationArg::Int(i32::try_from(targets.len()).unwrap_or(i32::MAX))
                 },
             ],
         ));
@@ -314,9 +315,16 @@ fn report(
         };
         let name = advancement_name(advancement);
         return if total == 0 {
-            Err(command_error_key(
+            Err(command_error_key_with(
                 failure_key(action, true, targets.len() == 1),
-                vec![name, TextComponent::text(target_count.to_string())],
+                vec![
+                    TranslationArg::Component(name),
+                    if targets.len() == 1 {
+                        TranslationArg::Component(targets[0].display_name.clone())
+                    } else {
+                        TranslationArg::Int(target_count)
+                    },
+                ],
             ))
         } else if changed.len() == 1 {
             Ok(TextComponent::translatable_with(
@@ -338,11 +346,15 @@ fn report(
     }
     let count = i32::try_from(list.len()).unwrap_or(i32::MAX);
     if total == 0 {
-        return Err(command_error_key(
+        return Err(command_error_key_with(
             failure_key(action, false, targets.len() == 1),
             vec![
-                TextComponent::text(count.to_string()),
-                TextComponent::text(target_count.to_string()),
+                TranslationArg::Int(count),
+                if targets.len() == 1 {
+                    TranslationArg::Component(targets[0].display_name.clone())
+                } else {
+                    TranslationArg::Int(target_count)
+                },
             ],
         ));
     }
@@ -431,6 +443,46 @@ mod tests {
                 "a known advancement in 26.4"
             );
         });
+    }
+
+    /// The nothing-changed failures carry the player (named) or the player count (as
+    /// a number), per the tracker's any-target dispatch — rendered and typed so.
+    #[test]
+    fn failure_names_the_player_or_the_number() {
+        use plank_types::text::{Content, TranslationArg};
+
+        let raw_args = |server: &mut super::super::setblock::test_support::Server| {
+            let chats = server.chats();
+            // A failure is red-wrapped (an empty text holding the message).
+            let inner = chats[0].extra.first().unwrap_or(&chats[0]);
+            match &inner.content {
+                Content::Translatable { args, .. } => args.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        // One player, already granted: the failure names him.
+        let mut server = server();
+        server.run("advancement grant Alex only minecraft:story/root");
+        server.chats();
+        server.run("advancement grant Alex only minecraft:story/root");
+        let failure = raw_args(&mut server);
+        assert!(
+            matches!(&failure[1], TranslationArg::Component(c) if crate::game::commands::feedback::render_english(c) == "Alex"),
+            "{failure:?}"
+        );
+        // Two players: the count is a number argument, not text.
+        let (mut server, _bravo) = super::super::kill::tests::two();
+        server.run("advancement grant @a only minecraft:story/root crafting_table");
+        server.chats();
+        server.run("advancement grant @a only minecraft:story/root crafting_table");
+        let failure = raw_args(&mut server);
+        assert!(matches!(&failure[2], TranslationArg::Int(2)), "{failure:?}");
+        // And the plain form's failure count is a number too.
+        server.run("advancement revoke @a only minecraft:story/root");
+        server.chats();
+        server.run("advancement revoke @a only minecraft:story/root");
+        let failure = raw_args(&mut server);
+        assert!(matches!(&failure[1], TranslationArg::Int(2)), "{failure:?}");
     }
 
     #[test]
