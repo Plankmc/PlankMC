@@ -214,6 +214,9 @@ pub struct Fireball {
     pub acceleration_power: f64,
     /// `ExplosionPower` (large fireballs, byte, default 1).
     pub explosion_power: i8,
+    /// Paper's `isIncendiary`: the fire permission a creating constructor stored, `None` for
+    /// a path without one (loaded or summoned): the hit then reads the rule, like vanilla.
+    pub is_incendiary: Option<bool>,
 }
 
 /// A hurting projectile's fields without an item (wind charges; B8, B27).
@@ -333,6 +336,7 @@ impl ProjectileKind {
             stack: item(id),
             acceleration_power: DEFAULT_ACCELERATION_POWER,
             explosion_power: 1,
+            is_incendiary: None,
         };
         Some(match name {
             "minecraft:arrow" => {

@@ -32,21 +32,25 @@
 //! the fireball, causing the owner; `unattributed_fireball` without an owner, the fireball
 //! both direct and causing); a refused hurt restores the victim's fire ticks. A block hit runs
 //! the block's `onProjectileHit`, then puts fire on the hit face's neighbour when it is empty
-//! (`BaseFireBlock.getState`, flags 3): a fireball shot by a mob (a blaze's, M11c1) sets fire
-//! only while `mob_griefing` is on; any other fireball always does. Any hit discards it.
+//! (`BaseFireBlock.getState`, flags 3) while Paper's `isIncendiary` allows it: a mob's shot
+//! stores `mob_griefing` when it is created, a summoned or loaded fireball has no stored value
+//! and reads the rule now (vanilla), as a fireball without a mob owner always sets fire. Any
+//! hit discards it.
 //!
 //! # Large fireballs (`LargeFireball`, `/summon` only in M10b)
 //!
 //! An entity hit hurts the victim with `fireball` 6. Any hit then explodes at the fireball's
-//! position with radius `ExplosionPower` (Paper's `bukkitYield`, read from the same key), fire
-//! when `mob_griefing` is on and the mob interaction (`mob_explosion_drop_decay`; KEEP without
-//! `mob_griefing`), M10's visuals; then the fireball is discarded. A fireball whose owner
-//! resolves to a player explodes with a resolved `player_explosion` source
+//! position with radius `ExplosionPower` (Paper's `bukkitYield`, read from the same key), the
+//! fire part from Paper's `isIncendiary` (stored at creation; a loaded or summoned fireball
+//! reads the rule now) and the mob interaction from the rule now (`mob_explosion_drop_decay`;
+//! KEEP without `mob_griefing`), M10's visuals; then the fireball is discarded. A fireball
+//! whose owner resolves to a player explodes with a resolved `player_explosion` source
 //! ([`explosion_source`]: direct the fireball, causing the player), so the explosion's victims
 //! and the projectiles it redirects see the player.
 //!
-//! Paper reads `mob_griefing` for a large fireball's fire when it is created (`isIncendiary`);
-//! Plank reads it at the hit (the same unless the rule changes during the flight).
+//! Paper's constructors store the fire permission: `LargeFireball`'s always, `SmallFireball`'s
+//! mob one only (its other ones stay true). Plank stores it on the mob launch; a fireball
+//! restored from NBT or made by `/summon` keeps no value and reads the rule at its hit.
 //!
 //! # Not modelled
 //!
@@ -176,13 +180,16 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
         MoveHit::Block(block) => {
             hit_block(world, &*players, id, block);
             let pos = relative(block.hit.pos, block.hit.face);
-            // M11c1 NF: a mob's fireball sets fire only while `mob_griefing` is on.
-            let owner_is_mob = matches!(
-                owner(world.as_dyn(), &*players, id),
-                Some(EntityRef::Stored(owner)) if world.context_ref().entities.get(owner)
-                    .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)))
-            );
-            let griefing = !owner_is_mob || world.context_ref().rules.mob_griefing;
+            // Paper's `isIncendiary` stored at creation, else vanilla's rule read now: a
+            // mob's fireball sets fire only while `mob_griefing` is on.
+            let griefing = incendiary(world.as_dyn(), id).unwrap_or_else(|| {
+                let owner_is_mob = matches!(
+                    owner(world.as_dyn(), &*players, id),
+                    Some(EntityRef::Stored(owner)) if world.context_ref().entities.get(owner)
+                        .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)))
+                );
+                !owner_is_mob || world.context_ref().rules.mob_griefing
+            });
             if griefing && world.is_loaded(pos) && is_air(world.state(pos)) {
                 let fire = crate::fire::place::get_state(world.as_dyn(), pos);
                 world.set_block_default(pos, fire, UpdateFlags::ALL);
@@ -251,9 +258,10 @@ fn large_explode(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) 
         _ => 1,
     };
     let center = entity.base.pos;
-    let rules = &world.context_ref().rules;
-    let fire = rules.mob_griefing;
-    let interaction = explosion::mob_interaction(rules);
+    let rules = world.context_ref().rules;
+    // Paper's `isIncendiary` decides the fire part, the rule now the block interaction.
+    let fire = incendiary(world.as_dyn(), id).unwrap_or(rules.mob_griefing);
+    let interaction = explosion::mob_interaction(&rules);
     explosion::explode(
         world,
         ExplosionParams {
@@ -269,6 +277,25 @@ fn large_explode(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) 
             indirect_source: owner,
         },
     );
+}
+
+/// Paper's `isIncendiary` of fireball `id` when its creating constructor stored it; `None`
+/// for a loaded or summoned fireball, whose hit reads the rule like vanilla.
+fn incendiary(world: &dyn BlockWorld, id: i32) -> Option<bool> {
+    match world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|entity| &entity.kind)
+    {
+        Some(EntityKind::Projectile(projectile)) => match &projectile.kind {
+            ProjectileKind::SmallFireball(fireball) | ProjectileKind::LargeFireball(fireball) => {
+                fireball.is_incendiary
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// One dragon fireball tick (`DragonFireball`'s `AbstractHurtingProjectile.tick` and `onHit`).
@@ -440,6 +467,8 @@ pub fn launch_from_mob(
         let base = cx.base();
         (base.uuid, base.pos, base.yaw, base.pitch)
     };
+    // Paper's `isIncendiary` constructors read the rule when the fireball is created.
+    let mob_griefing = cx.world.context_ref().rules.mob_griefing;
     let mut entity = crate::interaction::shoot::fresh_projectile(cx.world, name, mob_pos, owner)?;
     entity.base.yaw = yaw;
     entity.base.old_yaw = yaw;
@@ -450,10 +479,15 @@ pub fn launch_from_mob(
     let mut acceleration = super::DEFAULT_ACCELERATION_POWER;
     if let EntityKind::Projectile(projectile) = &mut entity.kind {
         match &mut projectile.kind {
-            ProjectileKind::SmallFireball(fireball) => acceleration = fireball.acceleration_power,
+            ProjectileKind::SmallFireball(fireball) => {
+                acceleration = fireball.acceleration_power;
+                // `SmallFireball(Level, LivingEntity mob, Vec3)`: a mob's shot stores it.
+                fireball.is_incendiary = Some(mob_griefing);
+            }
             ProjectileKind::LargeFireball(fireball) => {
                 acceleration = fireball.acceleration_power;
                 fireball.explosion_power = explosion_power;
+                fireball.is_incendiary = Some(mob_griefing);
             }
             _ => {}
         }
