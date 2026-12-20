@@ -1651,6 +1651,10 @@ impl BlockBehaviour for FamiliesBehaviour {
         if crate::blocks::creaking_heart::is_heart(old_state) {
             crate::blocks::creaking_heart::pre_remove_side_effects(world, pos);
         }
+        if crate::blocks::sculk::is_shrieker(old_state) {
+            // `SculkShriekerBlockEntity.preRemoveSideEffects`: a pending response still runs.
+            crate::blocks::sculk::shrieker::pre_remove_side_effects(world, pos, old_state);
+        }
         crate::loot::drops::on_block_entity_removed(world, pos, old_state, block_entity);
     }
 

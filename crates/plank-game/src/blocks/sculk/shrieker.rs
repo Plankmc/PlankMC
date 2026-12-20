@@ -115,6 +115,12 @@ pub fn can_respond(world: &dyn BlockWorld, state: u16) -> bool {
 /// sound, then the darkness around (applied by the application, which holds the player port).
 pub fn try_respond(world: &mut dyn BlockWorld, pos: BlockPos) {
     let state = world.state(pos);
+    try_respond_with_state(world, pos, state);
+}
+
+/// [`try_respond`] with the state known: the removal hook runs after the block was replaced,
+/// so it hands the removed state in.
+fn try_respond_with_state(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
     let warning = warning_level(world.as_dyn(), pos);
     if !can_respond(world.as_dyn(), state) || warning <= 0 {
         return;
@@ -136,6 +142,14 @@ pub fn try_respond(world: &mut dyn BlockWorld, pos: BlockPos) {
             radius: DARKNESS_RADIUS,
             source: None,
         });
+}
+
+/// `SculkShriekerBlockEntity.preRemoveSideEffects`: a shrieking shrieker that is removed
+/// still runs its pending response (the block is already replaced, so the old state comes in).
+pub fn pre_remove_side_effects(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
+    if state::get_bool(state, "shrieking") {
+        try_respond_with_state(world, pos, state);
+    }
 }
 
 /// `SculkShriekerBlockEntity.trySummonWarden`: at warning 4, the level's
@@ -305,5 +319,46 @@ mod tests {
         assert!(updates[0].1.on_cooldown());
         // The cooldown refuses the next warning.
         assert_eq!(try_warn(&mut world, pos, 7), None);
+    }
+
+    /// `SculkShriekerBlockEntity.preRemoveSideEffects`: a shrieking shrieker broken while
+    /// sounding still responds (the reply sound and the Darkness around it); one that is not
+    /// shrieking does nothing.
+    #[test]
+    fn a_removed_shrieker_keeps_its_pending_response() {
+        let mut world = MemoryWorld::new();
+        world.context().random = crate::loot::random::LegacyRandom::new(1);
+        let pos = p(0, 0, 0);
+        let state = shrieker(&mut world, pos, true);
+        world.put(pos, state::with_bool(state, "shrieking", true));
+        set_warning(&mut world, pos, 1);
+        world.set_block_default(pos, 0, UpdateFlags::ALL);
+        let reply = crate::blocks::sign::sound_id("minecraft:entity.warden.nearby_close").unwrap();
+        assert!(
+            world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    crate::world::events::WorldEvent::Sound { sound, .. } if *sound == reply
+                )),
+            "the pending response plays its reply sound"
+        );
+        assert_eq!(world.context_ref().darkness_pulses.len(), 1);
+        assert_eq!(
+            world.context_ref().darkness_pulses[0].radius,
+            DARKNESS_RADIUS
+        );
+
+        // Not shrieking: no response.
+        let mut world = MemoryWorld::new();
+        let state = shrieker(&mut world, pos, true);
+        set_warning(&mut world, pos, 1);
+        assert!(!state::get_bool(state, "shrieking"));
+        world.set_block_default(pos, 0, UpdateFlags::ALL);
+        assert!(world.context_ref().events.events().is_empty());
+        assert!(world.context_ref().darkness_pulses.is_empty());
     }
 }
