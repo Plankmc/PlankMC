@@ -745,6 +745,40 @@ impl Decode for SetJigsawBlock {
     }
 }
 
+/// `minecraft:jigsaw_generate`: grow a structure from the jigsaw at `pos` (the screen's
+/// Generate button).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Packet)]
+#[packet(id = sb::JIGSAW_GENERATE)]
+pub struct JigsawGenerate {
+    /// The jigsaw block.
+    pub pos: BlockPos,
+    /// How many expansion levels to grow.
+    pub levels: i32,
+    /// Whether the placed pieces keep their jigsaw blocks.
+    pub keep_jigsaws: bool,
+}
+
+impl Encode for JigsawGenerate {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.pos.encode(out)?;
+        VarInt(self.levels).encode(out)?;
+        self.keep_jigsaws.encode(out)
+    }
+}
+
+impl Decode for JigsawGenerate {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let pos = BlockPos::decode(input)?;
+        let levels = VarInt::decode(input)?.0;
+        let keep_jigsaws = bool::decode(input)?;
+        Ok(Self {
+            pos,
+            levels,
+            keep_jigsaws,
+        })
+    }
+}
+
 // =============================================================================================
 // Clientbound
 // =============================================================================================
@@ -1621,5 +1655,28 @@ mod tests {
         assert_eq!(decoded.joint, JigsawJoint::Aligned);
         assert_eq!(decoded.selection_priority, -2);
         assert_eq!(decoded.placement_priority, 3);
+    }
+
+    #[test]
+    fn jigsaw_generate_round_trip() {
+        let packet = JigsawGenerate {
+            pos: BlockPos::new(-3, 64, 2),
+            levels: 3,
+            keep_jigsaws: true,
+        };
+        round_trip(&packet);
+        assert_eq!(
+            encode_packet(&packet).unwrap()[0],
+            u8::try_from(sb::JIGSAW_GENERATE).unwrap()
+        );
+        assert_eq!(serverbound(&packet), Serverbound::JigsawGenerate(packet));
+        let decoded = decode_exact::<JigsawGenerate>(&enc(&JigsawGenerate {
+            levels: -1,
+            keep_jigsaws: false,
+            ..packet
+        }))
+        .unwrap();
+        assert_eq!(decoded.levels, -1);
+        assert!(!decoded.keep_jigsaws);
     }
 }

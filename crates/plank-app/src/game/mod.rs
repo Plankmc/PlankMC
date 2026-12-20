@@ -821,6 +821,9 @@ impl ServerState {
             S::BlockEntityTagQuery(query) => self.block_entity_tag_query(connection, &query),
             S::EntityTagQuery(query) => self.entity_tag_query(connection, query),
             S::SetGameRule(packet) => self.set_game_rule_packet(connection, &packet),
+            S::JigsawGenerate(packet) => {
+                jigsaw_blocks::jigsaw_generate(self, connection, &packet);
+            }
             S::SetJigsawBlock(packet) => {
                 jigsaw_blocks::set_jigsaw_block(self, connection, &packet);
             }

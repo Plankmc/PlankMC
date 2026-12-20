@@ -48,10 +48,10 @@ pub use advancement::{
 };
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ChunkBiomeData,
-    ChunksBiomes, InteractionHand, JigsawJoint, LevelEvent, OpenBook, OpenSignEditor, PlayerAction,
-    PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SetJigsawBlock, SetStructureBlock,
-    SignSide, SignUpdate, Sound, SoundEventRef, StopSound, StructureMirror, StructureModeKind,
-    StructureRotation, StructureUpdateType, UseItem, UseItemOn,
+    ChunksBiomes, InteractionHand, JigsawGenerate, JigsawJoint, LevelEvent, OpenBook,
+    OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange, SectionBlocksUpdate,
+    SetJigsawBlock, SetStructureBlock, SignSide, SignUpdate, Sound, SoundEventRef, StopSound,
+    StructureMirror, StructureModeKind, StructureRotation, StructureUpdateType, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -1180,6 +1180,7 @@ serverbound_enum! {
         EditBook(EditBook),
         EntityTagQuery(EntityTagQuery),
         Interact(Interact),
+        JigsawGenerate(JigsawGenerate),
         KeepAlive(KeepAliveResponse),
         MovePlayerPos(MovePlayerPos),
         MovePlayerPosRot(MovePlayerPosRot),

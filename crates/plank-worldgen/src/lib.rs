@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
-use plank_ports::{ChunkGenerator, FlatSettings, PlaceLevel, PlaceOutcome};
+use plank_ports::{ChunkGenerator, FlatSettings, LevelRandomState, PlaceLevel, PlaceOutcome};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
@@ -584,6 +584,46 @@ impl ChunkGenerator for FlatGenerator {
         self.with_command_environment(level, |_, env, level| {
             crate::structure::jigsaw::place_jigsaw(&env, level, pool, target, max_depth, pos)
         })
+    }
+
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let mut live = crate::structure::jigsaw::level_random(random);
+        let outcome = if let Some(world) = &self.world {
+            crate::structure::jigsaw::generate_jigsaw(
+                &world.structure_env(),
+                level,
+                pool,
+                target,
+                levels,
+                pos,
+                keep_jigsaws,
+                &mut live,
+            )
+        } else {
+            self.with_command_environment(level, |_, env, level| {
+                crate::structure::jigsaw::generate_jigsaw(
+                    &env,
+                    level,
+                    pool,
+                    target,
+                    levels,
+                    pos,
+                    keep_jigsaws,
+                    &mut live,
+                )
+            })
+        };
+        crate::structure::jigsaw::store_level_random(live, random);
+        outcome
     }
 
     fn place_template(

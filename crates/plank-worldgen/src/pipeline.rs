@@ -36,7 +36,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
 use plank_data::{GameVersion, game_data};
-use plank_ports::{ChunkGenerator, GenerationFacts, PlaceLevel, PlaceOutcome, RegionRandomSeed};
+use plank_ports::{
+    ChunkGenerator, GenerationFacts, LevelRandomState, PlaceLevel, PlaceOutcome, RegionRandomSeed,
+};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
@@ -1913,6 +1915,38 @@ impl NoiseChunkGenerator {
             pos,
         )
     }
+
+    /// A jigsaw block's generate button on this generator (see
+    /// [`ChunkGenerator::generate_jigsaw_block`]): draws from the handed-over live level
+    /// random, generation order and all.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors JigsawBlockEntity.generate"
+    )]
+    pub fn generate_jigsaw_block_at(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let mut live = crate::structure::jigsaw::level_random(random);
+        let outcome = crate::structure::jigsaw::generate_jigsaw(
+            &self.structure_env(),
+            level,
+            pool,
+            target,
+            levels,
+            pos,
+            keep_jigsaws,
+            &mut live,
+        );
+        crate::structure::jigsaw::store_level_random(live, random);
+        outcome
+    }
 }
 
 /// `/place structure` on a generator with a structure registry and environment.
@@ -2262,6 +2296,19 @@ impl ChunkGenerator for NoiseChunkGenerator {
         self.place_jigsaw_at(pool, target, max_depth, pos, level)
     }
 
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.generate_jigsaw_block_at(pool, target, levels, pos, keep_jigsaws, random, level)
+    }
+
     fn place_template(
         &self,
         template: &str,
@@ -2497,6 +2544,20 @@ impl ChunkGenerator for OverworldGenerator {
         level: &mut dyn PlaceLevel,
     ) -> PlaceOutcome {
         self.0.place_jigsaw(pool, target, max_depth, pos, level)
+    }
+
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.0
+            .generate_jigsaw_block(pool, target, levels, pos, keep_jigsaws, random, level)
     }
 
     fn place_template(

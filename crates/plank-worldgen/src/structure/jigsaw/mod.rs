@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use plank_ports::{PlaceLevel, PlaceOutcome};
+use plank_ports::{LevelRandomState, PlaceLevel, PlaceOutcome};
 use plank_types::BlockPos;
 use plank_world::HeightmapKind;
 
@@ -285,7 +285,8 @@ impl StructureGenerator for JigsawGenerator {
 
 /// `/place jigsaw`: grows a jigsaw structure from `pool_id` anchored on the jigsaw named
 /// `target` at `pos` (up to `max_depth` expansions) and places its pieces into `level`, like
-/// vanilla's `JigsawPlacement.generateJigsaw` (max distance 128, no aliases, waterlogging).
+/// vanilla's `JigsawPlacement.generateJigsaw` (max distance 128, no aliases, waterlogging),
+/// drawing from a legacy random seeded with the level random's next long.
 pub(crate) fn place_jigsaw(
     env: &StructureEnv<'_>,
     level: &mut dyn PlaceLevel,
@@ -295,23 +296,77 @@ pub(crate) fn place_jigsaw(
     pos: BlockPos,
 ) -> PlaceOutcome {
     let mut random = Random::legacy(level.next_random());
+    generate_jigsaw(
+        env,
+        level,
+        pool_id,
+        target,
+        max_depth,
+        pos,
+        false,
+        &mut random,
+    )
+}
+
+/// The worldgen random continuing a handed-over live level random state.
+pub(crate) fn level_random(state: &LevelRandomState) -> Random {
+    let legacy = crate::random::LegacyRandom::from_state(state.state);
+    Random::from_level(if state.float_double {
+        legacy.with_float_double()
+    } else {
+        legacy
+    })
+}
+
+/// Hands the advanced live level random back into its state.
+pub(crate) fn store_level_random(random: Random, state: &mut LevelRandomState) {
+    if let Some(legacy) = random.into_level() {
+        state.state = legacy.state();
+        state.float_double = legacy.float_double();
+    }
+}
+
+/// `JigsawBlockEntity.generate`'s generation (`JigsawPlacement.generateJigsaw` with a pool,
+/// a target jigsaw, levels and keep-jigsaws): the centre element is drawn from `pool_id`
+/// and anchored on its jigsaw named `target` at `pos` (nothing is generated when the pool
+/// is unknown, the centre is empty, or no such jigsaw is in it), expanded to `max_depth`
+/// levels, and its pieces are placed into `level`, keeping their jigsaw blocks when
+/// `keep_jigsaws` — all drawing from `random` (the live level random for a block's
+/// generate button), in vanilla's order.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors JigsawPlacement.generateJigsaw"
+)]
+pub(crate) fn generate_jigsaw(
+    env: &StructureEnv<'_>,
+    level: &mut dyn PlaceLevel,
+    pool_id: &str,
+    target: &str,
+    max_depth: i32,
+    pos: BlockPos,
+    keep_jigsaws: bool,
+    random: &mut Random,
+) -> PlaceOutcome {
     let lookup = AliasLookup::create(&[], pos, env.seed);
-    let center_rotation = Rotation::random(&mut random);
+    let center_rotation = Rotation::random(random);
     let Some(center_pool) = pool::pool(lookup.lookup(pool_id)).or_else(|| pool::pool(pool_id))
     else {
         return PlaceOutcome::Failed;
     };
-    let Some(center_element) = center_pool.random_template(&mut random) else {
+    let Some(center_element) = center_pool.random_template(random) else {
         return PlaceOutcome::Failed;
     };
     if center_element.is_empty() {
         return PlaceOutcome::Failed;
     }
-    let anchored = center_element
-        .shuffled_jigsaws(pos, center_rotation, &mut random)
+    let Some(anchored) = center_element
+        .shuffled_jigsaws(pos, center_rotation, random)
         .into_iter()
         .find(|jigsaw| jigsaw.name == target)
-        .map_or(pos, |jigsaw| jigsaw.pos);
+        .map(|jigsaw| jigsaw.pos)
+    else {
+        return PlaceOutcome::Failed;
+    };
     let adjusted = BlockPos::new(
         pos.x - (anchored.x - pos.x),
         pos.y - (anchored.y - pos.y),
@@ -328,23 +383,31 @@ pub(crate) fn place_jigsaw(
     );
     let min_y = env.level.min_y;
     let max_y = env.level.min_y + env.level.height - 1;
-    let mut outer = FreeSpace::new(
-        (adjusted.x - 128, min_y, adjusted.z - 128),
-        (adjusted.x + 129, max_y + 1, adjusted.z + 129),
-    );
-    outer.remove(bbox);
-    let mut placer = Placer::new(
-        env,
-        max_depth,
-        false,
-        &lookup,
-        LiquidSettings::ApplyWaterlogging,
-        center,
-    );
-    placer.run(&outer.shared(), &mut random);
-    let mut pieces = placer.pieces;
+    // At zero levels only the centre piece stands (vanilla's stub adds no children).
+    let mut pieces = if max_depth > 0 {
+        let mut outer = FreeSpace::new(
+            (adjusted.x - 128, min_y, adjusted.z - 128),
+            (adjusted.x + 129, max_y + 1, adjusted.z + 129),
+        );
+        outer.remove(bbox);
+        let mut placer = Placer::new(
+            env,
+            max_depth,
+            false,
+            &lookup,
+            LiquidSettings::ApplyWaterlogging,
+            center,
+        );
+        placer.run(&outer.shared(), random);
+        placer.pieces
+    } else {
+        vec![center]
+    };
     if pieces.is_empty() {
         return PlaceOutcome::Failed;
+    }
+    for piece in &mut pieces {
+        piece.keep_jigsaws = keep_jigsaws;
     }
     let mut total = crate::structure::BoundingBox::infinite();
     for piece in &pieces {
@@ -363,7 +426,7 @@ pub(crate) fn place_jigsaw(
     let seed = env.seed;
     for chunk in total.intersecting_chunks() {
         let env = *env;
-        crate::live::run_place(level, chunk, seed, &mut random, |feature_level, random| {
+        crate::live::run_place(level, chunk, seed, random, |feature_level, random| {
             let mut context = crate::structure::PostProcessContext {
                 level: feature_level,
                 env,

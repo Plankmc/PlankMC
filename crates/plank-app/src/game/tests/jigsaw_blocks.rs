@@ -13,7 +13,7 @@ use plank_ports::testing::MemoryStorage;
 use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
 use plank_protocol::Decode;
 use plank_protocol::ids::play::clientbound as cb;
-use plank_protocol::packets::play::{BlockEntityData, Serverbound, SetJigsawBlock};
+use plank_protocol::packets::play::{BlockEntityData, JigsawGenerate, Serverbound, SetJigsawBlock};
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, Identifier};
 
@@ -224,4 +224,78 @@ fn no_jigsaw_there_no_change() {
     let world = state.level_blocks();
     let entity = world.block_entity(pos).expect("the chest entity");
     assert_eq!(entity.nbt.string("name"), None);
+}
+
+fn generate_packet(pos: BlockPos, levels: i32, keep_jigsaws: bool) -> JigsawGenerate {
+    JigsawGenerate {
+        pos,
+        levels,
+        keep_jigsaws,
+    }
+}
+
+fn send_generate(state: &mut ServerState, packet: JigsawGenerate) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: Serverbound::JigsawGenerate(packet),
+        },
+        Instant::now(),
+    );
+}
+
+/// The number of blocks that are not air in the cube around `center`.
+fn filled(state: &mut ServerState, center: BlockPos, radius: i32) -> usize {
+    let air = default_state("minecraft:air").unwrap();
+    let world = state.level_blocks();
+    let mut found = 0;
+    for x in -radius..=radius {
+        for y in -radius..=radius {
+            for z in -radius..=radius {
+                let pos = BlockPos::new(center.x + x, center.y + y, center.z + z);
+                if world.state(pos) != air {
+                    found += 1;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// `handleJigsawGenerate`: without the gamemaster right nothing is generated; with it
+/// the structure grows from the jigsaw's front block.
+#[test]
+fn generate_gate_and_growth() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let (mut state, _storage, _channel, _recorder) = ready();
+    let pos = BlockPos::new(0, -60, 0);
+    place_jigsaw(&mut state, pos);
+    // Point the jigsaw at a pool with a bottom anchor.
+    {
+        let mut world = state.level_blocks();
+        plank_game::blocks::jigsaw_block::with_fields(&mut world, pos, |fields| {
+            fields.pool = "minecraft:village/plains/town_centers".to_owned();
+            fields.target = "minecraft:bottom".to_owned();
+        });
+    }
+    state.block_changes.context.seed_lockstep(7);
+    let before = filled(&mut state, pos, 16);
+
+    // Survival: nothing is generated.
+    send_generate(&mut state, generate_packet(pos, 3, false));
+    state.tick(Instant::now());
+    assert_eq!(filled(&mut state, pos, 16), before);
+
+    // Creative gamemaster: the structure grows (the seeded stream makes the centre
+    // piece deterministic, and every town centre anchors on its bottom jigsaw).
+    rcon(&mut state, "op Alex");
+    rcon(&mut state, "gamemode creative Alex");
+    state.block_changes.context.seed_lockstep(7);
+    send_generate(&mut state, generate_packet(pos, 1, false));
+    state.tick(Instant::now());
+    assert!(
+        filled(&mut state, pos, 16) > before + 10,
+        "generated {} blocks",
+        filled(&mut state, pos, 16)
+    );
 }

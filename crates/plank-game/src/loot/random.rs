@@ -276,6 +276,21 @@ impl LegacyRandom {
         self.seed
     }
 
+    /// A generator continuing from a 48-bit state another one reached
+    /// ([`LegacyRandom::state`]), without the seed scramble: a handed-over live stream
+    /// (a jigsaw generation draws from the level random as it stands).
+    pub const fn from_state(state: u64) -> Self {
+        Self {
+            seed: state & LCG_MASK,
+            float_double: false,
+        }
+    }
+
+    /// Whether `nextDouble` uses the float product ([`LegacyRandom::with_float_double`]).
+    pub const fn float_double(&self) -> bool {
+        self.float_double
+    }
+
     /// `next(bits)`: the top `bits` bits of the next 48-bit state.
     pub fn next(&mut self, bits: u32) -> i32 {
         self.seed = self.seed.wrapping_mul(LCG_MULTIPLIER).wrapping_add(11) & LCG_MASK;
@@ -627,6 +642,23 @@ mod tests {
         // `new java.util.Random(42).nextLong()`.
         let mut random = LegacyRandom::new(42);
         assert_eq!(random.next_long(), -5_025_562_857_975_149_833);
+    }
+
+    #[test]
+    fn from_state_continues_the_stream() {
+        // A generator rebuilt from another one's state (the float-double switch
+        // carried over by the caller) draws what the first one would have drawn.
+        let mut first = LegacyRandom::new(42).with_float_double();
+        let _ = first.next_long();
+        let _ = first.next_int_bounded(100);
+        let mut continued = LegacyRandom::from_state(first.state()).with_float_double();
+        assert!(continued.float_double());
+        for _ in 0..8 {
+            assert_eq!(continued.next_long(), first.next_long());
+            assert_eq!(continued.next_int_bounded(10), first.next_int_bounded(10));
+            assert_eq!(continued.next_double(), first.next_double());
+        }
+        assert!(!LegacyRandom::from_state(0).float_double());
     }
 
     #[test]
