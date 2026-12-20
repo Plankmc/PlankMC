@@ -46,11 +46,21 @@ pub trait RandomSource {
         self.next_int_bounded(2) == 0
     }
 
-    /// `Mth.nextInt(random, min, max)`: uniform in `min..=max`, `min` when `min >= max`.
-    fn next_int_between(&mut self, min: i32, max: i32) -> i32 {
+    /// `Mth.nextInt(random, min, max)`: uniform in `min..=max`, returning `min`
+    /// without a draw when `min >= max`.
+    fn next_int_in_range(&mut self, min: i32, max: i32) -> i32 {
         if min >= max {
             return min;
         }
+        let span = max.wrapping_sub(min).wrapping_add(1);
+        self.next_int_bounded(span).wrapping_add(min)
+    }
+
+    /// `RandomSource.nextIntBetweenInclusive(min, max)` (also
+    /// `Mth.randomBetweenInclusive(random, min, max)`): uniform in
+    /// `min..=max`, always taking the `nextInt(max - min + 1)` draw, even
+    /// when `min == max`.
+    fn next_int_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
         let span = max.wrapping_sub(min).wrapping_add(1);
         self.next_int_bounded(span).wrapping_add(min)
     }
@@ -665,7 +675,30 @@ mod tests {
             assert!((0.0..1.0).contains(&d));
         }
         assert!(seen.iter().all(|s| s.iter().all(|&x| x)));
-        assert_eq!(xoroshiro.next_int_between(3, 3), 3);
-        assert_eq!(xoroshiro.next_int_between(5, 1), 5);
+        assert_eq!(xoroshiro.next_int_in_range(3, 3), 3);
+        assert_eq!(xoroshiro.next_int_in_range(5, 1), 5);
+    }
+
+    #[test]
+    fn range_forms_take_their_draws_only_where_the_official_ones_do() {
+        // Seeded values come from `LegacyRandom::new(0)`: its first three
+        // bounded draws of 10 are 0, 8 and 9 (see the vector test above).
+        // The form that returns `min` when `min >= max` takes no draw, so
+        // the bounded draw after it is still the first one.
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int_in_range(3, 3), 3);
+        assert_eq!(random.next_int_bounded(10), 0);
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int_in_range(5, 1), 5);
+        assert_eq!(random.next_int_bounded(10), 0);
+        // The always-draw form takes its one draw even at a single value,
+        // so the bounded draw after it is the second one.
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int_between_inclusive(3, 3), 3);
+        assert_eq!(random.next_int_bounded(10), 8);
+        // With room to spare both forms take the same single draw.
+        assert_eq!(LegacyRandom::new(0).next_int_in_range(5, 14), 5);
+        assert_eq!(LegacyRandom::new(0).next_int_between_inclusive(5, 14), 5);
+        assert_eq!(LegacyRandom::new(0).next_int_between_inclusive(0, 9), 0);
     }
 }

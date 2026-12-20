@@ -128,21 +128,6 @@ impl JavaRandom {
         self.next(32)
     }
 
-    /// `RandomSource.nextInt(origin, bound)`: `origin + nextInt(bound − origin)` (`origin` when
-    /// the range is empty).
-    pub fn next_int_between(&mut self, origin: i32, bound: i32) -> i32 {
-        if origin >= bound {
-            origin
-        } else {
-            origin + self.next_int(bound - origin)
-        }
-    }
-
-    /// `RandomSource.nextIntBetweenInclusive(min, max)`.
-    pub fn next_int_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
-        self.next_int_between(min, max.saturating_add(1))
-    }
-
     /// `nextLong`: two 32-bit draws.
     pub fn next_long(&mut self) -> i64 {
         let high = i64::from(self.next(32));
@@ -202,6 +187,7 @@ impl crate::loot::random::RandomSource for JavaRandom {
 #[cfg(test)]
 mod tests {
     use super::JavaRandom;
+    use crate::loot::random::RandomSource as _;
 
     /// Values `java.util.Random(42)` produces.
     #[test]
@@ -216,7 +202,8 @@ mod tests {
         random.next_long();
         random.set_seed(42);
         assert_eq!(random.next_int_unbounded(), -1_170_105_035);
-        assert_eq!(JavaRandom::new(42).next_int_between(5, 15), 5);
+        assert_eq!(JavaRandom::new(42).next_int_in_range(5, 14), 5);
+        assert_eq!(JavaRandom::new(42).next_int_between_inclusive(5, 14), 5);
         assert!((JavaRandom::new(42).next_gaussian() - 1.141_905_315_473_054_7).abs() < 1e-15);
     }
 }

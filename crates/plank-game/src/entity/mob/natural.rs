@@ -263,7 +263,7 @@ pub(crate) fn spawn_category_for_position(
                 else {
                     break;
                 };
-                max = random.next_int_between(entry.min_count, entry.max_count);
+                max = random.next_int_in_range(entry.min_count, entry.max_count);
                 selected = Some(entry);
                 entry
             };

@@ -73,6 +73,7 @@ use crate::entity::physics::{fluid, inside};
 use crate::entity::players::PlayerPort;
 use crate::entity::{EntityKind, EntityRef, RemovalReason, add_fresh_entity, orb, remove_entity};
 use crate::fluids::state::{fluid_at, fluid_state};
+use crate::loot::random::RandomSource as _;
 use crate::util::java_random::JavaRandom;
 use crate::util::mth;
 use crate::world::BlockWorld;
@@ -963,7 +964,7 @@ fn catching_fish(world: &mut dyn BlockWorld, id: i32, block_pos: BlockPos, sync:
                 0.2,
                 count,
             );
-            let nibble = random(world).next_int_between_inclusive(20, 40);
+            let nibble = random(world).next_int_in_range(20, 40);
             if let Some(hook) = state_mut(world, id) {
                 hook.nibble = nibble;
             }
@@ -1003,7 +1004,7 @@ fn catching_fish(world: &mut dyn BlockWorld, id: i32, block_pos: BlockPos, sync:
         }
         if lured <= 0 {
             let fish_angle = next_float_between(random(world), 0.0, 360.0);
-            let hooked = random(world).next_int_between_inclusive(MIN_LURE_TIME, MAX_LURE_TIME);
+            let hooked = random(world).next_int_in_range(MIN_LURE_TIME, MAX_LURE_TIME);
             if let Some(hook) = state_mut(world, id) {
                 hook.fish_angle = fish_angle;
                 hook.time_until_hooked = hooked;
@@ -1011,8 +1012,7 @@ fn catching_fish(world: &mut dyn BlockWorld, id: i32, block_pos: BlockPos, sync:
         }
     } else {
         // Paper's `resetTimeUntilLured`.
-        let wait =
-            random(world).next_int_between_inclusive(FISHING_MIN_WAIT_TIME, FISHING_MAX_WAIT_TIME);
+        let wait = random(world).next_int_in_range(FISHING_MIN_WAIT_TIME, FISHING_MAX_WAIT_TIME);
         let reduction = if hook.lure_speed >= FISHING_MAX_WAIT_TIME {
             wait - 1
         } else {

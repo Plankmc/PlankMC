@@ -128,7 +128,7 @@ pub(crate) fn spawn_creatures(
         let Some(entry) = select_entry(entries, generation) else {
             continue;
         };
-        let count = generation.next_int_between(entry.min_count, entry.max_count);
+        let count = generation.next_int_in_range(entry.min_count, entry.max_count);
         let mut group = spawn::SpawnGroupData::default();
         let start_x = xo + generation.next_int_bounded(16);
         let start_z = zo + generation.next_int_bounded(16);

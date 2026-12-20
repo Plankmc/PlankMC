@@ -320,7 +320,7 @@ fn dust(
         Direction::West => (-0.1, -1.0),
         Direction::East => (0.1, 1.0),
     };
-    let count = world.context().random.next_int_between(7, 12);
+    let count = world.context().random.next_int_in_range(7, 12);
     for _ in 0..count {
         let vx = xd * flip * 3.0 * world.context().random.next_double();
         let vz = zd * flip * 3.0 * world.context().random.next_double();

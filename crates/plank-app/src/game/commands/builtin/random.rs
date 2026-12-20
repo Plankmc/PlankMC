@@ -133,10 +133,10 @@ fn sample(
         // Vanilla creates the sequence before the range checks.
         let random = context_world.loot_sequences.get(&id.to_string());
         check_span(span)?;
-        random.next_int_between(min, max)
+        random.next_int_between_inclusive(min, max)
     } else {
         check_span(span)?;
-        context_world.random.next_int_between(min, max)
+        context_world.random.next_int_between_inclusive(min, max)
     };
     if announce {
         let message = TextComponent::translatable_with(
@@ -239,7 +239,7 @@ mod tests {
         let mut sequences = RandomSequences::new(seed);
         sequences.reset_with(id, salt, include_seed, include_id);
         (0..draws)
-            .map(|_| sequences.get(id).next_int_between(1, 100))
+            .map(|_| sequences.get(id).next_int_between_inclusive(1, 100))
             .collect()
     }
 

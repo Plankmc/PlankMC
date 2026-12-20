@@ -536,7 +536,7 @@ mod structures {
                 let _ = random.next_int_bounded(6);
             }
             let _ = random.next_int_bounded(guardian.weight);
-            let count = random.next_int_between(guardian.min_count, guardian.max_count);
+            let count = random.next_int_in_range(guardian.min_count, guardian.max_count);
             candidates += count;
             for _ in 1..count {
                 for _ in 0..4 {
