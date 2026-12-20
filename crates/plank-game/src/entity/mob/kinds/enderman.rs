@@ -930,16 +930,14 @@ pub struct FreezeWhenLookedAt {
 impl FreezeWhenLookedAt {
     fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         self.target = cx.mob.target();
-        let Some(EntityRef::Player(player)) = self.target else {
+        let Some(EntityRef::Player(watched)) = self.target else {
             return false;
         };
-        let Some(facts) = cx.mob.living(EntityRef::Player(player)) else {
+        let Some(snapshot) = cx.mob.living(EntityRef::Player(watched)) else {
             return false;
         };
-        if facts.pos.distance_squared(cx.mob.base().pos) > 256.0 {
-            return false;
-        }
-        is_being_stared_by(cx.mob, player)
+        let in_range = snapshot.pos.distance_squared(cx.mob.base().pos) <= 256.0;
+        in_range && is_being_stared_by(cx.mob, watched)
     }
 
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
