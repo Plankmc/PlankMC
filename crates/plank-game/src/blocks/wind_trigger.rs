@@ -38,6 +38,7 @@ use crate::world::explosion::{
     self, BlockInteraction, ExplosionDrops, ExplosionParams, WindSource,
 };
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The sound of a candle going out.
 pub const EXTINGUISH_SOUND: &str = "minecraft:block.candle.extinguish";
@@ -102,6 +103,7 @@ fn react(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
                     UpdateFlags::CLIENTS | UpdateFlags::IMMEDIATE,
                 );
                 toggle_sound(world, state, pos, open);
+                post_toggle_event(world, pos, open, None);
             }
         }
         Reactor::Trapdoor => {
@@ -113,6 +115,7 @@ fn react(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
                     super::families::schedule_water_tick(world, pos);
                 }
                 toggle_sound(world, state, pos, open);
+                post_toggle_event(world, pos, open, None);
             }
         }
         Reactor::FenceGate => {
@@ -120,6 +123,8 @@ fn react(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
                 let open = !get_bool(state, "open");
                 world.set_block_default(pos, with_bool(state, "open", open), UpdateFlags::ALL);
                 toggle_sound(world, state, pos, open);
+                // `GameEvent.Context.of(state)`: the state before the toggle.
+                post_toggle_event(world, pos, open, Some(state));
             }
         }
         Reactor::Button => {
@@ -158,6 +163,18 @@ fn opens_by_wind(state: u16) -> bool {
         name(state),
         "minecraft:iron_door" | "minecraft:iron_trapdoor"
     )
+}
+
+/// The `block_open`/`block_close` of a toggled door, trapdoor or gate: `setOpen`'s and
+/// `playSound`'s `gameEvent(null, …)` at `pos` (the affected state only for a gate).
+fn post_toggle_event(world: &mut dyn BlockWorld, pos: BlockPos, open: bool, affected: Option<u16>) {
+    let event = if open {
+        GameEvent::BLOCK_OPEN
+    } else {
+        GameEvent::BLOCK_CLOSE
+    };
+    let context = affected.map_or_else(GameEventContext::default, GameEventContext::of_state);
+    world.post_game_event(event, block_center(pos), &context);
 }
 
 /// The open or close sound of a door, trapdoor or gate of `state` for everyone, pitch from the
