@@ -5322,3 +5322,39 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
+
+## 2026-12-20 - Decoration window: fixed array storage instead of a hash map per decoration
+
+Base `8ba1edd5d`. Each decoration built a fresh hash map of the 25 proto chunks around
+its chunk and probed it for every block read and write a feature made. The finished-chunk
+path now carries that 5x5 in fixed array storage indexed by the offset from the decorated
+chunk, so a lookup is arithmetic; the proto chunks, the decoration order and the answers
+for a chunk outside the window are unchanged. A pinned test decorates real chunks
+(structures on, both versions, overworld and nether, seeds 0 and 1234567, plain and
+negative coordinates and a located structure start chunk) through the map path and the
+array path and compares every proto chunk of the 5x5 (chunk, ticks, spawned entities).
+Arms BASE (base), BASE2 (base again, the noise band) and S (the change); seed 1234567,
+server pinned to 4 CPUs, three blocks on separate fresh VMs of the same type rotating
+the arm order. Primary metric: server user+sys CPU per unique chunk.
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.97 | 0.998 [0.995-1.005], band 0.5 % | 0.980 [0.980-0.981] |
+| bulk r32 w4 (26.4) | 19.59 | 0.999 [0.990-1.002], band 1.0 % | 0.988 [0.984-0.991] |
+| view r32 default (26.4) | 17.05 | 0.999 [0.998-1.001], band 0.2 % | 0.991 [0.986-1.000] |
+| bulk r32 w1 (26.3) | 14.16 | 1.000 [0.996-1.002], band 0.4 % | 0.982 [0.975-0.983] |
+| nether bulk r16 w1 (26.4) | 7.19 | 0.980 [0.933-1.005], band 6.7 % | 0.946 [0.918-0.975] |
+
+Absolute medians (CPU ms/chunk): bulk w1 BASE 13.97, S 13.68; bulk w4 BASE 19.59, S
+19.37; view BASE 17.05, S 16.88; 26.3 bulk w1 BASE 14.16, S 13.88; nether BASE 7.19, S
+6.89. The win is beyond the band in both 26.4 bulk cells (2.0 % and 1.2 %) and in 26.3
+bulk (1.8 %), in the same direction in every block; the view median (0.9 %) is beyond
+its band with one block exactly level, and the nether cell moves the same way in every
+block inside its band (one base run is an outlier there). Peak RSS ratios stay inside
+their bands (0.999-1.001), far under the 1 % allowance, and every run sent the expected
+chunk set (bulk 4,225 FULL, view 3,725 received and 4,489 FULL, nether 1,089 FULL).
+Decompressed chunk payloads in the single-worker cells are identical to the base in
+every block (both versions and the nether); the four-worker and view cells differ
+run to run for the base binary itself, at comparable counts.
