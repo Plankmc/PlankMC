@@ -556,6 +556,73 @@ fn a_pearl_crosses_a_gateway_and_brings_its_owner() {
     );
 }
 
+/// A boat loaded with a rider crossing a nether portal: the copy in the nether carries no
+/// rider list, so no extra entity appears there and its saved form names no passengers (the
+/// stored list of the source record must not be copied with the vehicle).
+#[test]
+fn a_vehicle_crossing_a_portal_carries_no_rider_list() {
+    use plank_game::entity::nbt::{Decoded, encode_root};
+    use plank_game::fire::portal::process::PortalKind;
+    use plank_nbt::{Compound, Tag};
+
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let pig = Compound::new()
+        .with("id", "minecraft:pig")
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(5.0), Tag::Double(-59.0), Tag::Double(4.5)]),
+        )
+        .with("UUID", Tag::IntArray(vec![7, 7, 7, 7]));
+    let boat = Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(5.0), Tag::Double(-59.5), Tag::Double(4.5)]),
+        )
+        .with("UUID", Tag::IntArray(vec![1, 1, 1, 1]))
+        .with("Passengers", Tag::List(vec![Tag::Compound(pig)]));
+    let Decoded::Record(record) = plank_game::entity::nbt::decode(&boat) else {
+        panic!("a boat");
+    };
+    let mut added = Vec::new();
+    let boat_id = state.add_with_passengers(*record, None, &mut added);
+    assert_eq!(added.len(), 2, "the loaded boat and its rider");
+    state.entity_portal(boat_id, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    let mut arrived = false;
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        let count = state
+            .in_level(LevelId::NETHER, false, |state| {
+                state.block_changes.context.entities.len()
+            })
+            .unwrap_or(0);
+        if count == 1 {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "the boat copy arrived in the nether");
+    let (count, stored_riders, saved_passengers) = state
+        .in_level(LevelId::NETHER, false, |state| {
+            let store = &state.block_changes.context.entities;
+            let boat = store.iter().next().unwrap();
+            (
+                store.len(),
+                boat.base.passengers.len(),
+                encode_root(boat, &|id| store.get(id))
+                    .and_then(|saved| saved.get("Passengers").cloned()),
+            )
+        })
+        .unwrap();
+    assert_eq!(count, 1, "no extra entity in the destination");
+    assert_eq!(stored_riders, 0, "the copy carries no stored rider list");
+    assert!(
+        saved_passengers.is_none(),
+        "the saved copy has no Passengers: {saved_passengers:?}"
+    );
+}
+
 /// `ThrownEnderpearl.onInsideBlock`'s forwarding, drained by the game loop: with 26.4's
 /// `reset_fall` (an end gateway is a fall-damage-resetting portal) the owner's fall distance
 /// resets; without it (26.3) it stays. The owner's `enter_block` trigger runs either way.

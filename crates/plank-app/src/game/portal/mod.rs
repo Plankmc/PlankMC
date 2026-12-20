@@ -38,7 +38,8 @@
 //! **Moving.** A player moves through `change_level` (`player::dimension`). A stored entity
 //! moves within its level like a command teleport; into another level it is copied the way
 //! vanilla's `restoreFrom` does (its saved form read back into a new record with a new id,
-//! keeping its portal cooldown and process), removed from the old level as `CHANGED_DIMENSION`
+//! keeping its portal cooldown and process; the copy carries no rider list, as vanilla
+//! ejects the riders before copying), removed from the old level as `CHANGED_DIMENSION`
 //! and added to the new one. Ender pearls cross every portal (M12 Q3); leaving the end
 //! through its portal needs a player owner that saw the credits (`ThrownEnderpearl.canTeleport`),
 //! and a pearl that travelled gets a portal ticket on its arrival block
@@ -51,7 +52,7 @@ pub(crate) use index::{PoiKind, PortalIndex};
 
 use plank_game::blocks::families::state::Axis;
 use plank_game::entity::events::EntityEvent;
-use plank_game::entity::nbt::{Decoded, decode, encode};
+use plank_game::entity::nbt::{Decoded, decode, encode_copy};
 use plank_game::entity::physics::inside::is_type;
 use plank_game::entity::physics::shapes::CollisionContext;
 use plank_game::entity::projectile::ProjectileKind;
@@ -947,7 +948,7 @@ impl ServerState {
             .in_level(from, false, |state| {
                 let mut view = state.level_blocks();
                 let removed = remove_entity(&mut view, id, RemovalReason::ChangedDimension)?;
-                let saved = encode(&removed)?;
+                let saved = encode_copy(&removed)?;
                 let Decoded::Record(mut copy) = decode(&saved) else {
                     return None;
                 };
