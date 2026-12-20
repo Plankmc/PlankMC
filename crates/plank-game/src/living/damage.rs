@@ -45,7 +45,7 @@ use plank_types::Vec3;
 
 use super::combat_tracker::{CombatEntry, FallLocation, NamedEntity};
 use super::effects::{self, MobEffectInstance};
-use super::knockback::knockback;
+use super::knockback::{guard_far_source, knockback};
 use super::{LivingCtx, LivingEvent, LivingState, SourceEntity};
 use crate::attribute::definitions::names;
 use crate::combat::shield;
@@ -979,6 +979,9 @@ fn full_hurt_events(
                 .or(entities.direct.as_ref().map(|d| d.position))
                 .map_or((0.0, 0.0), |from| (from.x - at.x, from.z - at.z)),
         };
+        // Paper's far-source guard: a component past 200 blocks is randomized before the
+        // knockback (and the hurt animation's direction) reads it.
+        let (x, z) = guard_far_source(x, z, &mut ctx.world().context().entity_random);
         let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
         let motion = ctx.motion();
         let on_ground = ctx.on_ground();
@@ -2418,6 +2421,29 @@ mod tests {
         );
         let lateral = ctx.motion.x.hypot(ctx.motion.z);
         assert!((lateral - 0.4).abs() < 1e-9, "{:?}", ctx.motion);
+    }
+
+    /// A source more than 200 blocks away on an axis does not push straight away from it:
+    /// that component is replaced by a small random difference first (Paper's distance
+    /// guard in `dealDefaultKnockback`), so a far diagonal source does not push along the
+    /// exact diagonal. The push strength is unchanged.
+    #[test]
+    fn a_far_source_does_not_push_straight() {
+        let mut ctx = TestCtx::new();
+        let far = DamageSource {
+            position: Some(Vec3::new(500.5, 64.0, 500.5)),
+            ..DamageSource::of("minecraft:mob_attack")
+        };
+        let (_, _, events) = fresh(&mut ctx, &far, 2.0);
+        assert!(events.contains(&LivingEvent::MotionChanged));
+        let lateral = ctx.motion.x.hypot(ctx.motion.z);
+        assert!((lateral - 0.4).abs() < 1e-9, "{:?}", ctx.motion);
+        assert!(
+            (ctx.motion.x - ctx.motion.z).abs() > 1e-9,
+            "not the straight diagonal push: {:?}",
+            ctx.motion
+        );
+        assert!((ctx.motion.y - 0.3608).abs() < 1e-9);
     }
 
     /// D23: the hurt sound of a player is its damage type's, unheard by the player; pitch
