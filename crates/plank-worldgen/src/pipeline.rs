@@ -669,18 +669,6 @@ fn error(cause: impl std::fmt::Display) -> PipelineError {
     PipelineError(cause.to_string())
 }
 
-/// Every biome cell of `chunk` in stored order: section by section from the lowest, each
-/// section's 64 cells in container index order.
-fn biome_cells_of(chunk: &Chunk) -> Vec<u32> {
-    let mut cells = Vec::with_capacity(chunk.sections().len() * 64);
-    for section in chunk.sections() {
-        for index in 0..64 {
-            cells.push(section.biomes().get(index));
-        }
-    }
-    cells
-}
-
 impl NoiseChunkGenerator {
     /// Compiles `spec`'s noise settings, its surface rule, the biome source and the carvers
     /// and decoration of the source's possible biomes for `seed`.
@@ -995,69 +983,24 @@ impl NoiseChunkGenerator {
         let low = dimension.min_section_y();
         let count = i32::try_from(dimension.section_count()).unwrap_or(0);
         let sections = low..low + count;
-        // The 3×3 neighbourhood resolved once, like the official StaticCache2D: one cell
-        // array (or one finished chunk) per neighbour chunk, in the order the per-cell
-        // scan below first meets them (x outer, then z). A neighbour that is not finished
-        // answers from its stored cells, filled once here when they are not cached yet;
-        // this chunk answers from the noise biomes `fill_biomes` just filled into it,
-        // read out before the upscale overwrites them section by section. The per-cell
-        // loop then only indexes these arrays: no lock, hash probe or Arc clone per cell.
-        // Filling a neighbour here runs the same chunk fill, in the same order, as the
-        // first per-cell ask for it did, so the climate search sees the same predecessor
-        // chain (the filled-cell tie behaviour of [`Self::stored_noise_biome`]).
-        let own_cells = std::sync::Arc::new(biome_cells_of(chunk));
-        let mut finished: [Option<&Chunk>; 9] = [None; 9];
-        let mut arrays: [Option<std::sync::Arc<Vec<u32>>>; 9] = Default::default();
-        for dx in -1..=1 {
-            for dz in -1..=1 {
+        // The 3×3 neighbours resolved once, like the official StaticCache2D: a stored chunk
+        // is looked up once per neighbour, not once per border cell.
+        let mut neighbours: FxHashMap<ChunkPos, Option<&Chunk>> = FxHashMap::default();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
                 let at = ChunkPos::new(pos.x + dx, pos.z + dz);
-                let slot = usize::try_from((dx + 1) * 3 + (dz + 1)).unwrap_or(4);
-                if at != pos
-                    && let Some(stored) = self.stored_neighbours.get(&at)
-                {
-                    finished[slot] = Some(stored.as_ref());
-                    continue;
-                }
-                if at == pos {
-                    arrays[slot] = Some(std::sync::Arc::clone(&own_cells));
-                    // Keep this chunk's cells for later centres that ask for it as a
-                    // neighbour, as the old per-cell path did when it filled the chunk
-                    // itself; an array already cached stays the one on record.
-                    if let Ok(mut cache) = self.biome_cells.lock()
-                        && !cache.contains_key(&pos)
-                    {
-                        if cache.len() >= BIOME_CELL_CACHE {
-                            cache.clear();
-                        }
-                        cache.insert(pos, std::sync::Arc::clone(&own_cells));
-                    }
-                } else {
-                    arrays[slot] = Some(self.biome_cells_at(at, dimension));
-                }
+                neighbours.insert(at, self.stored_neighbours.get(&at).map(Arc::as_ref));
             }
         }
-        let base_section = dimension.min_y.div_euclid(16);
         let noise = |x: i32, y: i32, z: i32| {
-            let slot =
-                usize::try_from(((x >> 2) - pos.x + 1) * 3 + ((z >> 2) - pos.z + 1)).unwrap_or(4);
-            if let Some(Some(stored)) = finished.get(slot) {
+            let at = ChunkPos::new(x >> 2, z >> 2);
+            if at != pos
+                && let Some(Some(stored)) = neighbours.get(&at)
+            {
                 let block = cell_block((x, y, z), &sections);
                 return stored.biome_at(block.x, block.y, block.z);
             }
-            let cell_y = clamp_cell(y, &sections);
-            let section = usize::try_from(cell_y.div_euclid(4) - base_section).unwrap_or(0);
-            let index = section * 64
-                + plank_world::ContainerKind::Biomes.index(
-                    usize::try_from(x & 3).unwrap_or(0),
-                    usize::try_from(cell_y & 3).unwrap_or(0),
-                    usize::try_from(z & 3).unwrap_or(0),
-                );
-            arrays
-                .get(slot)
-                .and_then(|cells| cells.as_ref())
-                .and_then(|cells| cells.get(index))
-                .copied()
-                .unwrap_or_else(plains_biome_id)
+            self.stored_noise_biome(x, clamp_cell(y, &sections), z, dimension)
         };
         // Each section's container is packed directly from the reused scratch, on this
         // worker thread, instead of through a fresh set of values per chunk.
@@ -1100,7 +1043,29 @@ impl NoiseChunkGenerator {
         dimension: &'static DimensionType,
     ) -> u32 {
         let pos = ChunkPos::new(quart_x >> 2, quart_z >> 2);
-        let cells = self.biome_cells_at(pos, dimension);
+        let cached = self
+            .biome_cells
+            .lock()
+            .ok()
+            .and_then(|cells| cells.get(&pos).cloned());
+        let cells = cached.unwrap_or_else(|| {
+            let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
+            self.biomes.fill_chunk(self.settings.router(), &mut chunk);
+            let mut cells = Vec::with_capacity(chunk.sections().len() * 64);
+            for section in chunk.sections() {
+                for index in 0..64 {
+                    cells.push(section.biomes().get(index));
+                }
+            }
+            let cells = std::sync::Arc::new(cells);
+            if let Ok(mut cache) = self.biome_cells.lock() {
+                if cache.len() >= BIOME_CELL_CACHE {
+                    cache.clear();
+                }
+                cache.insert(pos, std::sync::Arc::clone(&cells));
+            }
+            cells
+        });
         let section = quart_y.div_euclid(4) - dimension.min_y.div_euclid(16);
         let index = usize::try_from(section).unwrap_or(0) * 64
             + plank_world::ContainerKind::Biomes.index(
@@ -1109,34 +1074,6 @@ impl NoiseChunkGenerator {
                 usize::try_from(quart_z & 3).unwrap_or(0),
             );
         cells.get(index).copied().unwrap_or_else(plains_biome_id)
-    }
-
-    /// The stored cells of one chunk ([`Self::stored_noise_biome`]'s array): cached when
-    /// present, else filled once with [`BiomeSource::fill_chunk`] and kept. The fill runs
-    /// without the cache lock, so two workers can fill the same chunk at the same time;
-    /// both fills run the same order and the later insert wins.
-    fn biome_cells_at(
-        &self,
-        pos: ChunkPos,
-        dimension: &'static DimensionType,
-    ) -> std::sync::Arc<Vec<u32>> {
-        let cached = self
-            .biome_cells
-            .lock()
-            .ok()
-            .and_then(|cells| cells.get(&pos).cloned());
-        cached.unwrap_or_else(|| {
-            let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
-            self.biomes.fill_chunk(self.settings.router(), &mut chunk);
-            let cells = std::sync::Arc::new(biome_cells_of(&chunk));
-            if let Ok(mut cache) = self.biome_cells.lock() {
-                if cache.len() >= BIOME_CELL_CACHE {
-                    cache.clear();
-                }
-                cache.insert(pos, std::sync::Arc::clone(&cells));
-            }
-            cells
-        })
     }
 
     /// The noise biome at quart coordinates, straight from the biome source.
