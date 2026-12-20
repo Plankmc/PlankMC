@@ -198,7 +198,7 @@ pub struct WorldContext {
     pub features: std::sync::Arc<dyn features::FeaturePlacer>,
     /// The end gateways' teleport cooldowns (M12 Q2: `TheEndGatewayBlockEntity.teleportCooldown`,
     /// transient as in vanilla), by position, with the gateway's age when it was stored; a
-    /// gateway without a matching entry derives it from its age
+    /// gateway without a matching entry was just loaded and has no cooldown
     /// ([`crate::block_entity::gateway`]).
     pub gateway_cooldowns: std::collections::HashMap<BlockPos, (i64, i64)>,
     /// The beacons' transient beam state (V1: `BeaconBlockEntity`'s sections and scan position),
