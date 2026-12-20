@@ -49,9 +49,7 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     }
     let me = EntityRef::Stored(cx.id);
     let weapon = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
-    let mut source = DamageSource::of("minecraft:mob_attack");
-    source.direct = Some(me);
-    source.causing = Some(me);
+    let source = mob_damage_source(&weapon, me);
 
     // The damage, through the weapon's enchantments.
     #[allow(
@@ -107,6 +105,21 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     // M11d BE: the bee's sting (poison by difficulty, the stung flag, the anger dropped).
     super::kinds::bee::after_hurt_target(cx, target);
     true
+}
+
+/// `ItemStack.getDamageSource(mob)`: the weapon's `damage_type` component when it has one,
+/// else the mob's own `mob_attack` source, with the mob as direct and causing entity.
+fn mob_damage_source(weapon: &ItemStack, me: EntityRef) -> DamageSource {
+    let kind = match weapon.get(plank_items::ComponentType::DAMAGE_TYPE) {
+        Some(plank_items::ComponentValue::Ref(id)) => {
+            plank_items::registry::entry_of("minecraft:damage_type", *id)
+        }
+        _ => None,
+    };
+    let mut source = DamageSource::of(kind.unwrap_or("minecraft:mob_attack"));
+    source.direct = Some(me);
+    source.causing = Some(me);
+    source
 }
 
 /// A value of the `component` effects of `weapon`, with the entity random taken out of the
@@ -695,5 +708,38 @@ mod tests {
         *world.memory_players_mut() = players;
         assert!(hurt);
         assert!(world.living(1).unwrap().health < 20.0);
+    }
+
+    /// `ItemStack.getDamageSource(mob)`: a weapon's `damage_type` names the hit; without it
+    /// the mob's own `mob_attack` source is used.
+    #[test]
+    fn a_weapons_damage_type_names_the_hit() {
+        fn causes(weapon: Option<ItemStack>) -> Vec<String> {
+            let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+            let hooks = Arc::new(RecordingHooks::new());
+            world.context().hooks = hooks.clone();
+            hooks.allow(HookId::Damage);
+            if let Some(weapon) = weapon {
+                armed(&mut world, a, weapon);
+            }
+            assert!(hit(&mut world, a, EntityRef::Stored(v)));
+            hooks
+                .calls_of(HookId::Damage)
+                .into_iter()
+                .filter_map(|call| match call {
+                    crate::hooks::recording::Call::Damage(_, event) => Some(event.cause),
+                    _ => None,
+                })
+                .collect()
+        }
+        assert_eq!(causes(None), ["minecraft:mob_attack"]);
+        let mut sword = tool("minecraft:iron_sword", &[]);
+        let magic = plank_items::registry::id_of("minecraft:damage_type", "minecraft:magic")
+            .expect("a magic damage type");
+        sword.set(
+            plank_items::ComponentType::DAMAGE_TYPE,
+            plank_items::ComponentValue::Ref(magic),
+        );
+        assert_eq!(causes(Some(sword)), ["minecraft:magic"]);
     }
 }
