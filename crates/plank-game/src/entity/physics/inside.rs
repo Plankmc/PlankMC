@@ -1334,7 +1334,7 @@ pub fn fire_ignite(world: &mut dyn BlockWorld, body: &mut ContactBody) {
     if body.remaining_fire_ticks < 0 {
         body.remaining_fire_ticks += 1;
     } else if body.entity.is_player() {
-        let extra = 1 + world.context().random.next_int_bounded(2);
+        let extra = world.context().random.next_int_origin_bound(1, 3);
         body.remaining_fire_ticks += extra;
     }
     if body.remaining_fire_ticks >= 0 {

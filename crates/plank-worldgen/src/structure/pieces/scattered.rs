@@ -898,7 +898,8 @@ fn desert_pyramid_after_place(
     );
     crate::structure::shuffle(&mut permuted_cells, &mut positional_draws);
     let candidate_total = i32::try_from(permuted_cells.len()).unwrap_or(i32::MAX);
-    let mut suspicious_allowance = candidate_total.min(5 + positional_draws.next_int_bounded(3));
+    let mut suspicious_allowance =
+        candidate_total.min(positional_draws.next_int_origin_bound(5, 8));
     let plain_sand = palette().sand;
     for cell in permuted_cells {
         if suspicious_allowance > 0 {

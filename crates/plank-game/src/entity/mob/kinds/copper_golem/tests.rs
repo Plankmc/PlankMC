@@ -141,7 +141,7 @@ fn m11d_cg_syncs_its_metadata() {
 }
 
 /// The constructor: UUID, yaw, the two sensor delays (nearest living 20, hurt by 10), then
-/// `E.nextInt(40) + 60` for the transport cooldown memory.
+/// the half-open sixty to one hundred draw from `E` for the transport cooldown memory.
 #[test]
 fn m11d_cg_constructor_draws_in_order() {
     let mut world = MemoryWorld::new();
@@ -154,7 +154,7 @@ fn m11d_cg_constructor_draws_in_order() {
         .iter()
         .map(|&rate| i64::from(e.next_int(rate)))
         .collect();
-    let cooldown = e.next_int(40) + 60;
+    let cooldown = e.next_int_origin_bound(60, 100);
     let mob = mob_in(&mut world, id);
     let brain = mob.ai.as_deref().unwrap().brain.as_deref().unwrap();
     let got: Vec<i64> = brain.sensors().iter().map(|s| s.time_to_tick).collect();
