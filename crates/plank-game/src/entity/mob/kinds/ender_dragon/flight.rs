@@ -358,12 +358,22 @@ impl DragonNodes {
     }
 
     /// `reconstructPath(from, to)`.
-    fn reconstruct(&self, from: usize, to: usize) -> DragonPath {
-        let route = route_from_destination(&self.nodes, to);
-        let destination = (self.nodes[to].x, self.nodes[to].y, self.nodes[to].z);
-        let _ = from;
+    fn reconstruct(&self, origin_slot: usize, destination_slot: usize) -> DragonPath {
+        let mut flown_route = Vec::new();
+        let mut walking_slot = destination_slot;
+        flown_route.insert(0, self.nodes[walking_slot].clone());
+        while let Some(predecessor_slot) = self.nodes[walking_slot].came_from {
+            walking_slot = predecessor_slot;
+            flown_route.insert(0, self.nodes[walking_slot].clone());
+        }
+        let _ = origin_slot;
+        let destination = (
+            self.nodes[destination_slot].x,
+            self.nodes[destination_slot].y,
+            self.nodes[destination_slot].z,
+        );
         DragonPath {
-            nodes: route,
+            nodes: flown_route,
             next: 0,
             target: destination,
         }
@@ -384,19 +394,6 @@ impl DragonNodes {
         }
         path
     }
-}
-
-/// The flown route to `destination`: walk the predecessor links back to the start,
-/// putting each reached node at the front so the destination ends up last.
-fn route_from_destination(slots: &[DragonNode], destination: usize) -> Vec<DragonNode> {
-    let mut route = Vec::new();
-    let mut slot = destination;
-    route.insert(0, slots[slot].clone());
-    while let Some(predecessor) = slots[slot].came_from {
-        slot = predecessor;
-        route.insert(0, slots[slot].clone());
-    }
-    route
 }
 
 /// `EnderDragon.Path` as the phases use it: the node list flown in order, the next index and
