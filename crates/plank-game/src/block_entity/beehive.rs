@@ -220,15 +220,21 @@ pub fn bees_stay_in_hive(world: &dyn BlockWorld, _pos: BlockPos) -> bool {
     (12542..23460).contains(&day)
 }
 
-/// `CampfireBlock.isSmokeyPos`: a lit campfire in the column below `pos`, within 5 blocks.
+/// `CampfireBlock.isSmokeyPos`: scans the five blocks below `pos`; a lit campfire is smoke,
+/// and the first block whose collision shape meets the smoke column stops the scan, only the
+/// block directly below it then counting (a fire six blocks down under an obstruction five
+/// blocks down sedates).
 pub fn is_sedated(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    for i in 0..=5 {
+    use crate::blocks::support::{is_lit_campfire, smoke_blocked};
+    for i in 1..=5 {
         let below = BlockPos::new(pos.x, pos.y - i, pos.z);
         let state = world.state(below);
-        if in_tag(state, "minecraft:campfires")
-            && crate::blocks::families::state::get_bool(state, "lit")
-        {
+        if is_lit_campfire(state) {
             return true;
+        }
+        if smoke_blocked(state) {
+            let under = BlockPos::new(pos.x, pos.y - i - 1, pos.z);
+            return is_lit_campfire(world.state(under));
         }
     }
     false

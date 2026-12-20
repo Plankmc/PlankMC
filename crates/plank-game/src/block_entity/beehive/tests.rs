@@ -262,6 +262,38 @@ fn hive(world: &mut MemoryWorld, pos: BlockPos) -> BeehiveLive {
     }
 }
 
+/// `CampfireBlock.isSmokeyPos`: a lit campfire within five blocks below sedates, but the
+/// first block whose collision shape meets the central smoke column stops the scan, and only
+/// the block directly below it is then checked (stone can hide a campfire).
+#[test]
+fn m11d_be_smoke_is_blocked_by_a_collision_shape() {
+    use crate::redstone::interact::testing::{p, s, sw};
+
+    let mut world = MemoryWorld::new();
+    let hive = p(0, 70, 0);
+    let lit = sw("campfire", &[("lit", "true")]);
+    // A lit campfire five blocks down is smoke; a stone above it is not in the way.
+    world.put(p(0, 65, 0), lit);
+    assert!(is_sedated(world.as_dyn(), hive));
+    // Stone directly below the hive hides it: the official check stops there.
+    world.put(p(0, 69, 0), s("stone"));
+    assert!(
+        !is_sedated(world.as_dyn(), hive),
+        "stone hides the campfire"
+    );
+    // A campfire directly below the obstruction still counts.
+    world.put(p(0, 68, 0), lit);
+    assert!(is_sedated(world.as_dyn(), hive));
+    // One block further down does not: the check reads only that block below.
+    world.put(p(0, 68, 0), s("stone"));
+    world.put(p(0, 67, 0), lit);
+    assert!(!is_sedated(world.as_dyn(), hive));
+    // An unlit campfire never sedates.
+    let mut world = MemoryWorld::new();
+    world.put(p(0, 65, 0), sw("campfire", &[("lit", "false")]));
+    assert!(!is_sedated(world.as_dyn(), hive));
+}
+
 /// The `V` line of tick `t`.
 fn v_line(
     world: &mut MemoryWorld,

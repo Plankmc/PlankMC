@@ -2045,9 +2045,8 @@ fn match_smokey(value: &Value, context: &TriggerContext<'_>) -> bool {
 
 /// `CampfireBlock.isSmokeyPos`: the first lit campfire within five blocks below, unless
 /// a smoke-blocking block intervenes (then only the block below the blocker counts).
-/// The blocker's collision is the default shape (no per-state directional variants),
-/// which covers the full blocks smoke actually meets.
 fn is_smokey_pos(blocks: &dyn BlockSource, pos: BlockPos) -> Option<bool> {
+    use crate::blocks::support::{is_lit_campfire, smoke_blocked};
     for i in 1..=5 {
         let check_pos = BlockPos::new(pos.x, pos.y - i, pos.z);
         let state = blocks.block_at(check_pos)?;
@@ -2060,22 +2059,6 @@ fn is_smokey_pos(blocks: &dyn BlockSource, pos: BlockPos) -> Option<bool> {
         }
     }
     Some(false)
-}
-
-/// `CampfireBlock.isLitCampfire`: a `#minecraft:campfires` block with `lit=true`.
-fn is_lit_campfire(state: u16) -> bool {
-    crate::blocks::families::state::in_tag(state, "minecraft:campfires")
-        && plank_data::blocks::property_of(state, "lit") == Some("true")
-}
-
-/// Whether `state`'s collision shape meets the virtual smoke post
-/// (`Block.column(4, 0, 16)`: x/z in [0.25, 0.75], y in [0, 1]).
-fn smoke_blocked(state: u16) -> bool {
-    crate::entity::physics::shapes::default_collision_shape(state)
-        .iter()
-        .any(|b| {
-            b[0] < 0.75 && b[3] > 0.25 && b[1] < 1.0 && b[4] > 0.0 && b[2] < 0.75 && b[5] > 0.25
-        })
 }
 
 fn match_position(value: &Value, pos: Vec3) -> bool {
