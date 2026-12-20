@@ -1394,6 +1394,12 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
             "fill 36 -63 10 36 -58 10 minecraft:water",
             "fill 40 -60 10 40 -59 10 minecraft:sand",
             "fill 44 -60 10 44 -59 10 minecraft:glass",
+            // A one-cell water source on a daylight detector (top 0.375): a player standing
+            // on it has its eyes 0.95 above the source's bottom, above the 8/9 surface.
+            "fill 47 -62 9 49 -62 11 minecraft:stone",
+            "fill 47 -61 9 49 -60 11 minecraft:stone",
+            "setblock 48 -61 10 minecraft:daylight_detector",
+            "setblock 48 -60 10 minecraft:water",
         ])
         .await?;
     let a = "Alpha";
@@ -1489,6 +1495,16 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
     l.pump(4.0).await?;
     reset_contact(&mut l).await?;
+
+    // Submersion at the surface: standing on the detector, the eyes are above the source's
+    // 8/9 surface, so the air stays full (the official eye test).
+    l.crew.teleport(a, 48.5, -60.625, 10.5).await?;
+    l.pump(0.25).await?;
+    let answer = l.rcon("data get entity Alpha Air").await?;
+    let air = answer.rsplit(' ').next().unwrap_or("?").trim_end_matches('s');
+    l.put("submersion_surface @Alpha air", air);
+    l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
+    l.pump(0.5).await?;
 
     // Drowning: air down to 0, then -20 → bubbles and 2.0, every 20 ticks.
     let m = l.marks();

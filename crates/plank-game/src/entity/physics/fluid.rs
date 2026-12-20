@@ -384,8 +384,8 @@ pub fn particle_rounds(width: f32) -> u32 {
     i
 }
 
-/// `updateFluidOnEyes` for `entity`: whether its eyes are in water (`eyeY − 1/9` in a water
-/// block, below the water's surface).
+/// `updateFluidOnEyes` for `entity`: whether its eyes are in water (inside the surface of the
+/// water block that contains them, [`crate::interaction::rules::eyes_in_water`]).
 pub fn eyes_in_water(world: &dyn BlockWorld, entity: EntityRef) -> bool {
     let eyes = match entity {
         EntityRef::Stored(id) => match ContactBody::of_stored(world, id) {
