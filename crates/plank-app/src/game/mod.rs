@@ -1922,6 +1922,8 @@ impl ServerState {
         if runs {
             let mark = self.outbox_len();
             self.tick_block_entities();
+            // `SignBlockEntity.tick`: a sign's editor right dies with its editor's presence.
+            self.tick_sign_editors();
             // The trial spawners' omen conversions of players, in the tick they saw them.
             self.drain_omen_updates();
             // A dispenser's equipment onto a player, in the tick it dispensed.

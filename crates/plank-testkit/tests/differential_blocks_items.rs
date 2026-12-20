@@ -16,6 +16,9 @@
 //! * [`compass_lodestone_26_3`] and [`compass_lodestone_26_4`]: a compass bound to a
 //!   lodestone by hand, a stack of two leaving a bound compass in the inventory, a
 //!   click on stone, and the target cleared once the lodestone is removed.
+//! * [`sign_editor_lock_26_3`] and [`sign_editor_lock_26_4`]: a sign's editor right
+//!   released once its editor is teleported away, so another player can dye the sign
+//!   and open its editor.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -34,6 +37,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
+use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::{PlayerAction, PlayerActionKind};
 use plank_protocol::types::VarInt;
 use plank_testkit::inventory_cases::{Report, side_by_side};
@@ -335,6 +339,64 @@ fn compass_lodestone_run(
 
 const CAULDRON: BlockPos = BlockPos::new(0, -60, 0);
 
+const SIGN: BlockPos = BlockPos::new(0, -60, 0);
+
+/// Clicks the sign with `who` and returns how many `open_sign_editor` packets they got.
+async fn click_sign(s: &mut TickScript<'_>, who: &str, label: &str) -> Result<usize> {
+    let marks = s.begin();
+    s.session(who)?
+        .use_item_on(InteractionHand::MainHand, SIGN, SOUTH, [0.5, 0.5, 1.0])
+        .await?;
+    s.end(label, &marks).await?;
+    let index = s
+        .players()
+        .iter()
+        .position(|player| player.name == who)
+        .expect("the player");
+    let mark = marks[index];
+    Ok(s.session(who)?
+        .trace()
+        .play_since_name(mark, "minecraft:open_sign_editor")
+        .count())
+}
+
+/// A sign's editor right is released when its editor moves out of range (the sign block
+/// entity's tick): another player may then dye the sign and open its editor.
+async fn sign_editor_lock_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    s.commands(&[
+        "setblock 0 -60 0 minecraft:oak_sign[rotation=0]",
+        "item replace entity Bravo hotbar.0 with minecraft:red_dye",
+    ])
+    .await?;
+    s.steps("settle", 2).await?;
+    // Alpha opens the editor and holds the sign.
+    ensure!(
+        click_sign(&mut s, ALPHA, "Alpha opens").await? == 1,
+        "Alpha opened no editor"
+    );
+    s.steps("after Alpha opens", 2).await?;
+    // Alpha moves far away: the sign's tick clears the stale claim.
+    s.commands(&["tp Alpha 20 -60 20"]).await?;
+    s.steps("after tp", 3).await?;
+    // Bravo dyes the sign: allowed once the claim is gone.
+    s.session(BRAVO)?.set_carried_item(0).await?;
+    click_sign(&mut s, BRAVO, "Bravo dyes").await?;
+    s.steps("after dye", 2).await?;
+    // And Bravo may open the editor.
+    let editors = click_sign(&mut s, BRAVO, "Bravo opens").await?;
+    s.steps("after Bravo opens", 2).await?;
+    ensure!(
+        editors == 1,
+        "Bravo opened no editor: the stale claim stayed ({editors})"
+    );
+    s.finish().await
+}
+
+fn sign_editor_lock_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(sign_editor_lock_script(server))
+}
+
 /// Puts the cauldron's saved state on the report.
 async fn cauldron_state(s: &mut TickScript<'_>, report: &mut Report, label: &str) {
     let states = s.saved_states(&[CAULDRON]).await.expect("saved cauldron");
@@ -513,4 +575,23 @@ fn compass_lodestone_26_4() {
         ..setup()
     };
     differential("compass_lodestone_26_4", &setup, compass_lodestone_run);
+}
+
+/// A stale sign editor claim in 26.3.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sign_editor_lock_26_3() {
+    differential("sign_editor_lock_26_3", &setup(), sign_editor_lock_run);
+}
+
+/// A stale sign editor claim in 26.4.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sign_editor_lock_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..setup()
+    };
+    differential("sign_editor_lock_26_4", &setup, sign_editor_lock_run);
 }
