@@ -140,6 +140,7 @@ fn levels() -> Levels {
             border: plank_ports::BorderSettings::DEFAULT,
             maps: Vec::new(),
             weather: plank_ports::WeatherSnapshot::default(),
+            clocks: Vec::new(),
         });
     }
     let inbox = GameInbox::new();

@@ -132,6 +132,11 @@ impl ServerState {
         }
     }
 
+    /// The level state of `level`, worked on or not.
+    pub(crate) fn level_state(&self, level: LevelId) -> Option<&super::level::LevelState> {
+        self.level_world(level).map(|world| &world.level_state)
+    }
+
     /// The level state of `level`, worked on or not, to change.
     pub(crate) fn level_state_mut(
         &mut self,

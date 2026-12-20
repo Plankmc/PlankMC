@@ -31,6 +31,7 @@ pub(crate) fn three_levels() -> WorldInfo {
             border: plank_ports::BorderSettings::DEFAULT,
             maps: Vec::new(),
             weather: plank_ports::WeatherSnapshot::default(),
+            clocks: Vec::new(),
         });
     }
     world
@@ -255,9 +256,10 @@ fn every_level_is_saved_in_order() {
     storage.complete_all();
     let last = storage.level().unwrap();
     assert_eq!(last.level, LevelId::END);
-    // The end saves its own weather (Paper's per-level `WeatherData`); the game's rules
-    // and spawn stay the overworld's documents.
+    // The end saves its own weather and clocks (Paper's per-level `WeatherData` and clock
+    // manager); the game's rules and spawn stay the overworld's documents.
     assert!(last.weather.is_some() && last.game_rules.is_none() && last.spawn.is_none());
+    assert!(!last.clocks.is_empty(), "the end saves its own clocks");
     assert!(last.difficulty.is_some());
 }
 

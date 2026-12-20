@@ -210,10 +210,15 @@ impl LevelState {
         Self::with_values(info, info.game_time, &info.clocks, info.weather)
     }
 
-    /// The state of `level` in `info`: the shared values from the overworld's, the weather
-    /// from the level's own stored weather (its `weather_of`).
+    /// The state of `level` in `info`: the shared values from the overworld's, the clocks
+    /// and weather from the level's own stored values (`clocks_of`, `weather_of`).
     pub fn for_level(info: &WorldInfo, level: LevelId) -> Self {
-        Self::with_values(info, info.game_time, &info.clocks, info.weather_of(level))
+        Self::with_values(
+            info,
+            info.game_time,
+            info.clocks_of(level),
+            info.weather_of(level),
+        )
     }
 
     /// Builds the state from the shared values of `info` and one level's game time, clocks
@@ -353,8 +358,8 @@ impl LevelState {
 
     /// The values a level other than the overworld saves (M12): only what Paper keeps per
     /// level goes to storage (the game time and the difficulty settings in the level's
-    /// `level_overrides`, and its weather in its own `weather` document); everything else
-    /// stays as stored.
+    /// `level_overrides`, its weather in its own `weather` document and its clocks in its
+    /// own `world_clocks` document); everything else stays as stored.
     pub fn derived_save_request(&self, level: LevelId, default_mode: GameMode) -> LevelSave {
         LevelSave {
             portal_tickets: None,
@@ -366,7 +371,7 @@ impl LevelState {
             stopwatches: None,
             level,
             game_time: self.game_time,
-            clocks: Vec::new(),
+            clocks: self.clocks.iter().map(ClockInstance::snapshot).collect(),
             default_game_mode: default_mode,
             game_rules: None,
             weather: Some(self.weather.snapshot()),
@@ -895,6 +900,7 @@ mod tests {
                 raining: true,
                 ..WeatherSnapshot::default()
             },
+            clocks: Vec::new(),
         });
         let mut state = LevelState::for_level(&world, LevelId::NETHER);
         assert!(state.weather().is_raining());

@@ -192,6 +192,19 @@ impl WorldInfo {
         }
     }
 
+    /// The stored world clocks of `level`: [`Self::clocks`] for the overworld, the level's
+    /// own otherwise, and the overworld's for a level the world does not list.
+    pub fn clocks_of(&self, level: LevelId) -> &[ClockSnapshot] {
+        if level == LevelId::OVERWORLD {
+            &self.clocks
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(&self.clocks, |data| &data.clocks)
+        }
+    }
+
     /// The saved maps of `level` (id and `data` compound, in id order): [`Self::maps`] for the
     /// overworld, the level's own otherwise.
     pub fn maps_of(&self, level: LevelId) -> &[(i32, plank_nbt::Compound)] {
@@ -339,6 +352,9 @@ pub struct LevelData {
     /// The level's stored weather (its own `weather` saved data, as Paper keeps one
     /// `WeatherData` per level).
     pub weather: WeatherSnapshot,
+    /// The level's stored world clocks (its own `world_clocks` saved data, as Paper keeps
+    /// one clock manager per level by default).
+    pub clocks: Vec<ClockSnapshot>,
 }
 
 /// A level's `world_border` saved data (vanilla `WorldBorder.Settings`): every level has its
@@ -600,9 +616,10 @@ impl FlatLayerSpec {
 /// A save of the overworld writes the world's documents (`level.dat`, the clocks, the game
 /// rules, the weather and the overworld's Paper data). A save of another level writes only
 /// that level's own data (`paper/level_overrides`, with `game_time`, the difficulty and the
-/// spawn, `paper/metadata` the first time, and its `weather`): vanilla shares the clocks,
-/// the rules and the weather between levels, so the clocks and the rules are ignored there,
-/// but Paper keeps the weather per level, so `weather` is honoured for every level.
+/// spawn, `paper/metadata` the first time, its `weather` and its `world_clocks`): vanilla
+/// shares the clocks, the rules and the weather between levels, so the rules are ignored
+/// there, but Paper keeps the weather and the clocks per level, so `weather` and `clocks`
+/// are honoured for every level.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LevelSave {
     /// The level saved ([`LevelId::OVERWORLD`] for the world's documents).
@@ -798,6 +815,10 @@ mod tests {
                 rain_time: 9,
                 ..WeatherSnapshot::default()
             },
+            clocks: vec![ClockSnapshot {
+                total_ticks: 42,
+                ..ClockSnapshot::new("minecraft:overworld")
+            }],
         });
         assert_eq!(
             info.generator_of(LevelId::END),
@@ -813,6 +834,8 @@ mod tests {
         assert_eq!(info.border_of(LevelId::END).warning_time, 15);
         assert_eq!(info.border_of(LevelId::NETHER).warning_time, 300);
         assert_eq!(info.weather_of(LevelId::END).rain_time, 9);
+        assert_eq!(info.clocks_of(LevelId::END)[0].total_ticks, 42);
+        assert_eq!(info.clocks_of(LevelId::NETHER), info.clocks.as_slice());
         assert_eq!(
             info.weather_of(LevelId::NETHER),
             info.weather,

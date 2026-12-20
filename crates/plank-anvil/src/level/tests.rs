@@ -1652,6 +1652,7 @@ fn a_level_save_writes_only_that_levels_paper_data() {
     assert_eq!(
         changed,
         [
+            Path::new("dimensions/minecraft/the_nether/data/minecraft/world_clocks.dat"),
             Path::new("dimensions/minecraft/the_nether/data/paper/level_overrides.dat"),
             Path::new("dimensions/minecraft/the_nether/data/paper/metadata.dat"),
         ]
@@ -1703,6 +1704,39 @@ fn a_nether_weather_save_writes_only_the_nether_weather_document() {
     let (_, again) = world.read();
     assert_eq!(again.weather_of(LevelId::NETHER), weather);
     assert_eq!(again.weather, info.weather);
+}
+
+/// Paper keeps the clock manager saved per level (one `world_clocks` document in each
+/// level's data folder): a nether save carrying clocks writes the nether's document only,
+/// and the next read returns them as the nether's clocks.
+#[test]
+fn a_nether_clock_save_writes_only_the_nether_clock_document() {
+    let world = World::copy_of("flat");
+    let overworld_before = fs::read(world.overworld(saved_data::WORLD_CLOCKS)).unwrap();
+    let (mut documents, info) = world.read();
+    let mut nether_save = save(500);
+    nether_save.level = LevelId::NETHER;
+    nether_save.clocks = clocks_at(777);
+    documents.apply_save(&nether_save, 0);
+    documents.write_level(LevelId::NETHER).unwrap();
+
+    let stored = saved_data::read_clocks(Some(&data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::WORLD_CLOCKS,
+    ))));
+    assert_eq!(stored, clocks_at(777));
+    assert_eq!(
+        fs::read(world.overworld(saved_data::WORLD_CLOCKS)).unwrap(),
+        overworld_before,
+        "the overworld clock document is untouched by a nether save"
+    );
+    let (_, again) = world.read();
+    assert_eq!(again.clocks_of(LevelId::NETHER), clocks_at(777).as_slice());
+    assert_eq!(
+        again.clocks, info.clocks,
+        "the overworld clocks are unchanged"
+    );
 }
 
 #[test]

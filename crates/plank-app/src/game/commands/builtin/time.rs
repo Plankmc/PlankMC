@@ -46,7 +46,7 @@ use crate::game::world_state::timelines;
 const LEVEL: u8 = 2;
 /// `TimeCommand.MAX_CLOCK_RATE`.
 const MAX_CLOCK_RATE: f32 = 1000.0;
-/// The dimension type of Plank's only level.
+/// The overworld dimension type, for a source level without a name.
 const OVERWORLD_TYPE: &str = "minecraft:overworld";
 
 /// Where a node finds its clock (`TimeCommand.ClockGetter`).
@@ -88,7 +88,7 @@ fn add_clock_nodes(
             argument("time", TimeArgument::time()).runs(registry, move |context, exec| {
                 let clock = clock(context, from)?;
                 let ticks = *context.argument::<i32>("time")?;
-                set_total_ticks(exec, &clock, ticks)
+                set_total_ticks(exec, context.source().level, &clock, ticks)
             }),
         )
         .then(
@@ -97,7 +97,7 @@ fn add_clock_nodes(
                 .runs(registry, move |context, exec| {
                     let clock = clock(context, from)?;
                     let marker = context.argument::<Identifier>("timemarker")?.to_string();
-                    set_time_marker(exec, &clock, &marker)
+                    set_time_marker(exec, context.source().level, &clock, &marker)
                 }),
         );
     let add = literal("add").then(argument("time", TimeArgument::with_minimum(i32::MIN)).runs(
@@ -105,20 +105,25 @@ fn add_clock_nodes(
         move |context, exec| {
             let clock = clock(context, from)?;
             let ticks = *context.argument::<i32>("time")?;
-            Ok(add_time(exec, &clock, ticks))
+            Ok(add_time(exec, context.source().level, &clock, ticks))
         },
     ));
     let pause = literal("pause").runs(registry, move |context, exec| {
-        set_paused(exec, &clock(context, from)?, true)
+        set_paused(exec, context.source().level, &clock(context, from)?, true)
     });
     let resume = literal("resume").runs(registry, move |context, exec| {
-        set_paused(exec, &clock(context, from)?, false)
+        set_paused(exec, context.source().level, &clock(context, from)?, false)
     });
     let rate = literal("rate").then(argument("rate", float_range(1.0e-5, MAX_CLOCK_RATE)).runs(
         registry,
         move |context, exec| {
             let clock = clock(context, from)?;
-            set_rate(exec, &clock, get_float(context, "rate")?)
+            set_rate(
+                exec,
+                context.source().level,
+                &clock,
+                get_float(context, "rate")?,
+            )
         },
     ));
     let timeline = argument("timeline", ResourceArgument::new(registry_id("timeline")))
@@ -133,7 +138,11 @@ fn add_clock_nodes(
         }));
     let mut query = literal("query")
         .then(literal("time").runs(registry, move |context, exec| {
-            Ok(query_time(exec, &clock(context, from)?))
+            Ok(query_time(
+                exec,
+                context.source().level,
+                &clock(context, from)?,
+            ))
         }))
         .then(timeline);
     if with_game_time {
@@ -147,15 +156,14 @@ fn add_clock_nodes(
         .then(query)
 }
 
-/// The default clock of the source's dimension (`getDefaultClock`).
+/// The default clock of the source's dimension (`getDefaultClock`): the dimension type's
+/// `default_clock`, or `commands.time.no_default_clock` naming that dimension type.
 fn default_clock_of(source: &CommandSource) -> Result<String, CommandSyntaxError> {
-    let clock = (source.level == LevelId::OVERWORLD)
-        .then(|| default_clock(OVERWORLD_TYPE))
-        .flatten();
-    clock.ok_or_else(|| {
+    let dimension_type = source.level.name().unwrap_or(OVERWORLD_TYPE);
+    default_clock(dimension_type).ok_or_else(|| {
         command_error_key(
             "commands.time.no_default_clock",
-            vec![TextComponent::text(OVERWORLD_TYPE)],
+            vec![TextComponent::text(dimension_type)],
         )
     })
 }
@@ -198,8 +206,10 @@ fn suggest_timelines(
     builder.build()
 }
 
-fn total_ticks(exec: &mut Exec<'_>, clock: &str) -> i64 {
-    exec.state().clock_total_ticks(clock).unwrap_or_default()
+fn total_ticks(exec: &mut Exec<'_>, level: LevelId, clock: &str) -> i64 {
+    exec.state()
+        .clock_total_ticks(level, clock)
+        .unwrap_or_default()
 }
 
 fn query_game_time(exec: &mut Exec<'_>) -> CommandResult {
@@ -211,8 +221,8 @@ fn query_game_time(exec: &mut Exec<'_>) -> CommandResult {
     wrap_time(game_time).into()
 }
 
-fn query_time(exec: &mut Exec<'_>, clock: &str) -> CommandResult {
-    let total = total_ticks(exec, clock);
+fn query_time(exec: &mut Exec<'_>, level: LevelId, clock: &str) -> CommandResult {
+    let total = total_ticks(exec, level, clock);
     exec.success(
         TextComponent::translatable_with(
             "commands.time.query.absolute",
@@ -229,6 +239,7 @@ fn query_timeline(
     clock: &str,
     repetitions: bool,
 ) -> CommandOutcome {
+    let level = context.source().level;
     let timeline = context.argument::<ResourceRef>("timeline")?.id.to_string();
     let belongs = timelines::timeline(&timeline).is_some_and(|t| t.clock == clock);
     if !belongs {
@@ -240,11 +251,14 @@ fn query_timeline(
     let (key, value) = if repetitions {
         let count = exec
             .state()
-            .timeline_repetitions(&timeline)
+            .timeline_repetitions(level, &timeline)
             .unwrap_or_default();
         ("commands.time.query.timeline.repetitions", i64::from(count))
     } else {
-        let ticks = exec.state().timeline_ticks(&timeline).unwrap_or_default();
+        let ticks = exec
+            .state()
+            .timeline_ticks(level, &timeline)
+            .unwrap_or_default();
         ("commands.time.query.timeline", ticks)
     };
     exec.success(
@@ -254,14 +268,15 @@ fn query_timeline(
     Ok(wrap_time(value).into())
 }
 
-fn set_total_ticks(exec: &mut Exec<'_>, clock: &str, ticks: i32) -> CommandOutcome {
-    if total_ticks(exec, clock) == i64::from(ticks) {
+fn set_total_ticks(exec: &mut Exec<'_>, level: LevelId, clock: &str, ticks: i32) -> CommandOutcome {
+    if total_ticks(exec, level, clock) == i64::from(ticks) {
         return Err(command_error_key_with(
             "commands.time.set.already_at_time",
             vec![clock.into(), ticks.into()],
         ));
     }
-    exec.state().set_clock_total_ticks(clock, i64::from(ticks));
+    exec.state()
+        .set_clock_total_ticks(level, clock, i64::from(ticks));
     exec.success(
         TextComponent::translatable_with(
             "commands.time.set.absolute",
@@ -272,9 +287,9 @@ fn set_total_ticks(exec: &mut Exec<'_>, clock: &str, ticks: i32) -> CommandOutco
     Ok(ticks.into())
 }
 
-fn add_time(exec: &mut Exec<'_>, clock: &str, ticks: i32) -> CommandResult {
-    exec.state().add_clock_ticks(clock, ticks);
-    let total = total_ticks(exec, clock);
+fn add_time(exec: &mut Exec<'_>, level: LevelId, clock: &str, ticks: i32) -> CommandResult {
+    exec.state().add_clock_ticks(level, clock, ticks);
+    let total = total_ticks(exec, level, clock);
     exec.success(
         TextComponent::translatable_with(
             "commands.time.set.absolute",
@@ -285,10 +300,15 @@ fn add_time(exec: &mut Exec<'_>, clock: &str, ticks: i32) -> CommandResult {
     wrap_time(total).into()
 }
 
-fn set_time_marker(exec: &mut Exec<'_>, clock: &str, marker: &str) -> CommandOutcome {
+fn set_time_marker(
+    exec: &mut Exec<'_>,
+    level: LevelId,
+    clock: &str,
+    marker: &str,
+) -> CommandOutcome {
     let result = exec
         .state()
-        .move_clock_to_time_marker(clock, marker)
+        .move_clock_to_time_marker(level, clock, marker)
         .unwrap_or(MoveResult::NoTimeMarkerFound);
     match result {
         MoveResult::NoTimeMarkerFound => Err(command_error_key(
@@ -307,15 +327,15 @@ fn set_time_marker(exec: &mut Exec<'_>, clock: &str, marker: &str) -> CommandOut
                 ),
                 true,
             );
-            Ok(wrap_time(total_ticks(exec, clock)).into())
+            Ok(wrap_time(total_ticks(exec, level, clock)).into())
         }
     }
 }
 
-fn set_paused(exec: &mut Exec<'_>, clock: &str, paused: bool) -> CommandOutcome {
+fn set_paused(exec: &mut Exec<'_>, level: LevelId, clock: &str, paused: bool) -> CommandOutcome {
     let (_, current) = exec
         .state()
-        .clock_rate_and_paused(clock)
+        .clock_rate_and_paused(level, clock)
         .unwrap_or((1.0, false));
     if current == paused {
         let key = if paused {
@@ -325,7 +345,7 @@ fn set_paused(exec: &mut Exec<'_>, clock: &str, paused: bool) -> CommandOutcome 
         };
         return Err(command_error_key(key, vec![text(clock)]));
     }
-    exec.state().set_clock_paused(clock, paused);
+    exec.state().set_clock_paused(level, clock, paused);
     let key = if paused {
         "commands.time.pause"
     } else {
@@ -335,10 +355,10 @@ fn set_paused(exec: &mut Exec<'_>, clock: &str, paused: bool) -> CommandOutcome 
     Ok(1.into())
 }
 
-fn set_rate(exec: &mut Exec<'_>, clock: &str, rate: f32) -> CommandOutcome {
+fn set_rate(exec: &mut Exec<'_>, level: LevelId, clock: &str, rate: f32) -> CommandOutcome {
     let (current, _) = exec
         .state()
-        .clock_rate_and_paused(clock)
+        .clock_rate_and_paused(level, clock)
         .unwrap_or((1.0, false));
     #[allow(clippy::float_cmp, reason = "vanilla compares the floats exactly")]
     let same = current == rate;
@@ -348,7 +368,7 @@ fn set_rate(exec: &mut Exec<'_>, clock: &str, rate: f32) -> CommandOutcome {
             vec![clock.into(), rate.into()],
         ));
     }
-    exec.state().set_clock_rate(clock, rate);
+    exec.state().set_clock_rate(level, clock, rate);
     exec.success(
         TextComponent::translatable_with("commands.time.rate", vec![clock.into(), rate.into()]),
         true,

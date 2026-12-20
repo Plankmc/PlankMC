@@ -171,7 +171,7 @@ mod tests {
             ..WeatherSnapshot::default()
         };
         let (mut state, _storage, _channel) = state_with(2, |_| {}, world_info(5, thundering));
-        assert!(state.set_clock_total_ticks(OVERWORLD, 6000));
+        assert!(state.set_clock_total_ticks(plank_ports::LevelId::OVERWORLD, OVERWORLD, 6000));
         state.refresh_environment();
         let environment = state.level_blocks().context_ref().environment;
         assert!(environment.raining && environment.thundering);
@@ -198,10 +198,13 @@ mod tests {
         let (mut state, _storage, _channel) =
             state_with(2, |_| {}, world_info(0, WeatherSnapshot::default()));
         // S9's edge: the clock reads 12031 in the tick after `time set 12030`, darkening 1.
-        assert!(state.set_clock_total_ticks(OVERWORLD, 12_030));
+        assert!(state.set_clock_total_ticks(plank_ports::LevelId::OVERWORLD, OVERWORLD, 12_030));
         state.tick(Instant::now());
         let environment = state.block_changes.context.environment;
-        assert_eq!(state.clock_total_ticks(OVERWORLD), Some(12_031));
+        assert_eq!(
+            state.clock_total_ticks(plank_ports::LevelId::OVERWORLD, OVERWORLD),
+            Some(12_031)
+        );
         assert_eq!(environment.sky_darken, 1);
         assert_eq!(environment.rain_level, 0.0);
         assert_eq!(environment.eyeblossom_open, Some(false));
@@ -212,23 +215,29 @@ mod tests {
         assert_eq!(environment.rain_level, 0.01);
         assert!(!environment.raining);
         // A command between ticks reaches the rules with the next tick, not with views.
-        assert!(state.set_clock_total_ticks(OVERWORLD, 13_670));
+        assert!(state.set_clock_total_ticks(plank_ports::LevelId::OVERWORLD, OVERWORLD, 13_670));
         drop(state.level_blocks());
         assert_eq!(state.block_changes.context.environment.sky_darken, 1);
         // Frozen: neither the clock nor the weather moves, but the snapshot is recomputed.
         state.tick_freeze(true);
         state.tick(Instant::now());
         let environment = state.block_changes.context.environment;
-        assert_eq!(state.clock_total_ticks(OVERWORLD), Some(13_670));
+        assert_eq!(
+            state.clock_total_ticks(plank_ports::LevelId::OVERWORLD, OVERWORLD),
+            Some(13_670)
+        );
         assert_eq!(environment.sky_darken, 11);
         assert_eq!(environment.rain_level, 0.01);
-        assert!(state.set_clock_total_ticks(OVERWORLD, 12_600));
+        assert!(state.set_clock_total_ticks(plank_ports::LevelId::OVERWORLD, OVERWORLD, 12_600));
         state.tick(Instant::now());
         assert_eq!(
             state.block_changes.context.environment.eyeblossom_open,
             Some(true)
         );
-        assert_eq!(state.clock_total_ticks(OVERWORLD), Some(12_600));
+        assert_eq!(
+            state.clock_total_ticks(plank_ports::LevelId::OVERWORLD, OVERWORLD),
+            Some(12_600)
+        );
     }
 
     /// D4: the game rules (with M9b's three) and the difficulty reach the rules with the next
