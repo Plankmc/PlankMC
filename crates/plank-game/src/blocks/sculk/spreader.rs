@@ -21,7 +21,8 @@ use plank_types::BlockPos;
 
 use crate::blocks::families::state::{self, in_tag};
 use crate::blocks::sculk::{
-    behaviour, dist_chessboard, dist_manhattan, dist_sqr, relative, shuffled,
+    SculkBehaviour, behaviour, dist_chessboard, dist_manhattan, dist_sqr, offset_pos, relative,
+    shuffled,
 };
 use crate::loot::random::LegacyRandom;
 use crate::world::{BlockWorld, Direction};
@@ -483,66 +484,88 @@ impl ChargeCursor {
         world.is_block_ticking(pos.chunk())
     }
 
+    /// The spread at the cursor's block: reads the block, lets it try to spread a vein,
+    /// refreshes state and behaviour when the spread may have changed the block, then
+    /// plays the spread sound. Returns the state and behaviour for the charge step.
+    fn spread_at_cursor_block(
+        &self,
+        world: &mut dyn BlockWorld,
+        is_world_gen: bool,
+        spread_veins: bool,
+    ) -> (u16, &'static dyn SculkBehaviour) {
+        let mut standing_state = world.state(self.pos);
+        let mut standing_behaviour = behaviour(standing_state);
+        if spread_veins
+            && standing_behaviour.attempt_spread_vein(
+                world,
+                self.pos,
+                standing_state,
+                self.facings,
+                is_world_gen,
+            )
+        {
+            if standing_behaviour.can_change_block_state_on_spread() {
+                standing_state = world.state(self.pos);
+                standing_behaviour = behaviour(standing_state);
+            }
+            play_spread_sound(world, self.pos);
+        }
+        (standing_state, standing_behaviour)
+    }
+
     /// `update`: one cursor step; see the module documentation for the order.
     pub fn update(
         &mut self,
         world: &mut dyn BlockWorld,
-        origin_pos: BlockPos,
+        catalyst_pos: BlockPos,
         random: &mut LegacyRandom,
         spreader: &SculkSpreader,
         spread_veins: bool,
     ) {
-        if !self.should_update(world, origin_pos, spreader.is_world_generation) {
+        // The delay gate comes first: a waiting cursor reads no state and draws nothing.
+        if !self.should_update(world, catalyst_pos, spreader.is_world_generation) {
             return;
         }
         if self.update_delay > 0 {
             self.update_delay -= 1;
             return;
         }
-        let mut current_state = world.state(self.pos);
-        let mut sculk_behaviour = behaviour(current_state);
-        if spread_veins
-            && sculk_behaviour.attempt_spread_vein(
-                world,
-                self.pos,
-                current_state,
-                self.facings,
-                spreader.is_world_generation,
-            )
-        {
-            if sculk_behaviour.can_change_block_state_on_spread() {
-                current_state = world.state(self.pos);
-                sculk_behaviour = behaviour(current_state);
-            }
-            play_spread_sound(world, self.pos);
-        }
-        self.charge = sculk_behaviour.attempt_use_charge(
+        // Spreading happens before the charge is spent, and the refreshed state after a
+        // spread is the one the charge step sees.
+        let (mut standing_state, standing_behaviour) =
+            self.spread_at_cursor_block(world, spreader.is_world_generation, spread_veins);
+        self.charge = standing_behaviour.attempt_use_charge(
             self,
             world,
-            origin_pos,
+            catalyst_pos,
             random,
             spreader,
             spread_veins,
         );
         if self.charge <= 0 {
-            sculk_behaviour.on_discharged(world, current_state, self.pos, random);
-        } else {
-            let transfer_pos = valid_movement_pos(world, self.pos, random, origin_pos, spreader);
-            if let Some(transfer_pos) = transfer_pos {
-                sculk_behaviour.on_discharged(world, current_state, self.pos, random);
-                self.pos = transfer_pos;
-                current_state = world.state(transfer_pos);
-            } else if spreader.is_world_generation {
-                sculk_behaviour.on_discharged(world, current_state, self.pos, random);
+            standing_behaviour.on_discharged(world, standing_state, self.pos, random);
+            return;
+        }
+        // Discharge at the old block comes before the move; a world-generation cursor
+        // that cannot move is spent here, before the delay updates below.
+        match valid_movement_pos(world, self.pos, random, catalyst_pos, spreader) {
+            Some(destination) => {
+                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
+                self.pos = destination;
+                standing_state = world.state(destination);
+            }
+            None if spreader.is_world_generation => {
+                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
                 self.charge = 0;
                 return;
             }
-            if is_sculk_behaviour_block(current_state) {
-                self.facings = Some(available_faces(current_state));
-            }
-            self.decay_delay = sculk_behaviour.update_decay_delay(self.decay_delay);
-            self.update_delay = sculk_behaviour.sculk_spread_delay();
+            None => {}
         }
+        if is_sculk_behaviour_block(standing_state) {
+            self.facings = Some(available_faces(standing_state));
+        }
+        self.decay_delay = standing_behaviour.update_decay_delay(self.decay_delay);
+        self.update_delay = standing_behaviour.sculk_spread_delay();
     }
 }
 
@@ -551,32 +574,34 @@ impl ChargeCursor {
 /// substrate access; `None` when nothing moved.
 fn valid_movement_pos(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
+    here: BlockPos,
     random: &mut LegacyRandom,
-    origin_pos: BlockPos,
+    catalyst_pos: BlockPos,
     spreader: &SculkSpreader,
 ) -> Option<BlockPos> {
-    let mut sculk_position = pos;
-    for (dx, dy, dz) in shuffled(&NON_CORNER_NEIGHBOURS, random) {
-        let neighbour = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-        if !can_move_to_pos(origin_pos, neighbour, spreader) {
+    // The shuffle draws are spent before any neighbour is looked at; the scan then runs
+    // in that order, and the candidate is remembered before the substrate test decides
+    // whether to stop (the reach test precedes the state read, and the obstruction test
+    // only runs for behaviour blocks).
+    let mut chosen = here;
+    for step in shuffled(&NON_CORNER_NEIGHBOURS, random) {
+        let candidate = offset_pos(here, step);
+        if !can_move_to_pos(catalyst_pos, candidate, spreader) {
             continue;
         }
-        let transferee = world.state(neighbour);
-        if is_sculk_behaviour_block(transferee)
-            && is_movement_unobstructed(world.as_dyn(), pos, neighbour)
-        {
-            sculk_position = neighbour;
-            if crate::blocks::sculk::vein::has_substrate_access(
-                world.as_dyn(),
-                transferee,
-                neighbour,
-            ) {
-                break;
-            }
+        let there = world.state(candidate);
+        if !is_sculk_behaviour_block(there) {
+            continue;
+        }
+        if !is_movement_unobstructed(world.as_dyn(), here, candidate) {
+            continue;
+        }
+        chosen = candidate;
+        if crate::blocks::sculk::vein::has_substrate_access(world.as_dyn(), there, candidate) {
+            break;
         }
     }
-    (sculk_position != pos).then_some(sculk_position)
+    if chosen == here { None } else { Some(chosen) }
 }
 
 /// Whether the block of `state` implements `SculkBehaviour` (it always does in Plank, but
@@ -610,31 +635,45 @@ fn can_move_to_pos(origin: BlockPos, target: BlockPos, spreader: &SculkSpreader)
     dx * dx + dz * dz <= MAX_WORLDGEN_SPREAD * MAX_WORLDGEN_SPREAD
 }
 
-/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
-/// the two straight ways free.
-fn is_movement_unobstructed(world: &dyn BlockWorld, from: BlockPos, to: BlockPos) -> bool {
-    if dist_manhattan(from, to) == 1 {
-        return true;
-    }
-    let delta = (to.x - from.x, to.y - from.y, to.z - from.z);
-    let direction = |axis: usize, positive: bool| match (axis, positive) {
+/// The straight step along `axis` a delta component asks for: the positive way when the
+/// component is zero or positive, the negative way otherwise.
+fn axis_step(axis: usize, step: i32) -> Direction {
+    match (axis, step >= 0) {
         (0, true) => Direction::East,
         (0, false) => Direction::West,
         (1, true) => Direction::Up,
         (1, false) => Direction::Down,
         (2, true) => Direction::South,
         _ => Direction::North,
-    };
-    let direction_x = direction(0, delta.0 >= 0);
-    let direction_y = direction(1, delta.1 >= 0);
-    let direction_z = direction(2, delta.2 >= 0);
-    if delta.0 == 0 {
-        is_unobstructed(world, from, direction_y) || is_unobstructed(world, from, direction_z)
-    } else if delta.1 == 0 {
-        is_unobstructed(world, from, direction_x) || is_unobstructed(world, from, direction_z)
-    } else {
-        is_unobstructed(world, from, direction_x) || is_unobstructed(world, from, direction_y)
     }
+}
+
+/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
+/// the two straight ways free.
+fn is_movement_unobstructed(world: &dyn BlockWorld, start: BlockPos, target: BlockPos) -> bool {
+    if dist_manhattan(start, target) == 1 {
+        return true;
+    }
+    let (along_x, along_y, along_z) = (target.x - start.x, target.y - start.y, target.z - start.z);
+    // The first idle axis (x before y, otherwise z) is skipped; the other two straight
+    // ways are tried in axis order, and the first clear one frees the step. A tested
+    // axis with a zero component steps in its positive direction.
+    let idle_axis = if along_x == 0 {
+        0
+    } else if along_y == 0 {
+        1
+    } else {
+        2
+    };
+    for (axis, step) in [along_x, along_y, along_z].into_iter().enumerate() {
+        if axis == idle_axis {
+            continue;
+        }
+        if is_unobstructed(world, start, axis_step(axis, step)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `isUnobstructed`: the block in `direction` does not have a sturdy face towards `from`.
