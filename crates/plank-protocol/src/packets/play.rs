@@ -48,9 +48,9 @@ pub use advancement::{
 };
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ChunkBiomeData,
-    ChunksBiomes, InteractionHand, LevelEvent, OpenBook, OpenSignEditor, PlayerAction,
-    PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SetStructureBlock, SignSide,
-    SignUpdate, Sound, SoundEventRef, StopSound, StructureMirror, StructureModeKind,
+    ChunksBiomes, InteractionHand, JigsawJoint, LevelEvent, OpenBook, OpenSignEditor, PlayerAction,
+    PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SetJigsawBlock, SetStructureBlock,
+    SignSide, SignUpdate, Sound, SoundEventRef, StopSound, StructureMirror, StructureModeKind,
     StructureRotation, StructureUpdateType, UseItem, UseItemOn,
 };
 
@@ -1203,6 +1203,7 @@ serverbound_enum! {
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SetGameRule(SetGameRule),
+        SetJigsawBlock(SetJigsawBlock),
         SetStructureBlock(SetStructureBlock),
         SignUpdate(SignUpdate),
         SpectatorAction(SpectatorAction),

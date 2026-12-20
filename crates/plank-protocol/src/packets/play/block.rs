@@ -644,6 +644,107 @@ impl Decode for SetStructureBlock {
     }
 }
 
+/// `JigsawBlockEntity.JointType`, by its serialized name (the packet carries the name
+/// and reads an unknown one as `aligned`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum JigsawJoint {
+    /// `rollable`.
+    #[default]
+    Rollable,
+    /// `aligned`.
+    Aligned,
+}
+
+impl JigsawJoint {
+    /// The serialized name.
+    pub const fn serialized_name(self) -> &'static str {
+        match self {
+            Self::Rollable => "rollable",
+            Self::Aligned => "aligned",
+        }
+    }
+
+    /// The serialized name decoded; anything else is `aligned`.
+    pub fn from_serialized(name: &str) -> Self {
+        match name {
+            "rollable" => Self::Rollable,
+            _ => Self::Aligned,
+        }
+    }
+}
+
+impl Encode for JigsawJoint {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        crate::types::write_string(self.serialized_name(), 32767, out)
+    }
+}
+
+impl Decode for JigsawJoint {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let name = BoundedString::<32767>::decode(input)?.0;
+        Ok(Self::from_serialized(&name))
+    }
+}
+
+/// `minecraft:set_jigsaw_block`: the jigsaw screen's fields for the block at `pos`.
+/// The two priorities travel selection first, then placement.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = sb::SET_JIGSAW_BLOCK)]
+pub struct SetJigsawBlock {
+    /// The block.
+    pub pos: BlockPos,
+    /// This jigsaw's name.
+    pub name: Identifier,
+    /// The jigsaw it attaches to.
+    pub target: Identifier,
+    /// The template pool facing the target.
+    pub pool: Identifier,
+    /// The block this jigsaw becomes when jigsaws are not kept (a block state string).
+    pub final_state: String,
+    /// The joint.
+    pub joint: JigsawJoint,
+    /// The selection priority.
+    pub selection_priority: i32,
+    /// The placement priority.
+    pub placement_priority: i32,
+}
+
+impl Encode for SetJigsawBlock {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.pos.encode(out)?;
+        self.name.encode(out)?;
+        self.target.encode(out)?;
+        self.pool.encode(out)?;
+        crate::types::write_string(&self.final_state, 32767, out)?;
+        self.joint.encode(out)?;
+        VarInt(self.selection_priority).encode(out)?;
+        VarInt(self.placement_priority).encode(out)
+    }
+}
+
+impl Decode for SetJigsawBlock {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let pos = BlockPos::decode(input)?;
+        let name = Identifier::decode(input)?;
+        let target = Identifier::decode(input)?;
+        let pool = Identifier::decode(input)?;
+        let final_state = BoundedString::<32767>::decode(input)?.0;
+        let joint = JigsawJoint::decode(input)?;
+        let selection_priority = VarInt::decode(input)?.0;
+        let placement_priority = VarInt::decode(input)?.0;
+        Ok(Self {
+            pos,
+            name,
+            target,
+            pool,
+            final_state,
+            joint,
+            selection_priority,
+            placement_priority,
+        })
+    }
+}
+
 // =============================================================================================
 // Clientbound
 // =============================================================================================
@@ -1484,5 +1585,41 @@ mod tests {
                 "ordinal 9 at byte {at} must not decode"
             );
         }
+    }
+
+    #[test]
+    fn set_jigsaw_block_round_trip_and_joint_default() {
+        let packet = SetJigsawBlock {
+            pos: BlockPos::new(1, 64, -2),
+            name: Identifier::parse("bottom").unwrap(),
+            target: Identifier::parse("minecraft:top").unwrap(),
+            pool: Identifier::parse("village/plains/houses").unwrap(),
+            final_state: "minecraft:stone".to_owned(),
+            joint: JigsawJoint::Rollable,
+            selection_priority: -2,
+            placement_priority: 3,
+        };
+        round_trip(&packet);
+        assert_eq!(
+            encode_packet(&packet).unwrap()[0],
+            u8::try_from(sb::SET_JIGSAW_BLOCK).unwrap()
+        );
+        assert_eq!(
+            serverbound(&packet),
+            Serverbound::SetJigsawBlock(packet.clone())
+        );
+
+        // The joint travels as its serialized name; an unreadable name decodes as
+        // aligned (the packet constructor's `byName` default).
+        let mut raw = enc(&packet);
+        let joint_at = raw
+            .windows(8)
+            .position(|w| w == b"rollable")
+            .expect("the joint name on the wire");
+        raw[joint_at..joint_at + 8].copy_from_slice(b"sideways");
+        let decoded = decode_exact::<SetJigsawBlock>(&raw).unwrap();
+        assert_eq!(decoded.joint, JigsawJoint::Aligned);
+        assert_eq!(decoded.selection_priority, -2);
+        assert_eq!(decoded.placement_priority, 3);
     }
 }
