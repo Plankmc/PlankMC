@@ -156,7 +156,7 @@ pub(crate) fn set_structure_block(
         return;
     }
     let pos = packet.pos;
-    let mut message: Option<plank_types::TextComponent>;
+    let message: Option<plank_types::TextComponent>;
     let current = {
         let mut world = state.level_blocks();
         if fields(&world, pos).is_none() || !is_structure_block(world.state(pos)) {
@@ -388,7 +388,7 @@ fn place_template(state: &mut ServerState, pos: BlockPos, fields: &Fields, data:
     let mut level = CommandLevel::new(state);
     match &data.source {
         TemplateSource::Nbt(nbt) => {
-            drop(generator.place_structure_template(
+            let _ = generator.place_structure_template(
                 nbt,
                 origin,
                 rotation,
@@ -398,10 +398,10 @@ fn place_template(state: &mut ServerState, pos: BlockPos, fields: &Fields, data:
                 fields.seed,
                 fields.strict,
                 &mut level,
-            ));
+            );
         }
         TemplateSource::Jar(id) => {
-            drop(generator.place_template(
+            let _ = generator.place_template(
                 id,
                 origin,
                 rotation,
@@ -410,7 +410,7 @@ fn place_template(state: &mut ServerState, pos: BlockPos, fields: &Fields, data:
                 fields.seed,
                 fields.strict,
                 &mut level,
-            ));
+            );
         }
     }
     let entities = std::mem::take(&mut level.entities);

@@ -614,6 +614,35 @@ impl ChunkGenerator for FlatGenerator {
             level, template, pos, rotation, mirror, integrity, seed, strict,
         )
     }
+
+    fn place_structure_template(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        place_structure_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
+        jar_template_size(id)
+    }
 }
 
 /// The size of the game's own template `id` (`StructureTemplate.getSize()`), or `None` when

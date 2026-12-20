@@ -1,0 +1,572 @@
+//! Structure blocks against a throwaway Paper 26.3 (and the 26.4 reference where the
+//! harness joins): a small build saved through the structure screen, detected with
+//! corners, loaded rotated and mirrored at integrity 1.0, loaded again by redstone, and
+//! the saved template file compared between the servers (each UUID in an entity entry
+//! aside, since both servers assign their own) and loaded across.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_structure_blocks::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(clippy::too_many_lines)]
+
+use std::io::Read as _;
+use std::path::Path;
+
+use anyhow::{Context as _, Result, ensure};
+use flate2::read::MultiGzDecoder;
+use plank_nbt::{Compound, Tag};
+use plank_protocol::packets::play::{
+    SetStructureBlock, StructureMirror, StructureModeKind, StructureRotation, StructureUpdateType,
+};
+use plank_types::BlockPos;
+use plank_types::text::{Content, TranslationArg};
+
+use crate::differential_mobs::{ALPHA, Lab, Style, differential, differential_with, preamble};
+use plank_testkit::harness::{TempWorld, ensure_paper_26_4};
+use plank_testkit::inventory_cases::side_by_side;
+use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
+
+fn sb_line(l: &str) -> Option<String> {
+    let kept = l.starts_with("block_update ")
+        || l.starts_with("section_update ")
+        || l.starts_with("block_entity ")
+        || l.starts_with("level_event ");
+    kept.then(|| l.to_owned())
+}
+
+fn packet(pos: BlockPos, update_type: StructureUpdateType) -> SetStructureBlock {
+    SetStructureBlock {
+        pos,
+        update_type,
+        mode: StructureModeKind::Load,
+        name: "test:build".to_owned(),
+        offset: (0, 0, 0),
+        size: (0, 0, 0),
+        mirror: StructureMirror::None,
+        rotation: StructureRotation::None,
+        data: String::new(),
+        integrity: 1.0,
+        seed: 0,
+        ignore_entities: false,
+        show_air: false,
+        show_bounding_box: true,
+        strict: false,
+    }
+}
+
+/// Sends one structure packet and records the chat answers (translatable key and its
+/// rendered arguments) it drew.
+async fn structure_packet(lab: &mut Lab<'_>, packet: &SetStructureBlock) -> Result<()> {
+    static LANG: std::sync::Once = std::sync::Once::new();
+    LANG.call_once(|| {
+        let _ = plank_mojang::testing::install_lang();
+    });
+    let mark = lab.s.session(ALPHA)?.mark();
+    lab.s.session(ALPHA)?.send(packet).await?;
+    lab.s.run_ticks("structure packet", 1).await?;
+    let chats = lab.s.session(ALPHA)?.trace().system_chats_since(mark)?;
+    for chat in &chats {
+        let Ok(component) = plank_items::components::text::decode_component(
+            &plank_items::ops::NbtOps,
+            &chat.component,
+            0,
+        ) else {
+            continue;
+        };
+        let (key, args) = match &component.content {
+            Content::Translatable { key, args, .. } => {
+                let args: Vec<String> = args
+                    .iter()
+                    .map(|arg| match arg {
+                        TranslationArg::Component(inner) => match &inner.content {
+                            Content::Text(text) => text.clone(),
+                            _ => String::new(),
+                        },
+                        TranslationArg::Int(v) => v.to_string(),
+                        _ => String::new(),
+                    })
+                    .collect();
+                (key.clone(), args.join("|"))
+            }
+            _ => continue,
+        };
+        // RCON command echoes ("chat.type.admin") reach an operator Alpha on their own
+        // schedule; only the structure messages belong to the packet.
+        if !key.starts_with("structure_block.") {
+            continue;
+        }
+        lab.out.push(format!("chat {key} {args}"));
+    }
+    Ok(())
+}
+
+/// Records one `data get block` answer.
+async fn get_field(lab: &mut Lab<'_>, pos: BlockPos, path: &str) -> Result<String> {
+    let answer = lab
+        .cmd(&format!(
+            "data get block {} {} {} {path}",
+            pos.x, pos.y, pos.z
+        ))
+        .await?;
+    let answer = answer.trim().to_owned();
+    lab.out.push(format!(
+        "get {} {} {} {} = {answer}",
+        pos.x, pos.y, pos.z, path
+    ));
+    Ok(answer)
+}
+
+/// Reads one scoreboard holder over RCON and records the answer.
+async fn get_score(lab: &mut Lab<'_>, holder: &str) -> Result<i32> {
+    let answer = lab
+        .cmd(&format!("scoreboard players get {holder} sbx"))
+        .await?;
+    lab.out.push(format!("score {holder} = {}", answer.trim()));
+    answer
+        .rsplit(" has ")
+        .next()
+        .and_then(|text| text.trim().split(' ').next())
+        .and_then(|num| num.parse::<i32>().ok())
+        .with_context(|| format!("no score in: {answer}"))
+}
+
+/// The small build at (2,-60,2), 3x2x2: stone, dirt, stairs, glass, a structure void and
+/// a chest, plus a named armor stand. Relative cells are named in the checks.
+async fn build(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:stone",
+        "setblock 3 -60 2 minecraft:dirt",
+        "setblock 4 -60 2 minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]",
+        "setblock 4 -60 3 minecraft:glass",
+        "setblock 3 -60 3 minecraft:structure_void",
+        "setblock 2 -59 3 minecraft:chest[facing=north,type=single,waterlogged=false]",
+        "summon minecraft:pig 2.25 -59 3.75 {NoAI:1b,PersistenceRequired:1b,Tags:[\"SBPlaced\"]}",
+        "setblock 0 -60 0 minecraft:structure_block[mode=save]",
+    ])
+    .await
+}
+
+/// The placed-cell checks after the rotated+mirrored load at (20,-60,20) (the transform
+/// is (x,z) -> (z,x) under left-right mirror then clockwise 90).
+async fn check_loaded(lab: &mut Lab<'_>) -> Result<()> {
+    for (holder, command) in [
+        (
+            "#stone",
+            "execute if block 20 -60 20 minecraft:stone run scoreboard players set #stone sbx 1",
+        ),
+        (
+            "#dirt",
+            "execute if block 20 -60 21 minecraft:dirt run scoreboard players set #dirt sbx 1",
+        ),
+        (
+            "#stairs",
+            "execute if block 20 -60 22 minecraft:oak_stairs[facing=south] run scoreboard players set #stairs sbx 1",
+        ),
+        (
+            "#glass",
+            "execute if block 21 -60 22 minecraft:glass run scoreboard players set #glass sbx 1",
+        ),
+        (
+            "#chest",
+            "execute if block 21 -59 20 minecraft:chest[facing=west] run scoreboard players set #chest sbx 1",
+        ),
+    ] {
+        lab.cmd(command).await?;
+        let value = get_score(lab, holder).await?;
+        ensure!(value == 1, "{holder} check failed (got {value})");
+    }
+    let there_pos = lab
+        .cmd("data get entity @e[type=minecraft:pig,tag=SBPlaced,x=21.75,y=-59,z=20.25,distance=..1,limit=1] Pos")
+        .await?;
+    lab.out.push(format!("stand there = {there_pos}"));
+    // The stand's own answer carries its position: parse the position-scoped query
+    // rather than trusting a selector distance check (the recorded lines are compared
+    // either way).
+    let coords: Vec<f64> = there_pos
+        .split(['[', ']', ','])
+        .filter_map(|part| part.trim().trim_end_matches('d').parse::<f64>().ok())
+        .collect();
+    ensure!(
+        coords.len() == 3
+            && (coords[0] - 21.75).abs() < 0.01
+            && (coords[1] + 59.0).abs() < 0.01
+            && (coords[2] - 20.25).abs() < 0.01,
+        "stand check failed; there: {there_pos}"
+    );
+    Ok(())
+}
+
+async fn save_load_detect_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    build(lab).await?;
+
+    // Detect: a save block at (10,-60,10) and two corners of its name.
+    lab.cmds(&[
+        "setblock 10 -60 10 minecraft:structure_block[mode=save]",
+        "setblock 11 -60 11 minecraft:structure_block[mode=corner]",
+        "data merge block 11 -60 11 {name:\"test:scan\"}",
+        "setblock 14 -58 14 minecraft:structure_block[mode=corner]",
+        "data merge block 14 -58 14 {name:\"test:scan\"}",
+    ])
+    .await?;
+    let mut scan = packet(BlockPos::new(10, -60, 10), StructureUpdateType::ScanArea);
+    scan.mode = StructureModeKind::Save;
+    scan.name = "test:scan".to_owned();
+    structure_packet(lab, &scan).await?;
+    for path in ["posX", "posY", "posZ", "sizeX", "sizeY", "sizeZ"] {
+        get_field(lab, BlockPos::new(10, -60, 10), path).await?;
+    }
+
+    // Save the build (entities included).
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (3, 2, 2);
+    structure_packet(lab, &save).await?;
+
+    // Clear the build (and the original stand), then load rotated and mirrored.
+    lab.cmds(&[
+        "fill 2 -60 2 4 -59 3 minecraft:air",
+        "kill @e[type=minecraft:pig,tag=SBPlaced]",
+        "setblock 20 -60 20 minecraft:structure_block[mode=load]",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let mut load = packet(BlockPos::new(20, -60, 20), StructureUpdateType::LoadArea);
+    load.offset = (0, 0, 0);
+    load.size = (3, 2, 2);
+    load.rotation = StructureRotation::Clockwise90;
+    load.mirror = StructureMirror::LeftRight;
+    load.seed = 999;
+    structure_packet(lab, &load).await?;
+    lab.s.run_ticks("the load", 3).await?;
+    lab.window("rotated load", from, Style::QUIET, &sb_line);
+    check_loaded(lab).await?;
+
+    // A redstone-triggered load of the same template, unrotated.
+    lab.cmds(&["setblock 30 -60 20 minecraft:structure_block[mode=load]"])
+        .await?;
+    let mut wire = packet(BlockPos::new(30, -60, 20), StructureUpdateType::UpdateData);
+    wire.offset = (0, 0, 0);
+    wire.size = (3, 2, 2);
+    structure_packet(lab, &wire).await?;
+    // Alpha places the redstone block on the ground beside the loader (clicking the
+    // structure block itself would open its screen instead), so the placement (and the
+    // trigger it fires) lands inside a tick step's records.
+    lab.cmds(&[
+        "tp Alpha 30.5 -60 17.5 0 0",
+        "item replace entity Alpha hotbar.0 with minecraft:redstone_block",
+    ])
+    .await?;
+    lab.steps("at the loader", 1).await?;
+    let from = lab.s.records().len();
+    lab.s
+        .use_on_step("power the loader", ALPHA, BlockPos::new(30, -61, 19), 1)
+        .await?;
+    lab.s.run_ticks("the trigger", 4).await?;
+    lab.window("redstone load", from, Style::QUIET, &sb_line);
+    lab.cmd("execute if block 30 -60 20 minecraft:stone run scoreboard players set #wire sbx 1")
+        .await?;
+    let wire_score = get_score(lab, "#wire").await?;
+    ensure!(wire_score == 1, "the redstone load placed nothing");
+    let trigger_lines: Vec<String> = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .collect();
+    // The trigger load is visible as its block updates, or (where the harness renders
+    // the batched section update differently) as the pig it placed at the loader.
+    ensure!(
+        trigger_lines.iter().any(|l| {
+            ((l.starts_with("block_update ") || l.starts_with("section_update "))
+                && l.contains("stone"))
+                || l.contains("pig at (30.25, -59, 21.75)")
+        }),
+        "the trigger load: no stone block update; lines were: {}",
+        trigger_lines.join(" | ")
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn save_load_detect() {
+    differential("structure_blocks_save_load_detect", |lab| {
+        Box::pin(save_load_detect_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn save_load_detect_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(&setup, "structure_blocks_save_load_detect_26_4", |lab| {
+        Box::pin(save_load_detect_body(lab))
+    });
+}
+
+// =============================================================================================
+// The saved file, compared, and loaded across
+// =============================================================================================
+
+async fn save_only_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    build(lab).await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (3, 2, 2);
+    structure_packet(lab, &save).await?;
+    Ok(())
+}
+
+async fn load_only_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmd("setblock 20 -60 20 minecraft:structure_block[mode=load]")
+        .await?;
+    lab.steps("settled", 1).await?;
+    // The phase-1 build (and its pig) is still in the saved world: try to clear it; the
+    // checks below scope by the loaded pig's position either way.
+    lab.cmd("kill @e[type=minecraft:pig,tag=SBPlaced]").await?;
+    lab.steps("cleared", 1).await?;
+    let from = lab.s.records().len();
+    let mut load = packet(BlockPos::new(20, -60, 20), StructureUpdateType::LoadArea);
+    load.offset = (0, 0, 0);
+    load.size = (3, 2, 2);
+    load.rotation = StructureRotation::Clockwise90;
+    load.mirror = StructureMirror::LeftRight;
+    load.seed = 999;
+    structure_packet(lab, &load).await?;
+    lab.s.run_ticks("the load", 3).await?;
+    lab.window("cross load", from, Style::QUIET, &sb_line);
+    check_loaded(lab).await?;
+    Ok(())
+}
+
+fn first_half<'l, 'a>(
+    lab: &'l mut Lab<'a>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'l>> {
+    Box::pin(save_only_body(lab))
+}
+
+fn second_half<'l, 'a>(
+    lab: &'l mut Lab<'a>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'l>> {
+    Box::pin(load_only_body(lab))
+}
+
+/// Starts a server of `kind` with `setup`, runs `body` on it and returns its lines and
+/// its world (stopped cleanly).
+fn run_keep_saved(
+    kind: Kind,
+    setup: &TickSetup,
+    body: crate::differential_mobs::Body,
+    started: Option<&dyn Fn()>,
+) -> (Vec<String>, TempWorld) {
+    let server =
+        TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    if let Some(started) = started {
+        started();
+    }
+    let out = crate::differential_mobs::runtime().block_on(async {
+        let script = TickScript::start(&server, &[ALPHA]).await?;
+        let mut lab = Lab::new(script);
+        let result = body(&mut lab).await;
+        let Lab { s, out } = lab;
+        let _ = s.finish().await;
+        result.map(|()| out)
+    });
+    let world = server
+        .stop()
+        .unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}"));
+    (
+        out.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}")),
+        world,
+    )
+}
+
+/// Finds the template file a server saved (`generated/<namespace>/structure/...`),
+/// reading the gzip NBT. The expected place is tried first; a miss lists what the world
+/// folder actually holds.
+fn read_template_file(world: &Path) -> Result<Compound> {
+    let expected = world.join("generated/minecraft/structure/test/build.nbt");
+    let path = if expected.is_file() {
+        expected
+    } else {
+        let mut found = Vec::new();
+        let mut stack = vec![world.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir)?.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.file_name().is_some_and(|name| name == "build.nbt") {
+                    found.push(path);
+                }
+            }
+        }
+        if found.len() != 1 {
+            anyhow::bail!(
+                "expected the template at {}; the world holds: {}",
+                expected.display(),
+                std::fs::read_dir(world)
+                    .map(|entries| entries
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join(", "))
+                    .unwrap_or_default()
+            );
+        }
+        found.into_iter().next().unwrap()
+    };
+    let bytes = std::fs::read(&path)?;
+    let mut raw = Vec::new();
+    MultiGzDecoder::new(&bytes[..])
+        .read_to_end(&mut raw)
+        .context("gunzipping the template file")?;
+    let (_, tag) = plank_nbt::from_file_bytes(&raw).context("reading the template NBT")?;
+    Ok(tag)
+}
+
+/// Removes the keys no two servers can agree on: each server's own entity UUID (assigned
+/// at summon), the world UUIDs and the Paper runtime metadata Paper stamps on every
+/// entity save (its origin world and spawn reason, the tick counters). Everything the
+/// template format itself writes is compared exactly.
+fn normalize(tag: &mut Tag) {
+    const SERVER_META: [&str; 8] = [
+        "UUID",
+        "WorldUUIDLeast",
+        "WorldUUIDMost",
+        "Paper.Origin",
+        "Paper.OriginWorld",
+        "Paper.SpawnReason",
+        "Bukkit.updateLevel",
+        "Spigot.ticksLived",
+    ];
+    match tag {
+        Tag::Compound(compound) => {
+            compound.retain(|key, value| {
+                if SERVER_META.contains(&key) {
+                    return false;
+                }
+                normalize(value);
+                true
+            });
+        }
+        Tag::List(items) => {
+            for item in items {
+                normalize(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every place `a` and `b` differ, as dotted paths (for the failure message), capped so
+/// a wholly different file does not flood the log.
+fn all_differences(a: &Tag, b: &Tag, path: &str, out: &mut Vec<String>) {
+    if out.len() >= 40 {
+        return;
+    }
+    match (a, b) {
+        (Tag::Compound(x), Tag::Compound(y)) => {
+            let mut keys: Vec<String> = x
+                .iter()
+                .map(|(key, _)| key.to_owned())
+                .chain(y.iter().map(|(key, _)| key.to_owned()))
+                .collect();
+            keys.sort();
+            keys.dedup();
+            for key in keys {
+                let here = format!("{path}/{key}");
+                match (x.get(key.as_str()), y.get(key.as_str())) {
+                    (Some(u), Some(v)) => all_differences(u, v, &here, out),
+                    (Some(_), None) => out.push(format!("{here}: only in the first")),
+                    (None, Some(_)) => out.push(format!("{here}: only in the second")),
+                    (None, None) => {}
+                }
+            }
+        }
+        (Tag::List(x), Tag::List(y)) => {
+            if x.len() != y.len() {
+                out.push(format!("{path}: {} entries against {}", x.len(), y.len()));
+                return;
+            }
+            for (i, (u, v)) in x.iter().zip(y).enumerate() {
+                all_differences(u, v, &format!("{path}[{i}]"), out);
+            }
+        }
+        _ if a == b => {}
+        _ => out.push(format!("{path}: {a:?} against {b:?}")),
+    }
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn saved_file_matches_and_cross_loads() {
+    let setup = TickSetup::default().with_operators(&[ALPHA]);
+    // Phase 1: save on both servers.
+    let ((paper, paper_world), (plank, plank_world)) = side_by_side(
+        |started| run_keep_saved(Kind::Paper, &setup, first_half, Some(&|| started.now())),
+        || run_keep_saved(Kind::Plank, &setup, first_half, None),
+    );
+    let compared = crate::differential_mobs::diff(&paper, &plank);
+    assert!(
+        compared.is_empty(),
+        "phase 1 differs:\n{}",
+        compared.join("\n")
+    );
+
+    // The saved files, read back: equal NBT once each server's own entity UUID is out.
+    let mut paper_tag =
+        Tag::Compound(read_template_file(paper_world.path()).expect("Paper's template file"));
+    let mut plank_tag =
+        Tag::Compound(read_template_file(plank_world.path()).expect("Plank's template file"));
+    normalize(&mut paper_tag);
+    normalize(&mut plank_tag);
+    let mut diffs = Vec::new();
+    all_differences(&paper_tag, &plank_tag, "", &mut diffs);
+    assert!(
+        diffs.is_empty(),
+        "the saved template files differ:\n{}",
+        diffs.join("\n")
+    );
+    assert_eq!(paper_tag, plank_tag, "the saved template files differ");
+
+    // Phase 2: each server on its own save, and across.
+    let on_paper = setup.clone().with_world(paper_world.path());
+    let on_plank = setup.clone().with_world(plank_world.path());
+    let (paper_paper, plank_plank) = side_by_side(
+        |started| run_keep_saved(Kind::Paper, &on_paper, second_half, Some(&|| started.now())),
+        || run_keep_saved(Kind::Plank, &on_plank, second_half, None),
+    );
+    let (paper_plank, plank_paper) = side_by_side(
+        |started| run_keep_saved(Kind::Paper, &on_plank, second_half, Some(&|| started.now())),
+        || run_keep_saved(Kind::Plank, &on_paper, second_half, None),
+    );
+    drop((paper_world, plank_world));
+    for (name, actual) in [
+        ("Plank on its own save", &plank_plank),
+        ("Paper on Plank's save", &paper_plank),
+        ("Plank on Paper's save", &plank_paper),
+    ] {
+        let problems = crate::differential_mobs::diff(&paper_paper.0, &actual.0);
+        assert!(
+            problems.is_empty(),
+            "{name} differs from Paper on Paper's save:\n{}",
+            problems.join("\n")
+        );
+    }
+}
