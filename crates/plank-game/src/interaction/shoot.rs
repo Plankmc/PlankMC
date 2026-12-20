@@ -98,6 +98,16 @@ pub enum AmmoSource {
     Creative,
 }
 
+/// Whether the item's class overrides `Item.use` with one of the shooter uses: the instant
+/// throwers, a charged crossbow's shot, a firework, a fishing rod. The default consumable
+/// action never runs for them.
+pub fn overrides_default_use(stack: &ItemStack) -> bool {
+    matches!(
+        stack.item().name(),
+        "minecraft:crossbow" | "minecraft:fishing_rod" | "minecraft:firework_rocket"
+    ) || throwers::is_thrower(stack.item().name())
+}
+
 /// `Item.use` of the shooter items used in the air (B35, B34, B30): the instant throwers, a
 /// charged crossbow's shot and a firework while gliding; `stack` is the stack in `hand`,
 /// changed in place. `None` when `stack` is none of them, or a firework while not gliding

@@ -117,6 +117,22 @@ pub fn use_duration(stack: &ItemStack) -> Option<i32> {
     }
 }
 
+/// Whether the item's class overrides `Item.use`, so the default consumable action never
+/// runs for it: the items [`kind`] starts for their own use (a bow, a trident, a bundle, ...).
+/// The instant classes (throwers, a fishing rod, a bucket, ...) are asked where they live.
+pub fn overrides_default_use(stack: &ItemStack) -> bool {
+    matches!(
+        kind(stack),
+        UseKind::Bow
+            | UseKind::Crossbow
+            | UseKind::Trident
+            | UseKind::Spyglass
+            | UseKind::GoatHorn
+            | UseKind::Brush
+            | UseKind::Bundle
+    )
+}
+
 /// Whether a crossbow holds charged projectiles (`CrossbowItem.isCharged`).
 pub fn is_charged(stack: &ItemStack) -> bool {
     matches!(

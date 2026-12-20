@@ -124,12 +124,14 @@ impl ServerState {
             if self.try_use_book(connection, hand, &before) {
                 return;
             }
-            // A consumable starts its use (D30): nothing goes out now, the living flags follow
-            // with the tracker pass. Books are handled above, so a consumable component on a
-            // book does nothing.
-            if self.start_consuming(connection, hand, &before)
-                || self.start_using(connection, hand, &before)
-            {
+            // The default `Item.use` starts a consumable (D30) only for an item whose class
+            // leaves `use` to it: an item with its own use (a thrower, a fishing rod, a
+            // bucket, ...) runs that instead. Nothing goes out now; the living flags follow
+            // with the tracker pass.
+            if !self.item_class_use(&before) && self.start_consuming(connection, hand, &before) {
+                return;
+            }
+            if self.start_using(connection, hand, &before) {
                 return;
             }
             // M11d RD: `FoodOnAStickItem.use`, the carrot or warped fungus on a stick boosting
@@ -375,6 +377,21 @@ impl ServerState {
         if !items.add(&mut stack, infinite_materials) {
             self.drop_from_player(connection, stack, false);
         }
+    }
+
+    /// Whether the item's class has its own `use`, so the default consumable action never
+    /// runs for it (the uses this handler runs before and after the consumable check).
+    fn item_class_use(&self, stack: &ItemStack) -> bool {
+        let name = stack.item().name();
+        item_use::overrides_default_use(stack)
+            || plank_game::interaction::shoot::overrides_default_use(stack)
+            || plank_game::interaction::bucket::has_use(stack)
+            || plank_game::interaction::boat::has_use(stack)
+            || matches!(
+                name,
+                "minecraft:glass_bottle" | "minecraft:lily_pad" | "minecraft:frogspawn"
+            )
+            || spawn_egg_type(stack).is_some()
     }
 
     /// The end of Paper's `useItem` when the held stack changed: the held slot forced when the

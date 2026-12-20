@@ -132,6 +132,12 @@ pub fn use_item(
 /// `BucketItem.use` (see the module documentation): `None` when the stack is not a bucket
 /// that acts on `use` (the powder snow bucket included), so the other item uses run. A stack
 /// for the player's inventory is left in [`ItemUse::give`].
+/// Whether `stack` is a bucket item (`BucketItem` overrides `Item.use`).
+pub fn has_use(stack: &ItemStack) -> bool {
+    bucket_of(stack).is_some()
+}
+
+/// `BucketItem.use` of a bucket in `stack`; `None` for every other item.
 pub fn use_item_with(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,

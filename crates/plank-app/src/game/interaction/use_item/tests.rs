@@ -248,6 +248,61 @@ fn use_on_cooldown_silent() {
     assert_eq!(hotbar_count(&state), 2);
 }
 
+/// `Item.use`'s consumable branch is the default action only: a snowball with a consumable
+/// component still throws, while a stick with the same component starts a consumable use.
+#[test]
+fn a_consumable_does_not_replace_a_class_use() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:snowball", 2);
+    let apple = stack_of("minecraft:apple", 1);
+    let consumable = apple
+        .get(plank_items::components::ComponentType::CONSUMABLE)
+        .unwrap()
+        .clone();
+    let mut snowball = stack_of("minecraft:snowball", 2);
+    snowball.set(
+        plank_items::components::ComponentType::CONSUMABLE,
+        consumable.clone(),
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, snowball);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+    use_item(&mut state, 1);
+    assert!(
+        packets(&thrower)
+            .iter()
+            .any(|(id, _)| *id == ids::ADD_ENTITY),
+        "the snowball is thrown"
+    );
+
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:stick", 2);
+    let mut stick = stack_of("minecraft:stick", 1);
+    stick.set(
+        plank_items::components::ComponentType::CONSUMABLE,
+        consumable,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stick);
+    use_item(&mut state, 1);
+    assert!(
+        !packets(&thrower)
+            .iter()
+            .any(|(id, _)| *id == ids::ADD_ENTITY)
+    );
+    assert!(state.players[&1].living().use_state.is_using());
+}
+
 /// The poses the observer got for the thrower (entity data index 6).
 fn poses(recorder: &Recorder, entity: i32) -> Vec<i32> {
     packets(recorder)
