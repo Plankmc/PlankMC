@@ -1528,10 +1528,10 @@ mod tests {
 
     #[test]
     fn unhandled_serverbound_packets_stay_unknown() {
-        // `minecraft:set_jigsaw_block` (59) is not modelled yet.
+        // `minecraft:set_test_block` (61) is not modelled yet.
         assert!(matches!(
-            Serverbound::decode(sb::SET_JIGSAW_BLOCK, &[1, 2, 3]).unwrap(),
-            Serverbound::Unknown(Unknown { id: 59, .. })
+            Serverbound::decode(sb::SET_TEST_BLOCK, &[1, 2, 3]).unwrap(),
+            Serverbound::Unknown(Unknown { id: 61, .. })
         ));
     }
 
