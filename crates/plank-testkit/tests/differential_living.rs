@@ -1501,7 +1501,11 @@ async fn contact_script(server: &TickServer) -> Result<Report> {
     l.crew.teleport(a, 48.5, -60.625, 10.5).await?;
     l.pump(0.25).await?;
     let answer = l.rcon("data get entity Alpha Air").await?;
-    let air = answer.rsplit(' ').next().unwrap_or("?").trim_end_matches('s');
+    let air = answer
+        .rsplit(' ')
+        .next()
+        .unwrap_or("?")
+        .trim_end_matches('s');
     l.put("submersion_surface @Alpha air", air);
     l.crew.teleport(a, OUT.0, OUT.1, OUT.2).await?;
     l.pump(0.5).await?;
