@@ -583,20 +583,47 @@ impl<'a> FeatureLevel<'a> {
         let chunk_min_y = chunk.min_y();
         let chunk_height = i32::try_from(chunk.height()).unwrap_or(0);
         let sections = chunk.sections();
-        for slot in 0..count {
-            let y = y_min + i32::try_from(slot).unwrap_or(0);
-            out[slot] = if self.is_outside_build_height(y) {
-                void_air()
-            } else {
-                let offset = y - chunk_min_y;
-                if offset < 0 || offset >= chunk_height {
-                    0
-                } else {
-                    let section_index = usize::try_from(offset >> 4).unwrap_or(0);
-                    let local_y = usize::try_from(offset & 15).unwrap_or(0);
-                    sections[section_index].block(local_x, local_y, local_z)
+        let level_top = self.min_y + self.height - 1;
+        let mut y = y_min;
+        while y <= y_max {
+            if self.is_outside_build_height(y) {
+                out[usize::try_from(y - y_min).unwrap_or(0)] = void_air();
+                y += 1;
+                continue;
+            }
+            let offset = y - chunk_min_y;
+            if offset < 0 || offset >= chunk_height {
+                // Outside this chunk's own range `block` answers air, which the
+                // resize above already left here.
+                y += 1;
+                continue;
+            }
+            let section_index = usize::try_from(offset >> 4).unwrap_or(0);
+            let section_end = (chunk_min_y
+                .saturating_add(i32::try_from(section_index).unwrap_or(0).saturating_mul(16))
+                .saturating_add(15))
+            .min(y_max)
+            .min(level_top);
+            let start = usize::try_from(y - y_min).unwrap_or(0);
+            let span = usize::try_from(section_end - y + 1).unwrap_or(0);
+            match sections[section_index].blocks().palette() {
+                // A single-valued section holds that state in every cell, so the
+                // whole segment is one fill instead of a storage read per block.
+                plank_world::Palette::Single(value) => {
+                    let value = u16::try_from(*value).unwrap_or_default();
+                    out[start..start + span].fill(value);
                 }
-            };
+                _ => {
+                    for step in 0..span {
+                        let local_y =
+                            usize::try_from((offset & 15) + i32::try_from(step).unwrap_or(0))
+                                .unwrap_or(0);
+                        out[start + step] =
+                            sections[section_index].block(local_x, local_y, local_z);
+                    }
+                }
+            }
+            y = section_end + 1;
         }
     }
 

@@ -301,6 +301,35 @@ impl RuleTest {
     }
 }
 
+/// Collects the distinct height ranges of a rule tree, in first-seen order.
+fn collect_height_ranges(rule: &RuleTest, ranges: &mut Vec<(i32, i32)>) {
+    match rule {
+        RuleTest::Height { min, max } => {
+            if !ranges.contains(&(*min, *max)) {
+                ranges.push((*min, *max));
+            }
+        }
+        RuleTest::Any(rules) | RuleTest::All(rules) => {
+            for rule in rules {
+                collect_height_ranges(rule, ranges);
+            }
+        }
+        RuleTest::Not(rule) => collect_height_ranges(rule, ranges),
+        RuleTest::Block(_) | RuleTest::Tag(_) => {}
+    }
+}
+
+/// Which of `ranges` contain `y`, as a bitmask (at most 64 ranges are kept).
+fn height_signature(y: i32, ranges: &[(i32, i32)]) -> u64 {
+    let mut signature = 0u64;
+    for (index, &(min, max)) in ranges.iter().enumerate() {
+        if (min..=max).contains(&y) {
+            signature |= 1u64 << index;
+        }
+    }
+    signature
+}
+
 fn integer(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32, FeatureError> {
     object
         .get(name)
@@ -687,6 +716,14 @@ fn do_place_ore_26_4(
             touched_max_x = touched_max_x.max(x_max - x_start);
             touched_min_z = touched_min_z.min(z_min - z_start);
             touched_max_z = touched_max_z.max(z_max - z_start);
+            // Widest Y range this sphere can contribute to any column: the
+            // remaining term never exceeds radius_sq (each subtraction removes a
+            // square, and rounding and sqrt are monotone), so the per-column
+            // half span never exceeds this bound, and a column already covering
+            // the bound cannot be widened by this sphere.
+            let widest_half = radius_sq.sqrt();
+            let widest_low = ((center_y - 0.5 - widest_half).floor() as i32 + 1).max(lowest_y);
+            let widest_high = ((center_y - 0.5 + widest_half).ceil() as i32 - 1).min(highest_y);
             // dz*dz depends on z and the centre only, so it is the same f64 value
             // for every x: compute it once per sphere instead of per (x, z).
             let z_count = usize::try_from(z_max - z_min + 1).unwrap_or(0);
@@ -707,15 +744,22 @@ fn do_place_ore_26_4(
                     while z <= z_max {
                         let remaining = remaining_after_x - axis[z_slot];
                         if remaining > 0.0 {
-                            let half_span = remaining.sqrt();
-                            let y_low =
-                                ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
-                            let y_high =
-                                ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
-                            if y_low <= y_high {
-                                let column = usize::try_from(row_offset + z).unwrap_or_default();
-                                column_min_y[column] = column_min_y[column].min(y_low);
-                                column_max_y[column] = column_max_y[column].max(y_high);
+                            let column = usize::try_from(row_offset + z).unwrap_or_default();
+                            // Already covered up to this sphere's widest range:
+                            // the sqrt and bounds below could only reproduce
+                            // values inside the stored range, so skip them.
+                            if column_min_y[column] > widest_low
+                                || column_max_y[column] < widest_high
+                            {
+                                let half_span = remaining.sqrt();
+                                let y_low =
+                                    ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
+                                let y_high =
+                                    ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
+                                if y_low <= y_high {
+                                    column_min_y[column] = column_min_y[column].min(y_low);
+                                    column_max_y[column] = column_max_y[column].max(y_high);
+                                }
                             }
                         }
                         z += 1;
@@ -727,6 +771,15 @@ fn do_place_ore_26_4(
         }
         index += 1;
     }
+    // A block's first matching target depends on its state (through the block
+    // index) and on Y only through the height ranges of the rules, so within a
+    // column the outcome for a repeated (state, height signature) is the one
+    // already computed; the air-exposure draw still happens per matched block.
+    let mut height_ranges: Vec<(i32, i32)> = Vec::new();
+    for target in &config.targets {
+        collect_height_ranges(&target.target, &mut height_ranges);
+    }
+    let use_match_cache = height_ranges.len() <= 64;
     let mut grid_x = touched_min_x;
     while grid_x <= touched_max_x {
         let x = x_start + grid_x;
@@ -746,19 +799,37 @@ fn do_place_ore_26_4(
                     // at that turn would give; neighbour (air-exposure) reads
                     // still go through `region.block` and see the writes.
                     region.fill_column_states(x, z, y_min, y_max, &mut column_states);
+                    let mut cached_match: Option<(u16, u64, Option<usize>)> = None;
                     let mut y = y_min;
                     while y <= y_max {
-                        let pos = BlockPos::new(x, y, z);
                         let slot = usize::try_from(y - y_min).unwrap_or(0);
                         let state = column_states[slot];
-                        let block_index = plank_data::blocks::block_index(state);
-                        for target in &config.targets {
-                            if target.target.matches_with_index(block_index, y) {
-                                if air_exposure_allows(config, region, random, pos) {
-                                    region.set_block_in_section(pos, target.state);
-                                    placed += 1;
+                        let signature = height_signature(y, &height_ranges);
+                        let outcome = match cached_match {
+                            Some((cached_state, cached_signature, cached_outcome))
+                                if use_match_cache
+                                    && cached_state == state
+                                    && cached_signature == signature =>
+                            {
+                                cached_outcome
+                            }
+                            _ => {
+                                let block_index = plank_data::blocks::block_index(state);
+                                let outcome = config.targets.iter().position(|target| {
+                                    target.target.matches_with_index(block_index, y)
+                                });
+                                if use_match_cache {
+                                    cached_match = Some((state, signature, outcome));
                                 }
-                                break;
+                                outcome
+                            }
+                        };
+                        if let Some(target_index) = outcome {
+                            let pos = BlockPos::new(x, y, z);
+                            if air_exposure_allows(config, region, random, pos) {
+                                region
+                                    .set_block_in_section(pos, config.targets[target_index].state);
+                                placed += 1;
                             }
                         }
                         y += 1;
