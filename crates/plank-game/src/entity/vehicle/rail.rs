@@ -57,39 +57,53 @@ pub fn current_block_pos_or_rail_below(world: &dyn BlockWorld, pos: Vec3) -> Blo
 /// `OldMinecartBehavior.getPos`: the position snapped onto the rail line at `pos`, with a
 /// slope's y adjustment; `None` when the cell holds no rail.
 pub fn get_pos(world: &dyn BlockWorld, pos: Vec3) -> Option<Vec3> {
-    let (x, z) = (pos.x, pos.z);
-    let mut cell = floor_pos(pos);
-    if is_rail(world.state(relative(cell, Direction::Down))) {
-        cell.y -= 1;
+    let mut rail_cell = floor_pos(pos);
+    if is_rail(world.state(relative(rail_cell, Direction::Down))) {
+        rail_cell.y -= 1;
     }
-    let state = world.state(cell);
-    if !is_rail(state) {
+    let cell_state = world.state(rail_cell);
+    if !is_rail(cell_state) {
         return None;
     }
-    let (exit0, exit1) = exits(shape(state));
-    let x0 = f64::from(cell.x) + 0.5 + f64::from(exit0.0) * 0.5;
-    let y0 = f64::from(cell.y) + 0.0625 + f64::from(exit0.1) * 0.5;
-    let z0 = f64::from(cell.z) + 0.5 + f64::from(exit0.2) * 0.5;
-    let x1 = f64::from(cell.x) + 0.5 + f64::from(exit1.0) * 0.5;
-    let y1 = f64::from(cell.y) + 0.0625 + f64::from(exit1.1) * 0.5;
-    let z1 = f64::from(cell.z) + 0.5 + f64::from(exit1.2) * 0.5;
-    let x_d = x1 - x0;
-    let y_d = (y1 - y0) * 2.0;
-    let z_d = z1 - z0;
-    let progress = if x_d == 0.0 {
-        z - f64::from(cell.z)
-    } else if z_d == 0.0 {
-        x - f64::from(cell.x)
+    let (first_end, second_end) = exits(shape(cell_state));
+    let (start, finish) = exit_centres(rail_cell, first_end, second_end);
+    let run_x = finish.x - start.x;
+    let doubled_rise = (finish.y - start.y) * 2.0;
+    let run_z = finish.z - start.z;
+    // Progress along the track: a zero x run falls back to the z offset, a zero z run to
+    // the x offset, and only a diagonal run uses the doubled projection.
+    let along = if run_x == 0.0 {
+        pos.z - f64::from(rail_cell.z)
+    } else if run_z == 0.0 {
+        pos.x - f64::from(rail_cell.x)
     } else {
-        ((x - x0) * x_d + (z - z0) * z_d) * 2.0
+        ((pos.x - start.x) * run_x + (pos.z - start.z) * run_z) * 2.0
     };
-    let mut y = y0 + y_d * progress;
-    if y_d < 0.0 {
-        y += 1.0;
-    } else if y_d > 0.0 {
-        y += 0.5;
+    let mut height = start.y + doubled_rise * along;
+    if doubled_rise < 0.0 {
+        height += 1.0;
+    } else if doubled_rise > 0.0 {
+        height += 0.5;
     }
-    Some(Vec3::new(x0 + x_d * progress, y, z0 + z_d * progress))
+    Some(Vec3::new(
+        start.x + run_x * along,
+        height,
+        start.z + run_z * along,
+    ))
+}
+
+/// The centres of a rail cell's two exits: half a cell toward each exit from the cell
+/// centre, at rail-top height plus half the exit's own height offset. Each component
+/// keeps the order cell, centre offset, exit offset.
+fn exit_centres(cell: BlockPos, first: Exit, second: Exit) -> (Vec3, Vec3) {
+    let centre_of = |exit: Exit| {
+        Vec3::new(
+            f64::from(cell.x) + 0.5 + f64::from(exit.0) * 0.5,
+            f64::from(cell.y) + 0.0625 + f64::from(exit.1) * 0.5,
+            f64::from(cell.z) + 0.5 + f64::from(exit.2) * 0.5,
+        )
+    };
+    (centre_of(first), centre_of(second))
 }
 
 /// `OldMinecartBehavior.getPosOffs`: [`get_pos`] moved `offs` along the horizontal track
