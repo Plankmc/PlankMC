@@ -128,7 +128,7 @@ impl ServerState {
             // leaves `use` to it: an item with its own use (a thrower, a fishing rod, a
             // bucket, ...) runs that instead. Nothing goes out now; the living flags follow
             // with the tracker pass.
-            if !self.item_class_use(&before) && self.start_consuming(connection, hand, &before) {
+            if !Self::item_class_use(&before) && self.start_consuming(connection, hand, &before) {
                 return;
             }
             if self.start_using(connection, hand, &before) {
@@ -381,7 +381,7 @@ impl ServerState {
 
     /// Whether the item's class has its own `use`, so the default consumable action never
     /// runs for it (the uses this handler runs before and after the consumable check).
-    fn item_class_use(&self, stack: &ItemStack) -> bool {
+    fn item_class_use(stack: &ItemStack) -> bool {
         let name = stack.item().name();
         item_use::overrides_default_use(stack)
             || plank_game::interaction::shoot::overrides_default_use(stack)
