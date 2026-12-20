@@ -281,6 +281,53 @@ fn an_item_crosses_a_nether_portal() {
     assert!(items[0].1 > 0, "the copy keeps its cooldown");
 }
 
+/// A TNT inside a nether portal is copied into the nether with `usedPortal` set
+/// (`PrimedTnt.teleport`), which its later explosion reads; the flag is not saved.
+#[test]
+fn a_tnt_crosses_a_nether_portal_used_portal() {
+    use plank_game::entity::tnt::{PrimedTnt, tnt_block};
+    use plank_game::entity::{Entity, EntityBase, EntityKind, types};
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let type_id = types::type_id("minecraft:tnt").unwrap();
+    let info = types::info(type_id).unwrap();
+    let base = EntityBase::new(
+        0,
+        0,
+        type_id,
+        Vec3::new(5.0, -59.5, 4.5),
+        info.width,
+        info.height,
+    );
+    let id = state.add_store_entity(Entity {
+        base,
+        kind: EntityKind::PrimedTnt(PrimedTnt::new(tnt_block(), None)),
+    });
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        if state.block_changes.context.entities.get(id).is_none() {
+            break;
+        }
+    }
+    assert!(state.block_changes.context.entities.get(id).is_none());
+    run(&mut state, &storage, &rx, 1);
+    let used: Vec<bool> = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::PrimedTnt(tnt) => Some(tnt.used_portal),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(used, vec![true]);
+}
+
 /// M12 Q3: an ender pearl crosses a nether portal (keeping its owner), and its hit in the
 /// nether brings its owner over from the overworld with, the pearl being on portal cooldown
 /// inside the arrival portal, the owner's portal cooldown.

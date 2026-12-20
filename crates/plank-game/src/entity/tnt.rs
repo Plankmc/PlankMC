@@ -87,6 +87,9 @@ pub struct PrimedTnt {
     /// The owner as an entity of the level, while known (not saved): the explosion's indirect
     /// source (`player_explosion`) and the owner of the TNT it chains.
     pub owner_ref: Option<EntityRef>,
+    /// `usedPortal`: a portal moved it (set by [`mark_used_portal`], not saved), so its
+    /// explosion uses the calculator that leaves Nether portal blocks standing.
+    pub used_portal: bool,
 }
 
 impl PrimedTnt {
@@ -98,7 +101,16 @@ impl PrimedTnt {
             explosion_power: DEFAULT_EXPLOSION_POWER,
             owner,
             owner_ref: None,
+            used_portal: false,
         }
+    }
+}
+
+/// `PrimedTnt.teleport`: a TNT a portal moved remembers it (`usedPortal`); the flag is not
+/// saved, so a reloaded TNT is an ordinary one, as in vanilla.
+pub fn mark_used_portal(entity: &mut Entity) {
+    if let EntityKind::PrimedTnt(tnt) = &mut entity.kind {
+        tnt.used_portal = true;
     }
 }
 
@@ -346,6 +358,7 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
             base.pos.z,
         );
         let radius = tnt.explosion_power;
+        let used_portal = tnt.used_portal;
         let feet = base.pos;
         let interaction = explosion::tnt_interaction(&world.context_ref().rules);
         let mut params = ExplosionParams {
@@ -355,7 +368,11 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
             interaction,
             source: Some(EntityRef::Stored(id)),
             damage_source: None,
-            damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+            damage: if used_portal {
+                crate::world::explosion::ExplosionDamage::USED_PORTAL
+            } else {
+                crate::world::explosion::ExplosionDamage::DEFAULT
+            },
             particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
             sets_impulse: false,
         };

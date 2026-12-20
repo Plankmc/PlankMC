@@ -5,7 +5,8 @@
 //!    16³ grid, a unit direction and a power `radius × (0.7 + nextFloat() × 0.6)` from the level
 //!    random; from the centre, while the power is positive: stop outside the build height; a
 //!    non-air block or a fluid costs `(max(block resistance, fluid resistance) + 0.3) × 0.3`
-//!    (water and lava resist 100); the first time a position is still under power its block is
+//!    (water and lava resist 100; the Nether portal of a TNT that went through one costs
+//!    nothing and is never listed); the first time a position is still under power its block is
 //!    judged once: it is listed when Paper calls it destroyable ([`is_destroyable`]) and it is
 //!    not air (air is listed only for a fire explosion); a moving piston that is its piston's
 //!    own part also lists the base behind it (Paper's headless-piston fix); then a 0.3 step and
@@ -203,6 +204,9 @@ pub struct ExplosionDamage {
     /// A simple calculator: a flying player's knockback multiplier is 0 (M10's calculator:
     /// `false`, flying players are pushed).
     pub spares_flying_players: bool,
+    /// A TNT that went through a portal (`PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`): the
+    /// Nether portal block neither resists the blast nor breaks.
+    pub used_portal: bool,
 }
 
 impl ExplosionDamage {
@@ -212,6 +216,7 @@ impl ExplosionDamage {
         knockback_multiplier: 1.0,
         immune_blocks: None,
         spares_flying_players: false,
+        used_portal: false,
     };
 
     /// A thrown or summoned wind charge's calculator (`WindCharge`): no damage, knockback ×
@@ -221,6 +226,7 @@ impl ExplosionDamage {
         knockback_multiplier: 1.22,
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
+        used_portal: false,
     };
 
     /// `AbstractWindCharge`'s calculator (breeze charges, the wind charged effect's burst): no
@@ -230,6 +236,14 @@ impl ExplosionDamage {
         knockback_multiplier: 1.0,
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
+        used_portal: false,
+    };
+
+    /// `PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`: the TNT went through a portal, so Nether
+    /// portal blocks are crossed without resistance and left standing.
+    pub const USED_PORTAL: Self = Self {
+        used_portal: true,
+        ..Self::DEFAULT
     };
 
     /// Wind Burst's calculator at `level` (`enchantment/wind_burst.json`): no damage, the
@@ -250,14 +264,24 @@ impl ExplosionDamage {
     }
 
     /// `getBlockExplosionResistance`: with immune blocks, 3 600 000 for a block of the tag and
-    /// `None` for anything else; otherwise [`block_resistance`].
+    /// `None` for anything else; otherwise [`block_resistance`]. The Nether portal of a
+    /// used-portal TNT is crossed for free (`Optional.empty()`).
     pub fn resistance(&self, state: u16) -> Option<f32> {
+        if self.used_portal && is_nether_portal(state) {
+            return None;
+        }
         match self.immune_blocks {
             Some(tag) => {
                 crate::blocks::families::state::in_tag(state, tag).then_some(IMMUNE_RESISTANCE)
             }
             None => block_resistance(state),
         }
+    }
+
+    /// `shouldBlockExplode`: false only for the Nether portal of a used-portal TNT (the
+    /// block is not added to the blast's set).
+    pub fn should_block_explode(&self, state: u16) -> bool {
+        !(self.used_portal && is_nether_portal(state))
     }
 
     /// `getKnockbackMultiplier` for an entity (`flying`: a player flying with its abilities).
@@ -521,6 +545,11 @@ pub fn is_destroyable(state: u16) -> bool {
     )
 }
 
+/// Whether `state` is a Nether portal block (`Blocks.NETHER_PORTAL`).
+fn is_nether_portal(state: u16) -> bool {
+    crate::blocks::families::state::name(state) == "minecraft:nether_portal"
+}
+
 /// `ExplosionDamageCalculator.getBlockExplosionResistance`: `None` for air without a fluid,
 /// else the larger of the block's and the fluid's resistance.
 pub fn block_resistance(state: u16) -> Option<f32> {
@@ -588,6 +617,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                         power -= (resistance + 0.3) * 0.3;
                     }
                     if power > 0.0
+                        && params.damage.should_block_explode(state)
                         && judged.insert(pos)
                         && is_destroyable(state)
                         && (params.fire || !plank_data::blocks::is_air(state))

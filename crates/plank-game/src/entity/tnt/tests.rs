@@ -241,6 +241,46 @@ fn spigot_cap_100() {
     assert_eq!(fuse_of(&world, ids[0]), Some(48));
 }
 
+/// `PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`: a TNT a portal moved does not break Nether
+/// portal blocks (they neither resist the blast nor land in its destroyed set), while an
+/// ordinary TNT does.
+#[test]
+fn teleported_tnt_leaves_nether_portal_blocks() {
+    let portal_at = BlockPos::new(9, 64, 8);
+    let survives = |used: bool| {
+        let mut world = MemoryWorld::new();
+        world.put(portal_at, s("nether_portal"));
+        let id = summoned(&mut world, Vec3::new(8.5, 64.0, 8.5), 1);
+        if used {
+            let entity = world.context().entities.get_mut(id).expect("the TNT");
+            mark_used_portal(entity);
+        }
+        crate::entity::tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
+        world.state(portal_at) == s("nether_portal")
+    };
+    assert!(!survives(false), "an ordinary blast breaks the portal");
+    assert!(survives(true), "a TNT that went through a portal leaves it");
+}
+
+/// `usedPortal` is not a saved key: a reloaded TNT is an ordinary one (`readAdditionalSaveData`
+/// reads no such field).
+#[test]
+fn used_portal_is_not_saved() {
+    let mut world = MemoryWorld::new();
+    let id = summoned(&mut world, Vec3::new(8.5, 64.0, 8.5), 1);
+    mark_used_portal(world.context().entities.get_mut(id).expect("the TNT"));
+    let entity = world.context().entities.get(id).expect("the TNT");
+    let encoded = crate::entity::nbt::encode(entity).expect("encoded");
+    assert!(encoded.get("usedPortal").is_none());
+    let crate::entity::nbt::Decoded::Record(back) = crate::entity::nbt::decode(&encoded) else {
+        panic!("a TNT record");
+    };
+    let EntityKind::PrimedTnt(tnt) = &back.kind else {
+        panic!("a TNT");
+    };
+    assert!(!tnt.used_portal);
+}
+
 #[test]
 fn explode_before_discard() {
     let mut world = MemoryWorld::new();

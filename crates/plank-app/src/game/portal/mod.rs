@@ -967,6 +967,8 @@ impl ServerState {
         let Some(mut copy) = copy else {
             return;
         };
+        // `PrimedTnt.teleport` marks the arriving TNT as having used a portal.
+        plank_game::entity::tnt::mark_used_portal(&mut copy);
         let pearl = is_type(copy.base.type_id, "minecraft:ender_pearl");
         self.in_level(arrival.level, false, |state| {
             let mut view = state.level_blocks();
@@ -1007,6 +1009,8 @@ impl ServerState {
         };
         let placed = forcer::calculate_absolute(source, change, relatives);
         place_base(&mut entity.base, placed);
+        // `PrimedTnt.teleport`: a TNT the portal moved remembers it.
+        plank_game::entity::tnt::mark_used_portal(entity);
         let living = plank_game::entity::types::info(entity.base.type_id).is_some_and(|i| i.living);
         context.entities.moved(id);
         if !living {
