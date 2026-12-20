@@ -345,11 +345,6 @@ pub struct ChunkNoise<'a> {
     context: SamplerContext<'a>,
     volume: DensityVolume,
     aquifer: RefCell<Option<NoiseAquifer<'a>>>,
-    /// The aquifer's skip-above Y, copied out at construction (it never changes
-    /// afterwards) so the per-block early-outs in `compute_substance` answer
-    /// the settings' global fluid without borrowing the aquifer. `None` when
-    /// the settings have no aquifer.
-    aquifer_skip_y: Option<i32>,
 }
 
 impl<'a> ChunkNoise<'a> {
@@ -371,15 +366,11 @@ impl<'a> ChunkNoise<'a> {
                 &cx,
             )
         });
-        let aquifer_skip_y = aquifer
-            .as_ref()
-            .map(|aquifer| aquifer.skip_sampling_above_y);
         Self {
             settings,
             context: cx,
             volume,
             aquifer: RefCell::new(aquifer),
-            aquifer_skip_y,
         }
     }
 
@@ -414,23 +405,10 @@ impl<'a> ChunkNoise<'a> {
     /// default block, else the fluid (or air); the flag says whether the fluid is marked for
     /// post-processing (`shouldScheduleFluidUpdate`).
     pub(crate) fn compute_substance(&self, pos: DensityPos, density: f32) -> (Option<Fluid>, bool) {
-        probe_add(0);
         // Vanilla decides the solid block before the aquifer is touched at all; most blocks
         // of a chunk are solid, so this keeps them off the aquifer borrow and its grid.
         if density > 0.0 {
             return (None, false);
-        }
-        if let Some(skip) = self.aquifer_skip_y {
-            probe_add(1);
-            // The same two early-outs `substance` applies first (its global
-            // fluid at this Y is the settings' global fluid): most gated
-            // blocks of a chunk leave here, so they never borrow the aquifer.
-            if pos.y > skip {
-                return (Some(self.settings.global_fluid(pos.y)), false);
-            }
-            if self.settings.global_fluid(pos.y) == Fluid::Lava {
-                return (Some(Fluid::Lava), false);
-            }
         }
         let mut aquifer = self.aquifer.borrow_mut();
         if let Some(aquifer) = aquifer.as_mut() {
@@ -922,37 +900,6 @@ pub(crate) enum Fluid {
     Lava,
 }
 
-// Test-only aquifer probe counters (see the `aquifer_probe_counts_bulk_r32`
-// test): indices are compute_substance calls, gated substance calls,
-// nearest_two calls, next_two calls, descriptor rebuilds, barrier samples
-// and status calls. Compiled out outside tests; the non-test stub is empty.
-#[cfg(test)]
-thread_local! {
-    static AQUIFER_PROBE: std::cell::Cell<[usize; 7]> = const { std::cell::Cell::new([0; 7]) };
-}
-
-#[cfg(test)]
-fn probe_add(index: usize) {
-    AQUIFER_PROBE.with(|cell| {
-        let mut counts = cell.get();
-        counts[index] += 1;
-        cell.set(counts);
-    });
-}
-
-#[cfg(not(test))]
-const fn probe_add(_index: usize) {}
-
-#[cfg(test)]
-fn probe_reset() {
-    AQUIFER_PROBE.with(|cell| cell.set([0; 7]));
-}
-
-#[cfg(test)]
-fn probe_counts() -> [usize; 7] {
-    AQUIFER_PROBE.with(std::cell::Cell::get)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FluidStatus {
     level: i32,
@@ -1029,7 +976,6 @@ impl AnchorCandidates {
         if self.anchor == anchor && self.x == x && self.z == z {
             return;
         }
-        probe_add(4);
         self.anchor = anchor;
         self.x = x;
         self.z = z;
@@ -1050,7 +996,6 @@ impl AnchorCandidates {
     /// The two nearest cells of block Y `y`, as `(distance², cell)`. Ties keep the later
     /// candidate first, like the four-slot walk they replace.
     fn nearest_two(&self, y: i32) -> ((i32, usize), (i32, usize)) {
-        probe_add(2);
         let mut first = (i32::MAX, 0);
         let mut second = (i32::MAX, 0);
         for candidate in &self.cells {
@@ -1068,7 +1013,6 @@ impl AnchorCandidates {
 
     /// The third and fourth nearest cells of block Y `y`, given the two nearest.
     fn next_two(&self, y: i32, first: usize, second: usize) -> ((i32, usize), (i32, usize)) {
-        probe_add(3);
         let mut third = (i32::MAX, 0);
         let mut fourth = (i32::MAX, 0);
         for candidate in &self.cells {
@@ -1314,7 +1258,6 @@ impl<'a> NoiseAquifer<'a> {
     }
 
     fn status(&mut self, cx: &SamplerContext<'_>, index: usize) -> FluidStatus {
-        probe_add(6);
         if let Some(status) = self.grid.cells[index].status {
             return status;
         }
@@ -1453,7 +1396,6 @@ impl<'a> NoiseAquifer<'a> {
         };
         let noise = if (-2.0..=2.0).contains(&gradient) {
             *barrier_noise.get_or_insert_with(|| {
-                probe_add(5);
                 f64::from(self.config.barrier.value(cx, pos.x, pos.y, pos.z))
             })
         } else {
@@ -2644,136 +2586,6 @@ mod aquifer_reference {
                 }
             }
             assert_eq!([first, second, third, fourth], nearest, "round {round}");
-        }
-    }
-
-    /// Probe (not a correctness gate): per-chunk aquifer counters over the
-    /// filled bulk r32 square at seed 1234567, plus a count of positions
-    /// where a cache node's volume-buffered value differs from its point
-    /// value. Run explicitly: `nextest run -p plank-worldgen --release
-    /// -E 'test(aquifer_probe_counts_bulk_r32)' --ignored --nocapture`.
-    #[test]
-    #[ignore = "probe: fills 4225 chunks; run explicitly with --ignored --nocapture"]
-    #[allow(
-        clippy::print_stdout,
-        clippy::cast_precision_loss,
-        clippy::too_many_lines,
-        reason = "probe output and counts for the measurement report"
-    )]
-    fn aquifer_probe_counts_bulk_r32() {
-        plank_mojang::testing::install_templates().expect("official server jar");
-        let generator = NoiseGenerator::new(1_234_567, "minecraft:overworld").unwrap();
-        let dimension = dimension_type("minecraft:overworld").unwrap();
-        let settings = generator.settings();
-        probe_reset();
-        let mut chunks = 0usize;
-        let mut computed = 0usize;
-        let mut outside = 0usize;
-        let mut grid_cells = 0usize;
-        for chunk_z in -32..=32 {
-            for chunk_x in -32..=32 {
-                let pos = ChunkPos::new(chunk_x, chunk_z);
-                let volume = settings
-                    .chunk_volume(pos, dimension.min_y, dimension.height)
-                    .unwrap();
-                let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
-                let _chunk = generator.fill(&noise, pos, dimension);
-                chunks += 1;
-                let aquifer = noise.aquifer.borrow();
-                let aquifer = aquifer.as_ref().unwrap();
-                grid_cells += aquifer.grid.cells.len();
-                for cell in &aquifer.grid.cells {
-                    if cell.status.is_some() {
-                        computed += 1;
-                        let inside = cell.location.x >= pos.x * 16
-                            && cell.location.x < pos.x * 16 + 16
-                            && cell.location.z >= pos.z * 16
-                            && cell.location.z < pos.z * 16 + 16;
-                        if !inside {
-                            outside += 1;
-                        }
-                    }
-                }
-            }
-        }
-        let counts = probe_counts();
-        let per = |value: usize| value as f64 / chunks as f64;
-        println!("chunks={chunks}");
-        println!(
-            "compute_substance_calls={} per_chunk={:.2}",
-            counts[0],
-            per(counts[0])
-        );
-        println!(
-            "gated_substance_calls={} per_chunk={:.2}",
-            counts[1],
-            per(counts[1])
-        );
-        println!(
-            "nearest_two_calls={} per_chunk={:.2}",
-            counts[2],
-            per(counts[2])
-        );
-        println!(
-            "next_two_calls={} per_chunk={:.2}",
-            counts[3],
-            per(counts[3])
-        );
-        println!(
-            "search_rebuilds={} per_chunk={:.2}",
-            counts[4],
-            per(counts[4])
-        );
-        println!(
-            "barrier_samples={} per_chunk={:.2}",
-            counts[5],
-            per(counts[5])
-        );
-        println!("status_calls={} per_chunk={:.2}", counts[6], per(counts[6]));
-        println!("grid_cells={} per_chunk={:.2}", grid_cells, per(grid_cells));
-        println!("status_computed={computed} per_chunk={:.2}", per(computed));
-        println!(
-            "status_outside_footprint={outside} per_chunk={:.2}",
-            per(outside)
-        );
-        println!(
-            "status_inside_footprint={} per_chunk={:.2}",
-            computed - outside,
-            per(computed - outside)
-        );
-
-        // Cache channel probe: a volume sample through a cached context,
-        // then point samples at the same positions through it, against
-        // fresh point samples through an uncached context.
-        for name in [
-            "minecraft:shift_x",
-            "minecraft:shift_z",
-            "minecraft:overworld/erosion",
-            "minecraft:overworld/continents",
-            "minecraft:overworld/offset",
-        ] {
-            let Some(sampler) = settings.router.density_sampler(name) else {
-                println!("cache_probe {name}: no sampler");
-                continue;
-            };
-            let volume = DensityVolume::new([128, 1, 128], [-64, 0, -64]);
-            let cached = SamplerContext::cached(DensityContext::EMPTY);
-            let mut buffer = vec![0.0; volume.size()];
-            sampler.volume(&cached, &mut buffer, &volume);
-            let uncached = SamplerContext::uncached(DensityContext::EMPTY);
-            let mut differ = 0usize;
-            let mut total = 0usize;
-            for z in -64..64 {
-                for x in -64..64 {
-                    total += 1;
-                    let via_volume = sampler.value(&cached, x, 0, z);
-                    let fresh = sampler.value(&uncached, x, 0, z);
-                    if via_volume.to_bits() != fresh.to_bits() {
-                        differ += 1;
-                    }
-                }
-            }
-            println!("cache_probe {name}: {differ} of {total} positions differ");
         }
     }
 }
