@@ -90,7 +90,9 @@
 //! (write-through, comparator updates). A block entity decoded again in between (replaced) is
 //! left alone.
 
+use plank_items::components::dispense::{DispenseBehavior, DispenseBehaviorKind};
 use plank_items::components::equippable::{EquipmentSlot, Equippable};
+use plank_items::registry::Holder;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemSlot, ItemStack};
 use plank_types::{BlockPos, GameMode, Vec3};
 
@@ -575,10 +577,20 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
 /// `dispense_behavior` component is the equipment chain.
 fn equipment_reaches(stack: &ItemStack) -> bool {
     if in_26_4() {
-        matches!(
-            stack.get(ComponentType::DISPENSE_BEHAVIOR),
-            Some(ComponentValue::Id(id)) if id.as_str() == "minecraft:equipment"
-        )
+        match stack.get(ComponentType::DISPENSE_BEHAVIOR) {
+            Some(ComponentValue::DispenseBehavior(holder)) => match &**holder {
+                Holder::Reference(id) => id.name() == "minecraft:equipment",
+                // The inline form of the same chain: equip, then drop.
+                Holder::Direct(list) => {
+                    list.as_slice()
+                        == [
+                            DispenseBehavior::Unit(DispenseBehaviorKind::Equip),
+                            DispenseBehavior::Unit(DispenseBehaviorKind::DropItem),
+                        ]
+                }
+            },
+            _ => false,
+        }
     } else {
         crate::menu::slot::equippable(stack).is_some()
     }
@@ -3827,6 +3839,46 @@ mod tests {
             );
             assert_eq!(mob.mob.drop_chances.get(EquipmentSlot::Body), 2.0);
             assert!(mob.mob.persistence_required);
+        });
+    }
+
+    /// The inline form of the equipment chain (equip, then drop) routes to the equipment
+    /// behaviour in 26.4 exactly like the `minecraft:equipment` reference does.
+    #[test]
+    fn dispenser_equips_with_an_inline_equipment_chain_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+        use plank_items::components::equippable::EquipmentSlot;
+        use std::sync::Arc;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut armor = stack("iron_nautilus_armor", 1);
+            armor.set(
+                ComponentType::DISPENSE_BEHAVIOR,
+                ComponentValue::DispenseBehavior(Arc::new(Holder::Direct(Box::new(vec![
+                    DispenseBehavior::Unit(DispenseBehaviorKind::Equip),
+                    DispenseBehavior::Unit(DispenseBehaviorKind::DropItem),
+                ])))),
+            );
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, armor)]);
+            let nautilus = world.add_mob("minecraft:nautilus", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(nautilus)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+                && let Some(base) = mob.species.nautilus_base_mut()
+            {
+                base.tame.tame = true;
+            }
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(nautilus).unwrap().kind
+            else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob.equipment.get(EquipmentSlot::Body).item().name(),
+                "minecraft:iron_nautilus_armor"
+            );
         });
     }
 
