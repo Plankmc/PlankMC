@@ -522,7 +522,7 @@ pub(crate) fn place_in_world(
     };
     // `addFreshEntityWithPassengers`: the entities go into their chunks right away, after the
     // blocks and before any data marker of the piece is handled.
-    crate::structure::spawn::spawn_template_entities(level, &entities);
+    crate::structure::spawn::spawn_template_entities(level, &entities, random);
     Placement {
         placed: true,
         entities,

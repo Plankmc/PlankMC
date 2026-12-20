@@ -321,10 +321,10 @@ const JIGSAW_SEED: i64 = 424_242;
 async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmd("scoreboard objectives add sbx dummy").await?;
-    lab.cmd("setblock 16 -60 0 minecraft:jigsaw").await?;
+    lab.cmd("setblock 0 -60 0 minecraft:jigsaw").await?;
 
     let edit = SetJigsawBlock {
-        pos: BlockPos::new(16, -60, 0),
+        pos: BlockPos::new(0, -60, 0),
         name: "minecraft:anchor".parse()?,
         target: "minecraft:bottom".parse()?,
         pool: "minecraft:village/plains/town_centers".parse()?,
@@ -361,7 +361,7 @@ async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
         "placement_priority",
         "selection_priority",
     ] {
-        get_field(lab, BlockPos::new(16, -60, 0), path).await?;
+        get_field(lab, BlockPos::new(0, -60, 0), path).await?;
     }
 
     // Restart both level randoms, then generate.
@@ -372,7 +372,7 @@ async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s
         .session(ALPHA)?
         .send(&JigsawGenerate {
-            pos: BlockPos::new(16, -60, 0),
+            pos: BlockPos::new(0, -60, 0),
             levels: 3,
             keep_jigsaws: false,
         })
