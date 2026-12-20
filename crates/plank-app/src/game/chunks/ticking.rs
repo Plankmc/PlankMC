@@ -361,9 +361,10 @@ impl ChunkManager {
             .filter(|(connection, _)| simulates(**connection))
             .map(|(_, p)| p.center)
             .collect();
-        // Pearls and forced chunks simulate their centre (ticket level 31); portal tickets
-        // their centre and ring (level 30).
+        // Pearls (vanilla tickets and Paper's keep-alive tickets) and forced chunks simulate
+        // their centre (ticket level 31); portal tickets their centre and ring (level 30).
         let mut zero_distance = self.pearl_ticket_centres();
+        zero_distance.extend(self.pearl_ticker_centres());
         zero_distance.extend(self.forced_chunk_centres());
         zero_distance.sort_unstable_by_key(|pos| pos.pack());
         zero_distance.dedup();

@@ -82,6 +82,9 @@ impl ServerState {
         for pos in self.world.chunks.take_post_process_due(&transitions) {
             self.post_process_chunk(pos);
         }
+        // Paper's ender-pearl keep-alive tickets follow the live pearls (step 5b, before the
+        // levels that read them).
+        self.sync_pearl_tickers();
         let distance = tick_distance(&self.settings);
         let players = &self.players;
         let started = self.world.chunks.update_ticking_for(
