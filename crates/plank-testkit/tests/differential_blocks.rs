@@ -1832,7 +1832,9 @@ fn orb_data(part: &str, orbs: &[String]) -> Option<(String, i32)> {
 
 /// A row with experience orbs whose values are random (diamond ore: 3 to 7): each run of orb
 /// spawns (`add_entity eN experience_orb ...` with its `entity_data eN {8: Int(v)}`) becomes one
-/// `experience et order around
+/// `experience orbs ...` entry and each run of their later data resends one `experience orb
+/// data` entry; the row ends with whether the values are the award ladder's split of their
+/// total, the total in 3..=7 and each orb resent once with its value. The packet order around
 /// the orbs (after the item, before the block update) is compared as is.
 fn canonical_orbs(value: &str) -> String {
     let parts: Vec<&str> = value.split(" | ").collect();
