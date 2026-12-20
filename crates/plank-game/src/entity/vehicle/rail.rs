@@ -121,7 +121,13 @@ pub fn get_pos_offs(world: &dyn BlockWorld, pos: Vec3, offs: f64) -> Option<Vec3
         height += 1.0;
     }
     let (first_exit, second_exit) = exits(found_shape);
-    let (along_x, along_z) = track_direction(first_exit, second_exit);
+    // The unit horizontal direction from the first exit to the second: the exit
+    // difference divided by its length, x first and then z.
+    let span_x = f64::from(second_exit.0 - first_exit.0);
+    let span_z = f64::from(second_exit.2 - first_exit.2);
+    let span = (span_x * span_x + span_z * span_z).sqrt();
+    let along_x = span_x / span;
+    let along_z = span_z / span;
     let moved_x = pos.x + along_x * offs;
     let moved_z = pos.z + along_z * offs;
     // The first exit's height test runs before the second's.
@@ -131,15 +137,6 @@ pub fn get_pos_offs(world: &dyn BlockWorld, pos: Vec3, offs: f64) -> Option<Vec3
         height += drop;
     }
     get_pos(world, Vec3::new(moved_x, height, moved_z))
-}
-
-/// The unit horizontal direction from a rail's first exit to its second: the exit
-/// difference divided by its length, x first and then z.
-fn track_direction(first: Exit, second: Exit) -> (f64, f64) {
-    let span_x = f64::from(second.0 - first.0);
-    let span_z = f64::from(second.2 - first.2);
-    let span = (span_x * span_x + span_z * span_z).sqrt();
-    (span_x / span, span_z / span)
 }
 
 /// The height change of `exit` when the moved position lands in the exit's cell: the
