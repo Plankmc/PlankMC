@@ -214,9 +214,11 @@ pub struct Fireball {
     pub acceleration_power: f64,
     /// `ExplosionPower` (large fireballs, byte, default 1).
     pub explosion_power: i8,
-    /// Paper's `isIncendiary`: the fire permission a creating constructor stored, `None` for
-    /// a path without one (loaded or summoned): the hit then reads the rule, like vanilla.
-    pub is_incendiary: Option<bool>,
+    /// Paper's `isIncendiary`: the fire permission the creating constructor stored
+    /// (`AbstractHurtingProjectile`'s field, true by default; a large fireball's constructors
+    /// read `mob_griefing`, a small fireball's mob one does). The hit reads it, never the
+    /// rule.
+    pub is_incendiary: bool,
 }
 
 /// A hurting projectile's fields without an item (wind charges; B8, B27).
@@ -336,7 +338,7 @@ impl ProjectileKind {
             stack: item(id),
             acceleration_power: DEFAULT_ACCELERATION_POWER,
             explosion_power: 1,
-            is_incendiary: None,
+            is_incendiary: true,
         };
         Some(match name {
             "minecraft:arrow" => {
@@ -447,6 +449,16 @@ impl Projectile {
             common: ProjectileCommon::default(),
             kind: ProjectileKind::for_type(name)?,
         })
+    }
+
+    /// Paper's constructor-time fire permission of the generic `(EntityType, Level)`
+    /// construction (summon, load from disk): a large fireball reads `mob_griefing` now, a
+    /// small one keeps the abstract default true. `launch_from_mob` covers the mob
+    /// constructors, where a small fireball reads it too.
+    pub fn on_constructed(&mut self, mob_griefing: bool) {
+        if let ProjectileKind::LargeFireball(fireball) = &mut self.kind {
+            fireball.is_incendiary = mob_griefing;
+        }
     }
 }
 

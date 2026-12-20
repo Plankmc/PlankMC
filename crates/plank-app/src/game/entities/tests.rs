@@ -397,10 +397,13 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
     assert_eq!(item.numbers("Pos").unwrap(), [2.5, -50.0, 2.5]);
 
     // Reloading the save gives the same split.
-    let reloaded = EntitySlot::from_load(EntityLoadResult::Loaded(Box::new(StoredEntities {
-        entities: saved.entities.clone(),
-        raw: saved.raw.clone().unwrap(),
-    })));
+    let reloaded = EntitySlot::from_load(
+        EntityLoadResult::Loaded(Box::new(StoredEntities {
+            entities: saved.entities.clone(),
+            raw: saved.raw.clone().unwrap(),
+        })),
+        true,
+    );
     assert_eq!(reloaded.opaque, [stored[0].clone(), stored[2].clone()]);
     assert_eq!(reloaded.pending_records.len(), 1);
     assert_eq!(

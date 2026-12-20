@@ -682,3 +682,48 @@ fn explosion_credit_follows_the_living_source() {
     );
     assert_eq!(chained_owner(&level), Some(EntityRef::Stored(creeper)));
 }
+
+/// The generic construction (summon, load from disk) stores the rule through
+/// `Projectile::on_constructed`, and the hit reads the stored value: a rule changed before the
+/// hit does not change the fire part of a large fireball's explosion.
+#[test]
+fn a_constructed_fireballs_hit_uses_the_stored_rule() {
+    fn fire(constructed: bool, at_hit: bool) -> usize {
+        // Two stone layers: with the blocks destroyed the fire of the lower one's crater
+        // still finds solid ground, so both interactions can show fire.
+        let mut level = world();
+        for y in 63..65 {
+            for x in -4..5 {
+                for z in -4..5 {
+                    level.put(BlockPos::new(x, y, z), block("minecraft:stone"));
+                }
+            }
+        }
+        let id = spawn(
+            &mut level,
+            "minecraft:fireball",
+            Vec3::new(0.5, 65.5, 0.5),
+            Vec3::ZERO,
+        );
+        if let Some(projectile) = get_mut(&mut level, id) {
+            let ProjectileKind::LargeFireball(fireball) = &mut projectile.kind else {
+                panic!("a large fireball");
+            };
+            fireball.explosion_power = 4;
+            projectile.on_constructed(constructed);
+        }
+        level.context().rules.mob_griefing = at_hit;
+        let players = level.memory_players().clone();
+        large_explode(&mut level, &players, id);
+        (-4..5)
+            .flat_map(|x| (-4..5).flat_map(move |z| (64..68).map(move |y| BlockPos::new(x, y, z))))
+            .filter(|&pos| {
+                crate::blocks::families::state::name(level.state(pos)) == "minecraft:fire"
+            })
+            .count()
+    }
+    // Constructed with the rule on, off at the hit: fire.
+    assert!(fire(true, false) > 0);
+    // Constructed with the rule off, on at the hit: no fire.
+    assert_eq!(fire(false, true), 0);
+}
