@@ -17,8 +17,8 @@
 //!
 //! Whether command blocks run is the `command_blocks_work` game rule (the official
 //! `isCommandBlockEnabled`); neither the official server nor Paper has an
-//! `enable-command-block` server property. The source permission level is gamemaster
-//! (level 2, Paper's default command-block permission level).
+//! `enable-command-block` server property. The source permission level is set by the
+//! application (`[command-blocks] permissions-level`, gamemaster by default).
 
 use plank_items::components::text::{decode_component, encode_component};
 use plank_items::ops::NbtOps;

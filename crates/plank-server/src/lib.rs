@@ -257,6 +257,9 @@ impl LaunchConfig {
             light: light_settings(&plank),
             max_block_ticks: tick_cap(plank.ticks.max_block_ticks),
             max_fluid_ticks: tick_cap(plank.ticks.max_fluid_ticks),
+            command_block_permissions_level: command_block_level(
+                plank.command_blocks.permissions_level,
+            ),
             game_version: plank.world.game_version,
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
@@ -551,6 +554,8 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config.settings.light = light_settings(&config.plank);
     config.settings.max_block_ticks = tick_cap(config.plank.ticks.max_block_ticks);
     config.settings.max_fluid_ticks = tick_cap(config.plank.ticks.max_fluid_ticks);
+    config.settings.command_block_permissions_level =
+        command_block_level(config.plank.command_blocks.permissions_level);
     config.world.allow_end &= config.plank.levels.allow_end;
     config.settings.game_version = config.plank.world.game_version;
     config.net.game_version = config.plank.world.game_version;
@@ -560,6 +565,12 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
 /// A `[ticks]` cap of `plank.toml` as the game's per-tick cap (M9 D4).
 fn tick_cap(cap: std::num::NonZeroU32) -> usize {
     usize::try_from(cap.get()).unwrap_or(usize::MAX)
+}
+
+/// `[command-blocks] permissions-level` clamped to a permission level (vanilla's
+/// `PermissionLevel.byId` clamps out-of-range ids the same way).
+fn command_block_level(level: i32) -> u8 {
+    u8::try_from(level.clamp(0, 4)).unwrap_or(0)
 }
 
 /// The `[light]` table of `plank.toml` as the game's light settings (M8 D34, D36).
@@ -1807,12 +1818,18 @@ mod tests {
             "[ticks]
 max-block-ticks = 9
 max-fluid-ticks = 2
+[command-blocks]
+permissions-level = 1
 ",
         )
         .unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert_eq!(config.settings.max_block_ticks, 9);
         assert_eq!(config.settings.max_fluid_ticks, 2);
+        assert_eq!(config.settings.command_block_permissions_level, 1);
+        // Out-of-range levels clamp like `PermissionLevel.byId`.
+        assert_eq!(command_block_level(-3), 0);
+        assert_eq!(command_block_level(9), 4);
         // A config built in code that sets only `plank.ticks` starts like a loaded one.
         let mut config = LaunchConfig::load(dir.path()).unwrap();
         config.plank.ticks.max_block_ticks = std::num::NonZeroU32::new(5).unwrap();

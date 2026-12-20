@@ -1697,6 +1697,37 @@ fn admin_broadcast_follows_command_block_output() {
     );
 }
 
+/// The source permission level follows `[command-blocks] permissions-level`: lowered to
+/// moderator (1), a level-2 stored command (`setblock`) no longer runs from a block,
+/// while the default gamemaster (2) runs it.
+#[test]
+fn a_command_block_source_level_follows_the_setting() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    Arc::make_mut(&mut state.settings).command_block_permissions_level = 1;
+    let impulse = BlockPos::new(0, -60, 10);
+    let marker = BlockPos::new(1, -60, 20);
+    put_command_block(
+        &mut state,
+        impulse,
+        "command_block",
+        false,
+        "setblock 1 -60 20 minecraft:stone",
+        None,
+    );
+    power(&mut state, impulse);
+    state.tick(Instant::now());
+    assert_eq!(
+        state_at(&mut state, marker),
+        0,
+        "a level-2 command does not run at source level 1"
+    );
+    assert_eq!(
+        cb_fields(&mut state, impulse).success_count,
+        0,
+        "no success counted"
+    );
+}
+
 /// The block runs at gamemaster level (2, Paper's default command-block permission
 /// level): an admin-level command is not usable from the block, a gamemaster one is.
 #[test]
