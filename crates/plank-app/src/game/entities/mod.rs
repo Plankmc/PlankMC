@@ -1326,8 +1326,9 @@ impl ServerState {
     /// Runs a command block entity's command (M11d MH): a command block minecart queued it
     /// from its activator rail. The source is at the cart, with gamemaster permissions, its
     /// output captured into the cart's `LastOutput` while tracked and each success counted
-    /// back; the `command_blocks_work` rule gates it. The source level is the spawn level
-    /// (the tick does not carry the level id).
+    /// back; the `command_blocks_work` rule gates it. The source level is the level the
+    /// game works on, the cart's own (`createCommandSourceStack` hands it the cart's
+    /// level).
     fn run_command_block(&mut self, id: i32, command: &str) {
         if !self.game_rule_bool("command_blocks_work") {
             return;
@@ -1367,7 +1368,7 @@ impl ServerState {
             },
             pos,
             rot,
-            level: self.spawn_level(),
+            level: self.world.level,
             permissions: PermissionSet::level_based(2),
             display_name,
             text_name,
@@ -1485,7 +1486,7 @@ impl ServerState {
                     f64::from(pos.z) + 0.5,
                 ),
                 rot: (0.0, to_y_rot(facing)),
-                level: self.spawn_level(),
+                level: self.world.level,
                 permissions: PermissionSet::level_based(2),
                 text_name: render_english(&name),
                 display_name: name,
