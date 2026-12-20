@@ -130,8 +130,15 @@ pub fn upscale_biomes_reusing(
     sections: Range<i32>,
     emit: &mut dyn FnMut(usize, &[u32]),
 ) {
+    with_thread_scratch(|scratch| {
+        upscale_biomes_with_scratch(noise_biome, seed, chunk, sections, scratch, &mut *emit);
+    });
+}
+
+/// Runs `run` on the calling thread's own scratch (see [`upscale_biomes_reusing`]).
+fn with_thread_scratch(run: impl FnOnce(&mut UpscaleScratch)) {
     let mut scratch = SCRATCH.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
-    upscale_biomes_with_scratch(noise_biome, seed, chunk, sections, &mut scratch, emit);
+    run(&mut scratch);
     SCRATCH.with(|slot| {
         let mut slot = slot.borrow_mut();
         // Keep the buffers unless a nested upscale already left its own behind.
@@ -139,6 +146,101 @@ pub fn upscale_biomes_reusing(
             *slot = scratch;
         }
     });
+}
+
+/// [`upscale_biomes`] on pre-resolved neighbourhood cells: `arrays[slot]` holds one
+/// chunk's stored cells (section by section from `base_section`, the layout
+/// `stored_noise_biome` reads), `finished[slot]` a finished neighbour answering at a
+/// cell's corner block, slots ordered `(dx + 1) * 3 + (dz + 1)` for the chunk offsets
+/// `dx`, `dz` in -1..=1 (the centre slot included). The margin grid is filled column by
+/// column from these arrays directly, with the same values, fiddles and section zoom as
+/// [`upscale_biomes_with_scratch`] on a per-cell resolver over them.
+#[allow(clippy::too_many_arguments)]
+pub fn upscale_biomes_batched_reusing(
+    seed: i64,
+    chunk: ChunkPos,
+    sections: Range<i32>,
+    base_section: i32,
+    arrays: &[Option<std::sync::Arc<Vec<u32>>>; 9],
+    finished: &[Option<&Chunk>; 9],
+    emit: &mut dyn FnMut(usize, &[u32]),
+) {
+    with_thread_scratch(|scratch| {
+        upscale_biomes_batched(
+            seed,
+            chunk,
+            sections.clone(),
+            base_section,
+            arrays,
+            finished,
+            scratch,
+            &mut *emit,
+        );
+    });
+}
+
+/// [`upscale_biomes_batched_reusing`] into `scratch` (see [`upscale_biomes_with_scratch`]).
+#[allow(clippy::too_many_arguments)]
+fn upscale_biomes_batched(
+    seed: i64,
+    chunk: ChunkPos,
+    sections: Range<i32>,
+    base_section: i32,
+    arrays: &[Option<std::sync::Arc<Vec<u32>>>; 9],
+    finished: &[Option<&Chunk>; 9],
+    scratch: &mut UpscaleScratch,
+    emit: &mut dyn FnMut(usize, &[u32]),
+) {
+    let count = usize::try_from(sections.end - sections.start).unwrap_or(0);
+    if count == 0 {
+        return;
+    }
+    let zoom_seed = hashed_seed(seed);
+    let (low, high) = (sections.start * 4, sections.end * 4 - 1);
+    let height = count * 4 + 2;
+    // One row per margin height: the height itself (for the fiddle, unclamped) and the
+    // stored-array offset of the clamped cell's row within its chunk column.
+    let rows: Vec<(i32, usize)> = (low - 1..=high + 1)
+        .map(|y| {
+            let cell_y = clamp_cell(y, &sections);
+            let section = usize::try_from(cell_y.div_euclid(4) - base_section).unwrap_or(0);
+            let local_y = usize::try_from(cell_y & 3).unwrap_or(0);
+            (y, section * 64 + local_y * 16)
+        })
+        .collect();
+    let cells = &mut scratch.cells;
+    cells.biomes.clear();
+    cells.fiddles.clear();
+    cells.height = height;
+    for x in chunk.x * 4 - 1..chunk.x * 4 + 5 {
+        let local_x = usize::try_from(x & 3).unwrap_or(0);
+        for z in chunk.z * 4 - 1..chunk.z * 4 + 5 {
+            let local_z = usize::try_from(z & 3).unwrap_or(0);
+            let slot = usize::try_from(((x >> 2) - chunk.x + 1) * 3 + ((z >> 2) - chunk.z + 1))
+                .unwrap_or(4);
+            let column = local_z * 4 + local_x;
+            for &(y, row) in &rows {
+                let biome = match (finished.get(slot), arrays.get(slot)) {
+                    (Some(Some(stored)), _) => {
+                        let block = cell_block((x, y, z), &sections);
+                        stored.biome_at(block.x, block.y, block.z)
+                    }
+                    (_, Some(Some(stored))) => stored
+                        .get(row + column)
+                        .copied()
+                        .unwrap_or_else(crate::plains_biome_id),
+                    _ => crate::plains_biome_id(),
+                };
+                cells.biomes.push(biome);
+                cells.fiddles.push(cell_fiddles(zoom_seed, (x, y, z)));
+            }
+        }
+    }
+    scratch.blocks.resize(4096, 0);
+    for section in 0..count {
+        upscale_section_into(&scratch.cells, section * 4, &mut scratch.blocks);
+        emit(section, &scratch.blocks);
+    }
 }
 
 /// The 26.4 biomes step from stored noise: the 4096 block biomes of each section of

@@ -41,7 +41,6 @@ use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
 use crate::biome::BiomeSource;
-use crate::biome_upscale::{cell_block, clamp_cell};
 use crate::carver::CarverSet;
 use crate::density::{
     ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator,
@@ -981,9 +980,9 @@ impl NoiseChunkGenerator {
     /// `ChunkGenerator.createBiomes` of 26.4: every section's 4096 block biomes from the noise
     /// biomes of the chunk and its eight neighbours (`CachedChunkBiomeResolver`).
     ///
-    /// A neighbour answers the cell, its height limited by [`clamp_cell`], from the noise
+    /// A neighbour answers the cell, its height limited by `clamp_cell`, from the noise
     /// source; only a chunk explicitly given as stored ([`Self::with_finished_chunks`])
-    /// answers its block biome at the cell's corner, [`cell_block`]. The chunk itself still
+    /// answers its block biome at the cell's corner, `cell_block`. The chunk itself still
     /// has its noise biomes here and answers them. The seed is the world seed:
     /// [`crate::biome_upscale::upscale_biomes`] hashes it itself.
     fn upscale_chunk_biomes(
@@ -1037,35 +1036,15 @@ impl NoiseChunkGenerator {
             }
         }
         let base_section = dimension.min_y.div_euclid(16);
-        let noise = |x: i32, y: i32, z: i32| {
-            let slot =
-                usize::try_from(((x >> 2) - pos.x + 1) * 3 + ((z >> 2) - pos.z + 1)).unwrap_or(4);
-            if let Some(Some(stored)) = finished.get(slot) {
-                let block = cell_block((x, y, z), &sections);
-                return stored.biome_at(block.x, block.y, block.z);
-            }
-            let cell_y = clamp_cell(y, &sections);
-            let section = usize::try_from(cell_y.div_euclid(4) - base_section).unwrap_or(0);
-            let index = section * 64
-                + plank_world::ContainerKind::Biomes.index(
-                    usize::try_from(x & 3).unwrap_or(0),
-                    usize::try_from(cell_y & 3).unwrap_or(0),
-                    usize::try_from(z & 3).unwrap_or(0),
-                );
-            arrays
-                .get(slot)
-                .and_then(|cells| cells.as_ref())
-                .and_then(|cells| cells.get(index))
-                .copied()
-                .unwrap_or_else(plains_biome_id)
-        };
         // Each section's container is packed directly from the reused scratch, on this
         // worker thread, instead of through a fresh set of values per chunk.
-        crate::biome_upscale::upscale_biomes_reusing(
-            noise,
+        crate::biome_upscale::upscale_biomes_batched_reusing(
             self.seed,
             pos,
             sections.clone(),
+            base_section,
+            &arrays,
+            &finished,
             &mut |index, values| {
                 if let Some(section) = chunk.section_mut(index) {
                     section.set_block_biomes(values);
