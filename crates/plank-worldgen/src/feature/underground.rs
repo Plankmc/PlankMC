@@ -408,7 +408,7 @@ fn do_place_ore(
     let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
     // Reused across ore features: the visited-position bitset, the vein data and the
     // per-axis normalized offsets.
-    let (mut tested, mut data, mut axis) = region.take_ore_scratch();
+    let (mut tested, mut data, mut axis, column_min_y, column_max_y) = region.take_ore_scratch();
     tested.clear();
     tested.resize(tested_len.div_ceil(64), 0);
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
@@ -550,7 +550,7 @@ fn do_place_ore(
         }
         index += 1;
     }
-    region.restore_ore_scratch(tested, data, axis);
+    region.restore_ore_scratch(tested, data, axis, column_min_y, column_max_y);
     placed > 0
 }
 
@@ -581,7 +581,7 @@ fn do_place_ore_26_4(
 ) -> bool {
     let sine = Sine::current();
     let mut placed = 0;
-    let (tested, mut data, axis) = region.take_ore_scratch();
+    let (tested, mut data, axis, mut column_min_y, mut column_max_y) = region.take_ore_scratch();
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
     let mut max_radius = 0.0_f64;
     let mut index = 0;
@@ -632,8 +632,10 @@ fn do_place_ore_26_4(
     let grid_max_x = x_start + size_xz - 1;
     let grid_max_z = z_start + size_xz - 1;
     let columns = usize::try_from(size_xz * size_xz).unwrap_or(0);
-    let mut column_min_y = vec![i32::MAX; columns];
-    let mut column_max_y = vec![i32::MIN; columns];
+    column_min_y.clear();
+    column_min_y.resize(columns, i32::MAX);
+    column_max_y.clear();
+    column_max_y.resize(columns, i32::MIN);
     let mut touched_min_x = size_xz;
     let mut touched_max_x = -1;
     let mut touched_min_z = size_xz;
@@ -721,7 +723,7 @@ fn do_place_ore_26_4(
         }
         grid_x += 1;
     }
-    region.restore_ore_scratch(tested, data, axis);
+    region.restore_ore_scratch(tested, data, axis, column_min_y, column_max_y);
     placed > 0
 }
 
