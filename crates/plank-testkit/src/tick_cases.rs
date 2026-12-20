@@ -45,7 +45,9 @@
 //!   [`TickScript::open_menu`] opens a block's menu between ticks.
 //! * [`TickScript::run_ticks`] runs many ticks at once (`tick step n`) and waits for them, for
 //!   the long stretches of a furnace or a brewing stand; [`TickScript::game_time`] reads the
-//!   clock.
+//!   clock. [`TickScript::use_run`] sends a use and runs the ticks it lives through in one
+//!   record: frozen ticks still tick players, so a use held across separate steps advances
+//!   by wall time, while inside one stepped run the player ticks once per game tick.
 //! * [`TickScript::block_data`] reads a block entity as the server holds it (a `tellraw` with an
 //!   `nbt` component, Paper only); [`saved_block_entity`], [`block_entity_rows`] and [`saved_block_entities`] read
 //!   the saved ones from [`TickServer::chunk_records`]; [`block_state_histogram`] counts the
@@ -2643,8 +2645,15 @@ impl<'a> TickScript<'a> {
     /// stretches of a timeline that no one compares tick by tick; [`TickScript::steps_run`]
     /// counts the `n` ticks.
     pub async fn run_ticks(&mut self, label: &str, n: u32) -> Result<&StepRecord> {
-        let start = self.game_time()?;
         let marks = self.begin();
+        self.run_ticks_since(label, n, &marks).await
+    }
+
+    /// [`TickScript::run_ticks`] for a record that began at `marks`, so packets sent between
+    /// the marks and the tick command (a use started by [`TickScript::use_run`]) stay in the
+    /// same record as the ticks.
+    async fn run_ticks_since(&mut self, label: &str, n: u32, marks: &Marks) -> Result<&StepRecord> {
+        let start = self.game_time()?;
         let answer = self.rcon.command(&format!("tick step {n}"))?;
         if answer.to_ascii_lowercase().contains("unable") {
             bail!("tick step {n} answered {answer:?}");
@@ -2662,7 +2671,31 @@ impl<'a> TickScript<'a> {
             }
         }
         self.steps_run += n;
-        self.end(label, &marks).await
+        self.end(label, marks).await
+    }
+
+    /// `name` uses its main hand on the centre of face `face` of `pos`, then the game runs
+    /// `ticks` game ticks in one stretch (`tick step`), the use and every tick it lives
+    /// through recorded together as one action labelled `label`.
+    ///
+    /// A use held across separate steps is not game-tick locked: `tick freeze` stops
+    /// entities and blocks but not players, so a player keeps ticking while the game is
+    /// frozen and an item's `onUseTick` would advance by wall time between steps. Inside one
+    /// stepped run the player ticks exactly once per game tick. `ticks` must cover the whole
+    /// use (with room for the use's packet to be applied a tick or two into the run).
+    pub async fn use_run(
+        &mut self,
+        label: &str,
+        name: &str,
+        pos: BlockPos,
+        face: u8,
+        ticks: u32,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?
+            .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
+            .await?;
+        self.run_ticks_since(label, ticks, &marks).await
     }
 
     /// `name` uses its empty main hand on the top face of `pos` between ticks (opening the
