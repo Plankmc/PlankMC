@@ -84,24 +84,19 @@ impl TakeoffPhase {
         flown.advance();
         #[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
         let node_height = next_pos.1 as f32;
-        // Draw order matters: the height is drawn only after the second advance.
-        let drawn_height = redrawn_height_above(node_height, cx.random());
+        // Draw order matters: the height is drawn only after the second advance,
+        // redrawn until it is not below the node height.
+        let drawn_height = loop {
+            let candidate = node_height + cx.random().next_float() * 20.0;
+            if candidate >= node_height {
+                break candidate;
+            }
+        };
         self.target = Some(Vec3::new(
             f64::from(next_pos.0),
             f64::from(drawn_height),
             f64::from(next_pos.2),
         ));
-    }
-}
-
-/// A target height drawn above `base_y`, redrawn until it is not below the base: each
-/// attempt is one float draw added to the base height.
-fn redrawn_height_above(base_y: f32, random: &mut crate::util::java_random::JavaRandom) -> f32 {
-    loop {
-        let drawn = base_y + random.next_float() * 20.0;
-        if drawn >= base_y {
-            return drawn;
-        }
     }
 }
 
