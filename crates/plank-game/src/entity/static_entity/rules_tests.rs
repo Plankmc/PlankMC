@@ -355,7 +355,7 @@ fn hit_knocks_the_item_out_then_breaks_the_frame() {
 /// 26.4 `BlockAttachedEntity`: a killed frame keeps its last damage source, and the sculk
 /// shrieker resolves the frame to its attacker through it; 26.3 has neither.
 #[test]
-fn killed_frame_resolves_to_its_attacker_for_the_shrieker_in_26_4() {
+fn killed_frame_resolves_to_its_attacker_for_the_shrieker_in_both_versions() {
     use plank_data::{GameVersion, game_data};
 
     let run = |version: GameVersion| {
@@ -369,7 +369,8 @@ fn killed_frame_resolves_to_its_attacker_for_the_shrieker_in_26_4() {
             crate::blocks::sculk::shrieker::try_get_player(w.as_dyn(), Some(EntityRef::Stored(id)))
         })
     };
-    assert_eq!(run(GameVersion::V26_3), None);
+    // Paper backports the attribution fix to 26.3, so both versions resolve the attacker.
+    assert_eq!(run(GameVersion::V26_3), Some(EntityRef::Player(1000)));
     assert_eq!(run(GameVersion::V26_4), Some(EntityRef::Player(1000)));
 }
 

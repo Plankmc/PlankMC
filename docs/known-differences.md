@@ -374,6 +374,7 @@ differently.
 | Warden details | `canTargetEntity` follows teams; explosions ignore a digging warden's invulnerability; a disabled shield stays disabled for 5 s; the step distance is `moveDist + 0.55`; the client animations, heartbeat and particles | No teams; explosions do not ignore the digging warden; the shield disable is the weapon's; the shared step cadence; no client effects | Later |
 | `/bossbar` | The command creates and edits custom boss bars, saved with the world | The command creates and edits custom boss bars; they are saved as the root `custom_boss_events` saved data, and a legacy `level.dat` copy is read once and removed when it is written | None |
 | Villagers and sculk | The villagers' own reactions to sculk events and the warden | Villagers exist since M11e but do not listen to game events, so they do not react to sculk vibrations or the warden | Later |
+| Sculk shrieker attribution | `tryGetPlayer` resolves a block-attached entity or armor stand through its last damage source; Paper backports the fix to 26.3 as well | The same in both supported versions: a removed record's last damage source is kept by entity id and pruned after 600 ticks, and the shrieker resolves its causing player | None |
 
 ## Passive mobs, pets, mounts and vehicles (M11d)
 

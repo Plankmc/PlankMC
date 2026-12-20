@@ -257,10 +257,10 @@ pub struct WorldContext {
     /// The omen changes a trial spawner asked for while it saw a player (M11): the
     /// application applies them to the players and clears them.
     pub omen_updates: Vec<OmenUpdate>,
-    /// The last damage source of a removed block-attached entity or armor stand (26.4),
-    /// by entity id with the game time it was recorded: the sculk shrieker resolves such an
-    /// entity to its attacker through it after the record has left the store. Entries older
-    /// than 600 ticks are pruned on insert.
+    /// The last damage source of a removed block-attached entity or armor stand, by entity
+    /// id with the game time it was recorded: the sculk shrieker resolves such an entity to
+    /// its attacker through it after the record has left the store (Paper's rule, in 26.3
+    /// by its backport and in 26.4). Entries older than 600 ticks are pruned on insert.
     pub removed_last_damage:
         std::collections::HashMap<i32, (crate::living::damage::DamageSource, i64)>,
     /// The equipment a rule with no player port put on a player (a dispenser's equip

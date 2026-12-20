@@ -510,7 +510,8 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool 
     let current_health = health(&stored.raw);
     let invisible = stored.is_invisible();
     let marker = is_marker(&stored.raw);
-    // 26.4 `LivingEntity.lastDamageSource`: kept for the shrieker's attacker resolution.
+    // `LivingEntity.lastDamageSource` (Paper's 26.3 backport and 26.4): kept for the
+    // shrieker's attacker resolution.
     super::hanging::record_last_damage(world, id, source);
     let by_mob = matches!(
         source.causing,
