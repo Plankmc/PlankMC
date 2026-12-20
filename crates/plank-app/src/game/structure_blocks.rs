@@ -428,11 +428,12 @@ fn place_template(state: &mut ServerState, pos: BlockPos, fields: &Fields, data:
             );
         }
         TemplateSource::Jar(id) => {
-            let _ = generator.place_template(
+            let _ = generator.place_jar_template(
                 id,
                 origin,
                 rotation,
                 mirror,
+                fields.ignore_entities,
                 fields.integrity,
                 fields.seed,
                 fields.strict,

@@ -661,6 +661,31 @@ impl ChunkGenerator for FlatGenerator {
         )
     }
 
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        place_jar_template_with_entities(
+            level,
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn place_structure_template(
         &self,
         template_nbt: &plank_nbt::Compound,
@@ -753,6 +778,49 @@ pub fn place_jar_template(
     };
     crate::pipeline::place_template_in(
         level, template, pos, rotation, mirror, integrity, seed, strict,
+    )
+}
+
+/// A structure block's load of one of the game's own templates on a live level
+/// (`placeStructure` with a jar template): the block's entity switch applies.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeStructure"
+)]
+pub fn place_jar_template_with_entities(
+    level: &mut dyn PlaceLevel,
+    template: &str,
+    pos: BlockPos,
+    rotation: u8,
+    mirror: u8,
+    ignore_entities: bool,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::types::{Mirror, Rotation};
+
+    let rotation = match rotation {
+        1 => Rotation::Clockwise90,
+        2 => Rotation::Clockwise180,
+        3 => Rotation::Counterclockwise90,
+        _ => Rotation::None,
+    };
+    let mirror = match mirror {
+        1 => Mirror::LeftRight,
+        2 => Mirror::FrontBack,
+        _ => Mirror::None,
+    };
+    crate::pipeline::place_jar_template_block_in(
+        level,
+        template,
+        pos,
+        rotation,
+        mirror,
+        ignore_entities,
+        integrity,
+        seed,
+        strict,
     )
 }
 

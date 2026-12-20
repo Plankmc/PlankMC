@@ -2172,6 +2172,43 @@ pub(crate) fn place_template_nbt_in(
     )
 }
 
+/// A structure block's load of one of the game's own templates: the block's entity
+/// switch and clamped integrity apply.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeStructure"
+)]
+pub(crate) fn place_jar_template_block_in(
+    level: &mut dyn PlaceLevel,
+    template_id: &str,
+    pos: BlockPos,
+    rotation: Rotation,
+    mirror: Mirror,
+    ignore_entities: bool,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::template::template;
+
+    let Ok(template) = template(template_id) else {
+        return PlaceOutcome::Failed;
+    };
+    let processor_integrity = (integrity < 1.0).then(|| integrity.clamp(0.0, 1.0));
+    place_template_inner(
+        level,
+        &template,
+        pos,
+        rotation,
+        mirror,
+        ignore_entities,
+        processor_integrity,
+        seed,
+        strict,
+        true,
+    )
+}
+
 /// `/place template` of a template resolved from the world's generated folder or the
 /// manager's cache: the command's loaded-chunk check and entity placement apply.
 #[allow(
@@ -2397,6 +2434,42 @@ impl ChunkGenerator for NoiseChunkGenerator {
         };
         self.place_template_at(
             template, pos, rotation, mirror, integrity, seed, strict, level,
+        )
+    }
+
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let rotation = match rotation {
+            1 => Rotation::Clockwise90,
+            2 => Rotation::Clockwise180,
+            3 => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        };
+        let mirror = match mirror {
+            1 => Mirror::LeftRight,
+            2 => Mirror::FrontBack,
+            _ => Mirror::None,
+        };
+        place_jar_template_block_in(
+            level,
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
         )
     }
 
@@ -2671,6 +2744,31 @@ impl ChunkGenerator for OverworldGenerator {
     ) -> PlaceOutcome {
         self.0.place_template(
             template, pos, rotation, mirror, integrity, seed, strict, level,
+        )
+    }
+
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.0.place_jar_template(
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+            level,
         )
     }
 

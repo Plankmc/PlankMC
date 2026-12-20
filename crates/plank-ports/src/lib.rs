@@ -522,6 +522,31 @@ pub trait ChunkGenerator: Send + Sync {
         PlaceOutcome::Failed
     }
 
+    /// A structure block's load of one of the game's own templates (`placeStructure` on a
+    /// jar template): like [`Self::place_template`] but with the block's entity switch.
+    /// The default drops the switch (there is no jar-template placement beyond
+    /// [`Self::place_template`]).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's placeStructure"
+    )]
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        _ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.place_template(
+            template, pos, rotation, mirror, integrity, seed, strict, level,
+        )
+    }
+
     /// `/place template` of a template resolved from the world's generated folder or the
     /// manager's cache (its file NBT): the command's loaded-chunk check applies and its
     /// entities are placed. The default places nothing.
