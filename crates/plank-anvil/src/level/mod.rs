@@ -3,8 +3,8 @@
 //! Plank uses Paper 26.x's layout (D11): `level.dat` at the root, and the overworld's
 //! `world_gen_settings`, `world_clocks`, `game_rules`, `weather`, `paper/metadata` and
 //! `paper/level_overrides` in `dimensions/minecraft/overworld/data/`. The nether and the end
-//! keep their own `paper/metadata` (their world UUID) and `paper/level_overrides` in their
-//! own `data/` folders, as Paper does for each of its worlds.
+//! keep their own `paper/metadata` (their world UUID), `paper/level_overrides` and `weather`
+//! in their own `data/` folders, as Paper does for each of its worlds.
 //!
 //! * **Reading** (`read_level`) loads `level.dat` with vanilla's `level.dat_old` fallback and
 //!   gate, then the overworld's saved data, preferring the per-dimension copies as Paper does
@@ -338,6 +338,49 @@ impl RaidsDocument {
     }
 }
 
+/// A level's `weather` document and where it lives: written once a save carried the weather
+/// (`None` inside: refused or unreadable, never written). Paper keeps one `WeatherData` per
+/// level in that level's data folder, so every level has its own document.
+#[derive(Debug, Clone, PartialEq)]
+struct WeatherDocument {
+    document: Option<Compound>,
+    path: PathBuf,
+    /// Whether a save has carried the weather this session.
+    saved: bool,
+}
+
+impl WeatherDocument {
+    /// Keeps the document read at `path` (`found`) and its weather values.
+    fn read(path: PathBuf, found: SavedDoc) -> (Self, plank_ports::WeatherSnapshot) {
+        let weather = saved_data::read_weather(found.data());
+        (
+            Self {
+                document: writable(found),
+                path,
+                saved: false,
+            },
+            weather,
+        )
+    }
+
+    /// Merges the save's weather, when it carries it.
+    fn apply_save(&mut self, save: &LevelSave) {
+        if let (Some(weather), Some(document)) = (&save.weather, &mut self.document) {
+            document.insert("DataVersion", gate::current_data_version());
+            saved_data::write_weather(document.compound_entry("data"), weather);
+            self.saved = true;
+        }
+    }
+
+    /// Writes the document once a save carried the weather.
+    fn write(&self) -> Result<(), NbtFileError> {
+        match &self.document {
+            Some(document) if self.saved => write_saved_data(&self.path, document),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A level's `world_border` document and where it lives: written once a save carried the
 /// border (`None` inside: refused or unreadable, never written).
 #[derive(Debug, Clone, PartialEq)]
@@ -636,6 +679,8 @@ struct OtherLevelDocuments {
     end_fight: Option<EndFightDocument>,
     /// The level's `chunk_tickets` document (M12 Q3).
     chunk_tickets: TicketsDocument,
+    /// The level's `weather` document.
+    weather: WeatherDocument,
     /// The level's `world_border` document.
     border: BorderDocument,
     /// The level's `raids` document (M11e).
@@ -884,6 +929,10 @@ impl OtherLevelDocuments {
         let border = SavedDoc::read(&border_path, WORLD_BORDER);
         border.warn_if_ignored(&border_path);
         let (border, stored_border) = BorderDocument::read(border_path, border);
+        let weather_path = saved_data::data_file(paths, scope, WEATHER)?;
+        let weather_doc = SavedDoc::read(&weather_path, WEATHER);
+        weather_doc.warn_if_ignored(&weather_path);
+        let (weather, stored_weather) = WeatherDocument::read(weather_path, weather_doc);
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
         let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
         overrides.warn_if_ignored(&level_overrides_path);
@@ -913,6 +962,7 @@ impl OtherLevelDocuments {
             saved: false,
             end_fight,
             chunk_tickets,
+            weather,
             border,
             raids,
             maps,
@@ -928,6 +978,7 @@ impl OtherLevelDocuments {
                 portal_tickets,
                 forced_chunks,
                 maps: stored_maps,
+                weather: stored_weather,
             },
         ))
     }
@@ -949,6 +1000,7 @@ impl OtherLevelDocuments {
     fn apply_save(&mut self, save: &LevelSave, level_data: &Compound) {
         self.saved = true;
         self.chunk_tickets.apply_save(save);
+        self.weather.apply_save(save);
         self.border.apply_save(save);
         self.raids.apply_save(save);
         if let (Some(state), Some(fight)) = (&save.end_fight, &mut self.end_fight)
@@ -1026,6 +1078,9 @@ impl OtherLevelDocuments {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.chunk_tickets.write() {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = self.weather.write() {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.border.write() {

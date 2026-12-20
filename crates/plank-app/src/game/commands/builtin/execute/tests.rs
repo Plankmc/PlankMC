@@ -139,6 +139,7 @@ fn levels() -> Levels {
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
             maps: Vec::new(),
+            weather: plank_ports::WeatherSnapshot::default(),
         });
     }
     let inbox = GameInbox::new();

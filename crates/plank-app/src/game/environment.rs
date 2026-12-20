@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(environment.rain_level, 0.0);
         assert_eq!(environment.eyeblossom_open, Some(false));
         // Rain starts: the snapshot holds this tick's level, after its weather step.
-        state.set_weather_rain(Some(6000));
+        state.set_weather_rain(plank_ports::LevelId::OVERWORLD, Some(6000));
         state.tick(Instant::now());
         let environment = state.block_changes.context.environment;
         assert_eq!(environment.rain_level, 0.01);

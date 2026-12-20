@@ -33,10 +33,9 @@ pub(crate) struct World {
     /// ones it reads (seed, spawn, difficulty). Built from the opened [`WorldInfo`] and saved
     /// back through [`LevelState::save_request`], so the opened info is not kept.
     ///
-    /// These are the server's (the overworld's) values: like vanilla's `DerivedLevelData`,
-    /// the other levels share the overworld's time, weather, rules and difficulty. Only the
-    /// level the game is working on holds the live state; it moves with that level
-    /// ([`super::levels`]), so a level waiting its turn holds a stale copy nobody reads.
+    /// Each level holds its own live state: its game time, clocks and weather are its own
+    /// (Paper's per-level state), while the seed, spawn, game rules and difficulty are the
+    /// server's shared values, kept in step between the levels ([`super::levels`]).
     pub level_state: LevelState,
     /// The debug world's block view when the world is a debug world (vanilla's
     /// `Level.isDebug`, which every level of such a world shares): no block, fluid or random
@@ -123,7 +122,7 @@ impl World {
             generator,
             chunks,
             uuid: info.world_uuid_of(level),
-            level_state: LevelState::new(info),
+            level_state: LevelState::for_level(info, level),
             debug: None,
             ticking: TickingView::default(),
             end_fight: (level == LevelId::END).then(|| {

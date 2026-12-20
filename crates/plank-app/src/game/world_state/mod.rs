@@ -248,21 +248,30 @@ impl ServerState {
         self.world.level_state.weather()
     }
 
-    /// `/weather clear [duration]` (`None`: vanilla's random delay). Returns the duration
-    /// used. Clients see the change as the levels move on the next ticks (frozen: not at
-    /// all), like vanilla.
-    pub(crate) fn set_weather_clear(&mut self, duration: Option<i32>) -> i32 {
-        self.world.level_state.weather_mut().set_clear(duration)
+    /// `/weather clear [duration]` in `level` (`None`: vanilla's random delay; Paper passes
+    /// the command source's level). Returns the duration used. Clients see the change as the
+    /// levels move on the next ticks (frozen: not at all), like vanilla.
+    pub(crate) fn set_weather_clear(&mut self, level: LevelId, duration: Option<i32>) -> i32 {
+        self.level_state_mut(level).map_or_else(
+            || duration.unwrap_or_default(),
+            |state| state.weather_mut().set_clear(duration),
+        )
     }
 
-    /// `/weather rain [duration]`. Returns the duration used.
-    pub(crate) fn set_weather_rain(&mut self, duration: Option<i32>) -> i32 {
-        self.world.level_state.weather_mut().set_rain(duration)
+    /// `/weather rain [duration]` in `level`. Returns the duration used.
+    pub(crate) fn set_weather_rain(&mut self, level: LevelId, duration: Option<i32>) -> i32 {
+        self.level_state_mut(level).map_or_else(
+            || duration.unwrap_or_default(),
+            |state| state.weather_mut().set_rain(duration),
+        )
     }
 
-    /// `/weather thunder [duration]`. Returns the duration used.
-    pub(crate) fn set_weather_thunder(&mut self, duration: Option<i32>) -> i32 {
-        self.world.level_state.weather_mut().set_thunder(duration)
+    /// `/weather thunder [duration]` in `level`. Returns the duration used.
+    pub(crate) fn set_weather_thunder(&mut self, level: LevelId, duration: Option<i32>) -> i32 {
+        self.level_state_mut(level).map_or_else(
+            || duration.unwrap_or_default(),
+            |state| state.weather_mut().set_thunder(duration),
+        )
     }
 
     // --- time ---------------------------------------------------------------------------------
@@ -478,36 +487,42 @@ impl ServerState {
         }
     }
 
-    /// The world part of a tick: game time, clocks and weather, only while the game runs
-    /// normally (`/tick freeze` stops them); weather events go to every player in a level
-    /// that can have weather (M12: vanilla broadcasts them to the overworld's players only,
-    /// the nether and the end have none).
+    /// The world part of a tick: game time, clocks and weather of every level, only while
+    /// the game runs normally (`/tick freeze` stops them). Each level ticks its own state
+    /// (Paper's per-level clock managers and weather; in a dimension that can have no
+    /// weather the weather stands still), and a level's weather events go to that level's
+    /// players only, as Paper sends them.
     pub(super) fn tick_world_state(&mut self) {
         if !self.tick_rate.runs_normally() {
             return;
         }
-        let events = self.world.level_state.tick();
-        if events.is_empty() {
-            return;
+        self.sync_shared_level_state();
+        let mut per_level: Vec<(LevelId, Vec<GameEvent>)> = Vec::new();
+        for level in self.level_ids() {
+            let can_have_weather = level
+                .name()
+                .and_then(attributes::dimension)
+                .is_some_and(attributes::Dimension::can_have_weather);
+            if let Some(state) = self.level_state_mut(level) {
+                let events = state.tick(can_have_weather);
+                if !events.is_empty() {
+                    per_level.push((level, events));
+                }
+            }
         }
-        let weather_levels: Vec<plank_ports::LevelId> = self
-            .level_ids()
-            .into_iter()
-            .filter(|level| {
-                level
-                    .name()
-                    .and_then(attributes::dimension)
-                    .is_some_and(attributes::Dimension::can_have_weather)
-            })
-            .collect();
-        for event in &events {
-            let Ok(bytes) = encode_packet(event) else {
-                warn!("failed to encode {}", GameEvent::NAME);
-                continue;
-            };
-            let bytes = Bytes::from(bytes);
-            for player in self.players.values_mut() {
-                if weather_levels.contains(&player.level()) {
+        for (level, events) in &per_level {
+            for event in events {
+                let Ok(bytes) = encode_packet(event) else {
+                    warn!("failed to encode {}", GameEvent::NAME);
+                    continue;
+                };
+                let bytes = Bytes::from(bytes);
+                for player in self
+                    .players
+                    .values_mut()
+                    .chain(self.levels.away.values_mut())
+                    .filter(|player| player.level() == *level)
+                {
                     player.send_bytes(&bytes);
                 }
             }

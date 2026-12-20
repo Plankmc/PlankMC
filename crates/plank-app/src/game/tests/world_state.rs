@@ -83,7 +83,7 @@ fn freezing_stops_game_time_clocks_and_weather_and_steps_run_them() {
     state.tick(Instant::now());
     let (time, clock) = (state.current_game_time(), overworld_ticks(&state));
     state.tick_freeze(true);
-    state.set_weather_rain(Some(1000));
+    state.set_weather_rain(plank_ports::LevelId::OVERWORLD, Some(1000));
     // The freeze takes effect when the next tick starts.
     for _ in 0..5 {
         state.tick(Instant::now());
@@ -286,7 +286,10 @@ fn the_join_reflects_rules_and_weather() {
 fn weather_commands_reach_players_through_the_cycle() {
     let (mut state, storage, rx) = state(2);
     let client = join(&mut state, &storage, &rx, 1, "Alex");
-    assert_eq!(state.set_weather_thunder(Some(6000)), 6000);
+    assert_eq!(
+        state.set_weather_thunder(plank_ports::LevelId::OVERWORLD, Some(6000)),
+        6000
+    );
     for _ in 0..30 {
         state.tick(Instant::now());
     }
@@ -308,6 +311,62 @@ fn weather_commands_reach_players_through_the_cycle() {
     let weather = save.weather.unwrap();
     assert!(weather.raining && weather.thundering);
     assert_eq!(weather.rain_time, 6000 - 30);
+}
+
+/// Paper's `/weather` acts on the source's level (`WeatherCommand` passes
+/// `source.getLevel()`): thunder commanded in the nether leaves the overworld's weather
+/// clear and is kept in the nether's own weather state.
+#[test]
+fn weather_commanded_in_the_nether_leaves_the_overworld_alone() {
+    use super::levels::{state_with_levels, three_levels};
+    use plank_ports::LevelId;
+
+    let (mut state, _storage, _rx) =
+        state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+    state.console_command("weather clear 100000");
+    state.console_command("execute in minecraft:the_nether run weather thunder 6000");
+    let overworld = state
+        .level_world(LevelId::OVERWORLD)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert!(
+        !overworld.raining && !overworld.thundering,
+        "overworld weather after a nether thunder command: {overworld:?}"
+    );
+    let nether = state
+        .level_world(LevelId::NETHER)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert!(
+        nether.raining && nether.thundering && nether.rain_time == 6000,
+        "nether weather after its thunder command: {nether:?}"
+    );
+    // The nether's weather does not advance (its dimension can have no weather, as in
+    // Paper's `advanceWeatherCycle`), while the overworld's forced clear counts down.
+    for _ in 0..10 {
+        state.tick(Instant::now());
+    }
+    let nether = state
+        .level_world(LevelId::NETHER)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert_eq!(
+        nether.rain_time, 6000,
+        "the nether weather timers do not advance"
+    );
+    let overworld = state
+        .level_world(LevelId::OVERWORLD)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert_eq!(overworld.clear_weather_time, 100_000 - 10);
 }
 
 #[test]

@@ -179,6 +179,19 @@ impl WorldInfo {
         }
     }
 
+    /// The stored weather of `level`: [`Self::weather`] for the overworld, the level's own
+    /// otherwise, and the overworld's for a level the world does not list.
+    pub fn weather_of(&self, level: LevelId) -> WeatherSnapshot {
+        if level == LevelId::OVERWORLD {
+            self.weather
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(self.weather, |data| data.weather)
+        }
+    }
+
     /// The saved maps of `level` (id and `data` compound, in id order): [`Self::maps`] for the
     /// overworld, the level's own otherwise.
     pub fn maps_of(&self, level: LevelId) -> &[(i32, plank_nbt::Compound)] {
@@ -323,6 +336,9 @@ pub struct LevelData {
     /// The level's saved maps (`maps/<id>` saved data): the map id and the document's `data`
     /// compound, in id order.
     pub maps: Vec<(i32, plank_nbt::Compound)>,
+    /// The level's stored weather (its own `weather` saved data, as Paper keeps one
+    /// `WeatherData` per level).
+    pub weather: WeatherSnapshot,
 }
 
 /// A level's `world_border` saved data (vanilla `WorldBorder.Settings`): every level has its
@@ -583,9 +599,10 @@ impl FlatLayerSpec {
 ///
 /// A save of the overworld writes the world's documents (`level.dat`, the clocks, the game
 /// rules, the weather and the overworld's Paper data). A save of another level writes only
-/// that level's own Paper data (`paper/level_overrides`, with `game_time`, the difficulty
-/// and the spawn, and `paper/metadata` the first time): vanilla shares the clocks, the rules
-/// and the weather between levels, so those fields are ignored there.
+/// that level's own data (`paper/level_overrides`, with `game_time`, the difficulty and the
+/// spawn, `paper/metadata` the first time, and its `weather`): vanilla shares the clocks,
+/// the rules and the weather between levels, so the clocks and the rules are ignored there,
+/// but Paper keeps the weather per level, so `weather` is honoured for every level.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LevelSave {
     /// The level saved ([`LevelId::OVERWORLD`] for the world's documents).
@@ -777,6 +794,10 @@ mod tests {
                 ..BorderSettings::DEFAULT
             },
             maps: Vec::new(),
+            weather: WeatherSnapshot {
+                rain_time: 9,
+                ..WeatherSnapshot::default()
+            },
         });
         assert_eq!(
             info.generator_of(LevelId::END),
@@ -791,6 +812,12 @@ mod tests {
         assert_eq!(info.border_of(LevelId::OVERWORLD), BorderSettings::DEFAULT);
         assert_eq!(info.border_of(LevelId::END).warning_time, 15);
         assert_eq!(info.border_of(LevelId::NETHER).warning_time, 300);
+        assert_eq!(info.weather_of(LevelId::END).rain_time, 9);
+        assert_eq!(
+            info.weather_of(LevelId::NETHER),
+            info.weather,
+            "an unlisted level keeps the overworld weather"
+        );
         info.dimensions.clear();
         assert_eq!(
             info.generator(),

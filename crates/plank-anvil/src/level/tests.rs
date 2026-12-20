@@ -1665,6 +1665,46 @@ fn a_level_save_writes_only_that_levels_paper_data() {
     assert_eq!(again.world_uuid_of(LevelId::NETHER), Some(nether_uuid));
 }
 
+/// Paper keeps the weather saved data per level (`ServerLevel`'s own `WeatherData` in
+/// that level's data folder): a nether save carrying weather writes the nether's
+/// `weather.dat` only, and the next read returns it as the nether's weather while the
+/// overworld's weather stays as stored.
+#[test]
+fn a_nether_weather_save_writes_only_the_nether_weather_document() {
+    use plank_ports::WeatherSnapshot;
+
+    let world = World::copy_of("flat");
+    let overworld_before = fs::read(world.overworld(saved_data::WEATHER)).unwrap();
+    let (mut documents, info) = world.read();
+    let weather = WeatherSnapshot {
+        clear_weather_time: 0,
+        rain_time: 4321,
+        thunder_time: 4321,
+        raining: true,
+        thundering: true,
+    };
+    let mut nether_save = save(500);
+    nether_save.level = LevelId::NETHER;
+    nether_save.weather = Some(weather);
+    documents.apply_save(&nether_save, 0);
+    documents.write_level(LevelId::NETHER).unwrap();
+
+    let stored = saved_data::read_weather(Some(&data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::WEATHER,
+    ))));
+    assert_eq!(stored, weather);
+    assert_eq!(
+        fs::read(world.overworld(saved_data::WEATHER)).unwrap(),
+        overworld_before,
+        "the overworld weather document is untouched by a nether save"
+    );
+    let (_, again) = world.read();
+    assert_eq!(again.weather_of(LevelId::NETHER), weather);
+    assert_eq!(again.weather, info.weather);
+}
+
 #[test]
 fn a_world_spawn_in_the_nether_is_stored_in_that_level() {
     let world = World::copy_of("flat");

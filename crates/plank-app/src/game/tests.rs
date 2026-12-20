@@ -1582,7 +1582,7 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
 
     // Rain at sleep start: skipping the night resets the weather cycle.
-    state.set_weather_rain(Some(1_000));
+    state.set_weather_rain(LevelId::OVERWORLD, Some(1_000));
     let hit = plank_protocol::types::BlockHitResult {
         pos: foot_pos,
         face: 1,

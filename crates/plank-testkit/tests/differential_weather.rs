@@ -9,6 +9,8 @@
 //!   cleaned by a bolt.
 //! * [`channeling`]: a Channeling trident hitting a mob in a thunderstorm.
 //! * [`thunder_state`]: the packets of `/weather thunder` and back to clear.
+//! * [`nether_weather_leaves_the_overworld`]: `/weather thunder` commanded in the nether
+//!   leaves the overworld's weather alone (Paper's per-level weather).
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -155,6 +157,48 @@ async fn thunder_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.command_step("clear", "weather clear 100000").await?;
     lab.steps("falling", 5).await?;
     lab.section("weather clear", from, Style::QUIET, &|l| {
+        l.starts_with("game_event").then(|| l.to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn nether_weather_leaves_the_overworld() {
+    differential("weather_nether_thunder", |lab| {
+        Box::pin(nether_weather_body(lab))
+    });
+}
+
+/// Thunder commanded in the nether changes the nether's weather only: Alpha, in the
+/// overworld, sees no weather events (Paper's `WeatherCommand` passes the source's
+/// level), while the same command in the overworld reaches Alpha within a few ticks.
+async fn nether_weather_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("weather clear 100000").await?;
+    lab.steps("clear", 3).await?;
+    let from = lab.s.records().len();
+    let answer = lab
+        .s
+        .command_step(
+            "nether thunder",
+            "execute in minecraft:the_nether run weather thunder 100000",
+        )
+        .await?;
+    lab.out.push(format!("nether thunder answer: {answer}"));
+    lab.steps("nether rising", 10).await?;
+    lab.section("after nether thunder", from, Style::QUIET, &|l| {
+        l.starts_with("game_event").then(|| l.to_owned())
+    });
+    let from = lab.s.records().len();
+    lab.s
+        .command_step("overworld thunder", "weather thunder 100000")
+        .await?;
+    lab.steps("overworld rising", 10).await?;
+    lab.require_lines(from, "the overworld thunder", |l| {
+        l.starts_with("game_event")
+    })?;
+    lab.section("after overworld thunder", from, Style::QUIET, &|l| {
         l.starts_with("game_event").then(|| l.to_owned())
     });
     Ok(())
