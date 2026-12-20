@@ -223,26 +223,44 @@ pub fn find_valid_spawn_in_chunk(world: &dyn BlockWorld, pos: ChunkPos) -> Optio
 )]
 pub fn place_end_island(world: &mut dyn BlockWorld, origin: BlockPos) {
     let end_stone = block("minecraft:end_stone");
+    // The island's own random is seeded from the packed origin before the first draw.
     let mut random = LegacyRandom::new(origin.pack());
     #[allow(clippy::cast_precision_loss, reason = "small integers")]
-    let mut size = random.next_int_bounded(3) as f32 + 4.0;
-    let mut y = 0;
-    while size > 0.5 {
-        let (low, high) = ((-size).floor() as i32, size.ceil() as i32);
-        for x in low..=high {
-            for z in low..=high {
-                #[allow(clippy::cast_precision_loss, reason = "small integers")]
-                let square = (x * x + z * z) as f32;
-                if square <= (size + 1.0) * (size + 1.0) {
-                    let pos = BlockPos::new(origin.x + x, origin.y + y, origin.z + z);
-                    world.set_block_default(pos, end_stone, UpdateFlags::ALL);
-                }
-            }
-        }
+    let mut disc_size = random.next_int_bounded(3) as f32 + 4.0;
+    let mut depth = 0;
+    while disc_size > 0.5 {
+        fill_island_disc(world, origin, depth, disc_size, end_stone);
+        // Placement order matters: the shrink draw follows each finished disc.
         #[allow(clippy::cast_precision_loss, reason = "small integers")]
         let shrink = random.next_int_bounded(2) as f32 + 0.5;
-        size -= shrink;
-        y -= 1;
+        disc_size -= shrink;
+        depth -= 1;
+    }
+}
+
+/// One end stone disc of the island: the floored and ceiled bounds of the current
+/// size, filled x-outer, z-inner, wherever the squared distance fits the size.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "Mth.floor and Mth.ceil of small sizes"
+)]
+fn fill_island_disc(
+    world: &mut dyn BlockWorld,
+    origin: BlockPos,
+    depth: i32,
+    disc_size: f32,
+    end_stone: u16,
+) {
+    let (low, high) = ((-disc_size).floor() as i32, disc_size.ceil() as i32);
+    for x in low..=high {
+        for z in low..=high {
+            let dist_sqr = (x * x + z * z) as f32;
+            if dist_sqr <= (disc_size + 1.0) * (disc_size + 1.0) {
+                let pos = BlockPos::new(origin.x + x, origin.y + depth, origin.z + z);
+                world.set_block_default(pos, end_stone, UpdateFlags::ALL);
+            }
+        }
     }
 }
 
