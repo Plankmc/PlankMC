@@ -66,7 +66,17 @@ pub fn get_pos(world: &dyn BlockWorld, pos: Vec3) -> Option<Vec3> {
         return None;
     }
     let (first_end, second_end) = exits(shape(cell_state));
-    let (start, finish) = exit_centres(rail_cell, first_end, second_end);
+    // An exit's centre: half a cell toward the exit from the cell centre, at rail-top
+    // height plus half the exit's own height offset. Each component keeps the order
+    // cell, centre offset, exit offset.
+    let centre_of = |exit: Exit| {
+        Vec3::new(
+            f64::from(rail_cell.x) + 0.5 + f64::from(exit.0) * 0.5,
+            f64::from(rail_cell.y) + 0.0625 + f64::from(exit.1) * 0.5,
+            f64::from(rail_cell.z) + 0.5 + f64::from(exit.2) * 0.5,
+        )
+    };
+    let (start, finish) = (centre_of(first_end), centre_of(second_end));
     let run_x = finish.x - start.x;
     let doubled_rise = (finish.y - start.y) * 2.0;
     let run_z = finish.z - start.z;
@@ -90,20 +100,6 @@ pub fn get_pos(world: &dyn BlockWorld, pos: Vec3) -> Option<Vec3> {
         height,
         start.z + run_z * along,
     ))
-}
-
-/// The centres of a rail cell's two exits: half a cell toward each exit from the cell
-/// centre, at rail-top height plus half the exit's own height offset. Each component
-/// keeps the order cell, centre offset, exit offset.
-fn exit_centres(cell: BlockPos, first: Exit, second: Exit) -> (Vec3, Vec3) {
-    let centre_of = |exit: Exit| {
-        Vec3::new(
-            f64::from(cell.x) + 0.5 + f64::from(exit.0) * 0.5,
-            f64::from(cell.y) + 0.0625 + f64::from(exit.1) * 0.5,
-            f64::from(cell.z) + 0.5 + f64::from(exit.2) * 0.5,
-        )
-    };
-    (centre_of(first), centre_of(second))
 }
 
 /// `OldMinecartBehavior.getPosOffs`: [`get_pos`] moved `offs` along the horizontal track
