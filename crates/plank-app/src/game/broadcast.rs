@@ -436,16 +436,39 @@ fn send_sound(
     broadcast_near(players, except, pos, range, &packet);
 }
 
+/// Sends one outbox sound (the caller draws its seed): the inline sounds and the ones
+/// deferred after an item spawn.
+#[allow(clippy::too_many_arguments, reason = "the sound packet's fields")]
+pub(crate) fn send_sound_event(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    changes: &mut BlockChanges,
+    sound: u32,
+    source: SoundSource,
+    pos: [f64; 3],
+    volume: f32,
+    pitch: f32,
+    except: Option<i32>,
+) {
+    if let Some(sound) = SoundEventRef::registry(sound) {
+        let seed = changes.next_seed();
+        send_sound(players, sound, source, pos, volume, pitch, except, seed);
+    }
+}
+
 /// Sends the outbox's packet side effects, in push order (see the module documentation), and
 /// returns the item events (`DropResources`, `SpawnItem`) and experience awards
-/// (`AwardExperience`) in push order.
+/// (`AwardExperience`) in push order; with `defer_late_sounds`, the sounds pushed after an
+/// item event ride along in it, so the caller can send them after the item packets (the
+/// outbox's own order, as Paper's immediate sends have it).
 pub(crate) fn dispatch_events(
     changes: &mut BlockChanges,
     players: &mut FxHashMap<ConnectionId, Player>,
     level: LevelId,
+    defer_late_sounds: bool,
 ) -> Vec<WorldEvent> {
     let events: Vec<WorldEvent> = changes.context.events.drain().collect();
     let mut items = Vec::new();
+    let mut late = false;
     for event in events {
         match event {
             WorldEvent::LevelEvent {
@@ -471,6 +494,7 @@ pub(crate) fn dispatch_events(
                     broadcast_near(players, except, corner(pos), LEVEL_EVENT_RANGE, &packet);
                 }
             }
+            event @ WorldEvent::Sound { .. } if defer_late_sounds && late => items.push(event),
             WorldEvent::Sound {
                 sound,
                 source,
@@ -478,12 +502,7 @@ pub(crate) fn dispatch_events(
                 volume,
                 pitch,
                 except,
-            } => {
-                if let Some(sound) = SoundEventRef::registry(sound) {
-                    let seed = changes.next_seed();
-                    send_sound(players, sound, source, pos, volume, pitch, except, seed);
-                }
-            }
+            } => send_sound_event(players, changes, sound, source, pos, volume, pitch, except),
             WorldEvent::DirectSound {
                 location,
                 source,
@@ -544,7 +563,10 @@ pub(crate) fn dispatch_events(
             }
             item @ (WorldEvent::DropResources { .. }
             | WorldEvent::SpawnItem { .. }
-            | WorldEvent::AwardExperience { .. }) => items.push(item),
+            | WorldEvent::AwardExperience { .. }) => {
+                late = true;
+                items.push(item);
+            }
             // M9b D12, D40: `ServerLevel.sendParticles` — the players within 32 blocks of
             // `pos` (512 with `override_limiter`) get one `level_particles` with the default
             // randomization.

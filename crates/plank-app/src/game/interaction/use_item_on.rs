@@ -331,6 +331,7 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            true,
         );
         self.spawn_from_events(items);
         self.drain_entity_events();

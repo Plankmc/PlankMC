@@ -146,6 +146,25 @@ impl ServerState {
                     warn!("unresolved block drops at {pos} were ignored");
                 }
                 WorldEvent::AwardExperience { pos, amount } => self.award_after_items(pos, amount),
+                // A sound that followed an item spawn in the outbox, sent after it
+                // (`dispatch_events`' `defer_late_sounds`).
+                WorldEvent::Sound {
+                    sound,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                    except,
+                } => crate::game::broadcast::send_sound_event(
+                    &mut self.players,
+                    &mut self.block_changes,
+                    sound,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                    except,
+                ),
                 _ => {}
             }
         }
