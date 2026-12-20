@@ -1056,56 +1056,39 @@ impl LookForPlayer {
         if cx.mob.target().is_none() {
             self.target = None;
         }
-        if let Some(waiting) = self.pending {
-            // The countdown comes down first; promotion at zero ends the tick either way.
+        if let Some(pending) = self.pending {
             self.aggro_time -= 1;
             if self.aggro_time <= 0 {
-                self.target = Some(waiting);
+                self.target = Some(pending);
                 self.pending = None;
                 cx.mob.set_target(self.target, TargetReason::ClosestPlayer);
                 self.base.start();
             }
             return;
         }
-        let Some(EntityRef::Player(watched)) = self.target else {
+        let Some(EntityRef::Player(player)) = self.target else {
             return;
         };
         if is_passenger(cx.mob.world.as_dyn(), cx.mob.id) {
             return;
         }
-        let Some(snapshot) = cx.mob.living(EntityRef::Player(watched)) else {
+        let Some(facts) = cx.mob.living(EntityRef::Player(player)) else {
             return;
         };
-        let range_sq = snapshot.pos.distance_squared(cx.mob.base().pos);
-        let glaring = is_being_stared_by(cx.mob, watched);
-        if glaring {
-            self.flinch_from_stare(cx, range_sq);
-            return;
-        }
-        if range_sq <= 256.0 {
-            return;
-        }
-        self.chase_far_player(cx, &snapshot);
-    }
-
-    /// Close and being stared at: try the escape teleport, and restart the far-chase wait either way.
-    fn flinch_from_stare(&mut self, cx: &mut AiCx<'_, '_>, range_sq: f64) {
-        let close_by = range_sq < 16.0;
-        if close_by && try_escape(cx.mob, EscapeReason::Stare) {
-            teleport(cx.mob, Some(&mut *cx.nav));
-        }
-        self.teleport_time = 0;
-    }
-
-    /// Far and not stared at: once the wait has elapsed, step towards the player and restart it.
-    fn chase_far_player(&mut self, cx: &mut AiCx<'_, '_>, snapshot: &LivingFacts) {
-        // Post-increment read: the wait compares the count from before this tick.
-        let waited = self.teleport_time;
-        self.teleport_time += 1;
-        if waited >= reduced_tick_delay(30)
-            && teleport_towards(cx.mob, Some(&mut *cx.nav), snapshot)
-        {
+        let dist = facts.pos.distance_squared(cx.mob.base().pos);
+        if is_being_stared_by(cx.mob, player) {
+            if dist < 16.0 && try_escape(cx.mob, EscapeReason::Stare) {
+                teleport(cx.mob, Some(&mut *cx.nav));
+            }
             self.teleport_time = 0;
+        } else if dist > 256.0 {
+            let elapsed = self.teleport_time;
+            self.teleport_time += 1;
+            if elapsed >= reduced_tick_delay(30)
+                && teleport_towards(cx.mob, Some(&mut *cx.nav), &facts)
+            {
+                self.teleport_time = 0;
+            }
         }
     }
 }
