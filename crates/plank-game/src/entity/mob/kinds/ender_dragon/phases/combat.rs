@@ -37,38 +37,6 @@ pub struct StrafePhase {
     pub clockwise: bool,
 }
 
-/// The next slot on the strafe circle: from the current slot, half a circle further
-/// when the flip draw hit, one slot on in the circling direction, then wrapped into
-/// the ring the fight still allows (all twelve slots while crystals live, else the
-/// outer eight shifted up by twelve).
-fn strafe_circle_slot(
-    current_slot: usize,
-    flipped: bool,
-    clockwise: bool,
-    crystals_alive: bool,
-) -> usize {
-    let mut slot = i32::try_from(current_slot).unwrap_or(12);
-    if flipped {
-        slot = slot.wrapping_add(6);
-    }
-    if clockwise {
-        slot = slot.wrapping_add(1);
-    } else {
-        slot = slot.wrapping_sub(1);
-    }
-    if crystals_alive {
-        slot %= 12;
-        if slot < 0 {
-            slot += 12;
-        }
-    } else {
-        slot -= 12;
-        slot &= 7;
-        slot += 12;
-    }
-    usize::try_from(slot).unwrap_or(12)
-}
-
 impl StrafePhase {
     /// `begin`.
     pub fn begin(&mut self) {
@@ -170,19 +138,31 @@ impl StrafePhase {
     /// `findNewTarget`.
     fn find_new_target(&mut self, cx: &mut PhaseCx<'_>) {
         if self.path.as_ref().is_none_or(DragonPath::is_done) {
-            let origin_slot = cx.find_closest_node();
-            // Draw order matters: this flip draw is the only draw here and it
-            // comes before the direction step in the slot computation.
-            let flipped = cx.random().next_int(8) == 0;
-            if flipped {
+            let current = cx.find_closest_node();
+            let mut target = i32::try_from(current).unwrap_or(12);
+            if cx.random().next_int(8) == 0 {
                 self.clockwise = !self.clockwise;
+                target = target.wrapping_add(6);
             }
-            let crystals_alive = cx.fight.is_some_and(|fight| fight.alive_crystals > 0);
-            let circle_slot =
-                strafe_circle_slot(origin_slot, flipped, self.clockwise, crystals_alive);
-            self.path = cx.find_path(origin_slot, circle_slot, None);
-            if let Some(flown) = &mut self.path {
-                flown.advance();
+            if self.clockwise {
+                target = target.wrapping_add(1);
+            } else {
+                target = target.wrapping_sub(1);
+            }
+            if cx.fight.is_some_and(|fight| fight.alive_crystals > 0) {
+                target %= 12;
+                if target < 0 {
+                    target += 12;
+                }
+            } else {
+                target -= 12;
+                target &= 7;
+                target += 12;
+            }
+            let target = usize::try_from(target).unwrap_or(12);
+            self.path = cx.find_path(current, target, None);
+            if let Some(path) = &mut self.path {
+                path.advance();
             }
         }
         self.navigate(cx);
