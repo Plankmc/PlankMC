@@ -131,6 +131,7 @@ changed under [Entities, living players and combat](#entities-living-players-and
 | `/setblock` with `moving_piston` | No block entity: only a piston creates the moving piston's block entity | A `minecraft:piston` block entity with the common keys only | Later |
 | Stale lava ticks | A `flowing_lava` tick left on a cell that its own fluid tick raised and its `onPlace` converted is saved with a delay of 30 or 120, drawn from the level random | The same entry, with its own draw | Equivalent (random either way); the suites and the world lab excuse only that entry's delay (D23) |
 | Randomness of ticks | One level random and Moonrise's random-tick random, seeded at startup | The same algorithms (Java's LCG, Moonrise's `SimpleRandom`, the position LCG), seeded from the clock | Equivalent (random either way); suites compare end states and rates |
+| Tripwire hook placement validation | `TripWireHookBlock.calculateState` writes the source hook's updated state only while that position still holds a tripwire hook (`skip-tripwire-hook-placement-validation` is off by default) | The same check before the write (the receiver hook, the sounds and the string updates are unchanged) | None |
 
 ## Growth, fire and ticking block entities
 
