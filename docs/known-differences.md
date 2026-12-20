@@ -401,9 +401,9 @@ differently.
 | Frog and magma cube | The variant froglight is a magma cube death-loot entry conditioned on the frog's variant, so `doMobLoot` off drops none | The entity predicate reads `minecraft:frog/variant`, so the table drops it; the frog spawns nothing itself | Equivalent |
 | Turtle growth | Crossing the age boundary runs `ageBoundaryReached`, whose gift table `gameplay/turtle_grow` drops a scute with mob drops on | The age setter runs the gift drop; a turtle loaded at `Age: -1` sheds on its first aging tick | Equivalent |
 | Tadpole growth | The new frog is persistent and the tadpole plays its grow-up sound | Same | Equivalent |
-| Happy ghast healing | The fast rate in precipitation or while in the dimension's cloud layer (visible cloud color, box top above the cloud bottom, feet no higher than its top plus four) | Cloud height and color come from the dimension type's constant map; biome, timeline or weather layers that would change them are not read | Equivalent for the shipped dimensions |
+| Happy ghast healing | The fast rate in precipitation or while in the dimension's cloud layer (visible cloud color, box top above the cloud bottom, feet no higher than its top plus four) | Cloud height and color come from the dimension type's constant map only; the environment-attribute system's biome and timeline layers, which vanilla resolves at the position, are not applied to them | Equivalent for the shipped dimensions |
 | Snow golem and sniffer vibrations | Snow placement posts `block_place`; a digging sniffer posts `entity_action` every ten ticks | Same | Equivalent |
-| Dolphin's Grace | The nearest non-combat player must be swimming before the goal starts | Same; "swimming" is the port's sprinting-with-water-at-the-feet proxy (no swimming pose flag) | Equivalent (proxy) |
+| Dolphin's Grace | The nearest non-combat player must be swimming before the goal starts | Same; the real swimming flag the application tracks is read, so a sprinting player in water who is not swimming gets nothing | Equivalent |
 
 ## Villagers, trades and raids (M11e)
 
