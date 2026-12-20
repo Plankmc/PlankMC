@@ -174,13 +174,31 @@ pub fn player_drop(
     thrower: Option<u128>,
     random: &mut JavaRandom,
 ) -> SpawnSpec {
-    let (heading, tilt) = look;
+    let (yaw, pitch) = look;
     // The constructor's random motion is drawn, then replaced.
     let _ = default_motion(random);
     let motion = if randomly {
-        death_scatter_motion(random)
+        let power = random.next_float() * 0.5;
+        let direction = random.next_float() * std::f32::consts::TAU;
+        [
+            f64::from(-crate::util::mth::sin(direction) * power),
+            f64::from(0.2_f32),
+            f64::from(crate::util::mth::cos(direction) * power),
+        ]
     } else {
-        hand_thrown_motion(heading, tilt, random)
+        let to_radians = std::f32::consts::PI / 180.0;
+        let sin_x = crate::util::mth::sin(pitch * to_radians);
+        let cos_x = crate::util::mth::cos(pitch * to_radians);
+        let sin_y = crate::util::mth::sin(yaw * to_radians);
+        let cos_y = crate::util::mth::cos(yaw * to_radians);
+        let direction = random.next_float() * std::f32::consts::TAU;
+        let power = 0.02 * random.next_float();
+        let spread = (random.next_float() - random.next_float()) * 0.1;
+        [
+            f64::from(-sin_y * cos_x * 0.3) + f64::from(direction).cos() * f64::from(power),
+            f64::from(-sin_x * 0.3 + 0.1 + spread),
+            f64::from(cos_y * cos_x * 0.3) + f64::from(direction).sin() * f64::from(power),
+        ]
     };
     SpawnSpec {
         pos: [pos[0], eye_y - f64::from(0.3_f32), pos[2]],
@@ -188,35 +206,6 @@ pub fn player_drop(
         pickup_delay: THROWN_PICKUP_DELAY,
         thrower,
     }
-}
-
-/// The scatter motion of a randomly shed drop: a random speed and spin after the constructor's draws.
-fn death_scatter_motion(random: &mut JavaRandom) -> [f64; 3] {
-    let speed = random.next_float() * 0.5;
-    let spin = random.next_float() * std::f32::consts::TAU;
-    [
-        f64::from(-crate::util::mth::sin(spin) * speed),
-        f64::from(0.2_f32),
-        f64::from(crate::util::mth::cos(spin) * speed),
-    ]
-}
-
-/// The motion of a hand-thrown drop along the look direction, with a random spin and spread.
-fn hand_thrown_motion(heading: f32, tilt: f32, random: &mut JavaRandom) -> [f64; 3] {
-    let angle_scale = std::f32::consts::PI / 180.0;
-    let tilt_sine = crate::util::mth::sin(tilt * angle_scale);
-    let tilt_cosine = crate::util::mth::cos(tilt * angle_scale);
-    let heading_sine = crate::util::mth::sin(heading * angle_scale);
-    let heading_cosine = crate::util::mth::cos(heading * angle_scale);
-    let spin = random.next_float() * std::f32::consts::TAU;
-    let speed = 0.02 * random.next_float();
-    let spread = (random.next_float() - random.next_float()) * 0.1;
-    let side =
-        f64::from(-heading_sine * tilt_cosine * 0.3) + f64::from(spin).cos() * f64::from(speed);
-    let rise = f64::from(-tilt_sine * 0.3 + 0.1 + spread);
-    let forward =
-        f64::from(heading_cosine * tilt_cosine * 0.3) + f64::from(spin).sin() * f64::from(speed);
-    [side, rise, forward]
 }
 
 /// `Containers.dropItemStack`: splits `stack` into pieces of 10–30 items, all spawned at one
