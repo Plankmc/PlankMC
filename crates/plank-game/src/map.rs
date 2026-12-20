@@ -1448,29 +1448,36 @@ fn clamp_map_coordinate(delta: f32) -> i8 {
 /// `calculateRotation`: in the nether a time-based pseudo-random angle, elsewhere the yaw
 /// rounded to 16 steps.
 fn calculate_rotation(data: &MapData, world: Option<&dyn MapWorld>, y_rot: f64) -> i8 {
-    if data.dimension.as_str() == NETHER
-        && let Some(world) = world
-    {
-        #[allow(clippy::cast_possible_truncation)]
-        let s = (world.game_time() / 10) as i32;
-        let value = s
-            .wrapping_mul(s)
-            .wrapping_mul(34_187_121)
-            .wrapping_add(s.wrapping_mul(121));
-        #[allow(clippy::cast_possible_truncation, reason = "masked to four bits")]
-        let rotation = ((value >> 15) & 15) as i8;
-        return rotation;
-    }
-    let adjusted = if y_rot < 0.0 {
+    // The yaw angle: pushed eight degrees away from zero on its own sign side, scaled
+    // by 16/360 in that order and truncated through an int to a byte. Computing it
+    // reads nothing, so the nether override below can replace it afterwards.
+    let shifted_yaw = if y_rot < 0.0 {
         y_rot - 8.0
     } else {
         y_rot + 8.0
     };
     #[allow(clippy::cast_possible_truncation)]
-    let value = (adjusted * 16.0 / 360.0) as i32;
+    let sixteenths = (shifted_yaw * 16.0 / 360.0) as i32;
     #[allow(clippy::cast_possible_truncation, reason = "Java's (byte) cast")]
-    let value = value as i8;
-    value
+    let yaw_angle = sixteenths as i8;
+    if data.dimension.as_str() != NETHER {
+        return yaw_angle;
+    }
+    // The nether angle overrides it: the game time divided by ten in integer division
+    // first, then the wrapping polynomial (each multiplication and the addition wrap
+    // on their own), shifted and masked to four bits before the byte cast.
+    let Some(world) = world else {
+        return yaw_angle;
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let tenths = (world.game_time() / 10) as i32;
+    let spin = tenths
+        .wrapping_mul(tenths)
+        .wrapping_mul(34_187_121)
+        .wrapping_add(tenths.wrapping_mul(121));
+    #[allow(clippy::cast_possible_truncation, reason = "masked to four bits")]
+    let step_angle = ((spin >> 15) & 15) as i8;
+    step_angle
 }
 
 #[cfg(test)]
