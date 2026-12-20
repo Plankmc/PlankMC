@@ -778,6 +778,18 @@ fn enforcement_without_a_session_is_a_red_message_not_a_kick() {
 }
 
 #[test]
+fn a_chat_resets_the_idle_clock() {
+    let authority = Arc::new(TestAuthority::new(false));
+    let cache = Arc::new(RecordingCache::default());
+    let (mut state, storage, channel) = signed_state(&authority, &cache, |_| {});
+    let _alpha = join(&mut state, &storage, &channel, 1, "Alpha");
+    let old = now_ms() - 120_000;
+    state.players.get_mut(&1).unwrap().set_last_action_ms(old);
+    send_chat(&mut state, 1, unsigned_chat("hello"));
+    assert!(state.players[&1].last_action_ms() > old);
+}
+
+#[test]
 fn the_pending_cap_kicks_after_4097_tracked_messages() {
     let authority = Arc::new(TestAuthority::new(true));
     let cache = Arc::new(RecordingCache::default());
