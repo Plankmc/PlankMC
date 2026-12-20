@@ -1165,6 +1165,33 @@ mod tests {
     }
 
     #[test]
+    fn a_fluid_ends_the_stalagmite_search() {
+        // Water three below the tip: the search stops there even though the floor below
+        // the water would hold a stalagmite.
+        let (mut world, tip) = cave(1, 62);
+        world.put(p(68), s("water"));
+        grow_stalagmite_below(&mut world, s("pointed_dripstone"), tip);
+        assert!(is_air(world.state(p(63))), "no tip grows past the fluid");
+        assert!((69..71).all(|y| is_air(world.state(p(y)))));
+    }
+
+    #[test]
+    fn a_melting_icicle_spends_no_growth_draw() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, _) = icicle_cave(3);
+            world.set_block_light(p(69), 5);
+            let mut random = SimpleRandom::new(1);
+            let expected = random.clone();
+            random_tick_at(&mut world, p(69), &mut random);
+            assert!(is_air(world.state(p(69))), "the melting tip left");
+            assert_eq!(
+                random, expected,
+                "the growth roll is not spent while melting"
+            );
+        });
+    }
+
+    #[test]
     fn icicle_melts_in_bright_light_or_over_magma() {
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
             // Block light 5 at a non-start tip: it falls.
