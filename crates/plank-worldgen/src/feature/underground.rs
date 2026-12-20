@@ -268,9 +268,6 @@ impl RuleTest {
         }
     }
 
-    // Test-only: production matching goes through `matches_with_index`; the
-    // oracle keeps the original per-leaf form.
-    #[cfg(test)]
     fn matches(&self, state: u16, y: i32) -> bool {
         match self {
             Self::Block(target) => plank_data::blocks::block_index(state) == *target,
@@ -621,130 +618,6 @@ fn do_place_ore(
     placed > 0
 }
 
-/// The covered Y bounds of one column under one sphere, exactly as the f64
-/// form computes them (`floor(center_y - 0.5 - half) + 1` and
-/// `ceil(center_y - 0.5 + half) - 1`, clamped), but derived with integer
-/// arithmetic where that is provably identical, falling back to the f64 form
-/// wherever it is not.
-///
-/// The integer form works on exact values: `a = center_y - 0.5` (the same f64
-/// subtraction the f64 form makes first) and `remaining` are dyadic, so both
-/// are integers at a common power-of-two scale. The square root is the exact
-/// integer square root of `remaining` scaled by a power of two: it never
-/// exceeds the true root and is less than one scaled unit below it. Two
-/// roundings separate the f64 form from the exact roots: the correctly
-/// rounded f64 square root (at most half an ulp of the root, under 2^-50
-/// here) and the f64 subtraction (at most half an ulp of a result under
-/// 4096, under 2^-41); together under 2^-40. So the integer bounds are used
-/// only when the exact bound is further than that (plus the square-root
-/// slack, in scaled units) from every integer boundary, which the remainder
-/// tests below check; every other input (out-of-range or subnormal values,
-/// near-boundary cases) takes the f64 form unchanged.
-fn ore_y_bounds(center_y: f64, remaining: f64, lowest_y: i32, highest_y: i32) -> (i32, i32) {
-    if let Some(bounds) = ore_y_bounds_int(center_y, remaining, lowest_y, highest_y) {
-        return bounds;
-    }
-    let half_span = remaining.sqrt();
-    let y_low = ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
-    let y_high = ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
-    (y_low, y_high)
-}
-
-/// Splits a normal f64 into `(negative, mantissa, exponent)` with
-/// `value = (-1)^sign * mantissa * 2^exponent` and `mantissa` a 53-bit integer.
-/// Subnormal and non-finite values return `None`.
-fn decompose_f64(value: f64) -> Option<(bool, u64, i32)> {
-    let bits = value.to_bits();
-    let field = (bits >> 52) & 0x7ff;
-    if field == 0 || field == 0x7ff {
-        return None;
-    }
-    let exponent = i32::try_from(field).ok()? - 1023 - 52;
-    let fraction = bits & ((1u64 << 52) - 1);
-    Some((bits >> 63 == 1, fraction | (1u64 << 52), exponent))
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "checked ranges before every conversion"
-)]
-fn ore_y_bounds_int(
-    center_y: f64,
-    remaining: f64,
-    lowest_y: i32,
-    highest_y: i32,
-) -> Option<(i32, i32)> {
-    if !center_y.is_finite() || center_y.abs() > 4096.0 || !(remaining > 0.0) || remaining > 64.0 {
-        return None;
-    }
-    // The exact root at scale 2^root_scale, from the integer square root of
-    // the scaled remaining value (which fits in u64 by the choice of k).
-    let (_, rem_mantissa, rem_exponent) = decompose_f64(remaining)?;
-    let mantissa_bits = 64 - rem_mantissa.leading_zeros();
-    let mut k = i32::try_from(63 - mantissa_bits).ok()?;
-    if (k - rem_exponent) % 2 != 0 {
-        k -= 1;
-    }
-    if k < rem_exponent {
-        return None;
-    }
-    let root_scale = (k - rem_exponent) / 2;
-    let scaled = rem_mantissa.checked_shl(u32::try_from(k).ok()?)?;
-    let root_scaled = u128::from(scaled.isqrt());
-    // The exact a = center_y - 0.5 at a common scale with the root.
-    let a = center_y - 0.5;
-    let mut scale = root_scale;
-    let (a_negative, a_magnitude) = if a == 0.0 {
-        (false, 0u128)
-    } else {
-        let (negative, mantissa, exponent) = decompose_f64(a)?;
-        let shift = exponent + scale;
-        let magnitude = if shift >= 0 {
-            u128::from(mantissa).checked_shl(u32::try_from(shift).ok()?)?
-        } else if mantissa.trailing_zeros() >= u32::try_from(-shift).ok()? {
-            u128::from(mantissa) >> u32::try_from(-shift).ok()?
-        } else {
-            scale = -exponent;
-            u128::from(mantissa)
-        };
-        (negative, magnitude)
-    };
-    if scale > 96 || scale < root_scale {
-        return None;
-    }
-    let a_common = i128::try_from(a_magnitude).ok()?;
-    let a_common = if a_negative { -a_common } else { a_common };
-    let root_common = root_scaled.checked_shl(u32::try_from(scale - root_scale).ok()?)?;
-    let root_common = i128::try_from(root_common).ok()?;
-    let modulus = 1i128.checked_shl(u32::try_from(scale).ok()?)?;
-    let margin = if scale >= 40 {
-        1i128.checked_shl(u32::try_from(scale - 40).ok()?)?
-    } else {
-        2
-    };
-    let slack = 1i128.checked_shl(u32::try_from(scale - root_scale).ok()?)?;
-    // Low bound: the exact value lies in (low_common - slack, low_common];
-    // use it only when that interval (widened by the margin) stays clear of
-    // every integer boundary.
-    let low_common = a_common - root_common;
-    let low_remainder = low_common & (modulus - 1);
-    if low_remainder <= slack + margin || low_remainder >= modulus - margin {
-        return None;
-    }
-    let low_raw = (low_common >> scale) + 1;
-    // High bound: the exact value lies in [high_common, high_common + slack).
-    let high_common = a_common + root_common;
-    let high_remainder = high_common & (modulus - 1);
-    if high_remainder <= margin || high_remainder >= modulus - slack - margin {
-        return None;
-    }
-    let high_raw = high_common >> scale;
-    let y_low = i32::try_from(low_raw).ok()?.max(lowest_y);
-    let y_high = i32::try_from(high_raw).ok()?.min(highest_y);
-    Some((y_low, y_high))
-}
-
 /// 26.4's `OreFeature.doPlace`: the spheres are culled with a per-step distance (stopping
 /// early), every column collects the covered Y range of all spheres first, and the columns are
 /// then visited by x, z, y. A matching target ends the target loop even when the air-exposure
@@ -893,8 +766,11 @@ fn do_place_ore_26_4(
                             if column_min_y[column] > widest_low
                                 || column_max_y[column] < widest_high
                             {
-                                let (y_low, y_high) =
-                                    ore_y_bounds(center_y, remaining, lowest_y, highest_y);
+                                let half_span = remaining.sqrt();
+                                let y_low =
+                                    ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
+                                let y_high =
+                                    ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
                                 if y_low <= y_high {
                                     column_min_y[column] = column_min_y[column].min(y_low);
                                     column_max_y[column] = column_max_y[column].max(y_high);
@@ -2097,130 +1973,6 @@ mod tests {
             });
         }
         assert!(placed_true >= 50, "placements that placed: {placed_true}");
-    }
-
-    /// The integer Y bounds agree with the f64 form over the reachable ranges:
-    /// centres built exactly as placement builds them (every configured ore
-    /// size, integer endpoints over the build heights, f32 steps), remainders
-    /// on a grid, at exact squares, a few ulps either side of the values that
-    /// put a bound on an integer, tiny and subnormal remainders, and random
-    /// bit patterns. The integer path must actually be taken for the generic
-    /// cases, not only the fallback.
-    #[test]
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
-    fn ore_y_bounds_match_the_f64_form_over_the_real_ranges() {
-        fn reference(center_y: f64, remaining: f64, lowest_y: i32, highest_y: i32) -> (i32, i32) {
-            let half_span = remaining.sqrt();
-            let y_low = ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
-            let y_high = ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
-            (y_low, y_high)
-        }
-        let clamps = [(-64, 319), (0, 255), (-64, -64), (37, 38)];
-        let mut checked_int = 0usize;
-        let mut checked = 0usize;
-        let mut check = |center_y: f64, remaining: f64| {
-            for &(lowest_y, highest_y) in &clamps {
-                assert_eq!(
-                    ore_y_bounds(center_y, remaining, lowest_y, highest_y),
-                    reference(center_y, remaining, lowest_y, highest_y),
-                    "center_y={center_y} remaining={remaining} clamps=({lowest_y}, {highest_y})"
-                );
-                if ore_y_bounds_int(center_y, remaining, lowest_y, highest_y).is_some() {
-                    checked_int += 1;
-                }
-                checked += 1;
-            }
-        };
-        // Reachable centres and a remainder grid.
-        let mut remainders: Vec<f64> = (1..=80).map(|j| f64::from(j) * 0.25).collect();
-        remainders.extend((1..=36).map(|k| {
-            let root = f64::from(k) / 8.0;
-            root * root
-        }));
-        remainders.extend([
-            2f64.powi(-40),
-            2f64.powi(-55),
-            2f64.powi(-70),
-            1e-300,
-            5e-324,
-            64.0,
-            20.25,
-        ]);
-        let mut origins: Vec<i32> = (-64..=320).step_by(29).collect();
-        origins.extend([-64, -63, -1, 0, 1, 319, 320]);
-        let mut centers: Vec<f64> = Vec::new();
-        for size in [2i32, 3, 4, 7, 8, 9, 10, 12, 14, 17, 20, 33, 64] {
-            for &origin_y in &origins {
-                for offset0 in -2..=0 {
-                    for offset1 in -2..=0 {
-                        for index in 0..size {
-                            let step = index as f32 / size as f32;
-                            let center_y = lerp(
-                                f64::from(step),
-                                f64::from(origin_y + offset0),
-                                f64::from(origin_y + offset1),
-                            );
-                            centers.push(center_y);
-                        }
-                    }
-                }
-            }
-        }
-        for &center_y in &centers {
-            for &remaining in &remainders {
-                check(center_y, remaining);
-            }
-        }
-        // Near-boundary remainders: the exact bound sits on an integer, with
-        // the remainder perturbed a few ulps either way.
-        for &center_y in centers.iter().step_by(977) {
-            let a = center_y - 0.5;
-            let fraction = a - a.floor();
-            for integer in -2..=10 {
-                let root = f64::from(integer) - fraction;
-                let base = root * root;
-                for delta in -3i64..=3 {
-                    let bits = (base.to_bits() as i64).saturating_add(delta);
-                    if bits > 0 {
-                        check(center_y, f64::from_bits(bits as u64));
-                    }
-                }
-                let neg_root = f64::from(integer) + fraction;
-                check(center_y, neg_root * neg_root);
-            }
-        }
-        // Random bit patterns over the whole normal range, with reachable
-        // centres from a splitmix64 stream.
-        let mut state = 0x1234_5678_9abc_def0u64;
-        let mut next = move || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            z ^ (z >> 31)
-        };
-        for _ in 0..50_000 {
-            let exponent_field = 950 + next() % 80;
-            let bits = (exponent_field << 52) | (next() & ((1u64 << 52) - 1));
-            let remaining = f64::from_bits(bits);
-            let origin_y = -512 + i32::try_from(next() % 2561).unwrap_or(0);
-            let step = f32::from_bits((next() % 0x3f80_0000) as u32);
-            let center_y = lerp(
-                f64::from(step),
-                f64::from(origin_y),
-                f64::from(origin_y + (next() % 5) as i32 - 2),
-            );
-            check(center_y, remaining);
-        }
-        assert!(checked > 1_000_000, "checked {checked}");
-        assert!(
-            checked_int > 100_000,
-            "integer path taken {checked_int} times"
-        );
     }
 
     /// A block match ignores the state's properties, as the old index comparison did.
