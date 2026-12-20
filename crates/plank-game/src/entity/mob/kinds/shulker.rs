@@ -831,7 +831,10 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
         on_peek_amount_change(cx);
     }
     // 26.4: a shulker attached to the bottom face cracks the brittle ice below it (its
-    // position is snapped, so the ordinary step-on pass never sees it).
+    // position is snapped, so the ordinary step-on pass never sees it). The face and the
+    // position are read after the attachment search, which may have changed either.
+    let face = shulker(cx).attach_face;
+    let block = cx.base().block_pos();
     if face == Direction::Down {
         let below = relative(block, Direction::Down);
         let state = cx.world.state(below);
@@ -1471,5 +1474,36 @@ mod tests {
                 .any(|event| matches!(event, EntityEvent::PlayerMove { .. })),
             "{events:?}"
         );
+    }
+
+    /// `Shulker.tick`: the brittle-ice step-on at the end reads the attach face and the block
+    /// position after the attachment search, so a face change in the same tick cracks the ice
+    /// below the new attachment.
+    #[test]
+    fn the_brittle_ice_step_reads_the_new_attachment() {
+        use plank_data::{GameVersion, game_data};
+
+        use crate::world::Direction;
+
+        game_data::with_version(GameVersion::V26_4, || {
+            let mut h = shulker_on_floor();
+            let brittle = plank_data::blocks::default_state("minecraft:brittle_ice").unwrap();
+            h.world.put(BlockPos::new(0, 63, 0), brittle);
+            // Attached to a wall that is not there: the search re-attaches it to the floor.
+            h.mob(|cx| {
+                super::data_mut(&mut cx.mob_mut().species)
+                    .unwrap()
+                    .attach_face = Direction::East;
+            });
+            h.mob(post_tick);
+            let face = h.mob(|cx| super::shulker(cx).attach_face);
+            assert_eq!(face, Direction::Down, "re-attached to the floor");
+            let state = h.world.state(BlockPos::new(0, 63, 0));
+            assert_eq!(
+                crate::blocks::families::state::get_int(state, "age"),
+                Some(1),
+                "the ice below the new attachment cracks"
+            );
+        });
     }
 }
