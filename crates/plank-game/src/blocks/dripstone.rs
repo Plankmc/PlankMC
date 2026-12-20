@@ -186,10 +186,10 @@ fn icicle_random_tick(
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
+    // Melting takes precedence over growth: the growth roll below is spent only past
+    // this branch, and only a piece that does not hang free is destroyed.
     if !is_icicle_start(world.as_dyn(), state, pos) && would_melt(world.as_dyn(), pos) {
-        if !is_stalagmite(state)
-            && (!is_tip(state, true) || is_air(world.state(relative(pos, Direction::Down))))
-        {
+        if hangs_free(world.as_dyn(), state, pos) {
             crate::blocks::falling::spawn_falling_stalactite(world, state, pos);
         } else {
             destroy_block(world, pos, true, None, UPDATE_LIMIT);
@@ -197,9 +197,18 @@ fn icicle_random_tick(
         return;
     }
     // `SpeleothemBlock.randomTick`.
-    if random.next_float() < GROWTH_CHANCE && is_stalactite_start(world.as_dyn(), state, pos) {
+    if random.next_float() >= GROWTH_CHANCE {
+        return;
+    }
+    if is_stalactite_start(world.as_dyn(), state, pos) {
         icicle_grow_if_possible(world, state, pos, random);
     }
+}
+
+/// Whether a melting piece hangs free enough to fall rather than be destroyed.
+fn hangs_free(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    !is_stalagmite(state)
+        && (!is_tip(state, true) || is_air(world.state(relative(pos, Direction::Down))))
 }
 
 /// `IcicleBlock.canGrow`: packed ice above, not melting, and a stalactite.
