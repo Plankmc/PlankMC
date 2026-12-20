@@ -7,9 +7,9 @@
 
 use plank_types::{Identifier, TextComponent};
 
-use crate::ids::play::clientbound as cb;
+use crate::ids::play::{clientbound as cb, serverbound as sb};
 use crate::types::{EncodedStackTemplate, VarInt};
-use crate::{Decode, Encode, Packet};
+use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 /// One statistic value of [`AwardStats`]: a `minecraft:stat_type` registry id, the id of the
 /// value in that type's registry, and the count.
@@ -193,6 +193,88 @@ pub struct UpdateAdvancements {
     pub show_advancements: bool,
 }
 
+/// `minecraft:select_advancements_tab`: the root tab the advancement screen should open on,
+/// or none when the selection was cleared (`ClientboundSelectAdvancementsTabPacket`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SELECT_ADVANCEMENTS_TAB)]
+pub struct SelectAdvancementsTab {
+    /// The selected root's id, absent for no tab.
+    pub tab: Option<Identifier>,
+}
+
+/// The action of [`SeenAdvancements`] (`ServerboundSeenAdvancementsPacket.Action`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeenAdvancementsAction {
+    /// A tab was opened (`OPENED_TAB`, 0): the tab id follows.
+    OpenedTab,
+    /// The screen was closed (`CLOSED_SCREEN`, 1): no tab follows.
+    ClosedScreen,
+}
+
+impl Encode for SeenAdvancementsAction {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(match self {
+            Self::OpenedTab => 0,
+            Self::ClosedScreen => 1,
+        })
+        .encode(out)
+    }
+}
+
+impl Decode for SeenAdvancementsAction {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(match VarInt::decode(input)?.0 {
+            0 => Self::OpenedTab,
+            1 => Self::ClosedScreen,
+            other => {
+                return Err(DecodeError::InvalidValue {
+                    what: "seen advancements action",
+                    value: other.into(),
+                });
+            }
+        })
+    }
+}
+
+/// `minecraft:seen_advancements`: the advancement screen opened on a tab or closed
+/// (`ServerboundSeenAdvancementsPacket`). The tab id follows only for a tab opened, with no
+/// presence byte.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = sb::SEEN_ADVANCEMENTS)]
+pub struct SeenAdvancements {
+    /// What the client did.
+    pub action: SeenAdvancementsAction,
+    /// The opened tab, for [`SeenAdvancementsAction::OpenedTab`].
+    pub tab: Option<Identifier>,
+}
+
+impl Encode for SeenAdvancements {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.action.encode(out)?;
+        if self.action == SeenAdvancementsAction::OpenedTab {
+            self.tab
+                .as_ref()
+                .ok_or(EncodeError::InvalidValue(
+                    "seen advancements tab missing for an opened tab",
+                ))?
+                .encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for SeenAdvancements {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let action = SeenAdvancementsAction::decode(input)?;
+        let tab = if action == SeenAdvancementsAction::OpenedTab {
+            Some(Identifier::decode(input)?)
+        } else {
+            None
+        };
+        Ok(Self { action, tab })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +397,48 @@ mod tests {
             show_advancements: true,
         };
         round_trip(&packet);
+    }
+
+    /// The seen-advancements action carries the tab id only when a tab was opened; the
+    /// selected-tab packet carries an optional id.
+    #[test]
+    fn seen_advancements_and_selected_tab_round_trip() {
+        round_trip(&SeenAdvancements {
+            action: SeenAdvancementsAction::OpenedTab,
+            tab: Some(id("story/root")),
+        });
+        let closed = SeenAdvancements {
+            action: SeenAdvancementsAction::ClosedScreen,
+            tab: None,
+        };
+        round_trip(&closed);
+        let mut bytes = Vec::new();
+        closed.encode(&mut bytes).unwrap();
+        assert_eq!(bytes, [1], "the action only, no presence byte");
+        round_trip(&SelectAdvancementsTab {
+            tab: Some(id("story/root")),
+        });
+        round_trip(&SelectAdvancementsTab { tab: None });
+    }
+
+    #[test]
+    fn select_advancements_tab_nullable_round_trip() {
+        let some = SelectAdvancementsTab {
+            tab: Some(id("story/root")),
+        };
+        let mut bytes = Vec::new();
+        some.encode(&mut bytes).unwrap();
+        assert_eq!(bytes[0], 1);
+        assert_eq!(decode_exact::<SelectAdvancementsTab>(&bytes).unwrap(), some);
+        let none = SelectAdvancementsTab { tab: None };
+        let mut bytes = Vec::new();
+        none.encode(&mut bytes).unwrap();
+        assert_eq!(bytes, [0]);
+        assert_eq!(decode_exact::<SelectAdvancementsTab>(&bytes).unwrap(), none);
+        assert_eq!(
+            crate::encode_packet(&some).unwrap()[0],
+            u8::try_from(cb::SELECT_ADVANCEMENTS_TAB).unwrap()
+        );
     }
 
     #[test]

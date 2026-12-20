@@ -461,6 +461,7 @@ fn fall_on_table() {
             distance: 12.5,
             multiplier: 2.0,
             kind: "minecraft:stalagmite",
+            called: true,
         }
     );
     let down = state_with(
@@ -479,6 +480,7 @@ fn fall_on_table() {
             distance: 12.5,
             multiplier: 2.0,
             kind: "minecraft:stalagmite",
+            called: true,
         }
     );
     let icicle_down = state_with(
@@ -493,13 +495,17 @@ fn fall_on_table() {
             .iter()
             .any(|e| matches!(e, EntityEvent::EntityEvent { id: 2, event: 54 }))
     );
-    // A sneaking player lands on slime as on any block.
+    // A sneaking player on slime suppresses the bounce and `fallOn` calls no fall damage
+    // at all (both 26.3 and 26.4): multiplier 0, and the fall is not counted either.
     let mut sneaking = crate::world::PlayerFacts::standing(3, Vec3::new(0.5, 1.0, 0.5));
     sneaking.sneaking = true;
     world.add_player(sneaking);
     let slime = st("minecraft:slime_block");
+    let sneaked = fall_on(&mut world, slime, pos, EntityRef::Player(3), 10.0);
+    assert_eq!(sneaked.multiplier, 0.0);
     assert_eq!(
-        fall_on(&mut world, slime, pos, EntityRef::Player(3), 10.0),
-        FallDamage::plain(10.0)
+        crate::living::tick::fall_damage(&sneaked, 3.0, 1.0),
+        0,
+        "no fall damage is called for a sneaking landing on slime"
     );
 }

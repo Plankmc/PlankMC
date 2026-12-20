@@ -37,7 +37,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{State, decode_exact};
-use plank_testkit::client::JoinTrace;
+use plank_testkit::client::{JoinTrace, SystemMessage, decode};
 use plank_testkit::inventory_cases::{
     Options, Report, STONE_FLOOR, Script, Server, assert_rows, blind, rows, side_by_side,
 };
@@ -557,4 +557,121 @@ fn advancement_triggers() {
         },
     );
     assert_rows("advancement_triggers", &rows(&paper, &plank), &[]);
+}
+
+/// The update packets Alpha received since `from`.
+fn updates_since(trace: &JoinTrace, from: usize) -> Vec<UpdateAdvancements> {
+    trace
+        .play_since_name(from, "minecraft:update_advancements")
+        .filter_map(|packet| decode::<UpdateAdvancements>(packet).ok())
+        .collect()
+}
+
+/// The system chat lines Alpha received since `from`.
+fn chats_since(trace: &JoinTrace, from: usize) -> Vec<String> {
+    trace
+        .packets
+        .iter()
+        .skip(from)
+        .filter(|packet| packet.state == State::Play)
+        .filter(|packet| packet.name_for(trace.version) == "minecraft:system_chat")
+        .filter_map(|packet| SystemMessage::from_body(&packet.body).ok())
+        .map(|message| format!("chat {:?}", message.component))
+        .collect()
+}
+
+/// `/advancement` command rows: the toast flag of a mass grant, a grant of a done
+/// advancement, and the progress entries of newly visible advancements.
+async fn command_scenarios(s: &mut Script<'_>) -> Result<()> {
+    s.join("Alpha").await?;
+    s.quietly("advancement revoke Alpha everything").await?;
+
+    // `grant ... everything` is silent: the mass update carries no toasts.
+    let from = s.session("Alpha")?.mark();
+    s.quietly("advancement grant Alpha everything").await?;
+    let toasts = {
+        let trace = s.session("Alpha")?.trace();
+        updates_since(trace, from)
+            .iter()
+            .map(|update| update.show_advancements.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    s.put("command: grant everything update toasts", toasts);
+
+    // A grant of an advancement already done fails and changes nothing.
+    s.quietly("advancement grant Alpha only minecraft:adventure/kill_a_mob minecraft:zombie")
+        .await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("advancement grant Alpha only minecraft:adventure/kill_a_mob")
+        .await?;
+    let value = {
+        let trace = s.session("Alpha")?.trace();
+        format!(
+            "updates {} | {}",
+            updates_since(trace, from).len(),
+            chats_since(trace, from).join(" | ")
+        )
+    };
+    s.put("command: already-done grant", value);
+
+    // A newly visible advancement gets its (empty) progress entry in the same packet.
+    s.quietly("advancement revoke Alpha everything").await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("advancement grant Alpha only minecraft:story/root")
+        .await?;
+    let value = {
+        let trace = s.session("Alpha")?.trace();
+        let updates = updates_since(trace, from);
+        let added: usize = updates.iter().map(|update| update.added.len()).sum();
+        let progress: usize = updates.iter().map(|update| update.progress.len()).sum();
+        let mut missing: Vec<String> = updates
+            .iter()
+            .flat_map(|update| {
+                update
+                    .added
+                    .iter()
+                    .filter(|added| !update.progress.iter().any(|entry| entry.id == added.id))
+                    .map(|added| added.id.to_string())
+            })
+            .collect();
+        missing.sort();
+        format!(
+            "added {added} progress {progress} missing [{}]",
+            missing.join(", ")
+        )
+    };
+    s.put("command: visibility progress", value);
+    Ok(())
+}
+
+async fn commands_report(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"], OPTIONS)
+        .unwrap()
+        .with_quiet(QUIET);
+    command_scenarios(&mut s)
+        .await
+        .unwrap_or_else(|e| panic!("advancement commands script failed: {e:#}"));
+    s.finish().await.unwrap()
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn advancement_commands() {
+    log_to_stdout();
+    let (paper, plank) = side_by_side(
+        |started| {
+            let world = tempfile::tempdir().unwrap();
+            let server = Server::paper(&world.path().join("new")).unwrap();
+            started.now();
+            server.prepare().unwrap();
+            runtime().block_on(commands_report(&server))
+        },
+        || {
+            let server = Server::plank_new().unwrap();
+            server.prepare().unwrap();
+            runtime().block_on(commands_report(&server))
+        },
+    );
+    assert_rows("advancement_commands", &rows(&paper, &plank), &[]);
 }

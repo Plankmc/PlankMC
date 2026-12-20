@@ -21,7 +21,8 @@ use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnab
 use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::play::{
     AddEntity, BlockUpdate, ChunksBiomes, ClickType, InteractionHand, LevelChunkWithLight, Login,
-    OpenScreen, PlayerPosition, Respawn, SetEntityLink, SetHealth, SetPassengers, UseItem,
+    OpenScreen, PlayerPosition, Respawn, SetEntityLink, SetHealth, SetPassengers,
+    UpdateAdvancements, UseItem,
 };
 use plank_protocol::types::{VarInt, direction};
 use plank_testkit::client::{
@@ -6520,4 +6521,139 @@ fn fillbiome_restart_26_4() {
 #[ignore = "differential: needs Docker (an in-process Plank)"]
 fn fillbiome_restart_26_4_test() {
     fillbiome_restart_26_4();
+}
+
+// =============================================================================================
+// /advancement commands
+// =============================================================================================
+
+/// Runs `command` over RCON and reads the session until it is quiet.
+async fn rcon_command(rcon: &mut Rcon, session: &mut Session, command: &str) -> anyhow::Result<()> {
+    rcon.command(command)?;
+    session
+        .pump_until_quiet(Duration::from_millis(300), Duration::from_secs(8))
+        .await?;
+    Ok(())
+}
+
+/// The system chat lines `trace` received since `from`.
+fn system_chats_since(trace: &JoinTrace, from: usize) -> Vec<String> {
+    trace
+        .packets
+        .iter()
+        .skip(from)
+        .filter(|packet| packet.state == State::Play)
+        .filter(|packet| packet.name_for(trace.version) == "minecraft:system_chat")
+        .filter_map(|packet| SystemMessage::from_body(&packet.body).ok())
+        .map(|message| format!("chat {:?}", message.component))
+        .collect()
+}
+
+/// The `/advancement` command rows of one 26.4 server: grant everything's toast flag, a
+/// grant of a done advancement, and the progress entries of newly visible advancements.
+async fn advancement_command_rows(
+    addr: SocketAddr,
+    rcon: &mut Rcon,
+) -> anyhow::Result<Vec<(String, String)>> {
+    let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    let mut session = Session::join_login(addr, "Adv264", &login).await?;
+    session.wait_ready().await?;
+    let mut rows: Vec<(String, String)> = Vec::new();
+    rcon_command(rcon, &mut session, "advancement revoke Adv264 everything").await?;
+
+    // `grant ... everything` is silent: the mass update carries no toasts.
+    let from = session.mark();
+    rcon_command(rcon, &mut session, "advancement grant Adv264 everything").await?;
+    let toasts = {
+        let trace = session.trace();
+        trace
+            .play_since_name(from, "minecraft:update_advancements")
+            .filter_map(|packet| decode::<UpdateAdvancements>(packet).ok())
+            .map(|update| update.show_advancements.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    rows.push(("command: grant everything update toasts".to_owned(), toasts));
+
+    // A grant of an advancement already done fails and changes nothing.
+    rcon_command(
+        rcon,
+        &mut session,
+        "advancement grant Adv264 only minecraft:adventure/kill_a_mob minecraft:zombie",
+    )
+    .await?;
+    let from = session.mark();
+    rcon_command(
+        rcon,
+        &mut session,
+        "advancement grant Adv264 only minecraft:adventure/kill_a_mob",
+    )
+    .await?;
+    let value = {
+        let trace = session.trace();
+        let updates = trace
+            .play_since_name(from, "minecraft:update_advancements")
+            .filter_map(|packet| decode::<UpdateAdvancements>(packet).ok())
+            .count();
+        format!(
+            "updates {updates} | {}",
+            system_chats_since(trace, from).join(" | ")
+        )
+    };
+    rows.push(("command: already-done grant".to_owned(), value));
+
+    // A newly visible advancement gets its (empty) progress entry in the same packet.
+    rcon_command(rcon, &mut session, "advancement revoke Adv264 everything").await?;
+    let from = session.mark();
+    rcon_command(
+        rcon,
+        &mut session,
+        "advancement grant Adv264 only minecraft:story/root",
+    )
+    .await?;
+    let value = {
+        let trace = session.trace();
+        let updates: Vec<UpdateAdvancements> = trace
+            .play_since_name(from, "minecraft:update_advancements")
+            .filter_map(|packet| decode::<UpdateAdvancements>(packet).ok())
+            .collect();
+        let added: usize = updates.iter().map(|update| update.added.len()).sum();
+        let progress: usize = updates.iter().map(|update| update.progress.len()).sum();
+        let mut missing: Vec<String> = updates
+            .iter()
+            .flat_map(|update| {
+                update
+                    .added
+                    .iter()
+                    .filter(|added| !update.progress.iter().any(|entry| entry.id == added.id))
+                    .map(|added| added.id.to_string())
+            })
+            .collect();
+        missing.sort();
+        format!(
+            "added {added} progress {progress} missing [{}]",
+            missing.join(", ")
+        )
+    };
+    rows.push(("command: visibility progress".to_owned(), value));
+    let _ = session.disconnect().await;
+    Ok(rows)
+}
+
+/// The `/advancement` command rows (grant everything, already-done grant, visibility
+/// progress) of a throwaway Paper 26.4 and Plank 26.4 are equal.
+#[test]
+fn advancement_commands_match_paper_26_4() {
+    let (paper, mut paper_rcon) = start_paper_26_4(2);
+    let (plank, mut plank_rcon) = start_plank_26_4(2);
+    let paper_rows = runtime()
+        .block_on(advancement_command_rows(paper.addr(), &mut paper_rcon))
+        .expect("Paper 26.4 advancement commands");
+    let plank_rows = runtime()
+        .block_on(advancement_command_rows(
+            plank.local_addr(),
+            &mut plank_rcon,
+        ))
+        .expect("Plank 26.4 advancement commands");
+    assert_eq!(paper_rows, plank_rows);
 }

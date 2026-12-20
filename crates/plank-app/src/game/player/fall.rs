@@ -10,8 +10,8 @@
 //! impact position (a wind charge's explosion, the mace's smash), a landing counts at most
 //! `impact.y − y` of the fall the block's `fall_on` asked for; landing at or above the impact
 //! resets the context, below it only once the grace is spent; any fall damage resets it. Each
-//! accepted move that ends on the ground then tries the reset (`tryResetCurrentImpulseContext`:
-//! only once the grace is 0).
+//! accepted move that ends on the ground, in liquid, on a climbable, gliding or spinning
+//! then tries the reset (`tryResetCurrentImpulseContext`: only once the grace is 0).
 //!
 //! A landing whose calculated damage is above 0 hurts first; a hurt that went through pays
 //! the impulse reset, the small or big fall sound and the block's fall sound (volume × 0.5,
@@ -74,7 +74,9 @@ impl ServerState {
             if moved_upwards && let Some(player) = self.players.get_mut(&connection) {
                 player.living_mut().fall_distance = 0.0;
             }
-            if on_ground {
+            // `tryResetCurrentImpulseContext` after the move: on the ground, landed in
+            // liquid, on a climbable, a spectator, gliding or spinning (26.4).
+            if on_ground || self.impulse_reset_move(connection, to) {
                 self.try_reset_impulse(connection);
             }
         }
@@ -158,7 +160,26 @@ impl ServerState {
         }
     }
 
-    /// `tryResetCurrentImpulseContext` after a move on the ground (B29): the context resets
+    /// Whether the move ending at `to` tries the impulse reset beyond the on-ground
+    /// case: spinning, gliding, a spectator, landed in liquid (the server motion
+    /// settled under 1e-5 while in a liquid), or on a climbable block.
+    fn impulse_reset_move(&mut self, connection: ConnectionId, to: Vec3) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return false;
+        };
+        if player.living.spin_attack_ticks > 0 || player.living.fall_flying || player.is_spectator()
+        {
+            return true;
+        }
+        let entity_id = player.entity_id();
+        let motion_y = player.vitals().body.motion.y;
+        let mut world = self.level_blocks();
+        let heights = fluid::update_fluid_state(&mut world, EntityRef::Player(entity_id));
+        (motion_y < f64::from(1.0e-5_f32) && (heights.in_water || heights.in_lava))
+            || plank_game::living::travel::on_climbable(world.as_dyn(), to)
+    }
+
+    /// `tryResetCurrentImpulseContext` after a qualifying move (B29): the context resets
     /// once its grace is 0.
     fn try_reset_impulse(&mut self, connection: ConnectionId) {
         if let Some(player) = self.players.get_mut(&connection) {
@@ -204,10 +225,18 @@ impl ServerState {
                 })
         };
         let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+        // `onClimbable` at the move's end, before the ground branch of
+        // `checkMovementStatistics` (the exhaustion branch), and the player's own
+        // climbable state for the statistic branch.
+        let climbable = {
+            let world = self.level_blocks();
+            plank_game::living::travel::on_climbable(world.as_dyn(), to)
+        };
         let kind = MoveKind {
             swimming,
             eyes_in_water,
             in_water,
+            climbable,
             on_ground,
             sprinting,
             flying,
@@ -270,10 +299,17 @@ impl ServerState {
             if !world.is_loaded(tick::block_containing(own.feet)) {
                 return (None, Vec::new());
             }
-            let heights = fluid::update_fluid_state(world, EntityRef::Player(entity_id));
-            let in_water = heights.in_water;
-            // 26.4: lava halves the fall while the player is in it (water is 0).
-            let fall_multiplier = if heights.in_lava {
+            // The fluid state of the last living tick's update, never a fresh scan at
+            // the move's end: 26.3's water test is `wasTouchingWater` and its lava
+            // halving is that tick's; 26.4's multiplier reads the trackers' heights
+            // from that update (water touched on the way already zeroed it above).
+            let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+            let in_water = if version_26_4 {
+                body.fluid_heights.in_water
+            } else {
+                body.was_touching_water
+            };
+            let fall_multiplier = if version_26_4 && body.fluid_heights.lava > 0.0 {
                 fall_multiplier.min(0.5)
             } else {
                 fall_multiplier

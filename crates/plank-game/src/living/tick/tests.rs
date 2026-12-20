@@ -505,12 +505,40 @@ fn fall_damage_per_s13() {
     assert_eq!(fall_sound(5), "minecraft:entity.player.big_fall");
 }
 
+/// The fall distance accumulates each downward delta as a float in 26.3 but as the double
+/// itself in 26.4: twenty 0.1-block steps sum to slightly more than 2.0 through the float
+/// cast and to 2.0 (within double addition error) without it.
+#[test]
+fn fall_distance_accumulation_precision_by_version() {
+    use plank_data::GameVersion;
+
+    for (version, over_two) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+        plank_data::game_data::with_version(version, || {
+            let mut distance = 0.0;
+            for _ in 0..20 {
+                let FallCheck::Falling(next) = check_fall(distance, -0.1, false, false, false, 1.0)
+                else {
+                    panic!("no landing in the air");
+                };
+                distance = next;
+            }
+            assert_eq!(
+                distance > 2.000_000_02,
+                over_two,
+                "{version:?}: distance {distance}"
+            );
+            assert!(distance < 2.000_000_1, "{version:?}: distance {distance}");
+        });
+    }
+}
+
 #[test]
 fn fall_on_multipliers() {
     let at = |distance: f64, multiplier: f32| FallDamage {
         distance,
         multiplier,
         kind: "minecraft:fall",
+        called: true,
     };
     // Hay and honey: × 0.2 damage (10 → 1, 23.5 → 4).
     assert_eq!(fall_damage(&at(10.0, 0.2), 3.0, 1.0), 1);
@@ -562,6 +590,12 @@ fn movement_exhaustion_per_move() {
         ..sprint
     };
     assert_eq!(super::movement_exhaustion(delta, flying), 0.0);
+    // On a climbable the ground branch never runs: no sprint exhaustion.
+    let climbable = MoveKind {
+        climbable: true,
+        ..sprint
+    };
+    assert_eq!(super::movement_exhaustion(delta, climbable), 0.0);
     assert_eq!(jump_exhaustion(false), 0.05);
     assert_eq!(jump_exhaustion(true), 0.2);
 }

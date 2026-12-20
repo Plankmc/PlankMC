@@ -210,7 +210,7 @@ fn award_take_and_ghost_bodies_match_paper() {
     game.tick();
     game.take();
     let player = game.state.players.get_mut(&ALEX).unwrap();
-    assert_eq!(super::award(player, &[recipe("stick")]), 1);
+    assert_eq!(super::award(player, &[recipe("stick")], true), 1);
     let packets = game.take();
     let add = packets
         .iter()
@@ -278,7 +278,7 @@ fn a_taken_recipe_is_not_unlocked_again() {
     let mut game = Game::new();
     game.tick();
     let player = game.state.players.get_mut(&ALEX).unwrap();
-    super::award(player, &[recipe("oak_planks")]);
+    super::award(player, &[recipe("oak_planks")], true);
     super::take(player, &[recipe("oak_planks"), recipe("crafting_table")]);
     game.take();
     // The recipes' unlock advancements are done: neither a log (`has_logs`) nor the later
@@ -309,7 +309,7 @@ fn a_taken_recipe_is_not_unlocked_again() {
     assert!(!adds.is_empty());
     // `/recipe give` still works.
     let player = game.state.players.get_mut(&ALEX).unwrap();
-    assert_eq!(super::award(player, &[recipe("oak_planks")]), 1);
+    assert_eq!(super::award(player, &[recipe("oak_planks")], true), 1);
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn place_recipe_is_dropped_from_the_20th_packet_in_4_seconds() {
     let mut game = Game::new();
     game.tick();
     let player = game.state.players.get_mut(&ALEX).unwrap();
-    super::award(player, &[recipe("stick")]);
+    super::award(player, &[recipe("stick")], true);
     game.take();
     for _ in 0..25 {
         game.packet(play::Serverbound::PlaceRecipe(PlaceRecipe {

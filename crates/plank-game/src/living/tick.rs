@@ -70,6 +70,9 @@ pub struct PlayerBody {
     pub is_in_powder_snow: bool,
     /// `wasTouchingWater` (the fluid pass keeps it).
     pub was_touching_water: bool,
+    /// The heights of the last fluid update (the trackers 26.4's fall multiplier and
+    /// 26.3's water state read between living ticks).
+    pub fluid_heights: crate::entity::physics::fluid::FluidHeights,
     /// `stuckSpeedMultiplier` (cobweb, powder snow, sweet berry bush; zero when free).
     pub stuck_speed: Vec3,
     /// `tickCount` (advanced by the entity phase, [`common_tick_body`]).
@@ -124,6 +127,7 @@ impl PlayerBody {
             was_in_powder_snow: false,
             is_in_powder_snow: false,
             was_touching_water: false,
+            fluid_heights: crate::entity::physics::fluid::FluidHeights::default(),
             stuck_speed: Vec3::ZERO,
             tick_count: 0,
             motion: resting_motion(),
@@ -681,6 +685,7 @@ fn contact_body(
     contact.in_powder_snow = body.is_in_powder_snow;
     contact.stuck_speed_multiplier = body.stuck_speed;
     contact.in_water = body.was_touching_water;
+    contact.fluid_heights = body.fluid_heights;
     contact.alive = !state.is_dead_or_dying();
     contact.no_physics = input.game_mode == GameMode::Spectator;
     contact.can_freeze = can_freeze(input.game_mode, equipment);
@@ -703,6 +708,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     body.stuck_speed = contact.stuck_speed_multiplier;
     body.was_touching_water = contact.in_water;
     body.extinguish_sound_cooldown = contact.extinguish_sound_cooldown;
+    body.fluid_heights = contact.fluid_heights;
 }
 
 /// Runs the damage pipeline for an environmental hurt and records it.
@@ -1297,9 +1303,10 @@ pub enum FallCheck {
 }
 
 /// `Entity.checkFallDamage(y, onGround)` for the client's move: out of water a downward
-/// `delta_y` adds to the distance (as a float) — the landing move's own delta included (S13)
-/// — then a landing with a positive distance asks for `fall_on`. Water, flying, slow falling
-/// and levitation reset the distance (`reset`).
+/// `delta_y` adds to the distance — the landing move's own delta included (S13) — then a
+/// landing with a positive distance asks for `fall_on`. Water, flying, slow falling
+/// and levitation reset the distance (`reset`). 26.3 subtracts the movement as a float
+/// (`fallDistance -= (float) ya`); 26.4 subtracts the double itself.
 pub fn check_fall(
     distance: f64,
     delta_y: f64,
@@ -1313,12 +1320,16 @@ pub fn check_fall(
     }
     let mut distance = distance;
     if delta_y < 0.0 {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla subtracts the movement as a float"
-        )]
-        let fallen = delta_y as f32;
-        distance -= f64::from(fallen);
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            distance -= delta_y;
+        } else {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "26.3 subtracts the movement as a float"
+            )]
+            let fallen = delta_y as f32;
+            distance -= f64::from(fallen);
+        }
     }
     // 26.4 `updateFallDistanceAndCheckFallDamage`: the multiplier of the fluids touched
     // while moving (0 for water, 1 otherwise here).
@@ -1337,6 +1348,9 @@ pub fn check_fall(
 /// `LivingEntity.calculateFallDamage`: `floor((distance + 1e-6 − safe_fall_distance) × multiplier ×
 /// fall_damage_multiplier)` (S13: 23.5 onto stone is 20), 0 at or below the safe distance.
 pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multiplier: f64) -> i32 {
+    if !fall.called {
+        return 0;
+    }
     // `calculateFallPower`: a 1e-6 epsilon, so a 4-block fall that sums to 3.9999999 still hurts.
     let over = fall.distance + 1.0E-6 - safe_fall_distance;
     if over <= 0.0 {
@@ -1365,6 +1379,11 @@ pub fn cause_player_fall(
     fall: &mut FallDamage,
     feet_y: f64,
 ) -> (i32, bool) {
+    // A `fallOn` that called nothing (sneaking on slime, powder snow): no statistic,
+    // no impulse cap or reset, no hurt.
+    if !fall.called {
+        return (0, false);
+    }
     if ctx.abilities().may_fly {
         return (0, false);
     }
@@ -1512,6 +1531,8 @@ pub struct MoveKind {
     pub eyes_in_water: bool,
     /// The box touches water.
     pub in_water: bool,
+    /// On a climbable block (`onClimbable`): only the climb statistic, no exhaustion.
+    pub climbable: bool,
     /// On the ground.
     pub on_ground: bool,
     /// Sprinting.
@@ -1608,18 +1629,19 @@ pub fn riding_stat(vehicle_type: &str, delta: Vec3) -> Option<(&'static str, i32
 }
 
 /// Movement exhaustion per accepted move (`ServerPlayer.checkMovementStatistics`, the
-/// distance rounded to whole centimetres): swimming and under water 0.01 per metre of the
-/// whole move, walking in water 0.01 per metre laterally, sprinting on the ground 0.1 per metre
+/// distance rounded to whole centimetres), in its branch order: swimming and under water
+/// 0.01 per metre of the whole move, walking in water 0.01 per metre laterally, on a
+/// climbable nothing (only the climb statistic), sprinting on the ground 0.1 per metre
 /// laterally; nothing else (walking, flying, falling).
 pub fn movement_exhaustion(delta: Vec3, kind: MoveKind) -> f32 {
     let full = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
     let lateral = (delta.x * delta.x + delta.z * delta.z).sqrt();
-    let (per_cm, cm) = if kind.flying {
-        (0.0, 0)
-    } else if kind.swimming || kind.eyes_in_water {
+    let (per_cm, cm) = if kind.swimming || kind.eyes_in_water {
         (0.01, centimetres(full))
     } else if kind.in_water {
         (0.01, centimetres(lateral))
+    } else if kind.climbable || kind.flying {
+        (0.0, 0)
     } else if kind.on_ground && kind.sprinting {
         (0.1, centimetres(lateral))
     } else {

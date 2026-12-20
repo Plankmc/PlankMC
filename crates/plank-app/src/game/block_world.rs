@@ -1025,7 +1025,7 @@ fn player_snapshot(
                     creative_flying: game_mode == plank_types::GameMode::Creative
                         && player.is_flying(),
                     spectator: player.is_spectator(),
-                    on_ground: player.on_ground(),
+                    on_ground: player.facts_on_ground(),
                     in_powder_snow: player.vitals().body.is_in_powder_snow,
                     vehicle: player.vehicle(),
                     // M11a: what the mobs' AI reads of a player.
@@ -1111,7 +1111,7 @@ pub(crate) fn player_snapshot_full(
                 sneaking: crouching,
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
-                on_ground: player.on_ground(),
+                on_ground: player.facts_on_ground(),
                 in_powder_snow: player.vitals().body.is_in_powder_snow,
                 vehicle: player.vehicle(),
                 // M11a: what the mobs' AI reads of a player.

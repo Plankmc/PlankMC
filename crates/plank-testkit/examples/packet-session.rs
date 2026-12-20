@@ -29,7 +29,7 @@ mod session {
     use anyhow::{Context, Result, bail, ensure};
     use plank_data::GameVersion;
     use plank_protocol::State;
-    use plank_protocol::packets::play::block::{InteractionHand, UseItemOn};
+    use plank_protocol::packets::play::block::{InteractionHand, UseItem, UseItemOn};
     use plank_protocol::packets::play::chat::{Chat, LastSeenUpdate};
     use plank_protocol::packets::play::combat::Interact;
     use plank_protocol::packets::play::entity::AddEntity;
@@ -129,7 +129,7 @@ mod session {
         "tick step 5",
         "tick unfreeze",
         "dialog show @s minecraft:server_links",
-        "transfer example.org 25565 Nobody",
+        "transfer example.org 25565 Visitor",
         "kick Nobody",
         "rotate @s 90 10",
         "tp @s ~ ~5 ~",
@@ -175,6 +175,8 @@ mod session {
         "container_set_slot",
         "block_update",
         "block_entity_data",
+        "open_book",
+        "transfer",
         "respawn",
         "player_combat_kill",
         "system_chat",
@@ -255,6 +257,38 @@ mod session {
         // Out of the way of the walk that follows.
         operator.send_command("setblock ~2 ~ ~ air").await?;
         operator.pump_for(STEP).await
+    }
+
+    /// Puts a written book in the main hand and uses it: the server answers with
+    /// `open_book` (the packet a real client gets for a written book).
+    async fn book(operator: &mut Session) -> Result<()> {
+        operator
+            .send_command(
+                "item replace entity @s weapon.mainhand with \
+                 minecraft:written_book[minecraft:written_book_content=\
+                 {title:\"Tome\",author:\"Oracle\",pages:[\"Hello\"]}]",
+            )
+            .await?;
+        operator.pump_for(STEP).await?;
+        let mark = operator.mark();
+        operator
+            .send(&UseItem {
+                hand: InteractionHand::MainHand,
+                sequence: VarInt(1),
+                yaw: 0.0,
+                pitch: 0.0,
+            })
+            .await?;
+        operator.pump_for(Duration::from_millis(500)).await?;
+        ensure!(
+            operator
+                .trace()
+                .play_since_name(mark, "minecraft:open_book")
+                .next()
+                .is_some(),
+            "using a written book sent no open_book"
+        );
+        Ok(())
     }
 
     /// The last entity of `name` announced since `mark`.
@@ -494,6 +528,9 @@ mod session {
             fight(&mut operator, &mut visitor)
                 .await
                 .context("fighting")?;
+            book(&mut operator)
+                .await
+                .context("opening a written book")?;
             let mut step = async |command: &str| -> Result<()> {
                 operator.send_command(command).await?;
                 operator.pump_for(STEP).await?;

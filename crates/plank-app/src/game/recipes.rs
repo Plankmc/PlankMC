@@ -391,7 +391,7 @@ pub(crate) fn send_initial_book(player: &mut Player) {
 /// `ServerPlayer.awardRecipes`: the unknown, non-special recipes become known and
 /// highlighted, and one `recipe_book_add` lists their displays (notification when the recipe
 /// shows one). Returns the number of display entries sent.
-pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
+pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx], announce: bool) -> usize {
     let m = manager();
     let added = player.recipes().ctx.lock().book.add(m, recipes);
     let count = send_added(player, &added);
@@ -400,7 +400,7 @@ pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
             super::advancements::trigger(
                 player,
                 None,
-                true,
+                announce,
                 super::advancements::TriggerEvent::RecipeUnlocked(recipe),
             );
         }

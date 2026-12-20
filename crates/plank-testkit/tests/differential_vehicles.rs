@@ -25,11 +25,403 @@
     clippy::cast_precision_loss
 )]
 
-use anyhow::{Context, Result};
-use plank_protocol::packets::play::input_flags;
-use plank_testkit::tick_cases::RenderExtras;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Instant;
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask, shape_only};
+/// The settled position of the tagged vehicle (`Pos` of `@e[tag=m,...]`).
+async fn vehicle_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
+    let answer = lab
+        .cmd(&format!("execute at @a[name=Alpha] run data get entity @e[tag={tag},sort=nearest,distance=..60,limit=1] Pos"))
+        .await
+        .context("vehicle_pos cmd")?;
+    answer_pos(&answer).with_context(|| format!("the vehicle position: {answer:?}"))
+}
+
+/// Rides the tagged vehicle `steps` packets of `step` blocks along +x, one packet per
+/// tick, and requires the vehicle to actually travel and no correction to be sent.
+#[allow(clippy::too_many_arguments, reason = "one ride scenario's inputs")]
+async fn ride_long(
+    lab: &mut Lab<'_>,
+    label: &str,
+    at: [f64; 3],
+    nbt: &str,
+    step: f64,
+    steps: u32,
+    on_ground: bool,
+    settle: u32,
+    track_y: bool,
+) -> Result<()> {
+    let version = lab.s.version();
+    let tag = format!("rt_{label}");
+    let nbt = nbt.replace("[\"m\"]", &format!("[\"{tag}\"]"));
+    lab.cmd("tp Alpha 0.5 -60 0.5 0 0")
+        .await
+        .with_context(|| format!("{label}: tp back"))?;
+    lab.steps("rider back at the lane", 3)
+        .await
+        .with_context(|| format!("{label}: rider back"))?;
+    let vehicle = lab
+        .summon(&format!("ride_{label}"), label, at, &nbt)
+        .await
+        .with_context(|| format!("{label}: summon"))?;
+    lab.steps("settle vehicle", settle)
+        .await
+        .with_context(|| format!("{label}: settle vehicle"))?;
+    let mount_from = lab.s.records().len();
+    lab.interact("mount vehicle", &vehicle)
+        .await
+        .with_context(|| format!("{label}: mount interact"))?;
+    lab.steps("mounted vehicle", 2)
+        .await
+        .with_context(|| format!("{label}: mounted vehicle"))?;
+    let passenger_lines: Vec<String> = (mount_from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.contains("passenger"))
+        .collect();
+    let mut start = vehicle_pos(lab, &tag).await?;
+    let from = lab.s.records().len();
+    let mark = lab.s.session(ALPHA)?.mark();
+    let mut first_pos: Option<[f64; 3]> = None;
+    for i in 1..=steps {
+        move_vehicle(
+            lab,
+            &format!("ride {i}"),
+            [start[0] + step * f64::from(i), start[1], start[2]],
+            on_ground,
+        )
+        .await
+        .with_context(|| format!("{label}: ride packet {i}"))?;
+        if i == 1 {
+            first_pos = Some(vehicle_pos(lab, &tag).await?);
+            // Mounted evidence: the passenger sync, or (on 26.4, where the sync
+            // packet renders under a shifted id) the first packet moving the vehicle.
+            let moved = first_pos.is_some_and(|p| p[0] > start[0] + step * 0.5);
+            anyhow::ensure!(
+                passenger_lines.iter().any(|l| l.contains("@Alpha")) || moved,
+                "{label}: not mounted after interact: passenger lines {passenger_lines:?}, boat at {start:?}, after packet 1 {first_pos:?}"
+            );
+        }
+        if track_y {
+            // The boat sinks slowly toward its floating depth; aim each packet at
+            // the depth it has now so the replay residual stays small. The read's
+            // own tick is the tick between packets (an extra step would let the
+            // submerged-boat ejection counter reach its limit mid-ride).
+            start[1] = vehicle_pos(lab, &tag).await?[1];
+        } else {
+            lab.steps(&format!("ride tick {i}"), 1)
+                .await
+                .with_context(|| format!("{label}: ride tick {i}"))?;
+        }
+    }
+    let end = vehicle_pos(lab, &tag).await?;
+    let _ = from;
+    let move_vehicle_id = match version {
+        plank_data::GameVersion::V26_4 => plank_protocol::ids::play::clientbound::MOVE_VEHICLE,
+        plank_data::GameVersion::V26_3 => plank_protocol::ids_26_3::play::clientbound::MOVE_VEHICLE,
+    };
+    let corrections = lab
+        .s
+        .session(ALPHA)?
+        .trace()
+        .packets
+        .iter()
+        .skip(mark)
+        .filter(|p| p.state == plank_protocol::State::Play && p.id == move_vehicle_id)
+        .count();
+    anyhow::ensure!(
+        corrections == 0,
+        "{label}: {corrections} correction packets (start {start:?}, end {end:?})"
+    );
+    anyhow::ensure!(
+        end[0] - start[0] > 30.0,
+        "{label}: travelled {} blocks, not 30+ (start {start:?}, after packet 1 {first_pos:?}, end {end:?}, {corrections} corrections)",
+        end[0] - start[0]
+    );
+    // The lab's trace rendering follows the 26.3 packet table, so only the 26.3
+    // run compares rendered windows; the 26.4 run is carried by the explicit
+    // travel and raw correction-packet asserts above.
+    if version == plank_data::GameVersion::V26_3 {
+        lab.window(
+            &format!("a long ride on a {label}"),
+            from,
+            Style::QUIET,
+            &vehicle_line,
+        );
+    }
+    lab.cmd(&format!("kill @e[tag={tag}]"))
+        .await
+        .with_context(|| format!("{label}: kill"))?;
+    // The dismount's boarding cooldown (60 ticks) must pass before the next mount.
+    // Stand on the lane sending ground moves meanwhile (a passive idle would leave
+    // the rider's floating flag from the eject to accumulate).
+    lab.cmd("tp Alpha 0.5 -60 0.5 0 0")
+        .await
+        .with_context(|| format!("{label}: tp after kill"))?;
+    lab.steps("rider back after kill", 3)
+        .await
+        .with_context(|| format!("{label}: rider back after kill"))?;
+    for _ in 0..58 {
+        move_player(lab, "cooldown stand", [0.5, -60.0, 0.5], true).await?;
+        lab.steps("cooldown tick", 1)
+            .await
+            .with_context(|| format!("{label}: cooldown tick"))?;
+    }
+    Ok(())
+}
+
+/// Boat on water, boat on blue ice, horse, strider and camel, each ridden more than
+/// 30 blocks in one-block packets: no correction packet on either server.
+async fn long_ride_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await.context("preamble")?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "fill -5 -63 -5 48 -61 9 minecraft:stone",
+        "fill -4 -61 -1 47 -60 2 minecraft:water",
+    ])
+    .await
+    .context("body fills")?;
+    lab.steps("settle ground", 5)
+        .await
+        .context("settle ground")?;
+    // Mounted dry on the stone first (the proven rider-fall shape), then the lane is
+    // flooded under the boat and the packets start from the floating position.
+    ride_long(
+        lab,
+        "oak_boat",
+        [2.5, -58.5, 0.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b}",
+        1.0,
+        35,
+        false,
+        3,
+        true,
+    )
+    .await?;
+    lab.cmds(&[
+        "fill -4 -61 -1 47 -60 2 minecraft:air",
+        "fill 0 -61 -1 47 -61 2 minecraft:blue_ice",
+    ])
+    .await?;
+    lab.steps("ice laid", 3).await.context("ice laid")?;
+    ride_long(
+        lab,
+        "oak_boat",
+        [2.5, -60.0, 0.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b}",
+        1.2,
+        30,
+        true,
+        3,
+        false,
+    )
+    .await?;
+    lab.cmd("fill -4 -61 -1 47 -61 2 minecraft:stone").await?;
+    lab.steps("stone relaid", 3).await.context("stone relaid")?;
+    let owner = crate::differential_mobs::uuid_ints(plank_types::offline_uuid(ALPHA));
+    let horse_nbt = format!(
+        "{{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,Tame:1b,Owner:{owner},Variant:257,equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}"
+    );
+    ride_long(
+        lab,
+        "horse",
+        [2.5, -60.0, 0.5],
+        &horse_nbt,
+        1.0,
+        35,
+        true,
+        3,
+        false,
+    )
+    .await?;
+    // A strider's controlling passenger must hold a warped fungus on a stick; in the
+    // offhand, so the mount interact's main hand stays empty (food in hand feeds).
+    lab.cmd("item replace entity Alpha weapon.offhand with minecraft:warped_fungus_on_a_stick 1")
+        .await?;
+    lab.steps("stick given", 2).await.context("stick given")?;
+    ride_long(
+        lab,
+        "strider",
+        [2.5, -60.0, 0.5],
+        "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        1.0,
+        35,
+        true,
+        3,
+        false,
+    )
+    .await?;
+    ride_long(
+        lab,
+        "camel",
+        [2.5, -60.0, 0.5],
+        "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        1.0,
+        35,
+        true,
+        3,
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn long_ride() {
+    differential("vehicles_long_ride", |lab| Box::pin(long_ride_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn long_ride_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut ride_setup = setup();
+    ride_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&ride_setup, "vehicles_long_ride_26_4", |lab| {
+        Box::pin(long_ride_body(lab))
+    });
+}
+
+/// Alpha sends one `move_player_pos` packet (and the client tick end) to `at`.
+async fn move_player(lab: &mut Lab<'_>, label: &str, at: [f64; 3], on_ground: bool) -> Result<()> {
+    let marks = lab.s.begin();
+    let session = lab.s.session(ALPHA)?;
+    session
+        .send(&plank_protocol::packets::play::MovePlayerPos {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            flags: if on_ground {
+                plank_protocol::packets::play::move_flags::ON_GROUND
+            } else {
+                0
+            },
+        })
+        .await?;
+    session
+        .send(&plank_protocol::packets::play::ClientTickEnd)
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// The world border stops the player's own moves: walking into a size-20 border sends
+/// the player back instead of crossing.
+async fn border_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "fill -5 -61 -5 16 -61 5 minecraft:stone",
+        "worldborder center 0 0",
+        "worldborder set 20",
+        "tp Alpha 0.5 -60 0.5",
+    ])
+    .await?;
+    lab.steps("settle border", 5).await?;
+    let from = lab.s.records().len();
+    for i in 1..=13 {
+        move_player(
+            lab,
+            &format!("walk {i}"),
+            [0.5 + f64::from(i), -60.0, 0.5],
+            true,
+        )
+        .await?;
+        lab.steps(&format!("walk tick {i}"), 1).await?;
+    }
+    let answer = lab.cmd("data get entity Alpha Pos").await?;
+    let pos = answer_pos(&answer).with_context(|| format!("Alpha's position: {answer:?}"))?;
+    anyhow::ensure!(
+        pos[0] > 8.0 && pos[0] < 11.0,
+        "Alpha stopped at x {}, not at the border",
+        pos[0]
+    );
+    lab.require_lines(from, "a teleport back at the border", |l| {
+        l.starts_with("player_position")
+    })?;
+    lab.section("walking into the world border", from, Style::QUIET, &|l| {
+        l.starts_with("player_position")
+            .then(|| "player_position".to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn border_move() {
+    differential("vehicles_border_move", |lab| Box::pin(border_body(lab)));
+}
+
+/// Sneaking onto slime deals no fall damage (and counts no fall): the rider... the
+/// player lands at full health after a 10-block fall while sneaking.
+async fn slime_sneak_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "gamerule natural_health_regeneration false",
+        "fill -5 -61 -5 9 -61 9 minecraft:stone",
+        "setblock 2 -61 2 minecraft:slime_block",
+        "tp Alpha 2.5 -60 2.5",
+    ])
+    .await?;
+    lab.steps("settle slime", 4).await?;
+    lab.input(input_flags::SHIFT).await?;
+    lab.steps("sneaking", 3).await?;
+    // Teleport ten blocks up (packet-climbing in the air would be floating), then
+    // fall back onto the slime in one-block packets.
+    lab.cmd("tp Alpha 2.5 -50 2.5").await?;
+    lab.steps("lifted", 2).await?;
+    let from = lab.s.records().len();
+    for i in (0..10).rev() {
+        move_player(
+            lab,
+            &format!("fall {i}"),
+            [2.5, -60.0 + f64::from(i), 2.5],
+            i == 0,
+        )
+        .await?;
+        lab.steps(&format!("fall tick {i}"), 1).await?;
+    }
+    let health = lab.cmd("data get entity Alpha Health").await?;
+    let value = answer_number(&health)
+        .with_context(|| format!("Alpha's health after the slime landing: {health:?}"))?;
+    anyhow::ensure!(
+        (value - 20.0).abs() < f64::EPSILON,
+        "sneaking on slime: health {value}, not 20"
+    );
+    lab.window("a sneaking landing on slime", from, Style::QUIET, &|l| {
+        (l.starts_with("set_health") || l.contains("minecraft:fall")).then(|| l.to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn slime_sneak() {
+    differential("vehicles_slime_sneak", |lab| {
+        Box::pin(slime_sneak_body(lab))
+    });
+}
+use anyhow::{Context, Result};
+use plank_protocol::State;
+use plank_protocol::decode_exact;
+use plank_protocol::ids_26_3::play::clientbound as cb26;
+use plank_protocol::packets::play::entity::{EntityPositionSync, SetEntityData};
+use plank_protocol::packets::play::input_flags;
+use plank_protocol::packets::play::{EntityDataValue, MoveVehicle, PaddleBoat, PlayerInput};
+use plank_testkit::inventory_cases::{Report, side_by_side};
+use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer, TickSetup};
+
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, runtime, setup, shape_only,
+};
+
+const BRAVO: &str = "Bravo";
 
 /// The boat and minecart kinds, each with the data of its family.
 const KINDS: [(&str, &str, &str); 11] = [
@@ -177,6 +569,263 @@ fn boat_ride() {
             Ok(())
         })
     });
+}
+
+// =============================================================================================
+// A player-driven boat is moved by the client, not the server (two clients)
+// =============================================================================================
+
+type BoatScript = for<'a> fn(&'a TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 'a>>;
+
+fn run_boat_script(kind: Kind, script: BoatScript) -> Report {
+    let setup = TickSetup::default().with_operators(&[ALPHA]);
+    let server =
+        TickServer::start(kind, &setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    let report = runtime().block_on(script(&server));
+    let stopped = server.stop();
+    let report = report.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    report
+}
+
+fn differential_boats(test: &str, script: BoatScript) {
+    let t0 = Instant::now();
+    let (paper, plank) = side_by_side(
+        |_started| run_boat_script(Kind::Paper, script),
+        || run_boat_script(Kind::Plank, script),
+    );
+    let paper_rows: BTreeMap<&str, &str> = paper
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let plank_rows: BTreeMap<&str, &str> = plank
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let mut problems: Vec<String> = Vec::new();
+    for label in paper_rows.keys().chain(plank_rows.keys()) {
+        let (a, b) = (paper_rows.get(label), plank_rows.get(label));
+        if a != b {
+            problems.push(format!(
+                "{label}:\n  Paper: {}\n  Plank: {}",
+                a.map_or("(none)", |v| *v),
+                b.map_or("(none)", |v| *v)
+            ));
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    println!(
+        "{test}: Paper {} rows, Plank {} rows, {} differences, {:.1} s",
+        paper.rows.len(),
+        plank.rows.len(),
+        problems.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    assert!(
+        problems.is_empty(),
+        "{test}: {} differences\n\n{}",
+        problems.len(),
+        problems.join("\n\n")
+    );
+}
+
+/// The boat's position as the server holds it (`data get entity ... Pos`).
+async fn boat_pos(s: &mut TickScript<'_>) -> Result<[f64; 3]> {
+    let answer = s
+        .command(
+            "execute at @a[name=Alpha] run data get entity \
+             @e[type=minecraft:oak_boat,tag=m,distance=..15,limit=1] Pos",
+        )
+        .await?;
+    answer_pos(&answer).with_context(|| format!("the boat position: {answer:?}"))
+}
+
+/// The end positions of Bravo's boat position syncs since `from`, and how many of
+/// Bravo's packets since `from` carry a paddling (boolean true) synched value of the boat.
+fn bravo_boat_packets(
+    s: &TickScript<'_>,
+    from: usize,
+    boat_id: i32,
+) -> (Vec<[f64; 3]>, usize, usize) {
+    let mut syncs = Vec::new();
+    let mut paddles = 0;
+    let mut any_data = 0;
+    let bravo = &s.players()[1].session;
+    for packet in bravo.trace().packets.get(from..).unwrap_or_default() {
+        if packet.state != State::Play {
+            continue;
+        }
+        match packet.id {
+            cb26::ENTITY_POSITION_SYNC => {
+                if let Ok(sync) = decode_exact::<EntityPositionSync>(&packet.body)
+                    && sync.entity_id.0 == boat_id
+                    && let Some(pos) = sync.position.end_position()
+                {
+                    syncs.push([pos.x, pos.y, pos.z]);
+                }
+            }
+            cb26::SET_ENTITY_DATA => {
+                if let Ok(data) = decode_exact::<SetEntityData>(&packet.body)
+                    && data.entity_id.0 == boat_id
+                {
+                    any_data += 1;
+                    if data
+                        .items
+                        .iter()
+                        .any(|item| item.value == EntityDataValue::Boolean(true))
+                    {
+                        paddles += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (syncs, paddles, any_data)
+}
+
+async fn boat_player_driven(server: &TickServer) -> Result<Report> {
+    let mut report = Report::default();
+    let mut s = TickScript::start(server, &[ALPHA, BRAVO]).await?;
+    s.set_movement_quiet(true);
+    s.commands(&[
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "time set 18000",
+        "difficulty normal",
+        "fill -5 -61 -5 9 -61 9 minecraft:stone",
+        "tp Alpha 0.5 -60 0.5",
+        "tp Bravo 2.5 -60 3.5 0 0",
+    ])
+    .await?;
+    s.steps("settle", 5).await?;
+    let label = s
+        .summon(
+            "boat",
+            "oak_boat",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b}",
+        )
+        .await?
+        .with_context(|| "Alpha saw no boat")?;
+    s.steps("float", 5).await?;
+    let boat_id = s
+        .labels()
+        .id_of(&label)
+        .with_context(|| format!("no entity labelled {label}"))?;
+    let floated = boat_pos(&mut s).await?;
+    // Alpha mounts (by command, so the mount does not depend on the interact packet);
+    // Bravo watches.
+    s.command("ride Alpha mount @e[type=minecraft:oak_boat,tag=m,limit=1]")
+        .await?;
+    s.steps("mounted", 5).await?;
+    let alpha_answer = s.command("data get entity Alpha Pos").await?;
+    let alpha_pos =
+        answer_pos(&alpha_answer).with_context(|| format!("Alpha's position: {alpha_answer:?}"))?;
+    let floated_now = boat_pos(&mut s).await?;
+    anyhow::ensure!(
+        (alpha_pos[0] - floated_now[0]).abs() < 1.0 && (alpha_pos[2] - floated_now[2]).abs() < 1.0,
+        "Alpha is not mounted on the boat: alpha={alpha_pos:?} boat={floated_now:?}"
+    );
+    let mounted = boat_pos(&mut s).await?;
+    anyhow::ensure!(
+        (mounted[0] - floated[0]).abs() < 1.0e-6
+            && (mounted[1] - floated[1]).abs() < 1.0e-6
+            && (mounted[2] - floated[2]).abs() < 1.0e-6,
+        "the boat moved between floating and mounting (no mount?): {floated:?} -> {mounted:?}"
+    );
+    let bravo_mark = s.players()[1].session.mark();
+    // Alpha holds forward for 15 ticks without sending any move of its own: on the
+    // official server the boat stays put (the client does the steering and moving).
+    s.session(ALPHA)?
+        .send(&PlayerInput {
+            flags: input_flags::FORWARD,
+        })
+        .await?;
+    s.steps("forward held", 15).await?;
+    let held = boat_pos(&mut s).await?;
+    anyhow::ensure!(
+        (held[0] - mounted[0]).abs() < 1.0e-6
+            && (held[1] - mounted[1]).abs() < 1.0e-6
+            && (held[2] - mounted[2]).abs() < 1.0e-6,
+        "the server moved the boat while forward was held: {mounted:?} -> {held:?}"
+    );
+    let (syncs, _, _) = bravo_boat_packets(&s, bravo_mark, boat_id);
+    anyhow::ensure!(
+        syncs.iter().all(|pos| (pos[0] - mounted[0]).abs() < 1.0e-6
+            && (pos[1] - mounted[1]).abs() < 1.0e-6
+            && (pos[2] - mounted[2]).abs() < 1.0e-6),
+        "Bravo saw the boat at another place while forward was held: {syncs:?} (mounted {mounted:?})"
+    );
+    report.put(
+        "boat syncs to the watcher while forward held",
+        syncs.len().to_string(),
+    );
+    // The rider's paddle report reaches the watcher as synched data.
+    let paddle_mark = s.players()[1].session.mark();
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PaddleBoat {
+            left: true,
+            right: true,
+        })
+        .await?;
+    s.end("paddling", &marks).await?;
+    s.steps("paddling ticks", 3).await?;
+    let (_, paddles, any_data) = bravo_boat_packets(&s, paddle_mark, boat_id);
+    anyhow::ensure!(
+        paddles >= 1,
+        "Bravo saw no paddle data for the boat ({paddles} paddling, {any_data} data packets)"
+    );
+    report.put("watcher saw the paddles", "yes");
+    // The client's own move of the boat (`move_vehicle`) does move it on the server.
+    let move_mark = s.players()[1].session.mark();
+    s.session(ALPHA)?
+        .send(&MoveVehicle {
+            x: held[0] + 0.3,
+            y: held[1],
+            z: held[2] + 0.2,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+        })
+        .await?;
+    s.steps("client moved the boat", 3).await?;
+    let moved = boat_pos(&mut s).await?;
+    let dist = ((moved[0] - held[0]).powi(2)
+        + (moved[1] - held[1]).powi(2)
+        + (moved[2] - held[2]).powi(2))
+    .sqrt();
+    anyhow::ensure!(
+        dist > 0.2,
+        "the boat did not follow the client's move: {held:?} -> {moved:?}"
+    );
+    let (syncs, _, _) = bravo_boat_packets(&s, move_mark, boat_id);
+    anyhow::ensure!(
+        !syncs.is_empty(),
+        "Bravo saw no boat sync after the client's move"
+    );
+    report.put("boat moved by the client", "yes");
+    report.put("watcher saw the client move", "yes");
+    Ok(report)
+}
+
+fn boat_player_driven_boxed(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(boat_player_driven(server))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, two clients watching a boat"]
+fn boat_player_driven_is_client_moved() {
+    differential_boats(
+        "vehicles_boat_player_driven_is_client_moved",
+        boat_player_driven_boxed,
+    );
 }
 
 // =============================================================================================
@@ -371,7 +1020,7 @@ fn detector_rail() {
                 "cart",
                 "minecart",
                 [4.5, -60.0, 4.5],
-                "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+                "{Tags:[\"m\"],PersistenceRequired:1b}",
             )
             .await?;
             lab.steps("on the rail", 6).await?;

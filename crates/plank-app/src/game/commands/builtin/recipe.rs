@@ -134,11 +134,15 @@ fn run(
     list: &[RecipeIdx],
     action: Action,
 ) -> CommandOutcome {
+    let announce = exec
+        .state_ref()
+        .game_rules()
+        .get_bool("show_advancement_messages");
     let mut tracker: ResponseTracker<PlayerView> = ResponseTracker::new();
     for target in targets {
         let value = match exec.state().players.get_mut(&target.connection) {
             Some(player) => match action {
-                Action::Give => recipes::award(player, list),
+                Action::Give => recipes::award(player, list, announce),
                 Action::Take => recipes::take(player, list),
             },
             None => 0,

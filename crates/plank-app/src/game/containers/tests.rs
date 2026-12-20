@@ -1486,7 +1486,7 @@ fn furnace_recipe_book_places_the_input() {
         .unwrap();
     let beef = manager().by_id("minecraft:cooked_beef").unwrap();
     let player = game.state.players.get_mut(&ALEX).unwrap();
-    crate::game::recipes::award(player, &[iron, beef]);
+    crate::game::recipes::award(player, &[iron, beef], true);
     game.set_item(ALEX, 0, stack("minecraft:iron_ore", 5));
     assert!(game.use_block(ALEX, pos));
     let id = game.open_id(ALEX).unwrap();

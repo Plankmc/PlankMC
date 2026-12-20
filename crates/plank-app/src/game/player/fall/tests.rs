@@ -277,6 +277,115 @@ fn a_fast_fall_through_lava_keeps_the_fall() {
     }
 }
 
+/// Sneaking onto slime calls no fall damage at all (26.3 and 26.4 `SlimeBlock.fallOn` only
+/// calls `causeFallDamage` when not suppressing bounce): no damage, no fall statistic and
+/// the impulse context untouched. Powder snow's `fallOn` likewise calls nothing (only its
+/// landing sound), so neither counts the statistic nor touches the impulse cap.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
+fn sneaking_on_slime_and_powder_snow_do_not_count_the_fall() {
+    for (block, sneak) in [
+        ("minecraft:slime_block", true),
+        ("minecraft:powder_snow", false),
+    ] {
+        let (mut state, spawn) = joined();
+        state.handle(
+            Inbound::Console {
+                line: format!(
+                    "setblock {} {} {} {block}",
+                    spawn.x.floor() as i32,
+                    spawn.y.floor() as i32 - 1,
+                    spawn.z.floor() as i32
+                ),
+            },
+            Instant::now(),
+        );
+        if sneak {
+            state.tracking.set_shift_key(1, true);
+            state.tick(Instant::now());
+        }
+        // The grace is live, so the on-ground try-reset after the move cannot clear
+        // the context either: only a `causeFallDamage` call could touch it here.
+        fall_ten(&mut state, spawn, |state| {
+            set_impulse(state, spawn, IMPACT_GRACE);
+        });
+        assert_eq!(
+            state.players[&1].living().health,
+            20.0,
+            "{block}: no fall damage"
+        );
+        assert_eq!(fall_stat(&state), 0, "{block}: no fall statistic");
+        assert_eq!(
+            state.players[&1].living().impulse.impact,
+            Some(spawn),
+            "{block}: the impulse context is untouched"
+        );
+    }
+}
+
+/// The lava halving of the fall runs on the previous tick's fluid state, not on the landing
+/// move's end position: a fall that enters one-deep lava and lands in the same move counts
+/// whole in both versions (26.3's per-tick halving is the tick's, not the move's; 26.4's
+/// multiplier reads the last fluid update). One-deep water likewise only saves the fall in
+/// 26.4 (touched while moving); in 26.3 the previous tick's water state decides.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
+fn lava_entered_by_the_landing_move_does_not_halve_the_fall() {
+    use plank_data::GameVersion;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: format!(
+                        "setblock {} {} {} minecraft:lava",
+                        spawn.x.floor() as i32,
+                        spawn.y.floor() as i32,
+                        spawn.z.floor() as i32
+                    ),
+                },
+                Instant::now(),
+            );
+            fall_ten(&mut state, spawn, |_| {});
+            assert_eq!(
+                state.players[&1].living().health,
+                13.0,
+                "{version:?}: the whole 10-block fall counts"
+            );
+
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: format!(
+                        "setblock {} {} {} minecraft:water",
+                        spawn.x.floor() as i32,
+                        spawn.y.floor() as i32,
+                        spawn.z.floor() as i32
+                    ),
+                },
+                Instant::now(),
+            );
+            fall_ten(&mut state, spawn, |_| {});
+            assert_eq!(
+                state.players[&1].living().health,
+                if version == GameVersion::V26_4 {
+                    20.0
+                } else {
+                    13.0
+                },
+                "{version:?}: one-deep water on the landing move"
+            );
+        });
+    }
+}
+
 /// 26.4 `ServerPlayer.fallDamageResettingHack`: a descending client move whose path crosses a
 /// `#fall_damage_resetting` block resets the fall distance; 26.3 keeps the whole fall.
 #[test]

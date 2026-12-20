@@ -39,6 +39,7 @@ mod lockstep;
 mod map;
 mod player;
 mod player_data;
+mod player_packets;
 mod portal;
 mod query;
 mod recipes;
@@ -969,6 +970,8 @@ impl ServerState {
             S::PlaceRecipe(_) | S::RecipeBookChangeSettings(_) | S::RecipeBookSeenRecipe(_) => {
                 recipes::handle_packet(self, connection, &packet);
             }
+            // The advancement screen's selected tab.
+            S::SeenAdvancements(p) => self.seen_advancements(connection, p.action, p.tab.as_ref()),
             S::PlayerAction(ref action)
                 if action.action == play::block::PlayerActionKind::SwapItemWithOffhand =>
             {
@@ -1035,6 +1038,25 @@ impl ServerState {
             }
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
+            // The controlling rider's paddle report for its boat.
+            S::PaddleBoat(packet) => riding::on_paddle_boat(self, connection, &packet),
+            // The spectator teleport and the gamemode/difficulty switchers (each with its
+            // operator check).
+            S::TeleportToEntity(packet) => {
+                self.on_teleport_to_entity(connection, &packet);
+            }
+            S::ChangeGameMode(packet) => {
+                self.on_change_game_mode(connection, &packet);
+            }
+            S::ChangeDifficulty(packet) => {
+                self.on_change_difficulty(connection, &packet);
+            }
+            S::LockDifficulty(packet) => {
+                self.on_lock_difficulty(connection, &packet);
+            }
+            S::PingRequest(packet) => {
+                self.on_ping_request(connection, &packet);
+            }
             // Leaving a bed: the client's "Leave Bed" button.
             S::PlayerCommand(command)
                 if command.action.0 == play::player_command_action::STOP_SLEEPING =>
@@ -1809,8 +1831,9 @@ impl ServerState {
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
         // 2. Keep-alive and teleports.
+        let runs_normally = self.tick_rate.runs_normally();
         for player in self.players.values_mut() {
-            player.tick(now, millis);
+            player.tick(now, millis, runs_normally);
         }
         // 2b. Command throttles and queued suggestion requests (M6 D9).
         self.tick_commands();
