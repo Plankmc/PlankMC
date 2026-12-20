@@ -535,7 +535,9 @@ impl MapsDocument {
         }
         if let (Some(last), Some(document)) = (save.last_map_id, &mut self.last_id) {
             let mut data = document.compound("data").cloned().unwrap_or_default();
-            if data.int("map") != Some(last) {
+            // An absent `map` reads as -1 (the fresh counter), so carrying -1 changes
+            // nothing and writes no file — a new world gains no root `data/` folder (D11).
+            if data.int("map").unwrap_or(-1) != last {
                 data.insert("map", Tag::Int(last));
                 document.insert("DataVersion", gate::current_data_version());
                 document.insert("data", data);
