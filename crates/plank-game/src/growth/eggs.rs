@@ -816,8 +816,9 @@ mod tests {
                 .map(|entity| entity.base.yaw)
                 .collect();
             assert!(
-                yaws.iter()
-                    .all(|yaw| *yaw == yaw.trunc() && (1.0..=360.0).contains(yaw)),
+                yaws.iter().all(|yaw| {
+                    (*yaw - yaw.trunc()).abs() < f32::EPSILON && (1.0..=360.0).contains(yaw)
+                }),
                 "seed {seed}: {yaws:?}"
             );
             yaws.sort_by(f32::total_cmp);
