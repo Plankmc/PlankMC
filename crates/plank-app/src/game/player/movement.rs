@@ -1446,6 +1446,14 @@ impl Player {
         self.movement.pose
     }
 
+    /// `getEyeHeight`: the eye height of the pose of the last entity tick, scaled by
+    /// the `minecraft:scale` attribute (a sleeping player's fixed eye height never
+    /// scales).
+    pub(in crate::game) fn eye_height(&self) -> f64 {
+        let scale = self.living.attributes.value("minecraft:scale");
+        self.pose().eye_height(scale)
+    }
+
     /// `LivingEntity.setPose(Pose.SLEEPING)` (a sleep started).
     pub(in crate::game) fn set_sleeping_pose(&mut self) {
         self.movement.pose = physics::Pose::Sleeping;
@@ -2363,6 +2371,25 @@ fn split_exp(text: &str) -> (String, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Pose.eye_height`: each pose's official eye height times the scale attribute,
+    /// except sleeping, whose fixed dimensions never scale.
+    #[test]
+    fn pose_eye_heights_follow_the_pose_and_scale() {
+        use physics::Pose;
+        let widened = |eye: f32, scale: f32| f64::from(eye * scale);
+        assert_eq!(Pose::Standing.eye_height(1.0), widened(1.62, 1.0));
+        assert_eq!(Pose::Crouching.eye_height(1.0), widened(1.27, 1.0));
+        assert_eq!(Pose::Swimming.eye_height(1.0), widened(0.4, 1.0));
+        assert_eq!(Pose::FallFlying.eye_height(2.0), widened(0.4, 2.0));
+        assert_eq!(Pose::SpinAttack.eye_height(2.0), widened(0.4, 2.0));
+        assert_eq!(Pose::Crouching.eye_height(2.0), widened(1.27, 2.0));
+        assert_eq!(
+            Pose::Sleeping.eye_height(3.0),
+            f64::from(0.2_f32),
+            "sleeping dimensions are fixed: the float eye height, unscaled"
+        );
+    }
 
     #[test]
     fn java_double_matches_java() {

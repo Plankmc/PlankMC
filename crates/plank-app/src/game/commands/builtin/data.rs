@@ -512,11 +512,13 @@ fn get_data(
             }
         }),
         Tag::List(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+        Tag::ByteArray(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+        Tag::IntArray(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+        Tag::LongArray(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
         Tag::Compound(compound) => i32::try_from(compound.len()).unwrap_or(i32::MAX),
         Tag::String(text) => {
             i32::try_from(plank_brigadier::java::to_utf16(text).len()).unwrap_or(i32::MAX)
         }
-        _ => 0,
     };
     let message = target.query_success(&tag);
     exec.success(message, false);

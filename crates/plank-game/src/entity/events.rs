@@ -277,6 +277,8 @@ pub enum EntityEvent {
     PlayerKilledEntity {
         /// The killer player's entity id.
         player: i32,
+        /// The victim's UUID (its scoreboard name, for team-kill criteria).
+        victim_uuid: u128,
         /// The victim's entity type name.
         entity_type: String,
         /// The victim's position (for the killing blow's distance facts).

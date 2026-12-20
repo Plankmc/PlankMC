@@ -10,8 +10,6 @@
 //! the `data` compound a save carries. Every mutation marks the board dirty, and one save
 //! writes the whole document (vanilla saves the whole `ScoreboardSaveData`).
 
-use std::collections::BTreeSet;
-
 use plank_game::scoreboard::{
     CollisionRule, Criteria, DisplaySlot, NumberFormat, Objective, RenderType, Scoreboard, Team,
     TeamColor, Visibility,
@@ -56,8 +54,6 @@ pub(crate) struct ScoreboardState {
     pub board: Scoreboard,
     /// The criteria registry (stat criteria plug in here).
     pub criteria: Criteria,
-    /// The trigger objectives players enabled for `/trigger`, as (player name, objective).
-    pub enabled_triggers: BTreeSet<(String, String)>,
     /// Whether the board changed since the last save.
     dirty: bool,
 }
@@ -67,13 +63,21 @@ impl Default for ScoreboardState {
         Self {
             board: Scoreboard::new(),
             criteria: Criteria::vanilla(),
-            enabled_triggers: BTreeSet::new(),
             dirty: false,
         }
     }
 }
 
 impl ScoreboardState {
+    /// Whether `criteria` is read-only (vanilla's per-tick criteria: health, food, air,
+    /// armor, xp and level; statistic criteria stay writable, as vanilla's
+    /// `ObjectiveCriteria` builds them not read-only).
+    pub(crate) fn criteria_read_only(&self, criteria: &str) -> bool {
+        self.criteria
+            .get(criteria)
+            .is_some_and(|criterion| criterion.read_only)
+    }
+
     /// The board from its stored `data` compound (`None`: no file).
     pub(crate) fn from_saved(data: Option<&plank_nbt::Compound>) -> Self {
         let mut state = Self::default();
@@ -98,41 +102,71 @@ impl ScoreboardState {
         &mut self.board
     }
 
-    /// Sends the whole board to a joining player, in vanilla's order: objectives, scores,
-    /// display slots, then teams.
+    /// Sends the tracked board to a joining player (`ServerScoreboard`'s start-tracking
+    /// packets per tracked objective, then every team).
     pub(crate) fn send_all(&self, player: &mut Player) {
-        for objective in self
-            .board
-            .objective_names()
-            .filter_map(|n| self.board.objective(n))
-        {
-            player.send(&set_objective_add(objective));
-        }
-        for objective in self.board.objective_names() {
-            for holder in self.board.score_holders(objective) {
-                if let Some(score) = self.board.score(objective, holder) {
-                    player.send(&SetScore {
-                        owner: holder.to_owned(),
-                        objective: objective.to_owned(),
-                        value: VarInt(score.value),
-                        display_name: score.display_name.clone(),
-                        number_format: score.number_format.as_ref().map(packet_format),
+        for name in self.board.objective_names() {
+            if !objective_is_tracked(&self.board, name) {
+                continue;
+            }
+            if let Some(objective) = self.board.objective(name) {
+                player.send(&set_objective_add(objective));
+            }
+            for slot in DisplaySlot::all() {
+                if self.board.display(slot) == Some(name) {
+                    player.send(&SetDisplayObjective {
+                        slot: packet_slot(slot),
+                        objective: name.to_owned(),
                     });
                 }
             }
-        }
-        for slot in DisplaySlot::all() {
-            if let Some(objective) = self.board.display(slot) {
-                player.send(&SetDisplayObjective {
-                    slot: packet_slot(slot),
-                    objective: objective.to_owned(),
-                });
+            for holder in self.board.score_holders(name) {
+                if let Some(score) = self.board.score(name, holder) {
+                    player.send(&score_packet(holder, name, score));
+                }
             }
         }
         for team in self.board.team_names().filter_map(|n| self.board.team(n)) {
             player.send(&team_packet(team, TeamMode::Add));
         }
     }
+}
+
+/// The `SetScore` packet of a score as it now stands (`ServerScoreboard.onScoreChanged`
+/// sends the score's current display name and number format with every change).
+pub(crate) fn score_packet(
+    owner: &str,
+    objective: &str,
+    score: &plank_game::scoreboard::Score,
+) -> SetScore {
+    SetScore {
+        owner: owner.to_owned(),
+        objective: objective.to_owned(),
+        value: VarInt(score.value),
+        display_name: score.display_name.clone(),
+        number_format: score.number_format.as_ref().map(packet_format),
+    }
+}
+
+/// `ScoreAccess.set`'s display auto-update: on an objective with `displayAutoUpdate`,
+/// a score write first copies the holder's display name onto the score (when the
+/// holder has one and it differs). Returns whether the display changed.
+pub(crate) fn auto_update_score_display(
+    score: &mut plank_game::scoreboard::Score,
+    auto_update: bool,
+    holder_display: Option<&TextComponent>,
+) -> bool {
+    if !auto_update {
+        return false;
+    }
+    let Some(display) = holder_display else {
+        return false;
+    };
+    if score.display_name.as_ref() == Some(display) {
+        return false;
+    }
+    score.display_name = Some(display.clone());
+    true
 }
 
 /// The packet of a newly added objective.
@@ -248,6 +282,38 @@ fn named_color(color: TeamColor) -> plank_types::text::NamedColor {
     plank_types::text::NamedColor::ALL[usize::from(color.ordinal())]
 }
 
+/// `ReadOnlyScoreInfo.formatValue`: the score's own number format when it has one, else the
+/// objective's default; a missing format is the plain number.
+pub(crate) fn format_score_value(
+    value: i32,
+    score_format: Option<&NumberFormat>,
+    objective_format: Option<&NumberFormat>,
+) -> TextComponent {
+    match score_format.or(objective_format) {
+        None => TextComponent::text(value.to_string()),
+        Some(NumberFormat::Blank) => TextComponent::text(""),
+        Some(NumberFormat::Fixed(text)) => text.clone(),
+        Some(NumberFormat::Styled(style)) => {
+            let mut component = TextComponent::text(value.to_string());
+            component.style = style.clone();
+            component
+        }
+    }
+}
+
+/// How many display slots show `objective` (an objective is tracked while this is positive,
+/// `ServerScoreboard.trackedObjectives`).
+pub(crate) fn objective_display_count(board: &Scoreboard, objective: &str) -> usize {
+    DisplaySlot::all()
+        .filter(|slot| board.display(*slot) == Some(objective))
+        .count()
+}
+
+/// Whether any display slot shows `objective`.
+pub(crate) fn objective_is_tracked(board: &Scoreboard, objective: &str) -> bool {
+    objective_display_count(board, objective) > 0
+}
+
 /// The packet adding players to a team.
 pub(crate) fn team_join(team: &str, players: &[String]) -> SetPlayerTeam {
     SetPlayerTeam {
@@ -308,8 +374,10 @@ pub(crate) fn packet_format(format: &NumberFormat) -> play::NumberFormat {
 // Persistence (scoreboard.dat)
 // =============================================================================================
 
-/// Reads a `scoreboard.dat` `data` compound. Anything that does not decode is skipped, as
-/// vanilla's codecs do.
+/// Reads a `scoreboard.dat` `data` compound in the official server's field layout
+/// (`ScoreboardSaveData`, `Objective.Packed`, `Score.Packed`, `PlayerTeam.Packed`):
+/// anything that does not decode is skipped, as vanilla's codecs do; the legacy Plank keys
+/// are still accepted as a fallback.
 pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
     let mut board = Scoreboard::new();
     for entry in compounds(data, "Objectives") {
@@ -324,7 +392,10 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
                 .string("RenderType")
                 .and_then(RenderType::parse)
                 .unwrap_or_default(),
-            number_format: entry.get("NumberFormat").and_then(read_format),
+            number_format: entry
+                .get("format")
+                .or_else(|| entry.get("NumberFormat"))
+                .and_then(read_format),
             display_auto_update: entry.boolean("display_auto_update").unwrap_or(false),
         };
         board.add_objective(objective);
@@ -338,12 +409,26 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
             continue;
         };
         score.value = entry.int("Score").unwrap_or(0);
-        score.display_name = entry.get("DisplayName").map(|tag| component(Some(tag)));
-        score.number_format = entry.get("NumberFormat").and_then(read_format);
+        // The codec's default for a missing Locked is false (a fresh in-memory score is
+        // locked, but a packed one reads its field).
+        score.locked = entry.boolean("Locked").unwrap_or(false);
+        score.display_name = entry
+            .get("display")
+            .or_else(|| entry.get("DisplayName"))
+            .map(|tag| component(Some(tag)));
+        score.number_format = entry
+            .get("format")
+            .or_else(|| entry.get("NumberFormat"))
+            .and_then(read_format);
     }
     if let Some(slots) = data.compound("DisplaySlots") {
         for slot in DisplaySlot::all() {
-            if let Some(objective) = slots.string(&format!("slot_{}", slot.ordinal())) {
+            // The slot's serialized name (`list`, `sidebar.team.red`, ...); the legacy
+            // `slot_<ordinal>` keys of older Plank saves still read.
+            if let Some(objective) = slots
+                .string(&slot.name())
+                .or_else(|| slots.string(&format!("slot_{}", slot.ordinal())))
+            {
                 board.set_display(slot, Some(objective.to_owned()));
             }
         }
@@ -353,12 +438,28 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
             continue;
         };
         let mut team = Team::new(name);
-        team.display_name = component(entry.get("DisplayName"));
-        team.prefix = component(entry.get("Prefix"));
-        team.suffix = component(entry.get("Suffix"));
-        team.color = entry.string("Color").and_then(TeamColor::parse);
-        team.friendly_fire = entry.boolean("FriendlyFire").unwrap_or(true);
-        team.see_friendly_invisibles = entry.boolean("SeeFriendlyInvisibles").unwrap_or(false);
+        if entry.contains_key("DisplayName") {
+            team.display_name = component(entry.get("DisplayName"));
+        }
+        team.prefix = component(
+            entry
+                .get("MemberNamePrefix")
+                .or_else(|| entry.get("Prefix")),
+        );
+        team.suffix = component(
+            entry
+                .get("MemberNameSuffix")
+                .or_else(|| entry.get("Suffix")),
+        );
+        team.color = entry
+            .string("TeamColor")
+            .or_else(|| entry.string("Color"))
+            .and_then(TeamColor::parse);
+        team.friendly_fire = entry
+            .boolean("AllowFriendlyFire")
+            .or_else(|| entry.boolean("FriendlyFire"))
+            .unwrap_or(true);
+        team.see_friendly_invisibles = entry.boolean("SeeFriendlyInvisibles").unwrap_or(true);
         team.nametag_visibility = entry
             .string("NameTagVisibility")
             .and_then(Visibility::parse)
@@ -408,15 +509,27 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                 .objective_names()
                 .filter_map(|name| board.objective(name))
                 .map(|objective| {
+                    // The codec's optional fields are omitted at their defaults.
                     Tag::Compound(
                         Compound::new()
                             .with("Name", objective.name.clone())
-                            .with("CriteriaName", objective.criteria.clone())
-                            .with("DisplayName", to_nbt(&objective.display_name))
-                            .with("RenderType", objective.render_type.name())
-                            .with("display_auto_update", objective.display_auto_update)
                             .with_optional(
-                                "NumberFormat",
+                                "CriteriaName",
+                                (objective.criteria != "dummy")
+                                    .then(|| Tag::String(objective.criteria.clone())),
+                            )
+                            .with("DisplayName", to_nbt(&objective.display_name))
+                            .with_optional(
+                                "RenderType",
+                                (objective.render_type != RenderType::Integer)
+                                    .then(|| Tag::String(objective.render_type.name().to_owned())),
+                            )
+                            .with_optional(
+                                "display_auto_update",
+                                objective.display_auto_update.then_some(Tag::Byte(1)),
+                            )
+                            .with_optional(
+                                "format",
                                 objective.number_format.as_ref().map(write_format),
                             ),
                     )
@@ -432,14 +545,12 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
             };
             scores.push(Tag::Compound(
                 Compound::new()
-                    .with("Score", score.value)
+                    .with_optional("Score", (score.value != 0).then(|| Tag::Int(score.value)))
+                    .with_optional("Locked", score.locked.then_some(Tag::Byte(1)))
                     .with("Name", holder.to_owned())
                     .with("Objective", objective.to_owned())
-                    .with_optional("DisplayName", score.display_name.as_ref().map(to_nbt))
-                    .with_optional(
-                        "NumberFormat",
-                        score.number_format.as_ref().map(write_format),
-                    ),
+                    .with_optional("display", score.display_name.as_ref().map(to_nbt))
+                    .with_optional("format", score.number_format.as_ref().map(write_format)),
             ));
         }
     }
@@ -447,7 +558,7 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
     let mut slots = Compound::new();
     for slot in DisplaySlot::all() {
         if let Some(objective) = board.display(slot) {
-            slots.insert(format!("slot_{}", slot.ordinal()), objective.to_owned());
+            slots.insert(slot.name(), objective.to_owned());
         }
     }
     data.insert("DisplaySlots", slots);
@@ -457,37 +568,83 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
             board
                 .team_names()
                 .filter_map(|name| board.team(name))
-                .map(|team| {
-                    Tag::Compound(
-                        Compound::new()
-                            .with("Name", team.name.clone())
-                            .with("DisplayName", to_nbt(&team.display_name))
-                            .with("Prefix", to_nbt(&team.prefix))
-                            .with("Suffix", to_nbt(&team.suffix))
-                            .with("Color", team.color.map_or("reset", TeamColor::name))
-                            .with("FriendlyFire", team.friendly_fire)
-                            .with("SeeFriendlyInvisibles", team.see_friendly_invisibles)
-                            .with("NameTagVisibility", team.nametag_visibility.name())
-                            .with(
-                                "DeathMessageVisibility",
-                                team.death_message_visibility.name(),
-                            )
-                            .with("CollisionRule", team.collision_rule.name())
-                            .with(
-                                "Players",
-                                Tag::List(
-                                    team.players
-                                        .iter()
-                                        .map(|p| Tag::String(p.clone()))
-                                        .collect(),
-                                ),
-                            ),
-                    )
-                })
+                .map(write_team)
                 .collect(),
         ),
     );
     data
+}
+
+/// One team in its saved form (`PlayerTeam.Packed`): every field but the optional color.
+fn write_team(team: &Team) -> plank_nbt::Tag {
+    use plank_nbt::{Compound, Tag};
+
+    /// Inserts a key only when it has a value (the codec's optional fields).
+    trait WithOptional {
+        fn with_optional(self, key: &str, value: Option<Tag>) -> Self;
+    }
+
+    impl WithOptional for Compound {
+        fn with_optional(mut self, key: &str, value: Option<Tag>) -> Self {
+            if let Some(value) = value {
+                self.insert(key, value);
+            }
+            self
+        }
+    }
+
+    // The codec's optional fields are omitted at their defaults.
+    Tag::Compound(
+        Compound::new()
+            .with("Name", team.name.clone())
+            .with("DisplayName", to_nbt(&team.display_name))
+            .with_optional(
+                "TeamColor",
+                team.color.map(|color| Tag::String(color.name().to_owned())),
+            )
+            .with_optional(
+                "AllowFriendlyFire",
+                (!team.friendly_fire).then_some(Tag::Byte(0)),
+            )
+            .with_optional(
+                "SeeFriendlyInvisibles",
+                (!team.see_friendly_invisibles).then_some(Tag::Byte(0)),
+            )
+            .with_optional(
+                "MemberNamePrefix",
+                (team.prefix != TextComponent::default()).then(|| to_nbt(&team.prefix)),
+            )
+            .with_optional(
+                "MemberNameSuffix",
+                (team.suffix != TextComponent::default()).then(|| to_nbt(&team.suffix)),
+            )
+            .with_optional(
+                "NameTagVisibility",
+                (team.nametag_visibility != Visibility::Always)
+                    .then(|| Tag::String(team.nametag_visibility.name().to_owned())),
+            )
+            .with_optional(
+                "DeathMessageVisibility",
+                (team.death_message_visibility != Visibility::Always)
+                    .then(|| Tag::String(team.death_message_visibility.name().to_owned())),
+            )
+            .with_optional(
+                "CollisionRule",
+                (team.collision_rule != CollisionRule::Always)
+                    .then(|| Tag::String(team.collision_rule.name().to_owned())),
+            )
+            .with_optional(
+                "Players",
+                (!team.players.is_empty()).then(|| {
+                    Tag::List(
+                        team.players
+                            .iter()
+                            .map(|p| Tag::String(p.clone()))
+                            .collect(),
+                    )
+                }),
+            ),
+    )
 }
 
 fn compounds<'a>(
@@ -508,24 +665,55 @@ fn component(tag: Option<&plank_nbt::Tag>) -> TextComponent {
     tag.and_then(|tag| from_nbt(tag).ok()).unwrap_or_default()
 }
 
+/// A number format from its saved form: dispatched on the `type` key (`blank`, `styled`
+/// with the style fields, `fixed` with `value`), as the official `NumberFormatTypes` codec
+/// reads; the legacy undispatch­ed shapes of older Plank saves still read.
 fn read_format(tag: &plank_nbt::Tag) -> Option<NumberFormat> {
     match tag {
+        plank_nbt::Tag::Compound(compound) => match compound
+            .string("type")
+            .map(|kind| kind.strip_prefix("minecraft:").unwrap_or(kind))
+        {
+            Some("blank") => Some(NumberFormat::Blank),
+            Some("styled") => plank_protocol::text::style_from_nbt(tag)
+                .ok()
+                .map(NumberFormat::Styled),
+            Some("fixed") => compound
+                .get("value")
+                .and_then(|value| from_nbt(value).ok())
+                .map(NumberFormat::Fixed),
+            _ if compound.is_empty() => Some(NumberFormat::Blank),
+            _ if compound.contains_key("text") => from_nbt(tag).ok().map(NumberFormat::Fixed),
+            _ => plank_protocol::text::style_from_nbt(tag)
+                .ok()
+                .map(NumberFormat::Styled),
+        },
         plank_nbt::Tag::String(_) => from_nbt(tag).ok().map(NumberFormat::Fixed),
-        plank_nbt::Tag::Compound(compound) if compound.is_empty() => Some(NumberFormat::Blank),
-        plank_nbt::Tag::Compound(compound) if compound.contains_key("text") => {
-            from_nbt(tag).ok().map(NumberFormat::Fixed)
-        }
         other => plank_protocol::text::style_from_nbt(other)
             .ok()
             .map(NumberFormat::Styled),
     }
 }
 
+/// The saved form of a number format, dispatched on `type` like the official codec writes.
 fn write_format(format: &NumberFormat) -> plank_nbt::Tag {
+    use plank_nbt::Tag;
     match format {
-        NumberFormat::Blank => plank_nbt::Tag::Compound(plank_nbt::Compound::new()),
-        NumberFormat::Styled(style) => plank_protocol::text::style_to_nbt(style),
-        NumberFormat::Fixed(text) => to_nbt(text),
+        NumberFormat::Blank => {
+            Tag::Compound(plank_nbt::Compound::new().with("type", "minecraft:blank"))
+        }
+        NumberFormat::Styled(style) => {
+            let Tag::Compound(mut compound) = plank_protocol::text::style_to_nbt(style) else {
+                return Tag::Compound(plank_nbt::Compound::new().with("type", "minecraft:styled"));
+            };
+            compound.insert("type", Tag::String("minecraft:styled".to_owned()));
+            Tag::Compound(compound)
+        }
+        NumberFormat::Fixed(text) => Tag::Compound(
+            plank_nbt::Compound::new()
+                .with("type", "minecraft:fixed")
+                .with("value", to_nbt(text)),
+        ),
     }
 }
 
@@ -612,6 +800,25 @@ impl ServerState {
         }
     }
 
+    /// `ScoreHolder.getDisplayName` of the holder named `holder`, for the
+    /// `displayAutoUpdate` writes that key scores by name: an online player's
+    /// team-formatted display name, then a stored entity's by UUID; a name-only
+    /// holder (a fake player, an offline name) has none.
+    pub(in crate::game) fn holder_display_name(&mut self, holder: &str) -> Option<TextComponent> {
+        if let Some(player) = self.players.values().find(|player| player.name() == holder) {
+            let mut display = super::chat::display_name(player.name(), player.uuid());
+            if let Some(team) = team_for_holder(&self.scoreboard.board, holder) {
+                display = apply_team_format(&display, TextComponent::text(player.name()), &team);
+            }
+            return Some(display);
+        }
+        let uuid = uuid::Uuid::parse_str(holder).ok()?;
+        self.command_entities()
+            .into_iter()
+            .find(|entity| entity.uuid == uuid)
+            .map(|entity| entity.display_name)
+    }
+
     /// The scoreboard half of a statistic award (`ServerPlayer.awardStat` /
     /// `resetStat`): `change` is applied to the holder's entry in every objective whose
     /// criteria is this statistic, and the new scores go out to everyone.
@@ -622,6 +829,7 @@ impl ServerState {
         change: StatScoreChange,
     ) {
         let criteria = key.criteria_name();
+        let display = self.holder_display_name(holder);
         let mut packets = Vec::new();
         {
             let board = self.scoreboard_change();
@@ -639,21 +847,213 @@ impl ServerState {
                     StatScoreChange::Add(amount) => board.add_score(&name, holder, amount),
                     StatScoreChange::Set(value) => board.set_score(&name, holder, value),
                 };
-                if let Some(value) = value
-                    && let Some(score) = board.score(&name, holder)
-                {
-                    packets.push(SetScore {
-                        owner: holder.to_owned(),
-                        objective: name,
-                        value: VarInt(value),
-                        display_name: score.display_name.clone(),
-                        number_format: score.number_format.as_ref().map(packet_format),
-                    });
+                if value.is_some() {
+                    let auto_update = board
+                        .objective(&name)
+                        .is_some_and(|objective| objective.display_auto_update);
+                    if let Some(score) = board.score_mut(&name, holder) {
+                        auto_update_score_display(score, auto_update, display.as_ref());
+                        packets.push(score_packet(holder, &name, score));
+                    }
                 }
             }
         }
         for packet in &packets {
+            self.broadcast_score(packet);
+        }
+    }
+
+    /// Adds `amount` (wrapping, like Java's int) to `holder`'s score in every objective with
+    /// criterion `criteria`, broadcasting the new scores (`Scoreboard.forAllObjectives` with
+    /// `ScoreAccess.add`); the death and kill counts and the team-kill criteria.
+    pub(in crate::game) fn add_criteria_score(
+        &mut self,
+        criteria: &str,
+        holder: &str,
+        amount: i32,
+    ) {
+        let names: Vec<String> = self
+            .scoreboard
+            .board
+            .objective_names()
+            .filter(|name| {
+                self.scoreboard
+                    .board
+                    .objective(name)
+                    .is_some_and(|objective| objective.criteria == criteria)
+            })
+            .map(str::to_owned)
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let display = self.holder_display_name(holder);
+        let mut packets = Vec::new();
+        {
+            let board = self.scoreboard_change();
+            for name in names {
+                let auto_update = board
+                    .objective(&name)
+                    .is_some_and(|objective| objective.display_auto_update);
+                if let Some(score) = board.score_mut(&name, holder) {
+                    auto_update_score_display(score, auto_update, display.as_ref());
+                    score.value = score.value.wrapping_add(amount);
+                    packets.push(score_packet(holder, &name, score));
+                }
+            }
+        }
+        for packet in &packets {
+            self.broadcast_score(packet);
+        }
+    }
+
+    /// Increments `holder`'s score in every objective with criterion `criteria` by one.
+    pub(in crate::game) fn increment_criteria_score(&mut self, criteria: &str, holder: &str) {
+        self.add_criteria_score(criteria, holder, 1);
+    }
+
+    /// The per-tick criteria of one player (`ServerPlayer`'s recorded health+absorption,
+    /// food, air, armor, total experience and level, each `Mth.ceil`ed): objectives with
+    /// those criteria are set to the current values, broadcasting only changes.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "Mth.ceil narrows the float values to ints"
+    )]
+    pub(in crate::game) fn update_player_criteria(
+        &mut self,
+        connection: plank_ports::ConnectionId,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let name = player.name().to_owned();
+        let living = player.living();
+        let ceil = |value: f32| value.ceil() as i32;
+        let armor = living
+            .attributes
+            .value(plank_game::attribute::definitions::names::ARMOR) as f32;
+        let values = [
+            ("health", ceil(living.health + living.absorption)),
+            ("food", living.food.food_level),
+            ("air", living.air),
+            ("armor", ceil(armor)),
+            ("xp", living.experience.total),
+            ("level", living.experience.level),
+        ];
+        let display = self.holder_display_name(&name);
+        let mut updates: Vec<(String, i32)> = Vec::new();
+        {
+            let board = &self.scoreboard.board;
+            for (criteria, value) in values {
+                for objective in board
+                    .objective_names()
+                    .filter(|n| board.objective(n).is_some_and(|o| o.criteria == criteria))
+                {
+                    let entry = board.objective(objective);
+                    let changed = board
+                        .score(objective, &name)
+                        .is_none_or(|s| s.value != value)
+                        || entry.is_some_and(|o| o.display_auto_update)
+                            && board.score(objective, &name).is_some_and(|s| {
+                                display.is_some() && s.display_name.as_ref() != display.as_ref()
+                            });
+                    if changed {
+                        updates.push((objective.to_owned(), value));
+                    }
+                }
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        let mut packets = Vec::new();
+        {
+            let board = self.scoreboard_change();
+            for (objective, value) in updates {
+                let auto_update = board
+                    .objective(&objective)
+                    .is_some_and(|o| o.display_auto_update);
+                if let Some(score) = board.score_mut(&objective, &name) {
+                    auto_update_score_display(score, auto_update, display.as_ref());
+                    score.value = value;
+                    packets.push(score_packet(&name, &objective, score));
+                }
+            }
+        }
+        for packet in &packets {
+            self.broadcast_score(packet);
+        }
+    }
+
+    /// Whether `objective` is tracked (shown in a display slot); only tracked objectives'
+    /// changes are broadcast (`ServerScoreboard.trackedObjectives`).
+    pub(in crate::game) fn objective_is_tracked(&self, objective: &str) -> bool {
+        objective_is_tracked(&self.scoreboard.board, objective)
+    }
+
+    /// Whether any objective is tracked.
+    pub(in crate::game) fn any_objective_tracked(&self) -> bool {
+        DisplaySlot::all().any(|slot| self.scoreboard.board.display(slot).is_some())
+    }
+
+    /// Broadcasts a score change, but only for a tracked objective (`onScoreChanged`).
+    pub(in crate::game) fn broadcast_score(&mut self, packet: &SetScore) {
+        if self.objective_is_tracked(&packet.objective) {
             self.broadcast_scoreboard(packet);
+        }
+    }
+
+    /// Broadcasts an objective change, but only for a tracked objective
+    /// (`onObjectiveChanged`).
+    pub(in crate::game) fn broadcast_objective_change(&mut self, objective: &Objective) {
+        if self.objective_is_tracked(&objective.name) {
+            self.broadcast_scoreboard(&set_objective_change(objective));
+        }
+    }
+
+    /// `ServerScoreboard.startTrackingObjective`: the objective's add packet, its display
+    /// packets and every score it holds, to every player.
+    pub(in crate::game) fn start_tracking_objective(&mut self, name: &str) {
+        let Some(objective) = self.scoreboard.board.objective(name).cloned() else {
+            return;
+        };
+        self.broadcast_scoreboard(&set_objective_add(&objective));
+        let slots: Vec<DisplaySlot> = DisplaySlot::all()
+            .filter(|slot| self.scoreboard.board.display(*slot) == Some(name))
+            .collect();
+        for slot in slots {
+            self.broadcast_scoreboard(&SetDisplayObjective {
+                slot: packet_slot(slot),
+                objective: name.to_owned(),
+            });
+        }
+        let holders: Vec<String> = self
+            .scoreboard
+            .board
+            .score_holders(name)
+            .map(str::to_owned)
+            .collect();
+        for holder in holders {
+            if let Some(score) = self.scoreboard.board.score(name, &holder) {
+                let packet = score_packet(&holder, name, score);
+                self.broadcast_scoreboard(&packet);
+            }
+        }
+    }
+
+    /// `ServerScoreboard.stopTrackingObjective`: the objective's remove packet and the
+    /// display packets of the slots still showing it (none after its slots were cleared).
+    pub(in crate::game) fn stop_tracking_objective(&mut self, name: &str) {
+        self.broadcast_scoreboard(&set_objective_remove(name));
+        let slots: Vec<DisplaySlot> = DisplaySlot::all()
+            .filter(|slot| self.scoreboard.board.display(*slot) == Some(name))
+            .collect();
+        for slot in slots {
+            self.broadcast_scoreboard(&SetDisplayObjective {
+                slot: packet_slot(slot),
+                objective: name.to_owned(),
+            });
         }
     }
 
@@ -675,6 +1075,23 @@ impl ServerState {
 mod tests {
     use super::*;
     use plank_game::scoreboard::Objective;
+
+    #[test]
+    fn score_packets_carry_the_display_name_and_number_format() {
+        use plank_game::scoreboard::Score;
+        let score = Score {
+            value: 7,
+            display_name: Some(TextComponent::text("Seven")),
+            number_format: Some(NumberFormat::Blank),
+            ..Score::default()
+        };
+        let packet = score_packet("Alex", "points", &score);
+        assert_eq!(packet.owner, "Alex");
+        assert_eq!(packet.objective, "points");
+        assert_eq!(packet.value.0, 7);
+        assert_eq!(packet.display_name, Some(TextComponent::text("Seven")));
+        assert!(packet.number_format.is_some());
+    }
 
     #[test]
     fn the_board_round_trips_through_its_document() {
@@ -700,5 +1117,142 @@ mod tests {
         let data = write_board(&board);
         assert_eq!(read_board(&data), board);
         assert_eq!(read_board(&plank_nbt::Compound::new()), Scoreboard::new());
+    }
+
+    /// A scoreboard.dat document in the shape the official server writes.
+    fn vanilla_document() -> plank_nbt::Compound {
+        use plank_nbt::{Compound, Tag};
+
+        let text = |s: &str| Tag::String(s.to_owned());
+        let component = |s: &str| Tag::Compound(Compound::new().with("text", s));
+        let objectives = Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("Name", "points")
+                .with("CriteriaName", "dummy")
+                .with("DisplayName", component("Points"))
+                .with("RenderType", "hearts")
+                .with("display_auto_update", true)
+                .with(
+                    "format",
+                    Tag::Compound(
+                        Compound::new()
+                            .with("type", "minecraft:fixed")
+                            .with("value", component("pts")),
+                    ),
+                ),
+        )]);
+        let scores = Tag::List(vec![
+            Tag::Compound(
+                Compound::new()
+                    .with("Name", "Alex")
+                    .with("Objective", "points")
+                    .with("Score", 5)
+                    .with("Locked", false)
+                    .with("display", component("Al"))
+                    .with(
+                        "format",
+                        Tag::Compound(
+                            Compound::new()
+                                .with("type", "minecraft:styled")
+                                .with("color", "gold"),
+                        ),
+                    ),
+            ),
+            Tag::Compound(
+                Compound::new()
+                    .with("Name", "Bravo")
+                    .with("Objective", "points")
+                    .with("Score", 2),
+            ),
+        ]);
+        let slots = Compound::new()
+            .with("sidebar", "points")
+            .with("sidebar.team.red", "points");
+        let teams = Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("Name", "red")
+                .with("DisplayName", component("Reds"))
+                .with("TeamColor", "red")
+                .with("AllowFriendlyFire", false)
+                .with("MemberNamePrefix", component("[R] "))
+                .with("MemberNameSuffix", component("!"))
+                .with("NameTagVisibility", "hideForOtherTeams")
+                .with("DeathMessageVisibility", "always")
+                .with("CollisionRule", "never")
+                .with("Players", Tag::List(vec![text("Alex")])),
+        )]);
+        Compound::new()
+            .with("Objectives", objectives)
+            .with("PlayerScores", scores)
+            .with("DisplaySlots", Tag::Compound(slots))
+            .with("Teams", teams)
+    }
+
+    #[test]
+    fn a_vanilla_shaped_document_reads_and_writes_with_vanilla_names() {
+        use plank_nbt::Tag;
+
+        let data = vanilla_document();
+        let board = read_board(&data);
+        let objective = board.objective("points").unwrap();
+        assert_eq!(objective.render_type, RenderType::Hearts);
+        assert!(objective.display_auto_update);
+        assert_eq!(
+            objective.number_format,
+            Some(NumberFormat::Fixed(TextComponent::text("pts")))
+        );
+        let alex = board.score("points", "Alex").unwrap();
+        assert_eq!(alex.value, 5);
+        assert!(!alex.locked);
+        assert_eq!(alex.display_name, Some(TextComponent::text("Al")));
+        assert!(matches!(alex.number_format, Some(NumberFormat::Styled(_))));
+        let bravo = board.score("points", "Bravo").unwrap();
+        assert!(!bravo.locked, "an absent Locked decodes to false");
+        assert_eq!(board.display(DisplaySlot::Sidebar), Some("points"));
+        assert_eq!(
+            board.display(DisplaySlot::Team(TeamColor::Red)),
+            Some("points")
+        );
+        let team = board.team("red").unwrap();
+        assert_eq!(team.color, Some(TeamColor::Red));
+        assert!(!team.friendly_fire);
+        assert!(
+            team.see_friendly_invisibles,
+            "an absent SeeFriendlyInvisibles defaults to true"
+        );
+        assert_eq!(team.prefix, TextComponent::text("[R] "));
+        assert_eq!(team.suffix, TextComponent::text("!"));
+        assert_eq!(team.collision_rule, CollisionRule::Never);
+        assert!(team.players.contains("Alex"));
+
+        // Writing the board back uses the same names and round-trips.
+        let written = write_board(&board);
+        let written_teams = written.list("Teams").unwrap();
+        let Tag::Compound(written_team) = &written_teams[0] else {
+            panic!("team compound");
+        };
+        for legacy in ["Color", "Prefix", "Suffix", "FriendlyFire"] {
+            assert!(
+                !written_team.contains_key(legacy),
+                "legacy key {legacy} written"
+            );
+        }
+        assert!(written_team.contains_key("TeamColor"));
+        assert!(written_team.contains_key("AllowFriendlyFire"));
+        assert!(written_team.contains_key("MemberNamePrefix"));
+        let written_slots = written.compound("DisplaySlots").unwrap();
+        assert!(written_slots.contains_key("sidebar.team.red"));
+        assert!(!written_slots.contains_key("slot_15"));
+        let written_scores = written.list("PlayerScores").unwrap();
+        let Tag::Compound(written_score) = &written_scores[0] else {
+            panic!("score compound");
+        };
+        assert!(
+            !written_score.contains_key("Locked"),
+            "the codec omits Locked at its false default"
+        );
+        assert!(written_score.contains_key("display"));
+        assert!(written_score.contains_key("format"));
+        assert_eq!(read_board(&written), board);
     }
 }

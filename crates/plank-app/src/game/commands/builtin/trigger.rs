@@ -1,15 +1,14 @@
 //! `/trigger <objective> [add|set <value>]` (level 0; vanilla `TriggerCommand`).
 //!
-//! Only a player may trigger, only `trigger` objectives, and only ones they enabled with
-//! `/scoreboard players enable`. The objective's score is set (or added to; the plain form
-//! adds 1), the change is broadcast, and the objective is disabled again. The result is the
-//! amount for `set`, the new score otherwise.
+//! Only a player may trigger, only `trigger` objectives whose score `/scoreboard players
+//! enable` unlocked for them. The simple form adds 1, `add` adds the value and `set` sets
+//! it; the score locks again, the change is broadcast, and the result is the new score
+//! (`set` returns its value).
 
 use plank_brigadier::arguments::integer;
 use plank_brigadier::{argument, literal};
-use plank_protocol::packets::play::SetScore;
-use plank_protocol::types::VarInt;
 use plank_types::TextComponent;
+use plank_types::text::TranslationArg;
 
 use crate::game::commands::arguments::ObjectiveArgument;
 use crate::game::commands::command_error_key_with;
@@ -19,7 +18,7 @@ use crate::game::scoreboard::formatted_objective_name;
 /// What the command does with the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// Set the score to 0 (no value argument).
+    /// Add 1 (no value argument).
     Simple,
     /// Add the value.
     Add,
@@ -55,32 +54,43 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
             Vec::new(),
         ));
     };
-    let name = exec.source().text_name.clone();
     let objective = context.argument::<String>("objective")?.clone();
-    let Some(entry) = exec.state().scoreboard.board.objective(&objective) else {
-        return Err(command_error_key_with(
-            "commands.trigger.failed.invalid",
-            vec![TextComponent::text(objective).into()],
-        ));
+    let name = exec.source().text_name.clone();
+    let formatted = {
+        let board = &exec.state().scoreboard.board;
+        let Some(entry) = board.objective(&objective) else {
+            return Err(command_error_key_with(
+                "arguments.objective.notFound",
+                vec![TranslationArg::Component(TextComponent::text(
+                    objective.clone(),
+                ))],
+            ));
+        };
+        if entry.criteria != "trigger" {
+            return Err(command_error_key_with(
+                "commands.trigger.failed.invalid",
+                Vec::new(),
+            ));
+        }
+        // Ready only with an existing, unlocked score.
+        if board.score(&objective, &name).is_none_or(|s| s.locked) {
+            return Err(command_error_key_with(
+                "commands.trigger.failed.unprimed",
+                Vec::new(),
+            ));
+        }
+        formatted_objective_name(entry)
     };
-    if entry.criteria != "trigger" {
-        return Err(command_error_key_with(
-            "commands.trigger.failed.invalid",
-            vec![TextComponent::text(objective).into()],
-        ));
-    }
-    let formatted = formatted_objective_name(entry);
-    let enabled = exec
-        .state()
-        .scoreboard
-        .enabled_triggers
-        .remove(&(name.clone(), objective.clone()));
-    if !enabled {
-        return Err(command_error_key_with(
-            "commands.trigger.failed.unprimed",
-            Vec::new(),
-        ));
-    }
+    // `ScoreAccess.set` on the executing player: the display auto-update applies.
+    let (auto_update, display) = {
+        let state = exec.state();
+        let auto_update = state
+            .scoreboard
+            .board
+            .objective(&objective)
+            .is_some_and(|o| o.display_auto_update);
+        (auto_update, state.holder_display_name(&name))
+    };
     let Some(score) = exec
         .state()
         .scoreboard_change()
@@ -91,25 +101,28 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
             Vec::new(),
         ));
     };
-    match mode {
-        // The plain form adds 1; `add` adds the value; `set` takes it.
-        Mode::Simple => score.value = score.value.wrapping_add(1),
-        Mode::Add => score.value = score.value.wrapping_add(value),
-        Mode::Set => score.value = value,
-    }
-    let current = score.value;
-    exec.state().broadcast_scoreboard(&SetScore {
-        owner: name.clone(),
-        objective: objective.clone(),
-        value: VarInt(current),
-        display_name: None,
-        number_format: None,
-    });
+    crate::game::scoreboard::auto_update_score_display(score, auto_update, display.as_ref());
+    score.locked = true;
+    let current = match mode {
+        Mode::Simple => {
+            score.value = score.value.wrapping_add(1);
+            score.value
+        }
+        Mode::Add => {
+            score.value = score.value.wrapping_add(value);
+            score.value
+        }
+        Mode::Set => {
+            score.value = value;
+            value
+        }
+    };
+    let packet = crate::game::scoreboard::score_packet(&name, &objective, score);
+    exec.state().broadcast_score(&packet);
     let message = match mode {
-        Mode::Simple => TextComponent::translatable_with(
-            "commands.trigger.simple.success",
-            vec![formatted.into()],
-        ),
+        Mode::Simple => {
+            TextComponent::translatable("commands.trigger.simple.success", vec![formatted])
+        }
         Mode::Add => TextComponent::translatable_with(
             "commands.trigger.add.success",
             vec![formatted.into(), value.into()],
@@ -120,51 +133,5 @@ fn run(context: &Context, exec: &mut Exec<'_>, mode: Mode, value: i32) -> Comman
         ),
     };
     exec.success(message, true);
-    // `set` returns the amount; `add` and the plain form return the new score.
-    let result = match mode {
-        Mode::Set => value,
-        Mode::Simple | Mode::Add => current,
-    };
-    Ok(result.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::setblock::test_support::{Server, server};
-
-    /// The returns are the score values: the amount for `set`, the new score for
-    /// `add` and for the plain form (which adds 1) — in both versions.
-    #[test]
-    fn trigger_returns_the_score() {
-        for version in [
-            plank_data::GameVersion::V26_3,
-            plank_data::GameVersion::V26_4,
-        ] {
-            plank_data::game_data::with_version(version, || {
-                let mut server = server();
-                let stored = |server: &Server, holder: &str| {
-                    server
-                        .state
-                        .scoreboard
-                        .board
-                        .score("trig", holder)
-                        .map(|score| score.value)
-                };
-                server.run("scoreboard objectives add trig trigger");
-                server.run("scoreboard players set Alex trig 10");
-                server.run("scoreboard players enable Alex trig");
-                server.run("execute store result score #res trig run trigger trig set 42");
-                assert_eq!(stored(&server, "Alex"), Some(42), "{version}");
-                assert_eq!(stored(&server, "#res"), Some(42), "{version}");
-                server.run("scoreboard players enable Alex trig");
-                server.run("execute store result score #res trig run trigger trig add 8");
-                assert_eq!(stored(&server, "Alex"), Some(50), "{version}");
-                assert_eq!(stored(&server, "#res"), Some(50), "{version}");
-                server.run("scoreboard players enable Alex trig");
-                server.run("execute store result score #res trig run trigger trig");
-                assert_eq!(stored(&server, "Alex"), Some(51), "{version}");
-                assert_eq!(stored(&server, "#res"), Some(51), "{version}");
-            });
-        }
-    }
+    Ok(current.into())
 }

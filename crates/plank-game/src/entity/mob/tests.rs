@@ -1236,6 +1236,115 @@ fn explicit_baby_dimensions_win_over_the_half_grown_fallback() {
     );
 }
 
+/// `getEyeHeight` of a stored record: a baby zombie's explicit baby eye (0.775, not
+/// the adult type eye 1.74), a pig's eye times its `minecraft:scale` attribute, and a
+/// sleeping villager's fixed sleeping eye (0.2, unscaled even at scale 3).
+#[test]
+fn eye_height_of_follows_baby_scale_and_sleeping_pose() {
+    let mut e = JavaRandom::new(7);
+    let baby = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32)
+        .with("IsBaby", true);
+    let baby = super::nbt::decode(&baby, "zombie", type_id("zombie"), &mut e).unwrap();
+    assert_eq!(super::eye_height_of(&baby), 0.775);
+    let adult = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32);
+    let adult = super::nbt::decode(&adult, "zombie", type_id("zombie"), &mut e).unwrap();
+    assert_eq!(super::eye_height_of(&adult), 1.74);
+
+    let entry = Compound::new()
+        .with("id", "minecraft:scale")
+        .with("base", 2.0_f64);
+    let pig = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 10.0_f32)
+        .with("attributes", Tag::List(vec![Tag::Compound(entry)]));
+    let pig = super::nbt::decode(&pig, "pig", type_id("pig"), &mut e).unwrap();
+    assert_eq!(super::eye_height_of(&pig), 0.765 * 2.0);
+
+    let entry = Compound::new()
+        .with("id", "minecraft:scale")
+        .with("base", 3.0_f64);
+    let villager = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32)
+        .with("attributes", Tag::List(vec![Tag::Compound(entry)]));
+    let mut villager =
+        super::nbt::decode(&villager, "villager", type_id("villager"), &mut e).unwrap();
+    the_mob_mut(&mut villager).mob.sleeping_pos = Some(BlockPos::new(64, 64, 64));
+    assert_eq!(
+        super::eye_height_of(&villager),
+        0.2,
+        "sleeping dimensions are fixed: the scale attribute does not apply"
+    );
+}
+
+/// `OwnableEntity.getOwner`'s UUID for the ownable kinds the relation reads it from:
+/// a camel's horse-base `Owner` and a vex's `owner` (both stored as the UUID int
+/// array), where a pig's stray `Owner` tag names nobody.
+#[test]
+fn owner_uuid_covers_the_camel_family_and_the_vex() {
+    let mut e = JavaRandom::new(7);
+    let owner_words = [1_i32, -2, 3, -4];
+    let owner_uuid = crate::entity::mob::anger::uuid_from_ints(owner_words);
+    let stored = |extra: &[(&str, Tag)]| {
+        let mut compound = Compound::new()
+            .with(
+                "Pos",
+                Tag::List(vec![
+                    Tag::Double(64.5),
+                    Tag::Double(64.0),
+                    Tag::Double(64.5),
+                ]),
+            )
+            .with("Health", 20.0_f32);
+        for (key, value) in extra {
+            compound.insert(*key, value.clone());
+        }
+        compound
+    };
+    for (name, key, expect) in [
+        ("camel", "Owner", Some(owner_uuid)),
+        ("camel_husk", "Owner", Some(owner_uuid)),
+        ("vex", "owner", Some(owner_uuid)),
+        ("pig", "Owner", None),
+    ] {
+        let compound = stored(&[(key, Tag::IntArray(owner_words.to_vec()))]);
+        let entity = super::nbt::decode(&compound, name, type_id(name), &mut e).unwrap();
+        assert_eq!(the_mob(&entity).owner_uuid(), expect, "{name} with {key}");
+    }
+}
+
 fn the_mob_mut(entity: &mut Entity) -> &mut Mob {
     match &mut entity.kind {
         EntityKind::Mob(mob) => mob,

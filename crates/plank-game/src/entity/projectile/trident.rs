@@ -152,10 +152,7 @@ fn owner_facts(
             width: living.bounding_box[3] - living.bounding_box[0],
         }),
         EntityRef::Stored(id) => world.context_ref().entities.get(id).map(|entity| {
-            let eye_height = u16::try_from(entity.base.type_id)
-                .ok()
-                .and_then(plank_data::entities::entity_type)
-                .map_or(0.0, |t| f64::from(t.eye_height));
+            let eye_height = f64::from(crate::entity::mob::eye_height_of(entity));
             let pos = entity.base.pos;
             OwnerFacts {
                 acceptable: entity.base.is_alive(),

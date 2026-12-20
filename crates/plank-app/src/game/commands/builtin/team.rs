@@ -41,6 +41,34 @@ fn feedback_member(exec: &mut Exec<'_>, member: &ScoreHolderName) -> TextCompone
     }
 }
 
+/// The source's own holder (`TeamCommand`'s `getEntityOrException` for a memberless join):
+/// the executing player, or the executing entity by its UUID string; a source without an
+/// entity (the console) fails with `permissions.requires.entity`.
+fn source_holder(
+    exec: &mut Exec<'_>,
+) -> Result<ScoreHolderName, plank_brigadier::CommandSyntaxError> {
+    use crate::game::commands::arguments::world::CommandWorld as _;
+    let source = exec.source().clone();
+    let state = exec.state();
+    if let Some(connection) = source.entity
+        && let Some(player) = StateWorld::new(state).player(connection)
+    {
+        return Ok(ScoreHolderName::from(&player));
+    }
+    if let Some(id) = source.store_entity
+        && let Some(entity) = state
+            .command_entities()
+            .into_iter()
+            .find(|entity| entity.id == id)
+    {
+        return Ok(ScoreHolderName::from(&entity));
+    }
+    Err(command_error_key_with(
+        "permissions.requires.entity",
+        Vec::new(),
+    ))
+}
+
 /// The formatted display name of team `name` (`PlayerTeam.getFormattedDisplayName`),
 /// as every success message shows it.
 fn team_display(exec: &Exec<'_>, name: &str) -> TextComponent {
@@ -55,6 +83,24 @@ fn display_team(board: &Scoreboard, name: &str) -> TextComponent {
     board
         .team(name)
         .map_or_else(|| TextComponent::text(name.to_owned()), formatted_team_name)
+}
+
+/// The members of `members` (`ScoreHolderArgument.getNames` with the tracked wildcard).
+fn members_of(
+    context: &Context,
+    exec: &mut Exec<'_>,
+) -> Result<Vec<ScoreHolderName>, plank_brigadier::CommandSyntaxError> {
+    let source = exec.source().clone();
+    let state = exec.state();
+    let entities = state.command_entities();
+    score_holder_names(
+        context,
+        &source,
+        &StateWorld::new(state),
+        &entities,
+        "members",
+        true,
+    )
 }
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -93,28 +139,15 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         argument("team", TeamArgument)
             .runs(registry, |context, exec| {
                 let name = context.argument::<String>("team")?.clone();
-                let members = [ScoreHolderName {
-                    name: exec.source().text_name.clone(),
-                    display: exec.source().display_name.clone(),
-                }];
-                team_join_command(exec, &name, &members)
+                let member = source_holder(exec)?;
+                team_join_command(exec, &name, &[member])
             })
             .then(
                 argument("members", ScoreHolderArgument::multiple())
                     .suggests_shared(score_holder_suggestions())
                     .runs(registry, |context, exec| {
                         let name = context.argument::<String>("team")?.clone();
-                        let source = exec.source().clone();
-                        let members = {
-                            let state = exec.state();
-                            score_holder_names(
-                                context,
-                                &source,
-                                &StateWorld::new(state),
-                                "members",
-                                true,
-                            )?
-                        };
+                        let members = members_of(context, exec)?;
                         team_join_command(exec, &name, &members)
                     }),
             ),
@@ -123,11 +156,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         argument("members", ScoreHolderArgument::multiple())
             .suggests_shared(score_holder_suggestions())
             .runs(registry, |context, exec| {
-                let source = exec.source().clone();
-                let members = {
-                    let state = exec.state();
-                    score_holder_names(context, &source, &StateWorld::new(state), "members", true)?
-                };
+                let members = members_of(context, exec)?;
                 team_leave_command(exec, &members)
             }),
     );

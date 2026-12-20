@@ -4,9 +4,10 @@
 //! The word arguments parse and return the raw name; the scoreboard and team commands
 //! validate it (an unknown objective, team or display slot is their error). `score_holder`
 //! parses a selector or a list of names, like vanilla's `ScoreHolderArgument`, and
-//! [`score_holder_names`] resolves it: a selector to its matching online players, a plain name
-//! to that player's display name when online (the plain name otherwise), and `*` to every
-//! tracked player.
+//! [`score_holder_names`] resolves it as vanilla does: a selector to every matching entity
+//! (its UUID string for a non-player), `*` to every tracked holder, `#name` and unknown names
+//! to themselves, a UUID to the entity of that UUID in any level, and another name to the
+//! online player of that name when there is one.
 
 use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, StringReader,
@@ -309,14 +310,18 @@ pub fn score_holder_suggestions() -> plank_brigadier::SuggestionProvider<Command
     })
 }
 
-/// One resolved score holder: the name the scoreboard keys it by and the display name
-/// feedback uses (`ScoreHolder.getFeedbackDisplayName`).
+/// One resolved score holder: the name the scoreboard keys it by, the display name
+/// feedback uses (`ScoreHolder.getFeedbackDisplayName`) and the holder's own display
+/// name (`ScoreHolder.getDisplayName`, copied onto scores by `displayAutoUpdate`
+/// writes; `None` for a name-only holder, whose display name is null).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoreHolderName {
     /// The scoreboard key.
     pub name: String,
     /// The name as feedback shows it.
     pub display: TextComponent,
+    /// `getDisplayName`: a player's or entity's formatted display name.
+    pub display_name: Option<TextComponent>,
 }
 
 impl From<&PlayerView> for ScoreHolderName {
@@ -324,6 +329,7 @@ impl From<&PlayerView> for ScoreHolderName {
         Self {
             name: player.name.clone(),
             display: feedback_display_name(player),
+            display_name: Some(player.display_name.clone()),
         }
     }
 }
@@ -340,45 +346,118 @@ fn feedback_display_name(player: &PlayerView) -> TextComponent {
         )))
 }
 
-/// Resolves the `score_holder` argument `name` (`ScoreHolderArgument.getNames`): a selector's
-/// online players, or the names themselves (`*` expands to every online player when
-/// `wildcard`). `argument.scoreHolder.empty` when nothing matches.
+impl From<&crate::game::entities::EntityTargetView> for ScoreHolderName {
+    fn from(entity: &crate::game::entities::EntityTargetView) -> Self {
+        // A non-player's scoreboard name is its UUID string (`Entity.getScoreboardName`),
+        // and its feedback display is its display name with the hover replaced by that name.
+        let name = entity.uuid.to_string();
+        Self {
+            display: entity
+                .display_name
+                .clone()
+                .hover(plank_types::text::HoverEvent::ShowText(Box::new(
+                    TextComponent::text(name.clone()),
+                ))),
+            name,
+            display_name: Some(entity.display_name.clone()),
+        }
+    }
+}
+
+/// A name-only holder (`ScoreHolder.forNameOnly`): the name itself, shown as plain text.
+fn name_only(name: &str) -> ScoreHolderName {
+    ScoreHolderName {
+        name: name.to_owned(),
+        display: TextComponent::text(name),
+        display_name: None,
+    }
+}
+
+/// One plain (non-selector) holder name: `*` to the tracked holders (or the empty-supplier
+/// error), `#name` to itself, a UUID to the entity of that UUID in any level (itself when
+/// none), another name to the online player of that name, else to itself.
+fn resolve_plain_name(
+    name: &str,
+    world: &dyn CommandWorld,
+    entities: &[crate::game::entities::EntityTargetView],
+    wildcard: bool,
+) -> Result<Vec<ScoreHolderName>, CommandSyntaxError> {
+    if name == "*" {
+        if !wildcard {
+            return Err(command_error("argument.scoreHolder.empty", Vec::new()));
+        }
+        // `getTrackedPlayers` maps every tracked name through `forNameOnly`.
+        return Ok(world
+            .tracked_holders()
+            .iter()
+            .map(|h| name_only(h))
+            .collect());
+    }
+    if name.starts_with('#') {
+        return Ok(vec![name_only(name)]);
+    }
+    if let Some((most, least)) = plank_nbt::snbt::java_uuid_from_string(name) {
+        let uuid = uuid::Uuid::from_u64_pair(most, least);
+        let mut found = Vec::new();
+        if let Some(player) = world.player_by_uuid(uuid) {
+            found.push(ScoreHolderName::from(&player));
+        }
+        found.extend(
+            entities
+                .iter()
+                .filter(|entity| entity.uuid == uuid)
+                .map(ScoreHolderName::from),
+        );
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        return Ok(vec![name_only(name)]);
+    }
+    Ok(vec![world.player_by_name(name).map_or_else(
+        || name_only(name),
+        |player| ScoreHolderName::from(&player),
+    )])
+}
+
+/// Resolves the `score_holder` argument `name` (`ScoreHolderArgument.getNames`): a selector
+/// to every matching entity among `entities` (plus the online players), or the names
+/// themselves. `*` expands to the tracked holders when `wildcard` (the tracked-players
+/// supplier) and fails with `argument.scoreHolder.empty` otherwise (the empty supplier); an
+/// empty selector fails with `argument.entity.notfound.entity`, both like vanilla.
 pub fn score_holder_names(
     context: &CommandContext<CommandSource>,
     source: &CommandSource,
     world: &dyn CommandWorld,
+    entities: &[crate::game::entities::EntityTargetView],
     name: &str,
     wildcard: bool,
 ) -> Result<Vec<ScoreHolderName>, CommandSyntaxError> {
     let target = context.argument::<ScoreHolderTarget>(name)?;
     let names: Vec<ScoreHolderName> = match target {
-        ScoreHolderTarget::Selector(selector) => selector
-            .find_players(source, world)?
-            .iter()
-            .map(ScoreHolderName::from)
-            .collect(),
-        ScoreHolderTarget::Names(names) => names
-            .iter()
-            .flat_map(|name| {
-                if name == "*" {
-                    if wildcard {
-                        world.players().iter().map(ScoreHolderName::from).collect()
-                    } else {
-                        // The empty wildcard supplier: `*` matches nothing, so the caller
-                        // reports `argument.scoreHolder.empty` like vanilla.
-                        Vec::new()
+        ScoreHolderTarget::Selector(selector) => {
+            let found = selector.find_targets(source, world, entities)?;
+            if found.is_empty() {
+                return Err(command_error("argument.entity.notfound.entity", Vec::new()));
+            }
+            found
+                .iter()
+                .map(|target| match target {
+                    crate::game::entities::SelectorTarget::Player(player) => {
+                        ScoreHolderName::from(player)
                     }
-                } else {
-                    vec![ScoreHolderName {
-                        name: name.clone(),
-                        display: world.player_by_name(name).map_or_else(
-                            || TextComponent::text(name.clone()),
-                            |player| feedback_display_name(&player),
-                        ),
-                    }]
-                }
-            })
-            .collect(),
+                    crate::game::entities::SelectorTarget::Entity(entity) => {
+                        ScoreHolderName::from(entity)
+                    }
+                })
+                .collect()
+        }
+        ScoreHolderTarget::Names(names) => {
+            let mut resolved = Vec::new();
+            for name in names {
+                resolved.extend(resolve_plain_name(name, world, entities, wildcard)?);
+            }
+            resolved
+        }
     };
     if names.is_empty() {
         return Err(command_error("argument.scoreHolder.empty", Vec::new()));

@@ -102,8 +102,12 @@ impl Pose {
         }
     }
 
-    /// The eye height, scaled by `scale`.
+    /// The eye height, scaled by `scale` (`getDimensions(pose).eyeHeight`): the
+    /// sleeping pose's dimensions are fixed, so its eye height never scales.
     pub(in crate::game) fn eye_height(self, scale: f64) -> f64 {
+        if self == Self::Sleeping {
+            return f64::from(SLEEPING_EYES);
+        }
         #[allow(clippy::cast_possible_truncation, reason = "vanilla scales as a float")]
         let scale = scale as f32;
         let eyes = match self {

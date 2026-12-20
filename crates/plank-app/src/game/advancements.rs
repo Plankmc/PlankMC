@@ -322,6 +322,32 @@ impl PlayerAdvancements {
         self.is_done(a)
     }
 
+    /// The selector view of the progress (`advancements={...}`): for every advancement with
+    /// progress, its id, whether it is done, and its done criterion names.
+    pub fn selector_progress(&self) -> Vec<(String, bool, Vec<String>)> {
+        let manager = AdvancementManager::vanilla();
+        let mut out = Vec::new();
+        for (index, progress) in self.progress.iter().enumerate() {
+            let (Some(progress), Some(advancement)) = (progress, manager.get(index)) else {
+                continue;
+            };
+            let done_criteria = progress
+                .criteria
+                .iter()
+                .enumerate()
+                .filter(|&(_, obtained)| obtained.is_some())
+                .filter_map(|(slot, _)| advancement.criteria.get(slot))
+                .map(|criterion| criterion.name.clone())
+                .collect();
+            out.push((
+                advancement.id.clone(),
+                advancement.is_done(&done_flags(progress)),
+                done_criteria,
+            ));
+        }
+        out
+    }
+
     /// Whether advancement `a` is done.
     pub fn is_done(&self, a: AdvancementIdx) -> bool {
         let Some(advancement) = AdvancementManager::vanilla().get(a) else {
@@ -1393,11 +1419,11 @@ impl ServerState {
         pitch: f32,
         entity_id: i32,
     ) -> Option<String> {
-        let eye_height = if self.tracking.is_crouching(connection) {
-            1.269_999_980_926_513_7
-        } else {
-            1.620_000_004_768_371_6
-        };
+        // The player's eye position for its pose and scale (`getEyePosition`).
+        let eye_height = self
+            .players
+            .get(&connection)
+            .map_or(1.620_000_004_768_371_6, super::player::Player::eye_height);
         let eye = Vec3::new(feet.x, feet.y + eye_height, feet.z);
         let view = plank_game::interaction::clip::view_vector(pitch, yaw);
         let to = Vec3::new(
@@ -1514,6 +1540,7 @@ impl ServerState {
     pub(in crate::game) fn player_killed_mob(
         &mut self,
         player: i32,
+        victim_uuid: u128,
         entity_type: &str,
         victim_pos: Vec3,
         source: &plank_game::living::damage::DamageSource,
@@ -1548,6 +1575,21 @@ impl ServerState {
             StatKey::custom(plank_game::stat::custom::MOB_KILLS),
             1,
         );
+        // The kill-count criteria (`ServerPlayer.awardKillScore`): total kills, and a
+        // team-kill when the victim's team has a color.
+        let killer_name = self.players.get(&connection).map(|p| p.name().to_owned());
+        if let Some(killer_name) = killer_name {
+            self.increment_criteria_score("totalKillCount", &killer_name);
+            let victim_holder = uuid::Uuid::from_u128(victim_uuid).to_string();
+            if let Some(color) = self
+                .scoreboard
+                .board
+                .player_team(&victim_holder)
+                .and_then(|team| team.color)
+            {
+                self.increment_criteria_score(&format!("teamkill.{}", color.name()), &killer_name);
+            }
+        }
         self.trigger_now(
             connection,
             TriggerEvent::KilledEntity {
@@ -4290,7 +4332,7 @@ mod tests {
             position: None,
         };
         fx.state
-            .player_killed_mob(player, "minecraft:zombie", at, &source, None, None, None);
+            .player_killed_mob(player, 0, "minecraft:zombie", at, &source, None, None, None);
         let stats = fx.state.players[&conn].stats();
         assert_eq!(
             stats.get(&plank_game::stat::StatKey::custom(

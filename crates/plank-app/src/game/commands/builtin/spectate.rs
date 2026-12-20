@@ -298,6 +298,10 @@ mod tests {
             level: plank_ports::LevelId::OVERWORLD,
             tags: Vec::new(),
             alive: true,
+            team_name: String::new(),
+            scores: std::collections::BTreeMap::new(),
+            nbt: None,
+            eye_height: 0.0,
         };
         assert_eq!(
             super::tracking_range(&crate::game::entities::SelectorTarget::Entity(marker)),

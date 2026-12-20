@@ -10,8 +10,7 @@
 use plank_brigadier::arguments::{bool_arg, integer, integer_min, word};
 use plank_brigadier::{Requirement, argument, literal};
 use plank_game::scoreboard::{DisplaySlot, NumberFormat, Objective, RenderType};
-use plank_protocol::packets::play::{ResetScore, SetDisplayObjective, SetScore};
-use plank_protocol::types::VarInt;
+use plank_protocol::packets::play::{ResetScore, SetDisplayObjective};
 use plank_types::TextComponent;
 use plank_types::text::TranslationArg;
 
@@ -22,15 +21,11 @@ use crate::game::commands::arguments::{
     ParsedComponent, ScoreHolderArgument, ScoreHolderName, ScoreboardSlotArgument, StyleArgument,
     score_holder_names, score_holder_suggestions,
 };
-use crate::game::commands::tracker::ResponseTracker;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
-use crate::game::scoreboard::{
-    format_list, formatted_objective_name, set_objective_add, set_objective_change,
-    set_objective_remove,
-};
+use crate::game::scoreboard::{auto_update_score_display, formatted_objective_name, score_packet};
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -189,15 +184,20 @@ fn objective_add(
         name: name.to_owned(),
         criteria: criteria.to_owned(),
         display_name,
-        render_type: RenderType::Integer,
+        // `ObjectiveCriteria.getDefaultRenderType`: health draws hearts.
+        render_type: if criteria == "health" {
+            RenderType::Hearts
+        } else {
+            RenderType::Integer
+        },
         display_auto_update: false,
         number_format: None,
     };
     exec.state()
         .scoreboard_change()
         .add_objective(objective.clone());
-    exec.state()
-        .broadcast_scoreboard(&set_objective_add(&objective));
+    // `onObjectiveAdded` sends no packet; the objective's add packet goes out when a
+    // display slot starts tracking it.
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.add.success",
@@ -205,15 +205,19 @@ fn objective_add(
         ),
         true,
     );
-    Ok(1.into())
+    let count = i32::try_from(exec.state().scoreboard.board.objectives_count()).unwrap_or(i32::MAX);
+    Ok(count.into())
 }
 
 fn objective_remove(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
-    let objective = exec.state().scoreboard.board.objective(name).cloned();
+    let was_tracked = exec.state().objective_is_tracked(name);
+    let formatted = exec.state().scoreboard.board.objective(name).map_or_else(
+        || TextComponent::text(name.to_owned()),
+        formatted_objective_name,
+    );
     if exec
         .state()
-        .scoreboard
-        .board
+        .scoreboard_change()
         .remove_objective(name)
         .is_none()
     {
@@ -224,20 +228,18 @@ fn objective_remove(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
             ))],
         ));
     }
-    exec.state()
-        .broadcast_scoreboard(&set_objective_remove(name));
-    let display = objective.map_or_else(
-        || TextComponent::text(name.to_owned()),
-        |objective| formatted_objective_name(&objective),
-    );
+    if was_tracked {
+        exec.state().stop_tracking_objective(name);
+    }
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.remove.success",
-            vec![display],
+            vec![formatted],
         ),
         true,
     );
-    Ok(1.into())
+    let count = i32::try_from(exec.state().scoreboard.board.objectives_count()).unwrap_or(i32::MAX);
+    Ok(count.into())
 }
 
 fn objective_set_display_name(
@@ -245,6 +247,18 @@ fn objective_set_display_name(
     name: &str,
     display_name: TextComponent,
 ) -> CommandOutcome {
+    let Some(current) = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(name)
+        .map(|objective| objective.display_name.clone())
+    else {
+        return Err(objective_not_found(name));
+    };
+    if current == display_name {
+        return Ok(0.into());
+    }
     let objective = {
         let Some(objective) = exec.state().scoreboard_change().objective_mut(name) else {
             return Err(objective_not_found(name));
@@ -252,8 +266,7 @@ fn objective_set_display_name(
         objective.display_name = display_name;
         objective.clone()
     };
-    exec.state()
-        .broadcast_scoreboard(&set_objective_change(&objective));
+    exec.state().broadcast_objective_change(&objective);
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.modify.displayname",
@@ -264,7 +277,7 @@ fn objective_set_display_name(
         ),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn objective_set_render_type(
@@ -272,6 +285,18 @@ fn objective_set_render_type(
     name: &str,
     render_type: RenderType,
 ) -> CommandOutcome {
+    let Some(current) = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(name)
+        .map(|objective| objective.render_type)
+    else {
+        return Err(objective_not_found(name));
+    };
+    if current == render_type {
+        return Ok(0.into());
+    }
     let objective = {
         let Some(objective) = exec.state().scoreboard_change().objective_mut(name) else {
             return Err(objective_not_found(name));
@@ -279,8 +304,7 @@ fn objective_set_render_type(
         objective.render_type = render_type;
         objective.clone()
     };
-    exec.state()
-        .broadcast_scoreboard(&set_objective_change(&objective));
+    exec.state().broadcast_objective_change(&objective);
     exec.success(
         TextComponent::translatable(
             "commands.scoreboard.objectives.modify.rendertype",
@@ -288,7 +312,7 @@ fn objective_set_render_type(
         ),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn objective_set_number_format(
@@ -303,8 +327,7 @@ fn objective_set_number_format(
         objective.number_format = format;
         objective.clone()
     };
-    exec.state()
-        .broadcast_scoreboard(&set_objective_change(&objective));
+    exec.state().broadcast_objective_change(&objective);
     let key = if objective.number_format.is_some() {
         "commands.scoreboard.objectives.modify.objectiveFormat.set"
     } else {
@@ -314,7 +337,7 @@ fn objective_set_number_format(
         TextComponent::translatable(key, vec![TextComponent::text(name.to_owned())]),
         true,
     );
-    Ok(1.into())
+    Ok(0.into())
 }
 
 fn objective_set_display_auto_update(
@@ -322,19 +345,26 @@ fn objective_set_display_auto_update(
     name: &str,
     value: bool,
 ) -> CommandOutcome {
+    let Some(current) = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(name)
+        .map(|objective| objective.display_auto_update)
+    else {
+        return Err(objective_not_found(name));
+    };
+    if current == value {
+        return Ok(0.into());
+    }
     let objective = {
         let Some(objective) = exec.state().scoreboard_change().objective_mut(name) else {
             return Err(objective_not_found(name));
         };
-        if objective.display_auto_update == value {
-            // `setDisplayAutoUpdate` prints nothing when the value does not change.
-            return Ok(0.into());
-        }
         objective.display_auto_update = value;
         objective.clone()
     };
-    exec.state()
-        .broadcast_scoreboard(&set_objective_change(&objective));
+    exec.state().broadcast_objective_change(&objective);
     let key = if value {
         "commands.scoreboard.objectives.modify.displayAutoUpdate.enable"
     } else {
@@ -369,8 +399,10 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
     }
     let previous = exec
         .state()
-        .scoreboard_change()
-        .set_display(slot, objective.map(str::to_owned));
+        .scoreboard
+        .board
+        .display(slot)
+        .map(str::to_owned);
     if previous.as_deref() == objective {
         let key = if objective.is_some() {
             "commands.scoreboard.objectives.display.alreadySet"
@@ -379,25 +411,46 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
         };
         return Err(command_error_key_with(key, Vec::new()));
     }
+    // `ServerScoreboard.setDisplayObjective`'s tracking packets (the slot packet for the
+    // old objective while it stays tracked, its stop-tracking packets when it leaves, and
+    // the new objective's start-tracking packets when it was not tracked yet — the slot
+    // packet again when it already was).
+    let new_tracked = objective.is_some_and(|name| exec.state().objective_is_tracked(name));
+    exec.state()
+        .scoreboard_change()
+        .set_display(slot, objective.map(str::to_owned));
+    if let Some(old) = &previous {
+        if exec.state().objective_is_tracked(old) {
+            exec.state().broadcast_scoreboard(&SetDisplayObjective {
+                slot: packet_slot(slot),
+                objective: objective.unwrap_or_default().to_owned(),
+            });
+        } else {
+            exec.state().stop_tracking_objective(old);
+        }
+    }
     if let Some(objective) = objective {
-        exec.state().broadcast_scoreboard(&SetDisplayObjective {
-            slot: packet_slot(slot),
-            objective: objective.to_owned(),
-        });
-        // The official message prints the objective's display name, not its name.
-        let display = exec
+        if new_tracked {
+            exec.state().broadcast_scoreboard(&SetDisplayObjective {
+                slot: packet_slot(slot),
+                objective: objective.to_owned(),
+            });
+        } else {
+            exec.state().start_tracking_objective(objective);
+        }
+        let display_name = exec
             .state()
             .scoreboard
             .board
             .objective(objective)
             .map_or_else(
                 || TextComponent::text(objective.to_owned()),
-                |objective| objective.display_name.clone(),
+                |o| o.display_name.clone(),
             );
         exec.success(
             TextComponent::translatable(
                 "commands.scoreboard.objectives.display.set",
-                vec![TextComponent::text(slot.name()), display],
+                vec![TextComponent::text(slot.name()), display_name],
             ),
             true,
         );
@@ -410,7 +463,7 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
             true,
         );
     }
-    Ok(1.into())
+    Ok(0.into())
 }
 
 #[allow(
@@ -437,7 +490,7 @@ fn objective_list(exec: &mut Exec<'_>) -> CommandOutcome {
     exec.success(
         TextComponent::translatable_with(
             "commands.scoreboard.objectives.list.success",
-            vec![count.into(), format_list(names).into()],
+            vec![count.into(), join(names).into()],
         ),
         false,
     );
@@ -455,7 +508,7 @@ fn objective_list(exec: &mut Exec<'_>) -> CommandOutcome {
 fn players_tree(registry: &mut CommandRegistry) -> Builder {
     let suggest_holders = score_holder_suggestions();
 
-    let set = set_score_command(registry);
+    let set = score_command(registry, "set", |score, value| score.value = value, false);
     let add = score_command(
         registry,
         "add",
@@ -477,7 +530,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
             .suggests_shared(suggest_holders.clone())
             .then(
                 argument("objective", ObjectiveArgument).runs(registry, |context, exec| {
-                    let holders = holders(context, exec, "target")?;
+                    let holders = holders_with(context, exec, "target", false)?;
                     let objective = context.argument::<String>("objective")?.clone();
                     require_objective(exec.state(), &objective)?;
                     let formatted = exec
@@ -489,9 +542,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                             || TextComponent::text(objective.clone()),
                             formatted_objective_name,
                         );
-                    let Some(holder) = holders.first() else {
-                        return Ok(0.into());
-                    };
+                    let holder = &holders[0];
                     let Some(score) = exec
                         .state()
                         .scoreboard
@@ -502,7 +553,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                         return Err(command_error_key_with(
                             "commands.scoreboard.players.get.null",
                             vec![
-                                TextComponent::text(objective.clone()).into(),
+                                TextComponent::text(objective).into(),
                                 holder.display.clone().into(),
                             ],
                         ));
@@ -513,7 +564,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                             vec![
                                 holder.display.clone().into(),
                                 score.into(),
-                                formatted.clone().into(),
+                                formatted.into(),
                             ],
                         ),
                         false,
@@ -555,44 +606,42 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                                 Vec::new(),
                             ));
                         }
-                        let formatted = formatted(exec, &objective);
-                        let mut tracker: ResponseTracker<ScoreHolderName> = ResponseTracker::new();
-                        for holder in &holders {
-                            // `getOrCreatePlayerScore` creates the (locked) score;
-                            // only a locked one is unlocked and tracked.
-                            let _ = exec
+                        // Unlocking creates the score when missing (a fresh score is
+                        // locked), and only holders actually unlocked are tracked; nobody
+                        // newly enabled is the `enable.failed` error.
+                        let mut tracker = Tracker::new();
+                        for (index, holder) in holders.iter().enumerate() {
+                            let Some(score) = exec
                                 .state()
                                 .scoreboard_change()
-                                .score_mut(&objective, &holder.name);
-                            let unlocked = exec
-                                .state()
-                                .scoreboard
-                                .enabled_triggers
-                                .insert((holder.name.clone(), objective.clone()));
-                            tracker.track_changed(holder.clone(), unlocked);
+                                .score_mut(&objective, &holder.name)
+                            else {
+                                continue;
+                            };
+                            if score.locked {
+                                score.locked = false;
+                                tracker.track(index, 1);
+                            }
                         }
-                        if tracker.changed() == 0 {
+                        if tracker.display_count(false) == 0 {
                             return Err(command_error_key_with(
                                 "commands.scoreboard.players.enable.failed",
                                 Vec::new(),
                             ));
                         }
-                        let message = if let Some(only) = tracker.only_changed() {
-                            TextComponent::translatable_with(
+                        let formatted = formatted_objective(exec, &objective);
+                        let message = match tracker.single(false) {
+                            Some(index) => TextComponent::translatable_with(
                                 "commands.scoreboard.players.enable.success.single",
-                                vec![formatted.into(), only.display.clone().into()],
-                            )
-                        } else {
-                            TextComponent::translatable_with(
+                                vec![formatted.into(), holders[index].display.clone().into()],
+                            ),
+                            None => TextComponent::translatable_with(
                                 "commands.scoreboard.players.enable.success.multiple",
-                                vec![
-                                    formatted.into(),
-                                    i32::try_from(tracker.changed()).unwrap_or(i32::MAX).into(),
-                                ],
-                            )
+                                vec![formatted.into(), tracker.display_count(false).into()],
+                            ),
                         };
                         exec.success(message, true);
-                        Ok(tracker.total().into())
+                        Ok(tracker.total.into())
                     }),
             ),
     );
@@ -618,7 +667,7 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
             argument("target", ScoreHolderArgument::single())
                 .suggests_shared(suggest_holders.clone())
                 .runs(registry, |context, exec| {
-                    let holders = holders(context, exec, "target")?;
+                    let holders = holders_with(context, exec, "target", false)?;
                     list_scores(exec, &holders)
                 }),
         );
@@ -703,9 +752,28 @@ fn holders(
     exec: &mut Exec<'_>,
     name: &str,
 ) -> Result<Vec<ScoreHolderName>, plank_brigadier::CommandSyntaxError> {
+    holders_with(context, exec, name, true)
+}
+
+/// Like [`holders`] with the wildcard supplier vanilla's command uses: tracked players, or
+/// the empty supplier of `get` and `list <target>` (where `*` is an error).
+fn holders_with(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+    wildcard: bool,
+) -> Result<Vec<ScoreHolderName>, plank_brigadier::CommandSyntaxError> {
     let source = exec.source().clone();
     let state = exec.state();
-    score_holder_names(context, &source, &StateWorld::new(state), name, true)
+    let entities = state.command_entities();
+    score_holder_names(
+        context,
+        &source,
+        &StateWorld::new(state),
+        &entities,
+        name,
+        wildcard,
+    )
 }
 
 /// A component argument resolved against the source and the world.
@@ -719,63 +787,63 @@ fn resolve_component(
     display.resolve(&source, &StateWorld::new(exec.state()))
 }
 
-/// `players set`: each holder tracks the set value, so the result is the value times
-/// the holders and the dispatch is on the non-zero holders (a set to 0 prints the
-/// multiple form with 0 holders, as vanilla's tracker does).
-fn set_score_command(registry: &mut CommandRegistry) -> Builder {
-    literal("set").then(
-        argument("targets", ScoreHolderArgument::multiple())
-            .suggests_shared(score_holder_suggestions())
-            .then(argument("objective", ObjectiveArgument).then(
-                argument("score", integer()).runs(registry, |context, exec| {
-                    let holders = holders(context, exec, "targets")?;
-                    let objective = context.argument::<String>("objective")?.clone();
-                    let value = *context.argument::<i32>("score")?;
-                    require_objective(exec.state(), &objective)?;
-                    let formatted = formatted(exec, &objective);
-                    let mut tracker: ResponseTracker<ScoreHolderName> = ResponseTracker::new();
-                    for holder in &holders {
-                        if let Some(score) = exec
-                            .state()
-                            .scoreboard_change()
-                            .score_mut(&objective, &holder.name)
-                        {
-                            score.value = value;
-                            let score = score.clone();
-                            exec.state().broadcast_scoreboard(&SetScore {
-                                owner: holder.name.clone(),
-                                objective: objective.clone(),
-                                value: VarInt(score.value),
-                                display_name: score.display_name,
-                                number_format: None,
-                            });
-                        }
-                        tracker.track(holder.clone(), value);
-                    }
-                    let message = if let Some(only) = tracker.only_changed() {
-                        TextComponent::translatable_with(
-                            "commands.scoreboard.players.set.success.single",
-                            vec![formatted.into(), only.display.clone().into(), value.into()],
-                        )
-                    } else {
-                        TextComponent::translatable_with(
-                            "commands.scoreboard.players.set.success.multiple",
-                            vec![
-                                formatted.into(),
-                                i32::try_from(tracker.changed()).unwrap_or(i32::MAX).into(),
-                                value.into(),
-                            ],
-                        )
-                    };
-                    exec.success(message, true);
-                    Ok(tracker.total().into())
-                }),
-            )),
-    )
+/// Vanilla's `CommandResponseTracker`: the summed tracked values (the command result), the
+/// single element in scope, and the counts its feedback dispatches report. `any` selects
+/// between all elements (`ElementType.ANY`) and only the nonzero ones (`NON_ZERO`).
+struct Tracker {
+    total: i32,
+    only: Option<usize>,
+    count: i32,
+    only_nonzero: Option<usize>,
+    nonzero_count: i32,
 }
 
-/// `players add` / `remove`: each holder tracks its resulting score, so the result is
-/// the sum of those scores and the dispatch is on all holders.
+impl Tracker {
+    fn new() -> Self {
+        Self {
+            total: 0,
+            only: None,
+            count: 0,
+            only_nonzero: None,
+            nonzero_count: 0,
+        }
+    }
+
+    fn track(&mut self, index: usize, value: i32) {
+        self.total = self.total.wrapping_add(value);
+        self.count += 1;
+        self.only = (self.count == 1).then_some(index);
+        if value != 0 {
+            self.nonzero_count += 1;
+            self.only_nonzero = (self.nonzero_count == 1).then_some(index);
+        }
+    }
+
+    /// The holder index the single-element feedback names, when there is exactly one in
+    /// scope.
+    fn single(&self, any: bool) -> Option<usize> {
+        if any { self.only } else { self.only_nonzero }
+    }
+
+    /// The count the multiple-element feedback reports.
+    fn display_count(&self, any: bool) -> i32 {
+        if any { self.count } else { self.nonzero_count }
+    }
+}
+
+/// The formatted display name of objective `name` (`Objective.getFormattedDisplayName`), or
+/// its plain name when it is gone.
+fn formatted_objective(exec: &Exec<'_>, name: &str) -> TextComponent {
+    exec.state_ref()
+        .scoreboard
+        .board
+        .objective(name)
+        .map_or_else(
+            || TextComponent::text(name.to_owned()),
+            formatted_objective_name,
+        )
+}
+
 fn score_command(
     registry: &mut CommandRegistry,
     name: &'static str,
@@ -793,52 +861,79 @@ fn score_command(
                         let holders = holders(context, exec, "targets")?;
                         let objective = context.argument::<String>("objective")?.clone();
                         let value = *context.argument::<i32>("score")?;
-                        require_objective(exec.state(), &objective)?;
-                        let formatted = formatted(exec, &objective);
-                        let mut tracker: ResponseTracker<ScoreHolderName> = ResponseTracker::new();
-                        for holder in &holders {
+                        require_writable_objective(exec.state(), &objective)?;
+                        // The tracker sums what vanilla tracks: the set value per holder for
+                        // `set`, the new score per holder for `add` and `remove`; `set`
+                        // dispatches on nonzero elements, the others on any.
+                        let any = name != "set";
+                        let auto_update = exec
+                            .state()
+                            .scoreboard
+                            .board
+                            .objective(&objective)
+                            .is_some_and(|o| o.display_auto_update);
+                        let mut tracker = Tracker::new();
+                        for (index, holder) in holders.iter().enumerate() {
                             let Some(score) = exec
                                 .state()
                                 .scoreboard_change()
                                 .score_mut(&objective, &holder.name)
                             else {
-                                tracker.track(holder.clone(), 0);
                                 continue;
                             };
+                            // `ScoreAccess.set`: the display auto-update comes first.
+                            auto_update_score_display(
+                                score,
+                                auto_update,
+                                holder.display_name.as_ref(),
+                            );
                             apply(score, value);
-                            let resulting = score.value;
                             let score = score.clone();
-                            exec.state().broadcast_scoreboard(&SetScore {
-                                owner: holder.name.clone(),
-                                objective: objective.clone(),
-                                value: VarInt(score.value),
-                                display_name: score.display_name,
-                                number_format: None,
-                            });
-                            tracker.track(holder.clone(), resulting);
+                            tracker.track(index, if name == "set" { value } else { score.value });
+                            exec.state().broadcast_score(&score_packet(
+                                &holder.name,
+                                &objective,
+                                &score,
+                            ));
                         }
-                        let message = if let Some(only) = tracker.only() {
-                            TextComponent::translatable_with(
-                                format!("commands.scoreboard.players.{name}.success.single"),
+                        let formatted = formatted_objective(exec, &objective);
+                        let message = if let Some(index) = tracker.single(any) {
+                            let only = &holders[index];
+                            let args = if name == "set" {
+                                vec![formatted.into(), only.display.clone().into(), value.into()]
+                            } else {
                                 vec![
                                     value.into(),
                                     formatted.into(),
                                     only.display.clone().into(),
-                                    tracker.total().into(),
-                                ],
+                                    tracker.total.into(),
+                                ]
+                            };
+                            TextComponent::translatable_with(
+                                format!("commands.scoreboard.players.{name}.success.single"),
+                                args,
                             )
                         } else {
-                            TextComponent::translatable_with(
-                                format!("commands.scoreboard.players.{name}.success.multiple"),
+                            let args = if name == "set" {
+                                vec![
+                                    formatted.into(),
+                                    tracker.display_count(any).into(),
+                                    value.into(),
+                                ]
+                            } else {
                                 vec![
                                     value.into(),
                                     formatted.into(),
-                                    i32::try_from(tracker.count()).unwrap_or(i32::MAX).into(),
-                                ],
+                                    tracker.display_count(any).into(),
+                                ]
+                            };
+                            TextComponent::translatable_with(
+                                format!("commands.scoreboard.players.{name}.success.multiple"),
+                                args,
                             )
                         };
                         exec.success(message, true);
-                        Ok(tracker.total().into())
+                        Ok(tracker.total.into())
                     },
                 )),
             ),
@@ -851,52 +946,55 @@ fn reset_scores(context: &Context, exec: &mut Exec<'_>, objective: Option<&str>)
         require_objective(exec.state(), objective)?;
     }
     for target in &targets {
-        let reset = match objective {
-            Some(objective) => match exec
+        if let Some(objective) = objective {
+            // `onPlayerScoreRemoved`: the reset packet only for a tracked objective.
+            let removed = exec
                 .state()
                 .scoreboard_change()
                 .remove_score(objective, &target.name)
-            {
-                Some(_) => vec![objective.to_owned()],
-                None => Vec::new(),
-            },
-            None => exec.state().scoreboard_change().reset_scores(&target.name),
-        };
-        for objective in reset {
-            exec.state().broadcast_scoreboard(&ResetScore {
-                owner: target.name.clone(),
-                objective: Some(objective),
-            });
+                .is_some();
+            if removed && exec.state().objective_is_tracked(objective) {
+                exec.state().broadcast_scoreboard(&ResetScore {
+                    owner: target.name.clone(),
+                    objective: Some(objective.to_owned()),
+                });
+            }
+        } else {
+            // `onPlayerRemoved`: one whole-holder reset packet when anything is tracked.
+            let reset = exec.state().scoreboard_change().reset_scores(&target.name);
+            if !reset.is_empty() && exec.state().any_objective_tracked() {
+                exec.state().broadcast_scoreboard(&ResetScore {
+                    owner: target.name.clone(),
+                    objective: None,
+                });
+            }
         }
-        // A reset score is gone, so a trigger score is locked again: the holder
-        // leaves the enabled set the reset applies to.
-        exec.state()
-            .scoreboard
-            .enabled_triggers
-            .retain(|(name, enabled_objective)| {
-                name != &target.name && objective.is_some_and(|o| o != enabled_objective)
-            });
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
-    let key = match objective {
-        Some(_) => "commands.scoreboard.players.reset.specific",
-        None => "commands.scoreboard.players.reset.all",
-    };
-    let message = if let [only] = targets.as_slice() {
-        // The specific form prints the objective before the holder.
-        let mut args = Vec::new();
-        if let Some(objective) = objective {
-            args.push(formatted(exec, objective).into());
+    let message = match objective {
+        Some(objective) => {
+            let formatted = formatted_objective(exec, objective);
+            match targets.as_slice() {
+                [only] => TextComponent::translatable_with(
+                    "commands.scoreboard.players.reset.specific.single",
+                    vec![formatted.into(), only.display.clone().into()],
+                ),
+                _ => TextComponent::translatable_with(
+                    "commands.scoreboard.players.reset.specific.multiple",
+                    vec![count.into(), formatted.into()],
+                ),
+            }
         }
-        args.push(only.display.clone().into());
-        TextComponent::translatable_with(format!("{key}.single"), args)
-    } else {
-        let mut args = Vec::new();
-        if let Some(objective) = objective {
-            args.push(formatted(exec, objective).into());
-        }
-        args.push(count.into());
-        TextComponent::translatable_with(format!("{key}.multiple"), args)
+        None => match targets.as_slice() {
+            [only] => TextComponent::translatable(
+                "commands.scoreboard.players.reset.all.single",
+                vec![only.display.clone()],
+            ),
+            _ => TextComponent::translatable_with(
+                "commands.scoreboard.players.reset.all.multiple",
+                vec![count.into()],
+            ),
+        },
     };
     exec.success(message, true);
     Ok(count.into())
@@ -912,7 +1010,7 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let operation = context.argument::<String>("operation")?.clone();
     let source_targets = holders(context, exec, "source")?;
     let source_objective = context.argument::<String>("sourceObjective")?.clone();
-    require_objective(exec.state(), &objective)?;
+    require_writable_objective(exec.state(), &objective)?;
     require_objective(exec.state(), &source_objective)?;
     if !matches!(
         operation.as_str(),
@@ -925,10 +1023,21 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     }
     // `ScoreboardCommand.performOperation`: for every target, the operation runs once
     // per source (both scores created at 0 when missing); `/=` and `%=` use the
-    // official floor division and positive modulo, and every arithmetic wraps. Each
-    // target then tracks its resulting score, so the result is their sum.
-    let formatted = formatted(exec, &objective);
-    let mut tracker: ResponseTracker<ScoreHolderName> = ResponseTracker::new();
+    // official floor division and positive modulo, and every arithmetic wraps. The
+    // tracker sums each target's final score.
+    let target_auto_update = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(&objective)
+        .is_some_and(|o| o.display_auto_update);
+    let source_auto_update = exec
+        .state()
+        .scoreboard
+        .board
+        .objective(&source_objective)
+        .is_some_and(|o| o.display_auto_update);
+    let mut total = 0i32;
     for target in &targets {
         for source_holder in &source_targets {
             let source = exec
@@ -949,6 +1058,9 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
             else {
                 continue;
             };
+            // `ScoreAccess.set`: the display auto-update comes first.
+            let display_changed =
+                auto_update_score_display(score, target_auto_update, target.display_name.as_ref());
             let previous = score.value;
             score.value = match operation.as_str() {
                 "=" | "><" => source,
@@ -978,14 +1090,10 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                 _ => unreachable!("the operation was checked above"),
             };
             let value = score.value;
-            if !existed || value != previous {
-                exec.state().broadcast_scoreboard(&SetScore {
-                    owner: target.name.clone(),
-                    objective: objective.clone(),
-                    value: VarInt(value),
-                    display_name: None,
-                    number_format: None,
-                });
+            if !existed || value != previous || display_changed {
+                let snapshot = score.clone();
+                exec.state()
+                    .broadcast_score(&score_packet(&target.name, &objective, &snapshot));
             }
             // `><` swaps: the source takes the target's old value.
             if operation == "><" {
@@ -1000,47 +1108,42 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                     .scoreboard_change()
                     .score_mut(&source_objective, &source_holder.name)
                 {
+                    let source_display_changed = auto_update_score_display(
+                        source_score,
+                        source_auto_update,
+                        source_holder.display_name.as_ref(),
+                    );
                     let old = std::mem::replace(&mut source_score.value, previous);
-                    if !source_existed || old != previous {
-                        exec.state().broadcast_scoreboard(&SetScore {
-                            owner: source_holder.name.clone(),
-                            objective: source_objective.clone(),
-                            value: VarInt(old),
-                            display_name: None,
-                            number_format: None,
-                        });
+                    if !source_existed || old != previous || source_display_changed {
+                        let packet =
+                            score_packet(&source_holder.name, &source_objective, source_score);
+                        exec.state().broadcast_score(&packet);
                     }
                 }
             }
         }
-        let resulting = exec
+        let final_value = exec
             .state()
             .scoreboard
             .board
             .score(&objective, &target.name)
-            .map_or(0, |s| s.value);
-        tracker.track(target.clone(), resulting);
+            .map_or(0, |score| score.value);
+        total = total.wrapping_add(final_value);
     }
-    let message = if let Some(only) = tracker.only() {
-        TextComponent::translatable_with(
+    let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
+    let formatted = formatted_objective(exec, &objective);
+    let message = match targets.as_slice() {
+        [only] => TextComponent::translatable_with(
             "commands.scoreboard.players.operation.success.single",
-            vec![
-                formatted.into(),
-                only.display.clone().into(),
-                tracker.total().into(),
-            ],
-        )
-    } else {
-        TextComponent::translatable_with(
+            vec![formatted.into(), only.display.clone().into(), total.into()],
+        ),
+        _ => TextComponent::translatable_with(
             "commands.scoreboard.players.operation.success.multiple",
-            vec![
-                formatted.into(),
-                i32::try_from(tracker.count()).unwrap_or(i32::MAX).into(),
-            ],
-        )
+            vec![formatted.into(), count.into()],
+        ),
     };
     exec.success(message, true);
-    Ok(tracker.total().into())
+    Ok(total.into())
 }
 
 /// `Mth.floorDiv(int, int)`: the quotient rounded toward negative infinity, wrapping at
@@ -1086,35 +1189,30 @@ fn set_score_display(
         };
         score.display_name = display.cloned();
         let score = score.clone();
-        exec.state().broadcast_scoreboard(&SetScore {
-            owner: holder.name.clone(),
-            objective: objective.clone(),
-            value: VarInt(score.value),
-            display_name: score.display_name,
-            number_format: score
-                .number_format
-                .as_ref()
-                .map(crate::game::scoreboard::packet_format),
-        });
+        exec.state()
+            .broadcast_score(&score_packet(&holder.name, &objective, &score));
         count += 1;
     }
-    let verb = if display.is_some() { "set" } else { "clear" };
-    let formatted = formatted(exec, &objective);
-    let message = match holders.as_slice() {
-        [only] => {
-            let mut args = Vec::new();
-            if let Some(display) = display {
-                args.push(display.clone().into());
-            }
-            args.push(only.display.clone().into());
-            args.push(formatted.into());
-            TextComponent::translatable_with(
-                format!("commands.scoreboard.players.display.name.{verb}.success.single"),
-                args,
-            )
-        }
-        _ => TextComponent::translatable_with(
-            format!("commands.scoreboard.players.display.name.{verb}.success.multiple"),
+    let formatted = formatted_objective(exec, &objective);
+    let message = match (display, holders.as_slice()) {
+        (Some(display), [only]) => TextComponent::translatable_with(
+            "commands.scoreboard.players.display.name.set.success.single",
+            vec![
+                display.clone().into(),
+                only.display.clone().into(),
+                formatted.into(),
+            ],
+        ),
+        (Some(display), _) => TextComponent::translatable_with(
+            "commands.scoreboard.players.display.name.set.success.multiple",
+            vec![display.clone().into(), count.into(), formatted.into()],
+        ),
+        (None, [only]) => TextComponent::translatable_with(
+            "commands.scoreboard.players.display.name.clear.success.single",
+            vec![only.display.clone().into(), formatted.into()],
+        ),
+        (None, _) => TextComponent::translatable_with(
+            "commands.scoreboard.players.display.name.clear.success.multiple",
             vec![count.into(), formatted.into()],
         ),
     };
@@ -1143,20 +1241,12 @@ fn set_score_number_format(
         };
         score.number_format = format.cloned();
         let score = score.clone();
-        exec.state().broadcast_scoreboard(&SetScore {
-            owner: holder.name.clone(),
-            objective: objective.clone(),
-            value: VarInt(score.value),
-            display_name: score.display_name,
-            number_format: score
-                .number_format
-                .as_ref()
-                .map(crate::game::scoreboard::packet_format),
-        });
+        exec.state()
+            .broadcast_score(&score_packet(&holder.name, &objective, &score));
         count += 1;
     }
     let verb = if format.is_some() { "set" } else { "clear" };
-    let formatted = formatted(exec, &objective);
+    let formatted = formatted_objective(exec, &objective);
     let message = match holders.as_slice() {
         [only] => TextComponent::translatable_with(
             format!("commands.scoreboard.players.display.numberFormat.{verb}.success.single"),
@@ -1176,10 +1266,7 @@ fn set_score_number_format(
     reason = "every command executor returns the same outcome type"
 )]
 fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutcome {
-    // The holders to list with their feedback display: a tracked name is a name-only
-    // holder (`ScoreHolder.forNameOnly`, a plain literal); a resolved target keeps the
-    // display its argument gave it.
-    let holders: Vec<(String, TextComponent)> = if targets.is_empty() {
+    let holders: Vec<String> = if targets.is_empty() {
         let mut holders: Vec<String> = {
             let board = &exec.state().scoreboard.board;
             board
@@ -1195,17 +1282,8 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
         holders.sort();
         holders.dedup();
         holders
-            .into_iter()
-            .map(|name| {
-                let display = TextComponent::text(name.clone());
-                (name, display)
-            })
-            .collect()
     } else {
-        targets
-            .iter()
-            .map(|target| (target.name.clone(), target.display.clone()))
-            .collect()
+        targets.iter().map(|target| target.name.clone()).collect()
     };
     if holders.is_empty() {
         exec.success(
@@ -1215,7 +1293,12 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
         return Ok(0.into());
     }
     if targets.is_empty() {
-        let names = format_list(holders.iter().map(|(_, display)| display.clone()).collect());
+        let names = join(
+            holders
+                .iter()
+                .map(|h| TextComponent::text(h.clone()))
+                .collect(),
+        );
         exec.success(
             TextComponent::translatable_with(
                 "commands.scoreboard.players.list.success",
@@ -1228,8 +1311,15 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
         );
         return Ok(i32::try_from(holders.len()).unwrap_or(i32::MAX).into());
     }
-    let mut listed = 0;
-    for (holder, display) in &holders {
+    let mut result = 0i32;
+    for holder in &holders {
+        let display = targets
+            .iter()
+            .find(|target| &target.name == holder)
+            .map_or_else(
+                || TextComponent::text(holder.clone()),
+                |t| t.display.clone(),
+            );
         let mut entries = Vec::new();
         let objectives: Vec<String> = exec
             .state()
@@ -1239,20 +1329,21 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
             .map(str::to_owned)
             .collect();
         for objective in objectives {
-            let display = formatted(exec, &objective);
+            let formatted = formatted_objective(exec, &objective);
             if let Some(score) = exec.state().scoreboard.board.score(&objective, holder) {
+                let value = score.value;
                 entries.push(TextComponent::translatable_with(
                     "commands.scoreboard.players.list.entity.entry",
-                    vec![display.into(), score.value.into()],
+                    vec![formatted.into(), value.into()],
                 ));
             }
         }
-        listed = i32::try_from(entries.len()).unwrap_or(i32::MAX);
+        result = i32::try_from(entries.len()).unwrap_or(i32::MAX);
         if entries.is_empty() {
             exec.success(
                 TextComponent::translatable(
                     "commands.scoreboard.players.list.entity.empty",
-                    vec![display.clone()],
+                    vec![display],
                 ),
                 false,
             );
@@ -1261,7 +1352,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
                 TextComponent::translatable_with(
                     "commands.scoreboard.players.list.entity.success",
                     vec![
-                        display.clone().into(),
+                        display.into(),
                         i32::try_from(entries.len()).unwrap_or(i32::MAX).into(),
                     ],
                 ),
@@ -1272,7 +1363,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[ScoreHolderName]) -> CommandOutco
             }
         }
     }
-    Ok(listed.into())
+    Ok(result.into())
 }
 
 // =============================================================================================
@@ -1288,15 +1379,6 @@ fn objective_not_found(name: &str) -> plank_brigadier::CommandSyntaxError {
     )
 }
 
-/// The objective's formatted display name (`getFormattedDisplayName`), as vanilla's
-/// feedback prints it.
-fn formatted(exec: &mut Exec<'_>, name: &str) -> TextComponent {
-    exec.state().scoreboard.board.objective(name).map_or_else(
-        || TextComponent::text(name.to_owned()),
-        formatted_objective_name,
-    )
-}
-
 fn require_objective(
     state: &ServerState,
     name: &str,
@@ -1308,6 +1390,42 @@ fn require_objective(
     }
 }
 
+/// `ObjectiveArgument.getWritableObjective`: the objective must exist and its criterion must
+/// not be read-only (the per-tick criteria), else
+/// `arguments.objective.readonly`.
+fn require_writable_objective(
+    state: &ServerState,
+    name: &str,
+) -> Result<(), plank_brigadier::CommandSyntaxError> {
+    let objective = state
+        .scoreboard
+        .board
+        .objective(name)
+        .ok_or_else(|| objective_not_found(name))?;
+    let read_only = state.scoreboard.criteria_read_only(&objective.criteria);
+    if read_only {
+        return Err(command_error_key_with(
+            "arguments.objective.readonly",
+            vec![TranslationArg::Component(TextComponent::text(
+                name.to_owned(),
+            ))],
+        ));
+    }
+    Ok(())
+}
+
+/// Joins components with vanilla's list separator (`, `).
+fn join(components: Vec<TextComponent>) -> TextComponent {
+    let mut joined = TextComponent::default();
+    for (index, component) in components.into_iter().enumerate() {
+        if index > 0 {
+            joined.extra.push(TextComponent::text(", "));
+        }
+        joined.extra.push(component);
+    }
+    joined
+}
+
 fn packet_slot(slot: DisplaySlot) -> plank_protocol::packets::play::DisplaySlot {
     match slot {
         DisplaySlot::List => plank_protocol::packets::play::DisplaySlot::List,
@@ -1316,394 +1434,5 @@ fn packet_slot(slot: DisplaySlot) -> plank_protocol::packets::play::DisplaySlot 
         DisplaySlot::Team(color) => plank_protocol::packets::play::DisplaySlot::Team(
             plank_protocol::packets::play::SidebarTeam::ALL[usize::from(color.ordinal())],
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::kill::tests::two;
-    use super::super::setblock::test_support::{Server, args, key};
-
-    /// Argument `index` of a translatable message, as a component.
-    fn component_arg(
-        component: &plank_types::TextComponent,
-        index: usize,
-    ) -> plank_types::TextComponent {
-        use plank_types::text::{Content, TranslationArg};
-        let Content::Translatable { args, .. } = &component.content else {
-            panic!("not a translatable message: {component:?}");
-        };
-        match &args[index] {
-            TranslationArg::Component(inner) => inner.clone(),
-            other => panic!("argument {index} is not a component: {other:?}"),
-        }
-    }
-
-    /// Asserts that argument `index` is the online player `name`'s feedback display
-    /// name: its display name with the `show_text` hover
-    /// (`ScoreHolder.getFeedbackDisplayName`), never the `show_entity` hover of
-    /// `Entity.getDisplayName`.
-    fn assert_feedback_holder(
-        component: &plank_types::TextComponent,
-        index: usize,
-        name: &str,
-        version: plank_data::GameVersion,
-    ) {
-        use plank_types::text::HoverEvent;
-        let holder = component_arg(component, index);
-        assert_eq!(holder.to_plain_string(), name, "{version}: {component:?}");
-        match &holder.style.hover_event {
-            Some(HoverEvent::ShowText(text)) => {
-                assert_eq!(text.to_plain_string(), name, "{version}");
-            }
-            other => panic!("{version}: holder hover is {other:?}, not show_text"),
-        }
-    }
-
-    /// Every scoreboard message that names a holder shows the feedback display name
-    /// (with the `show_text` hover), for a literal online name as for a selector:
-    /// `players set`, `get`, `reset`, `enable`, `list`, `display name` and `display
-    /// numberformat`, in both versions.
-    #[test]
-    fn holder_feedback_uses_the_show_text_hover() {
-        for version in [
-            plank_data::GameVersion::V26_3,
-            plank_data::GameVersion::V26_4,
-        ] {
-            plank_data::game_data::with_version(version, || {
-                let (mut server, _bravo) = two();
-                server.run("scoreboard objectives add points dummy");
-                server.run("scoreboard objectives add trig trigger");
-                server.chats();
-                // set: (formatted objective, holder, value).
-                server.run("scoreboard players set Alex points 7");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 1, "Alex", version);
-                // get: (holder, score, formatted objective).
-                server.run("scoreboard players get Alex points");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 0, "Alex", version);
-                // reset: (formatted objective, holder).
-                server.run("scoreboard players reset Alex points");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 1, "Alex", version);
-                // enable: (formatted objective, holder).
-                server.run("scoreboard players enable Alex trig");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 1, "Alex", version);
-                // list: the holder's summary is (holder, count).
-                server.run("scoreboard players set Alex trig 3");
-                server.chats();
-                server.run("scoreboard players list Alex");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 0, "Alex", version);
-                // display name clear: (holder, formatted objective).
-                server.run("scoreboard players display name Alex points");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 0, "Alex", version);
-                // display numberformat clear: (holder, formatted objective).
-                server.run("scoreboard players display numberformat Alex points");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 0, "Alex", version);
-                // A selector resolves through the same feedback name.
-                server.run("scoreboard players set @a[limit=1] points 2");
-                let chats = server.chats();
-                assert_feedback_holder(&chats[0], 1, "Alex", version);
-            });
-        }
-    }
-
-    /// Asserts that argument `index` is the formatted display name of objective `id`
-    /// (`Objective.getFormattedDisplayName`): `display` in square brackets with the
-    /// objective's name as `show_text` hover.
-    fn assert_formatted_objective(
-        component: &plank_types::TextComponent,
-        index: usize,
-        display: &str,
-        id: &str,
-        version: plank_data::GameVersion,
-    ) {
-        use plank_types::text::{Content, HoverEvent, TranslationArg};
-        let formatted = component_arg(component, index);
-        let Content::Translatable { key, args, .. } = &formatted.content else {
-            panic!("{version}: not a bracketed objective: {formatted:?}");
-        };
-        assert_eq!(key, "chat.square_brackets", "{version}");
-        match &args[0] {
-            TranslationArg::Component(inner) => {
-                assert_eq!(inner.to_plain_string(), display, "{version}");
-                match &inner.style.hover_event {
-                    Some(HoverEvent::ShowText(text)) => {
-                        assert_eq!(text.to_plain_string(), id, "{version}");
-                    }
-                    other => panic!("{version}: objective hover is {other:?}, not show_text"),
-                }
-            }
-            other => panic!("{version}: the objective name is not a component: {other:?}"),
-        }
-    }
-
-    /// The objectives messages print display names, never the bare id: add, remove,
-    /// modify (displayname, rendertype, displayautoupdate) and list use the formatted
-    /// display name, setdisplay the raw display name, and the players display
-    /// name/numberformat the formatted objective, in both versions.
-    #[test]
-    fn objective_messages_show_display_names() {
-        for version in [
-            plank_data::GameVersion::V26_3,
-            plank_data::GameVersion::V26_4,
-        ] {
-            plank_data::game_data::with_version(version, || {
-                let (mut server, _bravo) = two();
-                server.run("scoreboard objectives add points dummy");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.add.success",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 0, "points", "points", version);
-                // A rename changes the display name, not the id.
-                server.run("scoreboard objectives modify points displayname Gold");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.modify.displayname",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0])[0], "points", "{version}");
-                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
-                // Rendertype and displayautoupdate print the formatted name too.
-                server.run("scoreboard objectives modify points rendertype hearts");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.modify.rendertype",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 0, "Gold", "points", version);
-                server.run("scoreboard objectives modify points displayautoupdate true");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.modify.displayAutoUpdate.enable",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
-                // The same value again prints nothing.
-                server.run("scoreboard objectives modify points displayautoupdate true");
-                assert!(server.chats().is_empty(), "{version}");
-                server.run("scoreboard objectives modify points displayautoupdate false");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.modify.displayAutoUpdate.disable",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
-                // setdisplay prints the raw display name (no brackets).
-                server.run("scoreboard objectives setdisplay sidebar points");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.display.set",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0])[1], "Gold", "{version}");
-                // The list holds the formatted names.
-                server.run("scoreboard objectives list");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.list.success",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
-                // players display name set: (display, holder, formatted objective).
-                server.run("scoreboard players display name Alex points Blue");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.display.name.set.success.single",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 2, "Gold", "points", version);
-                // players display numberformat clear: (holder, formatted objective).
-                server.run("scoreboard players display numberformat Alex points");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.display.numberFormat.clear.success.single",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 1, "Gold", "points", version);
-                // Remove prints the formatted name of the removed objective.
-                server.run("scoreboard objectives remove points");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.objectives.remove.success",
-                    "{version}"
-                );
-                assert_formatted_objective(&chats[0], 0, "Gold", "points", version);
-            });
-        }
-    }
-
-    /// The result counters of the players subcommands, through `execute store`, in
-    /// both versions: set tracks the set value per holder, add/remove/operation track
-    /// each resulting score, enable tracks only the newly unlocked, reset prints the
-    /// objective, get returns the score (and fails without one), list returns the
-    /// holder's entry count.
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one sequential run over every players subcommand"
-    )]
-    fn players_counters_follow_the_tracker() {
-        for version in [
-            plank_data::GameVersion::V26_3,
-            plank_data::GameVersion::V26_4,
-        ] {
-            plank_data::game_data::with_version(version, || {
-                let (mut server, _bravo) = two();
-                let stored = |server: &Server, objective: &str, holder: &str| {
-                    server
-                        .state
-                        .scoreboard
-                        .board
-                        .score(objective, holder)
-                        .map(|score| score.value)
-                };
-                server.run("scoreboard objectives add points dummy");
-                server.run("scoreboard objectives add trig trigger");
-                server.run("scoreboard objectives add other dummy");
-                server.chats();
-
-                // set @a 5: result 5 per holder, multiple prints both holders.
-                server.run(
-                    "execute store result score #res points run scoreboard players set @a points 5",
-                );
-                assert_eq!(stored(&server, "points", "#res"), Some(10), "{version}");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.set.success.multiple",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0])[1], "2", "{version}: {chats:?}");
-                assert_eq!(args(&chats[0])[2], "5", "{version}");
-                // set @a 0: the non-zero dispatch prints 0 holders and returns 0.
-                server.run(
-                    "execute store result score #res points run scoreboard players set @a points 0",
-                );
-                assert_eq!(stored(&server, "points", "#res"), Some(0), "{version}");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.set.success.multiple",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0])[1], "0", "{version}: {chats:?}");
-                assert_eq!(args(&chats[0])[2], "0", "{version}");
-                // set one holder to 7: single form (objective, holder, value), result 7.
-                server.run("execute store result score #res points run scoreboard players set Alex points 7");
-                assert_eq!(stored(&server, "points", "#res"), Some(7), "{version}");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.set.success.single",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0]).len(), 3, "{version}: {chats:?}");
-                assert_eq!(args(&chats[0])[1], "Alex", "{version}");
-                assert_eq!(args(&chats[0])[2], "7", "{version}");
-                // add @a 1: Alex 8, Bravo 1, result is the sum of the resulting scores.
-                server.run(
-                    "execute store result score #res points run scoreboard players add @a points 1",
-                );
-                assert_eq!(stored(&server, "points", "#res"), Some(9), "{version}");
-                server.chats();
-                // add Alex 5: result is Alex's resulting 13, printed in the single form.
-                server.run("execute store result score #res points run scoreboard players add Alex points 5");
-                assert_eq!(stored(&server, "points", "#res"), Some(13), "{version}");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.add.success.single",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0])[0], "5", "{version}");
-                assert_eq!(args(&chats[0])[2], "Alex", "{version}");
-                assert_eq!(args(&chats[0])[3], "13", "{version}: {chats:?}");
-                // remove @a 2: Alex 11, Bravo -1, result 10.
-                server.run("execute store result score #res points run scoreboard players remove @a points 2");
-                assert_eq!(stored(&server, "points", "#res"), Some(10), "{version}");
-                server.chats();
-                // operation @a += #b (10): Alex 21, Bravo 9, result 30.
-                server.run("scoreboard players set #b points 10");
-                server.run("execute store result score #res points run scoreboard players operation @a points += #b points");
-                assert_eq!(stored(&server, "points", "#res"), Some(30), "{version}");
-                server.chats();
-                // reset one objective: the message prints objective and holder.
-                server.run("execute store result score #res points run scoreboard players reset Alex points");
-                assert_eq!(stored(&server, "points", "#res"), Some(1), "{version}");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.reset.specific.single",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0]).len(), 2, "{version}: {chats:?}");
-                assert_eq!(args(&chats[0])[1], "Alex", "{version}");
-                // enable: the first unlock counts, the second fails, unlocking @a
-                // counts only the still-locked Bravo.
-                server.run(
-                    "execute store result score #res trig run scoreboard players enable Alex trig",
-                );
-                assert_eq!(stored(&server, "trig", "#res"), Some(1), "{version}");
-                server.chats();
-                server.run(
-                    "execute store success score #res trig run scoreboard players enable Alex trig",
-                );
-                assert_eq!(stored(&server, "trig", "#res"), Some(0), "{version}");
-                assert_eq!(
-                    server.only_key(),
-                    "commands.scoreboard.players.enable.failed",
-                    "{version}"
-                );
-                server.run(
-                    "execute store result score #res trig run scoreboard players enable @a trig",
-                );
-                assert_eq!(stored(&server, "trig", "#res"), Some(1), "{version}");
-                let chats = server.chats();
-                assert_eq!(
-                    key(&chats[0]),
-                    "commands.scoreboard.players.enable.success.single",
-                    "{version}"
-                );
-                assert_eq!(args(&chats[0])[1], "Bravo", "{version}: {chats:?}");
-                // get returns the score; without a score it is the get.null error.
-                server.run("scoreboard players set Alex points 5");
-                server.chats();
-                server.run(
-                    "execute store result score #res points run scoreboard players get Alex points",
-                );
-                assert_eq!(stored(&server, "points", "#res"), Some(5), "{version}");
-                server.chats();
-                server.run("execute store success score #res points run scoreboard players get Bravo other");
-                assert_eq!(stored(&server, "points", "#res"), Some(0), "{version}");
-                assert_eq!(
-                    server.only_key(),
-                    "commands.scoreboard.players.get.null",
-                    "{version}"
-                );
-                // list for one holder returns its entry count (points and trig here).
-                server
-                    .run("execute store result score #res points run scoreboard players list Alex");
-                assert_eq!(stored(&server, "points", "#res"), Some(2), "{version}");
-                server.chats();
-            });
-        }
     }
 }

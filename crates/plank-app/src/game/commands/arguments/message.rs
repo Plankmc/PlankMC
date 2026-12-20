@@ -8,7 +8,7 @@ use plank_brigadier::{
 };
 use plank_types::text::TextComponent;
 
-use super::selector::{EntitySelector, EntitySelectorParser, join_names};
+use super::selector::{EntitySelector, EntitySelectorParser, join_target_names};
 use super::world::CommandWorld;
 use super::{allows_selectors, command_error};
 use crate::game::commands::CommandSource;
@@ -63,7 +63,11 @@ impl ParsedMessage {
         let mut result = TextComponent::text(utf16_substring(&units, 0, self.parts[0].start));
         let mut read_to = self.parts[0].start;
         for part in &self.parts {
-            let names = join_names(&part.selector.find_entities(source, world)?);
+            let names = join_target_names(&part.selector.find_targets(
+                source,
+                world,
+                &world.entities(),
+            )?);
             if read_to < part.start {
                 result.extra.push(TextComponent::text(utf16_substring(
                     &units, read_to, part.start,

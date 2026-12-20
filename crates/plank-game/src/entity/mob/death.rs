@@ -210,12 +210,18 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         let source_entity_type = source
             .causing
             .and_then(|entity| entity_type_name(world.as_dyn(), entity));
+        let victim_uuid = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or(0, |entity| entity.base.uuid);
         world
             .context()
             .events
             .entities
             .push(EntityEvent::PlayerKilledEntity {
                 player,
+                victim_uuid,
                 entity_type: entity_type.to_owned(),
                 victim_pos: pos,
                 source: source.clone(),

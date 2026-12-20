@@ -48,9 +48,8 @@ use plank_game::hooks::InteractAction;
 use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
-    DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, SpawnProtection,
-    can_use_game_master_blocks, is_game_master_block, within_block_interaction_range,
-    within_world_border,
+    DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection, can_use_game_master_blocks,
+    is_game_master_block, within_block_interaction_range, within_world_border,
 };
 use plank_game::interaction::use_on::{
     self, GiveItem, InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
@@ -78,8 +77,6 @@ use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
 use plank_game::block_entity::spawner::EggOnSpawner;
 
-/// Eye height of a crouching player: the float 1.27 widened.
-const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
 /// Half the width of a player's bounding box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// Height of a standing player's bounding box.
@@ -236,11 +233,9 @@ impl ServerState {
         let player = self.players.get(&connection)?;
         let feet = player.pos();
         let crouching = self.tracking.is_crouching(connection);
-        let eye_height = if crouching {
-            CROUCHING_EYE_HEIGHT
-        } else {
-            STANDING_EYE_HEIGHT
-        };
+        // `getEyePosition`: every pose's eye height (crouching, swimming, sleeping),
+        // scaled by the scale attribute.
+        let eye_height = player.eye_height();
         let uuid = player.uuid();
         Some(Placer {
             entity_id: player.entity_id(),

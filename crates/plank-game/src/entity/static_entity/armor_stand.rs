@@ -109,6 +109,21 @@ pub fn get_scale(stored: &StaticEntity, type_id: i32) -> f32 {
     })
 }
 
+/// `ArmorStand`'s eye height (`getDimensions(pose).eyeHeight`): a marker's fixed
+/// dimensions have no eye height and ignore the scale; a small stand's
+/// `BABY_DIMENSIONS` eye (0.9875) and the type's (1.7775) scale with the
+/// `minecraft:scale` attribute.
+pub fn eye_height(stored: &StaticEntity, type_id: i32) -> f32 {
+    if is_marker(&stored.raw) {
+        return 0.0;
+    }
+    let scale = get_scale(stored, type_id);
+    if is_small(&stored.raw) {
+        return 0.9875 * scale;
+    }
+    crate::entity::types::info(type_id).map_or(1.7775, |info| info.eye_height) * scale
+}
+
 /// `LivingEntity.getDimensions`: the default box ([`dimensions`]) scaled by
 /// [`get_scale`].
 pub fn scaled_dimensions(type_id: i32, stored: &StaticEntity) -> (f32, f32) {

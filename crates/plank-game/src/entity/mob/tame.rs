@@ -289,7 +289,7 @@ pub fn fact_of_cx(cx: &MobCtx<'_>) -> crate::award::EntityFact {
 }
 
 /// The UUID of an `Owner` tag, `None` unless it is the canonical four-int array.
-fn owner_of(tag: &Tag) -> Option<u128> {
+pub(crate) fn owner_of(tag: &Tag) -> Option<u128> {
     match tag {
         Tag::IntArray(parts) => match parts.as_slice() {
             [a, b, c, d] => Some(uuid_from_ints([*a, *b, *c, *d])),

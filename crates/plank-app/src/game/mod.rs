@@ -534,6 +534,9 @@ pub(crate) struct ServerState {
     awards: advancements::SharedAwards,
     /// Objectives, scores, display slots and teams (v1 scoreboard).
     scoreboard: scoreboard::ScoreboardState,
+    /// A store-score callback hit a read-only objective during the running command
+    /// (vanilla's `ScoreAccess.set` throws there; the dispatcher reports it after).
+    store_readonly_error: bool,
     /// The server's stopwatches (`/stopwatch`, `execute if stopwatch`).
     stopwatches: stopwatches::Stopwatches,
     /// The command storage (`/data ... storage`).
@@ -660,6 +663,7 @@ impl ServerState {
             channels,
             awards,
             scoreboard,
+            store_readonly_error: false,
             stopwatches,
             command_storage,
             custom_bossbars,

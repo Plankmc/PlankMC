@@ -140,7 +140,7 @@ fn every_statistic_award_reaches_its_objective() {
         causing: Some(plank_game::entity::EntityRef::Player(player)),
         position: None,
     };
-    state.player_killed_mob(player, "minecraft:zombie", at, &source, None, None, None);
+    state.player_killed_mob(player, 0, "minecraft:zombie", at, &source, None, None, None);
 
     // A picked-up item entity.
     let pos = state.players[&connection].pos();

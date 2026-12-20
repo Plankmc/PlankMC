@@ -864,3 +864,95 @@ fn scoreboard_operation_sources_and_counters_follow_the_official_rules() {
         });
     }
 }
+
+/// `displayAutoUpdate` (`ScoreAccess.set`): writing a score on an objective with it
+/// on copies the holder's display name onto the score first, so a team prefix
+/// change shows on the next write even at the same value; with it off the stored
+/// display stays; a name-only holder has no display name to copy. The per-tick
+/// criteria writes follow the same rule.
+#[test]
+fn score_writes_follow_display_auto_update() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+            let plain = |state: &ServerState, objective: &str, holder: &str| {
+                state
+                    .scoreboard
+                    .board
+                    .score(objective, holder)
+                    .and_then(|score| score.display_name.clone())
+                    .map(|name| name.to_plain_string())
+            };
+            console(&mut state, "scoreboard objectives add points dummy");
+            console(
+                &mut state,
+                "scoreboard objectives modify points displayautoupdate true",
+            );
+            console(&mut state, "team add red");
+            console(&mut state, r#"team modify red prefix {"text":"A:"}"#);
+            console(&mut state, "team join red Alex");
+
+            console(&mut state, "scoreboard players set Alex points 5");
+            assert_eq!(
+                plain(&state, "points", "Alex").as_deref(),
+                Some("A:Alex"),
+                "{version}: the write copied Alex's formatted display name"
+            );
+            // Same value, new prefix: the write still refreshes the display.
+            console(&mut state, r#"team modify red prefix {"text":"B:"}"#);
+            console(&mut state, "scoreboard players set Alex points 5");
+            assert_eq!(
+                plain(&state, "points", "Alex").as_deref(),
+                Some("B:Alex"),
+                "{version}: the display followed the team prefix"
+            );
+            // A name-only holder contributes no display name.
+            console(&mut state, "scoreboard players set #fake points 5");
+            assert_eq!(
+                state
+                    .scoreboard
+                    .board
+                    .score("points", "#fake")
+                    .and_then(|score| score.display_name.clone()),
+                None,
+                "{version}: #fake has no display name to copy"
+            );
+            // With auto-update off, writes leave the stored display alone.
+            console(
+                &mut state,
+                "scoreboard objectives modify points displayautoupdate false",
+            );
+            console(&mut state, r#"team modify red prefix {"text":"C:"}"#);
+            console(&mut state, "scoreboard players set Alex points 6");
+            assert_eq!(
+                plain(&state, "points", "Alex").as_deref(),
+                Some("B:Alex"),
+                "{version}: auto-update off keeps the stored display"
+            );
+
+            // The per-tick criteria writes auto-update too, at an unchanged value.
+            console(&mut state, "scoreboard objectives add hp health");
+            console(
+                &mut state,
+                "scoreboard objectives modify hp displayautoupdate true",
+            );
+            state.update_player_criteria(1);
+            assert_eq!(
+                plain(&state, "hp", "Alex").as_deref(),
+                Some("C:Alex"),
+                "{version}: the criteria write copied the display name"
+            );
+            console(&mut state, r#"team modify red prefix {"text":"D:"}"#);
+            state.update_player_criteria(1);
+            assert_eq!(
+                plain(&state, "hp", "Alex").as_deref(),
+                Some("D:Alex"),
+                "{version}: the criteria write followed the prefix at the same health"
+            );
+        });
+    }
+}

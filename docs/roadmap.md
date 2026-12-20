@@ -107,8 +107,12 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   block play and tune, flower pot, jukebox, bell, villager and item use counters, and every
   award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
   statistics file and the `award_stats` packet with Paper passes in both game versions;
-  the `interact_with_*` statistics are awarded by their block uses. Scoreboards, teams and boss bars exist with team rules
-  in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
+  the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
+  in combat, the collision rule and the boss bar save; the scoreboard engine (selector
+  `scores`/`team`/`nbt`/`advancements` filters, holders of every entity and fake players,
+  stored command results, the `/trigger` lock, the built-in and team-kill criteria,
+  tracked-objective packet gating and the vanilla `scoreboard.dat` layout both ways) is
+  compared with Paper and with the official 26.4 server; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` is not there yet, and predicate registry
   ids need data packs); `data`, `clone`, `locate`, `item` and

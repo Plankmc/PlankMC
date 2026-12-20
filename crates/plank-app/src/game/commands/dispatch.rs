@@ -28,7 +28,7 @@ use tracing::{debug, info};
 
 use super::{
     CommandRegistry, CommandResult, CommandSource, Context, Feedback, PendingToken, RconId,
-    command_error_key_with, error_component,
+    command_error_key, command_error_key_with, error_component,
 };
 use crate::game::{ServerState, chat};
 
@@ -434,11 +434,21 @@ fn run_executables(
         let value = match outcome {
             Ok(CommandResult::Value(value)) => {
                 callback.report(exec.state(), true, value);
+                // A store callback that threw (a read-only score write) ends the command
+                // with the generic failure, after the command's own output.
+                if exec.state().store_readonly_error {
+                    exec.state().store_readonly_error = false;
+                    return Err(command_error_key("command.failed", Vec::new()));
+                }
                 if forked { 1 } else { value }
             }
             Ok(CommandResult::Pending(_)) => i32::from(forked),
             Err(error) => {
                 callback.report(exec.state(), false, 0);
+                if exec.state().store_readonly_error {
+                    exec.state().store_readonly_error = false;
+                    return Err(command_error_key("command.failed", Vec::new()));
+                }
                 if forked {
                     0
                 } else {
