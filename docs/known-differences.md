@@ -257,7 +257,7 @@ entities; "Entity redstone", "Entity side effects", "Dispensers", "Block behavio
 | Enchantment order | Enchantments on a stack are visited in hash order | `minecraft:enchantment` registry order; `random_chance` requirements and random effect values share one random | Equivalent |
 | Tracker order | The order in which the entities were added to the level's tracker list, players among them | Entity id order, the players after all others | The same packets in the same tick, at another place in it. Next to another entity's packets one can therefore seem to belong to the tick before or after: the `max_health` of a player's first death goes out before the radius of an area effect cloud summoned after the player joined in Paper, after it in Plank. Suites compare entity movement through NBT, never packet by packet |
 | `can_see_sky` in enchantment requirements | The sky can be seen from the position | Sky light 15 at the position | Equivalent for the vanilla enchantments |
-| Activation range and spectators | Spectators do not keep entities active | Spectators count as players for activation | Later | (M7, [ADR 0014](adr/0014-items-and-game-domain.md)).
+| Activation range and spectators | Spectators keep entities active: `entity-activation-range.ignore-spectators` is off by default (the opt-out is what the old row described) | Spectators count as players for activation | None | (M7, [ADR 0014](adr/0014-items-and-game-domain.md)).
 
 | Area | Paper | Plank | Status |
 |---|---|---|---|
