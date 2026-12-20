@@ -339,7 +339,9 @@ impl MapData {
             colors: vec![0; MAP_PIXELS],
             banners: BTreeMap::new(),
             frames: BTreeMap::new(),
-            dirty: false,
+            // Storing new saved data marks it dirty (`SavedDataStorage.set`), so the map is
+            // written on the next save even before anything paints it.
+            dirty: true,
         }
     }
 

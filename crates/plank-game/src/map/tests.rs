@@ -110,6 +110,18 @@ fn fresh_maps_snap_to_the_area_grid() {
     assert!(!map.locked);
 }
 
+/// Storing new saved data marks it dirty (vanilla `SavedDataStorage.set`), so a fresh,
+/// scaled or locked map is written on the next save even if nothing painted it yet; a map
+/// read back from disk starts clean.
+#[test]
+fn fresh_scaled_and_locked_maps_start_dirty() {
+    assert!(flat_map().is_dirty());
+    assert!(flat_map().scaled().is_dirty());
+    assert!(flat_map().locked().is_dirty());
+    let read = MapData::from_nbt(&flat_map().to_nbt()).unwrap();
+    assert!(!read.is_dirty());
+}
+
 #[test]
 fn scale_is_clamped() {
     let map = MapData::fresh(0.0, 0.0, 9, true, false, id("minecraft:overworld"));
@@ -137,6 +149,7 @@ fn saved_data_round_trips() {
         entity_id: 7,
     };
     map.frames.insert(frame.id(), frame);
+    map.mark_saved();
     let tag = map.to_nbt();
     let read = MapData::from_nbt(&tag).unwrap();
     assert_eq!(read, map);
