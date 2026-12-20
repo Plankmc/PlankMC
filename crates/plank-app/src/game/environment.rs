@@ -110,6 +110,8 @@ impl ServerState {
         environment.piglins_zombify = piglins_zombify;
         environment.creaking_active = creaking_active;
         environment.nether_portal_spawns_piglin = nether_portal_spawns_piglin;
+        environment.nether_ceiling_void_damage_height =
+            self.settings.nether_ceiling_void_damage_height;
         // M11a (design D6): the entity loot sequences, seeded once with the world seed.
         if !self.entities.loot_sequences_seeded {
             self.entities.loot_sequences_seeded = true;

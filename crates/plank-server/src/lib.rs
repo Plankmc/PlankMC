@@ -266,6 +266,13 @@ impl LaunchConfig {
             portal_search_vanilla_dimension_scaling: plank
                 .portals
                 .portal_search_vanilla_dimension_scaling,
+            nether_ceiling_void_damage_height: match plank.portals.nether_ceiling_void_damage_height
+            {
+                plank_config::NetherCeilingHeight::Disabled => None,
+                plank_config::NetherCeilingHeight::Height(height) => {
+                    Some(i32::try_from(height).unwrap_or(i32::MAX))
+                }
+            },
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };

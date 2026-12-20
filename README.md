@@ -278,6 +278,7 @@ Paper's portal radii are set in `plank.toml` under the same names:
 portal-search-radius = 128                      # destination search radius (before scaling)
 portal-create-radius = 16                       # spiral radius when a portal is built
 portal-search-vanilla-dimension-scaling = true  # into the nether: radius / 8
+#nether-ceiling-void-damage-height = 128         # or "disabled" (the default): void hurt, no linking or building at/above it in the nether
 ```
 
 A disabled level is not listed at login, its portals do nothing, a player saved in it joins the

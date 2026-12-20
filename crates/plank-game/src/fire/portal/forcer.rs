@@ -298,12 +298,16 @@ pub fn find_closest_portal(
     candidates: impl IntoIterator<Item = BlockPos>,
     approximate: BlockPos,
     radius: i32,
+    ceiling: Option<i32>,
 ) -> Option<BlockPos> {
     let mut best: Option<(i64, i32, BlockPos)> = None;
     for pos in candidates {
+        // Paper's ceiling filter: a candidate at or above the nether ceiling height is
+        // never an exit (`ceiling` is the destination nether's setting, else `None`).
         if (pos.x - approximate.x).abs() > radius
             || (pos.z - approximate.z).abs() > radius
             || !block_within_border(border, pos)
+            || ceiling.is_some_and(|height| pos.y >= height)
         {
             continue;
         }
@@ -501,7 +505,15 @@ pub fn create_portal(
     let clockwise = if axis == Axis::X { (0, 1) } else { (-1, 0) };
     let min_y = world.min_y();
     let max_y = min_y + world.height() - 1;
-    let max_placeable = max_y.min(min_y + logical_height - 1);
+    let mut max_placeable = max_y.min(min_y + logical_height - 1);
+    // Paper's ceiling cap: in the nether the placeable height stops one below the
+    // configured ceiling height.
+    let environment = world.context_ref().environment;
+    if environment.dimension == "minecraft:the_nether"
+        && let Some(height) = environment.nether_ceiling_void_damage_height
+    {
+        max_placeable = max_placeable.min(height - 1);
+    }
     let full = find_spot(
         world.as_dyn(),
         origin,

@@ -175,6 +175,41 @@ pub struct PortalsConfig {
     /// `portal-search-vanilla-dimension-scaling` (default true): on the way into the
     /// nether the search radius is divided by the nether's coordinate scale (128 → 16).
     pub portal_search_vanilla_dimension_scaling: bool,
+    /// `nether-ceiling-void-damage-height` (Paper's int-or-disabled, disabled by
+    /// default): the Y at or above which the nether's void hurt falls, portals stop
+    /// linking, and no portal is built.
+    pub nether_ceiling_void_damage_height: NetherCeilingHeight,
+}
+
+/// Paper's `IntOr.Disabled` ceiling height: a Y level, or `"disabled"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetherCeilingHeight {
+    /// No ceiling (`"disabled"`, the default).
+    #[default]
+    Disabled,
+    /// Void damage from this Y up, and no portal linking or building at or above it.
+    Height(u32),
+}
+
+impl<'de> serde::Deserialize<'de> for NetherCeilingHeight {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Height(u32),
+            Text(String),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Height(height) => Ok(Self::Height(height)),
+            Repr::Text(text) if text == "disabled" => Ok(Self::Disabled),
+            Repr::Text(text) => Err(serde::de::Error::custom(format!(
+                "invalid value: {text:?} is not a supported nether ceiling height"
+            ))),
+        }
+    }
 }
 
 impl Default for PortalsConfig {
@@ -183,6 +218,7 @@ impl Default for PortalsConfig {
             portal_search_radius: 128,
             portal_create_radius: 16,
             portal_search_vanilla_dimension_scaling: true,
+            nether_ceiling_void_damage_height: NetherCeilingHeight::Disabled,
         }
     }
 }
@@ -589,6 +625,30 @@ mod tests {
                 ..
             })
         ));
+        // Paper's `environment.nether-ceiling-void-damage-height` is an int-or-disabled:
+        // disabled by default, a height when given, "disabled" when spelled out.
+        assert_eq!(
+            PlankConfig::default()
+                .portals
+                .nether_ceiling_void_damage_height,
+            NetherCeilingHeight::Disabled
+        );
+        assert_eq!(
+            load_text("[portals]\nnether-ceiling-void-damage-height = 128\n")
+                .unwrap()
+                .portals
+                .nether_ceiling_void_damage_height,
+            NetherCeilingHeight::Height(128)
+        );
+        assert_eq!(
+            load_text("[portals]\nnether-ceiling-void-damage-height = \"disabled\"\n")
+                .unwrap()
+                .portals
+                .nether_ceiling_void_damage_height,
+            NetherCeilingHeight::Disabled
+        );
+        assert!(load_text("[portals]\nnether-ceiling-void-damage-height = -1\n").is_err());
+        assert!(load_text("[portals]\nnether-ceiling-void-damage-height = \"off\"\n").is_err());
     }
 
     /// M15: `[world] game-version`, 26.3 by default, parsed from a release name.

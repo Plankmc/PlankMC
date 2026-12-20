@@ -667,6 +667,21 @@ pub struct Environment {
     /// `gameplay/nether_portal_spawns_piglin`: a nether portal's random tick can spawn a
     /// zombified piglin (true in the nether and the end).
     pub nether_portal_spawns_piglin: bool,
+    /// Paper's `environment.nether-ceiling-void-damage-height` (disabled, `None`, by
+    /// default): refreshed from the server settings by the application.
+    pub nether_ceiling_void_damage_height: Option<i32>,
+}
+
+impl Environment {
+    /// Whether `y` is at or above the nether ceiling height (Paper's ceiling branch of
+    /// `checkBelowWorld`, and its portal search and creation limits): only in the nether,
+    /// only when the setting is a height.
+    pub fn at_nether_ceiling_void(&self, y: f64) -> bool {
+        self.dimension == "minecraft:the_nether"
+            && self
+                .nether_ceiling_void_damage_height
+                .is_some_and(|height| y >= f64::from(height))
+    }
 }
 
 impl Default for Environment {
@@ -694,6 +709,7 @@ impl Default for Environment {
             piglins_zombify: true,
             creaking_active: false,
             nether_portal_spawns_piglin: false,
+            nether_ceiling_void_damage_height: None,
         }
     }
 }

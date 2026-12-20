@@ -636,11 +636,21 @@ impl ServerState {
                 return Step::Wait;
             }
             let candidates = self.world.chunks.portals.in_square(approximate, radius);
+            // Paper's ceiling filter applies in the destination nether only.
+            let ceiling = (self.world.level == LevelId::NETHER)
+                .then_some(
+                    self.block_changes
+                        .context
+                        .environment
+                        .nether_ceiling_void_damage_height,
+                )
+                .flatten();
             *stage = match forcer::find_closest_portal(
                 &self.world.border(),
                 candidates,
                 approximate,
                 radius,
+                ceiling,
             ) {
                 Some(found) => NetherStage::Found(found),
                 None => NetherStage::Create {

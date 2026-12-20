@@ -408,7 +408,16 @@ fn base_tick(
     read_back(state, body, &contact);
     report.steps.push(TickStep::Void);
     let min_y = f64::from(ctx.world().min_y());
-    if input.feet.y < min_y - 64.0 {
+    // Paper's ceiling branch: in the nether at or above the configured height the void
+    // hurt lands too, except on an invulnerable-ability player (the floor branch has no
+    // such exemption).
+    let ceiling = ctx
+        .world()
+        .context_ref()
+        .environment
+        .at_nether_ceiling_void(input.feet.y)
+        && !ctx.abilities().invulnerable;
+    if input.feet.y < min_y - 64.0 || ceiling {
         hurt(state, ctx, report, "minecraft:out_of_world", 4.0);
     }
 

@@ -325,6 +325,45 @@ fn void_damage_bypasses_creative() {
     assert!(rig.hurts(1).is_empty());
 }
 
+/// Paper's `environment.nether-ceiling-void-damage-height` (disabled by default): in the
+/// nether at or above the height the void hurt lands on a non-invulnerable player, and
+/// only there (an invulnerable player is exempt from the ceiling branch alone).
+#[test]
+fn nether_ceiling_void_damage() {
+    let rig_at = |y: f64, invulnerable: bool| {
+        let mut rig = Rig::new(Vec3::new(0.5, y, 0.5));
+        rig.world.context().environment.dimension = "minecraft:the_nether";
+        rig.world
+            .context()
+            .environment
+            .nether_ceiling_void_damage_height = Some(128);
+        rig.abilities.invulnerable = invulnerable;
+        rig.hurts(1)
+    };
+    let hurts = rig_at(130.0, false);
+    assert!(
+        hurts
+            .iter()
+            .any(|(_, kind, amount)| kind == "minecraft:out_of_world" && *amount == 4.0),
+        "{hurts:?}"
+    );
+    assert!(
+        rig_at(130.0, true).is_empty(),
+        "invulnerable players skip the ceiling"
+    );
+    assert!(
+        rig_at(127.0, false).is_empty(),
+        "below the height nothing lands"
+    );
+    // Outside the nether the setting does nothing.
+    let mut rig = Rig::new(Vec3::new(0.5, 130.0, 0.5));
+    rig.world
+        .context()
+        .environment
+        .nether_ceiling_void_damage_height = Some(128);
+    assert!(rig.hurts(1).is_empty());
+}
+
 #[test]
 fn freezing_140_and_40() {
     let feet = Vec3::new(0.5, 0.0, 0.5);

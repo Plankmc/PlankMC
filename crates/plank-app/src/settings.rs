@@ -119,6 +119,10 @@ pub struct ServerSettings {
     /// `plank.toml [portals] portal-search-vanilla-dimension-scaling` (default true):
     /// into the nether, the search radius is divided by the nether's coordinate scale.
     pub portal_search_vanilla_dimension_scaling: bool,
+    /// `plank.toml [portals] nether-ceiling-void-damage-height` (Paper's int-or-disabled,
+    /// disabled by default): the Y at or above which the nether hurts like the void,
+    /// portals stop linking, and no portal is built.
+    pub nether_ceiling_void_damage_height: Option<i32>,
 }
 
 impl Default for ServerSettings {
@@ -164,6 +168,7 @@ impl Default for ServerSettings {
             portal_search_radius: 128,
             portal_create_radius: 16,
             portal_search_vanilla_dimension_scaling: true,
+            nether_ceiling_void_damage_height: None,
         }
     }
 }

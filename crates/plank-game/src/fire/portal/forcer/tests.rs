@@ -169,7 +169,8 @@ fn closest_portal_then_lowest() {
             &crate::world::WorldBorder::new(),
             candidates,
             approximate,
-            128
+            128,
+            None
         ),
         Some(BlockPos::new(0, 61, 0))
     );
@@ -178,9 +179,76 @@ fn closest_portal_then_lowest() {
             &crate::world::WorldBorder::new(),
             [BlockPos::new(20, 64, 0)],
             approximate,
-            16
+            16,
+            None
         ),
         None
+    );
+}
+
+/// Paper's ceiling filter on the search (`PortalForcer.findClosestPortalPosition`): in
+/// the nether with `nether-ceiling-void-damage-height` set, a portal at or above the
+/// height is never an exit, however close.
+#[test]
+fn closest_portal_skips_the_ceiling() {
+    let approximate = BlockPos::new(0, 130, 0);
+    let candidates = [BlockPos::new(0, 130, 0), BlockPos::new(0, 64, 0)];
+    assert_eq!(
+        find_closest_portal(
+            &crate::world::WorldBorder::new(),
+            candidates,
+            approximate,
+            128,
+            None
+        ),
+        Some(BlockPos::new(0, 130, 0))
+    );
+    assert_eq!(
+        find_closest_portal(
+            &crate::world::WorldBorder::new(),
+            candidates,
+            approximate,
+            128,
+            Some(128)
+        ),
+        Some(BlockPos::new(0, 64, 0))
+    );
+}
+
+/// Paper's ceiling cap on creation (`PortalForcer.createPortal`): the placeable height
+/// stops one below the ceiling height, so a floor above it cannot host the frame and the
+/// fallback stands clamped under the cap.
+#[test]
+fn create_portal_stays_below_the_ceiling() {
+    let mut world = MemoryWorld::new();
+    world.context().environment.dimension = "minecraft:the_nether";
+    world
+        .context()
+        .environment
+        .nether_ceiling_void_damage_height = Some(100);
+    let stone = block("minecraft:stone");
+    for x in -10..10 {
+        for z in -10..10 {
+            for y in 100..=101 {
+                world.write_state(BlockPos::new(x, y, z), stone);
+            }
+        }
+    }
+    let origin = BlockPos::new(3, 120, 4);
+    let rectangle = create_portal(
+        &mut world,
+        origin,
+        Axis::X,
+        CREATE_RADIUS,
+        384,
+        &mut all_loaded(),
+    )
+    .unwrap();
+    assert_eq!(rectangle.min_corner, BlockPos::new(2, 90, 4));
+    assert_eq!(
+        world.state(BlockPos::new(3, 102, 4)),
+        0,
+        "nothing built above the cap"
     );
 }
 

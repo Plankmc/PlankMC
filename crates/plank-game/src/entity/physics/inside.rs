@@ -1410,7 +1410,12 @@ pub fn base_tick_stored(world: &mut dyn BlockWorld, id: i32, in_lava: bool) {
         body.fall_distance *= 0.5;
     }
     write_back(world, &before, &body);
-    if body.pos.y < f64::from(world.min_y() - 64) {
+    if body.pos.y < f64::from(world.min_y() - 64)
+        || world
+            .context_ref()
+            .environment
+            .at_nether_ceiling_void(body.pos.y)
+    {
         remove_entity(world, id, RemovalReason::Discarded);
         return;
     }
