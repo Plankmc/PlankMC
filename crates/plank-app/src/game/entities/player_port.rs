@@ -386,6 +386,11 @@ impl PlayerPort for GamePlayers<'_> {
                     plank_game::living::effects::add_effect_with_source(state, ctx, effect, source);
                 });
             }
+            PlayerChange::RemoveEffect { effect } => {
+                self.run_living(world, connection, Knockback::Default, |state, ctx| {
+                    plank_game::living::effects::remove_effect(state, ctx, effect);
+                });
+            }
             PlayerChange::InstantEffect {
                 effect,
                 amplifier,
@@ -520,6 +525,7 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
         }
         PlayerChange::AddArrow
         | PlayerChange::AddEffect { .. }
+        | PlayerChange::RemoveEffect { .. }
         | PlayerChange::InstantEffect { .. }
         | PlayerChange::Knockback { .. }
         | PlayerChange::DamageEquipment { .. }

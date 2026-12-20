@@ -626,6 +626,83 @@ fn m11d_ax_try_find_water_walks_to_a_water_block() {
     assert!(memories.has(MemoryId::LookTarget));
 }
 
+/// `Axolotl.applySupportingEffects`: an axolotl's support clears Mining Fatigue even when the
+/// regeneration is already at its 2400-tick cap, and the player is found in the axolotl's box
+/// grown by 20, not a 20-block sphere.
+#[test]
+fn m11d_ax_support_clears_mining_fatigue_and_respects_the_regen_cap() {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::AiCx;
+    use crate::entity::ai::brain::memory::Memories;
+    use crate::entity::mob::MobCtx;
+    use crate::living::damage::DamageSource;
+    use crate::living::effects::MobEffectInstance;
+    use crate::world::PlayerFacts;
+    use crate::world::memory::MemoryPlayers;
+
+    const PLAYER: i32 = 900;
+    let mut h = Harness::new("minecraft:axolotl", AT);
+    let target = h
+        .world
+        .add_mob("minecraft:zombie", Vec3::new(8.5, 64.0, 9.5));
+    let source = DamageSource {
+        kind: "minecraft:player_attack".to_owned(),
+        direct: None,
+        causing: Some(EntityRef::Player(PLAYER)),
+        position: None,
+    };
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut h.world.context().entities.get_mut(target).unwrap().kind
+    {
+        mob.living.health = 0.0;
+        mob.living.last_damage = Some((source, 0));
+    }
+    let facts = PlayerFacts::standing(PLAYER, AT);
+    h.world.add_player(facts);
+    let mut players = MemoryPlayers::new();
+    players.add(facts);
+    let regen = u32::from(plank_data::effects::mob_effect_id("minecraft:regeneration").unwrap());
+    let fatigue =
+        u32::from(plank_data::effects::mob_effect_id("minecraft:mining_fatigue").unwrap());
+    {
+        let player = players.get_mut(PLAYER).unwrap();
+        player
+            .state
+            .effects
+            .add(MobEffectInstance::new(regen, 2400, 0));
+        player
+            .state
+            .effects
+            .add(MobEffectInstance::new(fatigue, 600, 0));
+    }
+    let mut memories = Memories::default();
+    let id = h.id;
+    let mut mob = MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id,
+    };
+    let mut cx = AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    ai::on_stop_attacking(&mut cx, &mut memories, EntityRef::Stored(target));
+    let player = players.get(PLAYER).unwrap();
+    assert!(
+        !player.state.effects.active.contains_key(&fatigue),
+        "Mining Fatigue is removed"
+    );
+    assert_eq!(
+        player.state.effects.active.get(&regen).unwrap().duration,
+        2400,
+        "a 2400-tick regeneration is not extended"
+    );
+}
+
 /// The oracle level of a `ds_` fixture: the fixture built, its biome everywhere, sea level
 /// -63, normal difficulty at day time 18000, lit.
 fn spawn_world(f: &crate::entity::ai::path::fixture::Fixture) -> MemoryWorld {

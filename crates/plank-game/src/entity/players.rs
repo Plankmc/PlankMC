@@ -128,6 +128,11 @@ pub enum PlayerChange {
         /// The entity behind it (the projectile's owner, or the projectile).
         source: Option<EntityRef>,
     },
+    /// `removeEffect(effect)` (M11d AX: an axolotl's support clears Mining Fatigue).
+    RemoveEffect {
+        /// `minecraft:mob_effect` registry id.
+        effect: u32,
+    },
     /// `MobEffect.applyInstantaneousEffect(source, owner, player, amplifier, scale)` (a splash
     /// potion's or a cloud's instant effect, B24, B25): applied at once, the health amount
     /// scaled by `scale` (instant health and harm; the others as one effect tick).
