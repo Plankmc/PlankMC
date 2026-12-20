@@ -643,7 +643,11 @@ mod tests {
         let (x, y, z) = spots[0];
         assert_eq!(y, -60.0, "standing on the generated ground: {spots:?}");
         assert!(x.abs() <= 500.0 && z.abs() <= 500.0, "{spots:?}");
-        let land_chunk = plank_types::BlockPos::new(x as i32, y as i32, z as i32).chunk();
+        // Vanilla teleports to `Mth.floor(x) + 0.5`, so the landing column is the
+        // floor column (a truncating cast differs at negative chunk borders).
+        let land_chunk =
+            plank_types::BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32)
+                .chunk();
         assert!(
             server.state.world.chunks.get(land_chunk).is_some(),
             "the landing chunk at {land_chunk} was generated and kept"
