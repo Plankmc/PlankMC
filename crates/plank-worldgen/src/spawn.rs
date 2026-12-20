@@ -183,24 +183,25 @@ fn candidate(router: &NoiseRouter, targets: &[SpawnTarget], x: i32, z: i32) -> C
 fn radial_search(
     router: &NoiseRouter,
     targets: &[SpawnTarget],
-    best: &mut Candidate,
-    max_radius: f32,
-    step: f32,
+    leading_candidate: &mut Candidate,
+    outer_limit: f32,
+    ring_step: f32,
 ) {
-    let (origin_x, origin_z) = (best.x, best.z);
-    let mut angle = 0.0_f32;
-    let mut radius = step;
-    while radius <= max_radius {
-        let x = origin_x.wrapping_add((f64::from(angle).sin() * f64::from(radius)) as i32);
-        let z = origin_z.wrapping_add((f64::from(angle).cos() * f64::from(radius)) as i32);
-        let next = candidate(router, targets, x, z);
-        if next.fitness < best.fitness {
-            *best = next;
+    let (centre_x, centre_z) = (leading_candidate.x, leading_candidate.z);
+    let mut sweep_angle = 0.0_f32;
+    let mut search_radius = ring_step;
+    while search_radius <= outer_limit {
+        let trial_x =
+            centre_x.wrapping_add((f64::from(sweep_angle).sin() * f64::from(search_radius)) as i32);
+        let trial_z =
+            centre_z.wrapping_add((f64::from(sweep_angle).cos() * f64::from(search_radius)) as i32);
+        let trial_column = candidate(router, targets, trial_x, trial_z);
+        if trial_column.fitness.cmp(&leading_candidate.fitness) == std::cmp::Ordering::Less {
+            *leading_candidate = trial_column;
         }
-        angle += step / radius;
-        if f64::from(angle) > std::f64::consts::TAU {
-            angle = 0.0;
-            radius += step;
+        sweep_angle += ring_step / search_radius;
+        if f64::from(sweep_angle) > std::f64::consts::TAU {
+            (sweep_angle, search_radius) = (0.0, search_radius + ring_step);
         }
     }
 }

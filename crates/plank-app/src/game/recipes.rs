@@ -27,7 +27,7 @@
 //!   furnace, smoker or blast furnace, whose slots are lent with the menu's `stillValid`
 //!   (`containers::with_menus`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -47,7 +47,7 @@ use plank_game::recipe::{
 use plank_items::ItemStack;
 use plank_items::wire::{Wire, Writer};
 use plank_nbt::Compound;
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, PacketLimiter};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::recipe::recipe_book_flags;
 use plank_protocol::packets::play::{
@@ -64,9 +64,10 @@ use super::ServerState;
 use super::inventory::{InventoryState, deliver_now, player_state};
 use super::player::Player;
 
-/// Paper's `place_recipe` limiter: interval and the packet count that starts dropping.
+/// Paper's `place_recipe` limiter override: a 4 s sliding window at 5.0 packets per
+/// second, so the 20th packet inside the window is dropped.
 const PLACE_RECIPE_INTERVAL: Duration = Duration::from_secs(4);
-const PLACE_RECIPE_MAX: usize = 20;
+const PLACE_RECIPE_MAX_RATE: f64 = 5.0;
 /// Paper's `spam-limiter.recipe-spam-limit` (increment 1).
 const RECIPE_SPAM_LIMIT: i32 = 20;
 /// Standing eye height.
@@ -85,8 +86,8 @@ pub(crate) struct PlayerRecipes {
     pub ctx: CraftingContext,
     /// The inventory as `inventory_changed` last saw it.
     seen: Vec<ItemStack>,
-    /// Arrival times of recent `place_recipe` packets (Paper's limiter).
-    place_times: VecDeque<Instant>,
+    /// Paper's `place_recipe` packet limiter (sliding window, drops over the rate).
+    place_limiter: PacketLimiter,
     /// Paper's recipe-spam throttler count.
     spam: i32,
     /// The crafting table the open menu belongs to.
@@ -104,7 +105,7 @@ impl PlayerRecipes {
         Self {
             ctx: CraftingContext::new(book),
             seen: vec![ItemStack::EMPTY; WATCHED_SLOTS],
-            place_times: VecDeque::new(),
+            place_limiter: PacketLimiter::new(PLACE_RECIPE_INTERVAL, PLACE_RECIPE_MAX_RATE),
             spam: 0,
             table: None,
         }
@@ -712,19 +713,6 @@ pub(crate) fn handle_packet(
     }
 }
 
-/// Paper's packet limiter for `place_recipe`: whether this packet (arriving at `now`) is
-/// dropped. The packet counts towards the window either way.
-fn limited(times: &mut VecDeque<Instant>, now: Instant) -> bool {
-    while times
-        .front()
-        .is_some_and(|t| now.saturating_duration_since(*t) > PLACE_RECIPE_INTERVAL)
-    {
-        times.pop_front();
-    }
-    times.push_back(now);
-    times.len() >= PLACE_RECIPE_MAX
-}
-
 /// `handlePlaceRecipe` with Paper's limits.
 fn place_recipe(
     state: &mut ServerState,
@@ -735,7 +723,7 @@ fn place_recipe(
     let Some(player) = state.players.get_mut(&connection) else {
         return;
     };
-    if limited(&mut player.recipes_mut().place_times, now) {
+    if !player.recipes_mut().place_limiter.allow(now) {
         return;
     }
     let recipes = player.recipes_mut();

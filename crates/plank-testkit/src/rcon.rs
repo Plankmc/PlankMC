@@ -109,7 +109,6 @@ impl RconTarget {
 }
 
 /// An authenticated RCON connection.
-#[derive(Debug)]
 pub struct Rcon {
     stream: TcpStream,
     next_id: i32,
@@ -117,6 +116,19 @@ pub struct Rcon {
     pending: Vec<u8>,
     /// Read timeout of normal reads (restored after a quiet-period read).
     timeout: Duration,
+    /// Where the connection logged in, kept so a connection the server closed while it
+    /// sat idle (Plank closes idle RCON clients) can be remade on the next command.
+    addr: SocketAddr,
+    password: String,
+}
+
+impl std::fmt::Debug for Rcon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rcon")
+            .field("addr", &self.addr)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Rcon {
@@ -132,6 +144,8 @@ impl Rcon {
             next_id: 1,
             pending: Vec::new(),
             timeout,
+            addr,
+            password: password.to_owned(),
         };
         let id = rcon.allocate_id();
         rcon.send(id, LOGIN, password)?;
@@ -155,14 +169,36 @@ impl Rcon {
     }
 
     /// Runs a command and returns the reply text (Minecraft colour codes stripped).
+    ///
+    /// Plank closes an RCON connection that sat idle past its timeout, while vanilla
+    /// and Paper keep one open for good (`setSoTimeout(0)` on the client socket), so
+    /// a long-lived connection can be dead by the next command. When the attempt
+    /// fails on a closed connection before any reply fragment arrived — the command
+    /// cannot have run: the server had already closed its side — the login is remade
+    /// and the command sent once more. A failure after a fragment arrived is
+    /// propagated: resending could run the command twice.
     pub fn command(&mut self, command: &str) -> Result<String> {
+        match self.command_once(command) {
+            Ok(text) => Ok(text),
+            Err((error, false)) if connection_closed(&error) => {
+                let timeout = self.timeout;
+                *self = Self::connect(self.addr, &self.password.clone(), timeout)?;
+                self.command_once(command).map_err(|(error, _)| error)
+            }
+            Err((error, _)) => Err(error),
+        }
+    }
+
+    /// One attempt at [`Self::command`]: the reply, or the error and whether any
+    /// reply fragment had already arrived.
+    fn command_once(&mut self, command: &str) -> Result<String, (anyhow::Error, bool)> {
         let id = self.allocate_id();
-        self.send(id, COMMAND, command)?;
+        self.send(id, COMMAND, command).map_err(|e| (e, false))?;
         let mut body = String::new();
         let mut last_units = loop {
-            let (reply_id, kind, text) = self.read_packet()?;
+            let (reply_id, kind, text) = self.read_packet().map_err(|e| (e, false))?;
             if reply_id == AUTH_FAILURE_ID {
-                bail!("RCON command refused: not logged in");
+                return Err((anyhow!("RCON command refused: not logged in"), false));
             }
             if reply_id == id && kind == RESPONSE {
                 let units = text.encode_utf16().count();
@@ -172,13 +208,14 @@ impl Rcon {
         };
         // A full fragment may be followed by more: read until a quiet period.
         while last_units >= FRAGMENT_UNITS {
-            match self.read_packet_within(QUIET_PERIOD)? {
-                Some((reply_id, RESPONSE, text)) if reply_id == id => {
+            match self.read_packet_within(QUIET_PERIOD) {
+                Ok(Some((reply_id, RESPONSE, text))) if reply_id == id => {
                     last_units = text.encode_utf16().count();
                     body.push_str(&text);
                 }
-                Some(_) => {}
-                None => break,
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(e) => return Err((e, true)),
             }
         }
         Ok(strip_colours(&body))
@@ -252,6 +289,25 @@ impl Rcon {
         self.stream.set_read_timeout(Some(self.timeout))?;
         result
     }
+}
+
+/// Whether an RCON failure is the peer closing the connection (its read end, a reset
+/// or a broken pipe on write), as opposed to a timeout or a refusal.
+fn connection_closed(error: &anyhow::Error) -> bool {
+    if format!("{error:#}").contains("RCON connection closed by the server") {
+        return true;
+    }
+    error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+            matches!(
+                io.kind(),
+                ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::UnexpectedEof
+            )
+        })
+    })
 }
 
 fn is_timeout(e: &std::io::Error) -> bool {
@@ -463,5 +519,55 @@ mod tests {
             format!("{refused:#}").contains("wrong password"),
             "{refused:#}"
         );
+    }
+
+    /// A fake server that logs in, answers one command and closes the connection,
+    /// like Plank closing a client that sat idle: every further connection repeats
+    /// the same.
+    fn closing_server() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                thread::spawn(move || {
+                    let mut pending = Vec::new();
+                    let Some((id, kind, body)) = read_request(&mut stream, &mut pending) else {
+                        return;
+                    };
+                    let login_ok = kind == LOGIN && body == "secret";
+                    let reply = if login_ok {
+                        encode_packet(id, COMMAND, "")
+                    } else {
+                        encode_packet(-1, COMMAND, "")
+                    };
+                    if stream.write_all(&reply).is_err() || !login_ok {
+                        return;
+                    }
+                    let Some((id, kind, body)) = read_request(&mut stream, &mut pending) else {
+                        return;
+                    };
+                    let text = if kind == COMMAND {
+                        body.strip_prefix("echo ").unwrap_or("")
+                    } else {
+                        ""
+                    };
+                    let _ = stream.write_all(&encode_packet(id, RESPONSE, text));
+                    // Dropping the stream here closes the connection.
+                });
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn a_command_after_the_server_closed_the_connection_reconnects() {
+        let addr = closing_server();
+        let mut rcon = Rcon::connect(addr, "secret", Duration::from_secs(5)).unwrap();
+        assert_eq!(rcon.command("echo one").unwrap(), "one");
+        // The server closed this connection after answering; the next command
+        // remakes the login instead of failing on the dead socket.
+        assert_eq!(rcon.command("echo two").unwrap(), "two");
+        assert_eq!(rcon.command("echo three").unwrap(), "three");
     }
 }

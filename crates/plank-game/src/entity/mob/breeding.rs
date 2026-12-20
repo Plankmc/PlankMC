@@ -80,21 +80,28 @@ pub fn can_age_up(mob: &Mob) -> bool {
 /// `canMate(partner)`: another animal of the same breed class (the exact same type, except
 /// the horse family: a horse and a donkey accept each other, a mule or an undead horse never
 /// mates), both in love.
-pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
-    if partner == cx.id {
+pub fn can_mate(cx: &MobCtx<'_>, partner_id: i32) -> bool {
+    if partner_id == cx.id {
         return false;
     }
-    let Some(other) = cx.world.context_ref().entities.get(partner) else {
+    let Some(partner_entity) = cx.world.context_ref().entities.get(partner_id) else {
         return false;
     };
-    let EntityKind::Mob(other_mob) = &other.kind else {
+    let EntityKind::Mob(partner_mob) = &partner_entity.kind else {
         return false;
     };
-    super::kinds::breed_class_matches(&cx.mob().species, &other_mob.species)
-        && is_in_love(cx.mob())
-        && is_in_love(other_mob)
-        // The kind's own conditions after the shared ones (the sniffer's states).
-        && super::kinds::can_mate(cx, partner)
+    // The breed must match before either side's love counts; the kind's own
+    // conditions (the sniffer's states, say) have the last word.
+    if !super::kinds::breed_class_matches(&cx.mob().species, &partner_mob.species) {
+        return false;
+    }
+    if !is_in_love(cx.mob()) {
+        return false;
+    }
+    if !is_in_love(partner_mob) {
+        return false;
+    }
+    super::kinds::can_mate(cx, partner_id)
 }
 
 /// `setAge(age)` on a mob record: crossing 0 either way flips the baby flag and refreshes
@@ -144,20 +151,29 @@ fn ageable_mut(world: &mut dyn BlockWorld, id: i32) -> Option<&mut super::state:
 /// `ageUp(seconds, forced)`: the age grows by `seconds × 20` up to 0; a forced age-up
 /// remembers the gain in `forcedAge` and starts the 40-tick particle timer; reaching 0 sets
 /// the age to the forced age.
-pub fn age_up(cx: &mut MobCtx<'_>, seconds: i32, forced: bool) {
-    let old = age(cx.mob());
-    let new = (old + seconds * 20).min(0);
-    let delta = new - old;
-    set_age(cx.world, cx.id, new);
-    if forced && let Some(ageable) = ageable_mut(cx.world, cx.id) {
-        ageable.forced_age += delta;
+pub fn age_up(cx: &mut MobCtx<'_>, grow_seconds: i32, forced_growth: bool) {
+    let starting_age = age(cx.mob());
+    // The ceiling comes first: growth never carries a baby past adulthood, and only
+    // the growth that fits under it is what a forced age-up remembers.
+    let capped_age = (starting_age + grow_seconds * 20).min(0);
+    let fitting_growth = capped_age - starting_age;
+    if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
+        set_age_of(entity, capped_age);
+    }
+    // Only a forced growth-up is remembered, and only a stopped timer restarts.
+    if forced_growth && let Some(ageable) = ageable_mut(cx.world, cx.id) {
+        ageable.forced_age += fitting_growth;
         if ageable.forced_age_timer == 0 {
             ageable.forced_age_timer = FORCED_AGE_PARTICLE_TICKS;
         }
     }
+    // Reaching adulthood hands the age over to the remembered forced age, read now
+    // that the accumulation above has landed.
     if age(cx.mob()) == 0 {
-        let forced_age = cx.mob().mob.ageable.map_or(0, |ageable| ageable.forced_age);
-        set_age(cx.world, cx.id, forced_age);
+        let remembered_age = cx.mob().mob.ageable.map_or(0, |ageable| ageable.forced_age);
+        if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
+            set_age_of(entity, remembered_age);
+        }
     }
 }
 
@@ -286,12 +302,12 @@ fn player_with_uuid(cx: &MobCtx<'_>, uuid: u128) -> Option<i32> {
 /// its remaining time (`SUCCESS`); a golden dandelion on a baby (not of
 /// `#minecraft:cannot_be_age_locked`, cooldown over) toggles the age lock after Paper's
 /// `player.toggle_age_lock` hook. See the module documentation for the item.
-pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    let Some(facts) = cx
+pub fn interact(cx: &mut MobCtx<'_>, player_id: i32, hand: Hand) -> InteractionResult {
+    let Some(player_facts) = cx
         .world
         .players()
         .iter()
-        .find(|facts| facts.entity_id == player)
+        .find(|facts| facts.entity_id == player_id)
         .copied()
     else {
         return InteractionResult::Pass;
@@ -299,27 +315,40 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if cx.mob().mob.ageable.is_none() {
         return InteractionResult::Pass;
     }
-    let item = facts.hands[match hand {
+    let held_item = player_facts.hands[match hand {
         Hand::Main => 0,
         Hand::Off => 1,
     }];
-    if super::kinds::is_food(cx.type_id(), item) {
-        let current = age(cx.mob());
-        if current == 0 && super::kinds::can_fall_in_love(cx.mob()) {
-            set_in_love(cx, Some(player));
-            super::kinds::play_eating_sound(cx);
-            return InteractionResult::Success(SwingSource::Server);
-        }
-        if can_age_up(cx.mob()) {
-            age_up(cx, speed_up_seconds_when_feeding(-current), true);
-            super::kinds::play_eating_sound(cx);
-            return InteractionResult::Success(SwingSource::Client);
-        }
+    let current_age = age(cx.mob());
+    if super::kinds::is_food(cx.type_id(), held_item)
+        && let Some(outcome) = feeding_outcome(cx, player_id, current_age)
+    {
+        return outcome;
     }
-    if can_use_golden_dandelion(cx, item) {
-        return toggle_age_lock(cx, player);
+    if can_use_golden_dandelion(cx, held_item) {
+        return toggle_age_lock(cx, player_id);
     }
     InteractionResult::Pass
+}
+
+/// Whether feeding the held food makes this mob fall in love or grow (the love case
+/// first), with the eating sound played either way.
+fn feeding_outcome(
+    cx: &mut MobCtx<'_>,
+    player_id: i32,
+    current_age: i32,
+) -> Option<InteractionResult> {
+    if current_age == 0 && super::kinds::can_fall_in_love(cx.mob()) {
+        set_in_love(cx, Some(player_id));
+        super::kinds::play_eating_sound(cx);
+        return Some(InteractionResult::Success(SwingSource::Server));
+    }
+    if can_age_up(cx.mob()) {
+        age_up(cx, speed_up_seconds_when_feeding(-current_age), true);
+        super::kinds::play_eating_sound(cx);
+        return Some(InteractionResult::Success(SwingSource::Client));
+    }
+    None
 }
 
 /// `AgeableMob.canUseGoldenDandelion`.

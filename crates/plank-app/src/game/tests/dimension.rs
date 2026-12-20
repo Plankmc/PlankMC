@@ -6,8 +6,8 @@
 use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    ClientCommand, ClientCommandAction, PlayerLoaded, PlayerPosition, RemoveEntities, Respawn,
-    Serverbound, SetDefaultSpawnPosition, UpdateAttributes,
+    ClientCommand, ClientCommandAction, PlayerInfoUpdate, PlayerLoaded, PlayerPosition,
+    RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, SystemChat, UpdateAttributes,
 };
 use plank_types::Vec3;
 
@@ -279,6 +279,281 @@ fn console_kill_and_damage_run_in_the_players_level() {
         let in_nether = state.in_level(LevelId::NETHER, false, |state| state.item_count());
         assert_eq!(in_nether, Some(1), "{command}: the drop is in the nether");
     }
+}
+
+/// With `gamemode=adventure` as the default game mode, a death respawn at the world spawn
+/// does not walk `respawn_radius` around it: the player lands on the spawn column itself
+/// (`fixupSpawnHeight`), exactly at its centre.
+#[test]
+fn adventure_default_respawns_on_the_spawn_column() {
+    use plank_types::GameMode;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).game_mode = GameMode::Adventure;
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 4);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    assert!(state.players[&1].is_dead());
+    clear(&alex);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert!(!state.respawn_held(1));
+    assert!(!state.players[&1].is_dead());
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+    let pos = state.players[&1].pos();
+    // The spawn column itself, fixed up: down through the empty column to the floor.
+    assert_eq!(
+        pos,
+        Vec3::new(0.5, -63.0, 0.5),
+        "adventure default: no radius walk, fixup at the spawn column: {pos:?}"
+    );
+}
+
+/// A spectator default game mode skips the walk too, but only since 26.4: there the
+/// respawn is the spawn block's bottom centre at once (no chunks waited for); on 26.3 the
+/// walk still runs and the respawn waits for its chunks.
+#[test]
+fn spectator_default_skips_the_walk_only_on_26_4() {
+    use plank_types::GameMode;
+
+    for (version, held) in [
+        (plank_data::GameVersion::V26_3, true),
+        (plank_data::GameVersion::V26_4, false),
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+            Arc::make_mut(&mut state.settings).game_mode = GameMode::Spectator;
+            storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+            let alex = join(&mut state, &storage, &rx, 1, "Alex");
+            run(&mut state, &storage, &rx, 4);
+            send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+            kill_in_nether(&mut state);
+            run(&mut state, &storage, &rx, 1);
+            assert!(state.players[&1].is_dead(), "{version}");
+            clear(&alex);
+            respawn(&mut state, 1);
+            assert_eq!(state.respawn_held(1), held, "{version}");
+            run(&mut state, &storage, &rx, 12);
+            assert!(!state.respawn_held(1), "{version}");
+            assert!(!state.players[&1].is_dead(), "{version}");
+            assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD), "{version}");
+            if !held {
+                let pos = state.players[&1].pos();
+                assert_eq!(
+                    pos,
+                    Vec3::new(0.5, -60.0, 0.5),
+                    "{version}: the spawn block's bottom centre, unfixed: {pos:?}"
+                );
+            }
+        });
+    }
+}
+
+/// On a hardcore world the respawn turns the player into a spectator, and that change
+/// reaches every player's tab list (`UPDATE_GAME_MODE`), like `/gamemode` does.
+#[test]
+fn hardcore_respawn_broadcasts_the_spectator_game_mode() {
+    use plank_types::GameMode;
+
+    let mut world = info();
+    world.hardcore = true;
+    let (mut state, storage, rx) = state_with(2, |_| {}, world);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bravo = join(&mut state, &storage, &rx, 2, "Bravo");
+    run(&mut state, &storage, &rx, 4);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    send(&mut state, 2, Serverbound::PlayerLoaded(PlayerLoaded));
+    state.console_command("kill Alex");
+    run(&mut state, &storage, &rx, 2);
+    assert!(state.players[&1].is_dead());
+    clear(&alex);
+    clear(&bravo);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert!(!state.players[&1].is_dead());
+    assert_eq!(state.players[&1].game_mode(), GameMode::Spectator);
+    let updates = all::<PlayerInfoUpdate>(&bravo);
+    assert!(
+        updates.iter().any(|update| {
+            update.actions
+                == 1 << plank_protocol::packets::play::player_info_action::UPDATE_GAME_MODE
+                && update.entries[0].game_mode == i32::from(GameMode::Spectator.id())
+        }),
+        "Bravo's tab list never learned Alex is a spectator: {updates:?}"
+    );
+}
+
+/// The sleep-status overlays sent to `recorder` so far, as `(key, overlay)`.
+fn sleep_overlays(recorder: &Recorder) -> Vec<(String, bool)> {
+    use plank_types::text::Content;
+
+    all::<SystemChat>(recorder)
+        .into_iter()
+        .filter_map(|chat| match chat.content.content {
+            Content::Translatable { key, .. } if key.starts_with("sleep.") => {
+                Some((key, chat.overlay))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Alex in bed at night with Bravo awake beside the spawn, sleeping counted 1 of 2.
+fn alex_sleeping(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    rx: &Channel,
+) -> (Recorder, Recorder) {
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+
+    let alex = join(state, storage, rx, 1, "Alex");
+    let bravo = join(state, storage, rx, 2, "Bravo");
+    state.tick(Instant::now());
+    pump(state, storage, rx);
+    state.tick(Instant::now());
+    let spawn = state.players.get(&1).unwrap().pos();
+    walk(state, 1, spawn.x, spawn.y, spawn.z);
+    let _ = state
+        .world
+        .level_state
+        .set_clock_total_ticks("minecraft:overworld", 18_000);
+    state.tick(Instant::now());
+    let feet = state.players.get(&1).unwrap().pos();
+    #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
+    let (x, y, z) = (
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
+    for (pos, part) in [
+        (BlockPos::new(x, y, z), "foot"),
+        (BlockPos::new(x, y, z + 1), "head"),
+    ] {
+        assert!(
+            state.level_blocks().set_block_default(
+                pos,
+                bed.state_with(&[("facing", "south"), ("part", part)])
+                    .unwrap(),
+                UpdateFlags::ALL,
+            )
+        );
+    }
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: Serverbound::UseItemOn(plank_protocol::packets::play::UseItemOn {
+                hand: plank_protocol::packets::play::InteractionHand::MainHand,
+                hit: plank_protocol::types::BlockHitResult {
+                    pos: BlockPos::new(x, y, z),
+                    face: 1,
+                    cursor: [0.5, 0.5, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(0),
+            }),
+        },
+        Instant::now(),
+    );
+    assert!(state.players.get(&1).unwrap().sleeping().is_some());
+    (alex, bravo)
+}
+
+/// Paper's sleep announcement: the last sleeper getting up says nothing (no sleeper is
+/// left to announce), while the sleep starting itself reports the count.
+#[test]
+fn the_last_sleeper_leaving_sends_no_sleep_status() {
+    let (mut state, storage, rx) = state(2);
+    let (alex, bravo) = alex_sleeping(&mut state, &storage, &rx);
+    assert_eq!(
+        sleep_overlays(&bravo),
+        [("sleep.players_sleeping".to_owned(), true)],
+        "starting to sleep announces the count"
+    );
+    clear(&alex);
+    clear(&bravo);
+    let id = state.players.get(&1).unwrap().entity_id();
+    send(
+        &mut state,
+        1,
+        Serverbound::PlayerCommand(plank_protocol::packets::play::PlayerCommand {
+            entity_id: VarInt(id),
+            action: VarInt(plank_protocol::packets::play::player_command_action::STOP_SLEEPING),
+            data: VarInt(0),
+        }),
+    );
+    assert!(state.players.get(&1).unwrap().sleeping().is_none());
+    assert!(
+        sleep_overlays(&bravo).is_empty(),
+        "no 0/N overlay when the last sleeper gets up: {:?}",
+        sleep_overlays(&bravo)
+    );
+    assert!(sleep_overlays(&alex).is_empty());
+}
+
+/// A player joining the level while another sleeps refreshes the count overlay
+/// (`onTrackingStart` updates the sleeping player list).
+#[test]
+fn a_join_while_someone_sleeps_updates_the_sleep_status() {
+    let (mut state, storage, rx) = state(2);
+    let (alex, bravo) = alex_sleeping(&mut state, &storage, &rx);
+    clear(&alex);
+    clear(&bravo);
+    let charlie = join(&mut state, &storage, &rx, 3, "Charlie");
+    assert_eq!(
+        sleep_overlays(&bravo),
+        [("sleep.players_sleeping".to_owned(), true)],
+        "the join re-announces the count to the level"
+    );
+    assert_eq!(
+        sleep_overlays(&alex),
+        [("sleep.players_sleeping".to_owned(), true)]
+    );
+    assert!(
+        !sleep_overlays(&charlie).is_empty(),
+        "the newcomer sees the status too"
+    );
+}
+
+/// Paper's `/difficulty` is per level: the overworld's change leaves the nether at its
+/// own difficulty, and the nether's command compares against and sets only the nether's.
+#[test]
+fn difficulty_is_per_level_like_paper() {
+    use plank_types::Difficulty;
+
+    let mut world = three_levels();
+    for data in &mut world.levels {
+        if data.level == LevelId::NETHER {
+            data.difficulty = Difficulty::Peaceful;
+        }
+    }
+    let (mut state, _storage, _rx) = state_with_levels(world, &[LevelId::NETHER]);
+    let nether = |state: &mut ServerState| {
+        state
+            .in_level(LevelId::NETHER, false, |state| state.difficulty())
+            .unwrap()
+    };
+    assert_eq!(state.difficulty(), Difficulty::Easy);
+    assert_eq!(nether(&mut state), Difficulty::Peaceful);
+    state.console_command("difficulty hard");
+    assert_eq!(state.difficulty(), Difficulty::Hard);
+    assert_eq!(
+        nether(&mut state),
+        Difficulty::Peaceful,
+        "a difficulty set in the overworld does not reach the nether"
+    );
+    state.console_command("execute in minecraft:the_nether run difficulty easy");
+    assert_eq!(nether(&mut state), Difficulty::Easy);
+    assert_eq!(
+        state.difficulty(),
+        Difficulty::Hard,
+        "a difficulty set in the nether does not reach the overworld"
+    );
 }
 
 /// A charged anchor in the nether is the respawn point there: one charge used, the

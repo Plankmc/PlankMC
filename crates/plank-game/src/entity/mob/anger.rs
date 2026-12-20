@@ -307,21 +307,23 @@ pub fn is_angry_at_all_players(cx: &MobCtx<'_>) -> bool {
     cx.rules().universal_anger && is_angry(cx) && angry_at(cx).is_none()
 }
 
-/// `NeutralMob.isAngryAt(entity)`.
+/// `NeutralMob.isAngryAt(entity)`: whether this mob's anger covers `facts`.
+/// The can-attack guard answers first; then the standing valid-player check and
+/// the angry-at-everyone state, in that order; the stored target is compared last.
 pub fn is_angry_at(cx: &MobCtx<'_>, facts: &LivingFacts) -> bool {
-    if !super::kinds::can_attack(cx, facts) {
+    let attackable = super::kinds::can_attack(cx, facts);
+    if !attackable {
         return false;
     }
-    if facts.is_player
-        && !facts.creative
-        && !facts.spectator
-        && cx.environment().difficulty != 0
-        && is_angry_at_all_players(cx)
-    {
+    let valid_player =
+        facts.is_player && !facts.creative && !facts.spectator && cx.environment().difficulty != 0;
+    if valid_player && is_angry_at_all_players(cx) {
         return true;
     }
-    let anger = angry_at(cx);
-    anger.is_some() && uuid_of(cx, facts.entity) == anger
+    match angry_at(cx) {
+        Some(target) => uuid_of(cx, facts.entity) == Some(target),
+        None => false,
+    }
 }
 
 /// The stored mobs of exactly type `type_id` in the follow range box (±10 vertically) around

@@ -22,8 +22,10 @@ use crate::registry::IdTranslation;
 use crate::stack::ItemStack;
 
 /// The NBT quota of vanilla's `NbtAccounter.defaultQuota()` (2 MiB of estimated heap), applied
-/// to every NBT value read from the network.
-pub const NBT_QUOTA: usize = 2 * 1024 * 1024;
+/// to every NBT value read from the network. The decoder enforces it during decoding
+/// ([`plank_nbt::NETWORK_QUOTA`]); [`Reader::nbt`] additionally checks vanilla's own size
+/// estimate of the decoded value against it.
+pub const NBT_QUOTA: usize = plank_nbt::NETWORK_QUOTA;
 
 /// Paper's limit on nested codec levels while decoding a stack (stacks inside stacks, text
 /// inside text).
@@ -663,6 +665,27 @@ mod tests {
         assert!(Writer::new(&mut out).string("hello", 5).is_ok());
         assert_eq!(Reader::new(&out).string(5).ok().as_deref(), Some("hello"));
         assert!(Reader::new(&out).string(4).is_err());
+    }
+
+    #[test]
+    fn network_nbt_fails_during_decode_at_the_quota() {
+        // A list of a million empty compounds is refused by the decoder itself (the
+        // message names the quota it refused at), not by a size check after the list
+        // was built.
+        let count: i32 = 1_000_000;
+        let mut bytes = vec![9, 10];
+        bytes.extend_from_slice(&count.to_be_bytes());
+        bytes.resize(bytes.len() + 1_000_000, 0);
+        let error = Reader::new(&bytes)
+            .nbt()
+            .expect_err("oversized network NBT");
+        assert!(
+            error
+                .message()
+                .contains("decoding it needs more than 2097152 bytes"),
+            "unexpected refusal: {}",
+            error.message()
+        );
     }
 
     #[test]
