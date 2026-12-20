@@ -659,10 +659,11 @@ pub fn wind_source(world: &dyn BlockWorld, source: Option<EntityRef>) -> WindSou
 }
 
 /// `ServerExplosion.shouldAffectBlocklikeEntities`: with `mob_griefing`, every explosion but a
-/// wind charge's (the TRIGGER interaction); without, only the destroying interactions.
+/// wind charge's; without, only the destroying interactions. Both wind charge kinds count as
+/// wind; any other source (a living body's Wind Charged burst, TNT, a fireball) does not.
 pub fn affects_blocklike_entities(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
     let rules = &world.context_ref().rules;
-    let not_wind = params.interaction != BlockInteraction::TriggerBlock;
+    let not_wind = wind_source(world, params.source) == WindSource::Other;
     if rules.mob_griefing {
         not_wind
     } else {
