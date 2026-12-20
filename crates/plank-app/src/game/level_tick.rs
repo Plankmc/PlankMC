@@ -51,13 +51,51 @@ use crate::ServerSettings;
 
 impl ServerState {
     /// Step 5a: scheduled block and fluid ticks (D4), at most `plank.toml [ticks]`'s caps per
-    /// kind.
+    /// kind. Block ticks run one at a time and a command block's queued run executes
+    /// between them, where vanilla runs it inline in its tick, so a later tick in the
+    /// same game tick sees its success count and its block changes.
     pub(super) fn tick_scheduled(&mut self) {
         let context = &mut self.block_changes.context;
         context.block_ticks.set_cap(self.settings.max_block_ticks);
         context.fluid_ticks.set_cap(self.settings.max_fluid_ticks);
-        let mut world = self.level_blocks();
-        level::scheduled_ticks(&mut world);
+        let mut prepared = false;
+        loop {
+            let done =
+                {
+                    let mut world = self.level_blocks();
+                    if !prepared {
+                        level::prepare_block_ticks(&mut world);
+                        prepared = true;
+                    }
+                    let mut done = true;
+                    loop {
+                        if !level::block_tick_step(&mut world) {
+                            break;
+                        }
+                        let queued = world.context_ref().events.entities.events().iter().any(
+                            |event| {
+                                matches!(
+                                    event,
+                                    plank_game::entity::events::EntityEvent::CommandBlockRun { .. }
+                                )
+                            },
+                        );
+                        if queued {
+                            done = false;
+                            break;
+                        }
+                    }
+                    if done {
+                        level::finish_block_ticks(&mut world);
+                        level::scheduled_fluid_ticks(&mut world);
+                    }
+                    done
+                };
+            if done {
+                break;
+            }
+            self.drain_command_block_runs();
+        }
         #[cfg(test)]
         self.phase_ran(Phase::Scheduled);
     }

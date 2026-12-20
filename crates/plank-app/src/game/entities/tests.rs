@@ -1098,6 +1098,63 @@ fn a_chain_runs_in_one_tick_with_its_conditionals() {
     );
 }
 
+/// Two repeating blocks due in the same tick run in scheduled order, inline: A executes
+/// before B's tick judges its conditional, so B sees A's new success count this tick and
+/// runs on the next (a repeating block runs on its previous mark). Deferred to after the
+/// scheduled ticks, B would mark against A's old count and lag a further tick.
+#[test]
+fn same_tick_repeating_blocks_run_in_scheduled_order() {
+    use plank_game::world::BlockWorld as _;
+    use plank_game::world::block_id;
+    use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let a = BlockPos::new(0, -60, 10);
+    let b = BlockPos::new(1, -60, 10);
+    let marker_a = BlockPos::new(0, -60, 20);
+    let marker_b = BlockPos::new(1, -60, 20);
+    put_command_block(
+        &mut state,
+        a,
+        "repeating_command_block",
+        false,
+        "setblock 0 -60 20 minecraft:stone",
+        Some(true),
+    );
+    put_command_block(
+        &mut state,
+        b,
+        "repeating_command_block",
+        true,
+        "setblock 1 -60 20 minecraft:stone",
+        Some(true),
+    );
+    {
+        let mut world = state.level_blocks();
+        for pos in [a, b] {
+            let block = block_id(world.state(pos));
+            assert!(schedule_tick(
+                &mut world,
+                TickKind::Block,
+                pos,
+                block,
+                1,
+                TickPriority::Normal,
+            ));
+        }
+    }
+    // Tick 1 marks both; tick 2 runs A (B marks against A's fresh count); tick 3 runs B.
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state_at(&mut state, marker_a), stone_state(), "A ran");
+    assert_eq!(
+        state_at(&mut state, marker_b),
+        stone_state(),
+        "B ran on the tick after A's success, not one later"
+    );
+}
+
 /// A command saved with a leading slash runs (`performPrefixedCommand` strips one slash):
 /// in an impulse block powered from above, and in a command minecart's queued run.
 #[test]

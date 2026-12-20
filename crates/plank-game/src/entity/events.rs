@@ -363,6 +363,22 @@ impl EntityEvents {
         std::mem::take(&mut self.events)
     }
 
+    /// Removes and returns the events `keep` accepts, in push order; the rest stay queued
+    /// in order for a later drain.
+    pub fn take_matching(&mut self, keep: impl Fn(&EntityEvent) -> bool) -> Vec<EntityEvent> {
+        let mut taken = Vec::new();
+        let mut left = Vec::new();
+        for event in std::mem::take(&mut self.events) {
+            if keep(&event) {
+                taken.push(event);
+            } else {
+                left.push(event);
+            }
+        }
+        self.events = left;
+        taken
+    }
+
     /// Whether nothing is queued.
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()

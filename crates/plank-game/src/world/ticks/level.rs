@@ -222,11 +222,30 @@ impl Head {
 
 /// `LevelTicks.tick` for `kind` at the world's game time; see the module documentation.
 pub fn run(world: &mut dyn BlockWorld, kind: TickKind) {
+    begin(world, kind);
+    while step(world, kind) {}
+    finish(world, kind);
+}
+
+/// Steps 1–3 of [`run`]: collect this tick's due ticks into the runner's run list. The
+/// application drives [`step`] itself when a tick's inline work must happen between two
+/// scheduled ticks (a command block's run), then [`finish`].
+pub fn begin(world: &mut dyn BlockWorld, kind: TickKind) {
     let now = world.game_time();
     collect(world, kind, now);
-    while let Some(tick) = runner(world.context(), kind).next_to_run() {
-        dispatch(world, kind, &tick);
-    }
+}
+
+/// Step 4 for the next collected tick; `false` when none is left.
+pub fn step(world: &mut dyn BlockWorld, kind: TickKind) -> bool {
+    let Some(tick) = runner(world.context(), kind).next_to_run() else {
+        return false;
+    };
+    dispatch(world, kind, &tick);
+    true
+}
+
+/// `cleanupAfterTick`: forget the run list (ticks that did not run are gone, as vanilla).
+pub fn finish(world: &mut dyn BlockWorld, kind: TickKind) {
     runner(world.context(), kind).cleanup();
 }
 

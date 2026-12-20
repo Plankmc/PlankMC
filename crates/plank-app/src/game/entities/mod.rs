@@ -1399,6 +1399,29 @@ impl ServerState {
         );
     }
 
+    /// Runs every queued command-block execution now, in queue order, leaving the other
+    /// queued side effects for the phase drain. Called between scheduled block ticks so a
+    /// run lands where vanilla's inline `execute` lands: before the next scheduled tick.
+    pub(super) fn drain_command_block_runs(&mut self) {
+        loop {
+            let runs = self
+                .block_changes
+                .context
+                .events
+                .entities
+                .take_matching(|event| matches!(event, EntityEvent::CommandBlockRun { .. }));
+            if runs.is_empty() {
+                break;
+            }
+            for event in runs {
+                let EntityEvent::CommandBlockRun { pos } = event else {
+                    unreachable!("take_matching kept only command block runs");
+                };
+                self.execute_command_block_run(pos);
+            }
+        }
+    }
+
     /// A command block's scheduled tick decided to execute it (`CommandBlock.execute`):
     /// its own command runs (or its success count is zeroed when it has none), then the
     /// chain behind its facing runs in this same drain, and only then does its output
