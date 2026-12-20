@@ -116,20 +116,21 @@ pub fn should_freeze(
 /// `Biome.shouldSnow(level, pos)` for the biome with id `biome`; see the module
 /// documentation.
 pub fn should_snow(world: &dyn BlockWorld, biome: u32, pos: BlockPos) -> bool {
-    let sea_level = world.context_ref().environment.sea_level;
-    if climate::precipitation_at(biome, pos, sea_level) != Precipitation::Snow {
+    let waterline = world.context_ref().environment.sea_level;
+    // The tests short-circuit in this order: snowing precipitation, build height, block
+    // light; only then is the block at the position read.
+    if climate::precipitation_at(biome, pos, waterline) != Precipitation::Snow
+        || !inside_build_height(world, pos.y)
+        || block_light(world, pos) >= FREEZE_BLOCK_LIGHT
+    {
         return false;
     }
-    if !inside_build_height(world, pos.y) || block_light(world, pos) >= FREEZE_BLOCK_LIGHT {
-        return false;
-    }
-    let state = world.state(pos);
-    let Some(snow) = plank_data::blocks::default_state("minecraft:snow") else {
+    let present = world.state(pos);
+    let Some(layer) = plank_data::blocks::default_state("minecraft:snow") else {
         return false;
     };
-    let air_or_snow =
-        plank_data::blocks::is_air(state) || super::block_id(state) == super::block_id(snow);
-    air_or_snow && crate::blocks::families::can_survive(world, snow, pos)
+    (plank_data::blocks::is_air(present) || super::block_id(present) == super::block_id(layer))
+        && crate::blocks::families::can_survive(world, layer, pos)
 }
 
 #[cfg(test)]
