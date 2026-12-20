@@ -374,6 +374,7 @@ fn m9b_item_use_on(
 ) -> Option<UseOutcome> {
     match stack.item().name() {
         "minecraft:bone_meal" => super::bone_meal::use_on(world, context, hand, stack, hit),
+        "minecraft:potion" => super::potion::use_on(world, context, hand, stack, hit),
         "minecraft:flint_and_steel" | "minecraft:fire_charge" => {
             fire::starter::use_on(world, context, hand, stack, hit)
         }
@@ -1717,6 +1718,160 @@ mod tests {
             assert_eq!(posts[0].origin, block_center(gate));
             assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
         }
+    }
+
+    #[test]
+    fn a_water_bottle_turns_mud_blocks_into_mud() {
+        use plank_data::{GameVersion, game_data};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                water_bottle_turns_dirt_into_mud();
+                water_bottle_creative_swap();
+            });
+        }
+        water_bottle_bottom_face_does_nothing();
+    }
+
+    fn water_bottle_turns_dirt_into_mud() {
+        use crate::interaction::bottle::water_bottle;
+        use crate::world::events::Particle;
+        use crate::world::game_event::GameEventContext;
+
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("dirt"));
+        // A listener so the posted game event is recorded.
+        world.listen(p(0, 0, 0), 16);
+        let mut stack = water_bottle();
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, 0, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(0, 0, 0)), s("mud"));
+        assert_eq!(
+            (stack.item().name(), stack.count()),
+            ("minecraft:glass_bottle", 1)
+        );
+        assert!(outcome.replies.is_empty());
+        // The splash, then the empty bottle, both at the block for everyone.
+        let heard = sounds(&world);
+        assert_eq!(
+            heard,
+            [
+                Heard {
+                    name: "minecraft:entity.generic.splash".to_owned(),
+                    pos: [0.5, 0.5, 0.5],
+                    volume: 1.0,
+                    pitch: 1.0,
+                    except: None,
+                },
+                Heard {
+                    name: "minecraft:item.bottle.empty".to_owned(),
+                    pos: [0.5, 0.5, 0.5],
+                    volume: 1.0,
+                    pitch: 1.0,
+                    except: None,
+                },
+            ]
+        );
+        let splash =
+            plank_items::registry::id_of("minecraft:particle_type", "minecraft:splash").unwrap();
+        let particles: Vec<_> = world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::Particles {
+                    particle,
+                    pos,
+                    dist,
+                    max_speed,
+                    count,
+                    ..
+                } => Some((*particle, *pos, *dist, *max_speed, *count)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(particles.len(), 5);
+        for (particle, pos, dist, max_speed, count) in particles {
+            assert_eq!(particle, Particle::Simple(splash));
+            assert_eq!((dist, max_speed, count), ([0.0; 3], [1.0; 3], 1));
+            assert_eq!(pos[1], 1.0);
+            assert!((0.0..1.0).contains(&pos[0]) && (0.0..1.0).contains(&pos[2]));
+        }
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::FLUID_PLACE);
+        assert_eq!(posts[0].origin, block_center(p(0, 0, 0)));
+        assert_eq!(posts[0].context, GameEventContext::default());
+    }
+
+    /// Creative keeps the bottle; 26.3's `createFilledResult` hands it a glass bottle unless
+    /// already held, 26.4's use remainder does nothing for it.
+    fn water_bottle_creative_swap() {
+        use crate::interaction::bottle::water_bottle;
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("dirt"));
+        let mut stack = water_bottle();
+        let outcome = with_context(&looking_down(GameMode::Creative, 0.5, 0.5), |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, 0, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(0, 0, 0)), s("mud"));
+        assert_eq!(stack, water_bottle());
+        let expected = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            Vec::new()
+        } else {
+            vec![UseReply::GiveItem {
+                stack: item("minecraft:glass_bottle", 1),
+                unless_present: true,
+            }]
+        };
+        assert_eq!(outcome.replies, expected);
+    }
+
+    /// The bottom face does nothing.
+    fn water_bottle_bottom_face_does_nothing() {
+        use crate::interaction::bottle::water_bottle;
+
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("dirt"));
+        let mut stack = water_bottle();
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                Hit {
+                    face: Direction::Down,
+                    ..top(p(0, 0, 0))
+                },
+            )
+        });
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(world.state(p(0, 0, 0)), s("dirt"));
+        assert_eq!(stack, water_bottle());
+        assert!(sounds(&world).is_empty());
     }
 
     #[test]
