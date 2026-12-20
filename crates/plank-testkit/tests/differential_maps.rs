@@ -434,6 +434,80 @@ fn overworld_map_in_nether_boxed(
     Box::pin(overworld_map_in_nether(server))
 }
 
+/// Opening an empty map plays its sound to the nearby players (Bravo beside Alpha hears the
+/// entity sound on Alpha), not only to the holder.
+async fn empty_map_sound(server: &TickServer) -> Result<Vec<String>> {
+    let (mut alpha, mut bravo, mut rcon) = joined_pair(
+        server,
+        &[
+            "gamemode survival Alpha",
+            "gamemode survival Bravo",
+            "tp Alpha 0.5 -60 0.5 0 0",
+            "tp Bravo 2.5 -60 0.5 0 0",
+            "time set 6000",
+            "difficulty peaceful",
+            "gamerule doMobSpawning false",
+            "gamerule doDaylightCycle false",
+        ],
+    )
+    .await?;
+    rcon.command("give Alpha minecraft:map 1")?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_millis(400)),
+        bravo.pump_for(std::time::Duration::from_millis(400))
+    );
+    a?;
+    b?;
+    let alpha_mark = alpha.mark();
+    let bravo_mark = bravo.mark();
+    alpha
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(0),
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .await?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_secs(2)),
+        bravo.pump_for(std::time::Duration::from_secs(2))
+    );
+    a?;
+    b?;
+    let mut labels = pair_labels(&alpha, &bravo);
+    let mut out: Vec<String> = trace_lines(alpha.trace(), alpha_mark, &mut labels, |line| {
+        line.contains("cartography_table.take_result")
+    })
+    .into_iter()
+    .map(|line| format!("Alpha {line}"))
+    .collect();
+    let bravo_lines = trace_lines(bravo.trace(), bravo_mark, &mut labels, |line| {
+        line.contains("cartography_table.take_result")
+    });
+    ensure!(
+        !bravo_lines.is_empty(),
+        "Bravo did not hear the empty-map sound: {bravo_lines:?}"
+    );
+    out.extend(bravo_lines.into_iter().map(|line| format!("Bravo {line}")));
+    out.sort();
+    let _ = alpha.disconnect().await;
+    let _ = bravo.disconnect().await;
+    Ok(out)
+}
+
+fn empty_map_sound_boxed(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Vec<String>>> + '_>> {
+    Box::pin(empty_map_sound(server))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn opening_empty_map_sounds_to_nearby_players() {
+    let setup = TickSetup::default().with_operators(&[ALPHA, BRAVO]);
+    differential_two("maps_sound", &setup, empty_map_sound_boxed);
+}
+
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn map_made_in_overworld_shown_in_nether() {

@@ -27,7 +27,6 @@ use plank_items::codec::Codec;
 use plank_items::components::text::Text;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_protocol::packets::play;
-use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, Identifier};
 
@@ -562,15 +561,18 @@ impl ServerState {
         if let Some(map) = leftover {
             self.drop_from_player(connection, map, false);
         }
-        self.play_sound(connection, "minecraft:ui.cartography_table.take_result");
+        self.play_empty_map_sound(connection);
         true
     }
 
-    /// Plays a sound to one player, at their position, from the player sound source.
-    fn play_sound(&mut self, connection: plank_ports::ConnectionId, name: &str) {
-        let Some(id) = plank_data::registry::static_registry("minecraft:sound_event")
+    /// `EmptyMapItem.use`'s sound (`playSound(null, player, ...)`): an entity sound from the
+    /// player sound source to every player of the holder's level within its range (16 blocks
+    /// at volume 1), the holder included — vanilla broadcasts it, it is not holder-only.
+    fn play_empty_map_sound(&mut self, connection: plank_ports::ConnectionId) {
+        let name = "minecraft:ui.cartography_table.take_result";
+        let Some(sound) = plank_data::registry::static_registry("minecraft:sound_event")
             .and_then(|registry| registry.id_of(name))
-            .and_then(|id| i32::try_from(id).ok())
+            .and_then(play::SoundEventRef::registry)
         else {
             return;
         };
@@ -578,19 +580,27 @@ impl ServerState {
             return;
         };
         let pos = player.pos();
-        let seed = self.block_changes.next_seed();
-        let packet = play::Sound {
-            sound: play::SoundEventRef::Registry(id),
+        let level = player.level();
+        let packet = play::entity::SoundEntity {
+            sound,
             source: VarInt(SoundSource::Players as i32),
-            x: sound_coord(pos.x),
-            y: sound_coord(pos.y),
-            z: sound_coord(pos.z),
+            entity_id: VarInt(player.entity_id()),
             volume: 1.0,
             pitch: 1.0,
-            seed,
+            seed: self.block_changes.next_seed(),
         };
-        if let Some(player) = self.players.get_mut(&connection) {
-            player.send(&packet);
+        let range = 16.0;
+        let mut ids: Vec<plank_ports::ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.level() == level && p.pos().distance_squared(pos) < range * range)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.send(&packet);
+            }
         }
     }
 
