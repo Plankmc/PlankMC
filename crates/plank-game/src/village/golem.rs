@@ -179,8 +179,8 @@ fn try_spawn_iron_golem(cx: &mut AiCx<'_, '_>) -> Option<i32> {
         let (dx, dz) = {
             let random = &mut cx.mob.world.context().random;
             (
-                random.next_int_bounded(SPAWN_RANGE_XZ * 2 + 1) - SPAWN_RANGE_XZ,
-                random.next_int_bounded(SPAWN_RANGE_XZ * 2 + 1) - SPAWN_RANGE_XZ,
+                random.next_int_between_inclusive(-SPAWN_RANGE_XZ, SPAWN_RANGE_XZ),
+                random.next_int_between_inclusive(-SPAWN_RANGE_XZ, SPAWN_RANGE_XZ),
             )
         };
         let search = BlockPos::new(

@@ -99,8 +99,7 @@ pub fn spawn(world: &mut dyn BlockWorld, pos: Vec3, item: ItemStack) -> Option<i
     let delay = i64::from(
         context
             .random
-            .next_int_bounded(SPAWN_ITEM_DELAY_MAX - SPAWN_ITEM_DELAY_MIN + 1)
-            + SPAWN_ITEM_DELAY_MIN,
+            .next_int_between_inclusive(SPAWN_ITEM_DELAY_MIN, SPAWN_ITEM_DELAY_MAX),
     );
     let mut base = EntityBase::new(id, uuid, type_id, pos, info.width, info.height);
     let spawner = OminousItemSpawner {

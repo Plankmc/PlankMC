@@ -164,7 +164,7 @@ fn apply_provider(
             let span = (*max_cost_span).max(0) as f32 * special_multiplier;
             #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
             let max_cost = *min_cost + span as i32;
-            let cost = *min_cost + counted.next_int_bounded(max_cost - *min_cost + 1);
+            let cost = counted.next_int_between_inclusive(*min_cost, max_cost);
             // The enchanting table's selection, the same function the trades use
             // (`EnchantmentHelper.selectEnchantment`).
             let options = crate::village::trade_tables::data::TagSet::decode(

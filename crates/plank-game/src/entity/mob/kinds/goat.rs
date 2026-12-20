@@ -209,11 +209,11 @@ fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData) {
     // `GoatAi.initMemories(this, random)`.
     let long_jump = {
         let (min, max) = TIME_BETWEEN_LONG_JUMPS;
-        fin.l().next_int_bounded(max - min + 1) + min
+        fin.l().next_int_between_inclusive(min, max)
     };
     let ram = {
         let (min, max) = TIME_BETWEEN_RAMS;
-        fin.l().next_int_bounded(max - min + 1) + min
+        fin.l().next_int_between_inclusive(min, max)
     };
     if let Some(ai) = fin.mob.ai.as_deref_mut()
         && let Some(brain) = ai.brain.as_deref_mut()
@@ -402,11 +402,11 @@ pub fn get_breed_offspring(
     // `GoatAi.initMemories(newGoat, level.getRandom())`.
     let long_jump = {
         let (min, max) = TIME_BETWEEN_LONG_JUMPS;
-        cx.l().next_int_bounded(max - min + 1) + min
+        cx.l().next_int_between_inclusive(min, max)
     };
     let ram = {
         let (min, max) = TIME_BETWEEN_RAMS;
-        cx.l().next_int_bounded(max - min + 1) + min
+        cx.l().next_int_between_inclusive(min, max)
     };
     // `(nextBoolean() ? this : partner).isScreamingGoat() || nextDouble() < 0.02`: the double
     // only when the chosen parent is not screaming.

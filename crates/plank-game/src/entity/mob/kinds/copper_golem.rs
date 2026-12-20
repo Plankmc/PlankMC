@@ -607,9 +607,9 @@ pub fn update_weathering(cx: &mut MobCtx<'_>) {
     if golem.next_weather_age == UNSET_WEATHERING_TICK {
         let draw = i64::from(
             cx.l()
-                .next_int_bounded(WEATHERING_TICK_TO - WEATHERING_TICK_FROM + 1),
+                .next_int_between_inclusive(WEATHERING_TICK_FROM, WEATHERING_TICK_TO),
         );
-        set_next_weather_age(cx, game_time + i64::from(WEATHERING_TICK_FROM) + draw);
+        set_next_weather_age(cx, game_time + draw);
         return;
     }
     let oxidized = golem.weather_state == WeatherState::Oxidized;
@@ -622,9 +622,9 @@ pub fn update_weathering(cx: &mut MobCtx<'_>) {
         } else {
             let draw = i64::from(
                 cx.l()
-                    .next_int_bounded(WEATHERING_TICK_TO - WEATHERING_TICK_FROM + 1),
+                    .next_int_between_inclusive(WEATHERING_TICK_FROM, WEATHERING_TICK_TO),
             );
-            golem.next_weather_age + i64::from(WEATHERING_TICK_FROM) + draw
+            golem.next_weather_age + draw
         };
         set_next_weather_age(cx, next);
     }

@@ -23,6 +23,7 @@ use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::entity::ai::Navigator as _;
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::loot::random::RandomSource as _;
 
 pub mod goals;
 
@@ -589,9 +590,10 @@ pub fn drop_hive(cx: &mut MobCtx<'_>) {
 
 /// `dropFlower`: forget the flower; the retry cooldown is drawn from the entity random.
 pub fn drop_flower(cx: &mut MobCtx<'_>) {
-    let retry = MIN_FIND_FLOWER_RETRY_COOLDOWN
-        + cx.e()
-            .next_int(MAX_FIND_FLOWER_RETRY_COOLDOWN - MIN_FIND_FLOWER_RETRY_COOLDOWN + 1);
+    let retry = cx.e().next_int_in_range(
+        MIN_FIND_FLOWER_RETRY_COOLDOWN,
+        MAX_FIND_FLOWER_RETRY_COOLDOWN,
+    );
     set_bee_fields(cx, |data| {
         data.flower_pos = None;
         data.remaining_cooldown_before_locating_new_flower = retry;

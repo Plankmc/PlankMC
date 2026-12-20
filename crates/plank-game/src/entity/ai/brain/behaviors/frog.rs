@@ -456,7 +456,7 @@ impl LongJumpMidJump {
         set_pose(cx, POSE_STANDING);
         memories.erase(MemoryId::LongJumpMidJump);
         let (min, max) = self.time_between_long_jumps;
-        let next = cx.mob.l().next_int_bounded(max - min + 1) + min;
+        let next = cx.mob.l().next_int_between_inclusive(min, max);
         memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
     }
 }
@@ -565,7 +565,7 @@ impl LongJumpToPreferredBlock {
         let can_start = base.on_ground && !base.physics.in_water && !in_lava && !honey;
         if !can_start {
             let (min, max) = self.time_between_long_jumps;
-            let next = (cx.mob.l().next_int_bounded(max - min + 1) + min) / 2;
+            let next = (cx.mob.l().next_int_between_inclusive(min, max)) / 2;
             memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
         }
         can_start
@@ -621,7 +621,7 @@ impl LongJumpToPreferredBlock {
             && (self.chosen_jump.is_some() || !self.jump_candidates.is_empty());
         if !valid && !memories.has(MemoryId::LongJumpMidJump) {
             let (min, max) = self.time_between_long_jumps;
-            let next = (cx.mob.l().next_int_bounded(max - min + 1) + min) / 2;
+            let next = (cx.mob.l().next_int_between_inclusive(min, max)) / 2;
             memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
             memories.erase(MemoryId::LookTarget);
         }
