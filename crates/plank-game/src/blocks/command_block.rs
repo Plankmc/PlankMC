@@ -6,7 +6,7 @@
 //! `BaseCommandBlock.load` with `CommandBlockEntity.loadAdditional`'s defaults, and
 //! [`Fields::encode`] is the matching `save`: `LastOutput` only while the output is
 //! tracked, `LastExecution` only while it updates and has run, `CustomName` only when set.
-//! A fresh block entity takes its `auto` from its block (the repeating block is automatic;
+//! A fresh block entity takes its `auto` from its block (the chain block is automatic;
 //! see [`automatic_of`]).
 //!
 //! The tick and neighbour behaviour that reads these fields lives in this module too
@@ -69,9 +69,10 @@ pub fn mode_of(state: u16) -> Mode {
     }
 }
 
-/// The `automatic` a block was registered with: only the repeating block is automatic.
+/// The `automatic` a block was registered with (`Blocks`): only the chain block is
+/// automatic; the repeating and impulse blocks start needing redstone.
 pub fn automatic_of(state: u16) -> bool {
-    state::name(state) == "minecraft:repeating_command_block"
+    state::name(state) == "minecraft:chain_command_block"
 }
 
 /// The `facing` of `state` (the default state faces north).

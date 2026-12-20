@@ -1715,7 +1715,7 @@ fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
 
 /// A fresh command block entity saves every `BaseCommandBlock` and `CommandBlockEntity`
 /// key with its vanilla default (`CommandBlockEntity.saveAdditional` over
-/// `BaseCommandBlock.save`): the repeating block starts automatic, the impulse and chain
+/// `BaseCommandBlock.save`): the chain block starts automatic, the impulse and repeating
 /// blocks do not; `LastOutput`, `CustomName` and `LastExecution` are absent.
 #[test]
 fn a_fresh_command_block_saves_its_vanilla_defaults() {
@@ -1726,8 +1726,8 @@ fn a_fresh_command_block_saves_its_vanilla_defaults() {
         .unwrap();
     for (block_name, auto) in [
         ("command_block", 0),
-        ("repeating_command_block", 1),
-        ("chain_command_block", 0),
+        ("repeating_command_block", 0),
+        ("chain_command_block", 1),
     ] {
         let entity =
             super::block_entity::new_for_block(kind, s(block_name), BlockPos::new(1, 64, 2))
