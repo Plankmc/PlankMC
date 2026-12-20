@@ -744,6 +744,9 @@ impl MapIndex {
 pub struct Viewer {
     /// The player's id.
     pub id: u64,
+    /// The player's plain-text name as last seen holding the map: the decoration key of
+    /// their marker, needed to remove it once they are gone from the lookup.
+    name: Option<String>,
     dirty_data: bool,
     min_x: i32,
     min_y: i32,
@@ -759,6 +762,7 @@ impl Viewer {
     fn new(id: u64) -> Self {
         Self {
             id,
+            name: None,
             dirty_data: true,
             min_x: 0,
             min_y: 0,
@@ -1233,9 +1237,16 @@ impl MapData {
         while i < runtime.viewers.len() {
             let id = runtime.viewers[i].id;
             let Some(other) = holders.holder(id) else {
+                // The holder is gone (disconnected): their marker goes with their viewer
+                // record, like vanilla's removed-player branch.
+                let name = runtime.viewers[i].name.take();
                 runtime.remove_viewer(id);
+                if let Some(name) = name {
+                    runtime.remove_decoration(&name);
+                }
                 continue;
             };
+            runtime.viewers[i].name = Some(other.name.clone());
             if !other.removed && (frame.is_some() || other.carried_maps.contains(&map_id)) {
                 if frame.is_none() && other.dimension == self.dimension && self.tracking_position {
                     add_decoration(

@@ -319,6 +319,39 @@ fn players_are_tracked_as_decorations() {
     assert!(runtime.decoration("Steve").is_none());
 }
 
+/// When a holder disconnects (no longer in the lookup) while another player keeps ticking
+/// the map, the departed player's marker decoration goes with their viewer record.
+#[test]
+fn a_disconnected_players_marker_is_removed() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let mut holders = HashMap::new();
+    holders.insert(
+        1,
+        HolderFacts {
+            name: "Steve".to_owned(),
+            carried_maps: vec![0],
+            ..holder(0.0, 0.0, 0.0)
+        },
+    );
+    holders.insert(2, holder(10.0, 10.0, 0.0));
+    // Each holder ticks the map once (as their own inventory tick would), so both are
+    // viewers with markers.
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    map.tick_carried_by(&mut runtime, 0, 2, None, None, &holders, &world);
+    assert!(runtime.decoration("Steve").is_some());
+    assert!(runtime.decoration("Alex").is_some());
+    holders.remove(&2);
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    assert!(
+        runtime.decoration("Alex").is_none(),
+        "the departed player's marker stayed"
+    );
+    assert!(runtime.decoration("Steve").is_some());
+    assert!(runtime.viewers().iter().all(|v| v.id != 2));
+}
+
 fn holder(x: f64, z: f64, yaw: f32) -> HolderFacts {
     HolderFacts {
         name: "Alex".to_owned(),

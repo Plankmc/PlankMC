@@ -202,7 +202,7 @@ fn carried_explorer_map_shows_its_target() {
                 line.starts_with("map ")
             });
             assert!(
-                lines.iter().any(|line| line.contains("@20,20:")),
+                lines.iter().any(|line| line.contains("@21,21:")),
                 "no target decoration line was compared: {lines:?}"
             );
             for line in &lines {
@@ -506,6 +506,112 @@ fn empty_map_sound_boxed(
 fn opening_empty_map_sounds_to_nearby_players() {
     let setup = TickSetup::default().with_operators(&[ALPHA, BRAVO]);
     differential_two("maps_sound", &setup, empty_map_sound_boxed);
+}
+
+/// When Bravo (holding a copy of Alpha's map) disconnects, his player marker leaves the
+/// decorations Alpha receives; before that both markers are on Alpha's map.
+async fn marker_removed_on_disconnect(server: &TickServer) -> Result<Vec<String>> {
+    let (mut alpha, mut bravo, mut rcon) = joined_pair(
+        server,
+        &[
+            "gamemode survival Alpha",
+            "gamemode survival Bravo",
+            "tp Alpha 0.5 -60 0.5 0 0",
+            "tp Bravo 10.5 -60 10.5 0 0",
+            "time set 6000",
+            "difficulty peaceful",
+            "gamerule doMobSpawning false",
+            "gamerule doDaylightCycle false",
+        ],
+    )
+    .await?;
+    rcon.command("give Alpha minecraft:map 1")?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_millis(400)),
+        bravo.pump_for(std::time::Duration::from_millis(400))
+    );
+    a?;
+    b?;
+    alpha
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(0),
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .await?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_secs(3)),
+        bravo.pump_for(std::time::Duration::from_secs(3))
+    );
+    a?;
+    b?;
+    let pre_mark = alpha.mark();
+    rcon.command("item replace entity Bravo weapon.mainhand from entity Alpha weapon.mainhand")?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_secs(3)),
+        bravo.pump_for(std::time::Duration::from_secs(3))
+    );
+    a?;
+    b?;
+    let mut labels = pair_labels(&alpha, &bravo);
+    let keep_decorations = |line: &str| {
+        line.starts_with("map ")
+            && line.contains("decorations [")
+            && !line.contains("decorations []")
+    };
+    let pre = trace_lines(alpha.trace(), pre_mark, &mut labels, keep_decorations);
+    ensure!(
+        pre.iter().any(|line| line.contains("@21,21:")),
+        "Bravo's marker was not on Alpha's map before he left: {pre:?}"
+    );
+    let post_mark = alpha.mark();
+    rcon.command("kick Bravo")?;
+    let _ = bravo.pump_for(std::time::Duration::from_millis(500)).await;
+    alpha.pump_for(std::time::Duration::from_secs(2)).await?;
+    // Move Alpha so his own marker moves: the decorations update that follows must list his
+    // marker (at its new place) and no longer Bravo's.
+    rcon.command("tp Alpha 20.5 -60 0.5 0 0")?;
+    alpha.pump_for(std::time::Duration::from_secs(3)).await?;
+    // The compared state is the final decorations list (Alpha's marker at its new place):
+    // a server may also send the removal-only update on the way, which is not compared.
+    let post: Vec<String> = trace_lines(alpha.trace(), post_mark, &mut labels, keep_decorations)
+        .into_iter()
+        .filter(|line| line.contains("@41,1:"))
+        .collect();
+    ensure!(
+        !post.is_empty(),
+        "Alpha got no decorations update after Bravo left"
+    );
+    ensure!(
+        !post.iter().any(|line| line.contains("@21,21:")),
+        "Bravo's marker stayed after he disconnected: {post:?}"
+    );
+    let mut out: Vec<String> = pre
+        .into_iter()
+        .map(|line| format!("before {line}"))
+        .collect();
+    out.extend(post.into_iter().map(|line| format!("after {line}")));
+    out.sort();
+    let _ = alpha.disconnect().await;
+    Ok(out)
+}
+
+fn marker_removed_on_disconnect_boxed(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Vec<String>>> + '_>> {
+    Box::pin(marker_removed_on_disconnect(server))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn player_marker_removed_on_disconnect() {
+    let setup = TickSetup::default().with_operators(&[ALPHA, BRAVO]);
+    differential_two(
+        "maps_disconnect",
+        &setup,
+        marker_removed_on_disconnect_boxed,
+    );
 }
 
 #[test]
