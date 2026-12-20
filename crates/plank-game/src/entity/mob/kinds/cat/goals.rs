@@ -217,6 +217,32 @@ fn m11d_ct_relax_on_owner_lies_and_gives_the_morning_gift() {
 }
 
 #[test]
+fn structure_ai14_cat_relax_tick_far_from_owner_only_stands_and_walks() {
+    let mut h = cat_harness();
+    cat_mob(&mut h).tame.tame = true;
+    cat_mob(&mut h).tame.owner = Some(900);
+    cat_mob(&mut h).in_sitting_pose = true;
+    cat_mob(&mut h).lying = true;
+    let owner = PlayerFacts::standing(900, Vec3::new(2.5, 64.0, 0.5));
+    h.world.set_players(vec![owner]);
+    let mut players = MemoryPlayers::new();
+    players.add(owner);
+    let mut goal = RelaxOnOwner {
+        owner: Some(900),
+        goal_pos: Some(BlockPos::new(2, 64, 0)),
+        on_bed_ticks: 3,
+        ..RelaxOnOwner::default()
+    };
+    // The cat stands far from the owner: it leaves the sitting pose, walks to the
+    // spot and drops the lying pose, but the bed counter and relax flag stay put.
+    run_with_players(&mut h, &mut players, |cx| goal.tick(cx));
+    assert!(!cat_mob(&mut h).in_sitting_pose);
+    assert!(!cat_mob(&mut h).lying);
+    assert!(!cat_mob(&mut h).relax_state_one);
+    assert_eq!(goal.on_bed_ticks, 3);
+}
+
+#[test]
 fn m11d_ct_ocelot_attack_bites_in_reach() {
     let mut h = Harness::new("minecraft:ocelot", Vec3::new(0.5, 64.0, 0.5));
     let prey = h
