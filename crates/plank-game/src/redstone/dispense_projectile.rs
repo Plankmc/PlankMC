@@ -87,6 +87,17 @@ pub enum FloatProvider {
         /// The flat middle.
         plateau: f32,
     },
+    /// `ClampedNormalFloat`: `clamp(mean + nextGaussian × deviation, min, max)`.
+    ClampedNormal {
+        /// The mean.
+        mean: f32,
+        /// The standard deviation.
+        deviation: f32,
+        /// The clamp minimum.
+        min: f32,
+        /// The clamp maximum.
+        max: f32,
+    },
 }
 
 impl FloatProvider {
@@ -101,6 +112,47 @@ impl FloatProvider {
                 let plateau_end = range - plateau_start;
                 min + random.next_float() * plateau_end + random.next_float() * plateau_start
             }
+            Self::ClampedNormal {
+                mean,
+                deviation,
+                min,
+                max,
+            } => {
+                #[allow(clippy::cast_possible_truncation)]
+                let value = mean + random.next_gaussian() as f32 * deviation;
+                value.clamp(min, max)
+            }
+        }
+    }
+
+    /// This provider as the component codec carries it (`FloatProviders.CODEC`).
+    pub fn from_component(provider: &plank_items::components::dispense::FloatProvider) -> Self {
+        use plank_items::components::dispense::FloatProvider as Component;
+        match provider {
+            Component::Constant(value) => Self::Constant(*value),
+            Component::Uniform {
+                min_inclusive,
+                max_exclusive,
+            } => Self::Uniform {
+                min: *min_inclusive,
+                max: *max_exclusive,
+            },
+            Component::Trapezoid { min, max, plateau } => Self::Trapezoid {
+                min: *min,
+                max: *max,
+                plateau: *plateau,
+            },
+            Component::ClampedNormal {
+                mean,
+                deviation,
+                min,
+                max,
+            } => Self::ClampedNormal {
+                mean: *mean,
+                deviation: *deviation,
+                min: *min,
+                max: *max,
+            },
         }
     }
 }
@@ -356,19 +408,17 @@ pub fn dispense(
     let config = shot.config();
     let single = stack.copy_with_count(1);
     let position = dispense_position(pos, facing, config.position);
-    let Some(mut entity) = as_projectile(world, shot, position, &single, facing) else {
-        return false;
-    };
-    let [sx, sy, sz] = step(facing).map(f64::from);
-    let direction = Vec3::new(sx, sy, sz);
-    shoot::shoot(
-        &mut entity.base,
-        &mut world.context().entity_random,
-        direction,
+    if !spawn_shot(
+        world,
+        shot,
+        position,
+        &single,
+        facing,
         config.power,
         config.uncertainty,
-    );
-    spawn_projectile(world, entity, None, Some(&single));
+    ) {
+        return false;
+    }
     stack.shrink(1);
     let smoke = EntityEvent::LevelEvent {
         event: SMOKE,
@@ -392,6 +442,129 @@ pub fn dispense(
         outbox.push(smoke);
     }
     true
+}
+
+/// Makes the projectile of `shot` at `position` from the one-item `single`, shoots it along
+/// `facing` with `power` and `uncertainty` and adds it spawned. The caller shrinks the
+/// dispensed stack. `false` when the entity type is unknown to the data.
+fn spawn_shot(
+    world: &mut dyn BlockWorld,
+    shot: Shot,
+    position: Vec3,
+    single: &ItemStack,
+    facing: Direction,
+    power: f32,
+    uncertainty: f32,
+) -> bool {
+    let Some(mut entity) = as_projectile(world, shot, position, single, facing) else {
+        return false;
+    };
+    let [sx, sy, sz] = step(facing).map(f64::from);
+    let direction = Vec3::new(sx, sy, sz);
+    shoot::shoot(
+        &mut entity.base,
+        &mut world.context().entity_random,
+        direction,
+        power,
+        uncertainty,
+    );
+    spawn_projectile(world, entity, None, Some(single));
+    true
+}
+
+/// `ShootProjectileDispenseBehavior.execute` with the behaviour's own numbers (26.4): the
+/// projectile spawns at the dispenser centre moved `scale` along `facing` plus `offset`,
+/// shot with `power` and `uncertainty`, and the stack shrinks by one. No level event or
+/// sound here: the chain plays the smoke and the launch sound ([`play_shoot_sound`]) on
+/// success. `false` when the item is no projectile item (the non-stopping failure).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the behaviour's numbers travel with the shot"
+)]
+pub fn dispense_custom(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    facing: Direction,
+    stack: &mut ItemStack,
+    offset: [f64; 3],
+    scale: f64,
+    uncertainty: f32,
+    power: f32,
+) -> bool {
+    if stack.is_empty() {
+        return false;
+    }
+    let Some(shot) = Shot::of(stack.item().name()) else {
+        return false;
+    };
+    let single = stack.copy_with_count(1);
+    let [sx, sy, sz] = step(facing).map(f64::from);
+    let position = Vec3::new(
+        f64::from(pos.x) + 0.5 + scale * sx + offset[0],
+        f64::from(pos.y) + 0.5 + scale * sy + offset[1],
+        f64::from(pos.z) + 0.5 + scale * sz + offset[2],
+    );
+    if !spawn_shot(world, shot, position, &single, facing, power, uncertainty) {
+        return false;
+    }
+    stack.shrink(1);
+    true
+}
+
+/// `ShootProjectileDispenseBehavior.playSuccessSound` for a behaviour's sound (or the
+/// default launch when it configures none): the volume is sampled before the pitch from
+/// the level random, then the sound plays at the dispenser block's centre moved 0.5
+/// towards its facing, source BLOCKS. A direct sound holder that names no registry entry
+/// plays nothing (its draws still happen, as the official argument evaluation does them).
+pub fn play_shoot_sound(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    facing: Direction,
+    sound: Option<&plank_items::components::dispense::DispenseSound>,
+) {
+    use plank_items::registry::Holder;
+    // The sound's registry id (a direct holder by its name, when that is a registry
+    // entry), and its volume and pitch providers; the default launch fires when the
+    // behaviour configures no sound.
+    let (id, volume, pitch) = if let Some(sound) = sound {
+        let id = match &sound.sound {
+            Holder::Reference(sound) => Some(sound.id()),
+            Holder::Direct(direct) => crate::blocks::sign::sound_id(&direct.sound_id.to_string()),
+        };
+        (
+            id,
+            FloatProvider::from_component(&sound.volume),
+            FloatProvider::from_component(&sound.pitch),
+        )
+    } else {
+        (
+            crate::blocks::sign::sound_id(DISPENSER_LAUNCH),
+            FloatProvider::Constant(1.0),
+            FloatProvider::Constant(1.2),
+        )
+    };
+    let (volume, pitch) = {
+        let random = &mut world.context().random;
+        let volume = volume.sample(random);
+        let pitch = pitch.sample(random);
+        (volume, pitch)
+    };
+    let Some(id) = id else {
+        return;
+    };
+    let [sx, sy, sz] = step(facing).map(f64::from);
+    world.context().events.entities.push(EntityEvent::Sound {
+        sound: id,
+        source: SoundSource::Blocks,
+        pos: Vec3::new(
+            f64::from(pos.x) + 0.5 + 0.5 * sx,
+            f64::from(pos.y) + 0.5 + 0.5 * sy,
+            f64::from(pos.z) + 0.5 + 0.5 * sz,
+        ),
+        volume,
+        pitch,
+        except: None,
+    });
 }
 
 /// `ShootProjectileDispenseBehavior.playSuccessSound`: the sound at the dispenser block's

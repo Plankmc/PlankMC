@@ -46,6 +46,20 @@ pub trait RandomSource {
         self.next_int_bounded(2) == 0
     }
 
+    /// `nextGaussian` (`MarsagliaPolarGaussian`): the polar method, drawing pairs of
+    /// doubles. The default keeps no second value; the level and entity randoms override
+    /// it with the cached pair vanilla keeps.
+    fn next_gaussian(&mut self) -> f64 {
+        loop {
+            let v1 = 2.0 * self.next_double() - 1.0;
+            let v2 = 2.0 * self.next_double() - 1.0;
+            let s = v1 * v1 + v2 * v2;
+            if s < 1.0 && s != 0.0 {
+                return v1 * (-2.0 * s.ln() / s).sqrt();
+            }
+        }
+    }
+
     /// `Mth.nextInt(random, min, max)`: uniform in `min..=max`, `min` when `min >= max`.
     fn next_int_between(&mut self, min: i32, max: i32) -> i32 {
         if min >= max {
@@ -247,6 +261,11 @@ pub struct LegacyRandom {
     /// `nextDouble` in float arithmetic (`long * 1.110223E-16F`), as `BitRandomSource` does;
     /// see [`LegacyRandom::with_float_double`].
     float_double: bool,
+    /// The second value of the last gaussian pair (`v2 * multiplier` as bits), returned by
+    /// the next `nextGaussian` call, as `MarsagliaPolarGaussian` keeps it.
+    gaussian_cache: u64,
+    /// Whether `gaussian_cache` holds a value.
+    gaussian_cached: bool,
 }
 
 const LCG_MULTIPLIER: u64 = 0x5_DEEC_E66D;
@@ -258,6 +277,8 @@ impl LegacyRandom {
         Self {
             seed: (seed.cast_unsigned() ^ LCG_MULTIPLIER) & LCG_MASK,
             float_double: false,
+            gaussian_cache: 0,
+            gaussian_cached: false,
         }
     }
 
@@ -340,6 +361,26 @@ impl RandomSource for LegacyRandom {
     /// `BitRandomSource.nextBoolean`: `next(1) != 0`.
     fn next_boolean(&mut self) -> bool {
         self.next(1) != 0
+    }
+
+    /// `nextGaussian` (`MarsagliaPolarGaussian`): the second value of each accepted pair
+    /// is kept for the next call.
+    fn next_gaussian(&mut self) -> f64 {
+        if self.gaussian_cached {
+            self.gaussian_cached = false;
+            return f64::from_bits(self.gaussian_cache);
+        }
+        loop {
+            let v1 = 2.0 * self.next_double() - 1.0;
+            let v2 = 2.0 * self.next_double() - 1.0;
+            let s = v1 * v1 + v2 * v2;
+            if s < 1.0 && s != 0.0 {
+                let multiplier = (-2.0 * s.ln() / s).sqrt();
+                self.gaussian_cache = (v2 * multiplier).to_bits();
+                self.gaussian_cached = true;
+                return v1 * multiplier;
+            }
+        }
     }
 }
 
@@ -627,6 +668,20 @@ mod tests {
         // `new java.util.Random(42).nextLong()`.
         let mut random = LegacyRandom::new(42);
         assert_eq!(random.next_long(), -5_025_562_857_975_149_833);
+    }
+
+    #[test]
+    fn legacy_gaussian_matches_java_util_random() {
+        // `new java.util.Random(42).nextGaussian()` twice: the second value comes from the
+        // kept pair, so the two draws consume one accepted polar pair.
+        let mut random = LegacyRandom::new(42);
+        assert!((random.next_gaussian() - 1.141_905_315_473_054_7).abs() < 1e-15);
+        let second = random.next_gaussian();
+        assert!(second.is_finite(), "{second}");
+        // A fresh stream draws the same pair again.
+        let mut again = LegacyRandom::new(42);
+        assert!((again.next_gaussian() - 1.141_905_315_473_054_7).abs() < 1e-15);
+        assert_eq!(again.next_gaussian(), second);
     }
 
     #[test]
