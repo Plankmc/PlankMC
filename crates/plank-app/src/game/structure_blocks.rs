@@ -294,10 +294,14 @@ fn template(state: &mut ServerState, id: &str) -> Option<TemplateData> {
     loaded
 }
 
-/// `getOrCreate`: the cached template, or a new empty one put in the cache.
+/// `getOrCreate`: the template the manager resolves (cache, generated folder, then
+/// the jar), or a new empty one put in the cache when there is none.
 fn template_or_create(state: &mut ServerState, id: &str) -> TemplateData {
     if let Some(Some(cached)) = state.structure_templates.get(id) {
         return cached.clone();
+    }
+    if let Some(loaded) = template(state, id) {
+        return loaded;
     }
     let created = TemplateData::empty();
     state
@@ -495,23 +499,27 @@ pub(crate) fn save_structure(
         pos.y + fields.pos.1,
         pos.z + fields.pos.2,
     );
-    // `getOrCreate` puts the empty template in the cache before the fill.
-    template_or_create(state, id.as_str());
+    // `getOrCreate` resolves the existing template before the fill.
+    let existing = template_or_create(state, id.as_str());
     let filled = {
         let world = state.level_blocks();
         fill_from_world(&world, origin, fields.size, !fields.ignore_entities)
     };
     let (nbt, size) = if let Some(filled) = &filled {
         (filled.clone(), fields.size)
+    } else if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+        // 26.4 builds a fresh template for every save, so an empty fill replaces the
+        // old one with an empty template.
+        (empty_template_nbt(), (0, 0, 0))
     } else {
-        // A size with a zero axis fills nothing: the cached template stands.
-        let cached = template_or_create(state, id.as_str());
-        let nbt = if let TemplateSource::Nbt(nbt) = &cached.source {
+        // 26.3 fills the resolved template in place, so a size with a zero axis (which
+        // fills nothing) leaves that template standing.
+        let nbt = if let TemplateSource::Nbt(nbt) = &existing.source {
             nbt.clone()
         } else {
             empty_template_nbt()
         };
-        (nbt, cached.size)
+        (nbt, existing.size)
     };
     let data = TemplateData {
         size,

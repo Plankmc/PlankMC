@@ -475,6 +475,82 @@ fn jar_template_load_honours_the_entity_switch() {
     );
 }
 
+/// Saving over an existing template from an empty area (a zero size axis): on 26.3 the
+/// existing template survives (found on disk even after the cache was dropped); on 26.4
+/// it is replaced by a fresh empty template.
+#[test]
+fn empty_save_follows_the_version() {
+    let (mut state, storage, _channel, _recorder) = ready();
+    rcon(&mut state, "op Alex");
+    rcon(&mut state, "gamemode creative Alex");
+    let saver = BlockPos::new(0, -60, 0);
+    place_structure_block(&mut state, saver, "save");
+
+    // A one-block template already on disk, as a previous session saved it.
+    let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+    let file = Compound::new()
+        .with("size", ints([1, 1, 1]))
+        .with(
+            "palette",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:stone"),
+            )]),
+        )
+        .with(
+            "blocks",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("pos", ints([0, 0, 0]))
+                    .with("state", 0),
+            )]),
+        )
+        .with("entities", Tag::List(Vec::new()))
+        .with("DataVersion", 5023);
+    assert!(storage.save_structure_template("test:build", &file));
+
+    let empty_save = |state: &mut ServerState| {
+        let mut save = packet(
+            saver,
+            StructureUpdateType::SaveArea,
+            StructureModeKind::Save,
+            "test:build",
+        );
+        save.offset = (1, 0, 0);
+        save.size = (0, 1, 1);
+        send(state, save);
+    };
+
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        empty_save(&mut state);
+    });
+    let saved = storage
+        .load_structure_template("test:build")
+        .expect("the template file");
+    assert_eq!(
+        saved.list("blocks").map(<[Tag]>::len),
+        Some(1),
+        "26.3 keeps the on-disk template on an empty save"
+    );
+
+    // Drop the cache (a restart), then the same empty save on 26.4.
+    crate::game::structure_blocks::unload_structure(&mut state, "test:build");
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        empty_save(&mut state);
+    });
+    let saved = storage
+        .load_structure_template("test:build")
+        .expect("the template file");
+    assert_eq!(
+        saved.list("blocks").map(<[Tag]>::len),
+        Some(0),
+        "26.4 replaces the template with an empty one"
+    );
+    assert_eq!(
+        saved.list("size"),
+        Some(&[Tag::Int(0), Tag::Int(0), Tag::Int(0)][..])
+    );
+}
+
 /// Loading a template nobody has is answered with the not-found message.
 #[test]
 fn load_not_found_message() {
