@@ -5406,3 +5406,62 @@ retained structures are the protections map and its key list, O(players) and a f
 50 players, so the spread is allocator and boot-path variance rather than the caches);
 idle50 26.3 1.013 (band 2.9 %); idle10 0.981; explore10 1.004 (+1.8 MiB on the 416 MiB
 median of the block values).
+
+## 2026-12-19 - Fresh start: stronghold ring searches prefetched in the background
+
+Base `63c5341d`. The concentric-ring positions of a fresh world are started as soon as
+the server configuration exists (seed, noise settings and biome source are all known
+before the world is opened), on background threads sized to leave cores for the
+start-up work they overlap, and joined where a placement first needs them - instead of
+blocking the first terrain chunk of the spawn spiral. The computation, its candidates
+and their forked randoms are unchanged, pinned by hash per seed and version. Arms BASE,
+BASE2 (base again, the noise band) and S (the candidate); seed 1234567890, the official
+jar pre-seeded, templates cold, server pinned to 2 or 4 CPUs, three blocks with rotated
+arm order, on a 6-vCPU cloud VM. Metrics: wall exec to Done and to first login, server
+user+sys CPU to Done; spawn point and chunks on disk after a no-join stop must (and do)
+match the base in every run (0 chunk entries before any join, spawn (0, 71, 0)).
+
+Paired ratios S/BASE (median [min-max] over blocks); BASE2/BASE is the noise band:
+
+| cell | BASE wall to Done | S/BASE wall | S/BASE CPU | band (wall / CPU) |
+|---|---:|---:|---:|---:|
+| 26.4, 2 CPU | 3.564 s | 0.903 [0.896-0.909] | 0.992 [0.988-1.002] | 1.64 % / 1.77 % |
+| 26.4, 4 CPU | 2.745 s | 0.818 [0.810-0.824] | 0.899 [0.896-0.905] | 3.0 % / 2.17 % |
+| 26.3, 2 CPU | 3.543 s | 0.896 [0.892-0.900] | 0.990 [0.988-0.996] | 7.93 % / 1.17 % |
+| 26.3, 4 CPU | 2.717 s | 0.816 [0.814-0.839] | 0.900 [0.900-0.902] | 4.54 % / 3.19 % |
+
+Wall to Done falls 10 % (1 physical core) to 18 % (2 cores) in every block and cell,
+beyond every band (the 26.3 2-CPU wall band carries one slow duplicate run); wall to
+first login falls 7-15 % likewise. CPU to Done does not rise in any cell (0.990-0.992
+at 2 CPUs, 0.899-0.900 at 4 CPUs, where the base's own ring threads contended on SMT
+siblings). The spawn spiral segment falls from 1.30 s to 0.45 s at 4 CPUs and from
+2.12 s to 1.17 s at 2 CPUs; the asset segment (jar verify, language, cold template
+conversion) stretches under the sharing (1.36 s to 1.69 s at 4 CPUs) and is now the
+critical path before the spiral - the next fresh-start item, not changed here.
+
+Peak RSS sampled to Done (medians): 26.4 2 CPU BASE 89,664 KiB, S 93,400 (BASE2 84,788);
+26.4 4 CPU BASE 89,752, S 92,668 (BASE2 84,696); 26.3 2 CPU BASE 82,128, S 92,072 (BASE2
+89,816); 26.3 4 CPU BASE 89,476, S 91,340 (BASE2 89,740). The candidate runs sit in the
+high mode (91-93 MiB in every run) while the two base arms of the same binary spread
+82-91 MiB between runs, so the median rise (2-12 % by cell) is inside the same-binary
+spread at 2 of 4 cells and above it at the 26.3 2-CPU cell; the retained memory is the
+prefetch thread's transient settings and biome tables plus allocator arenas held while
+it runs beside the template conversion, all dropped when the searches finish.
+
+Session peak RSS (the hand-off measure): on the newer base, fresh start then the
+footprint cell's 10 idle bots (join, settle, 120 s window), 26.4 at 4 CPUs, three
+blocks rotated, BASE/BASE2/S. Peak VmHWM over the whole run (medians): BASE 259,464 KiB
+[257,940-259,800], BASE2 259,508 (paired band 1.09 %), S 254,988 [254,592-255,392] -
+the candidate's session peak is 1.7 % below the base median, inside the 1 % allowance
+with room; bots-window end RSS is 247-250 MiB in every arm. The startup transient
+remains visible 30 s after Done with no player (S 101,576 KiB vs BASE 92,404, band
+0.6 %) and at the end of the fresh idle window (S 99.3 MiB vs BASE 90.3 MiB), but it
+does not raise the session peak the allowance protects. Wall to Done in the same runs
+(BASE 2.83-2.85 s): S 2.31-2.33 s, the same win as above on the new base. Exactness of
+the prefetch path is now pinned across presets (normal, large_biomes, amplified,
+single_biome_surface), five seeds and both versions, across thread budgets 1/2/full,
+with a fingerprint guard that falls back to the synchronous computation whenever a
+prefetch's seed, biome source or set table does not match the installing generator;
+the 26.4 ring pins moved when the scoped searches started reading the caller's
+version instead of the process default (26.3 pins unchanged, spawn/structure goldens
+unchanged).

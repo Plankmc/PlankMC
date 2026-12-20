@@ -825,6 +825,19 @@ impl NoiseChunkGenerator {
         self.structures
     }
 
+    /// Uses ring positions prefetched in the background from this generator's seed,
+    /// settings and biome source ([`crate::structure::rings::prefetch_rings`]) instead
+    /// of computing them on first use; the joins read the same positions either way.
+    /// Call it before generating anything.
+    #[must_use]
+    pub fn with_prefetched_rings(
+        mut self,
+        prefetched: crate::structure::rings::PrefetchedRings,
+    ) -> Self {
+        self.starts.install_prefetched_rings(prefetched);
+        self
+    }
+
     /// The structure and structure set registries.
     pub const fn structure_registry(&self) -> &StructureRegistry {
         &self.structure_registry
@@ -833,6 +846,43 @@ impl NoiseChunkGenerator {
     /// The structure starts computed so far.
     pub const fn structure_starts(&self) -> &StartCache {
         &self.starts
+    }
+
+    /// Starts the ring positions of every concentric-ring set this generator may place
+    /// on a background thread, like the official server does when a level is created
+    /// (its structure state starts one search per ring candidate and only joins the
+    /// result when a placement needs it). The computation is the same one
+    /// [`crate::structure::rings::RingCache::positions`] runs on first use, with the
+    /// same forked randoms in the same order, so the positions are identical whichever
+    /// thread computes them and whenever they are joined; a caller that needs them
+    /// while the background thread is still running waits for the same cached result.
+    /// Call it as soon as the generator exists (with structures enabled), so the
+    /// searches overlap the rest of start-up instead of blocking the first terrain
+    /// chunk that needs structure references. This is start-up work only: chunk
+    /// generation itself keeps its usual threading. When structures are off, or the
+    /// thread cannot be started, nothing changes (the first use computes them).
+    pub fn start_rings_in_background(self: &Arc<Self>) {
+        if !self.structures {
+            return;
+        }
+        let version = plank_data::game_data::current();
+        let generator = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("Plank structure rings".into())
+            .spawn(move || {
+                plank_data::game_data::with_version(version, || {
+                    let env = generator.structure_env();
+                    for &index in generator.starts.possible_sets(&env) {
+                        let Some(set) = generator.structure_registry.sets().get(index) else {
+                            continue;
+                        };
+                        if matches!(set.placement, StructurePlacement::ConcentricRings { .. }) {
+                            let _ = generator.starts.rings().positions(&env, set);
+                        }
+                    }
+                });
+            });
+        let _ = spawned;
     }
 
     /// What structure code reads from this generator.

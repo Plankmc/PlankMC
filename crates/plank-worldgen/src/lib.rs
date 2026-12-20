@@ -350,6 +350,18 @@ impl FlatGenerator {
         self.world.as_deref()
     }
 
+    /// Starts the ring positions of every concentric-ring set this generator may place
+    /// on a background thread (see [`crate::pipeline::NoiseChunkGenerator`]'s method of
+    /// the same name): the same computation, joined where a placement needs it. A flat
+    /// world's fixed biome answers each search at once, so this only overlaps the
+    /// trivial work with start-up; no decorated level, or a thread that cannot be
+    /// started, leaves the usual first-use computation.
+    pub fn start_rings_in_background(self: &std::sync::Arc<Self>) {
+        if let Some(world) = &self.world {
+            world.start_rings_in_background();
+        }
+    }
+
     fn total_height(&self) -> i32 {
         i32::try_from(self.layers.iter().map(|l| u64::from(l.height)).sum::<u64>())
             .unwrap_or(i32::MAX)

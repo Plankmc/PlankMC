@@ -73,6 +73,7 @@ use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator, terrain_cache_for_radius};
 use plank_worldgen::spawn::{NOISE_SPAWN_HEIGHT, initial_spawn, noise_spawn_origin};
+use plank_worldgen::structure::rings::{PrefetchedRings, prefetch_rings};
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
 
@@ -471,19 +472,27 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 }
 
 /// Reads the game assets Plank reads from the official server jar (English translations,
-/// structure templates, registry data and providers), downloading it into the cache when
-/// it is missing.
+/// structure templates, registry data and providers), in two phases
+/// ([`load_jar_and_registries`], then [`load_templates`]), downloading it into the cache
+/// when it is missing.
 ///
 /// Runs before the world opens: a server that cannot get the jar must not start. A jar already
-/// in the cache with the pinned SHA-1 is used without network access.
-fn load_game_assets(config: &LaunchConfig) -> Result<()> {
-    load_game_assets_with(config, true)
+/// in the cache with the pinned SHA-1 is used without network access. The jar source is
+/// chosen by the caller: downloading when `download`, otherwise only a verified jar
+/// already in the cache is used (the offline start-up test drives this variant with an
+/// empty cache).
+#[cfg(test)]
+fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
+    let assets = load_jar_and_registries(config, download)?;
+    load_templates(&assets)
 }
 
-/// [`load_game_assets`] with the jar source chosen by the caller: downloading when
-/// `download`, otherwise only a verified jar already in the cache is used (the offline
-/// start-up test drives this variant with an empty cache).
-fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
+/// The first phase of asset loading: the jar, the language subset and the
+/// synchronized registry data (both releases in the older mode). Returns the running
+/// release's assets for the template conversion ([`load_templates`]), which the
+/// fresh-start ring prefetch overlaps: building its biome source reads the installed
+/// registries, so the prefetch starts only after this phase.
+fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plank_mojang::Assets> {
     let cache = config
         .mojang_cache
         .clone()
@@ -509,6 +518,11 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
             .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
         install_registries(&jar(release)?, canonical)?;
     }
+    Ok(assets)
+}
+
+/// The second phase of asset loading: the structure template conversion.
+fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
     let tables = plank_data::worldgen::current_tables();
     let templates = assets.templates(&plank_mojang::TemplateSelection {
         features: tables.features,
@@ -689,8 +703,16 @@ pub fn launch_cancellable(
     }
 
     let inbox = GameInbox::new();
-    load_game_assets(&config)?;
-    let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
+    let assets = load_jar_and_registries(&config, true)?;
+    // The ring positions of a world this start creates are known already now (their
+    // seed, settings and biome source are in the configuration, and the registries
+    // the biome source reads were installed above): starting them here lets the
+    // template conversion overlap the stronghold searches instead of the first
+    // terrain chunk joining them. The generator itself is still built at open time,
+    // as before: its feature and structure tables are compiled from the templates.
+    let early_rings = early_ring_prefetch(&config);
+    load_templates(&assets)?;
+    let Some(world) = prepare_world(&config, inbox.io_sink(), cancel, early_rings)? else {
         return Ok(None);
     };
     let (admin_store, lists) = match load_admin_lists(&config, inbox.io_sink()) {
@@ -888,6 +910,7 @@ fn prepare_world(
     config: &LaunchConfig,
     sink: Arc<dyn IoCompletionSink>,
     cancel: Arc<AtomicBool>,
+    early_rings: Option<(StoredGenerator, PrefetchedRings)>,
 ) -> Result<Option<WorldSetup>> {
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     std::thread::scope(|scope| {
@@ -896,7 +919,7 @@ fn prepare_world(
             .stack_size(LARGE_STACK)
             .spawn_scoped(scope, move || {
                 tracing::dispatcher::with_default(&dispatch, || {
-                    open_and_pregenerate(config, sink, &cancel)
+                    open_and_pregenerate(config, sink, &cancel, early_rings)
                 })
             })
             .context("spawning the world setup thread")?;
@@ -949,6 +972,7 @@ fn open_and_pregenerate(
     config: &LaunchConfig,
     sink: Arc<dyn IoCompletionSink>,
     cancel: &Arc<AtomicBool>,
+    early_rings: Option<(StoredGenerator, PrefetchedRings)>,
 ) -> Result<Option<WorldSetup>> {
     let world = &config.world;
     let overworld = dimension_type("minecraft:overworld")
@@ -985,11 +1009,22 @@ fn open_and_pregenerate(
     // a new world, else the persistent chunks) and "Time elapsed" ends the last one.
     let prepare_started = Instant::now();
     let mut info = opened.info().clone();
-    let generator = choose_generator(
+    // Ring positions prefetched before the assets were prepared belong to this world
+    // exactly when it was just created with the stored settings they were computed
+    // from; any other case (or none) computes them at first use, started in the
+    // background by the choice below as before.
+    let prefetched = match early_rings {
+        Some((stored, prefetched)) if info.created && stored == *info.generator() => {
+            Some(prefetched)
+        }
+        _ => None,
+    };
+    let generator = choose_generator_with_prefetched(
         info.generator(),
         overworld,
         info.seed,
         generation_radius(config, info.created),
+        prefetched,
     );
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
     if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
@@ -1173,6 +1208,21 @@ pub fn choose_generator(
     seed: i64,
     generation_radius: u32,
 ) -> Arc<dyn ChunkGenerator> {
+    choose_generator_with_prefetched(stored, dimension, seed, generation_radius, None)
+}
+
+/// [`choose_generator`] with ring positions prefetched in the background from the
+/// same seed, settings and biome source ([`prefetch_rings`]): a noise generator built
+/// here installs them and joins them on first use instead of starting its own
+/// background searches. `None` (every caller but the fresh-world start) keeps the
+/// usual background start at build time.
+fn choose_generator_with_prefetched(
+    stored: &StoredGenerator,
+    dimension: &'static DimensionType,
+    seed: i64,
+    generation_radius: u32,
+    prefetched: Option<PrefetchedRings>,
+) -> Arc<dyn ChunkGenerator> {
     match stored {
         StoredGenerator::Flat(settings) => {
             match FlatGenerator::from_settings(settings, dimension, seed) {
@@ -1180,7 +1230,9 @@ pub fn choose_generator(
                     for warning in &warnings {
                         warn!("{warning}");
                     }
-                    Arc::new(generator.unlit())
+                    let generator = Arc::new(generator.unlit());
+                    generator.start_rings_in_background();
+                    generator
                 }
                 Err(FlatSettingsError::UnknownBlock(block)) => {
                     error!(
@@ -1195,12 +1247,22 @@ pub fn choose_generator(
             biome_source,
             generate_structures,
         } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
-            Ok(generator) => Arc::new(
-                generator
+            Ok(generator) => {
+                let has_prefetched = prefetched.is_some();
+                let generator = generator
                     .with_structures(*generate_structures)
                     .with_terrain_cache(terrain_cache_for_radius(generation_radius))
-                    .unlit(),
-            ),
+                    .unlit();
+                let generator = match prefetched {
+                    Some(prefetched) => generator.with_prefetched_rings(prefetched),
+                    None => generator,
+                };
+                let generator = Arc::new(generator);
+                if !has_prefetched {
+                    generator.start_rings_in_background();
+                }
+                generator
+            }
             Err(cause) => {
                 error!("The noise generator could not be built: {cause}");
                 let kind = settings.as_deref().map_or_else(
@@ -1273,6 +1335,23 @@ fn generation_radius(config: &LaunchConfig, created: bool) -> u32 {
     }
 }
 
+/// The biome source a stored stem names, built from the built-in presets.
+fn stored_biome_source(biome_source: &StoredBiomeSource) -> Result<BiomeSource, String> {
+    match biome_source {
+        StoredBiomeSource::MultiNoise {
+            preset: Some(preset),
+        } => BiomeSource::multi_noise(preset).map_err(|cause| cause.to_string()),
+        StoredBiomeSource::Fixed { biome } => {
+            BiomeSource::fixed(biome).map_err(|cause| cause.to_string())
+        }
+        StoredBiomeSource::TheEnd => BiomeSource::the_end().map_err(|cause| cause.to_string()),
+        StoredBiomeSource::MultiNoise { preset: None } => {
+            Err("the multi-noise biomes are listed inline".to_owned())
+        }
+        StoredBiomeSource::Other { kind } => Err(format!("the biome source is {kind}")),
+    }
+}
+
 /// Vanilla's noise generator for a stored noise stem: its settings id and biome source in
 /// the level of `dimension`.
 fn noise_generator(
@@ -1282,22 +1361,9 @@ fn noise_generator(
     dimension: &'static DimensionType,
 ) -> Result<NoiseChunkGenerator, String> {
     let settings = settings.ok_or("the noise settings are inline")?;
-    let biome_source = match biome_source {
-        StoredBiomeSource::MultiNoise {
-            preset: Some(preset),
-        } => BiomeSource::multi_noise(preset).map_err(|cause| cause.to_string())?,
-        StoredBiomeSource::Fixed { biome } => {
-            BiomeSource::fixed(biome).map_err(|cause| cause.to_string())?
-        }
-        StoredBiomeSource::TheEnd => BiomeSource::the_end().map_err(|cause| cause.to_string())?,
-        StoredBiomeSource::MultiNoise { preset: None } => {
-            return Err("the multi-noise biomes are listed inline".to_owned());
-        }
-        StoredBiomeSource::Other { kind } => return Err(format!("the biome source is {kind}")),
-    };
     let spec = GeneratorSpec {
         settings: settings.to_owned(),
-        biome_source,
+        biome_source: stored_biome_source(biome_source)?,
         dimension,
     };
     NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())
@@ -1313,18 +1379,59 @@ fn new_world_game_mode(generator: &StoredGenerator, configured: GameMode) -> Gam
     }
 }
 
+/// The stored generator of the overworld a new world of `preset` gets (the overworld
+/// stem of its preset settings), before the world exists.
+fn stored_overworld_generator(preset: &WorldPreset, seed: i64) -> Option<StoredGenerator> {
+    let data = world_gen_settings_for_preset(seed, preset, true);
+    parse_world_gen_settings(&data).ok().and_then(|(_, stems)| {
+        stems
+            .into_iter()
+            .find(|(level, _)| *level == LevelId::OVERWORLD)
+            .map(|(_, generator)| generator)
+    })
+}
+
+/// The ring positions of the world this start is about to create, started in the
+/// background before the game assets are prepared so the stronghold searches (the
+/// largest single cost of a fresh start) overlap the template conversion on the main
+/// thread. Only the searches' own inputs are needed for this (seed, settings id,
+/// biome source); the generator itself is built at open time as before. The world
+/// open installs the result only when the stored generator it read back is the same
+/// one the searches were computed from; anything else (a world that already exists,
+/// whose seed and generator are only known once opened, a preset without a noise
+/// overworld with structures, unbuildable inputs) returns `None` and the rings are
+/// started at generator choice instead, as every other start does. A prefetch that
+/// turns out unusable is discarded silently: the open-time choice is what logs a
+/// generator it cannot build.
+fn early_ring_prefetch(config: &LaunchConfig) -> Option<(StoredGenerator, PrefetchedRings)> {
+    if !config.world.generate_structures || config.world.dir.join("level.dat").exists() {
+        return None;
+    }
+    let seed = config.settings.seed;
+    let preset = parse_level_type(&config.world.level_type).preset;
+    let StoredGenerator::Noise {
+        settings,
+        biome_source,
+        ..
+    } = stored_overworld_generator(&preset, seed)?
+    else {
+        return None;
+    };
+    let settings = settings?;
+    let biomes = stored_biome_source(&biome_source).ok()?;
+    let prefetched = prefetch_rings(seed, &settings, biomes).ok()?;
+    let stored = StoredGenerator::Noise {
+        settings: Some(settings),
+        biome_source,
+        generate_structures: config.world.generate_structures,
+    };
+    Some((stored, prefetched))
+}
+
 /// The Y of the spawn block of a new world of `preset`: the surface at (0, 0) of the
 /// overworld its stored generator makes, or the debug world's fixed spawn height.
 fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static DimensionType) -> i32 {
-    let data = world_gen_settings_for_preset(seed, preset, true);
-    let stored = parse_world_gen_settings(&data)
-        .ok()
-        .and_then(|(_, stems)| {
-            stems
-                .into_iter()
-                .find(|(level, _)| *level == LevelId::OVERWORLD)
-        })
-        .map(|(_, generator)| generator);
+    let stored = stored_overworld_generator(preset, seed);
     match stored {
         Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(&flat, overworld, seed)
             .map_or_else(
@@ -1487,7 +1594,7 @@ mod tests {
     /// returning the world values the server would start with.
     fn open_world_info(config: &LaunchConfig) -> WorldInfo {
         let cancel = Arc::new(AtomicBool::new(false));
-        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel)
+        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel, None)
             .unwrap()
             .unwrap();
         stop_storage(setup.storage.as_ref());
@@ -2249,6 +2356,73 @@ max-fluid-ticks = 2
         assert!(!reopened.created);
         assert_eq!(reopened.generator(), &StoredGenerator::Flat(custom));
         assert_eq!(reopened.spawn.pos, BlockPos::new(0, -53, 0));
+    }
+
+    /// The ring prefetch starts only for a world this start creates, with a noise
+    /// overworld and structures on: an existing world (its stored seed and generator
+    /// are only known at open), structures off, and the flat/debug presets return
+    /// `None`, so a prefetch computed for another stored generator is never
+    /// installed. No templates are installed here: the prefetch runs before them.
+    #[test]
+    fn early_ring_prefetch_only_for_a_fresh_noise_world_with_structures() {
+        // The biome source the prefetch builds reads the synchronized registries
+        // (installed at start-up before the prefetch, with the jar phase); the
+        // templates it overlaps are not installed here.
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for level_type in [
+            "minecraft:normal",
+            "minecraft:large_biomes",
+            "minecraft:amplified",
+            "minecraft:single_biome_surface",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config(dir.path());
+            cfg.world.level_type = level_type.to_owned();
+            cfg.settings.seed = 42;
+            let (stored, _prefetched) =
+                early_ring_prefetch(&cfg).expect("fresh noise world prefetches");
+            let StoredGenerator::Noise {
+                settings,
+                generate_structures,
+                ..
+            } = &stored
+            else {
+                panic!("{level_type}: prefetch stored generator is not noise: {stored:?}");
+            };
+            assert!(settings.is_some(), "{level_type}: settings id present");
+            assert!(generate_structures, "{level_type}: structures on");
+
+            // The same world, now existing: no prefetch.
+            std::fs::create_dir_all(&cfg.world.dir).unwrap();
+            std::fs::write(cfg.world.dir.join("level.dat"), b"").unwrap();
+            assert!(
+                early_ring_prefetch(&cfg).is_none(),
+                "{level_type}: existing world must not prefetch"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.world.level_type = "minecraft:normal".to_owned();
+        cfg.world.generate_structures = false;
+        assert!(
+            early_ring_prefetch(&cfg).is_none(),
+            "structures off must not prefetch"
+        );
+
+        for level_type in [
+            "minecraft:flat",
+            "minecraft:flat_all_dimensions",
+            "minecraft:debug_all_block_states",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config(dir.path());
+            cfg.world.level_type = level_type.to_owned();
+            assert!(
+                early_ring_prefetch(&cfg).is_none(),
+                "{level_type}: no noise overworld, no prefetch"
+            );
+        }
     }
 
     #[test]
