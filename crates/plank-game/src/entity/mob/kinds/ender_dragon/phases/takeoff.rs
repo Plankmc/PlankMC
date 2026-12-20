@@ -34,16 +34,16 @@ impl TakeoffPhase {
 
     /// `doServerTick`.
     pub fn tick(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
-        if !self.first_tick && self.path.is_some() {
-            let egg = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
-            if !closer_to_center_than(egg, cx.body.pos, 10.0) {
-                return PhaseOutcome::to(DragonPhase::HoldingPattern);
-            }
-        } else {
+        if self.first_tick || self.path.is_none() {
             self.first_tick = false;
             self.find_new_target(cx);
+            return PhaseOutcome::NONE;
         }
-        PhaseOutcome::NONE
+        if still_near_podium(cx) {
+            PhaseOutcome::NONE
+        } else {
+            PhaseOutcome::to(DragonPhase::HoldingPattern)
+        }
     }
 
     /// `findNewTarget`.
@@ -93,6 +93,12 @@ impl TakeoffPhase {
             f64::from(current.2),
         ));
     }
+}
+
+/// Whether the dragon is still within ten blocks of the podium's centre block.
+fn still_near_podium(cx: &PhaseCx<'_>) -> bool {
+    let podium_top = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
+    closer_to_center_than(podium_top, cx.body.pos, 10.0)
 }
 
 /// `Vec3.closerThan` of a block's centre: `pos` is within `distance` of `(x + 0.5, y + 0.5,
