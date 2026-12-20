@@ -14,9 +14,11 @@
 //! replaced still claims the minimum. Sides are evaluated N, E, S, W and written N, S, W, E
 //! (vanilla's result is an `EnumMap`).
 //!
-//! Writes go through [`spread_to`]: containers take the fluid (`placeLiquid`), other blocks are
-//! destroyed first (water drops their loot without the 2001 event, lava fizzes, level event
-//! 1501, and drops nothing), and lava flowing down into water makes stone.
+//! Writes go through [`spread_to`]: containers take the fluid (`placeLiquid`); in 26.3 other
+//! blocks only run `beforeDestroyingBlock` first (water drops their loot without the 2001
+//! event, lava fizzes, level event 1501, and drops nothing), while in 26.4 they are destroyed
+//! with `Level.destroyBlock` (2001, drops, the fluid-legacy write and `BLOCK_DESTROY`) before
+//! the fluid write for both fluids; lava flowing down into water makes stone.
 //!
 //! Like Paper, the side, slope and spread reads skip cells in unloaded chunks
 //! ([`BlockWorld::state_if_loaded`]) instead of reading them as air.
@@ -34,9 +36,9 @@ use super::state::{FluidState, fluid_state, is_lava_type, is_water_type};
 use super::{FLOWING_LAVA, FLOWING_WATER, LAVA, WATER, hold, lava, wall};
 use crate::blocks;
 use crate::world::events::WorldEvent;
-use crate::world::flags::UpdateFlags;
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use crate::world::ticks::{self, TickPriority};
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, destroy_block, relative};
 
 /// `Direction.Plane.HORIZONTAL`, the order sides are read and evaluated in: N, E, S, W.
 pub const HORIZONTAL: [Direction; 4] = [
@@ -510,13 +512,23 @@ pub fn spread_to(
         return;
     }
     if !plank_data::blocks::is_air(state) {
-        before_destroying_block(world, kind, pos, state);
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            // 26.4 `spreadTo`: lava still fizzes first, then both fluids destroy the block
+            // (`Level.destroyBlock` with drops: 2001, the loot, the fluid-legacy write with
+            // neighbour updates, `BLOCK_DESTROY`) before the fluid write below.
+            if kind == Kind::Lava {
+                lava::fizz(world, pos);
+            }
+            destroy_block(world, pos, true, None, UPDATE_LIMIT);
+        } else {
+            before_destroying_block(world, kind, pos, state);
+        }
     }
     world.set_block_default(pos, fluid.legacy_block(), UpdateFlags::ALL);
 }
 
-/// `beforeDestroyingBlock`: water drops the block's loot (`Block.dropResources`, with its
-/// block entity; no 2001 event); lava fizzes (level event 1501) and drops nothing.
+/// `beforeDestroyingBlock` (26.3 only): water drops the block's loot (`Block.dropResources`,
+/// with its block entity; no 2001 event); lava fizzes (level event 1501) and drops nothing.
 fn before_destroying_block(world: &mut dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16) {
     match kind {
         Kind::Water => {
@@ -1211,6 +1223,116 @@ mod tests {
         world.put(BlockPos::new(-8, Y + 1, 8), lava(0));
         tick(&mut world, BlockPos::new(-8, Y + 1, 8), lava(0), LAVA);
         assert_eq!(world.state(target), slab);
+    }
+
+    /// 26.4's `FlowingFluid.spreadTo`: a washed-away block is destroyed with
+    /// `Level.destroyBlock(pos, true)` before the fluid write for both fluids (2001, the
+    /// drops, the air write with neighbour updates and `BLOCK_DESTROY`); 26.3 keeps the
+    /// `beforeDestroyingBlock` hook only (water drops, lava fizzes, neither destroys).
+    #[test]
+    fn wash_away_destroys_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        use crate::world::game_event::GameEvent;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let modern = version == GameVersion::V26_4;
+            plank_data::game_data::with_version(version, || {
+                let torch = s("torch");
+                // Water over a torch.
+                let mut world = MemoryWorld::new();
+                floor(&mut world, 0, 0, 12);
+                let target = p(1, 0);
+                world.listen(target, 16);
+                world.put(target, torch);
+                world.put(p(0, 0), water(0));
+                tick(&mut world, p(0, 0), water(0), WATER);
+                assert_eq!(world.state(target), water(1), "{version:?} water");
+                let events = drain(&mut world);
+                let dropped = events.iter().any(|e| {
+                    matches!(
+                        e,
+                        WorldEvent::DropResources { pos, state, breaker: None, .. }
+                            if *pos == target && *state == torch
+                    )
+                });
+                let broke = events.iter().any(|e| {
+                    matches!(
+                        e,
+                        WorldEvent::LevelEvent { event: 2001, pos, data, .. }
+                            if *pos == target && *data == i32::from(torch)
+                    )
+                });
+                assert!(dropped, "{version:?} water drops");
+                assert_eq!(broke, modern, "{version:?} water 2001");
+                let game_events = world.take_game_events();
+                assert_eq!(
+                    game_events
+                        .iter()
+                        .filter(|e| e.event == GameEvent::BLOCK_DESTROY)
+                        .count(),
+                    usize::from(modern),
+                    "{version:?} water BLOCK_DESTROY"
+                );
+                if modern {
+                    assert_eq!(
+                        game_events[0].context.affected_state,
+                        Some(torch),
+                        "{version:?} water destroyed state"
+                    );
+                }
+                assert_eq!(
+                    world.changed().iter().filter(|&&c| c == target).count(),
+                    if modern { 2 } else { 1 },
+                    "{version:?} water writes at the target"
+                );
+
+                // Lava over a torch: the fizz stays in both versions; the destroy (with
+                // drops) is 26.4 only.
+                let mut world = MemoryWorld::new();
+                floor(&mut world, 0, 0, 12);
+                let target = p(9, 0);
+                world.listen(target, 16);
+                world.put(p(8, 0), lava(0));
+                world.put(target, torch);
+                tick(&mut world, p(8, 0), lava(0), LAVA);
+                assert_eq!(world.state(target), lava(2), "{version:?} lava");
+                let events = drain(&mut world);
+                let fizzed = events.iter().any(|e| {
+                    matches!(
+                        e,
+                        WorldEvent::LevelEvent { event: 1501, pos, data: 0, .. } if *pos == target
+                    )
+                });
+                let dropped = events
+                    .iter()
+                    .any(|e| matches!(e, WorldEvent::DropResources { pos, .. } if *pos == target));
+                let broke = events.iter().any(|e| {
+                    matches!(
+                        e,
+                        WorldEvent::LevelEvent { event: 2001, pos, data, .. }
+                            if *pos == target && *data == i32::from(torch)
+                    )
+                });
+                assert!(fizzed, "{version:?} lava fizz");
+                assert_eq!(dropped, modern, "{version:?} lava drops");
+                assert_eq!(broke, modern, "{version:?} lava 2001");
+                let game_events = world.take_game_events();
+                assert_eq!(
+                    game_events
+                        .iter()
+                        .filter(|e| e.event == GameEvent::BLOCK_DESTROY)
+                        .count(),
+                    usize::from(modern),
+                    "{version:?} lava BLOCK_DESTROY"
+                );
+                assert_eq!(
+                    world.changed().iter().filter(|&&c| c == target).count(),
+                    if modern { 2 } else { 1 },
+                    "{version:?} lava writes at the target"
+                );
+            });
+        }
     }
 
     #[test]

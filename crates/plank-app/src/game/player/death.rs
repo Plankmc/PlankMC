@@ -8,7 +8,8 @@
 //! 1. the death sound `entity.player.death` to the other players near the body (not to the
 //!    dead player; none for Paper's `silentDeath`);
 //! 2. unless `keep_inventory` (or for a spectator): every inventory stack in slot order (the
-//!    36 slots, the armor from the feet up, the off hand), Curse of Vanishing destroyed
+//!    36 slots, the armor from the feet up, the off hand, then the body and saddle slots),
+//!    Curse of Vanishing destroyed
 //!    instead, each preceded by the dead player's main-hand `swing_animation` to the trackers
 //!    and thrown at random from the eyes − 0.3 with a vertical speed of 0.2 and pickup delay 40
 //!    (Paper drops the death loot inside its death event, before the container closes);
@@ -59,8 +60,9 @@ const DEATH_EVENT: i8 = 3;
 /// Entity event 60 (the death smoke when the body is removed).
 const POOF_EVENT: i8 = 60;
 /// The inventory indices a death drops, in Paper's order (`getContents`: the 36 slots, the
-/// armor from the feet up, the off hand).
-const DROPPED_SLOTS: std::ops::RangeInclusive<usize> = 0..=40;
+/// armor from the feet up, the off hand, the body slot and the saddle slot —
+/// `Inventory.dropAll` over the whole equipment).
+const DROPPED_SLOTS: std::ops::RangeInclusive<usize> = 0..=42;
 /// The eye height of a standing player: the float 1.62 widened (Paper's drop height).
 const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 /// The eye height of a crouching player: the float 1.27 widened.

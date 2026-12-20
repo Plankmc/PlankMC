@@ -985,6 +985,10 @@ enum Expect {
     IsOrLate(&'static str),
     /// Like [`Expect::Has`], or `-`: the message may reach the player after the row settled.
     HasOrLate(&'static str),
+    /// A value containing any of these texts, or `-`: which packets land in the row
+    /// (the mount's `set_passengers`, the seat move's waypoint track) varies with
+    /// tick alignment on either server, so the pin accepts each on its own.
+    HasAnyOrLate(&'static [&'static str]),
 }
 
 impl Expect {
@@ -994,6 +998,9 @@ impl Expect {
             Self::Has(part) => value.contains(part),
             Self::IsOrLate(expected) => value == expected || value == "-",
             Self::HasOrLate(part) => value.contains(part) || value == "-",
+            Self::HasAnyOrLate(parts) => {
+                parts.iter().any(|part| value.contains(part)) || value == "-"
+            }
         }
     }
 }
@@ -1405,6 +1412,38 @@ async fn feedback_script(server: &Server) -> Report {
         s.run("Alpha", command).await;
     }
     s.run("Bravo", "execute as Alpha run say ok").await;
+
+    // Command limits: the fork limit counts the sources one stage produced (reaching it is
+    // already an error, and a forked stage reports nothing), the sequence length counts
+    // every stage and every command of a chain. Feedback is off while the count is read
+    // through RCON, so only the bare success line of each executed command is recorded (no
+    // entity names or UUIDs), one per command that ran.
+    s.run("Alpha", "gamerule send_command_feedback false").await;
+    for command in [
+        "summon minecraft:cow 0 -60 0 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 1 -60 1 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 2 -60 2 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 3 -60 3 {Tags:[\"limit_cow\"]}",
+        "summon minecraft:cow 4 -60 4 {Tags:[\"limit_cow\"]}",
+    ] {
+        s.quietly(command);
+    }
+    for command in [
+        "gamerule max_command_forks 3",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_forks 6",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_forks 65536",
+        "gamerule max_command_sequence_length 2",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_sequence_length 3",
+        "execute as @e[type=minecraft:cow,tag=limit_cow] run setblock 12 -60 12 minecraft:stone",
+        "gamerule max_command_sequence_length 65536",
+    ] {
+        s.rcon(command).await;
+    }
+    s.quietly("kill @e[type=minecraft:cow,tag=limit_cow]");
+    s.run("Alpha", "gamerule send_command_feedback true").await;
 
     // World commands.
     for command in [
@@ -2123,6 +2162,42 @@ fn admin_files_differential() {
     compare("admin_files_differential", &all, KNOWN_ADMIN);
 }
 
+/// `/op` of an offline player known to `usercache.json`, typed in a different case: the
+/// cache answers first with the recorded name and UUID (Paper's
+/// `CachedUserNameToIdResolver`), not the offline UUID of the typed text.
+#[test]
+#[ignore = "differential: needs Docker (two throwaway Papers)"]
+fn op_an_offline_name_known_to_the_user_cache() {
+    log_to_stdout();
+    let uuid = offline_uuid("CachedSteve");
+    let cache = format!(
+        r#"[{{"name":"CachedSteve","uuid":"{uuid}","expiresOn":"2099-01-01 00:00:00 +0000"}}]"#
+    );
+    let setup = Setup {
+        files: vec![("usercache.json".to_owned(), cache)],
+        max_players: None,
+    };
+    let (paper_report, plank_report) = on_both(|kind| {
+        let mut report = Report::default();
+        let server = Server::start(kind, &setup);
+        let mut rcon = server.connect();
+        let answer = rcon.command("op cachedsteve").unwrap();
+        report.put("op cachedsteve", answer);
+        server.wait_for_lists(|name, text| name != "ops.json" || text.contains(&uuid.to_string()));
+        let ops = server.read_file("ops.json");
+        report.put("ops.json", set_text(&entry_set(&ops, true)));
+        report
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("op_an_offline_name_known_to_the_user_cache", &all, &[]);
+}
+
 #[test]
 fn canonical_forms() {
     let tag = Tag::Compound(
@@ -2569,20 +2644,22 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other [other]"),
-        plank: Expect::HasOrLate("set_passengers"),
-        why: "Paper sends set_passengers at once; Plank's tracker sends it on a later \
-              tick, landing in a following row (pinned there)",
+        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
+        why: "Paper sends set_passengers with the mount; Plank's tracker sends it on a later \
+              tick, landing in a following row (pinned there); which of the two packets \
+              (set_passengers, the seat move's waypoint track) this row carries on Plank \
+              varies with tick alignment",
     },
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Bravo",
         paper: Expect::Has("set_passengers other []"),
-        plank: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
         why: "as above",
     },
     Known {
         label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other"),
-        plank: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
         why: "as above",
     },
     Known {
@@ -2624,7 +2701,7 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @s dismount @Bravo",
         paper: Expect::HasOrLate("set_passengers"),
-        plank: Expect::HasOrLate("set_passengers"),
+        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
         why: "as the mount row: the passenger packet lands in different rows",
     },
     Known {

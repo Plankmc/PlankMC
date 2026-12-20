@@ -94,6 +94,8 @@ pub struct EntityFacts {
     /// A fishing hook's open-water flag (`FishingHook.isOpenWaterFishing`; `None` for any
     /// other entity).
     pub fishing_open_water: Option<bool>,
+    /// A raider's `(hasRaid, isCaptain)`; `None` for any other entity.
+    pub raider: Option<(bool, bool)>,
 }
 
 impl EntityFacts {
@@ -127,6 +129,7 @@ impl EntityFacts {
             sheep: None,
             cube_size: None,
             fishing_open_water: None,
+            raider: None,
         }
     }
 
@@ -446,6 +449,11 @@ pub fn entity_matches(
     }
     if let Some(open) = predicate.fishing_in_open_water
         && entity.fishing_open_water != Some(open)
+    {
+        return false;
+    }
+    if let Some(expected) = predicate.raider
+        && entity.raider != Some(expected)
     {
         return false;
     }

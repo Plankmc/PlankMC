@@ -456,6 +456,7 @@ impl ShulkerAttack {
 
     /// `tick` (see the module documentation).
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        // Peaceful difficulty stops the goal before the cooldown moves at all.
         if cx.mob.environment().difficulty == 0 {
             return;
         }
@@ -467,13 +468,8 @@ impl ShulkerAttack {
         let Some(facts) = cx.mob.living(target) else {
             return;
         };
-        let pos = cx.mob.base().pos;
-        let (dx, dy, dz) = (
-            facts.pos.x - pos.x,
-            facts.pos.y - pos.y,
-            facts.pos.z - pos.z,
-        );
-        if dx * dx + dy * dy + dz * dz >= SHOOT_RANGE_SQR {
+        // The distance is judged from the component offsets, x then y then z.
+        if squared_gap(cx.mob.base().pos, facts.pos) >= SHOOT_RANGE_SQR {
             cx.mob.set_target(None, TargetReason::Unknown);
             return;
         }
@@ -483,10 +479,23 @@ impl ShulkerAttack {
         self.attack_time = 20 + cx.mob.e().next_int(10) * 20 / 2;
         let axis = shulker_bullet::axis_of(shulker(cx.mob).attach_face);
         shulker_bullet::shoot(cx.mob, target, axis);
-        let pitch = (cx.mob.e().next_float() - cx.mob.e().next_float()) * 0.2 + 1.0;
-        if let Some(sound) = sound_id("minecraft:entity.shulker.shoot") {
-            cx.mob.sound(sound, 2.0, pitch);
-        }
+        play_shoot_sound(cx.mob);
+    }
+}
+
+/// The squared gap between `from` and `to`, summed from the x, y and z offsets in
+/// that order.
+fn squared_gap(from: Vec3, to: Vec3) -> f64 {
+    let (dx, dy, dz) = (to.x - from.x, to.y - from.y, to.z - from.z);
+    dx * dx + dy * dy + dz * dz
+}
+
+/// The shot sound, its pitch drawn from two floats in order: the first minus the
+/// second, scaled, then offset.
+fn play_shoot_sound(cx: &mut MobCtx<'_>) {
+    let pitch = (cx.e().next_float() - cx.e().next_float()) * 0.2 + 1.0;
+    if let Some(sound) = sound_id("minecraft:entity.shulker.shoot") {
+        cx.sound(sound, 2.0, pitch);
     }
 }
 
@@ -1332,6 +1341,45 @@ mod tests {
         }
         let closed = h.world.context_ref().entities.get(zombie).unwrap().base.pos;
         assert_eq!(closed, before);
+    }
+
+    /// One peek step from the given raw and current amounts: whether it moved, then the
+    /// saved old amount and the new current amount.
+    fn peek_step(h: &mut Harness, raw: i8, current: f32) -> (bool, f32, f32) {
+        h.mob(|cx| {
+            let data = super::data_mut(&mut cx.mob_mut().species).unwrap();
+            data.peek = raw;
+            data.current_peek = current;
+            data.current_peek_old = 9.9;
+            let moved = super::update_peek_amount(cx);
+            let data = super::data_mut(&mut cx.mob_mut().species).unwrap();
+            (moved, data.current_peek_old, data.current_peek)
+        })
+    }
+
+    #[test]
+    fn peek_amount_steps_by_one_tick_clamped_toward_the_target() {
+        let mut h = shulker_on_floor();
+        // Opening: one tick up from zero, and the old amount is saved first.
+        let (moved, old, now) = peek_step(&mut h, 100, 0.0);
+        assert!(moved);
+        assert!((old - 0.0).abs() < 1e-6, "old saved: {old}");
+        assert!((now - 0.05).abs() < 1e-6, "one tick up: {now}");
+        // Opening stops exactly at the target instead of overshooting it.
+        let (_, _, now) = peek_step(&mut h, 100, 0.98);
+        assert!((now - 1.0).abs() < 1e-6, "clamped at target: {now}");
+        // Closing: one tick down, again clamped at the target from above.
+        let (moved, old, now) = peek_step(&mut h, 50, 1.0);
+        assert!(moved);
+        assert!((old - 1.0).abs() < 1e-6, "old saved: {old}");
+        assert!((now - 0.95).abs() < 1e-6, "one tick down: {now}");
+        let (_, _, now) = peek_step(&mut h, 50, 0.52);
+        assert!((now - 0.5).abs() < 1e-6, "clamped at target: {now}");
+        // Already at the target: no move, and the old amount is still saved first.
+        let (moved, old, now) = peek_step(&mut h, 50, 0.5);
+        assert!(!moved);
+        assert!((old - 0.5).abs() < 1e-6, "old saved before the exit: {old}");
+        assert!((now - 0.5).abs() < 1e-6, "unchanged: {now}");
     }
 
     /// Opening the shell pushes a nearby player too: the move goes to the application as a

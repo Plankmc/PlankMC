@@ -502,11 +502,13 @@ pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
     true
 }
 
-/// Whether `addEffect` takes `effect`. The wither needs a rule of its own: `WitherBoss`
-/// overrides `addEffect` to refuse everything (Paper lets a plugin through; Plank has none),
-/// while its `canBeAffected` refuses only wither, and the other mobs ask [`can_be_affected`].
+/// Whether `addEffect` takes `effect`. The wither and the ender dragon need a rule of
+/// their own: `WitherBoss` and `EnderDragon` override `addEffect` to refuse everything
+/// (Paper lets a plugin through; Plank has none), while their `canBeAffected` refuse only
+/// some effects, and the other mobs ask [`can_be_affected`].
 fn accepts_add(entity_type: &str, effect: u32) -> bool {
     crate::entity::mob::kinds::wither::accepts_add_effect(entity_type)
+        && entity_type != "minecraft:ender_dragon"
         && can_be_affected(entity_type, effect)
 }
 

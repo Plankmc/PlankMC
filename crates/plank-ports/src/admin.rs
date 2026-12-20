@@ -239,17 +239,30 @@ impl AdminListStore for NullAdminListStore {
 // =============================================================================================
 
 /// Resolves a typed player name to a profile (vanilla's name-to-id cache lookup, Paper's
-/// policy).
+/// policy: `CachedUserNameToIdResolver`).
 ///
-/// Calls are synchronous and must not block: implementations answer from what they hold (the
-/// user cache, online players) or compute the answer (the offline UUID). An implementation
-/// that asks Mojang's profile API for names it does not know (online or proxy online mode)
-/// comes later; it will complete asynchronously, and this port will grow a request/completion
-/// pair for it then.
+/// [`ProfileResolver::resolve`] is synchronous and must not block: implementations answer
+/// from what they hold (the user cache) or compute the answer (the offline UUID of the name
+/// as typed, in offline mode). When the synchronous step finds nothing but a blocking
+/// profile-service lookup might ([`needs_network`](ProfileResolver::needs_network): online
+/// or proxy online mode and no cache entry), the caller runs
+/// [`lookup_network`](ProfileResolver::lookup_network) off the game thread and finishes the
+/// command when its answer arrives, as the official async path does.
 pub trait ProfileResolver: Send + Sync {
-    /// The profile of `name`, or `None` when the player does not exist ("That player does not
-    /// exist").
+    /// The profile of `name` by the synchronous step, or `None` when it finds nothing.
     fn resolve(&self, name: &str) -> Option<GameProfile>;
+
+    /// Whether the blocking step may find `name` (the synchronous step found nothing). The
+    /// default is never: resolvers without a profile service.
+    fn needs_network(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// The blocking profile-service lookup of `name`. Callers run this off the game thread;
+    /// the default repeats the synchronous step.
+    fn lookup_network(&self, name: &str) -> Option<GameProfile> {
+        self.resolve(name)
+    }
 }
 
 /// Paper's offline-mode resolution without a cache: every non-blank name resolves to its

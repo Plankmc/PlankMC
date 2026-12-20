@@ -45,6 +45,9 @@ pub struct DeathDrops {
 #[allow(clippy::struct_excessive_bools, reason = "independent species facts")]
 struct SpeciesKind {
     monster: bool,
+    /// A vanilla `Monster` (by class, not by entity category): its `shouldDropLoot`
+    /// ignores age, every other mob's does not.
+    monster_class: bool,
     animal: bool,
     zombie: bool,
     jockey: bool,
@@ -91,6 +94,7 @@ impl Dying {
             name,
             kind: SpeciesKind {
                 monster,
+                monster_class: mob.species.is_monster(),
                 animal,
                 zombie: mob.species.zombie().is_some(),
                 jockey: matches!(&mob.species, super::species::Species::Chicken(c) if c.jockey),
@@ -109,9 +113,11 @@ impl Dying {
         })
     }
 
-    /// `shouldDropLoot`: a `Monster` always, any other mob unless it is a baby.
+    /// `shouldDropLoot`: a vanilla `Monster` always, any other mob unless it is a baby.
+    /// The hoglin is an `Animal` in a monster category, so a baby hoglin drops no loot
+    /// (its experience override is separate, in [`Self::should_drop_experience`]).
     const fn should_drop_loot(&self) -> bool {
-        self.kind.monster || !self.baby
+        self.kind.monster_class || !self.baby
     }
 
     /// `shouldDropExperience`: a `Monster` always, any other mob unless it is a baby.
@@ -503,6 +509,202 @@ mod tests {
         for seed in 0..40 {
             check_zombie(seed, true, 3, Some(&sword));
         }
+    }
+
+    /// A pillager captain (patrol leader wearing the ominous banner, no raid) drops one
+    /// ominous bottle whose amplifier is the pillager sequence's first `uniform(0, 4)` draw;
+    /// a patrol leader without the banner, a banner wearer who does not lead, and a captain
+    /// in a raid drop none (`type_specific/raider` asks for `is_captain` and no raid).
+    #[test]
+    fn pillager_captain_drops_the_ominous_bottle() {
+        use plank_items::components::equippable::EquipmentSlot as Slot;
+        use plank_items::{ComponentType, ComponentValue};
+
+        fn pillager(world: &mut MemoryWorld, leader: bool, banner: bool, raid: Option<i32>) -> i32 {
+            let id = world.add_mob("minecraft:pillager", AT);
+            let data = mob(world, id);
+            let raider = data.species.raider_mut().unwrap();
+            raider.patrol_leader = leader;
+            raider.raid = raid;
+            if banner {
+                data.mob.equipment.set(
+                    Slot::Head,
+                    crate::entity::mob::kinds::illager::ominous_banner(),
+                );
+                data.mob.drop_chances.set(Slot::Head, 2.0);
+            }
+            hurt_by_player(world, id);
+            id
+        }
+
+        for seed in 0..5 {
+            let mut world = world(seed);
+            let id = pillager(&mut world, true, true, None);
+            let drops = capture(&mut world, id, &by_player(), None);
+            assert_eq!(
+                count_of(&drops.items, "minecraft:ominous_bottle"),
+                1,
+                "seed {seed}"
+            );
+            let bottle = drops
+                .items
+                .iter()
+                .find(|s| s.item() == item("minecraft:ominous_bottle"))
+                .unwrap();
+            let expected = sequence(seed, "minecraft:entities/pillager").next_int_between(0, 4);
+            assert_eq!(
+                bottle.get(ComponentType::OMINOUS_BOTTLE_AMPLIFIER),
+                Some(&ComponentValue::Int(expected)),
+                "seed {seed}"
+            );
+        }
+        for (leader, banner, raid) in [
+            (false, true, None),
+            (true, false, None),
+            (true, true, Some(1)),
+        ] {
+            let mut world = world(0);
+            let id = pillager(&mut world, leader, banner, raid);
+            let drops = capture(&mut world, id, &by_player(), None);
+            assert_eq!(
+                count_of(&drops.items, "minecraft:ominous_bottle"),
+                0,
+                "leader {leader} banner {banner} raid {raid:?}"
+            );
+        }
+    }
+
+    /// The `vehicle` sub-predicate reads the mount: a baby zombie on a chicken (a chicken
+    /// jockey) killed by a player drops the lava chicken disc, a zombie on a zombie horse
+    /// rolls its red mushrooms and a husk on a camel husk its rabbit feet, each drawing
+    /// from the table's sequence in pool order; unmounted riders draw nothing for them.
+    #[test]
+    fn vehicle_loot_follows_the_mount() {
+        fn mount(world: &mut MemoryWorld, rider: i32, vehicle: i32) {
+            assert!(crate::entity::mount::mount(world, rider, vehicle));
+        }
+
+        // The disc: always, for a baby jockey killed by a player; never for an adult.
+        for baby in [true, false] {
+            let mut world = world(3);
+            let chicken = world.add_mob("minecraft:chicken", AT);
+            let zombie = world.add_mob("minecraft:zombie", AT);
+            if baby
+                && let super::super::species::Species::Zombie(data) =
+                    &mut mob(&mut world, zombie).species
+            {
+                data.baby = true;
+            }
+            mount(&mut world, zombie, chicken);
+            hurt_by_player(&mut world, zombie);
+            let drops = capture(&mut world, zombie, &by_player(), None);
+            assert_eq!(
+                count_of(&drops.items, "minecraft:music_disc_lava_chicken"),
+                i32::from(baby),
+                "baby {baby}"
+            );
+        }
+
+        // The zombie horse's mushrooms: flesh `uniform(0, 2)`, then mushrooms
+        // `uniform(0, 1)`, then the rare pool's chance and pick.
+        for seed in 0..30 {
+            let mut world = world(seed);
+            let horse = world.add_mob("minecraft:zombie_horse", AT);
+            let zombie = world.add_mob("minecraft:zombie", AT);
+            mount(&mut world, zombie, horse);
+            hurt_by_player(&mut world, zombie);
+            let drops = capture(&mut world, zombie, &by_player(), None);
+            let mut random = sequence(seed, "minecraft:entities/zombie");
+            assert_eq!(
+                count_of(&drops.items, "minecraft:rotten_flesh"),
+                random.next_int_between(0, 2),
+                "seed {seed}"
+            );
+            assert_eq!(
+                count_of(&drops.items, "minecraft:red_mushroom"),
+                random.next_int_between(0, 1),
+                "seed {seed}"
+            );
+            let rare = random.next_float() < 0.025;
+            if rare {
+                random.next_int_bounded(3);
+            }
+        }
+
+        // The camel husk's rabbit feet, in the husk table's pool order.
+        for seed in 0..30 {
+            let mut world = world(seed);
+            let camel = world.add_mob("minecraft:camel_husk", AT);
+            let husk = world.add_mob("minecraft:husk", AT);
+            mount(&mut world, husk, camel);
+            hurt_by_player(&mut world, husk);
+            let drops = capture(&mut world, husk, &by_player(), None);
+            let mut random = sequence(seed, "minecraft:entities/husk");
+            assert_eq!(
+                count_of(&drops.items, "minecraft:rotten_flesh"),
+                random.next_int_between(0, 2),
+                "seed {seed}"
+            );
+            assert_eq!(
+                count_of(&drops.items, "minecraft:rabbit_foot"),
+                random.next_int_between(0, 1),
+                "seed {seed}"
+            );
+        }
+
+        // Unmounted: no mushrooms and no feet on any seed.
+        for seed in 0..10 {
+            {
+                let mut world = world(seed);
+                let zombie = world.add_mob("minecraft:zombie", AT);
+                hurt_by_player(&mut world, zombie);
+                let drops = capture(&mut world, zombie, &by_player(), None);
+                assert_eq!(count_of(&drops.items, "minecraft:red_mushroom"), 0);
+            }
+            {
+                let mut world = world(seed);
+                let husk = world.add_mob("minecraft:husk", AT);
+                hurt_by_player(&mut world, husk);
+                let drops = capture(&mut world, husk, &by_player(), None);
+                assert_eq!(count_of(&drops.items, "minecraft:rabbit_foot"), 0);
+            }
+        }
+    }
+
+    /// A baby hoglin drops no loot and does not advance the hoglin sequence (a hoglin is an
+    /// `Animal` in a monster category: `shouldDropLoot` is `!isBaby` outside the vanilla
+    /// `Monster` class), while its experience still follows the hoglin override (3 for a
+    /// baby, 5 for an adult); the next adult rolls the sequence's first draw.
+    #[test]
+    fn baby_hoglin_drops_no_loot() {
+        let mut world = world(4);
+        let baby = world.add_mob("minecraft:hoglin", AT);
+        if let Some(ageable) = &mut mob(&mut world, baby).mob.ageable {
+            ageable.age = -24000;
+        }
+        hurt_by_player(&mut world, baby);
+        assert!(
+            capture(&mut world, baby, &by_player(), None)
+                .items
+                .is_empty(),
+            "a baby hoglin drops nothing"
+        );
+        assert_eq!(
+            experience(&mut world, baby),
+            3,
+            "a baby hoglin's experience"
+        );
+
+        let adult = world.add_mob("minecraft:hoglin", AT);
+        hurt_by_player(&mut world, adult);
+        let drops = capture(&mut world, adult, &by_player(), None);
+        let expected = sequence(4, "minecraft:entities/hoglin").next_int_between(2, 4);
+        assert_eq!(
+            count_of(&drops.items, "minecraft:porkchop"),
+            expected,
+            "the baby's death drew nothing from the sequence"
+        );
+        assert_eq!(experience(&mut world, adult), 5);
     }
 
     /// An adult cow drops leather and beef; a burning one drops cooked beef (`furnace_smelt`);

@@ -147,7 +147,8 @@ fn missing_spawn_game_event_0() {
     let game_event = seen.iter().position(|i| *i == cb::GAME_EVENT).unwrap();
     assert!(game_event < seen.iter().position(|i| *i == cb::RESPAWN).unwrap());
     assert_eq!(game_events(&server)[0], (0, 0.0));
-    assert_eq!(position(&server), Vec3::new(0.5, -60.0, 0.5));
+    // The world spawn fallback is `fixupSpawnHeight`: down the empty column to the floor.
+    assert_eq!(position(&server), Vec3::new(0.5, -63.0, 0.5));
     // A forced point whose block is gone is a plain point: no `game_event` 0.
     server.run("spawnpoint Alex 6 -60 6");
     die(&mut server, &bravo);
@@ -161,7 +162,7 @@ fn missing_spawn_game_event_0() {
     die(&mut server, &bravo);
     perform_respawn(&mut server, 1);
     assert_eq!(game_events(&server)[0], (0, 0.0));
-    assert_eq!(position(&server), Vec3::new(0.5, -60.0, 0.5));
+    assert_eq!(position(&server), Vec3::new(0.5, -63.0, 0.5));
     let anchor = server.block(BlockPos::new(3, -60, 3));
     assert_eq!(
         plank_game::blocks::families::state::get_int(anchor, "charges"),

@@ -213,11 +213,21 @@ impl ServerState {
                     uuid,
                     pos,
                     player,
+                    dragon_told,
                 } => {
-                    self.crystal_destroyed(fight, id, pos, Uuid::from_u128(uuid), player);
+                    self.crystal_destroyed(
+                        fight,
+                        id,
+                        pos,
+                        Uuid::from_u128(uuid),
+                        player,
+                        dragon_told,
+                    );
                 }
             }
         }
+
+        self.fix_generated_crystals(fight);
 
         if fight.state.respawn_stage.is_some() {
             self.tick_respawn(fight);
@@ -406,7 +416,7 @@ impl ServerState {
     }
 
     /// The end crystals above the ten spikes, in spike order then store order.
-    fn spike_crystals(&self, seed: i64) -> Vec<i32> {
+    pub(in crate::game) fn spike_crystals(&self, seed: i64) -> Vec<i32> {
         let spikes = plank_game::world::end_spikes::end_spikes(seed);
         let mut found = Vec::new();
         for spike in &spikes {
@@ -414,9 +424,21 @@ impl ServerState {
                 if !entity.base.is_alive() || !end_crystal::is_end_crystal(entity) {
                     continue;
                 }
-                let pos = entity.base.pos;
-                if (pos.x - f64::from(spike.center_x)).abs() <= f64::from(spike.radius)
-                    && (pos.z - f64::from(spike.center_z)).abs() <= f64::from(spike.radius)
+                // `spike.getTopBoundingBox()`: [center - radius, center + radius] on x/z
+                // (every y), intersected strictly by the crystal's 2-wide box.
+                let crystal = entity.base.bounding_box();
+                let (min_x, max_x) = (
+                    f64::from(spike.center_x - spike.radius),
+                    f64::from(spike.center_x + spike.radius),
+                );
+                let (min_z, max_z) = (
+                    f64::from(spike.center_z - spike.radius),
+                    f64::from(spike.center_z + spike.radius),
+                );
+                if crystal[0] < max_x
+                    && min_x < crystal[3]
+                    && crystal[2] < max_z
+                    && min_z < crystal[5]
                 {
                     found.push(entity.base.id);
                 }
@@ -426,7 +448,7 @@ impl ServerState {
     }
 
     /// `resetSpikeCrystals`: every spike crystal is vulnerable again and drops its beam.
-    fn reset_spike_crystals(&mut self, seed: i64) {
+    pub(in crate::game) fn reset_spike_crystals(&mut self, seed: i64) {
         let crystals = self.spike_crystals(seed);
         let mut world = self.level_blocks();
         for id in crystals {
@@ -457,7 +479,7 @@ impl ServerState {
                 let center = BlockPos::new(location.x, location.y + 1, location.z);
                 let mut crystals = Vec::new();
                 let mut complete = true;
-                for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+                for (dx, dz) in [(0, -3), (3, 0), (0, 3), (-3, 0)] {
                     let at = BlockPos::new(center.x + dx, center.y, center.z + dz);
                     let found = self.crystals_at(at);
                     if found.is_empty() {
@@ -474,17 +496,28 @@ impl ServerState {
         self.world.end_fight = Some(fight);
     }
 
-    /// The UUIDs of the end crystals whose block is `at` (`getEntitiesOfClass` of the
-    /// one-block box).
+    /// The UUIDs of the end crystals whose box intersects the unit box of `at`
+    /// (`getEntitiesOfClass(EndCrystal, new AABB(at))`, strict intersection).
     fn crystals_at(&self, at: BlockPos) -> Vec<Uuid> {
+        let block = [
+            f64::from(at.x),
+            f64::from(at.y),
+            f64::from(at.z),
+            f64::from(at.x) + 1.0,
+            f64::from(at.y) + 1.0,
+            f64::from(at.z) + 1.0,
+        ];
         self.block_changes
             .context
             .entities
             .iter()
             .filter(|entity| {
-                entity.base.is_alive()
-                    && end_crystal::is_end_crystal(entity)
-                    && entity.base.block_pos() == at
+                if !entity.base.is_alive() || !end_crystal::is_end_crystal(entity) {
+                    return false;
+                }
+                let crystal = entity.base.bounding_box();
+                (0..3)
+                    .all(|axis| crystal[axis] < block[axis + 3] && block[axis] < crystal[axis + 3])
             })
             .map(|entity| Uuid::from_u128(entity.base.uuid))
             .collect()
@@ -507,6 +540,44 @@ impl ServerState {
         }
         fight.state.respawn_crystals = crystals.to_vec();
         fight.mark_dirty();
+    }
+
+    /// Paper's invulnerable-crystal fix: a generated invulnerable crystal outside an
+    /// active ritual stage (at or before `SUMMONING_DRAGON`) becomes vulnerable again
+    /// and loses its beam. The ritual stage is the application's, so the end side runs
+    /// here; the crystal's own tick covers other dimensions.
+    fn fix_generated_crystals(&mut self, fight: &EndFight) {
+        if !plank_game::world::paper_defaults::FIX_INVULNERABLE_END_CRYSTAL_EXPLOIT {
+            return;
+        }
+        let past_ritual = fight
+            .state
+            .respawn_stage
+            .is_none_or(|stage| stage == DragonRespawnStage::End);
+        if !past_ritual {
+            return;
+        }
+        let ids: Vec<i32> = self
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.base.is_alive()
+                    && entity.base.invulnerable
+                    && end_crystal::is_end_crystal(entity)
+                    && end_crystal::generated_by_dragon_fight(entity)
+            })
+            .map(|entity| entity.base.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let mut world = self.level_blocks();
+        for id in ids {
+            end_crystal::set_invulnerable(&mut world, id, false);
+            end_crystal::set_beam_target(&mut world, id, None);
+        }
     }
 
     /// One tick of the respawn ritual (`DragonRespawnStage.tick`), in `respawn_time` order.
@@ -575,12 +646,26 @@ impl ServerState {
                 if time >= 100 {
                     self.set_respawn_stage(fight, DragonRespawnStage::End);
                     self.reset_spike_crystals(fight.seed);
-                    for id in ids {
+                    // `SUMMONING_DRAGON`: clear the beam, explode at the crystal, then
+                    // discard it. The positions are read first: an earlier crystal's blast
+                    // destroys the later crystals (they stand 6 blocks apart, inside the
+                    // radius), but each still gets its own explosion at its position.
+                    let spots: Vec<(i32, Vec3)> = ids
+                        .iter()
+                        .filter_map(|id| {
+                            self.block_changes
+                                .context
+                                .entities
+                                .get(*id)
+                                .map(|entity| (*id, entity.base.pos))
+                        })
+                        .collect();
+                    for (id, pos) in spots {
                         {
                             let mut world = self.level_blocks();
                             end_crystal::set_beam_target(&mut world, id, None);
                         }
-                        self.explode_crystal(id);
+                        self.explode_crystal(id, pos);
                     }
                 } else if time >= 80 {
                     self.level_event(RESPAWN_BEAM_EVENT, BlockPos::new(0, 128, 0), 0);
@@ -644,7 +729,7 @@ impl ServerState {
     }
 
     /// One spike's ritual step: clear its top, explode, and regenerate it with a crystal.
-    fn regenerate_spike(&mut self, seed: i64, index: usize) {
+    pub(in crate::game) fn regenerate_spike(&mut self, seed: i64, index: usize) {
         let Some(spike) = plank_game::world::end_spikes::end_spikes(seed)
             .get(index)
             .copied()
@@ -656,26 +741,11 @@ impl ServerState {
             f64::from(spike.height),
             f64::from(spike.center_z) + 0.5,
         );
-        // The existing crystal of the spike dies with the explosion in vanilla; static
-        // entities are not hurt by explosions in Plank, so the fight removes it.
-        let old: Vec<i32> = self
-            .block_changes
-            .context
-            .entities
-            .iter()
-            .filter(|entity| entity.base.is_alive() && end_crystal::is_end_crystal(entity))
-            .filter(|entity| {
-                (entity.base.pos.x - top.x).abs() <= 2.5
-                    && (entity.base.pos.z - top.z).abs() <= 2.5
-                    && (entity.base.pos.y - top.y).abs() <= 12.0
-            })
-            .map(|entity| entity.base.id)
-            .collect();
+        // The explosion below hurts the spike's existing crystal through the normal
+        // rules (`SUMMONING_PILLARS` lets `hurtServer` decide): an invulnerable one
+        // survives, a vulnerable one is destroyed by the blast.
         {
             let mut world = self.level_blocks();
-            for id in old {
-                plank_game::entity::remove_entity(&mut world, id, RemovalReason::Killed);
-            }
             let air = 0;
             for x in spike.center_x - 10..=spike.center_x + 10 {
                 for y in spike.height - 10..=spike.height + 10 {
@@ -722,35 +792,29 @@ impl ServerState {
         );
     }
 
-    /// The crystal `id` explodes (the ritual's final step): power 6, no block interaction.
-    fn explode_crystal(&mut self, id: i32) {
-        let Some(pos) = self
-            .block_changes
-            .context
-            .entities
-            .get(id)
-            .map(|entity| entity.base.pos)
-        else {
-            return;
-        };
-        {
-            let mut world = self.level_blocks();
-            plank_game::entity::remove_entity(&mut world, id, RemovalReason::Killed);
-            explosion::explode(
-                &mut world,
-                ExplosionParams {
-                    center: pos,
-                    radius: 6.0,
-                    fire: false,
-                    interaction: explosion::BlockInteraction::Keep,
-                    source: None,
-                    damage_source: None,
-                    damage: ExplosionDamage::DEFAULT,
-                    particles: ExplosionVisuals::DEFAULT,
-                    sets_impulse: false,
-                },
-            );
-        }
+    /// The crystal `id` explodes at `pos` (the ritual's final step), then is discarded: the
+    /// official `explode(crystal, ...)` runs while the crystal is still there, so its
+    /// default damage source names it with its position, and `discard` follows.
+    fn explode_crystal(&mut self, id: i32, pos: Vec3) {
+        let mut world = self.level_blocks();
+        let mut source = plank_game::living::damage::DamageSource::of("minecraft:explosion");
+        source.direct = Some(EntityRef::Stored(id));
+        source.position = Some(pos);
+        explosion::explode(
+            &mut world,
+            ExplosionParams {
+                center: pos,
+                radius: 6.0,
+                fire: false,
+                interaction: explosion::BlockInteraction::Keep,
+                source: Some(EntityRef::Stored(id)),
+                damage_source: Some(source),
+                damage: ExplosionDamage::DEFAULT,
+                particles: ExplosionVisuals::DEFAULT,
+                sets_impulse: false,
+            },
+        );
+        plank_game::entity::remove_entity(&mut world, id, RemovalReason::Discarded);
     }
 
     /// `abortRespawnSequence`: forget the ritual, restore the spike crystals and activate the
@@ -782,12 +846,14 @@ impl ServerState {
         let Some(mut fight) = self.world.end_fight.take() else {
             return;
         };
-        self.crystal_destroyed(&mut fight, id, pos, uuid, player);
+        self.crystal_destroyed(&mut fight, id, pos, uuid, player, false);
         self.world.end_fight = Some(fight);
     }
 
     /// The fight's reaction to a destroyed crystal, shared by the direct call and the queued
-    /// [`EndFightEvent::CrystalDestroyed`] of the entity rules (an explosion).
+    /// [`EndFightEvent::CrystalDestroyed`] of the entity rules (an explosion). `dragon_told`
+    /// marks the queued events whose dragon part already ran inside the hurt, synchronously
+    /// as officially; the direct calls (a player's hit, `/kill`) tell the dragon here.
     fn crystal_destroyed(
         &mut self,
         fight: &mut EndFight,
@@ -795,12 +861,13 @@ impl ServerState {
         pos: Vec3,
         uuid: Uuid,
         player: Option<i32>,
+        dragon_told: bool,
     ) {
         if fight.state.respawn_stage.is_some() && fight.state.respawn_crystals.contains(&uuid) {
             self.abort_respawn(fight);
         } else {
             self.update_crystal_count(fight);
-            if let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) {
+            if !dragon_told && let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) {
                 let mut world = self.level_blocks();
                 ender_dragon::on_crystal_destroyed(&mut world, dragon, id, pos, player);
             }

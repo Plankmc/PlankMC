@@ -637,38 +637,62 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_none() || !cx.entity().is_some_and(|e| e.base.is_alive()) {
         return;
     }
-    let death_time = cx.mob().living.death_time;
+    roll_heal(cx, cx.mob().living.death_time);
+    // Snapshot the eating and carrying state before the grazing attempt: the
+    // refresh at the end still answers to the state as it was before this step.
+    let was_eating = state(cx.mob()).is_some_and(|camel| camel.eating);
+    let carrying_rider = !cx.base().passenger_ids.is_empty();
+    maybe_begin_eating(cx, was_eating, carrying_rider);
+    if advance_eating_counter(cx) || was_eating {
+        refresh(cx);
+    }
+}
+
+/// The heal roll: the draw always happens, and only a winning roll on a camel that
+/// is not dying heals it.
+fn roll_heal(cx: &mut MobCtx<'_>, death_time: i32) {
     if cx.e().next_int(900) == 0 && death_time == 0 {
         let id = cx.id;
         super::super::living::with_living(&mut *cx.world, id, |state, ctx| {
             crate::living::damage::heal(state, ctx, 1.0);
         });
     }
-    let eating = state(cx.mob()).is_some_and(|camel| camel.eating);
-    let carrying = !cx.base().passenger_ids.is_empty();
-    if !eating && !carrying && cx.e().next_int(300) == 0 {
-        let feet = cx.base().block_pos();
-        let below = plank_types::BlockPos::new(feet.x, feet.y - 1, feet.z);
-        let grass = plank_data::blocks::block_of_state(cx.world.state(below))
-            .is_some_and(|block| block.name == "minecraft:grass_block");
-        if grass && let Some(camel) = state_mut(cx.mob_mut()) {
-            camel.eating = true;
-        }
+}
+
+/// Starts eating when the camel is neither eating nor carrying anyone, its draw
+/// wins, and the block below its feet is grass. The draw is skipped entirely while
+/// eating or carrying.
+fn maybe_begin_eating(cx: &mut MobCtx<'_>, already_eating: bool, carrying_rider: bool) {
+    if already_eating || carrying_rider {
+        return;
     }
-    let mut changed = false;
-    if let Some(camel) = state_mut(cx.mob_mut())
-        && camel.eating
-    {
-        camel.eating_counter += 1;
-        if camel.eating_counter > 50 {
-            camel.eating_counter = 0;
-            camel.eating = false;
-        }
-        changed = true;
+    if cx.e().next_int(300) != 0 {
+        return;
     }
-    if changed || eating {
-        refresh(cx);
+    let feet = cx.base().block_pos();
+    let below = plank_types::BlockPos::new(feet.x, feet.y - 1, feet.z);
+    let grass = plank_data::blocks::block_of_state(cx.world.state(below))
+        .is_some_and(|block| block.name == "minecraft:grass_block");
+    if grass && let Some(camel) = state_mut(cx.mob_mut()) {
+        camel.eating = true;
     }
+}
+
+/// Advances an eating camel's counter, ending the meal past fifty ticks; reports
+/// whether the counter moved.
+fn advance_eating_counter(cx: &mut MobCtx<'_>) -> bool {
+    let Some(camel) = state_mut(cx.mob_mut()) else {
+        return false;
+    };
+    if !camel.eating {
+        return false;
+    }
+    camel.eating_counter += 1;
+    if camel.eating_counter > 50 {
+        camel.eating_counter = 0;
+        camel.eating = false;
+    }
+    true
 }
 
 /// `Camel.tick` after the living tick (and `AbstractHorse.tick`'s tail counter): the dash ends

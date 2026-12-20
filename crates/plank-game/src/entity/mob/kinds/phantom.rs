@@ -1045,14 +1045,20 @@ impl PhantomGoal {
         if *next_sweep_tick > 0 {
             return;
         }
+        Self::begin_swoop(cx, next_sweep_tick);
+    }
+
+    /// Turn from circling to swooping: mark the phase, set the anchor over the
+    /// target, draw the next wait and the swoop pitch, then sound the swoop.
+    fn begin_swoop(cx: &mut AiCx<'_, '_>, next_sweep_tick: &mut i32) {
         if let Some(fields) = phantom_of(cx.mob) {
             fields.phase = AttackPhase::Swoop;
         }
         set_anchor_above_target(cx);
         *next_sweep_tick = reduced_tick_delay((8 + cx.mob.e().next_int(4)) * 20);
-        let pitch = 0.95 + cx.mob.e().next_float() * 0.1;
+        let swoop_pitch = 0.95 + cx.mob.e().next_float() * 0.1;
         if let Some(sound) = sound_id("minecraft:entity.phantom.swoop") {
-            cx.mob.sound(sound, 10.0, pitch);
+            cx.mob.sound(sound, 10.0, swoop_pitch);
         }
     }
 
@@ -1166,20 +1172,20 @@ impl PhantomGoal {
         hover: &mut f32,
         bank: f32,
     ) {
-        let perch = cx.mob.base().block_pos();
+        let here = cx.mob.base().block_pos();
         let own_height = cx.mob.base().pos.y;
         let aimed = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
         if aimed < own_height {
-            let footing = BlockPos::new(perch.x, perch.y - 1, perch.z);
-            if !is_air(cx.mob.world.state(footing)) {
+            let below = BlockPos::new(here.x, here.y - 1, here.z);
+            if !is_air(cx.mob.world.state(below)) {
                 *hover = hover.max(1.0);
                 select_next(cx, sweep, radius, *hover, bank);
             }
         }
         let aimed = phantom_of(cx.mob).map_or(0.0, |fields| fields.move_target.y);
         if aimed > own_height {
-            let lintel = BlockPos::new(perch.x, perch.y + 1, perch.z);
-            if !is_air(cx.mob.world.state(lintel)) {
+            let above = BlockPos::new(here.x, here.y + 1, here.z);
+            if !is_air(cx.mob.world.state(above)) {
                 *hover = hover.min(-1.0);
                 select_next(cx, sweep, radius, *hover, bank);
             }

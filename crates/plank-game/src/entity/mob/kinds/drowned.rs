@@ -917,17 +917,13 @@ impl GoToBeach {
 
     fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         set_searching_for_land(cx.mob, false);
-        let target = self.block_pos;
-        cx.nav.move_to_pos(
-            cx.mob,
-            f64::from(target.x) + 0.5,
-            f64::from(target.y + 1),
-            f64::from(target.z) + 0.5,
-            1.0,
-        );
+        let BlockPos { x, y, z } = self.block_pos;
+        let above_beach = BlockPos::new(x, y + 1, z);
+        let beach_top = crate::entity::ai::brain::behaviors::bottom_center(above_beach);
+        cx.nav
+            .move_to_pos(cx.mob, beach_top.x, beach_top.y, beach_top.z, 1.0);
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200) + 1200;
-        self.max_stay_ticks = cx.mob.e().next_int(inner) + 1200;
+        self.max_stay_ticks = crate::entity::ai::goal::block::stay_ticks(cx.mob.e());
     }
 
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
@@ -964,6 +960,16 @@ pub struct SwimUp {
     pub stuck: bool,
 }
 
+/// One swim-up tick's verdict, before it is applied to the goal.
+enum UpwardStep {
+    /// Nothing to do this tick.
+    Rest,
+    /// The search found no step: the goal is stuck.
+    Stuck,
+    /// Swim to this point.
+    SwimTo(Vec3),
+}
+
 impl SwimUp {
     /// A fresh goal.
     pub const NEW: Self = Self { stuck: false };
@@ -988,24 +994,39 @@ impl SwimUp {
         dx * dx + dy * dy + dz * dz < 4.0
     }
 
+    /// Work out this tick's step up: rest while at the surface or while the
+    /// navigation still has work far away, stuck when the search finds nothing.
+    fn upward_step(cx: &mut AiCx<'_, '_>) -> UpwardStep {
+        let surface_y = f64::from(cx.mob.environment().sea_level - 1);
+        let feet = cx.mob.base().pos;
+        if feet.y >= surface_y {
+            return UpwardStep::Rest;
+        }
+        // The close test runs only when the navigation is not done.
+        if !cx.nav.is_done() && !Self::close_to_next_pos(cx) {
+            return UpwardStep::Rest;
+        }
+        let towards_surface = Vec3::new(feet.x, surface_y, feet.z);
+        match crate::entity::ai::random_pos::default_pos_towards(
+            cx.mob,
+            &*cx.nav,
+            4,
+            8,
+            towards_surface,
+            std::f64::consts::FRAC_PI_2,
+        ) {
+            Some(step) => UpwardStep::SwimTo(step),
+            None => UpwardStep::Stuck,
+        }
+    }
+
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let sea = cx.mob.environment().sea_level;
-        let pos = cx.mob.base().pos;
-        if pos.y < f64::from(sea - 1) && (cx.nav.is_done() || Self::close_to_next_pos(cx)) {
-            let towards = Vec3::new(pos.x, f64::from(sea - 1), pos.z);
-            let next = crate::entity::ai::random_pos::default_pos_towards(
-                cx.mob,
-                &*cx.nav,
-                4,
-                8,
-                towards,
-                std::f64::consts::FRAC_PI_2,
-            );
-            let Some(next) = next else {
-                self.stuck = true;
-                return;
-            };
-            cx.nav.move_to_pos(cx.mob, next.x, next.y, next.z, 1.0);
+        match Self::upward_step(cx) {
+            UpwardStep::Rest => {}
+            UpwardStep::Stuck => self.stuck = true,
+            UpwardStep::SwimTo(step) => {
+                cx.nav.move_to_pos(cx.mob, step.x, step.y, step.z, 1.0);
+            }
         }
     }
 }
