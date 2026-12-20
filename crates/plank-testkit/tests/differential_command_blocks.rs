@@ -595,6 +595,11 @@ async fn record_chats(lab: &mut Lab<'_>, who: &str, mark: usize) -> Result<Vec<S
             continue;
         };
         let text = mask_time(&render_english(&component));
+        // The harness's own tick-stepping announcements race the editor's answer for
+        // arrival order; they are not behaviour under test.
+        if text.starts_with("[Rcon:") {
+            continue;
+        }
         lab.out.push(format!("chat {who} = {text}"));
         rendered.push(text);
     }
