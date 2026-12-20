@@ -1387,3 +1387,51 @@ fn spin_attack_hits_player() {
     body.run(&mut world, spin_attack_tick);
     assert!(world.context().events.entities.take().is_empty());
 }
+
+/// `FishingRodItem.use`: a cast posts `item_interact_start` only when the rod's
+/// `use_effects.interact_vibrations` allows it.
+#[test]
+fn fishing_cast_vibration_follows_use_effects() {
+    use crate::world::game_event::GameEvent;
+
+    let mut world = world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    let mut rod = stack("minecraft:fishing_rod", 1);
+    use_in_air(
+        &mut world,
+        GameMode::Survival,
+        &mut rod,
+        ShooterMotion::default(),
+    );
+    assert!(
+        world
+            .take_game_events()
+            .iter()
+            .any(|post| post.event == GameEvent::ITEM_INTERACT_START)
+    );
+
+    let mut world = self::world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    let mut rod = stack("minecraft:fishing_rod", 1);
+    let mut effects = match rod.get(ComponentType::USE_EFFECTS) {
+        Some(ComponentValue::UseEffects(effects)) => (**effects).clone(),
+        other => panic!("{other:?}"),
+    };
+    effects.interact_vibrations = false;
+    rod.set(
+        ComponentType::USE_EFFECTS,
+        ComponentValue::UseEffects(std::sync::Arc::new(effects)),
+    );
+    use_in_air(
+        &mut world,
+        GameMode::Survival,
+        &mut rod,
+        ShooterMotion::default(),
+    );
+    assert!(
+        !world
+            .take_game_events()
+            .iter()
+            .any(|post| post.event == GameEvent::ITEM_INTERACT_START)
+    );
+}
