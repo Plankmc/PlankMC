@@ -39,7 +39,9 @@
 //! moves within its level like a command teleport; into another level it is copied the way
 //! vanilla's `restoreFrom` does (its saved form read back into a new record with a new id,
 //! keeping its portal cooldown and process; the copy carries no rider list, as vanilla
-//! ejects the riders before copying), removed from the old level as `CHANGED_DIMENSION`
+//! ejects the riders before copying, and a leash whose holder is loaded in the source
+//! drops its lead there first, as Paper does), removed from the old level as
+//! `CHANGED_DIMENSION`
 //! and added to the new one. Ender pearls cross every portal (M12 Q3); leaving the end
 //! through its portal needs a player owner that saw the credits (`ThrownEnderpearl.canTeleport`),
 //! and a pearl that travelled gets a portal ticket on its arrival block
@@ -947,6 +949,9 @@ impl ServerState {
         let copy = self
             .in_level(from, false, |state| {
                 let mut view = state.level_blocks();
+                // Paper drops the lead at the source when the holder is loaded there, so
+                // the copy arrives unleashed; an unresolved holder is kept on the copy.
+                plank_game::entity::mob::leash::drop_leash_at_dimension_change(&mut view, id);
                 let removed = remove_entity(&mut view, id, RemovalReason::ChangedDimension)?;
                 let saved = encode_copy(&removed)?;
                 let Decoded::Record(mut copy) = decode(&saved) else {

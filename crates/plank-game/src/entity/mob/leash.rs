@@ -328,13 +328,15 @@ fn queue_link(world: &mut dyn BlockWorld, id: i32, holder: Option<i32>) {
         });
 }
 
-/// The stored mob `id`'s leash data (a clone), `None` when it has none or is not a mob.
+/// The stored leash data of `id` (a clone): a mob's or a vehicle's, `None` when it has
+/// none or is neither.
 fn leash_of(world: &dyn BlockWorld, id: i32) -> Option<LeashData> {
     let entity = world.context_ref().entities.get(id)?;
-    let EntityKind::Mob(mob) = &entity.kind else {
-        return None;
-    };
-    mob.mob.leash.clone()
+    match &entity.kind {
+        EntityKind::Mob(mob) => mob.mob.leash.clone(),
+        EntityKind::Vehicle(vehicle) => vehicle.leash.clone(),
+        _ => None,
+    }
 }
 
 /// Whether the mob `id`'s leash holder was resolved since its data was read.
@@ -355,13 +357,15 @@ fn mark_resolved(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// Stores the mob `id`'s leash data (`None` clears it).
+/// Stores the leash data of `id` (`None` clears it): a mob's or a vehicle's.
 fn store_leash(world: &mut dyn BlockWorld, id: i32, data: Option<LeashData>) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
-    if let EntityKind::Mob(mob) = &mut entity.kind {
-        mob.mob.leash = data;
+    match &mut entity.kind {
+        EntityKind::Mob(mob) => mob.mob.leash = data,
+        EntityKind::Vehicle(vehicle) => vehicle.leash = data,
+        _ => {}
     }
 }
 
@@ -683,6 +687,20 @@ fn player_ref_of_uuid(world: &dyn BlockWorld, uuid: u128) -> Option<PlayerRef> {
         })
 }
 
+/// Paper's `dropLeash` before a cross-dimension copy: when the holder resolves in this
+/// level, the lead drops at the entity here and the link clears, so the copy arrives
+/// unleashed; an unresolved holder is kept on the copy (the destination resolves it, or
+/// the tick timeout drops it). Returns whether a lead dropped.
+pub fn drop_leash_at_dimension_change(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let Some(holder) = leash_of(world, id).and_then(|data| data.holder()) else {
+        return false;
+    };
+    if resolve_holder(world.as_dyn(), holder).is_none() {
+        return false;
+    }
+    drop_leash(world, id, true, UnleashReason::Unknown)
+}
+
 /// `removeLeash` of a mob that leaves the level: its own leash clears without a lead drop and
 /// its holder is notified (a knot with nothing left is discarded).
 pub fn leashed_removed(world: &mut dyn BlockWorld, id: i32) {
@@ -830,7 +848,18 @@ pub fn tick(
     }
 
     let Some(mut view) = resolve_holder(world.as_dyn(), holder) else {
-        // Identity kept while the holder is unloaded (the M11d ruling); nothing to do.
+        // Identity kept while the holder is unloaded; once the mob's tick count passes 100
+        // the saved link times out (vanilla's `restoreLeashFromSave`): the lead drops here
+        // and the link clears.
+        let timed_out = !holder_resolved(world.as_dyn(), id)
+            && world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| entity.base.tick_count > 100);
+        if timed_out {
+            drop_leash(world, id, true, UnleashReason::HolderGone);
+        }
         return;
     };
     // A player's yaw is not in the level facts; the port knows it.
@@ -1766,6 +1795,35 @@ mod tests {
 
         world.step(1);
         assert!(leash_of(&world, mob).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    /// A holder that cannot be resolved: the leash identity is kept while the mob's tick
+    /// count is at most 100, and the lead drops (and the link clears) once it passes 100.
+    #[test]
+    fn an_unresolved_holder_times_out_after_100_ticks() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        // The saved form of the link (unresolved, as read from disk): a runtime attachment
+        // is resolved and never times out.
+        let saved = plank_nbt::Tag::Compound(
+            plank_nbt::Compound::new().with("UUID", crate::entity::item::uuid_tag(42)),
+        );
+        store_leash(&mut world, mob, Some(LeashData::from_tag(&saved)));
+        world
+            .context()
+            .entities
+            .get_mut(mob)
+            .unwrap()
+            .base
+            .tick_count = 0;
+
+        world.step(100);
+        assert!(leash_of(&world, mob).is_some(), "kept through tick 100");
+        assert_eq!(dropped_leads(&world), 0);
+        world.step(1);
+        assert!(leash_of(&world, mob).is_none(), "dropped past tick 100");
         assert_eq!(dropped_leads(&world), 1);
     }
 

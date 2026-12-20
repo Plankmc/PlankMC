@@ -34,6 +34,78 @@ fn put_portal(state: &mut ServerState, level: LevelId, corner: BlockPos) {
     });
 }
 
+/// A cow compound at the portal spot (5, −59.5, 4.5), leashed to `holder`.
+fn leashed_cow(holder: u128, own: u128) -> plank_nbt::Compound {
+    use plank_nbt::{Compound, Tag};
+
+    Compound::new()
+        .with("id", "minecraft:cow")
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(5.0), Tag::Double(-59.5), Tag::Double(4.5)]),
+        )
+        .with("UUID", plank_game::entity::item::uuid_tag(own))
+        .with(
+            "leash",
+            Compound::new().with("UUID", plank_game::entity::item::uuid_tag(holder)),
+        )
+}
+
+fn add_leashed_cow(state: &mut ServerState, compound: &plank_nbt::Compound) -> i32 {
+    use plank_game::entity::nbt::{Decoded, decode};
+
+    let Decoded::Record(record) = decode(compound) else {
+        panic!("a cow decodes");
+    };
+    let mut added = Vec::new();
+    state
+        .add_with_passengers(*record, None, &mut added)
+        .expect("the cow is added")
+}
+
+/// The leash holders of the cows of `level`, `None` for an unleashed cow.
+fn cows_with_leash(
+    state: &mut ServerState,
+    level: LevelId,
+) -> Vec<Option<plank_game::entity::leash::Holder>> {
+    use plank_game::entity::leash::LeashData;
+    use plank_game::entity::{EntityKind, types};
+
+    state
+        .in_level(level, false, |state| {
+            let cow_type = types::type_id("minecraft:cow").unwrap();
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|e| e.base.type_id == cow_type)
+                .map(|e| match &e.kind {
+                    EntityKind::Mob(mob) => mob.mob.leash.as_ref().and_then(LeashData::holder),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn items_in(state: &mut ServerState, level: LevelId) -> usize {
+    use plank_game::entity::types;
+
+    state
+        .in_level(level, false, |state| {
+            let item_type = types::type_id("minecraft:item").unwrap();
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|e| e.base.type_id == item_type)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// Alex in the overworld at (0.5, −60, 0.5) with the default nether portal delay at 0.
 fn alex_in_overworld(
     others: &[LevelId],
@@ -622,6 +694,62 @@ fn a_vehicle_crossing_a_portal_carries_no_rider_list() {
     assert!(
         saved_passengers.is_none(),
         "the saved copy has no Passengers: {saved_passengers:?}"
+    );
+}
+
+/// A leashed cow crossing a nether portal: when its holder is loaded in the source level
+/// (Alex), the lead drops there and the cow arrives unleashed; when the holder cannot be
+/// resolved, no lead drops and the copy keeps the link.
+#[test]
+fn a_leashed_cow_drops_its_lead_at_the_source_portal() {
+    use plank_game::entity::leash::Holder;
+    use plank_game::fire::portal::process::PortalKind;
+
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    // Alex is loaded in the source level holding the cow: the lead drops at the portal.
+    let cow1 = add_leashed_cow(
+        &mut state,
+        &leashed_cow(uuid_of("Alex").as_u128(), 0x1111_1111_1111_1111),
+    );
+    state.entity_portal(cow1, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if cows_with_leash(&mut state, LevelId::NETHER).len() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        cows_with_leash(&mut state, LevelId::NETHER),
+        [None],
+        "the cow arrives unleashed"
+    );
+    assert_eq!(
+        items_in(&mut state, LevelId::OVERWORLD),
+        1,
+        "the lead dropped in the source"
+    );
+    // An unresolved holder: no lead drops and the copy keeps the link. (The dropped lead
+    // itself stands in the portal and crosses behind the second cow: one lead anywhere.)
+    let stray = 0x7777_7777_7777_7777;
+    let cow2 = add_leashed_cow(&mut state, &leashed_cow(stray, 0x2222_2222_2222_2222));
+    state.entity_portal(cow2, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if cows_with_leash(&mut state, LevelId::NETHER).len() == 2 {
+            break;
+        }
+    }
+    let leashes = cows_with_leash(&mut state, LevelId::NETHER);
+    assert_eq!(leashes.len(), 2, "both cows arrived");
+    assert!(
+        leashes.contains(&Some(Holder::Entity(stray))),
+        "the unresolved link was kept: {leashes:?}"
+    );
+    assert_eq!(
+        items_in(&mut state, LevelId::OVERWORLD) + items_in(&mut state, LevelId::NETHER),
+        1,
+        "no second lead dropped"
     );
 }
 
