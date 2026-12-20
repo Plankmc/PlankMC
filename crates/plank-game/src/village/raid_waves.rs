@@ -365,12 +365,12 @@ impl<'a, F: RaiderFactory> RaidWaveHost<'a, F> {
     fn build_group(
         &mut self,
         difficulty: i32,
+        group_count: i32,
         wave: i32,
         pos: BlockPos,
         bonus: bool,
         random: &mut dyn RandomSource,
     ) -> SpawnedGroup {
-        let group_count = num_groups(difficulty);
         let mut group = SpawnedGroup::default();
         let mut leader_set = false;
         for kind in RaiderKind::ALL {
@@ -435,18 +435,29 @@ impl<F: RaiderFactory> RaidHost for RaidWaveHost<'_, F> {
 
     #[allow(
         clippy::needless_pass_by_value,
-        reason = "the trait's hand-over of the raid random"
+        clippy::too_many_arguments,
+        reason = "the trait's hand-over of the raid random, with its saved group count"
     )]
     fn spawn_group(
         &mut self,
         world: &dyn RaidWorld,
         _raid: i32,
+        group_count: i32,
         wave: i32,
         pos: BlockPos,
         bonus: bool,
         random: &mut dyn RandomSource,
     ) -> SpawnedGroup {
-        self.build_group(world.difficulty(), wave, pos, bonus, &mut *random)
+        // The bonus wave's table column is the raid's saved group count
+        // (`Raid.getDefaultNumSpawns`); only the bonus draws read the current difficulty.
+        self.build_group(
+            world.difficulty(),
+            group_count,
+            wave,
+            pos,
+            bonus,
+            &mut *random,
+        )
     }
 
     fn play_sound(&mut self, raid: i32, pos: BlockPos, random: &mut dyn RandomSource) {

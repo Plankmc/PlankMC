@@ -537,6 +537,44 @@ pub(crate) const fn tracking_range(class: TrackingClass) -> Option<i32> {
     }
 }
 
+/// `ChunkMap.TrackedEntity.getEffectiveRange` (Paper applies Spigot's range to each
+/// passenger too): the largest tracking range of the entity `id` and all its indirect
+/// passengers, so a vehicle stays visible as long as its farthest-ranging rider does (a
+/// ridden boat or minecart at a player's 128 blocks, a mounted animal at 96).
+fn effective_range(
+    id: i32,
+    store: &EntityStore,
+    players: &FxHashMap<plank_ports::ConnectionId, Player>,
+) -> i32 {
+    let Some(entity) = store.get(id) else {
+        return 0;
+    };
+    let mut effective = type_info(entity.base.type_id)
+        .and_then(|info| tracking_range(info.tracking))
+        .unwrap_or(0);
+    let mut visited = FxHashSet::default();
+    let mut stack = entity.base.passenger_ids.clone();
+    while let Some(pid) = stack.pop() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        if players.values().any(|p| p.entity_id() == pid) {
+            effective = effective.max(tracking_range(TrackingClass::Player).unwrap_or(128));
+            continue;
+        }
+        let Some(passenger) = store.get(pid) else {
+            continue;
+        };
+        if let Some(range) =
+            type_info(passenger.base.type_id).and_then(|info| tracking_range(info.tracking))
+        {
+            effective = effective.max(range);
+        }
+        stack.extend(passenger.base.passenger_ids.iter().copied());
+    }
+    effective
+}
+
 /// `Direction.from2DDataValue(v).get3DDataValue()` (south, west, north, east).
 fn direction_2d_to_3d(value: i32) -> i32 {
     match value.rem_euclid(4) {
@@ -621,6 +659,18 @@ fn generic_view(entity: &Entity, range: i32) -> EntityView {
         is_item: false,
         pairing: Pairing::default(),
     }
+}
+
+/// The leash knot entity hanging at `pos` in `store`, for a pairing's leash link.
+fn leash_knot_id(store: &plank_game::entity::store::EntityStore, pos: BlockPos) -> Option<i32> {
+    store
+        .iter()
+        .find(|entity| {
+            matches!(&entity.kind, EntityKind::Static(stored)
+                if stored.kind() == Some(plank_game::entity::static_entity::StaticKind::LeashKnot)
+                    && stored.block_pos() == Some(pos))
+        })
+        .map(Entity::id)
 }
 
 /// The tracker view and extras of a record (D8, D12), `None` for a type that is never
@@ -820,12 +870,17 @@ impl ServerState {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;
             }
+            // Tracking review 3: the visibility range reaches over the passengers.
+            let range = effective_range(id, &self.block_changes.context.entities, &self.players);
             let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
                 continue;
             };
-            let Some((view, mut extras)) = tracked(entity) else {
+            let Some((mut view, mut extras)) = tracked(entity) else {
                 continue;
             };
+            if range > view.range {
+                view.range = range;
+            }
             // The base's dirty values and the effects' (one packet, in index order, like
             // Paper's `sendDirtyEntityData`).
             let mut dirty = mob_view::take_effect_data(entity);
@@ -838,8 +893,8 @@ impl ServerState {
             }
             dirty.sort_by_key(|item| item.index);
             extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
-            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for every
-            // player of the level (`MapItemSavedData.tickCarriedBy` with the frame).
+            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for the
+            // players tracking the frame (`MapItemSavedData.tickCarriedBy` with the frame).
             if self.tracking.frame_map_due(id)
                 && let EntityKind::Static(stored) = &entity.kind
                 && stored
@@ -874,13 +929,23 @@ impl ServerState {
                     .find(|e| e.base.uuid == uuid && e.base.is_alive())
                     .map(Entity::id)
             };
+            let knot_of = |pos: BlockPos| leash_knot_id(&self.block_changes.context.entities, pos);
             if self.entities.store_tracked.insert(id) {
-                self.tracking
-                    .add_entity_with(&view, &extras, &mut self.players, &owner_of);
+                self.tracking.add_entity_with(
+                    &view,
+                    &extras,
+                    &mut self.players,
+                    &owner_of,
+                    &knot_of,
+                );
             }
-            let updated =
-                self.tracking
-                    .tick_entity_with(&view, &extras, &mut self.players, &owner_of);
+            let updated = self.tracking.tick_entity_with(
+                &view,
+                &extras,
+                &mut self.players,
+                &owner_of,
+                &knot_of,
+            );
             if !updated
                 && let Some((_, names)) = dirty_attributes
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)
@@ -888,14 +953,11 @@ impl ServerState {
                 mob_view::keep_dirty_attributes(entity, &names);
             }
         }
-        if !frame_map_ticks.is_empty() {
-            let mut connections: Vec<plank_ports::ConnectionId> =
-                self.players.keys().copied().collect();
-            connections.sort_unstable();
-            for (stack, pos, rotation, entity_id) in frame_map_ticks {
-                for connection in &connections {
-                    self.map_ticked_in_frame(*connection, &stack, pos, rotation, entity_id);
-                }
+        // Paper: a framed map ticks for the frame's tracked players only (a frame nobody
+        // tracks ticks for nobody); tracking review 8.
+        for (stack, pos, rotation, entity_id) in frame_map_ticks {
+            for connection in self.tracking.frame_viewers(entity_id) {
+                self.map_ticked_in_frame(connection, &stack, pos, rotation, entity_id);
             }
         }
     }
@@ -1231,9 +1293,13 @@ impl ServerState {
         if !store.visibility(id).is_some_and(Visibility::is_loaded) {
             return;
         }
-        let Some((view, extras)) = store.get(id).and_then(tracked) else {
+        let Some((mut view, extras)) = store.get(id).and_then(tracked) else {
             return;
         };
+        let range = effective_range(id, store, &self.players);
+        if range > view.range {
+            view.range = range;
+        }
         // The `add_entity` data of a projectile: its owner's id, any stored entity.
         let owner_of = |uuid: u128| {
             store
@@ -1241,9 +1307,10 @@ impl ServerState {
                 .find(|e| e.base.uuid == uuid && e.base.is_alive())
                 .map(Entity::id)
         };
+        let knot_of = |pos: BlockPos| leash_knot_id(store, pos);
         if self.entities.store_tracked.insert(id) {
             self.tracking
-                .add_entity_with(&view, &extras, &mut self.players, &owner_of);
+                .add_entity_with(&view, &extras, &mut self.players, &owner_of, &knot_of);
         }
     }
 
@@ -1746,6 +1813,8 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_leash;
 #[cfg(test)]
 mod tests_m10;
 #[cfg(test)]

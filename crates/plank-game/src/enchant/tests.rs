@@ -519,6 +519,104 @@ fn bane_of_arthropods_slows_its_victim() {
     );
 }
 
+/// Channeling's `summon_entity` and `play_sound` run inside the streaming loop when the
+/// level is lent: the bolt is spawned on the victim and the thunder queued; with no level
+/// lent nothing is summoned.
+#[test]
+fn channeling_summon_and_thunder_apply_inside_the_streaming_loop() {
+    use crate::entity::projectile::Projectile;
+    use crate::entity::{Entity, EntityBase, EntityKind, add_fresh_entity};
+    use crate::world::events::WorldEvent;
+
+    let mut world = MemoryWorld::new();
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    world.context().environment.thundering = true;
+    world.set_sky_light(BlockPos::new(0, 64, 0), 15);
+    world.add_player(crate::world::PlayerFacts::standing(
+        500,
+        Vec3::new(-8.5, 64.0, 0.5),
+    ));
+    // The direct attacker: a thrown trident in the store.
+    let type_id = crate::entity::types::type_id("minecraft:trident").unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let trident_id = world.context().entity_ids.next();
+    add_fresh_entity(
+        &mut world,
+        Entity {
+            base: EntityBase::new(
+                trident_id,
+                0x7000,
+                type_id,
+                Vec3::new(1.5, 64.0, 0.5),
+                info.width,
+                info.height,
+            ),
+            kind: EntityKind::Projectile(Box::new(
+                Projectile::for_type("minecraft:trident").unwrap(),
+            )),
+        },
+    );
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    let victim = facts_from_world(world.as_dyn(), EntityRef::Stored(cow)).unwrap();
+    let direct = facts_from_world(world.as_dyn(), EntityRef::Stored(trident_id)).unwrap();
+    let source = DamageSource {
+        kind: "minecraft:trident".to_owned(),
+        direct: Some(EntityRef::Stored(trident_id)),
+        causing: Some(EntityRef::Player(500)),
+        position: None,
+    };
+    let weapon = tool("minecraft:trident", &[("minecraft:channeling", 1)]);
+    let mut level = JavaRandom::new(1);
+    let mut entity = JavaRandom::new(2);
+    let bolts = |world: &MemoryWorld| {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Lightning(_)))
+            .count()
+    };
+    let thunder = crate::entity::mob::sounds::sound_id("minecraft:item.trident.thunder").unwrap();
+    let thunders = |world: &mut MemoryWorld| {
+        world
+            .context()
+            .events
+            .drain()
+            .filter(|event| matches!(event, WorldEvent::Sound { sound, .. } if *sound == thunder))
+            .count()
+    };
+    // With no level lent, the effects needing one cannot apply.
+    post_attack_streaming(
+        &weapon,
+        &[],
+        Some(&victim),
+        Some(&direct),
+        &source,
+        &mut SourceRandom(&mut level),
+        None,
+        &mut entity,
+        &mut |_: PostAttackEffect, _: &mut JavaRandom, _: &mut Option<&mut dyn BlockWorld>| {},
+    );
+    assert_eq!(bolts(&world), 0, "no bolt without a level");
+    assert_eq!(thunders(&mut world), 0, "no thunder without a level");
+
+    // The level lent: the bolt on the victim and the thunder, inside the loop.
+    post_attack_streaming(
+        &weapon,
+        &[],
+        Some(&victim),
+        Some(&direct),
+        &source,
+        &mut SourceRandom(&mut level),
+        Some(&mut world),
+        &mut entity,
+        &mut |_: PostAttackEffect, _: &mut JavaRandom, _: &mut Option<&mut dyn BlockWorld>| {},
+    );
+    assert_eq!(bolts(&world), 1, "the bolt");
+    assert_eq!(thunders(&mut world), 1, "the thunder sound");
+}
+
 /// The pre-engine Unbreaking of `durability.rs`, as the reference rates.
 fn reference_unbreaking(stack: &ItemStack, amount: i32, random: &mut dyn RandomSource) -> i32 {
     let id = plank_items::registry::id_of("minecraft:enchantment", "minecraft:unbreaking").unwrap();
@@ -903,6 +1001,36 @@ fn soul_speed_spawns_soul_particles() {
     assert!(super::effects::EntityEffect::decode(&bad).is_err());
 }
 
+/// `MovementPredicate.matches(Entity, …)` scales the known movement by 20 (blocks per
+/// second) before the speed checks: Soul Speed's `horizontal_speed min 1e-5` passes
+/// at 6e-7 blocks per tick (1.2e-5 per second) and fails at 4e-7 (8e-6 per second).
+#[test]
+fn movement_predicate_scales_by_twenty() {
+    let mut world = MemoryWorld::new();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(BlockPos::new(x, 63, z), state("minecraft:soul_sand"));
+        }
+    }
+    let boots = equipment(vec![(
+        EquipmentSlot::Feet,
+        tool("minecraft:diamond_boots", &[("soul_speed", 3)]),
+    )]);
+    let mut run = |per_tick: f64| {
+        let mut facts = walker(true, Vec3::new(0.5, 63.875, 0.5));
+        facts.known_movement = Vec3::new(per_tick, 0.0, 0.0);
+        facts.tick_count = 5;
+        let mut random = JavaRandom::new(53);
+        let mut level = JavaRandom::new(54);
+        super::location::run_tick_effects(&mut world, &facts, &boots, &mut level, &mut random)
+            .iter()
+            .filter(|outcome| matches!(outcome, EnchantOutcome::Particles { .. }))
+            .count()
+    };
+    assert_eq!(run(6.0e-7), 1, "1.2e-5 per second clears the 1e-5 minimum");
+    assert_eq!(run(4.0e-7), 0, "8e-6 per second stays below it");
+}
+
 /// `replace_block` and `set_block_properties` (`EnchantmentEntityEffect.apply`): the
 /// block at the affected position plus the offset is replaced when the predicate passes
 /// (then the trigger game event is emitted at the block centre by the entity), and a
@@ -1206,4 +1334,51 @@ fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
         assert!(run(Some("minecraft:cow"), true), "a mob, griefing on");
         assert!(run(None, false), "an armor stand is not a Mob");
     });
+}
+
+/// `EnchantmentHelper.processEquipmentDropChance`: the victim's equipment runs first
+/// (its `enchanted: victim` effects), then the attacker's, and only effects whose
+/// `affected` is the victim apply. With synthetic effects: victim multiply x2, then
+/// attacker add 0.03, on a 0.085 base: 0.085 x 2 + 0.03 = 0.20; the victim-side
+/// multiply aimed at the attacker is ignored.
+#[test]
+fn equipment_drop_chance_victim_first_and_affected_victim_only() {
+    fn synthetic(id: u32, drops: &str) -> super::registry::Enchantment {
+        let json = format!(
+            r#"{{"max_level":1,"slots":["any"],"supported_items":"minecraft:stick","effects":{{"minecraft:equipment_drops":[{drops}]}}}}"#
+        );
+        super::registry::Enchantment::decode(id, "minecraft:test", &json).unwrap()
+    }
+    let victim_times_two = synthetic(
+        900,
+        r#"{"enchanted":"victim","affected":"victim","effect":{"type":"minecraft:multiply","factor":2.0}}"#,
+    );
+    let victim_wrong_target = synthetic(
+        901,
+        r#"{"enchanted":"victim","affected":"attacker","effect":{"type":"minecraft:multiply","factor":10.0}}"#,
+    );
+    let attacker_add = synthetic(
+        902,
+        r#"{"enchanted":"attacker","affected":"victim","effect":{"type":"minecraft:add","value":0.03}}"#,
+    );
+    let victim_items = vec![
+        (EquipmentSlot::Chest, &victim_times_two, 1),
+        (EquipmentSlot::Legs, &victim_wrong_target, 1),
+    ];
+    let attacker_items = vec![(EquipmentSlot::Mainhand, &attacker_add, 1)];
+    let victim = EntityFacts::of_ref(EntityRef::Player(2));
+    let attacker = EntityFacts::of_ref(EntityRef::Player(1));
+    let source = melee();
+    let mut random = JavaRandom::new(0);
+    let chance = equipment_drop_chance_from(
+        0.085,
+        &victim_items,
+        Some(&attacker_items),
+        &victim,
+        Some(&attacker),
+        Some(&attacker),
+        &source,
+        &mut random,
+    );
+    assert!((chance - 0.20).abs() < 1e-6, "{chance}");
 }

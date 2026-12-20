@@ -20,10 +20,12 @@ use uuid::Uuid;
 
 use plank_game::entity::vehicle::Vehicle;
 use plank_game::entity::{Entity, EntityKind};
+use plank_protocol::packets::play::SetPassengers;
+use plank_protocol::types::VarInt;
 
 use super::super::tracking::{EntityView, Pairing};
 use super::static_view::wire_value;
-use super::{tracking_range, type_info};
+use super::{encode, tracking_range, type_info};
 
 /// The tracker view of a vehicle record.
 pub(super) fn view(entity: &Entity) -> Option<EntityView> {
@@ -58,6 +60,31 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
     // M11d MC/BT: the passenger diff (a mounted player or mob) is sent like a mob's.
     view.pairing.passengers.clone_from(&base.passenger_ids);
     view.pairing.vehicle = base.vehicle;
+    // Tracking review 2: the pairing also carries `set_passengers`, of the vehicle itself
+    // and of the vehicle it rides (a viewer that starts tracking it now must see the links
+    // inside the bundle, before any diff runs).
+    if !base.passenger_ids.is_empty()
+        && let Some(packet) = encode(&SetPassengers {
+            vehicle: VarInt(base.id),
+            passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
+        })
+    {
+        view.pairing.packets.push(packet);
+    }
+    if let Some(vehicle) = base.vehicle
+        && let Some(packet) = encode(&SetPassengers {
+            vehicle: VarInt(vehicle),
+            passengers: vec![VarInt(base.id)],
+        })
+    {
+        view.pairing.packets.push(packet);
+    }
+    // Tracking review 1: a leashed vehicle (a boat in 26.x) pairs with its leash link too;
+    // the tracker resolves the holder to its entity id at pairing time.
+    view.pairing.leash_holder = vehicle
+        .leash
+        .as_ref()
+        .and_then(plank_game::entity::leash::LeashData::holder);
     Some(view)
 }
 

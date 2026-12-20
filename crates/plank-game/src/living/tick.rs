@@ -30,8 +30,8 @@ use crate::attribute::{AttributeModifier, Operation};
 use crate::enchant::EQUIPMENT_ORDER;
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::location::{
-    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed, run_tick_effects,
-    with_level_random,
+    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed,
+    run_location_changed_slot, run_tick_effects, stop_location_based_effects, with_level_random,
 };
 use crate::entity::EntityRef;
 use crate::entity::physics::fluid;
@@ -105,6 +105,10 @@ pub struct PlayerBody {
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
     pub last_block: Option<BlockPos>,
+    /// The equipment stacks of the last `detectEquipmentUpdates` (`lastEquipmentItems`
+    /// beside `lastArmorItemStacks`/`lastHandItemStacks`), in [`EQUIPMENT_ORDER`]: a slot
+    /// whose stack differs stops its old location effects and runs the new stack's at once.
+    pub applied_equipment: Vec<ItemStack>,
 }
 
 impl Default for PlayerBody {
@@ -132,6 +136,7 @@ impl PlayerBody {
             extinguish_sound_cooldown: 0,
             location: LocationEffectState::default(),
             last_block: None,
+            applied_equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         }
     }
 }
@@ -272,6 +277,9 @@ pub enum TickStep {
     Cooldowns,
     /// The item-use update (`updatingUsingItem`, D29).
     UseItem,
+    /// `detectEquipmentUpdates`: changed slots stop their old location-based effects and
+    /// run the new stack's at once (`collectEquipmentChanges`).
+    EquipmentChanges,
     /// `FoodData.tick` (D28).
     Food,
 }
@@ -334,6 +342,8 @@ pub fn player_tick(
 
     report.steps.push(TickStep::UseItem);
     crate::inventory::use_state::updating_using_item(state, ctx);
+    report.steps.push(TickStep::EquipmentChanges);
+    detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
 
@@ -362,6 +372,7 @@ pub fn player_tick(
 /// The living base tick: the enchantments' `tick` effects, `Entity.baseTick` (powder-snow
 /// memory, burning, lava, the void), then `LivingEntity.baseTick` (suffocation, air, the
 /// location-changed hook, hurt time, `tickDeath`).
+#[allow(clippy::too_many_lines, reason = "the base tick in vanilla's order")]
 fn base_tick(
     state: &mut LivingState,
     body: &mut PlayerBody,
@@ -372,7 +383,16 @@ fn base_tick(
 ) {
     let id = ctx.entity_id();
     report.steps.push(TickStep::EnchantTick);
-    if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+    let known_movement = ctx.known_movement();
+    if let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) {
         let outcomes = with_entity_random(ctx.world(), |world, random| {
             with_level_random(world, |world, level_random| {
                 run_tick_effects(world, &facts, equipment, level_random, random)
@@ -431,7 +451,16 @@ fn base_tick(
     if !state.is_dead_or_dying() && body.last_block != Some(block) {
         body.last_block = Some(block);
         report.steps.push(TickStep::LocationChanged);
-        if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+        let known_movement = ctx.known_movement();
+        if let Some(facts) = enchant_facts(
+            ctx.world(),
+            id,
+            state,
+            body,
+            input,
+            equipment,
+            known_movement,
+        ) {
             let mut location = std::mem::take(&mut body.location);
             let outcomes = with_entity_random(ctx.world(), |world, random| {
                 with_level_random(world, |world, level_random| {
@@ -1049,7 +1078,118 @@ fn apply_outcomes(
     }
 }
 
-/// The enchantment facts of the player: the world's facts with the body's values.
+/// `LivingEntity.detectEquipmentUpdates`' location part (`collectEquipmentChanges`): every
+/// slot whose stack differs from the one last applied stops the old stack's active
+/// location-based effects (their modifiers leave), and a new non-empty, unbroken stack
+/// runs its location effects at once. The item's own attribute modifiers are swapped by
+/// the application's equipment update; these outcomes carry only the location effects'.
+fn detect_equipment_changes(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+    report: &mut TickReport,
+) {
+    if body.applied_equipment.len() != equipment.len() {
+        body.applied_equipment
+            .resize(equipment.len(), ItemStack::EMPTY);
+    }
+    let changed: Vec<usize> = (0..equipment.len())
+        .filter(|&i| equipment[i] != body.applied_equipment[i])
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let id = ctx.entity_id();
+    let known_movement = ctx.known_movement();
+    let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) else {
+        return;
+    };
+    for index in changed {
+        let slot = EQUIPMENT_ORDER[index];
+        let old = body.applied_equipment[index].clone();
+        if !old.is_empty() {
+            let stopped = stop_location_based_effects(slot, &old, &mut body.location);
+            apply_outcomes(state, ctx, stopped, report);
+        }
+        let new = &equipment[index];
+        if !new.is_empty() && !crate::attribute::equipment::is_broken(new) {
+            let mut location = std::mem::take(&mut body.location);
+            let outcomes = with_entity_random(ctx.world(), |world, random| {
+                with_level_random(world, |world, level_random| {
+                    run_location_changed_slot(
+                        world,
+                        &facts,
+                        slot,
+                        equipment,
+                        &mut location,
+                        level_random,
+                        random,
+                    )
+                })
+            });
+            body.location = location;
+            apply_outcomes(state, ctx, outcomes, report);
+        }
+        body.applied_equipment[index] = equipment[index].clone();
+    }
+}
+
+/// `LivingEntity.checkFallDamage`'s `onChangedBlock` for a player landing: the
+/// location-based enchantment effects rerun in the landing block, even when the
+/// player never left it. Returns the item damage the effects asked for (the caller
+/// wears the equipment, as after a tick).
+pub fn landing_location_effects(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> Vec<(EquipmentSlot, i32)> {
+    let known_movement = ctx.known_movement();
+    let id = ctx.entity_id();
+    let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) else {
+        return Vec::new();
+    };
+    let mut location = std::mem::take(&mut body.location);
+    let outcomes = with_entity_random(ctx.world(), |world, random| {
+        with_level_random(world, |world, level_random| {
+            run_location_changed(
+                world,
+                &facts,
+                equipment,
+                &mut location,
+                level_random,
+                random,
+            )
+        })
+    });
+    body.location = location;
+    let mut report = TickReport::default();
+    apply_outcomes(state, ctx, outcomes, &mut report);
+    report.item_damage
+}
+
+/// The enchantment facts of the player: the world's facts with the body's values and
+/// the known movement the context carries (`getKnownMovement`: a player's last
+/// accepted move delta, which Soul Speed's tick effects read).
 fn enchant_facts(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -1057,8 +1197,10 @@ fn enchant_facts(
     body: &PlayerBody,
     input: &TickInput,
     equipment: &[ItemStack],
+    known_movement: Vec3,
 ) -> Option<EntityFacts> {
     let mut facts = facts_from_world(world.as_dyn(), EntityRef::Player(id))?;
+    facts.known_movement = known_movement;
     facts.pos = input.feet;
     facts.on_fire = is_on_fire(state);
     facts.in_water = input.in_water;

@@ -261,10 +261,14 @@ impl ServerState {
             .players
             .get(&connection)
             .is_some_and(Player::shift_key_down);
-        let outcome = self.with_player_living(connection, &facts, |state, _body, ctx| {
+        let outcome = self.with_player_living(connection, &facts, |state, body, ctx| {
+            let equipment: Vec<plank_items::ItemStack> = plank_game::enchant::EQUIPMENT_ORDER
+                .iter()
+                .map(|slot| ctx.equipment(*slot).clone())
+                .collect();
             let world = ctx.world();
             if !world.is_loaded(tick::block_containing(own.feet)) {
-                return None;
+                return (None, Vec::new());
             }
             let heights = fluid::update_fluid_state(world, EntityRef::Player(entity_id));
             let in_water = heights.in_water;
@@ -290,10 +294,24 @@ impl ServerState {
             ) {
                 FallCheck::Falling(distance) => {
                     state.fall_distance = distance;
-                    None
+                    (None, Vec::new())
                 }
                 FallCheck::Landed(distance) => {
                     state.fall_distance = distance;
+                    // `LivingEntity.checkFallDamage`'s first step: the location-based
+                    // enchantment effects rerun on the landing, even in the same block.
+                    let mut landing_input = tick::TickInput::standing(own.feet);
+                    landing_input.eyes = own.eyes;
+                    landing_input.bounding_box = own.bounding_box;
+                    landing_input.game_mode = own.game_mode;
+                    let item_damage = tick::landing_location_effects(
+                        state,
+                        body,
+                        ctx,
+                        &landing_input,
+                        &equipment,
+                    );
+                    let world = ctx.world();
                     let below = [
                         own.bounding_box[0],
                         own.bounding_box[1] - 1.0E-6,
@@ -353,17 +371,20 @@ impl ServerState {
                     // with the rider fall.
                     let _ = tick::cause_player_fall(state, ctx, &mut fall, own.feet.y);
                     state.fall_distance = 0.0;
-                    dust
+                    (dust, item_damage)
                 }
             }
         });
-        let Some((dust, events)) = outcome else {
+        let Some(((dust, item_damage), events)) = outcome else {
             return;
         };
         if let Some(dust) = dust {
             self.send_level_particles(&dust);
         }
         self.apply_living_events(connection, events);
+        for (slot, amount) in item_damage {
+            self.damage_equipment(connection, slot, amount);
+        }
     }
 
     /// `ServerLevel.sendParticles`: `packet` to every player strictly within 32 blocks, in

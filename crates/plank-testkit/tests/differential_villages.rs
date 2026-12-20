@@ -12,6 +12,8 @@
 //! * [`poi_memories`]: beds, job sites and a bell around three villagers; after a day of
 //!   brain ticks their saved memories (home, job site, meeting point, heard bell, last slept)
 //!   are compared.
+//! * [`poi_professions`]: workstation claims by profession (a nitwit and a farmer refuse a
+//!   lectern, an unemployed villager takes it, and losing the lectern frees the place again).
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -33,7 +35,9 @@ use plank_nbt::Compound;
 use plank_testkit::tick_cases::entity_tags;
 use plank_types::ChunkPos;
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, pinned, preamble, shape_only};
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, pinned, preamble, setup, shape_only,
+};
 
 // =============================================================================================
 // Shared helpers (also used by differential_trades and differential_raids)
@@ -297,6 +301,145 @@ fn poi_memories() {
     differential("villages_poi_memories", |lab| {
         Box::pin(poi_memories_body(lab))
     });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn poi_professions() {
+    differential("villages_poi_professions", |lab| {
+        Box::pin(poi_professions_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn poi_professions_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "villages_poi_professions_26_4", |lab| {
+        Box::pin(poi_professions_body(lab))
+    });
+}
+
+/// The profession data and the job-site memories of the villager carrying `tag`, one line
+/// each, in a fixed order.
+async fn poi_profession_lines(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<String>> {
+    let saved = saved_with_tag(lab, tag).await?;
+    anyhow::ensure!(
+        saved.len() == 1,
+        "tag {tag}: {} villagers saved",
+        saved.len()
+    );
+    let entity = &saved[0];
+    let mut lines = vec![format!(
+        "{tag} data={}",
+        field(entity, &["VillagerData"]).unwrap_or_default()
+    )];
+    let memories = entity
+        .compound("Brain")
+        .and_then(|brain| brain.compound("memories"));
+    for key in ["minecraft:job_site", "minecraft:potential_job_site"] {
+        let value = memories
+            .and_then(|memories| memories.get(key))
+            .map_or_else(|| "absent".to_owned(), plank_testkit::blocks_cases::canon);
+        lines.push(format!("{tag} {key}={value}"));
+    }
+    Ok(lines)
+}
+
+/// Runs ticks in chunks of twenty until `tag`'s `memory` is present (or absent when
+/// `present` is false), so the compared stages do not depend on the scan jitter.
+async fn until_poi_memory(lab: &mut Lab<'_>, tag: &str, memory: &str, present: bool) -> Result<()> {
+    for _ in 0..60 {
+        let answers = lab
+            .s
+            .commands(&[&format!(
+                "data get entity @e[tag={tag},limit=1] Brain.memories.\"{memory}\""
+            )])
+            .await?;
+        if answers[0].contains("[I; ") == present {
+            return Ok(());
+        }
+        lab.s.run_ticks("waiting for a job site", 20).await?;
+    }
+    anyhow::bail!(
+        "tag {tag}: {memory} never became {}",
+        if present { "present" } else { "absent" }
+    )
+}
+
+/// Workstation claims by profession (`VillagerProfession.acquirableJobSite`): a nitwit
+/// beside a lectern takes nothing, a farmer does not take a lectern, an unemployed villager
+/// takes it (and becomes a librarian), and a librarian that loses its lectern forgets it and
+/// takes the replacement at the same place.
+async fn poi_professions_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "time set 1000",
+        "setblock -24 -60 6 minecraft:lectern",
+        "setblock 0 -60 6 minecraft:lectern",
+        "setblock 24 -60 6 minecraft:lectern",
+    ])
+    .await?;
+    // The farmer is level 2: a level-1 villager with no job site and no XP is fired to
+    // `none` at once (`ResetProfession`) and would then take a lectern as an unemployed
+    // villager, which is not the refusal under test.
+    for (tag, profession, level, x) in [
+        ("nit", "minecraft:nitwit", 1, -24.5),
+        ("far", "minecraft:farmer", 2, 0.5),
+        ("uno", "minecraft:none", 1, 24.5),
+    ] {
+        lab.summon(
+            tag,
+            "villager",
+            [x, -60.0, 3.5],
+            &format!(
+                "{{Tags:[\"{tag}\"],PersistenceRequired:1b,Silent:1b,VillagerData:{{type:\"minecraft:plains\",profession:\"{profession}\",level:{level}}},VillagerDataFinalized:1b}}"
+            ),
+        )
+        .await?;
+    }
+    lab.steps("settle", 5).await?;
+    until_poi_memory(lab, "uno", "minecraft:job_site", true).await?;
+    // Time for the nitwit and the farmer to have scanned (and refused) their lecterns.
+    lab.s.run_ticks("refusals", 100).await?;
+
+    let mut lines = Vec::new();
+    for tag in ["nit", "far", "uno"] {
+        lines.extend(poi_profession_lines(lab, tag).await?);
+    }
+    push(lab, "first claims", lines);
+
+    // The librarian loses its lectern: within reach, the held site is forgotten, and the
+    // level-1 villager with no job loses the profession again. Every lectern goes, so the
+    // unemployed villager has nothing else to acquire before its own is replaced; the stage
+    // is sampled right after the loss.
+    lab.cmds(&[
+        "setblock 24 -60 6 minecraft:air",
+        "setblock 0 -60 6 minecraft:air",
+        "setblock -24 -60 6 minecraft:air",
+    ])
+    .await?;
+    until_poi_memory(lab, "uno", "minecraft:job_site", false).await?;
+    let mut lines = Vec::new();
+    for tag in ["nit", "far", "uno"] {
+        lines.extend(poi_profession_lines(lab, tag).await?);
+    }
+    push(lab, "lectern broken", lines);
+
+    // The replacement at the same place is free again: stand the villager beside it (its
+    // walk is random) and it takes it again.
+    lab.cmd("tp @e[tag=uno] 24.5 -60 3.5").await?;
+    lab.cmd("setblock 24 -60 6 minecraft:lectern").await?;
+    until_poi_memory(lab, "uno", "minecraft:job_site", true).await?;
+    lab.s.run_ticks("retaken", 40).await?;
+    let mut lines = Vec::new();
+    for tag in ["nit", "far", "uno"] {
+        lines.extend(poi_profession_lines(lab, tag).await?);
+    }
+    push(lab, "lectern replaced", lines);
+    Ok(())
 }
 
 /// The effect ids of a saved entity's `active_effects`, in stored order.

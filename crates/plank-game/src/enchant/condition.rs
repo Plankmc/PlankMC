@@ -474,7 +474,10 @@ fn flags_match(flags: &FlagsPredicate, entity: &EntityFacts) -> bool {
 }
 
 fn movement_matches(movement: &MovementPredicate, entity: &EntityFacts) -> bool {
-    let v = entity.known_movement;
+    // `MovementPredicate.matches(Entity, …)`: the known movement (blocks per tick)
+    // is scaled by 20 to blocks per second before every check.
+    let m = entity.known_movement;
+    let v = Vec3::new(m.x * 20.0, m.y * 20.0, m.z * 20.0);
     movement.x.matches(v.x)
         && movement.y.matches(v.y)
         && movement.z.matches(v.z)

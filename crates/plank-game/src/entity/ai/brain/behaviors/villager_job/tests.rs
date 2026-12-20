@@ -318,6 +318,157 @@ fn m11e_bj_acquire_poi_claims_job_site_and_sets_memory() {
     )));
 }
 
+/// `VillagerProfession.acquirableJobSite`: the unemployed takes any acquirable job site, an
+/// employed villager only its own profession's, and a nitwit none.
+#[test]
+fn potential_job_site_matches_only_the_acquirable_sites_of_the_profession() {
+    let none = data::profession_id("none").unwrap();
+    let farmer = data::profession_id("farmer").unwrap();
+    let librarian = data::profession_id("librarian").unwrap();
+    let nitwit = data::profession_id("nitwit").unwrap();
+    for kind in [PoiKind::Farmer, PoiKind::Librarian, PoiKind::Armorer] {
+        assert!(
+            poi_matches(MemoryId::PotentialJobSite, kind, none),
+            "unemployed takes any acquirable site: {kind:?}"
+        );
+        assert!(
+            !poi_matches(MemoryId::PotentialJobSite, kind, nitwit),
+            "nitwit takes none: {kind:?}"
+        );
+    }
+    assert!(poi_matches(
+        MemoryId::PotentialJobSite,
+        PoiKind::Farmer,
+        farmer
+    ));
+    assert!(!poi_matches(
+        MemoryId::PotentialJobSite,
+        PoiKind::Librarian,
+        farmer
+    ));
+    assert!(poi_matches(
+        MemoryId::PotentialJobSite,
+        PoiKind::Librarian,
+        librarian
+    ));
+    assert!(!poi_matches(
+        MemoryId::PotentialJobSite,
+        PoiKind::Farmer,
+        librarian
+    ));
+    // The held site and the other memories keep their predicates.
+    assert!(poi_matches(MemoryId::JobSite, PoiKind::Farmer, farmer));
+    assert!(!poi_matches(MemoryId::JobSite, PoiKind::Librarian, farmer));
+    assert!(poi_matches(
+        MemoryId::JobSite,
+        PoiKind::Librarian,
+        librarian
+    ));
+    assert!(!poi_matches(MemoryId::JobSite, PoiKind::Farmer, none));
+    assert!(!poi_matches(MemoryId::JobSite, PoiKind::Farmer, nitwit));
+    assert!(!poi_matches(
+        MemoryId::PotentialJobSite,
+        PoiKind::Home,
+        none
+    ));
+}
+
+/// `Villager.POI_MEMORIES` (the `releasePoi` predicate) differs from the acquire predicate
+/// for a potential job site: every acquirable site is releasable, whatever the profession.
+#[test]
+fn potential_job_site_release_matches_every_acquirable_site() {
+    let farmer = data::profession_id("farmer").unwrap();
+    let nitwit = data::profession_id("nitwit").unwrap();
+    for profession in [farmer, nitwit] {
+        assert!(poi_releasable(
+            MemoryId::PotentialJobSite,
+            PoiKind::Librarian,
+            profession
+        ));
+        assert!(!poi_releasable(
+            MemoryId::PotentialJobSite,
+            PoiKind::Home,
+            profession
+        ));
+    }
+    assert!(poi_releasable(MemoryId::JobSite, PoiKind::Farmer, farmer));
+    assert!(!poi_releasable(
+        MemoryId::JobSite,
+        PoiKind::Librarian,
+        farmer
+    ));
+    assert!(!poi_releasable(
+        MemoryId::JobSite,
+        PoiKind::Librarian,
+        nitwit
+    ));
+}
+
+/// Runs one due `AcquirePoi(POTENTIAL_JOB_SITE)` for a villager of `profession` beside the
+/// single free POI `kind` at `job`, and returns the harness and the memories.
+fn acquire_potential_for(profession: &str, kind: PoiKind) -> (Harness, Memories, BlockPos) {
+    let mut h = harness();
+    let job = pos(0, 64, 3);
+    h.world.poi_mut().add(job, kind);
+    h.nav.accept = true;
+    h.nav.path = Some(path_to(job));
+    set_profession(&mut h, profession);
+    let mut memories = new_memories(&[MemoryId::JobSite, MemoryId::PotentialJobSite]);
+    let mut acquire = VillagerBehavior::acquire_poi(MemoryId::PotentialJobSite);
+    acquire_state_mut(&mut acquire).next_scheduled_start = 100;
+    assert!(h.run(|cx| acquire.trigger(cx, &mut memories, 100)));
+    (h, memories, job)
+}
+
+#[test]
+fn acquire_poi_nitwit_takes_no_job_site() {
+    let (h, memories, job) = acquire_potential_for("nitwit", PoiKind::Librarian);
+    assert!(
+        !memories.has(MemoryId::PotentialJobSite),
+        "a nitwit claims nothing"
+    );
+    assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(1));
+}
+
+#[test]
+fn acquire_poi_employed_villager_takes_only_its_own_site() {
+    let (h, memories, job) = acquire_potential_for("farmer", PoiKind::Librarian);
+    assert!(
+        !memories.has(MemoryId::PotentialJobSite),
+        "a farmer does not take a lectern"
+    );
+    assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(1));
+
+    let (h, memories, job) = acquire_potential_for("farmer", PoiKind::Farmer);
+    assert_eq!(memories.get(MemoryId::PotentialJobSite), Some(&global(job)));
+    assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(0));
+}
+
+#[test]
+fn acquire_poi_unemployed_villager_takes_any_job_site() {
+    let (h, memories, job) = acquire_potential_for("none", PoiKind::Librarian);
+    assert_eq!(memories.get(MemoryId::PotentialJobSite), Some(&global(job)));
+    assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(0));
+}
+
+/// `ValidateNearbyPoi(POTENTIAL_JOB_SITE)`: a potential site that is not one of the
+/// profession's acquirable sites (a farmer's memory of a lectern) is erased.
+#[test]
+fn validate_potential_job_site_erases_a_site_outside_the_profession() {
+    let mut h = harness();
+    let job = pos(0, 64, 2);
+    h.world.poi_mut().add(job, PoiKind::Librarian);
+    set_profession(&mut h, "farmer");
+    let mut memories = new_memories(&[MemoryId::PotentialJobSite]);
+    set_global(&mut memories, MemoryId::PotentialJobSite, job);
+    let mut kind = VillagerBehavior::ValidateNearbyPoi(MemoryId::PotentialJobSite);
+    assert!(h.run(|cx| kind.trigger(cx, &mut memories, 0)));
+    assert!(
+        !memories.has(MemoryId::PotentialJobSite),
+        "a lectern is not a farmer's potential job site"
+    );
+}
+
 #[test]
 fn m11e_bj_acquire_poi_needs_an_adult() {
     let mut h = harness();
@@ -349,9 +500,7 @@ fn m11e_bj_acquire_poi_retry_cache_backs_off() {
     acquire_state_mut(&mut kind).next_scheduled_start = 100;
     assert!(h.run(|cx| kind.trigger(cx, &mut memories, 100)));
     assert_eq!(acquire_state(&kind).cache().len(), 1);
-    let retry_at = acquire_state(&kind).cache.entries[0]
-        .unwrap()
-        .next_attempt();
+    let retry_at = acquire_state(&kind).cache.entries[0].next_attempt();
     let path_requests = |h: &Harness| {
         h.nav
             .requests
@@ -1533,17 +1682,20 @@ fn m11e_bj_stroll_to_poi_list_rejects_far_job_site() {
 // The retry cache
 // =============================================================================================
 
+/// The source's `Long2ObjectMap<JitteredLinearRetry>` has no capacity limit: every failed
+/// batch position keeps its marker until the 400-tick validity drops it. No eviction.
 #[test]
-fn m11e_bj_retry_cache_is_bounded_and_evicts() {
+fn m11e_bj_retry_cache_is_unbounded() {
     let mut l = LegacyRandom::new(L_SEED);
     let mut cache = PoiRetryCache::EMPTY;
-    for i in 0..RETRY_CAPACITY {
-        cache.insert(pos(i32::try_from(i).unwrap(), 64, 0), 100, &mut l);
+    for i in 0..25 {
+        cache.insert(pos(i, 64, 0), 100, &mut l);
     }
-    assert_eq!(cache.len(), RETRY_CAPACITY);
+    assert_eq!(cache.len(), 25, "no marker is evicted or refused");
     assert!(cache.contains(pos(0, 64, 0)));
+    assert!(cache.contains(pos(24, 64, 0)));
     cache.insert(pos(100, 64, 0), 100, &mut l);
-    assert_eq!(cache.len(), RETRY_CAPACITY);
+    assert_eq!(cache.len(), 26);
     assert!(cache.contains(pos(100, 64, 0)));
     // The 400-tick validity drops every marker.
     cache.remove_invalid(100 + RETRY_VALIDITY);

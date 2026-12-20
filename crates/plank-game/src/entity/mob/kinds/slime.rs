@@ -958,6 +958,13 @@ fn deal_damage(cx: &mut MobCtx<'_>, target: EntityRef) {
         if let Some(sound) = sound_id("minecraft:entity.slime.attack") {
             cx.sound(sound, 1.0, pitch);
         }
+        // `AbstractCubeMob.dealDamage`: the victim's post-attack effects (Thorns).
+        crate::entity::mob::attack::post_attack(
+            cx,
+            target,
+            &plank_items::ItemStack::EMPTY,
+            &source,
+        );
     }
 }
 

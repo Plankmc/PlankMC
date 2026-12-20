@@ -1116,7 +1116,7 @@ impl ServerState {
                 // M10 D25: the fall checks and movement exhaustion of the accepted moves.
                 self.after_move_packet(connection);
                 if hat_changed {
-                    chat::broadcast_hat(&mut self.players, connection);
+                    chat::broadcast_hat(&mut self.players, &mut self.levels.away, connection);
                 }
                 if fall_flying {
                     self.start_fall_flying(connection);

@@ -7,6 +7,7 @@ use super::Flags;
 use crate::entity::ai::AiCx;
 use crate::entity::mob::MobCtx;
 use crate::hooks::{Decision, EntityBreakDoor};
+use crate::loot::random::RandomSource;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
 
@@ -55,7 +56,7 @@ impl Default for BreakDoorGoal {
 
 impl BreakDoorGoal {
     /// `new BreakDoorGoal(mob, validDifficulties)`: the difficulty ids allowed, as a bit set.
-    pub fn new(difficulties: u8) -> Self {
+    pub const fn new(difficulties: u8) -> Self {
         Self {
             difficulties,
             door_pos: BlockPos::new(0, 0, 0),
@@ -97,39 +98,9 @@ impl BreakDoorGoal {
         plank_data::blocks::property_of(state, "open") == Some("true")
     }
 
-    /// `DoorInteractGoal.canUse`: a ground navigation, a horizontal collision, and a wooden
-    /// door one block above one of the next path nodes (up to the next index + 2) within 1.5
-    /// blocks, or above the mob.
+    /// `DoorInteractGoal.canUse`'s door search (see [`door_ahead`]).
     fn door_ahead(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if !cx.nav.is_ground() || !cx.mob.base().horizontal_collision {
-            return false;
-        }
-        let Some(path) = cx.nav.path() else {
-            return false;
-        };
-        if path.is_done() {
-            return false;
-        }
-        let pos = cx.mob.base().pos;
-        let end = (path.next + 2).min(path.nodes.len());
-        let nodes: Vec<BlockPos> = path.nodes[..end]
-            .iter()
-            .map(|node| BlockPos::new(node.x, node.y + 1, node.z))
-            .collect();
-        for door in nodes {
-            self.door_pos = door;
-            let (dx, dz) = (f64::from(door.x) - pos.x, f64::from(door.z) - pos.z);
-            if dx * dx + dz * dz <= 2.25 {
-                self.has_door = is_wooden_door(cx.mob.world.state(door));
-                if self.has_door {
-                    return true;
-                }
-            }
-        }
-        let feet = cx.mob.base().block_pos();
-        self.door_pos = BlockPos::new(feet.x, feet.y + 1, feet.z);
-        self.has_door = is_wooden_door(cx.mob.world.state(self.door_pos));
-        self.has_door
+        door_ahead(cx, &mut self.door_pos, &mut self.has_door)
     }
 
     /// `canUse`: a door ahead, `mob_griefing`, an allowed difficulty, the door closed.
@@ -252,6 +223,171 @@ impl BreakDoorGoal {
     }
 
     /// `requiresUpdateEveryTick`.
+    pub fn requires_update_every_tick(&self) -> bool {
+        true
+    }
+}
+
+/// `DoorInteractGoal.canUse`: a ground navigation, a horizontal collision, and a wooden
+/// door one block above one of the next path nodes (up to the next index + 2) within 1.5
+/// blocks (distance squared 2.25), or above the mob. Records the door in `door_pos` and
+/// whether one was found in `has_door`.
+fn door_ahead(cx: &mut AiCx<'_, '_>, door_pos: &mut BlockPos, has_door: &mut bool) -> bool {
+    if !cx.nav.is_ground() || !cx.mob.base().horizontal_collision {
+        return false;
+    }
+    let Some(path) = cx.nav.path() else {
+        return false;
+    };
+    if path.is_done() {
+        return false;
+    }
+    let pos = cx.mob.base().pos;
+    let end = (path.next + 2).min(path.nodes.len());
+    let nodes: Vec<BlockPos> = path.nodes[..end]
+        .iter()
+        .map(|node| BlockPos::new(node.x, node.y + 1, node.z))
+        .collect();
+    for door in nodes {
+        *door_pos = door;
+        let (dx, dz) = (f64::from(door.x) - pos.x, f64::from(door.z) - pos.z);
+        if dx * dx + dz * dz <= 2.25 {
+            *has_door = is_wooden_door(cx.mob.world.state(door));
+            if *has_door {
+                return true;
+            }
+        }
+    }
+    let feet = cx.mob.base().block_pos();
+    *door_pos = BlockPos::new(feet.x, feet.y + 1, feet.z);
+    *has_door = is_wooden_door(cx.mob.world.state(*door_pos));
+    *has_door
+}
+
+/// `OpenDoorGoal` (`DoorInteractGoal` plus opening, and closing again only when built with
+/// `close_door`): `AbstractIllager.RaiderOpenDoorGoal` is one with `close_door = false` and
+/// an active-raid gate on `canUse` (the raider goal in `goal::raider`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenDoorGoal {
+    /// `closeDoor`: whether the goal may run on after opening (and then closes in `stop`).
+    pub close_door: bool,
+    /// `forgetTime`: ticks left before the door is forgotten (only read when closing).
+    pub forget_time: i32,
+    /// `doorPos`.
+    pub door_pos: BlockPos,
+    /// `hasDoor`.
+    pub has_door: bool,
+    /// `passed`.
+    pub passed: bool,
+    /// `doorOpenDirX`, `doorOpenDirZ` (set by `DoorInteractGoal.start`, which
+    /// `OpenDoorGoal.start` does not call, as in the source).
+    pub door_open_dir: (f32, f32),
+}
+
+impl OpenDoorGoal {
+    /// `new OpenDoorGoal(mob, closeDoorAfter)`.
+    pub const fn new(close_door: bool) -> Self {
+        Self {
+            close_door,
+            forget_time: 0,
+            door_pos: BlockPos::new(0, 0, 0),
+            has_door: false,
+            passed: false,
+            door_open_dir: (0.0, 0.0),
+        }
+    }
+
+    /// The goal's flags (`DoorInteractGoal` sets none).
+    pub fn flags(&self) -> Flags {
+        0
+    }
+
+    /// The Java class name (trace lines).
+    pub fn java_name(&self) -> &'static str {
+        "OpenDoorGoal"
+    }
+
+    /// `DoorBlock.setOpen`: when a door is there and its `open` differs, set it with flags
+    /// 10, play the door's open or close sound (pitch from the level random) and post the
+    /// `block_open`/`block_close` game event with the mob as its source.
+    fn set_open(&mut self, cx: &mut AiCx<'_, '_>, open: bool) {
+        use crate::entity::EntityRef;
+        use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+
+        if !self.has_door {
+            return;
+        }
+        let state = cx.mob.world.state(self.door_pos);
+        if !is_door(state)
+            || plank_data::blocks::property_of(state, "open")
+                == Some(if open { "true" } else { "false" })
+        {
+            return;
+        }
+        let opened = crate::blocks::families::state::with_bool(state, "open", open);
+        cx.mob.set_block(self.door_pos, opened, UpdateFlags(10));
+        let pitch = 0.9 + cx.mob.l().next_float() * 0.1;
+        crate::redstone::interact::play_sound(
+            cx.mob.world,
+            self.door_pos,
+            &crate::redstone::openable::toggle_sound(state, open),
+            crate::world::events::SoundSource::Blocks,
+            1.0,
+            pitch,
+            None,
+        );
+        let event = if open {
+            GameEvent::BLOCK_OPEN
+        } else {
+            GameEvent::BLOCK_CLOSE
+        };
+        cx.mob.world.post_game_event(
+            event,
+            block_center(self.door_pos),
+            &GameEventContext::of(EntityRef::Stored(cx.mob.id)),
+        );
+    }
+
+    /// `DoorInteractGoal.canUse`.
+    pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        door_ahead(cx, &mut self.door_pos, &mut self.has_door)
+    }
+
+    /// `OpenDoorGoal.canContinueToUse`: only a closing goal continues, while it has not
+    /// forgotten the door and has not passed it.
+    pub fn can_continue(&self) -> bool {
+        self.close_door && self.forget_time > 0 && !self.passed
+    }
+
+    /// `OpenDoorGoal.start`: a 20-tick forget time and the door opened. (The source does
+    /// not call `DoorInteractGoal.start`, so `passed` and the open direction keep their
+    /// previous values.)
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.forget_time = 20;
+        self.set_open(cx, true);
+    }
+
+    /// `OpenDoorGoal.stop`: the door closed.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.set_open(cx, false);
+    }
+
+    /// `OpenDoorGoal.tick`: the forget time counts down, and `DoorInteractGoal.tick`
+    /// marks the door passed once the mob's direction from it reverses.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.forget_time -= 1;
+        let pos = cx.mob.base().pos;
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) casts")]
+        let now = (
+            (f64::from(self.door_pos.x) + 0.5 - pos.x) as f32,
+            (f64::from(self.door_pos.z) + 0.5 - pos.z) as f32,
+        );
+        if self.door_open_dir.0 * now.0 + self.door_open_dir.1 * now.1 < 0.0 {
+            self.passed = true;
+        }
+    }
+
+    /// `DoorInteractGoal.requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
         true
     }

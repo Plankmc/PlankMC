@@ -182,3 +182,78 @@ fn a_lost_target_is_forgotten() {
     tick(&mut world, &mut players, id);
     assert_eq!(fields(&world, id).target, None);
 }
+
+/// One bullet owned by a shulker hitting the chest cow: the cow's chestplate damage
+/// and the shulker's health afterwards.
+fn bullet_hit(seed: i64, thorns: bool) -> (i32, f32) {
+    let mut world = MemoryWorld::new();
+    world.seed_randoms(0, seed, 0);
+    let shulker = world.add_mob("minecraft:shulker", Vec3::new(-10.5, 64.0, 0.5));
+    let owner_uuid = world.context_ref().entities.get(shulker).unwrap().base.uuid;
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    let chest = if thorns {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[("thorns", 3)])
+    } else {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[])
+    };
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        EntityKind::Mob(mob) => {
+            mob.mob.equipment.set(
+                plank_items::components::equippable::EquipmentSlot::Chest,
+                chest,
+            );
+        }
+        _ => unreachable!(),
+    }
+    let mut entity = crate::interaction::shoot::fresh_projectile(
+        &mut world,
+        "minecraft:shulker_bullet",
+        Vec3::new(-2.5, 65.0, 0.5),
+        owner_uuid,
+    )
+    .unwrap();
+    if let EntityKind::Projectile(projectile) = &mut entity.kind
+        && let ProjectileKind::ShulkerBullet(bullet) = &mut projectile.kind
+    {
+        bullet.target = Some(world.context_ref().entities.get(cow).unwrap().base.uuid);
+    }
+    let id = crate::entity::add_fresh_entity(&mut world, entity);
+    let hit = MoveHit::Entity(crate::entity::projectile::hit::EntityHit {
+        entity: EntityRef::Stored(cow),
+        location: Vec3::new(0.0, 65.0, 0.5),
+    });
+    let mut players = NoPlayers;
+    on_hit(&mut world, &mut players, id, &hit);
+    let wear = match &world.context_ref().entities.get(cow).unwrap().kind {
+        EntityKind::Mob(mob) => mob
+            .mob
+            .equipment
+            .get(plank_items::components::equippable::EquipmentSlot::Chest)
+            .damage(),
+        _ => unreachable!(),
+    };
+    let health = match &world.context_ref().entities.get(shulker).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => unreachable!(),
+    };
+    (wear, health)
+}
+
+/// `ShulkerBullet.onHitEntity` runs the victim's post-attack effects: Thorns wears the
+/// cow's chestplate by 2 more and damages the owning shulker when it triggers.
+#[test]
+fn shulker_bullet_hit_triggers_thorns() {
+    let mut triggered = false;
+    for i in 0..200 {
+        let seed = i * 7_919 + 3;
+        let (thorns_wear, thorns_owner) = bullet_hit(seed, true);
+        let (plain_wear, plain_owner) = bullet_hit(seed, false);
+        if thorns_wear > plain_wear {
+            assert_eq!(thorns_wear - plain_wear, 2, "seed {seed}");
+            assert!(thorns_owner < plain_owner, "Thorns damages the shulker");
+            triggered = true;
+            break;
+        }
+    }
+    assert!(triggered, "Thorns triggers within 200 seeds");
+}

@@ -203,3 +203,72 @@ fn wind_charge_order_s7() {
         .unwrap();
     assert!(explode < remove);
 }
+
+/// One charge owned by a breeze hitting the chest cow: the cow's chestplate damage
+/// and the breeze's health afterwards.
+fn charge_hit(seed: i64, thorns: bool) -> (i32, f32) {
+    let mut world = world();
+    world.seed_randoms(0, seed, 0);
+    let breeze = world.add_mob("minecraft:breeze", Vec3::new(-10.5, 64.0, 0.5));
+    let owner_uuid = world.context_ref().entities.get(breeze).unwrap().base.uuid;
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    let chest = if thorns {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[("thorns", 3)])
+    } else {
+        crate::loot::tests::tool("minecraft:diamond_chestplate", &[])
+    };
+    match &mut world.context().entities.get_mut(cow).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => {
+            mob.mob.equipment.set(
+                plank_items::components::equippable::EquipmentSlot::Chest,
+                chest,
+            );
+        }
+        _ => unreachable!(),
+    }
+    let id = charge(
+        &mut world,
+        Vec3::new(-2.5, 65.0, 0.5),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    super::super::get_mut(&mut world, id).unwrap().common.owner = Some(owner_uuid);
+    let hit = MoveHit::Entity(crate::entity::projectile::hit::EntityHit {
+        entity: EntityRef::Stored(cow),
+        location: Vec3::new(0.0, 65.0, 0.5),
+    });
+    let mut players = crate::entity::players::NoPlayers;
+    on_hit(&mut world, &mut players, id, &hit, true);
+    let wear = match &world.context_ref().entities.get(cow).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob
+            .mob
+            .equipment
+            .get(plank_items::components::equippable::EquipmentSlot::Chest)
+            .damage(),
+        _ => unreachable!(),
+    };
+    let health = match &world.context_ref().entities.get(breeze).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob.living.health,
+        _ => unreachable!(),
+    };
+    (wear, health)
+}
+
+/// `AbstractWindCharge.onHitEntity` runs the victim's post-attack effects: Thorns
+/// wears the cow's chestplate by 2 more and damages the owning breeze.
+#[test]
+fn wind_charge_hit_triggers_thorns() {
+    let mut triggered = false;
+    for i in 0..200 {
+        let seed = i * 7_919 + 3;
+        let (thorns_wear, thorns_owner) = charge_hit(seed, true);
+        let (plain_wear, plain_owner) = charge_hit(seed, false);
+        if thorns_wear > plain_wear {
+            assert_eq!(thorns_wear - plain_wear, 2, "seed {seed}");
+            assert!(thorns_owner < plain_owner, "Thorns damages the breeze");
+            triggered = true;
+            break;
+        }
+    }
+    assert!(triggered, "Thorns triggers within 200 seeds");
+}

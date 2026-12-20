@@ -44,7 +44,9 @@ use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::brain::behaviors::villager_job::{poi_matches, update_special_prices_mob};
+use crate::entity::ai::brain::behaviors::villager_job::{
+    poi_releasable, update_special_prices_mob,
+};
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
@@ -807,7 +809,7 @@ impl PoiClaim {
         }
         if pois
             .get_type(self.pos)
-            .is_some_and(|kind| poi_matches(self.memory, kind, self.profession))
+            .is_some_and(|kind| poi_releasable(self.memory, kind, self.profession))
         {
             let _ = pois.release(self.pos, self.villager);
         }

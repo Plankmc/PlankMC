@@ -399,3 +399,78 @@ fn a_summoned_minecart_carries_its_passenger_from_the_start() {
     let pig = store.get(riders[0]).unwrap();
     assert_eq!(pig.base.vehicle, Some(cart));
 }
+
+/// The bundles (between delimiter pairs) among the packets recorded after `mark` packets.
+fn bundles_since(recorder: &Recorder, mark: usize) -> Vec<Vec<(i32, Vec<u8>)>> {
+    let mut bundles = Vec::new();
+    let mut current: Option<Vec<(i32, Vec<u8>)>> = None;
+    for packet in packets(recorder).into_iter().skip(mark) {
+        if packet.0 == cb::BUNDLE_DELIMITER {
+            match current.take() {
+                Some(bundle) => bundles.push(bundle),
+                None => current = Some(Vec::new()),
+            }
+        } else if let Some(bundle) = &mut current {
+            bundle.push(packet);
+        }
+    }
+    bundles
+}
+
+/// Whether `bundle` pairs `add_id` and names `passengers` on `vehicle` with `set_passengers`.
+fn bundle_has_passengers(
+    bundle: &[(i32, Vec<u8>)],
+    add_id: i32,
+    vehicle: i32,
+    passengers: &[i32],
+) -> bool {
+    use plank_protocol::packets::play::AddEntity;
+    let has_add = bundle.iter().any(|(id, body)| {
+        *id == cb::ADD_ENTITY
+            && plank_protocol::decode_exact::<AddEntity>(body)
+                .is_ok_and(|a| a.entity_id.0 == add_id)
+    });
+    let has_link = bundle.iter().any(|(id, body)| {
+        *id == cb::SET_PASSENGERS && {
+            let sp: SetPassengers = plank_protocol::decode_exact(body).unwrap();
+            sp.vehicle.0 == vehicle
+                && sp
+                    .passengers
+                    .iter()
+                    .map(|v| v.0)
+                    .eq(passengers.iter().copied())
+        }
+    });
+    has_add && has_link
+}
+
+#[test]
+fn a_late_viewer_gets_the_boats_passengers_in_the_pairing_bundle() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let boat = state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 4.0, at.y, at.z + 4.0),
+            None,
+        )
+        .unwrap();
+    let cow = state.summon_entity("minecraft:cow", at, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), cow, boat));
+    state.tick(Instant::now());
+    // A viewer that starts tracking the boat now (the tracker is dropped and re-paired):
+    // the pairing bundle itself must name the rider already aboard, not only the next
+    // change pass's diff.
+    state.tracking.remove_entity(boat, &mut state.players);
+    state.entities.store_tracked.swap_remove(&boat);
+    clear(&recorder);
+    let mark = packets(&recorder).len();
+    state.tick(Instant::now());
+    let bundles = bundles_since(&recorder, mark);
+    assert!(
+        bundles
+            .iter()
+            .any(|b| bundle_has_passengers(b, boat, boat, &[cow])),
+        "the boat's pairing bundle names its rider: {bundles:?}"
+    );
+}
