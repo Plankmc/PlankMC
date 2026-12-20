@@ -350,6 +350,138 @@ impl Beardifier {
     }
 }
 
+/// One rigid reduced to what a single (x, z) column needs: the horizontal box
+/// distances and the vertical bounds, with the ground level folded in.
+#[derive(Debug, Clone, Copy)]
+struct PreparedRigid {
+    adaptation: TerrainAdaptation,
+    dx: i32,
+    dz: i32,
+    ground_y: i32,
+    min_y: i32,
+    max_y: i32,
+}
+
+/// One junction reduced to its signed horizontal offsets from the column.
+#[derive(Debug, Clone, Copy)]
+struct PreparedJunction {
+    dx: i32,
+    dz: i32,
+    source_ground_y: i32,
+}
+
+/// The beardifier reduced for one (x, z) column, for sampling every y in it.
+///
+/// Preparing a column keeps, in their original order, exactly the pieces and
+/// junctions whose term is not provably +0.0 for the whole column: the same
+/// per-axis ranges as the point sampler's skips (`None` always, beard kinds at
+/// horizontal distance >= 12, `Bury` at >= 6, `Encapsulate` at >= 24, junctions
+/// outside [-12, 12)). Sampling then applies the vertical half of those skips
+/// per point and computes every kept term with the same operations, precision
+/// and order as the point sampler, so its results are bit-identical to the
+/// unchecked point sum.
+#[derive(Debug, Default)]
+pub(crate) struct PreparedColumn {
+    rigids: Vec<PreparedRigid>,
+    junctions: Vec<PreparedJunction>,
+}
+
+impl PreparedColumn {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn prepare(&mut self, beardifier: &Beardifier, x: i32, z: i32) {
+        self.rigids.clear();
+        self.junctions.clear();
+        for rigid in &beardifier.rigids {
+            let limit = match rigid.adaptation {
+                TerrainAdaptation::None => continue,
+                TerrainAdaptation::Bury => 6,
+                TerrainAdaptation::Encapsulate => 2 * KERNEL_RADIUS,
+                TerrainAdaptation::BeardThin | TerrainAdaptation::BeardBox => KERNEL_RADIUS,
+            };
+            let bbox = &rigid.bbox;
+            let dx = 0.max((bbox.min_x - x).max(x - bbox.max_x));
+            if dx >= limit {
+                continue;
+            }
+            let dz = 0.max((bbox.min_z - z).max(z - bbox.max_z));
+            if dz >= limit {
+                continue;
+            }
+            self.rigids.push(PreparedRigid {
+                adaptation: rigid.adaptation,
+                dx,
+                dz,
+                ground_y: bbox.min_y + rigid.ground_level_delta,
+                min_y: bbox.min_y,
+                max_y: bbox.max_y,
+            });
+        }
+        for junction in &beardifier.junctions {
+            let dx = x - junction.source_x;
+            if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dx) {
+                continue;
+            }
+            let dz = z - junction.source_z;
+            if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dz) {
+                continue;
+            }
+            self.junctions.push(PreparedJunction {
+                dx,
+                dz,
+                source_ground_y: junction.source_ground_y,
+            });
+        }
+    }
+
+    pub(crate) fn sample(&self, y: i32) -> f32 {
+        let mut value = 0.0_f32;
+        for rigid in &self.rigids {
+            match rigid.adaptation {
+                TerrainAdaptation::None => {}
+                TerrainAdaptation::BeardThin => {
+                    let dy = y - rigid.ground_y;
+                    if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dy) {
+                        continue;
+                    }
+                    value += beard_contribution(rigid.dx, dy, rigid.dz, dy) * 0.8;
+                }
+                TerrainAdaptation::BeardBox => {
+                    let dy = 0.max((rigid.ground_y - y).max(y - rigid.max_y));
+                    if dy >= KERNEL_RADIUS {
+                        continue;
+                    }
+                    value += beard_contribution(rigid.dx, dy, rigid.dz, y - rigid.ground_y) * 0.8;
+                }
+                TerrainAdaptation::Bury => {
+                    let dy = y - rigid.ground_y;
+                    if dy >= 12 || dy <= -12 {
+                        continue;
+                    }
+                    value += bury_contribution(int_f32(rigid.dx), half(dy), int_f32(rigid.dz));
+                }
+                TerrainAdaptation::Encapsulate => {
+                    let dy = 0.max((rigid.min_y - y).max(y - rigid.max_y));
+                    if dy >= 2 * KERNEL_RADIUS {
+                        continue;
+                    }
+                    value += bury_contribution(half(rigid.dx), half(dy), half(rigid.dz)) * 0.8;
+                }
+            }
+        }
+        for junction in &self.junctions {
+            let dy = y - junction.source_ground_y;
+            if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dy) {
+                continue;
+            }
+            value += beard_contribution(junction.dx, dy, junction.dz, dy) * 0.4;
+        }
+        value
+    }
+}
+
 /// Java's `int` to `float` conversion (round to nearest).
 #[allow(
     clippy::cast_precision_loss,
@@ -899,6 +1031,35 @@ mod tests {
     fn samples_match_the_original_sampler() {
         for (_, beardifier) in cases() {
             assert_matches_oracle(&beardifier);
+        }
+    }
+
+    /// The per-column prepared sampler must match the original sampler at every point
+    /// of the jar-oracle cases (this is the unchecked sum, with no affected-box check).
+    #[test]
+    fn prepared_columns_match_the_original_sampler() {
+        for (_, beardifier) in cases() {
+            let affected = beardifier.affected_box().unwrap();
+            let bounds = affected.inflated_by(2);
+            let mut column = PreparedColumn::new();
+            let mut x = bounds.min_x;
+            while x <= bounds.max_x {
+                let mut z = bounds.min_z;
+                while z <= bounds.max_z {
+                    column.prepare(&beardifier, x, z);
+                    let mut y = bounds.min_y;
+                    while y <= bounds.max_y {
+                        assert_eq!(
+                            column.sample(y).to_bits(),
+                            oracle_sample_unchecked(&beardifier, x, y, z).to_bits(),
+                            "column sample differs at {x} {y} {z}"
+                        );
+                        y += 2;
+                    }
+                    z += 2;
+                }
+                x += 2;
+            }
         }
     }
 
