@@ -87,7 +87,7 @@ pub struct ShooterMotion {
 }
 
 /// A standing player's half height: the float 1.8 widened and halved (`getY(0.5)`).
-pub const DEFAULT_HALF_HEIGHT: f64 = 0.900_000_035_762_786_9;
+pub const DEFAULT_HALF_HEIGHT: f64 = 0.899_999_976_158_142_1;
 
 impl Default for ShooterMotion {
     fn default() -> Self {

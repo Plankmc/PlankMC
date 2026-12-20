@@ -1370,6 +1370,18 @@ mod tests {
                 assert_eq!(world.state(p(x, -1, z)), s("end_portal"), "({x}, {z})");
             }
         }
+        // The stone cell was destroyed with its drop before becoming portal.
+        assert!(
+            world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    WorldEvent::DropResources { pos, .. } if *pos == p(2, -1, 2)
+                ))
+        );
         let events = level_events(&world);
         assert!(events.contains(&(1503, clicked, 0, false)), "{events:?}");
         assert!(events.contains(&(1038, p(2, -1, 2), 0, true)), "{events:?}");

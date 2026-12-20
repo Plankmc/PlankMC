@@ -30,6 +30,7 @@ mod differential_commands;
 mod differential_dimensions;
 mod differential_dispensers;
 mod differential_drops;
+mod differential_ender_eye;
 mod differential_entities;
 mod differential_exploration_maps;
 mod differential_fire;
