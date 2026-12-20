@@ -53,18 +53,18 @@ pub fn motion_blocking_height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
 
 /// `Level.precipitationAt(pos)`; see the module documentation.
 pub fn precipitation_at(world: &dyn BlockWorld, pos: BlockPos) -> Precipitation {
-    let environment = &world.context_ref().environment;
-    if !environment.raining {
+    let conditions = &world.context_ref().environment;
+    // The three conditions short-circuit in this order (raining, full sky light, then
+    // the column height not above the position); the biome is read only past all three.
+    let raining = conditions.raining;
+    let sky_full = raining && sky_light(world, pos) >= MAX_LIGHT;
+    let column_clear = sky_full && motion_blocking_height(world, pos.x, pos.z) <= pos.y;
+    if !column_clear {
         return Precipitation::None;
     }
-    if sky_light(world, pos) < MAX_LIGHT {
-        return Precipitation::None;
-    }
-    if motion_blocking_height(world, pos.x, pos.z) > pos.y {
-        return Precipitation::None;
-    }
-    let biome = biome_zoom::biome_at(world, pos);
-    climate::precipitation_at(biome, pos, environment.sea_level)
+    let sea_level = conditions.sea_level;
+    let local_biome = biome_zoom::biome_at(world, pos);
+    climate::precipitation_at(local_biome, pos, sea_level)
 }
 
 /// `Level.isRainingAt(pos)`: the precipitation at `pos` is rain.
@@ -116,20 +116,21 @@ pub fn should_freeze(
 /// `Biome.shouldSnow(level, pos)` for the biome with id `biome`; see the module
 /// documentation.
 pub fn should_snow(world: &dyn BlockWorld, biome: u32, pos: BlockPos) -> bool {
-    let sea_level = world.context_ref().environment.sea_level;
-    if climate::precipitation_at(biome, pos, sea_level) != Precipitation::Snow {
+    let waterline = world.context_ref().environment.sea_level;
+    // The tests short-circuit in this order: snowing precipitation, build height, block
+    // light; only then is the block at the position read.
+    if climate::precipitation_at(biome, pos, waterline) != Precipitation::Snow
+        || !inside_build_height(world, pos.y)
+        || block_light(world, pos) >= FREEZE_BLOCK_LIGHT
+    {
         return false;
     }
-    if !inside_build_height(world, pos.y) || block_light(world, pos) >= FREEZE_BLOCK_LIGHT {
-        return false;
-    }
-    let state = world.state(pos);
-    let Some(snow) = plank_data::blocks::default_state("minecraft:snow") else {
+    let present = world.state(pos);
+    let Some(layer) = plank_data::blocks::default_state("minecraft:snow") else {
         return false;
     };
-    let air_or_snow =
-        plank_data::blocks::is_air(state) || super::block_id(state) == super::block_id(snow);
-    air_or_snow && crate::blocks::families::can_survive(world, snow, pos)
+    (plank_data::blocks::is_air(present) || super::block_id(present) == super::block_id(layer))
+        && crate::blocks::families::can_survive(world, layer, pos)
 }
 
 #[cfg(test)]

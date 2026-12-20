@@ -228,6 +228,61 @@ fn relative_exit() {
     assert_eq!(turned.yaw, 90.0);
 }
 
+/// The relative position: half the entity width is the start offset along the axis, the
+/// free span divides and clamps to 0..1, a span with no free width sits halfway and one
+/// with no free height at the bottom, and the forward part is measured from the middle
+/// of the corner cell on the other horizontal axis.
+#[test]
+fn relative_position_clamps_and_falls_back() {
+    let portal = FoundRectangle {
+        min_corner: BlockPos::new(10, 64, 20),
+        axis1_size: 4,
+        axis2_size: 4,
+    };
+    let inside = relative_position(portal, Axis::X, Vec3::new(12.0, 65.0, 21.5), 1.0, 2.0);
+    assert_eq!(inside, Vec3::new(0.5, 0.5, 1.0));
+    let clamped = relative_position(portal, Axis::X, Vec3::new(20.0, 60.0, 20.5), 1.0, 2.0);
+    assert_eq!(clamped, Vec3::new(1.0, 0.0, 0.0));
+    let no_free = relative_position(portal, Axis::X, Vec3::new(12.0, 65.0, 20.5), 4.0, 4.0);
+    assert_eq!(no_free, Vec3::new(0.5, 0.0, 0.0));
+    let along_z = relative_position(portal, Axis::Z, Vec3::new(11.5, 65.0, 22.0), 1.0, 2.0);
+    assert_eq!(along_z, Vec3::new(0.5, 0.5, 1.0));
+}
+
+/// The frame test scans width by height up to the first failure, recording each visited
+/// cell's chunk: below the frame the block must be solid, at and above it replaceable.
+#[test]
+fn frame_hosting_scans_to_the_first_failure() {
+    let origin = BlockPos::new(0, 64, 0);
+    let mut world = MemoryWorld::new();
+    let mut loaded = HashSet::new();
+    assert!(!can_host_frame(
+        &world,
+        origin,
+        ((1, 0), (0, 1)),
+        0,
+        &mut loaded
+    ));
+    assert_eq!(loaded, HashSet::from([ChunkPos::new(-1, 0)]));
+
+    let stone = block("minecraft:stone");
+    for width in -1..3 {
+        world.write_state(BlockPos::new(width, 63, 0), stone);
+    }
+    let mut loaded = HashSet::new();
+    assert!(can_host_frame(
+        &world,
+        origin,
+        ((1, 0), (0, 1)),
+        0,
+        &mut loaded
+    ));
+    assert_eq!(
+        loaded,
+        HashSet::from([ChunkPos::new(-1, 0), ChunkPos::new(0, 0)])
+    );
+}
+
 #[test]
 fn absolute_placement_turns_the_motion() {
     let source = Placement {

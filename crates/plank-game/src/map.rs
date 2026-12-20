@@ -309,6 +309,15 @@ pub struct MapData {
     dirty: bool,
 }
 
+/// The centre of the span-sized area containing `origin` on one axis: the 64 offset
+/// lands before the division and floor, and the centre is the area index times the
+/// span, plus half the span, minus 64.
+fn area_centre(origin: f64, span: i32) -> i32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let sector = ((origin + 64.0) / f64::from(span)).floor() as i32;
+    sector * span + span / 2 - 64
+}
+
 impl MapData {
     /// `MapItemSavedData.createFresh`: a map centred on the area containing (`origin_x`,
     /// `origin_z`), with `scale` and the tracking flags.
@@ -320,19 +329,17 @@ impl MapData {
         unlimited_tracking: bool,
         dimension: Identifier,
     ) -> Self {
-        let scale = scale.clamp(0, MAX_SCALE);
-        let size = MAP_SIZE_I32 * (1 << scale);
-        #[allow(clippy::cast_possible_truncation)]
-        let area_x = ((origin_x + 64.0) / f64::from(size)).floor() as i32;
-        #[allow(clippy::cast_possible_truncation)]
-        let area_z = ((origin_z + 64.0) / f64::from(size)).floor() as i32;
-        let x = area_x * size + size / 2 - 64;
-        let z = area_z * size + size / 2 - 64;
+        // The scale is clamped before it sizes the area, then each axis centres on the
+        // area containing its origin.
+        let rung = scale.clamp(0, MAX_SCALE);
+        let span = MAP_SIZE_I32 * (1 << rung);
+        let centre_east = area_centre(origin_x, span);
+        let centre_south = area_centre(origin_z, span);
         Self {
-            center_x: x,
-            center_z: z,
+            center_x: centre_east,
+            center_z: centre_south,
             dimension,
-            scale,
+            scale: rung,
             tracking_position,
             unlimited_tracking,
             locked: false,
@@ -477,38 +484,45 @@ impl MapData {
         world: &dyn MapWorld,
         pos: BlockPos,
     ) -> bool {
-        let scale = 1 << self.scale;
-        let x = f64::from(pos.x) + 0.5;
-        let z = f64::from(pos.z) + 0.5;
-        let dx = (x - f64::from(self.center_x)) / f64::from(scale);
-        let dz = (z - f64::from(self.center_z)) / f64::from(scale);
-        if !(-63.0..=63.0).contains(&dx) || !(-63.0..=63.0).contains(&dz) {
+        // The in-range test runs before the banner is looked up at all; a removal then
+        // takes precedence over the tracked-marker limit, and either successful change
+        // marks the data dirty.
+        let blocks_per_pixel = 1 << self.scale;
+        let centre_east = f64::from(pos.x) + 0.5;
+        let centre_south = f64::from(pos.z) + 0.5;
+        let pixel_offset_east =
+            (centre_east - f64::from(self.center_x)) / f64::from(blocks_per_pixel);
+        let pixel_offset_south =
+            (centre_south - f64::from(self.center_z)) / f64::from(blocks_per_pixel);
+        if !(-63.0..=63.0).contains(&pixel_offset_east)
+            || !(-63.0..=63.0).contains(&pixel_offset_south)
+        {
             return false;
         }
-        let Some(banner) = world.banner(pos) else {
+        let Some(found) = world.banner(pos) else {
             return false;
         };
-        let id = banner.id();
-        if self.banners.get(&id) == Some(&banner) {
-            self.banners.remove(&id);
-            runtime.remove_decoration(&id);
+        let marker_key = found.id();
+        if self.banners.get(&marker_key) == Some(&found) {
+            self.banners.remove(&marker_key);
+            runtime.remove_decoration(&marker_key);
             self.dirty = true;
             return true;
         }
         if runtime.is_tracked_count_over_limit(TRACKED_DECORATION_LIMIT) {
             return false;
         }
-        self.banners.insert(id.clone(), banner.clone());
+        self.banners.insert(marker_key.clone(), found.clone());
         add_decoration(
             self,
             runtime,
-            banner.decoration(),
+            found.decoration(),
             Some(world),
-            &id,
-            x,
-            z,
+            &marker_key,
+            centre_east,
+            centre_south,
             180.0,
-            banner.name.clone(),
+            found.name.clone(),
         );
         self.dirty = true;
         true
@@ -774,18 +788,42 @@ impl Viewer {
         }
     }
 
-    fn mark_colors_dirty(&mut self, x: i32, y: i32) {
-        if self.dirty_data {
-            self.min_x = self.min_x.min(x);
-            self.min_y = self.min_y.min(y);
-            self.max_x = self.max_x.max(x);
-            self.max_y = self.max_y.max(y);
-        } else {
+    fn mark_colors_dirty(&mut self, column: i32, row: i32) {
+        // A clean rectangle starts at the point, then every point grows it to include
+        // itself; the four bounds are independent, so their order cannot be seen.
+        if !self.dirty_data {
             self.dirty_data = true;
-            self.min_x = x;
-            self.min_y = y;
-            self.max_x = x;
-            self.max_y = y;
+            self.min_x = column;
+            self.min_y = row;
+            self.max_x = column;
+            self.max_y = row;
+        }
+        if column < self.min_x {
+            self.min_x = column;
+        }
+        if row < self.min_y {
+            self.min_y = row;
+        }
+        if column > self.max_x {
+            self.max_x = column;
+        }
+        if row > self.max_y {
+            self.max_y = row;
+        }
+    }
+
+    /// Advances the decoration tick when decorations are pending and reports whether this attempt is due.
+    fn take_decoration_turn(&mut self) -> bool {
+        if !self.dirty_decorations {
+            return false;
+        }
+        let attempt = self.tick;
+        self.tick = self.tick.wrapping_add(1);
+        if attempt % 5 == 0 {
+            self.dirty_decorations = false;
+            true
+        } else {
+            false
         }
     }
 }
@@ -923,38 +961,33 @@ impl MapRuntime {
 
     /// `HoldingPlayer.nextUpdatePacket`: the viewer's next update, if any (a colour patch
     /// when its rectangle is dirty, decorations at most every five packet attempts).
-    pub fn next_update(&mut self, data: &MapData, id: MapId, viewer: u64) -> Option<MapUpdate> {
-        let tick = {
-            let v = self.viewers.iter_mut().find(|v| v.id == viewer)?;
-            if v.dirty_decorations {
-                let tick = v.tick;
-                v.tick = v.tick.wrapping_add(1);
-                if tick % 5 == 0 {
-                    v.dirty_decorations = false;
-                    Some(tick)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+    pub fn next_update(&mut self, data: &MapData, id: MapId, viewer_id: u64) -> Option<MapUpdate> {
+        // The viewer's tick advances only while its decorations are pending, and the
+        // markers go out only on a due attempt; the colour patch is taken either way.
+        let decorations_due = {
+            let holder = self.viewers.iter_mut().find(|v| v.id == viewer_id)?;
+            holder.take_decoration_turn()
         };
-        let decorations = tick.map(|_| {
-            self.decorations
-                .iter()
-                .map(|(_, decoration)| decoration.clone())
-                .collect::<Vec<_>>()
-        });
-        let patch = self.take_patch(data, viewer);
-        if decorations.is_none() && patch.is_none() {
+        let markers = if decorations_due {
+            Some(
+                self.decorations
+                    .iter()
+                    .map(|(_, decoration)| decoration.clone())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let colour_patch = self.take_patch(data, viewer_id);
+        if markers.is_none() && colour_patch.is_none() {
             return None;
         }
         Some(MapUpdate {
             id,
             scale: data.scale,
             locked: data.locked,
-            decorations,
-            patch,
+            decorations: markers,
+            patch: colour_patch,
         })
     }
 }
@@ -1482,29 +1515,36 @@ fn clamp_map_coordinate(delta: f32) -> i8 {
 /// `calculateRotation`: in the nether a time-based pseudo-random angle, elsewhere the yaw
 /// rounded to 16 steps.
 fn calculate_rotation(data: &MapData, world: Option<&dyn MapWorld>, y_rot: f64) -> i8 {
-    if data.dimension.as_str() == NETHER
-        && let Some(world) = world
-    {
-        #[allow(clippy::cast_possible_truncation)]
-        let s = (world.game_time() / 10) as i32;
-        let value = s
-            .wrapping_mul(s)
-            .wrapping_mul(34_187_121)
-            .wrapping_add(s.wrapping_mul(121));
-        #[allow(clippy::cast_possible_truncation, reason = "masked to four bits")]
-        let rotation = ((value >> 15) & 15) as i8;
-        return rotation;
-    }
-    let adjusted = if y_rot < 0.0 {
+    // The yaw angle: pushed eight degrees away from zero on its own sign side, scaled
+    // by 16/360 in that order and truncated through an int to a byte. Computing it
+    // reads nothing, so the nether override below can replace it afterwards.
+    let shifted_yaw = if y_rot < 0.0 {
         y_rot - 8.0
     } else {
         y_rot + 8.0
     };
     #[allow(clippy::cast_possible_truncation)]
-    let value = (adjusted * 16.0 / 360.0) as i32;
+    let sixteenths = (shifted_yaw * 16.0 / 360.0) as i32;
     #[allow(clippy::cast_possible_truncation, reason = "Java's (byte) cast")]
-    let value = value as i8;
-    value
+    let yaw_angle = sixteenths as i8;
+    if data.dimension.as_str() != NETHER {
+        return yaw_angle;
+    }
+    // The nether angle overrides it: the game time divided by ten in integer division
+    // first, then the wrapping polynomial (each multiplication and the addition wrap
+    // on their own), shifted and masked to four bits before the byte cast.
+    let Some(world) = world else {
+        return yaw_angle;
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let tenths = (world.game_time() / 10) as i32;
+    let spin = tenths
+        .wrapping_mul(tenths)
+        .wrapping_mul(34_187_121)
+        .wrapping_add(tenths.wrapping_mul(121));
+    #[allow(clippy::cast_possible_truncation, reason = "masked to four bits")]
+    let step_angle = ((spin >> 15) & 15) as i8;
+    step_angle
 }
 
 #[cfg(test)]

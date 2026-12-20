@@ -593,26 +593,31 @@ fn create_merged_tips(world: &mut dyn BlockWorld, this: u16, tip_state: u16, tip
 /// [`STALAGMITE_SEARCH_RANGE`] blocks: a fluid ends the search; an unmerged stalagmite tip of
 /// the growing block that can grow grows up; a place where a stalagmite would hold (and no
 /// water below) gets a new tip; pointed dripstone stops at a block a drip cannot pass.
-pub fn grow_stalagmite_below(world: &mut dyn BlockWorld, this: u16, above: BlockPos) {
-    let mut pos = above;
-    for _ in 0..STALAGMITE_SEARCH_RANGE {
-        pos = relative(pos, Direction::Down);
-        let state = world.state(pos);
-        if !fluid_empty(state) {
+pub fn grow_stalagmite_below(world: &mut dyn BlockWorld, growing: u16, from_tip: BlockPos) {
+    // Each step descends first, then tests in order: a fluid ends the search, an
+    // unmerged tip grows up, a holding place with no water below grows up from below,
+    // and only then may a block a drip cannot pass stop the search.
+    let mut cursor = from_tip;
+    let mut steps_left = STALAGMITE_SEARCH_RANGE;
+    while steps_left > 0 {
+        steps_left -= 1;
+        cursor = relative(cursor, Direction::Down);
+        let here = world.state(cursor);
+        if !fluid_empty(here) {
             return;
         }
-        if is_unmerged_tip(this, state, Direction::Up)
-            && can_tip_grow(world.as_dyn(), this, state, pos)
+        if is_unmerged_tip(growing, here, Direction::Up)
+            && can_tip_grow(world.as_dyn(), growing, here, cursor)
         {
-            grow(world, this, pos, Direction::Up);
+            grow(world, growing, cursor, Direction::Up);
             return;
         }
-        let below = relative(pos, Direction::Down);
-        if holds_stalagmite(world.as_dyn(), this, pos) && !is_water(world.state(below)) {
-            grow(world, this, below, Direction::Up);
+        let under = relative(cursor, Direction::Down);
+        if holds_stalagmite(world.as_dyn(), growing, cursor) && !is_water(world.state(under)) {
+            grow(world, growing, under, Direction::Up);
             return;
         }
-        if name(this) == POINTED_DRIPSTONE && !can_drip_through(pos, state) {
+        if name(growing) == POINTED_DRIPSTONE && !can_drip_through(cursor, here) {
             return;
         }
     }
@@ -1161,6 +1166,33 @@ mod tests {
             world.put(p(72), s("dripstone_block"));
             random_tick_at(&mut world, tip, &mut icicle_grow_script());
             assert!(is_air(world.state(p(70))));
+        });
+    }
+
+    #[test]
+    fn a_fluid_ends_the_stalagmite_search() {
+        // Water three below the tip: the search stops there even though the floor below
+        // the water would hold a stalagmite.
+        let (mut world, tip) = cave(1, 62);
+        world.put(p(68), s("water"));
+        grow_stalagmite_below(&mut world, s("pointed_dripstone"), tip);
+        assert!(is_air(world.state(p(63))), "no tip grows past the fluid");
+        assert!((69..71).all(|y| is_air(world.state(p(y)))));
+    }
+
+    #[test]
+    fn a_melting_icicle_spends_no_growth_draw() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, _) = icicle_cave(3);
+            world.set_block_light(p(69), 5);
+            let mut random = SimpleRandom::new(1);
+            let expected = random.clone();
+            random_tick_at(&mut world, p(69), &mut random);
+            assert!(is_air(world.state(p(69))), "the melting tip left");
+            assert_eq!(
+                random, expected,
+                "the growth roll is not spent while melting"
+            );
         });
     }
 
