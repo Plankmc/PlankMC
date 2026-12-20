@@ -560,16 +560,31 @@ impl HurtByTargetGoal {
     /// `start`: the attacker becomes the target (`TARGET_ATTACKED_ENTITY`), remembered with
     /// the timestamp; unseen memory 300; the others alerted when configured.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let attacker = cx.mob.mob().mob.last_hurt_by_mob.map(|(entity, _)| entity);
-        cx.mob
-            .set_target(attacker, TargetReason::TargetAttackedEntity);
-        self.base.target_mob = cx.mob.target();
-        self.timestamp = cx.mob.mob().mob.last_hurt_by_mob_stamp;
-        self.base.unseen_memory_ticks = 300;
+        // Both reads happen before the target is written: the attacker becomes the
+        // target first, and only then is it read back and remembered.
+        let last_hit = cx.mob.mob().mob.last_hurt_by_mob;
+        let hit_mark = cx.mob.mob().mob.last_hurt_by_mob_stamp;
+        let mut injurer = None;
+        if let Some((hitter, _hit_tick)) = last_hit {
+            injurer = Some(hitter);
+        }
+        self.adopt_injurer(cx, injurer, hit_mark);
         if self.alert_same_type {
-            self.alert(cx, attacker);
+            self.alert(cx, injurer);
         }
         self.base.start();
+    }
+
+    /// Makes the injurer the target, reads it back, and remembers the hit: its stamp
+    /// and the long unseen memory.
+    fn adopt_injurer(&mut self, cx: &mut AiCx<'_, '_>, injurer: Option<EntityRef>, hit_mark: i32) {
+        cx.mob
+            .set_target(injurer, TargetReason::TargetAttackedEntity);
+        (
+            self.base.target_mob,
+            self.timestamp,
+            self.base.unseen_memory_ticks,
+        ) = (cx.mob.target(), hit_mark, 300);
     }
 
     /// `alertOthers`: every mob of the same class in the follow range box (±10 vertically)
