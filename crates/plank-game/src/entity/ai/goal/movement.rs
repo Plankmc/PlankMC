@@ -420,24 +420,29 @@ impl FleeSunGoal {
     /// `canUse`: no target, bright outside, on fire, under the open sky, no helmet, and a
     /// hiding place found.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        let has_target = cx.mob.target().is_some();
-        let bright_outside = is_bright_outside(cx.mob);
-        let my_state = cx.mob.base();
-        let burning = my_state.remaining_fire_ticks > 0;
-        let open_sky = can_see_sky(&*cx.mob.world, my_state.block_pos());
-        let headgear = cx
+        if cx.mob.target().is_some() || !is_bright_outside(cx.mob) {
+            return false;
+        }
+        let base = cx.mob.base();
+        if base.remaining_fire_ticks <= 0 {
+            return false;
+        }
+        if !can_see_sky(&*cx.mob.world, base.block_pos()) {
+            return false;
+        }
+        let head = cx
             .mob
             .mob()
             .mob
             .equipment
             .get(plank_items::components::equippable::EquipmentSlot::Head);
-        if has_target || !bright_outside || !burning || !open_sky || !headgear.is_empty() {
+        if !head.is_empty() {
             return false;
         }
-        let Some(shelter) = Self::hide_pos(cx.mob) else {
+        let Some(pos) = Self::hide_pos(cx.mob) else {
             return false;
         };
-        self.wanted = shelter;
+        self.wanted = pos;
         true
     }
 
