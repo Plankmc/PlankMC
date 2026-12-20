@@ -298,9 +298,9 @@ fn hurt_victim(
             };
             players.hurt(world, player, &hit).hurt
         }
-        EntityRef::Stored(record) => {
-            crate::entity::physics::inside::hurt_stored(world, record, source, DAMAGE)
-        }
+        EntityRef::Stored(record) => crate::entity::physics::inside::hurt_stored_with_players(
+            world, players, record, source, DAMAGE,
+        ),
     }
 }
 

@@ -509,7 +509,9 @@ fn deal_explosion_damage(world: &mut dyn BlockWorld, players: &mut dyn PlayerPor
                 let height = bounds[4] - bounds[1];
                 if seen_from(world.as_dyn(), pos, feet, height) {
                     let damage = explosion_damage(explosions, distance_to(pos, feet));
-                    crate::entity::physics::inside::hurt_stored(world, target, &source, damage);
+                    crate::entity::physics::inside::hurt_stored_with_players(
+                        world, players, target, &source, damage,
+                    );
                 }
             }
         }

@@ -61,8 +61,8 @@ use crate::entity::item::{DEFAULT_PICKUP_DELAY, PickupTarget, SpawnSpec, default
 use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::fluid::update_body;
 use crate::entity::physics::inside::{
-    ContactBody, apply_effects_from_blocks, apply_recorded_effects, base_tick_stored, hurt_stored,
-    is_in_rain, write_back,
+    ContactBody, apply_effects_from_blocks, apply_recorded_effects, base_tick_stored,
+    hurt_stored_with_players, is_in_rain, write_back,
 };
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
@@ -874,7 +874,7 @@ pub(super) fn hurt_target(
             players.hurt(world, player, &hit).hurt
         }
         EntityRef::Stored(record) => {
-            let hurt = hurt_stored(world, record, &source, amount);
+            let hurt = hurt_stored_with_players(world, players, record, &source, amount);
             if let Some(entity) = world.context().entities.get_mut(record)
                 && matches!(
                     entity.kind,
@@ -1103,7 +1103,7 @@ fn apply_post_attack_effect(
                         );
                     }
                     EntityRef::Stored(record) => {
-                        hurt_stored(world, record, &thorns, amount);
+                        let _ = hurt_stored_with_players(world, players, record, &thorns, amount);
                     }
                 }
             }
