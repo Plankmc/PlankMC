@@ -546,7 +546,7 @@ mod tests {
         assert!(world.context_ref().events.events().is_empty());
     }
 
-    /// `CaveVines.use` posts BLOCK_CHANGE with the player and the berryless state.
+    /// `CaveVines.use` posts `BLOCK_CHANGE` with the player and the berryless state.
     #[test]
     fn cave_vine_harvest_posts_the_block_change_vibration() {
         use crate::world::game_event::GameEvent;

@@ -297,7 +297,7 @@ fn m11d_be_smoke_is_blocked_by_a_collision_shape() {
 /// `BEES_STAY_IN_HIVE` is an environment attribute: the Overworld's `day` timeline keeps bees
 /// in at night and the weather layer in rain, but the Nether and the End tag none of those
 /// timelines (`#in_nether` and `#in_end` hold only `#universal`), so their hives release bees
-/// at Overworld midnight (EnvironmentAttributes.BEES_STAY_IN_HIVE; the day timeline).
+/// at Overworld midnight (`EnvironmentAttributes.BEES_STAY_IN_HIVE`; the day timeline).
 #[test]
 fn m11d_be_bees_stay_in_hive_only_in_the_overworld() {
     use crate::redstone::interact::testing::p;

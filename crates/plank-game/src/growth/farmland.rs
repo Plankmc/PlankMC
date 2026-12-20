@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(world.state(edge), farmland(2));
     }
 
-    /// `FarmlandBlock.turnToBaseBlock` posts BLOCK_CHANGE with the dirt state (the random
+    /// `FarmlandBlock.turnToBaseBlock` posts `BLOCK_CHANGE` with the dirt state (the random
     /// tick has no source entity).
     #[test]
     fn farmland_to_dirt_posts_the_block_change_vibration() {

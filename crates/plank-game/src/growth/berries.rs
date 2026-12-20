@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(random, before);
     }
 
-    /// `SweetBerryBushBlock.randomTick` posts BLOCK_CHANGE with the new state after growing,
+    /// `SweetBerryBushBlock.randomTick` posts `BLOCK_CHANGE` with the new state after growing,
     /// and `useWithoutItem` posts it with the player and the harvested state (vanilla 26.3
     /// and 26.4).
     #[test]

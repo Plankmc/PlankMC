@@ -1056,7 +1056,7 @@ mod tests {
         assert!(level_events(&world).is_empty());
     }
 
-    /// `PointedDripstoneBlock.maybeTransferFluid` posts BLOCK_CHANGE with the clay state
+    /// `PointedDripstoneBlock.maybeTransferFluid` posts `BLOCK_CHANGE` with the clay state
     /// after drying mud, before the drip level event.
     #[test]
     fn mud_drying_posts_the_block_change_vibration() {

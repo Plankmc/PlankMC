@@ -631,7 +631,7 @@ fn m11d_be_navigation_reaches_a_flower() {
 /// blocks below are tried.
 fn grow_crop_tick(h: &mut Harness) {
     h.world.context().entity_random = crate::util::java_random::JavaRandom::new(0);
-    let mut goal = goals::GrowCropGoal::default();
+    let mut goal = goals::GrowCropGoal;
     h.run(|cx| goal.tick(cx));
 }
 
@@ -655,7 +655,7 @@ fn crops_grown(h: &Harness) -> i32 {
 
 /// `BeeGrowCropGoal` checks the `#bee_growables` tag and the block's class: pitcher crops are
 /// tagged but are double plants (not `CropBlock`), so the bee leaves both halves alone
-/// (vanilla Bee.java BeeGrowCropGoal.tick; PitcherCropBlock).
+/// (vanilla `Bee.java` `BeeGrowCropGoal.tick`; `PitcherCropBlock`).
 #[test]
 fn m11d_be_grow_crop_skips_pitcher_crops() {
     use crate::redstone::interact::testing::sw;

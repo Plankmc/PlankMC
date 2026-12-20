@@ -541,8 +541,8 @@ mod tests {
         get_int(world.state(AT), "hatch").unwrap()
     }
 
-    /// `TurtleEggBlock.randomTick` posts BLOCK_CHANGE with the old state on a crack and
-    /// BLOCK_DESTROY with it on the final hatch; `SnifferEggBlock.onPlace` posts BLOCK_PLACE
+    /// `TurtleEggBlock.randomTick` posts `BLOCK_CHANGE` with the old state on a crack and
+    /// `BLOCK_DESTROY` with it on the final hatch; `SnifferEggBlock.onPlace` posts `BLOCK_PLACE`
     /// with the new state (it runs on every state change, the hatch advance included).
     #[test]
     fn egg_stages_post_block_vibrations() {

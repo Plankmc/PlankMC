@@ -989,7 +989,7 @@ fn farmland_and_paths_are_dirt_under_solid_blocks() {
     assert_eq!(world.state(p(4, 0, 0)), s("dirt_path"));
 }
 
-/// `DirtPathBlock.tick` (through the family) posts BLOCK_CHANGE with the dirt state.
+/// `DirtPathBlock.tick` (through the family) posts `BLOCK_CHANGE` with the dirt state.
 #[test]
 fn path_to_dirt_posts_the_block_change_vibration() {
     let mut world = MemoryWorld::new();

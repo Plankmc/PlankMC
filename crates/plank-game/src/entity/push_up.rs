@@ -205,7 +205,7 @@ pub fn farmland_fall_on(
     }
 }
 
-/// `FarmlandBlock.turnToBaseBlock`: dirt (the entities lifted), flags 3, then a BLOCK_CHANGE
+/// `FarmlandBlock.turnToBaseBlock`: dirt (the entities lifted), flags 3, then a `BLOCK_CHANGE`
 /// game event with the new state (the source entity of a trampling, none of a random tick).
 pub fn turn_to_dirt(
     world: &mut dyn BlockWorld,
@@ -440,7 +440,7 @@ mod tests {
         );
     }
 
-    /// `FarmlandBlock.turnToBaseBlock` posts BLOCK_CHANGE with the dirt state and the falling
+    /// `FarmlandBlock.turnToBaseBlock` posts `BLOCK_CHANGE` with the dirt state and the falling
     /// entity as its source.
     #[test]
     fn farmland_trample_posts_the_block_change_vibration() {
