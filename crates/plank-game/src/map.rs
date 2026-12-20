@@ -450,38 +450,45 @@ impl MapData {
         world: &dyn MapWorld,
         pos: BlockPos,
     ) -> bool {
-        let scale = 1 << self.scale;
-        let x = f64::from(pos.x) + 0.5;
-        let z = f64::from(pos.z) + 0.5;
-        let dx = (x - f64::from(self.center_x)) / f64::from(scale);
-        let dz = (z - f64::from(self.center_z)) / f64::from(scale);
-        if !(-63.0..=63.0).contains(&dx) || !(-63.0..=63.0).contains(&dz) {
+        // The in-range test runs before the banner is looked up at all; a removal then
+        // takes precedence over the tracked-marker limit, and either successful change
+        // marks the data dirty.
+        let blocks_per_pixel = 1 << self.scale;
+        let centre_east = f64::from(pos.x) + 0.5;
+        let centre_south = f64::from(pos.z) + 0.5;
+        let pixel_offset_east =
+            (centre_east - f64::from(self.center_x)) / f64::from(blocks_per_pixel);
+        let pixel_offset_south =
+            (centre_south - f64::from(self.center_z)) / f64::from(blocks_per_pixel);
+        if !(-63.0..=63.0).contains(&pixel_offset_east)
+            || !(-63.0..=63.0).contains(&pixel_offset_south)
+        {
             return false;
         }
-        let Some(banner) = world.banner(pos) else {
+        let Some(found) = world.banner(pos) else {
             return false;
         };
-        let id = banner.id();
-        if self.banners.get(&id) == Some(&banner) {
-            self.banners.remove(&id);
-            runtime.remove_decoration(&id);
+        let marker_key = found.id();
+        if self.banners.get(&marker_key) == Some(&found) {
+            self.banners.remove(&marker_key);
+            runtime.remove_decoration(&marker_key);
             self.dirty = true;
             return true;
         }
         if runtime.is_tracked_count_over_limit(TRACKED_DECORATION_LIMIT) {
             return false;
         }
-        self.banners.insert(id.clone(), banner.clone());
+        self.banners.insert(marker_key.clone(), found.clone());
         add_decoration(
             self,
             runtime,
-            banner.decoration(),
+            found.decoration(),
             Some(world),
-            &id,
-            x,
-            z,
+            &marker_key,
+            centre_east,
+            centre_south,
             180.0,
-            banner.name.clone(),
+            found.name.clone(),
         );
         self.dirty = true;
         true
