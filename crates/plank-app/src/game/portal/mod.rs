@@ -1074,6 +1074,10 @@ impl ServerState {
     /// when its flag is in `relatives`), the portal copy of [`Self::move_entity_cross`],
     /// and `performTeleport`'s tail. Returns the copy's id in `level`, `None` when the
     /// entity or the level is missing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the command transition's fixed fields"
+    )]
     pub(in crate::game) fn teleport_stored_across(
         &mut self,
         from: LevelId,
