@@ -244,15 +244,23 @@ fn m11d_dm_swim_with_player_needs_a_swimming_player() {
     let mut h = harness();
     let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
     facts.sprinting = true;
+    facts.swimming = false;
     h.world.set_players(vec![facts]);
+    // Sprinting in water is not the swimming pose.
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    h.world.put(BlockPos::new(2, 64, 0), water);
     let mut goal = DolphinGoal::SwimWithPlayer {
         speed: 1.0,
         player: None,
     };
-    h.run(|cx| assert!(!goal.can_use(cx), "a dry sprinter is not swimming"));
-    // Water at the player's feet: now it can start.
-    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
-    h.world.put(BlockPos::new(2, 64, 0), water);
+    h.run(|cx| {
+        assert!(
+            !goal.can_use(cx),
+            "a sprinting player in water who is not swimming gets no goal"
+        );
+    });
+    facts.swimming = true;
+    h.world.set_players(vec![facts]);
     h.run(|cx| assert!(goal.can_use(cx)));
 }
 

@@ -891,18 +891,10 @@ fn nearest_player(mob: &mut MobCtx<'_>) -> Option<i32> {
     best.map(|(id, _)| id)
 }
 
-/// Whether the player `id` is swimming: sprinting with water at its feet (the port has no
-/// swimming flag; a documented proxy for `isSwimming`).
+/// Whether the player `id` is swimming (`Player.isSwimming`, the pose flag the application
+/// tracks): sprinting in water alone is not swimming.
 fn player_is_swimming(mob: &MobCtx<'_>, id: i32) -> bool {
-    let Some(facts) = player_facts(mob, id) else {
-        return false;
-    };
-    if !facts.sprinting {
-        return false;
-    }
-    let pos = facts.feet;
-    let block = crate::entity::ai::goal::target::block_of(pos);
-    crate::fluids::state::fluid_state(mob.world.state(block)).is_water()
+    player_facts(mob, id).is_some_and(|facts| facts.swimming)
 }
 
 /// The player facts of `id`.
