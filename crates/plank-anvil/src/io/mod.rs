@@ -235,6 +235,46 @@ fn write_structure_file(path: &std::path::Path, template: &plank_nbt::Compound) 
     }
 }
 
+/// The ids of the template files under `generated/<namespace>/structure/`, recursively
+/// and sorted (the template manager's directory listing).
+fn list_structure_templates(generated: &std::path::Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    let Ok(namespaces) = std::fs::read_dir(generated) else {
+        return ids;
+    };
+    for namespace in namespaces.flatten() {
+        let namespace_name = namespace.file_name().to_string_lossy().into_owned();
+        let structure_dir = namespace.path().join("structure");
+        let mut stack = vec![structure_dir];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "nbt")
+                    && let Ok(relative) = path.strip_prefix(namespace.path().join("structure"))
+                {
+                    let id_path = relative
+                        .with_extension("")
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !id_path.is_empty() {
+                        ids.push(format!("{namespace_name}:{id_path}"));
+                    }
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// Reads a structure template file back (`NbtIo.readCompressed` with an unlimited
 /// accounter).
 fn read_structure_file(path: &std::path::Path) -> Option<plank_nbt::Compound> {
@@ -405,6 +445,10 @@ impl WorldStorage for AnvilStorage {
     fn load_structure_template(&self, id: &str) -> Option<plank_nbt::Compound> {
         let path = self.paths.structure_file(id)?;
         read_structure_file(&path)
+    }
+
+    fn list_structure_templates(&self) -> Vec<String> {
+        list_structure_templates(self.paths.root().join("generated").as_path())
     }
 
     fn flush(&self, token: u64) {
@@ -795,6 +839,27 @@ mod tests {
         assert_eq!(backlog.chunk_reads, 0);
         assert_eq!(backlog.dead_workers, 1);
         assert_eq!(counters.report().lost_writes, 5);
+    }
+
+    #[test]
+    fn structure_templates_list_from_the_generated_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = dir.path().join("generated");
+        for (namespace, rel) in [
+            ("test", "structure/build.nbt"),
+            ("test", "structure/deep/wall.nbt"),
+            ("minecraft", "structure/igloo/bottom.nbt"),
+            ("test", "other/ignored.nbt"),
+        ] {
+            let path = generated.join(namespace).join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+        }
+        assert_eq!(
+            list_structure_templates(&generated),
+            ["minecraft:igloo/bottom", "test:build", "test:deep/wall"]
+        );
+        assert!(list_structure_templates(&dir.path().join("missing")).is_empty());
     }
 
     #[test]

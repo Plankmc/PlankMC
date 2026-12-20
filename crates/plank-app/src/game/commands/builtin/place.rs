@@ -293,7 +293,12 @@ fn template_tree(registry: &mut CommandRegistry) -> Builder {
     let with_pos = pos.then(rotation);
     argument("template", IdentifierArgument)
         .suggests(|_context, mut builder| {
-            suggest_resources(plank_data::worldgen::structure_template_ids(), &mut builder);
+            match super::admin_common::structure_template_names() {
+                Some(ids) => suggest_resources(ids.iter().map(String::as_str), &mut builder),
+                None => {
+                    suggest_resources(plank_data::worldgen::structure_template_ids(), &mut builder);
+                }
+            }
             Ok(builder.build())
         })
         .runs(registry, |context, exec| {
@@ -319,14 +324,17 @@ fn place_template(
     strict: bool,
 ) -> CommandOutcome {
     let id = context.argument::<Identifier>("template")?.clone();
-    if plank_data::worldgen::structure_template(id.as_str()).is_none() {
+    // The template manager resolves the id (the cache, the world's generated folder,
+    // then the game's jar), exactly as a structure block load does.
+    let Some(resolved) = crate::game::structure_blocks::command_template(exec.state(), id.as_str())
+    else {
         return Err(command_error_key_with(
             "commands.place.template.invalid",
             vec![TranslationArg::Component(TextComponent::text(
                 id.to_string(),
             ))],
         ));
-    }
+    };
     let rotation = rotation_code(context);
     let mirror = mirror_code(context);
     let integrity = context
@@ -338,16 +346,15 @@ fn place_template(
     let generator = Arc::clone(&exec.state().world.generator);
     let (outcome, entities) = {
         let mut level = CommandLevel::new(exec.state());
-        let outcome = generator.place_template(
-            id.as_str(),
-            pos,
-            rotation,
-            mirror,
-            integrity,
-            seed,
-            strict,
-            &mut level,
-        );
+        let outcome = match &resolved.source {
+            crate::game::structure_blocks::TemplateSource::Nbt(nbt) => generator
+                .place_template_nbt(
+                    nbt, pos, rotation, mirror, integrity, seed, strict, &mut level,
+                ),
+            crate::game::structure_blocks::TemplateSource::Jar(jar_id) => generator.place_template(
+                jar_id, pos, rotation, mirror, integrity, seed, strict, &mut level,
+            ),
+        };
         let entities = std::mem::take(&mut level.entities);
         let random = level.random.clone();
         drop(level);
@@ -657,6 +664,49 @@ mod tests {
                 ["minecraft:nope", "minecraft:worldgen/template_pool"]
             );
         });
+    }
+
+    /// A one-block template file in the world's generated folder.
+    fn mark_template() -> Compound {
+        let ints =
+            |values: [i32; 3]| Tag::List(values.iter().map(|value| Tag::Int(*value)).collect());
+        Compound::new()
+            .with("size", ints([1, 1, 1]))
+            .with(
+                "palette",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new().with("id", "minecraft:stone"),
+                )]),
+            )
+            .with(
+                "blocks",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with("pos", ints([0, 0, 0]))
+                        .with("state", 0),
+                )]),
+            )
+            .with("entities", Tag::List(Vec::new()))
+            .with("DataVersion", 5023)
+    }
+
+    /// `/place template` resolves a build saved by a structure block (the world's
+    /// generated folder) ahead of the jar's templates, like the template manager.
+    #[test]
+    fn place_template_places_a_saved_build() {
+        use plank_ports::WorldStorage as _;
+        let mut server = server();
+        assert!(
+            server
+                .storage
+                .save_structure_template("test:mark", &mark_template())
+        );
+        server.run("place template test:mark 8 -60 8");
+        assert_eq!(server.only_key(), "commands.place.template.success");
+        assert_eq!(
+            server.block(BlockPos::new(8, -60, 8)),
+            plank_data::blocks::default_state("minecraft:stone").unwrap()
+        );
     }
 
     #[test]

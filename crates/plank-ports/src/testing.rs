@@ -854,6 +854,12 @@ impl WorldStorage for MemoryStorage {
         self.state().structures.get(id).cloned()
     }
 
+    fn list_structure_templates(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.state().structures.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
     fn flush(&self, token: u64) {
         let mut state = self.state();
         state.requests.push(Request::Flush(token));

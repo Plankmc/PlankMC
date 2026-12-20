@@ -317,6 +317,31 @@ fn nbt_size(nbt: &Compound) -> (i32, i32, i32) {
     (get(0), get(1), get(2))
 }
 
+/// The manager's `get` for `/place template`: the same resolution the structure block
+/// uses (the cache, then the world's generated folder, then the game's jar), so a build
+/// saved by a structure block places by the command too.
+pub(crate) fn command_template(state: &mut ServerState, id: &str) -> Option<TemplateData> {
+    template(state, id)
+}
+
+/// The template ids the manager lists (`listTemplates`): the generated folder's files,
+/// the cache's entries and the game's jar templates, sorted and deduplicated.
+pub(crate) fn template_ids(state: &ServerState) -> Vec<String> {
+    let mut ids: Vec<String> = plank_data::worldgen::structure_template_ids()
+        .map(str::to_owned)
+        .collect();
+    ids.extend(state.storage.list_structure_templates());
+    ids.extend(
+        state
+            .structure_templates
+            .iter()
+            .filter_map(|(id, cached)| cached.as_ref().map(|_| id.clone())),
+    );
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// `unloadStructure`: drops the template from the manager's cache.
 pub(crate) fn unload_structure(state: &mut ServerState, id: &str) {
     state.structure_templates.remove(id);

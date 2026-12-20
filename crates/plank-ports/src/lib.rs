@@ -522,6 +522,27 @@ pub trait ChunkGenerator: Send + Sync {
         PlaceOutcome::Failed
     }
 
+    /// `/place template` of a template resolved from the world's generated folder or the
+    /// manager's cache (its file NBT): the command's loaded-chunk check applies and its
+    /// entities are placed. The default places nothing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's placeTemplate"
+    )]
+    fn place_template_nbt(
+        &self,
+        _template_nbt: &plank_nbt::Compound,
+        _pos: BlockPos,
+        _rotation: u8,
+        _mirror: u8,
+        _integrity: f32,
+        _seed: i64,
+        _strict: bool,
+        _level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        PlaceOutcome::Failed
+    }
+
     /// A structure block's load: places the template decoded from its file NBT
     /// (`placeStructure`), with the codes of [`Self::place_template`] and the entity
     /// switch. The default places nothing.

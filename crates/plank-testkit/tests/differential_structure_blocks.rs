@@ -602,6 +602,65 @@ fn large_template_wall_26_4() {
     });
 }
 
+/// A build saved by a structure block places through `/place template`: the command
+/// resolves it from the world's generated folder like the block does.
+async fn place_template_generated_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:stone",
+        "setblock 3 -60 2 minecraft:dirt",
+        "setblock 0 -60 0 minecraft:structure_block[mode=save]",
+    ])
+    .await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (2, 1, 1);
+    save.ignore_entities = true;
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:air",
+        "setblock 3 -60 2 minecraft:air",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let answer = lab.cmd("place template test:build 30 -60 30").await?;
+    lab.out.push(format!("place answer = {}", answer.trim()));
+    lab.steps("placed", 1).await?;
+    lab.window("place template saved build", from, Style::QUIET, &sb_line);
+    lab.cmd("execute if block 30 -60 30 minecraft:stone run scoreboard players set #mark sbx 1")
+        .await?;
+    let value = get_score(lab, "#mark").await?;
+    ensure!(value == 1, "the saved build did not place (got {value})");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_template_generated() {
+    differential("structure_blocks_place_template_generated", |lab| {
+        Box::pin(place_template_generated_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_template_generated_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(
+        &setup,
+        "structure_blocks_place_template_generated_26_4",
+        |lab| Box::pin(place_template_generated_body(lab)),
+    );
+}
+
 #[test]
 #[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
 fn save_load_detect_26_4() {

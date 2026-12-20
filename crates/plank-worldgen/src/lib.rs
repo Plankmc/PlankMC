@@ -686,6 +686,29 @@ impl ChunkGenerator for FlatGenerator {
         )
     }
 
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        place_generated_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
         jar_template_size(id)
     }
@@ -771,6 +794,48 @@ pub fn place_structure_template(
         rotation,
         mirror,
         ignore_entities,
+        integrity,
+        seed,
+        strict,
+    )
+}
+
+/// `/place template` of a template resolved from the world's generated folder or the
+/// manager's cache, on a live level: the command's loaded-chunk check applies and its
+/// entities are placed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeTemplate"
+)]
+pub fn place_generated_template(
+    level: &mut dyn PlaceLevel,
+    template_nbt: &plank_nbt::Compound,
+    pos: BlockPos,
+    rotation: u8,
+    mirror: u8,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::types::{Mirror, Rotation};
+
+    let rotation = match rotation {
+        1 => Rotation::Clockwise90,
+        2 => Rotation::Clockwise180,
+        3 => Rotation::Counterclockwise90,
+        _ => Rotation::None,
+    };
+    let mirror = match mirror {
+        1 => Mirror::LeftRight,
+        2 => Mirror::FrontBack,
+        _ => Mirror::None,
+    };
+    crate::pipeline::place_generated_template_in(
+        level,
+        template_nbt,
+        pos,
+        rotation,
+        mirror,
         integrity,
         seed,
         strict,

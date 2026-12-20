@@ -508,6 +508,12 @@ pub trait WorldStorage: Send + Sync {
         None
     }
 
+    /// The ids of the structure templates in the world's `generated` folder, sorted (the
+    /// template manager's directory source, for `/place template` suggestions).
+    fn list_structure_templates(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Completes with [`IoCompletion::Flushed`] once every write pending at submission is
     /// written (or failed) and synced to disk.
     fn flush(&self, token: u64);

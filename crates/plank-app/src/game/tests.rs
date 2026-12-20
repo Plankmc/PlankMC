@@ -147,6 +147,29 @@ impl ChunkGenerator for TestGenerator {
         )
     }
 
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_generated_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
         plank_worldgen::jar_template_size(id)
     }

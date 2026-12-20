@@ -2172,6 +2172,40 @@ pub(crate) fn place_template_nbt_in(
     )
 }
 
+/// `/place template` of a template resolved from the world's generated folder or the
+/// manager's cache: the command's loaded-chunk check and entity placement apply.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeTemplate"
+)]
+pub(crate) fn place_generated_template_in(
+    level: &mut dyn PlaceLevel,
+    template_nbt: &plank_nbt::Compound,
+    pos: BlockPos,
+    rotation: Rotation,
+    mirror: Mirror,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::template::from_nbt;
+
+    let template = from_nbt(template_nbt);
+    let processor_integrity = (integrity < 1.0).then_some(integrity);
+    place_template_inner(
+        level,
+        &template,
+        pos,
+        rotation,
+        mirror,
+        false,
+        processor_integrity,
+        seed,
+        strict,
+        true,
+    )
+}
+
 impl ChunkGenerator for NoiseChunkGenerator {
     fn offload(&self) -> bool {
         true
@@ -2402,6 +2436,40 @@ impl ChunkGenerator for NoiseChunkGenerator {
         )
     }
 
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let rotation = match rotation {
+            1 => Rotation::Clockwise90,
+            2 => Rotation::Clockwise180,
+            3 => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        };
+        let mirror = match mirror {
+            1 => Mirror::LeftRight,
+            2 => Mirror::FrontBack,
+            _ => Mirror::None,
+        };
+        place_generated_template_in(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
         crate::jar_template_size(id)
     }
@@ -2624,6 +2692,29 @@ impl ChunkGenerator for OverworldGenerator {
             rotation,
             mirror,
             ignore_entities,
+            integrity,
+            seed,
+            strict,
+            level,
+        )
+    }
+
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.0.place_template_nbt(
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
             integrity,
             seed,
             strict,
