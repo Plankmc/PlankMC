@@ -1292,6 +1292,30 @@ mod tests {
         assert_eq!(world.block_entity(F).unwrap().nbt, before);
     }
 
+    /// The slot-0 rule: writing the same item with the same components over the input
+    /// keeps the running timer and total; any other input resets the timer and recomputes
+    /// the total from the new input; writes to other slots never touch the timers.
+    #[test]
+    fn set_keeps_or_resets_the_input_timers() {
+        let mut world = MemoryWorld::new();
+        place(&mut world, F, "minecraft:furnace");
+        put(&mut world, F, INPUT_SLOT, slot("minecraft:iron_ore", 1));
+        keys_mut(&mut world, F).cooking_timer = 50;
+        // Same item and components, a different count: kept.
+        put(&mut world, F, INPUT_SLOT, slot("minecraft:iron_ore", 2));
+        assert_eq!(data(&world, F), [0, 0, 50, 200]);
+        // A fuel-slot write leaves the timers alone.
+        put(&mut world, F, FUEL_SLOT, slot("minecraft:coal", 1));
+        assert_eq!(data(&world, F), [0, 0, 50, 200]);
+        // A different input resets the timer and recomputes the total (200: no recipe).
+        put(&mut world, F, INPUT_SLOT, slot("minecraft:stone", 1));
+        assert_eq!(data(&world, F), [0, 0, 0, 200]);
+        // Emptying the input is a change too.
+        keys_mut(&mut world, F).cooking_timer = 40;
+        put(&mut world, F, INPUT_SLOT, ItemSlot::Empty);
+        assert_eq!(data(&world, F), [0, 0, 0, 200]);
+    }
+
     /// D26 (lead): the result slot's awards make every cooking recipe of `RecipesUsed` known
     /// (Paper skips any other id) and leave the counts alone.
     #[test]
