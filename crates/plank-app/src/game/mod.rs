@@ -1669,11 +1669,15 @@ impl ServerState {
         // Before the game time advances, as vanilla sends it before the levels tick.
         self.sync_game_time();
         self.tick_world_state();
-        // Every level's world border advances, a moving one towards its target
-        // (vanilla `ServerLevel.tick`: `getWorldBorder().tick()`).
-        for level in self.level_ids() {
-            if let Some(world) = self.level_world_mut(level) {
-                world.chunks.world_border.tick();
+        // Every level's world border advances, a moving one towards its target, but only
+        // while the game runs normally (vanilla `ServerLevel.tick` calls
+        // `getWorldBorder().tick()` inside its `runsNormally` gate, so `/tick freeze`
+        // stops a moving border where it stands).
+        if self.tick_rate.runs_normally() {
+            for level in self.level_ids() {
+                if let Some(world) = self.level_world_mut(level) {
+                    world.chunks.world_border.tick();
+                }
             }
         }
         let millis =

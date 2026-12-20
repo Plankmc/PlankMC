@@ -110,6 +110,44 @@ fn freezing_stops_game_time_clocks_and_weather_and_steps_run_them() {
     assert!(!state.tick_step(1), "not frozen");
 }
 
+/// Vanilla ticks the world border only while the game runs normally
+/// (`ServerLevel.tick` gates `getWorldBorder().tick()` on it): under `/tick freeze` a
+/// moving border stands still, and stepped ticks move it by exactly the stepped count.
+#[test]
+fn a_moving_border_stops_under_tick_freeze() {
+    let (mut state, _storage, _rx) = state(2);
+    let game_time = state.current_game_time();
+    let border = &mut state.world.chunks.world_border;
+    border.set_size(2_000.0);
+    border.lerp_size_between(2_000.0, 1_000.0, 1_000, game_time);
+    assert_eq!(border.size(), 2_000.0);
+    assert_eq!(border.lerp_time(), 1_000);
+
+    state.tick_freeze(true);
+    for _ in 0..10 {
+        state.tick(Instant::now());
+    }
+    let border = &state.world.chunks.world_border;
+    assert_eq!(border.size(), 2_000.0, "frozen: the border does not move");
+    assert_eq!(border.lerp_time(), 1_000);
+
+    assert!(state.tick_step(5));
+    for _ in 0..10 {
+        state.tick(Instant::now());
+    }
+    let border = &state.world.chunks.world_border;
+    assert_eq!(border.lerp_time(), 995, "five stepped ticks ran the border");
+    assert_eq!(border.size(), 1_995.0);
+
+    // The step is spent: frozen again, the border stands where the steps left it.
+    for _ in 0..5 {
+        state.tick(Instant::now());
+    }
+    let border = &state.world.chunks.world_border;
+    assert_eq!(border.size(), 1_995.0);
+    assert_eq!(border.lerp_time(), 995);
+}
+
 #[test]
 fn sprinting_ticks_without_waiting_and_restores_the_frozen_state() {
     let (mut state, _storage, _rx) = state(2);
