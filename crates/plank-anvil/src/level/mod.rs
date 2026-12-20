@@ -957,7 +957,11 @@ impl OtherLevelDocuments {
     /// `paper/metadata` gets a new random UUID, written with its first save; a refused or
     /// unreadable one (or one without a UUID) also gets a random UUID for this session, but
     /// the file is never written.
-    fn read(paths: &WorldPaths, level: LevelId) -> Result<(Self, LevelData), OpenError> {
+    fn read(
+        paths: &WorldPaths,
+        level: LevelId,
+        fallback_difficulty: DifficultySettings,
+    ) -> Result<(Self, LevelData), OpenError> {
         let scope = DataScope::Dimension(level);
         let metadata_path = saved_data::data_file(paths, scope, METADATA)?;
         let metadata = SavedDoc::read(&metadata_path, METADATA);
@@ -988,6 +992,11 @@ impl OtherLevelDocuments {
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
         let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
         overrides.warn_if_ignored(&level_overrides_path);
+        // Paper's per-level difficulty: this level's overrides, else the overworld's.
+        let settings = overrides
+            .data()
+            .and_then(DifficultySettings::read)
+            .unwrap_or(fallback_difficulty);
         let (end_fight, stored_fight) = if level == LevelId::END {
             let path = saved_data::data_file(paths, scope, ENDER_DRAGON_FIGHT)?;
             let found = SavedDoc::read(&path, ENDER_DRAGON_FIGHT);
@@ -1033,6 +1042,8 @@ impl OtherLevelDocuments {
                 maps: stored_maps,
                 weather: stored_weather,
                 clocks: stored_clocks,
+                difficulty: settings.difficulty,
+                difficulty_locked: settings.locked,
             },
         ))
     }
@@ -1250,9 +1261,11 @@ pub(crate) fn read_level(
 
     let mut others = Vec::new();
     let mut levels = Vec::new();
+    // The overworld's difficulty settings: a level without its own overrides keeps them.
+    let fallback_difficulty = difficulty(overrides.data(), level_data);
     for &(level, _) in &dimensions {
         if level != LevelId::OVERWORLD {
-            let (documents, data) = OtherLevelDocuments::read(paths, level)?;
+            let (documents, data) = OtherLevelDocuments::read(paths, level, fallback_difficulty)?;
             others.push(documents);
             levels.push(data);
         }

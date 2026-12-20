@@ -169,10 +169,11 @@ pub(crate) enum MoveResult {
 
 /// The level values the game loop owns while the server runs.
 ///
-/// One `LevelState` per loaded level: game time, clocks and weather are the level's own
-/// (Paper keeps a clock manager, a `WeatherData` and a game time counter per level), while
-/// the seed, the spawn, the game rules and the difficulty stay the server's shared values
-/// (`SharedLevelData`, moved between the levels by `levels::enter_level` and the save).
+/// One `LevelState` per loaded level: game time, clocks, weather and difficulty are the
+/// level's own (Paper keeps a clock manager, a `WeatherData`, a game time counter and
+/// difficulty settings per level), while the seed, the spawn and the game rules stay the
+/// server's shared values (`SharedLevelData`, moved between the levels by
+/// `levels::enter_level` and the save).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LevelState {
     seed: i64,
@@ -193,8 +194,6 @@ pub(crate) struct SharedLevelData {
     seed: i64,
     spawn: SpawnPoint,
     rules: GameRules,
-    difficulty: Difficulty,
-    difficulty_locked: bool,
     hardcore: bool,
 }
 
@@ -211,14 +210,22 @@ impl LevelState {
     }
 
     /// The state of `level` in `info`: the shared values from the overworld's, the clocks
-    /// and weather from the level's own stored values (`clocks_of`, `weather_of`).
+    /// and weather from the level's own stored values (`clocks_of`, `weather_of`), and
+    /// the level's own difficulty settings (Paper's per-level difficulty).
     pub fn for_level(info: &WorldInfo, level: LevelId) -> Self {
-        Self::with_values(
+        let mut state = Self::with_values(
             info,
             info.game_time,
             info.clocks_of(level),
             info.weather_of(level),
-        )
+        );
+        if level != LevelId::OVERWORLD
+            && let Some(data) = info.levels.iter().find(|data| data.level == level)
+        {
+            state.difficulty = data.difficulty;
+            state.difficulty_locked = data.difficulty_locked;
+        }
+        state
     }
 
     /// Builds the state from the shared values of `info` and one level's game time, clocks
@@ -266,20 +273,16 @@ impl LevelState {
             seed: self.seed,
             spawn: self.spawn,
             rules: self.rules.clone(),
-            difficulty: self.difficulty,
-            difficulty_locked: self.difficulty_locked,
             hardcore: self.hardcore,
         }
     }
 
-    /// Takes the shared values of another level, keeping this level's game time, clocks
-    /// and weather.
+    /// Takes the shared values of another level, keeping this level's game time, clocks,
+    /// weather and difficulty.
     pub(crate) fn apply_shared(&mut self, shared: &SharedLevelData) {
         self.seed = shared.seed;
         self.spawn = shared.spawn;
         self.rules.clone_from(&shared.rules);
-        self.difficulty = shared.difficulty;
-        self.difficulty_locked = shared.difficulty_locked;
         self.hardcore = shared.hardcore;
     }
 
@@ -901,6 +904,8 @@ mod tests {
                 ..WeatherSnapshot::default()
             },
             clocks: Vec::new(),
+            difficulty: world.difficulty,
+            difficulty_locked: world.difficulty_locked,
         });
         let mut state = LevelState::for_level(&world, LevelId::NETHER);
         assert!(state.weather().is_raining());

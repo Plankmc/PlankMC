@@ -220,3 +220,88 @@ fn fungus_cap_draw_and_placement_order() {
     assert!(count_named(&outcome, "minecraft:crimson_stem") >= 50);
     assert!(count_named(&outcome, "minecraft:weeping_vines") >= 1);
 }
+
+/// The planted crimson fungus: no huge draw, and the obstruction clearing before
+/// each stem block. Seed 2 grows a tall stem (the doubling draw hits).
+#[test]
+fn fungus_planted_draw_and_placement_order() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::builtin().unwrap();
+    let outcome = run_case(
+        &features,
+        "minecraft:the_nether",
+        32,
+        "minecraft:crimson_fungus_planted",
+        "minecraft:crimson_nylium",
+        2,
+    );
+    assert_eq!(
+        outcome_of(&outcome),
+        (
+            true,
+            111,
+            -4_643_305_556_424_848_399,
+            9_073_888_784_222_535_071
+        )
+    );
+    assert!(count_named(&outcome, "minecraft:crimson_stem") >= 20);
+}
+
+/// The mangrove roots: the column check, the per-direction simulation draws in
+/// direction order and the placement draws after all simulations are pinned.
+/// Seed 13 grows long roots reaching the width limit.
+#[test]
+fn mangrove_root_draw_and_placement_order() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::builtin().unwrap();
+    let outcome = tree_case(&features, "minecraft:mangrove", 13);
+    assert_eq!(
+        outcome_of(&outcome),
+        (
+            true,
+            452,
+            6_887_418_026_912_688_842,
+            851_006_357_433_314_983
+        )
+    );
+    assert!(count_named(&outcome, "minecraft:mangrove_roots") >= 25);
+}
+
+/// The cactus column: every layer height is sampled before any block is placed,
+/// then the providers draw per placed block. Seed 3 grows the full column.
+#[test]
+fn block_column_draw_and_placement_order() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::builtin().unwrap();
+    let outcome = tree_case(&features, "minecraft:cactus", 3);
+    assert_eq!(
+        outcome_of(&outcome),
+        (
+            true,
+            3,
+            9_034_956_234_035_912_065,
+            -3_592_491_610_238_171_408
+        )
+    );
+    assert!(count_named(&outcome, "minecraft:cactus") >= 3);
+}
+
+/// The clay ground patch: the depth-3 ground replacement (sample, compare,
+/// replace-or-refuse, step inwards) per surface column is pinned. Seed 0
+/// replaces a wide patch three blocks deep.
+#[test]
+fn patch_ground_draw_and_placement_order() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let features = FeatureCompiler::builtin().unwrap();
+    let outcome = tree_case(&features, "minecraft:clay_with_dripleaves", 0);
+    assert_eq!(
+        outcome_of(&outcome),
+        (
+            true,
+            908,
+            -8_917_673_576_893_353_544,
+            -3_429_307_565_399_109_911
+        )
+    );
+    assert!(count_named(&outcome, "minecraft:clay") >= 800);
+}

@@ -32,6 +32,8 @@ pub(crate) fn three_levels() -> WorldInfo {
             maps: Vec::new(),
             weather: plank_ports::WeatherSnapshot::default(),
             clocks: Vec::new(),
+            difficulty: world.difficulty,
+            difficulty_locked: world.difficulty_locked,
         });
     }
     world
@@ -66,7 +68,7 @@ pub(crate) fn state_with_levels(
         storage: storage.clone(),
         features: None,
     };
-    let GameInbox { tx, rx } = inbox;
+    let GameInbox { tx, rx, .. } = inbox;
     let state = ServerState::new(
         settings,
         Arc::new(SharedState::default()),

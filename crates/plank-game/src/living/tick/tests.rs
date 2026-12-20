@@ -23,6 +23,7 @@ struct Ctx<'a> {
     equipment: Vec<ItemStack>,
     abilities: Abilities,
     events: LivingEvents,
+    spectator: bool,
 }
 
 impl LivingCtx for Ctx<'_> {
@@ -41,6 +42,10 @@ impl LivingCtx for Ctx<'_> {
 
     fn abilities(&self) -> Abilities {
         self.abilities
+    }
+
+    fn is_spectator(&self) -> bool {
+        self.spectator
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -80,6 +85,7 @@ impl Rig {
             equipment: self.equipment.clone(),
             abilities: self.abilities,
             events: LivingEvents::new(),
+            spectator: self.input.game_mode == GameMode::Spectator,
         };
         let report = player_tick(&mut self.state, &mut self.body, &mut ctx, &self.input);
         (report, ctx.events.take())
@@ -534,6 +540,51 @@ fn movement_exhaustion_per_move() {
     assert_eq!(jump_exhaustion(true), 0.2);
 }
 
+/// Breath of the Nautilus counts as water breathing (`MobEffectUtil.hasWaterBreathing`
+/// in both versions): a player with it underwater neither loses air nor refills it
+/// (Breath of the Nautilus alone does not refill).
+#[test]
+fn breath_of_the_nautilus_keeps_a_players_air_underwater() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    flood(&mut rig, true);
+    rig.state.air = 100;
+    let effect = effect_id("minecraft:breath_of_the_nautilus").unwrap();
+    rig.state
+        .effects
+        .add(MobEffectInstance::new(effect, 600, 0));
+    rig.tick();
+    assert_eq!(rig.state.air, 100, "no drowning loss, no refill");
+    rig.tick();
+    assert_eq!(rig.state.air, 100);
+}
+
+/// Water Breathing and Conduit Power refill the player's air by 4 per tick underwater
+/// (`shouldEffectsRefillAirsupply` in both versions), Breath of the Nautilus with one
+/// of them included.
+#[test]
+fn water_breathing_and_conduit_power_refill_air_underwater() {
+    for names in [
+        &["minecraft:water_breathing"][..],
+        &["minecraft:conduit_power"][..],
+        &[
+            "minecraft:breath_of_the_nautilus",
+            "minecraft:water_breathing",
+        ][..],
+    ] {
+        let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+        flood(&mut rig, true);
+        rig.state.air = 100;
+        for name in names {
+            let effect = effect_id(name).unwrap();
+            rig.state
+                .effects
+                .add(MobEffectInstance::new(effect, 600, 0));
+        }
+        rig.tick();
+        assert_eq!(rig.state.air, 104, "{names:?} refills");
+    }
+}
+
 #[test]
 fn set_health_sentinels_and_changes() {
     let mut sync = HealthSync::new();
@@ -563,6 +614,25 @@ fn health_clamped_to_a_lower_maximum() {
     let (_, events) = rig.tick();
     assert_eq!(rig.state.health, 10.0);
     assert!(events.contains(&LivingEvent::HealthChanged));
+}
+
+/// 26.4's freezing effect freezes through `freezeForTicks`, which asks `canFreeze`:
+/// a spectator's is false, so the effect adds nothing (only the −2 melt runs).
+#[test]
+fn the_freezing_effect_does_not_freeze_a_spectator() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+        rig.input.game_mode = GameMode::Spectator;
+        rig.state.ticks_frozen = 5;
+        let freezing = effect_id("minecraft:freezing").unwrap();
+        rig.state
+            .effects
+            .add(MobEffectInstance::new(freezing, 600, 0));
+        rig.tick();
+        assert_eq!(rig.state.ticks_frozen, 3, "only the melt");
+    });
 }
 
 /// MV-B2: 26.4 drops the non-air support gate of the frozen speed penalty; 26.3 keeps it.
@@ -651,6 +721,7 @@ fn mv_b2_a_player_fall_with_may_fly_does_nothing() {
             ..Abilities::default()
         },
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(
@@ -677,6 +748,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0).0, 6);
@@ -697,6 +769,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(1.9);
     let _ = cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
@@ -723,6 +796,7 @@ fn mv_b2_a_refused_player_fall_hurt_plays_no_fall_sounds() {
             equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
             abilities: Abilities::default(),
             events: LivingEvents::new(),
+            spectator: false,
         };
         let mut fall = FallDamage::plain(10.0);
         assert_eq!(
@@ -757,6 +831,7 @@ fn mv_b2_player_fall_sounds_come_after_the_hurt() {
         equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         abilities: Abilities::default(),
         events: LivingEvents::new(),
+        spectator: false,
     };
     let mut fall = FallDamage::plain(10.0);
     assert_eq!(
@@ -829,6 +904,7 @@ fn fire_melts_frozen_players_only_in_26_4() {
                 equipment: rig.equipment.clone(),
                 abilities: rig.abilities,
                 events: LivingEvents::new(),
+                spectator: rig.input.game_mode == GameMode::Spectator,
             };
             super::tick_freezing(
                 &mut rig.state,

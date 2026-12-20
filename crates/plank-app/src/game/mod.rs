@@ -37,7 +37,6 @@ mod levels;
 pub mod light;
 mod lockstep;
 mod map;
-mod packet_limiter;
 mod player;
 mod player_data;
 mod portal;
@@ -77,7 +76,6 @@ use plank_ports::{
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
 use plank_types::TextComponent;
-use plank_types::text::{NamedColor, TextColor};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -104,6 +102,13 @@ const OVERLOADED_THRESHOLD: Duration = Duration::from_secs(1);
 /// `MinecraftServer.OVERLOADED_WARNING_INTERVAL_NANOS` (plus 100 ticks) between warnings.
 const OVERLOADED_WARNING_INTERVAL: Duration = Duration::from_secs(10);
 
+/// The smallest interval between the full saves that follow panics while handling a
+/// message. The player behind a panic is always kicked and removed (their quit path
+/// saves them); only the world-wide save is rate-limited, so repeated panics from
+/// reconnecting connections cannot force a full save each time. Paper only kicks the
+/// player on a packet-handling exception.
+const PANIC_SAVE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// The kick text for a player whose data file exists but cannot be read (R61). It is a
 /// literal, not a translation key: no vanilla key says "try again later".
 const DATA_UNAVAILABLE_MESSAGE: &str =
@@ -122,6 +127,15 @@ pub enum Inbound {
         connection: ConnectionId,
         /// The packet.
         packet: play::Serverbound,
+    },
+    /// The network reader asks for a player to be disconnected with `reason` and stops
+    /// reading the connection itself (its packet rate is over the limit, or it sent a
+    /// packet with an id the protocol has no entry for).
+    Kick {
+        /// The connection to disconnect.
+        connection: ConnectionId,
+        /// The disconnect reason.
+        reason: TextComponent,
     },
     /// A connection closed.
     Leave {
@@ -184,15 +198,23 @@ impl TickTimes {
 pub struct GameLoop {
     state: ServerState,
     inbox: flume::Receiver<Inbound>,
+    /// Hands back the network credit each received packet or join took (see
+    /// [`crate::GameInbox`]); never blocks, by the credit invariant.
+    credit_tx: flume::Sender<()>,
 }
 
 impl GameLoop {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one per collaborator of the loop"
+    )]
     pub(crate) fn new(
         settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
         world: WorldSetup,
         admin: AdminState,
         inbox: flume::Receiver<Inbound>,
+        credit_tx: flume::Sender<()>,
         io_sink: &Arc<dyn IoCompletionSink>,
         ports: AppPorts,
     ) -> Self {
@@ -200,7 +222,11 @@ impl GameLoop {
         state.io_sink = Some(Arc::clone(io_sink));
         // ADR 0004: slow generators run on workers whose results come back through the inbox.
         state.offload_generation(io_sink);
-        Self { state, inbox }
+        Self {
+            state,
+            inbox,
+            credit_tx,
+        }
     }
 
     /// Runs the loop until [`Inbound::Shutdown`] or until every sender is dropped (the
@@ -219,19 +245,33 @@ impl GameLoop {
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
             // the tick is already due, only the messages waiting now.
             loop {
+                // Stop at the tick deadline even when messages keep arriving: a queued
+                // message is returned at once past the deadline, so without this check a
+                // never-empty inbox would starve every tick. A sprinting tick takes no
+                // time budget and only handles the messages already waiting, which the
+                // deadline below (already due) produces as an immediate timeout when the
+                // inbox is empty.
+                if !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick {
+                    break;
+                }
                 match self.inbox.recv_deadline(next_tick) {
                     Ok(Inbound::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => {
                         self.state.shutdown();
                         return;
                     }
                     Ok(message) => {
+                        // A network packet or join took a credit to be queued here;
+                        // receiving it frees the slot for the next one.
+                        if matches!(message, Inbound::Packet { .. } | Inbound::Join(_)) {
+                            let _ = self.credit_tx.try_send(());
+                        }
                         // A panic while handling one message must not lose the world: the
                         // player behind it is disconnected (their quit path saves them) and
-                        // everything else is saved before the loop continues.
+                        // everything else is saved (rate-limited) before the loop continues.
                         let suspect = match &message {
-                            Inbound::Packet { connection, .. } | Inbound::Leave { connection } => {
-                                Some(*connection)
-                            }
+                            Inbound::Packet { connection, .. }
+                            | Inbound::Kick { connection, .. }
+                            | Inbound::Leave { connection } => Some(*connection),
                             _ => None,
                         };
                         let handled =
@@ -406,8 +446,13 @@ pub(crate) struct ServerState {
     /// Respawns waiting for their chunks, with the world spawn walk's start once drawn
     /// (M12 SP, `player::respawn_hold`).
     held_respawns: FxHashMap<ConnectionId, Option<i32>>,
+    /// The last computed sleep counts (`SleepStatus`: active, sleeping) the level worked
+    /// on last announced from; the status is announced again only when they change.
+    sleep_status: (i32, i32),
     /// The rolling player autosave (R66).
     player_saves: PlayerSaveSchedule,
+    /// When the last panic-triggered full save ran (`None` before the first panic).
+    last_panic_save: Option<Instant>,
     /// Counts players dropping right after joining (`game::join_guard`).
     join_guard: join_guard::JoinLoopGuard,
     /// The tab list latency broadcast timer (D14).
@@ -528,6 +573,7 @@ impl ServerState {
                 tuning.autosave_period_ticks,
                 tuning.max_player_saves_per_tick,
             ),
+            last_panic_save: None,
             join_guard: join_guard::JoinLoopGuard::default(),
             storage,
             settings,
@@ -539,6 +585,7 @@ impl ServerState {
             pending_by_conn: FxHashMap::default(),
             outstanding_loads: FxHashMap::default(),
             held_respawns: FxHashMap::default(),
+            sleep_status: (0, 0),
             latency_timer: chat::LatencyTimer::default(),
             tracking: tracking::Tracking::default(),
             tick_count: 0,
@@ -577,26 +624,36 @@ impl ServerState {
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
-        // M12: the other levels the world stores, in vanilla's order.
+        state.load_saved_levels(other_levels, &info, &tuning, debug_blocks);
+        state
+    }
+
+    /// M12: the other levels the world stores, in vanilla's order, then the locator bar
+    /// from the stored rule. Split out of [`Self::with_admin`], which only builds the
+    /// overworld state.
+    fn load_saved_levels(
+        &mut self,
+        other_levels: Vec<(LevelId, Arc<dyn plank_ports::ChunkGenerator>)>,
+        info: &plank_ports::WorldInfo,
+        tuning: &crate::StorageTuning,
+        debug_blocks: Option<plank_world::DebugBlocks>,
+    ) {
         for (level, generator) in other_levels {
             if level == LevelId::OVERWORLD || info.generator_of(level).is_none() {
                 warn!("Ignoring a generator for level {level:?}, which the world does not store");
                 continue;
             }
-            let view_distance = state.settings.view_distance;
-            let Some(mut world) = World::new(level, &info, generator, view_distance, &tuning)
-            else {
+            let view_distance = self.settings.view_distance;
+            let Some(mut world) = World::new(level, info, generator, view_distance, tuning) else {
                 warn!("Level {level:?} has no dimension type; it is not loaded");
                 continue;
             };
-            world.chunks.set_light_settings(state.settings.light);
+            world.chunks.set_light_settings(self.settings.light);
             world.set_debug(debug_blocks);
-            state.add_level(world);
+            self.add_level(world);
         }
-        // The locator bar starts from the stored rule.
-        let bar = state.world.level_state.rules().get_bool("locator_bar");
-        state.tracking.set_locator_bar(bar, &mut state.players);
-        state
+        let bar = self.world.level_state.rules().get_bool("locator_bar");
+        self.tracking.set_locator_bar(bar, &mut self.players);
     }
 
     /// Starts the generation workers (ADR 0004) when a level's generator is slow
@@ -632,6 +689,13 @@ impl ServerState {
             Inbound::PrepareSpawn(request) => self.prepare_spawn(request),
             Inbound::Join(request) => self.join(request, now),
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
+            Inbound::Kick { connection, reason } => {
+                if let Some(player) = self.players.get_mut(&connection)
+                    && !player.is_disconnected()
+                {
+                    player.kick(reason);
+                }
+            }
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
             Inbound::Io(completion) => self.complete(completion, now),
             Inbound::Console { line } => {
@@ -662,6 +726,15 @@ impl ServerState {
     /// level's blocks, entities or menus) with the other levels' players set aside.
     fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
+        // A kicked connection's reader stops, but packets it already queued are still
+        // ahead of the kick here: drop them before any level is parked for them.
+        if self
+            .players
+            .get(&connection)
+            .is_some_and(Player::is_disconnected)
+        {
+            return;
+        }
         let Some(level) = self.player_level(connection) else {
             self.handle_packet_in_level(connection, packet);
             return;
@@ -701,9 +774,9 @@ impl ServerState {
     )]
     fn handle_packet_in_level(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
-        // A kick only closes the writer; the adapter's reader can keep delivering packets until
-        // EOF or its read timeout. Never let a kicked connection drive chat, relay, caches or
-        // sessions during that window (W1-C review F4).
+        // The writer's close stops the adapter's reader, but packets already queued in
+        // the inbox still arrive here: never let a kicked connection drive chat, relay,
+        // caches or sessions (the reader applies the packet limiter first).
         if self
             .players
             .get(&connection)
@@ -711,21 +784,9 @@ impl ServerState {
         {
             return;
         }
-        // Paper's default packet limiter: 500 packets per 7 s, then a kick.
-        let now = u64::try_from(now_ms()).unwrap_or(0);
-        let over = self
-            .players
-            .get_mut(&connection)
-            .is_some_and(|player| !player.packet_limiter_mut().allow(now));
-        if over {
-            if let Some(player) = self.players.get_mut(&connection) {
-                player.kick(
-                    TextComponent::translatable("disconnect.exceeded_packet_rate", vec![])
-                        .color(TextColor::Named(NamedColor::Red)),
-                );
-            }
-            return;
-        }
+        // Paper's all-packets limiter runs on the network readers (play and
+        // configuration), the only paths packets reach this loop by, so a packet
+        // handled here has already been counted there.
         // `ServerPlayer.resetLastActionTime`: the packet kinds vanilla counts as an
         // action for the idle kick (movement, unsigned chat and keep-alives do not).
         if matches!(
@@ -867,6 +928,30 @@ impl ServerState {
             ),
             // ADR 0022: plugin messages, routed by channel (`channels`).
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
+            // Plank never asks for the switch back to the configuration state from play:
+            // the official listener throws on the acknowledgement and the connection is
+            // closed with the generic internal-exception reason.
+            S::ConfigurationAcknowledged(_) => {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "disconnect.genericReason",
+                        vec![TextComponent::text(
+                            "Internal Exception: configuration acknowledgement was not \
+                             requested",
+                        )],
+                    ));
+                }
+            }
+            // No cookie was asked for in play: disconnect with the unexpected-query
+            // message, as the official common listener does in both versions.
+            S::CookieResponse(_) => {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "multiplayer.disconnect.unexpected_query_response",
+                        vec![],
+                    ));
+                }
+            }
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
             // Leaving a bed: the client's "Leave Bed" button.
@@ -907,6 +992,7 @@ impl ServerState {
             }
             packet => {
                 let fall_flying = starts_fall_flying(&packet);
+                let client_information = matches!(packet, S::ClientInformation(_));
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;
                 };
@@ -915,6 +1001,17 @@ impl ServerState {
                 let input = tracking::PacketInput::of(&packet);
                 let before = player.pos();
                 player.handle_packet(packet, &self.world, &self.settings);
+                if client_information {
+                    // The status sample reads the shared list: republish the listing choice.
+                    let (uuid, allows) = (player.uuid(), player.allows_listing());
+                    if let Ok(mut players) = self.shared.players.lock() {
+                        for entry in players.iter_mut() {
+                            if entry.1 == uuid {
+                                entry.2 = allows;
+                            }
+                        }
+                    }
+                }
                 if let Some(center) = player.take_moved_chunk() {
                     // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule
                     // is off.
@@ -1021,7 +1118,8 @@ impl ServerState {
             IoCompletion::Flushed { token } => {
                 self.complete_command(commands::PendingToken(token), Box::new(()));
             }
-            // `/fetchprofile` by name or id: the lookup finished off-thread.
+            // `/fetchprofile` by name or id and the admin commands' offline-name lookup:
+            // the lookup finished off-thread.
             IoCompletion::ProfileFetched { token, result } => {
                 self.complete_command(commands::PendingToken(token), Box::new(result));
             }
@@ -1376,6 +1474,8 @@ impl ServerState {
         self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
+        // `onTrackingStart`: the level's sleeping player list learns of the newcomer.
+        self.update_sleeping_player_list();
         // Custom boss bars the player's name belongs to show up (and send what they queued).
         self.show_custom_bossbars(connection);
         // M10 D27, D33: the saved effects reach the player.
@@ -1424,8 +1524,12 @@ impl ServerState {
             .chunks
             .add_player_with(connection, ticket_chunk, self.tick_count, ignored);
         self.player_saves.joined(connection, self.tick_count);
+        let allows_listing = self
+            .players
+            .get(&connection)
+            .is_some_and(Player::allows_listing);
         if let Ok(mut players) = self.shared.players.lock() {
-            players.push((name, id));
+            players.push((name, id, allows_listing));
         }
         let who = plank_game::hooks::PlayerRef {
             entity_id,
@@ -1478,6 +1582,8 @@ impl ServerState {
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
+        // `onTrackingEnd`: the level's sleeping player list loses the player.
+        self.update_sleeping_player_list();
         info!("{} lost connection: {reason}", player.name());
         if let Some(count) = self
             .join_guard
@@ -1524,7 +1630,7 @@ impl ServerState {
             .hooks
             .tell(scope, || plank_game::hooks::Observed::Quit(who));
         if let Ok(mut players) = self.shared.players.lock() {
-            players.retain(|(_, id)| *id != player.uuid());
+            players.retain(|(_, id, _)| *id != player.uuid());
         }
     }
 
@@ -2067,7 +2173,9 @@ impl ServerState {
 
     /// Recovers after a panic while handling one inbound message: the player behind it is
     /// disconnected (their quit path saves them) and everything is saved, so the loop can
-    /// continue. A second panic during the recovery is logged, never propagated.
+    /// continue. The full save runs at most once per [`PANIC_SAVE_INTERVAL`]; a panic
+    /// inside the interval still kicks its player but saves nothing again. A second panic
+    /// during the recovery is logged, never propagated.
     fn recover_from_panic(
         &mut self,
         payload: &(dyn std::any::Any + Send),
@@ -2085,7 +2193,16 @@ impl ServerState {
                 }
                 self.remove(connection, "Internal error");
             }
-            commands::builtin::save_everything(self);
+            let now = Instant::now();
+            let due = self
+                .last_panic_save
+                .is_none_or(|last| now.saturating_duration_since(last) >= PANIC_SAVE_INTERVAL);
+            if due {
+                self.last_panic_save = Some(now);
+                commands::builtin::save_everything(self);
+            } else {
+                warn!("Skipping the panic save: the last one is less than a minute old");
+            }
         }));
         if recovered.is_err() {
             error!(

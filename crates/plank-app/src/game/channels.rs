@@ -39,6 +39,10 @@ pub(crate) const UNREGISTER: &str = "minecraft:unregister";
 pub(crate) const CHANNEL_LIMIT: usize = 128;
 /// Paper's kick reason for a payload it cannot handle.
 const INVALID_PAYLOAD: &str = "Invalid custom payload payload!";
+/// Paper's maximum channel name length in UTF-16 units (`Messenger.MAX_CHANNEL_SIZE`,
+/// `Short.MAX_VALUE` by default). Names on the wire are tighter still: the whole
+/// `custom_payload` data is at most 32767 bytes.
+const MAX_CHANNEL_NAME: usize = 32767;
 
 /// The registered handlers and every player's registered channels.
 #[derive(Default)]
@@ -161,6 +165,7 @@ fn correct_channel(channel: &str) -> Option<String> {
     match channel {
         "BungeeCord" => Some("bungeecord:main".to_owned()),
         "bungeecord:main" => Some("BungeeCord".to_owned()),
+        _ if channel.encode_utf16().count() > MAX_CHANNEL_NAME => None,
         _ if !channel.contains(':') || channel.to_lowercase() != channel => None,
         _ => Some(channel.to_owned()),
     }
@@ -307,6 +312,24 @@ mod tests {
         // Paper checks the size before every add, even for a name already registered.
         assert!(apply_registration(&mut channels, b"p:c0", true).invalid);
         assert!(!apply_registration(&mut channels, b"p:c0", false).invalid);
+    }
+
+    /// Paper's channel validation refuses names over its maximum channel size
+    /// (`Short.MAX_VALUE` UTF-16 units by default); payloads on the wire are already
+    /// bounded tighter by the 32767-byte payload limit.
+    #[test]
+    fn names_over_papers_maximum_channel_size_are_refused() {
+        let at_max = format!("a:{}", "b".repeat(32767 - 2));
+        assert_eq!(correct_channel(&at_max), Some(at_max.clone()));
+        let over = format!("a:{}", "b".repeat(32767 - 1));
+        assert_eq!(correct_channel(&over), None);
+        // A long name inside a register payload is refused the same way, keeping the
+        // names before it.
+        let mut channels = BTreeSet::new();
+        let payload = format!("ok:one\0{over}");
+        let out = apply_registration(&mut channels, payload.as_bytes(), true);
+        assert!(out.invalid);
+        assert_eq!(channels, set(&["ok:one"]));
     }
 
     #[test]

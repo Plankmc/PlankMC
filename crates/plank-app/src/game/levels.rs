@@ -11,11 +11,11 @@
 //! world that only has the overworld never swaps anything.
 //!
 //! What the levels share moves with the level worked on: the shared level values (seed,
-//! spawn, game rules and difficulty: entering a level applies the worked level's shared
+//! spawn and game rules: entering a level applies the worked level's shared
 //! values to it, and a save applies the current level's to every level), the tick
 //! rate view, the rules' game-rule snapshot, the crossbow sound flags, the statistics port and
-//! the block-change acknowledgements waiting for the end of the tick. Game time, clocks and
-//! weather stay with their level: each level ticks its own. The entity id allocator
+//! the block-change acknowledgements waiting for the end of the tick. Game time, clocks,
+//! weather and difficulty stay with their level: each level ticks its own. The entity id allocator
 //! is one handle shared by every level's context, and so are the world-generation features
 //! gameplay grows.
 //!
@@ -147,7 +147,7 @@ impl ServerState {
     }
 
     /// Applies the shared level values of the level worked on to every loaded level, so a
-    /// change made in one level (a game rule, the difficulty, the spawn) is the value the
+    /// change made in one level (a game rule, the spawn) is the value the
     /// other levels tick and save with. Called before the levels tick and before they save.
     pub(crate) fn sync_shared_level_state(&mut self) {
         if self.levels.parked.is_empty() {
@@ -229,7 +229,8 @@ impl ServerState {
             return false;
         };
         // What the levels share moves to the level worked on; each level keeps its own
-        // game time, clocks and weather.
+        // game time, clocks, weather and difficulty (Paper keeps the difficulty per
+        // level too, in its `level_overrides`).
         let shared = self.world.level_state.shared();
         incoming.world.level_state.apply_shared(&shared);
         std::mem::swap(&mut self.world.ticking, &mut incoming.world.ticking);

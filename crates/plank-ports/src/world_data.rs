@@ -355,6 +355,11 @@ pub struct LevelData {
     /// The level's stored world clocks (its own `world_clocks` saved data, as Paper keeps
     /// one clock manager per level by default).
     pub clocks: Vec<ClockSnapshot>,
+    /// The level's own difficulty (Paper's per-level difficulty, from the level's
+    /// `difficulty_settings` overrides; the overworld's when the level has none).
+    pub difficulty: Difficulty,
+    /// Whether the level's difficulty is locked.
+    pub difficulty_locked: bool,
 }
 
 /// A level's `world_border` saved data (vanilla `WorldBorder.Settings`): every level has its
@@ -819,6 +824,8 @@ mod tests {
                 total_ticks: 42,
                 ..ClockSnapshot::new("minecraft:overworld")
             }],
+            difficulty: Difficulty::Hard,
+            difficulty_locked: true,
         });
         assert_eq!(
             info.generator_of(LevelId::END),

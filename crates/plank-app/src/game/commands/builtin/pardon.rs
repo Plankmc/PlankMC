@@ -5,9 +5,11 @@
 use plank_brigadier::{Requirement, argument, literal};
 use plank_types::TextComponent;
 
-use super::admin_common::{arg, game_profiles, suggest_from};
+use plank_ports::NameAndId;
+
+use super::admin_common::{arg, suggest_from, with_game_profiles};
 use crate::game::commands::arguments::GameProfileArgument;
-use crate::game::commands::{BuilderExt, CommandRegistry, command_error_key};
+use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Exec, command_error_key};
 
 /// `Commands.LEVEL_ADMINS`.
 const LEVEL: u8 = 3;
@@ -21,26 +23,29 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 .collect()
         }))
         .runs(registry, |context, exec| {
-            let profiles = game_profiles(context, exec, "targets")?;
-            let mut count = 0;
-            for profile in profiles {
-                let now = crate::game::now_ms();
-                if !exec.state().admin.pardon(profile.id, now) {
-                    continue;
-                }
-                count += 1;
-                exec.success(
-                    TextComponent::translatable("commands.pardon.success", vec![arg(profile.name)]),
-                    true,
-                );
-            }
-            if count == 0 {
-                return Err(command_error_key("commands.pardon.failed", vec![]));
-            }
-            Ok(count.into())
+            with_game_profiles(context, exec, "targets", pardon)
         });
     let node = literal("pardon")
         .requires(Requirement::Level(LEVEL))
         .then(targets);
     registry.register(node);
+}
+
+fn pardon(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
+    let mut count = 0;
+    for profile in profiles {
+        let now = crate::game::now_ms();
+        if !exec.state().admin.pardon(profile.id, now) {
+            continue;
+        }
+        count += 1;
+        exec.success(
+            TextComponent::translatable("commands.pardon.success", vec![arg(profile.name)]),
+            true,
+        );
+    }
+    if count == 0 {
+        return Err(command_error_key("commands.pardon.failed", vec![]));
+    }
+    Ok(count.into())
 }

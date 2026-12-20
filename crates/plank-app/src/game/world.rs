@@ -34,7 +34,7 @@ pub(crate) struct World {
     /// back through [`LevelState::save_request`], so the opened info is not kept.
     ///
     /// Each level holds its own live state: its game time, clocks and weather are its own
-    /// (Paper's per-level state), while the seed, spawn, game rules and difficulty are the
+    /// (Paper's per-level state), while the seed, spawn and game rules are the
     /// server's shared values, kept in step between the levels ([`super::levels`]).
     pub level_state: LevelState,
     /// The debug world's block view when the world is a debug world (vanilla's

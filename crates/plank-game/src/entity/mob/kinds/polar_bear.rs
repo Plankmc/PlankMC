@@ -235,14 +235,14 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
     if !cx.is_alive() {
         return;
     }
-    let standing = polar_bear_data(cx).is_some_and(|data| data.standing);
+    let bear_is_upright = polar_bear_data(cx).is_some_and(|record| record.standing);
+    let animation_step = if bear_is_upright { 1.0 } else { -1.0 };
     if let Some(data) = polar_bear_of_mut(cx) {
+        // The previous value is copied before the step, so the client can ease
+        // between the two; the warning timer only counts down while positive.
         data.stand_animation_o = data.stand_animation;
-        if standing {
-            data.stand_animation = (data.stand_animation + 1.0).clamp(0.0, STAND_ANIMATION_TICKS);
-        } else {
-            data.stand_animation = (data.stand_animation - 1.0).clamp(0.0, STAND_ANIMATION_TICKS);
-        }
+        data.stand_animation =
+            (data.stand_animation + animation_step).clamp(0.0, STAND_ANIMATION_TICKS);
         if data.warning_sound_ticks > 0 {
             data.warning_sound_ticks -= 1;
         }

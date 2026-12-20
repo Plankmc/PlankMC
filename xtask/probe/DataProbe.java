@@ -10,8 +10,9 @@
 //
 // `xtask/src/probe.rs` verifies and compacts the output into `data/<version>/`.
 //
-// Output (`out.json`): `sound_types` (every block sound set in registry order, then any
-// other instance a state uses), `shapes` (distinct box lists, optimized, in block units),
+// Output (`out.json`): `sound_types` (every block sound set in registry order in 26.4, or every
+// `SoundType` constant in declaration order in 26.3, then any other instance a state uses),
+// `shapes` (distinct box lists, optimized, in block units),
 // `blocks` (in registry order, each with its states in state id order) and `items` (in registry
 // order). A state is `dynamic` when its shapes depend on more than the state: bit 1 the block is
 // marked as having a dynamic shape, bit 2 it has a random offset (shapes are reported without the
@@ -125,7 +126,6 @@ import net.minecraft.world.level.block.FireBlock;
 import net.minecraft.world.level.block.SupportType;
 import net.minecraft.world.level.block.WeatheringCopper;
 import net.minecraft.world.level.block.entity.BlockEntityType;
-import net.minecraft.world.level.block.sounds.BlockSoundSet;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
@@ -218,9 +218,15 @@ public class DataProbe {
   final StringBuilder out = new StringBuilder(1 << 24);
   final Map<String, Integer> shapeIds = new HashMap<>();
   final List<String> shapes = new ArrayList<>();
-  final Map<ResourceKey<BlockSoundSet>, Integer> soundIds = new HashMap<>();
+  /**
+   * Sound entries by identity: a {@code ResourceKey<BlockSoundSet>} in 26.4, a {@code SoundType}
+   * in 26.3 (the class exists in only one version each, so both are handled as {@code Object}).
+   */
+  final Map<Object, Integer> soundIds = new HashMap<>();
   final List<String> soundNames = new ArrayList<>();
-  final List<BlockSoundSet> sounds = new ArrayList<>();
+  final List<Object> sounds = new ArrayList<>();
+  /** 26.4's {@code BlockSoundSet} class, or null in 26.3 (which has {@code SoundType}). */
+  Class<?> blockSoundSet;
   /** The id of the synthetic entry for a state without a sound set, or -1. */
   int emptySound = -1;
 
@@ -271,15 +277,15 @@ public class DataProbe {
     out.append("\n],\n\"sound_types\":[\n");
     for (int i = 0; i < sounds.size(); i++) {
       if (i > 0) out.append(",\n");
-      BlockSoundSet s = sounds.get(i);
+      Object s = sounds.get(i);
       out.append("{\"name\":").append(str(soundNames.get(i)))
-          .append(",\"volume\":").append(s.volume())
-          .append(",\"pitch\":").append(s.pitch())
-          .append(",\"break\":").append(str(soundEvent(s.breakSound())))
-          .append(",\"step\":").append(str(soundEvent(s.stepSound())))
-          .append(",\"place\":").append(str(soundEvent(s.placeSound())))
-          .append(",\"hit\":").append(str(soundEvent(s.hitSound())))
-          .append(",\"fall\":").append(str(soundEvent(s.fallSound())))
+          .append(",\"volume\":").append(soundField(s, "volume", "getVolume"))
+          .append(",\"pitch\":").append(soundField(s, "pitch", "getPitch"))
+          .append(",\"break\":").append(str(soundEvent(soundField(s, "breakSound", "getBreakSound"))))
+          .append(",\"step\":").append(str(soundEvent(soundField(s, "stepSound", "getStepSound"))))
+          .append(",\"place\":").append(str(soundEvent(soundField(s, "placeSound", "getPlaceSound"))))
+          .append(",\"hit\":").append(str(soundEvent(soundField(s, "hitSound", "getHitSound"))))
+          .append(",\"fall\":").append(str(soundEvent(soundField(s, "fallSound", "getFallSound"))))
           .append('}');
     }
     out.append("\n],\n\"shapes\":[\n");
@@ -420,39 +426,98 @@ public class DataProbe {
     System.err.println("DataProbe: living types without probed sounds: " + skipped);
   }
 
-  /** The sound event of an optional holder, or "" when the set has none. */
-  static String soundEvent(java.util.Optional<Holder<SoundEvent>> holder) {
-    return holder.map(h -> h.value().location().toString()).orElse("");
+  /** A field of a sound entry: 26.4's record accessor, else 26.3's getter. */
+  static Object soundField(Object sound, String accessor, String getter) throws Exception {
+    try {
+      return sound.getClass().getMethod(accessor).invoke(sound);
+    } catch (NoSuchMethodException e) {
+      return sound.getClass().getMethod(getter).invoke(sound);
+    }
+  }
+
+  /** The sound event of a sound field, or "" when the set has none (26.4 holds an optional). */
+  static String soundEvent(Object value) {
+    if (value instanceof java.util.Optional<?> optional) {
+      return optional
+          .map(h -> ((Holder<?>) h).value())
+          .map(v -> ((SoundEvent) v).location().toString())
+          .orElse("");
+    }
+    return ((SoundEvent) value).location().toString();
   }
 
   /**
-   * Every block sound set of the data-driven registry, in registry order. 26.4 replaced the
-   * `SoundType` constants with this registry, so the list is read from the registries the
-   * probe already loaded.
+   * Every sound entry, in registry order: 26.4's data-driven block sound sets (which replaced
+   * the {@code SoundType} constants), or in 26.3 the {@code SoundType} constants in declaration
+   * order. The class that exists only in that version is reached by reflection, so this source
+   * compiles against both server jars.
    */
-  void collectSoundTypes() {
-    Registry<BlockSoundSet> registry =
-        FULL_REGISTRIES.lookupOrThrow(net.minecraft.core.registries.Registries.BLOCK_SOUND_SET);
-    for (BlockSoundSet set : registry) {
-      ResourceKey<BlockSoundSet> key = registry.getResourceKey(set).orElseThrow();
-      soundIds.put(key, sounds.size());
-      soundNames.add(key.identifier().getPath());
-      sounds.add(set);
+  void collectSoundTypes() throws Exception {
+    try {
+      blockSoundSet = Class.forName("net.minecraft.world.level.block.sounds.BlockSoundSet");
+    } catch (ClassNotFoundException e) {
+      blockSoundSet = null;
+    }
+    if (blockSoundSet != null) {
+      Object key = Class.forName("net.minecraft.core.registries.Registries")
+          .getField("BLOCK_SOUND_SET").get(null);
+      @SuppressWarnings({"unchecked", "rawtypes"})
+      Registry<Object> registry = (Registry) FULL_REGISTRIES.lookupOrThrow((ResourceKey) key);
+      for (Object set : registry) {
+        ResourceKey<Object> setKey = registry.getResourceKey(set).orElseThrow();
+        soundIds.put(setKey, sounds.size());
+        soundNames.add(setKey.identifier().getPath());
+        sounds.add(set);
+      }
+      return;
+    }
+    Class<?> soundType = Class.forName("net.minecraft.world.level.block.SoundType");
+    for (Field field : soundType.getDeclaredFields()) {
+      int mods = field.getModifiers();
+      if (Modifier.isStatic(mods) && Modifier.isPublic(mods) && field.getType() == soundType) {
+        Object type = field.get(null);
+        if (!soundIds.containsKey(type)) {
+          soundIds.put(type, sounds.size());
+          soundNames.add(field.getName().toLowerCase(java.util.Locale.ROOT));
+          sounds.add(type);
+        }
+      }
     }
   }
 
-  int soundId(java.util.Optional<ResourceKey<BlockSoundSet>> key) {
-    if (key.isEmpty()) {
-      if (emptySound < 0) {
-        emptySound = sounds.size();
-        soundNames.add("empty");
-        sounds.add(BlockSoundSet.EMPTY);
-      }
-      return emptySound;
+  /** The sound id of one state: 26.4's optional sound-set key, or 26.3's sound type. */
+  int stateSound(BlockState state) throws Exception {
+    try {
+      return soundId(state.getClass().getMethod("getSounds").invoke(state));
+    } catch (NoSuchMethodException e) {
+      return soundId(state.getClass().getMethod("getSoundType").invoke(state));
     }
-    Integer id = soundIds.get(key.get());
+  }
+
+  int soundId(Object keyOrType) throws Exception {
+    if (blockSoundSet != null) {
+      java.util.Optional<?> key = (java.util.Optional<?>) keyOrType;
+      if (key.isEmpty()) {
+        if (emptySound < 0) {
+          emptySound = sounds.size();
+          soundNames.add("empty");
+          sounds.add(blockSoundSet.getField("EMPTY").get(null));
+        }
+        return emptySound;
+      }
+      Integer id = soundIds.get(key.get());
+      if (id == null) {
+        throw new IllegalStateException(
+            "sound set not in the registry: " + ((ResourceKey<?>) key.get()).identifier());
+      }
+      return id;
+    }
+    Integer id = soundIds.get(keyOrType);
     if (id == null) {
-      throw new IllegalStateException("sound set not in the registry: " + key.get().identifier());
+      id = sounds.size();
+      soundIds.put(keyOrType, id);
+      soundNames.add("unnamed_" + id);
+      sounds.add(keyOrType);
     }
     return id;
   }
@@ -626,7 +691,7 @@ public class DataProbe {
         .append(",\"signal_source\":").append(state.isSignalSource())
         .append(",\"analog_output\":").append(state.hasAnalogOutputSignal())
         .append(",\"random_ticks\":").append(state.isRandomlyTicking())
-        .append(",\"sound\":").append(soundId(state.getSounds()))
+        .append(",\"sound\":").append(stateSound(state))
         .append(",\"dynamic\":").append(dynamic)
         .append(",\"ignite_odds\":").append(igniteOdds)
         .append(",\"burn_odds\":").append(burnOdds)
@@ -800,42 +865,6 @@ public class DataProbe {
   static boolean gameRulesAsked;
   static final List<Entity> ADDED = new ArrayList<>();
 
-  /**
-   * A server level for building entities and breaking blocks: allocated without running a
-   * constructor (`allocate`), it answers the few questions entity constructors and block drops
-   * ask (entity ids, its random, registries, enabled features, game rules) and records the
-   * entities added to it. Anything else fails, and the probe reports what could not be read.
-   */
-  static final class ProbeLevel extends ServerLevel {
-    @SuppressWarnings("unused") // Never called: instances come from `allocate`.
-    private ProbeLevel() {
-      super(null, null, null, null, null, null, null, false);
-    }
-
-    @Override public int getNextEntityId() { return ++nextEntityId; }
-    @Override public RandomSource getRandom() { return LEVEL_RANDOM; }
-    @Override public RegistryAccess registryAccess() { return FULL_REGISTRIES; }
-    @Override public FeatureFlagSet enabledFeatures() { return FeatureFlags.REGISTRY.allFlags(); }
-    @Override public GameRules getGameRules() {
-      gameRulesAsked = true;
-      return GAME_RULES;
-    }
-    @Override public boolean noCollision(Entity entity, AABB box, boolean alwaysCollideWithFluids) {
-      return true;
-    }
-    @Override public boolean addFreshEntity(Entity entity) {
-      ADDED.add(entity);
-      return true;
-    }
-    @Override public <T extends Entity> List<T> getEntities(
-        EntityTypeTest<Entity, T> type, AABB box, Predicate<? super T> selector) {
-      return new ArrayList<>();
-    }
-    @Override public List<Entity> getEntities(Entity except, AABB box, Predicate<? super Entity> selector) {
-      return new ArrayList<>();
-    }
-  }
-
   static Object UNSAFE;
   static Method ALLOCATE;
 
@@ -856,6 +885,33 @@ public class DataProbe {
   static ServerLevel probeLevel() throws Exception {
     if (PROBE_LEVEL == null) PROBE_LEVEL = (ServerLevel) allocate(ProbeLevel.class);
     return PROBE_LEVEL;
+  }
+
+  static Method SPAWN_AFTER_BREAK;
+
+  /**
+   * `BlockState.spawnAfterBreak`: 26.4 added the breaking entity after the tool and the
+   * experience flag, so the call is built from the method's own parameter count.
+   */
+  static void spawnAfterBreak(
+      BlockState state, ServerLevel level, BlockPos pos, ItemStack tool, boolean dropExperience)
+      throws Exception {
+    if (SPAWN_AFTER_BREAK == null) {
+      for (Method method : state.getClass().getMethods()) {
+        if (method.getName().equals("spawnAfterBreak") && method.getParameterCount() >= 4) {
+          SPAWN_AFTER_BREAK = method;
+          break;
+        }
+      }
+      if (SPAWN_AFTER_BREAK == null) throw new NoSuchMethodException("BlockState.spawnAfterBreak");
+      SPAWN_AFTER_BREAK.setAccessible(true);
+    }
+    Object[] args = new Object[SPAWN_AFTER_BREAK.getParameterCount()];
+    args[0] = level;
+    args[1] = pos;
+    args[2] = tool;
+    args[3] = dropExperience;
+    SPAWN_AFTER_BREAK.invoke(state, args);
   }
 
   /**
@@ -884,7 +940,7 @@ public class DataProbe {
         DRAWS.clear();
         ADDED.clear();
         try {
-          block.defaultBlockState().spawnAfterBreak(level, ORIGIN, ItemStack.EMPTY, true, null);
+          spawnAfterBreak(block.defaultBlockState(), level, ORIGIN, ItemStack.EMPTY, true);
         } catch (Throwable e) {
           failed = true;
           if (mode == 2) failedBlocks.add(name.substring(name.indexOf(':') + 1));

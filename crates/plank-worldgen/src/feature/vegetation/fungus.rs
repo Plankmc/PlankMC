@@ -87,31 +87,52 @@ impl HugeFungus {
         &self,
         level: &mut FeatureLevel<'_>,
         random: &mut Random,
-        origin: BlockPos,
-        height: i32,
-        huge: bool,
+        stem_base: BlockPos,
+        stem_height: i32,
+        wide_stem: bool,
     ) {
-        let radius = i32::from(huge);
-        for dx in -radius..=radius {
-            for dz in -radius..=radius {
-                let corner = huge && dx.abs() == radius && dz.abs() == radius;
-                for dy in 0..height {
-                    let pos = offset(origin, dx, dy, dz);
-                    if !self.is_replaceable(level, pos, true) {
-                        continue;
+        let stem_half_width = i32::from(wide_stem);
+        for side_x in -stem_half_width..=stem_half_width {
+            for side_z in -stem_half_width..=stem_half_width {
+                let outer_corner =
+                    wide_stem && side_x.abs() == stem_half_width && side_z.abs() == stem_half_width;
+                let column_base = offset(stem_base, side_x, 0, side_z);
+                self.fill_stem_column(level, random, (column_base, stem_height, outer_corner));
+            }
+        }
+    }
+
+    /// One stem column: climb from its base, skipping cells the stem cannot
+    /// replace; a planted stem clears the obstruction below first, an
+    /// unplanted wide stem grows its outer corners only sometimes.
+    fn fill_stem_column(
+        &self,
+        feature_level: &mut FeatureLevel<'_>,
+        draw_source: &mut Random,
+        frame: (BlockPos, i32, bool),
+    ) {
+        let (column_base, stem_height, outer_corner) = frame;
+        let mut cell = column_base;
+        let mut remaining = stem_height;
+        while remaining > 0 {
+            if self.is_replaceable(feature_level, cell, true) {
+                match (self.planted, outer_corner) {
+                    (true, _) => {
+                        Self::break_in_the_way(feature_level, cell);
+                        feature_level.set_block(cell, self.stem, UPDATE_ALL);
                     }
-                    if self.planted {
-                        Self::break_in_the_way(level, pos);
-                        level.set_block(pos, self.stem, UPDATE_ALL);
-                    } else if corner {
-                        if random.next_float() < 0.1 {
-                            level.set_block(pos, self.stem, UPDATE_ALL);
+                    (false, true) => {
+                        if draw_source.next_float() < 0.1 {
+                            feature_level.set_block(cell, self.stem, UPDATE_ALL);
                         }
-                    } else {
-                        level.set_block(pos, self.stem, UPDATE_ALL);
+                    }
+                    (false, false) => {
+                        feature_level.set_block(cell, self.stem, UPDATE_ALL);
                     }
                 }
             }
+            remaining -= 1;
+            cell = offset(cell, 0, 1, 0);
         }
     }
 

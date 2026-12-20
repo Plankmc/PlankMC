@@ -10,8 +10,16 @@ use crate::entity::ai::AiCx;
 use crate::entity::mob::MobCtx;
 use crate::hooks::{Decision, EntityInteract};
 use crate::loot::random::RandomSource;
+use crate::util::java_random::JavaRandom;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+
+/// Draw a stay length for a block goal: the first draw sizes the range of the
+/// second (draw order matters), each lifted by 1200.
+pub fn stay_ticks(random: &mut JavaRandom) -> i32 {
+    let outer_range = random.next_int(1200) + 1200;
+    random.next_int(outer_range) + 1200
+}
 
 /// `RemoveBlockGoal` of the turtle egg (the only one in M11a), as `ZombieAttackTurtleEggGoal`
 /// when `zombie`.
@@ -215,8 +223,7 @@ impl RemoveBlockGoal {
             self.speed,
         );
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200) + 1200;
-        self.max_stay_ticks = cx.mob.e().next_int(inner) + 1200;
+        self.max_stay_ticks = stay_ticks(cx.mob.e());
         self.ticks_since_reached_goal = 0;
     }
 
