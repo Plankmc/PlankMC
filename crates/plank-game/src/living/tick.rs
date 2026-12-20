@@ -614,6 +614,7 @@ fn contact_body(
     contact.stuck_speed_multiplier = body.stuck_speed;
     contact.in_water = body.was_touching_water;
     contact.alive = !state.is_dead_or_dying();
+    contact.sleeping = ctx.is_sleeping();
     contact.no_physics = input.game_mode == GameMode::Spectator;
     contact.can_freeze = can_freeze(input.game_mode, equipment);
     contact.weaving = has("minecraft:weaving");

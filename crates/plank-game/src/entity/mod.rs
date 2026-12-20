@@ -689,13 +689,49 @@ fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `canUsePortal(false)` of a stored entity: alive (passengers are opaque, so no record
-/// rides); throwable projectiles always; fishing bobbers never.
+/// `canUsePortal(false)` of a stored entity (official 26.3 and 26.4 alike):
+/// `ThrowableProjectile` always may; the wither, the ender dragon and the fishing bobber
+/// never (Paper keeps the wither at never unless a plugin sets its portal flag, which no
+/// plugin API here does); every other entity only alive, not a passenger, not sleeping
+/// (a living entity), and a creaking not while bound to its heart.
 pub fn can_use_portal(entity: &Entity) -> bool {
-    if crate::entity::physics::inside::is_type(entity.base.type_id, "minecraft:fishing_bobber") {
+    use crate::entity::physics::inside::is_type;
+    use crate::entity::projectile::ProjectileKind;
+    let type_id = entity.base.type_id;
+    if let EntityKind::Projectile(projectile) = &entity.kind
+        && matches!(
+            projectile.kind,
+            ProjectileKind::Snowball(_)
+                | ProjectileKind::IceBall(_)
+                | ProjectileKind::Egg(_)
+                | ProjectileKind::EnderPearl(_)
+                | ProjectileKind::ExperienceBottle(_)
+                | ProjectileKind::SplashPotion(_)
+                | ProjectileKind::LingeringPotion(_)
+        )
+    {
+        return true;
+    }
+    if is_type(type_id, "minecraft:wither")
+        || is_type(type_id, "minecraft:ender_dragon")
+        || is_type(type_id, "minecraft:fishing_bobber")
+    {
         return false;
     }
-    entity.base.is_alive()
+    if !entity.base.is_alive() || entity.base.vehicle.is_some() {
+        return false;
+    }
+    if let EntityKind::Mob(mob) = &entity.kind {
+        if mob.mob.sleeping_pos.is_some() {
+            return false;
+        }
+        if is_type(type_id, "minecraft:creaking")
+            && crate::entity::mob::kinds::creaking::is_heart_bound(mob)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// `Entity`'s part of the level's per-entity tick (`commonTick`): the old position and

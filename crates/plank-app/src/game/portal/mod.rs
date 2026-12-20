@@ -230,7 +230,10 @@ impl ServerState {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        let can_use = !player.is_dead();
+        // `canUsePortal(false)` of a player: alive, not sleeping, not a passenger (its
+        // vehicle carries it; the carry itself is tracked with the riding work).
+        let can_use =
+            !player.is_dead() && player.sleeping().is_none() && player.vehicle().is_none();
         let invulnerable = player.is_invulnerable();
         let changing_level = player.is_changing_level();
         let (cooldown, process) = player.portal_state();
@@ -266,8 +269,9 @@ impl ServerState {
             let Some(player) = self.players.get_mut(&connection) else {
                 return;
             };
-            if player.body_removed() {
-                // `canUsePortal`: a removed player is not alive.
+            if player.body_removed() || player.sleeping().is_some() {
+                // `canUsePortal`: a removed player is not alive, and a sleeping living
+                // entity does not travel.
                 return;
             }
             if in_end && kind == PortalKind::End && !player.seen_credits() {

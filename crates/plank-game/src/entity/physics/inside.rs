@@ -189,6 +189,10 @@ pub struct ContactBody {
     pub fall_kind: FallKind,
     /// `isPassenger` (the boat's fall rule).
     pub is_passenger: bool,
+    /// A sleeping living entity (`LivingEntity.isSleeping`): it may not use a portal.
+    pub sleeping: bool,
+    /// A creaking bound to its heart (`Creaking.isHeartBound`): it may not use a portal.
+    pub heart_bound: bool,
     /// `isClientAuthoritative`: a player controls it, so `isLocalInstanceAuthoritative` is
     /// false and the fall step does not run in the pass (the move-vehicle packet does it).
     pub client_authoritative: bool,
@@ -249,6 +253,8 @@ impl Default for ContactBody {
             no_physics: false,
             fall_kind: FallKind::Entity,
             is_passenger: false,
+            sleeping: false,
+            heart_bound: false,
             client_authoritative: false,
             living: false,
             fire_immune: false,
@@ -298,6 +304,9 @@ impl ContactBody {
             living: facts.is_some_and(plank_data::entities::EntityType::is_living),
             fall_kind: super::movement::fall_kind_of_entity(entity),
             is_passenger: base.vehicle.is_some(),
+            // `isSleeping` of a mob; `isHeartBound` of a creaking.
+            sleeping: matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.sleeping_pos.is_some()),
+            heart_bound: matches!(&entity.kind, EntityKind::Mob(mob) if crate::entity::mob::kinds::creaking::is_heart_bound(mob)),
             // `isClientAuthoritative`: `getControllingPassenger` is a player.
             client_authoritative: crate::entity::riding::controlling_player_of_level(world, id)
                 .is_some(),
@@ -361,6 +370,7 @@ impl ContactBody {
             alive: facts.alive,
             no_physics: facts.spectator,
             living: true,
+            is_passenger: facts.vehicle.is_some(),
             can_freeze: !facts.spectator,
             sneaking: facts.sneaking,
             pushed_by_fluid: !facts.creative_flying,
