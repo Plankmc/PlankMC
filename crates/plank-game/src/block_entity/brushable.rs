@@ -320,7 +320,7 @@ fn dust(
         Direction::West => (-0.1, -1.0),
         Direction::East => (0.1, 1.0),
     };
-    let count = world.context().random.next_int_in_range(7, 12);
+    let count = world.context().random.next_int_origin_bound(7, 12);
     for _ in 0..count {
         let vx = xd * flip * 3.0 * world.context().random.next_double();
         let vz = zd * flip * 3.0 * world.context().random.next_double();
@@ -849,6 +849,51 @@ mod tests {
                     "main_arm_right={main_arm_right} hand={hand:?}: {speeds:?}"
                 );
             }
+        }
+    }
+
+    /// The dust count is the official half-open seven to twelve draw: twelve
+    /// grains never appear, and each seed lands on the count a fresh
+    /// generator drawing from five values gives.
+    #[test]
+    fn brush_dust_count_stays_below_twelve() {
+        let _ = stack("minecraft:brush", 1);
+        let placer = Placer {
+            entity_id: 7,
+            uuid: 0xAB,
+            mode: GameMode::Survival,
+            yaw: 180.0,
+            pitch: 0.0,
+            eyes: Vec3::new(0.5, 64.5, 2.5),
+            feet: Vec3::new(0.5, 64.0, 2.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let hit = Hit {
+            pos: POS,
+            face: Direction::South,
+            location: Vec3::new(0.5, 64.5, 1.0),
+            inside: false,
+        };
+        for seed in 0..64 {
+            let mut world = world_with(
+                "minecraft:suspicious_sand",
+                loot_nbt("minecraft:archaeology/desert_well", 3),
+            );
+            world.context().random = LegacyRandom::new(seed);
+            let state = world.state(POS);
+            dust(&mut world, &placer, &hit, state, 1.0);
+            let count = world
+                .context()
+                .events
+                .events()
+                .iter()
+                .filter(|event| matches!(event, WorldEvent::Particles { .. }))
+                .count();
+            let mut expected_random = LegacyRandom::new(seed);
+            let expected = 7 + expected_random.next_int_bounded(5);
+            assert_eq!(count, usize::try_from(expected).unwrap(), "seed {seed}");
+            assert!(count < 12, "seed {seed}");
         }
     }
 

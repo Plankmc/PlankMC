@@ -65,6 +65,15 @@ pub trait RandomSource {
         self.next_int_bounded(span).wrapping_add(min)
     }
 
+    /// `RandomSource.nextInt(origin, bound)`: uniform in `origin..bound`
+    /// (the bound is exclusive), taking the `nextInt(bound - origin)` draw.
+    /// Panics when `origin >= bound`, matching the official throw for a
+    /// non-positive span.
+    fn next_int_origin_bound(&mut self, origin: i32, bound: i32) -> i32 {
+        assert!(origin < bound, "origin must be below bound");
+        origin.wrapping_add(self.next_int_bounded(bound.wrapping_sub(origin)))
+    }
+
     /// `Mth.nextFloat(random, min, max)`.
     fn next_float_between(&mut self, min: f32, max: f32) -> f32 {
         if min >= max {
@@ -700,5 +709,23 @@ mod tests {
         assert_eq!(LegacyRandom::new(0).next_int_in_range(5, 14), 5);
         assert_eq!(LegacyRandom::new(0).next_int_between_inclusive(5, 14), 5);
         assert_eq!(LegacyRandom::new(0).next_int_between_inclusive(0, 9), 0);
+        // The half-open form draws from the span alone, bound excluded:
+        // both seeded draws below are the first bounded draw of 10 and 5.
+        assert_eq!(LegacyRandom::new(0).next_int_origin_bound(5, 15), 5);
+        assert_eq!(LegacyRandom::new(0).next_int_origin_bound(7, 12), 7);
+    }
+
+    #[test]
+    #[should_panic(expected = "origin must be below bound")]
+    fn origin_bound_rejects_an_empty_span() {
+        let mut random = LegacyRandom::new(0);
+        random.next_int_origin_bound(5, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "origin must be below bound")]
+    fn origin_bound_rejects_an_inverted_span() {
+        let mut random = LegacyRandom::new(0);
+        random.next_int_origin_bound(6, 5);
     }
 }
