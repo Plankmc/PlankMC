@@ -1098,6 +1098,62 @@ fn a_chain_runs_in_one_tick_with_its_conditionals() {
     );
 }
 
+/// A command saved with a leading slash runs (`performPrefixedCommand` strips one slash):
+/// in an impulse block powered from above, and in a command minecart's queued run.
+#[test]
+fn a_saved_leading_slash_runs_in_block_and_cart() {
+    use plank_game::entity::events::EntityEvent;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = BlockPos::new(0, -60, 10);
+    let marker = BlockPos::new(0, -60, 20);
+    put_command_block(
+        &mut state,
+        at,
+        "command_block",
+        false,
+        "setblock 0 -60 20 minecraft:stone",
+        None,
+    );
+    // Save the slash as an imported world would carry it.
+    state
+        .level_blocks()
+        .block_entity_mut(at)
+        .unwrap()
+        .nbt
+        .insert(
+            "Command",
+            Tag::String("/setblock 0 -60 20 minecraft:stone".into()),
+        );
+    power(&mut state, at);
+    state.tick(Instant::now());
+    assert_eq!(state_at(&mut state, marker), stone_state(), "the block ran");
+
+    let cart = state
+        .summon_entity(
+            "minecraft:command_block_minecart",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    let cart_marker = BlockPos::new(4, -60, 4);
+    state
+        .block_changes
+        .context
+        .events
+        .entities
+        .push(EntityEvent::CommandBlock {
+            id: cart,
+            command: "/setblock 4 -60 4 minecraft:stone".to_owned(),
+        });
+    state.drain_entity_events();
+    assert_eq!(
+        state_at(&mut state, cart_marker),
+        stone_state(),
+        "the cart ran"
+    );
+}
+
 /// `max_command_sequence_length` bounds the chain: with the rule at 2 only the first two
 /// chain blocks run, and the rest keep their counts untouched.
 #[test]

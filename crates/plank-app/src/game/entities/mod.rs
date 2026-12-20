@@ -1383,7 +1383,8 @@ impl ServerState {
                 state.bump_minecart_success(id);
             }
         });
-        self.dispatch_command(source, command, None);
+        // `performPrefixedCommand`: one optional leading slash goes.
+        self.dispatch_command(source, command.strip_prefix('/').unwrap_or(command), None);
     }
 
     /// One more success on the command cart `id` (the `performCommand` callback).
@@ -1500,7 +1501,9 @@ impl ServerState {
                     state.bump_command_block_success(pos);
                 }
             });
-            self.dispatch_command(source, &fields.command, None);
+            // `performPrefixedCommand`: one optional leading slash goes.
+            let stored = fields.command.strip_prefix('/').unwrap_or(&fields.command);
+            self.dispatch_command(source, stored, None);
         }
         let time = self.game_time();
         let stored = if fields.update_last_execution {
