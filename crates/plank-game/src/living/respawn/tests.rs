@@ -125,6 +125,31 @@ fn forced_spawnpoint_free_check() {
     );
 }
 
+/// A bubble column is a liquid block (`Block.isPossibleToRespawnInThis` refuses it), so a
+/// forced point inside one or with one above it is obstructed.
+#[test]
+fn a_forced_point_in_a_bubble_column_is_obstructed() {
+    let mut world = floored();
+    let bubble = default_state("minecraft:bubble_column").unwrap();
+    let forced = data(BlockPos::new(10, -60, 10), 0.0, true);
+    // The block at the point.
+    world.put(BlockPos::new(10, -60, 10), bubble);
+    assert_eq!(respawn_target(&mut world, &forced), RespawnTarget::Missing);
+    // The block above it.
+    world.put(
+        BlockPos::new(10, -60, 10),
+        default_state("minecraft:air").unwrap(),
+    );
+    world.put(BlockPos::new(10, -59, 10), bubble);
+    assert_eq!(respawn_target(&mut world, &forced), RespawnTarget::Missing);
+    // Water above stays a liquid too; a sign above is free.
+    world.put(BlockPos::new(10, -59, 10), sw("oak_sign", &[]));
+    assert!(matches!(
+        respawn_target(&mut world, &forced),
+        RespawnTarget::Block { .. }
+    ));
+}
+
 #[test]
 fn bed_spawn_stand_up_facing_the_bed() {
     let mut world = floored();
