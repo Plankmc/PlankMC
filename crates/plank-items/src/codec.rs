@@ -480,6 +480,12 @@ pub fn versioned_default_write<T: Clone + PartialEq>(value: &Option<T>, default:
     }
 }
 
+/// Whether the running version has a field that only 26.4 added (`v264`): 26.4 and newer do,
+/// older versions neither read nor write it.
+pub fn has_26_4_field() -> bool {
+    plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+}
+
 /// Declares a record type with a persistent [`Codec`] built from its fields (vanilla
 /// `RecordCodecBuilder`).
 ///
@@ -492,6 +498,8 @@ pub fn versioned_default_write<T: Clone + PartialEq>(value: &Option<T>, default:
 /// * `vdef` followed by `= default` — like `def` in 26.3 but `opt` in 26.4: the field type is
 ///   `Option<T>`, a missing field is the default in 26.3 and `None` in 26.4, and 26.3 omits a
 ///   value equal to the default;
+/// * `v264` followed by `= default` — a field 26.4 added: in 26.4 like `def`, in 26.3 never
+///   written and read as the default (the older codec does not know the key);
 /// * `always` followed by `= default` — read with a default, always written
 ///   (`optionalAlwaysPresentFieldOf`).
 ///
@@ -549,6 +557,11 @@ macro_rules! record {
     (@write $w:ident, $value:expr, vdef, $key:literal, $default:expr) => {
         $w.opt($key, &$crate::codec::versioned_default_write(&$value, &$default))?
     };
+    (@write $w:ident, $value:expr, v264, $key:literal, $default:expr) => {
+        if $crate::codec::has_26_4_field() {
+            $w.def($key, &$value, &$default)?
+        }
+    };
     (@write $w:ident, $value:expr, always, $key:literal, $default:expr) => {
         $w.always($key, &$value)?
     };
@@ -557,6 +570,13 @@ macro_rules! record {
     (@read $r:ident, def, $key:literal, $default:expr) => { $r.def($key, $default)? };
     (@read $r:ident, vdef, $key:literal, $default:expr) => {
         $r.opt($key)?.or_else(|| $crate::codec::versioned_default($default))
+    };
+    (@read $r:ident, v264, $key:literal, $default:expr) => {
+        if $crate::codec::has_26_4_field() {
+            $r.def($key, $default)?
+        } else {
+            $default
+        }
     };
     (@read $r:ident, always, $key:literal, $default:expr) => { $r.def($key, $default)? };
 }
