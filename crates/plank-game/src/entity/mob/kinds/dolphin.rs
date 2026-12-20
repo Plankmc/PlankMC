@@ -412,10 +412,13 @@ impl DolphinGoal {
                     && cx.mob.base().air >= 100
             }
             Self::SwimWithPlayer { player, .. } => {
-                let nearest = nearest_swimming_player(cx.mob);
+                // `getNearestPlayer(SWIM_WITH_PLAYER_TARGETING, this)` and then
+                // `player.isSwimming()`: a sprinting player on dry land never starts it.
+                let nearest = nearest_player(cx.mob);
                 *player = nearest;
                 nearest.is_some_and(|player| {
-                    cx.mob.mob().mob.target != Some(crate::entity::EntityRef::Player(player))
+                    player_is_swimming(cx.mob, player)
+                        && cx.mob.mob().mob.target != Some(crate::entity::EntityRef::Player(player))
                 })
             }
             Self::RandomSwim {
@@ -865,15 +868,13 @@ fn throw_item(cx: &mut MobCtx<'_>, stack: plank_items::ItemStack) {
     crate::entity::add_fresh_entity(cx.world, entity);
 }
 
-/// `getNearestPlayer(targeting, this)` narrowed to the players whose swimming state is known.
-fn nearest_swimming_player(mob: &mut MobCtx<'_>) -> Option<i32> {
+/// `getNearestPlayer(SWIM_WITH_PLAYER_TARGETING, this)`: the nearest living non-spectator
+/// player within its 10-block range (line of sight ignored).
+fn nearest_player(mob: &mut MobCtx<'_>) -> Option<i32> {
     let pos = mob.base().pos;
     let mut best: Option<(i32, f64)> = None;
     for facts in mob.world.players() {
         if !facts.alive || facts.spectator {
-            continue;
-        }
-        if !facts.sprinting {
             continue;
         }
         let dx = facts.feet.x - pos.x;
