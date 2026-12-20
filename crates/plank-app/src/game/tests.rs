@@ -439,6 +439,44 @@ fn moving_moves_the_tickets() {
     assert!(state.world.chunks.state(ChunkPos::new(5, 0)).is_some());
 }
 
+/// A backlog that arrives while ticks are overdue is still handled before the next ticks,
+/// like vanilla's `processQueuedPackets` before every tick: with a tick period the tick cannot
+/// keep (0.1 ms) and a queue of console lines, an RCON command behind them is answered at once
+/// instead of waiting for the next overload jump (about 10 s).
+#[test]
+fn overdue_ticks_still_handle_waiting_messages() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let inbox = GameInbox::new();
+    let storage = Arc::new(NullStorage::new(inbox.io_sink()));
+    let world = WorldSetup {
+        info: info(),
+        generator: Arc::new(TestGenerator),
+        other_levels: Vec::new(),
+        storage,
+        features: None,
+    };
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
+    let thread = std::thread::spawn(move || game.run());
+    let console = server.console_input();
+    // 0.1 ms per tick: the ticks cannot keep up, so the loop is overdue from here on.
+    assert!(console.submit("tick rate 10000"));
+    std::thread::sleep(Duration::from_millis(100));
+    for _ in 0..2000 {
+        assert!(console.submit("time query gametime"));
+    }
+    let frontend = server.frontend();
+    let (reply, answer) = flume::bounded(1);
+    use plank_ports::RconGateway;
+    frontend.command(1, "list".to_owned(), reply);
+    let got = answer.recv_timeout(Duration::from_secs(5));
+    server.shutdown();
+    thread.join().unwrap();
+    assert!(
+        got.is_ok(),
+        "the command waited behind the backlog instead of being handled: {got:?}"
+    );
+}
+
 #[test]
 fn dropping_the_server_ends_the_loop_with_its_shutdown() {
     plank_mojang::testing::install_registries().expect("official server jar");

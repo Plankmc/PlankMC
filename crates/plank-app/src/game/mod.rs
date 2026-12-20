@@ -242,17 +242,25 @@ impl GameLoop {
         let mut sprint_work = false;
         let mut last_start: Option<Instant> = None;
         loop {
-            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
-            // the tick is already due, only the messages waiting now.
+            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`).
+            // Past the deadline the messages already waiting are still handled, up to what
+            // the network may have queued: vanilla drains its packet queue before every tick
+            // (`processQueuedPackets`), so a backlog left by a long tick or command (a
+            // keep-alive answer behind a slow save) is not starved until the server catches
+            // up; the bound keeps a never-empty inbox from starving the tick. A sprinting
+            // tick takes no time budget and only handles the messages already waiting, which
+            // the deadline below (already due) produces as an immediate timeout when the
+            // inbox is empty.
+            let mut overdue = 0;
             loop {
-                // Stop at the tick deadline even when messages keep arriving: a queued
-                // message is returned at once past the deadline, so without this check a
-                // never-empty inbox would starve every tick. A sprinting tick takes no
-                // time budget and only handles the messages already waiting, which the
-                // deadline below (already due) produces as an immediate timeout when the
-                // inbox is empty.
-                if !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick {
-                    break;
+                let behind = !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick;
+                if behind {
+                    if overdue >= crate::inbox::NETWORK_CREDITS {
+                        break;
+                    }
+                    overdue += 1;
+                } else {
+                    overdue = 0;
                 }
                 match self.inbox.recv_deadline(next_tick) {
                     Ok(Inbound::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => {
