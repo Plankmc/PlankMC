@@ -1108,6 +1108,713 @@ mod tests {
         );
     }
 
+    // The unchanged implementations, kept as a test oracle: the oracle-placement
+    // test below runs every configured ore feature through these copies and through
+    // the live placement, and compares the outcome. They deliberately use the
+    // plain per-block reads and rule matching, never the optimized candidate path.
+
+    fn oracle_replacement(
+        config: &OreConfig,
+        region: &FeatureLevel<'_>,
+        random: &mut Random,
+        state: u16,
+        pos: BlockPos,
+    ) -> Option<u16> {
+        for target in &config.targets {
+            if !target.target.matches(state, pos.y) {
+                continue;
+            }
+            let skip_air_check = if config.discard_chance_on_air_exposure <= 0.0 {
+                true
+            } else if config.discard_chance_on_air_exposure >= 1.0 {
+                false
+            } else {
+                random.next_float() >= config.discard_chance_on_air_exposure
+            };
+            if skip_air_check || !adjacent_to_air(region, pos) {
+                return Some(target.state);
+            }
+        }
+        None
+    }
+
+    fn oracle_air_allows(
+        config: &OreConfig,
+        region: &FeatureLevel<'_>,
+        random: &mut Random,
+        pos: BlockPos,
+    ) -> bool {
+        let skip_air_check = if config.discard_chance_on_air_exposure <= 0.0 {
+            true
+        } else if config.discard_chance_on_air_exposure >= 1.0 {
+            false
+        } else {
+            random.next_float() >= config.discard_chance_on_air_exposure
+        };
+        skip_air_check || !adjacent_to_air(region, pos)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn oracle_place_scattered(
+        config: &OreConfig,
+        region: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let tries = random.next_int_bounded(config.size + 1);
+        for index in 0..tries {
+            let distance = index.min(7);
+            let x = origin.x + random_axis_offset(random, distance);
+            let y = origin.y + random_axis_offset(random, distance);
+            let z = origin.z + random_axis_offset(random, distance);
+            let pos = BlockPos::new(x, y, z);
+            let state = region.block(pos);
+            if let Some(replacement) = oracle_replacement(config, region, random, state, pos) {
+                region.set_block(pos, replacement, 2);
+            }
+        }
+        true
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::manual_midpoint,
+        clippy::too_many_arguments,
+        clippy::too_many_lines
+    )]
+    fn oracle_do_place_ore_26_4(
+        config: &OreConfig,
+        region: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        x0: f64,
+        x1: f64,
+        z0: f64,
+        z1: f64,
+        y0: f64,
+        y1: f64,
+        x_start: i32,
+        z_start: i32,
+        size_xz: i32,
+    ) -> bool {
+        let sine = Sine::current();
+        let mut placed = 0;
+        let mut data = vec![0.0; usize::try_from(config.size * 4).unwrap_or_default()];
+        let mut max_radius = 0.0_f64;
+        let mut index = 0;
+        while index < config.size {
+            let step = index as f32 / config.size as f32;
+            let offset = usize::try_from(index * 4).unwrap_or_default();
+            data[offset] = lerp(f64::from(step), x0, x1);
+            data[offset + 1] = lerp(f64::from(step), y0, y1);
+            data[offset + 2] = lerp(f64::from(step), z0, z1);
+            let scale = random.next_double() * f64::from(config.size) / 16.0;
+            let radius =
+                (f64::from(sine.sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0)
+                    / 2.0;
+            data[offset + 3] = radius;
+            max_radius = max_radius.max(radius);
+            index += 1;
+        }
+        let step_dist = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0))
+            .sqrt()
+            / f64::from(config.size);
+        let outer_end = config.size - 1;
+        let mut first = 0;
+        while first < outer_end {
+            let first_offset = usize::try_from(first * 4).unwrap_or_default();
+            if data[first_offset + 3] > 0.0 {
+                let radius = data[first_offset + 3];
+                let mut second = first + 1;
+                while second < config.size {
+                    let second_offset = usize::try_from(second * 4).unwrap_or_default();
+                    if data[second_offset + 3] > 0.0 {
+                        let dist = f64::from(second - first) * step_dist;
+                        let dr = radius - data[second_offset + 3];
+                        if dr * dr > dist * dist {
+                            if dr > 0.0 {
+                                data[second_offset + 3] = -1.0;
+                            } else {
+                                data[first_offset + 3] = -1.0;
+                                break;
+                            }
+                        }
+                        if dist > max_radius {
+                            break;
+                        }
+                    }
+                    second += 1;
+                }
+            }
+            first += 1;
+        }
+        let grid_max_x = x_start + size_xz - 1;
+        let grid_max_z = z_start + size_xz - 1;
+        let columns = usize::try_from(size_xz * size_xz).unwrap_or(0);
+        let mut column_min_y = vec![i32::MAX; columns];
+        let mut column_max_y = vec![i32::MIN; columns];
+        let mut touched_min_x = size_xz;
+        let mut touched_max_x = -1;
+        let mut touched_min_z = size_xz;
+        let mut touched_max_z = -1;
+        let lowest_y = region.min_y();
+        let highest_y = region.min_y() + region.height() - 1;
+        let mut index = 0;
+        while index < config.size {
+            let offset = usize::try_from(index * 4).unwrap_or_default();
+            let radius = data[offset + 3];
+            if radius >= 0.0 {
+                let radius_sq = radius * radius;
+                let center_x = data[offset];
+                let center_y = data[offset + 1];
+                let center_z = data[offset + 2];
+                let x_min = ((center_x - radius).floor() as i32).max(x_start);
+                let z_min = ((center_z - radius).floor() as i32).max(z_start);
+                let x_max = ((center_x + radius).floor() as i32).clamp(x_min, grid_max_x);
+                let z_max = ((center_z + radius).floor() as i32).clamp(z_min, grid_max_z);
+                touched_min_x = touched_min_x.min(x_min - x_start);
+                touched_max_x = touched_max_x.max(x_max - x_start);
+                touched_min_z = touched_min_z.min(z_min - z_start);
+                touched_max_z = touched_max_z.max(z_max - z_start);
+                let mut x = x_min;
+                while x <= x_max {
+                    let dx = f64::from(x) + 0.5 - center_x;
+                    let remaining_after_x = radius_sq - dx * dx;
+                    if remaining_after_x > 0.0 {
+                        let row_offset = (x - x_start) * size_xz - z_start;
+                        let mut z = z_min;
+                        while z <= z_max {
+                            let dz = f64::from(z) + 0.5 - center_z;
+                            let remaining = remaining_after_x - dz * dz;
+                            if remaining > 0.0 {
+                                let half_span = remaining.sqrt();
+                                let y_low =
+                                    ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
+                                let y_high =
+                                    ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
+                                if y_low <= y_high {
+                                    let column =
+                                        usize::try_from(row_offset + z).unwrap_or_default();
+                                    column_min_y[column] = column_min_y[column].min(y_low);
+                                    column_max_y[column] = column_max_y[column].max(y_high);
+                                }
+                            }
+                            z += 1;
+                        }
+                    }
+                    x += 1;
+                }
+            }
+            index += 1;
+        }
+        let mut grid_x = touched_min_x;
+        while grid_x <= touched_max_x {
+            let x = x_start + grid_x;
+            let row_offset = grid_x * size_xz;
+            let mut grid_z = touched_min_z;
+            while grid_z <= touched_max_z {
+                let column = usize::try_from(row_offset + grid_z).unwrap_or_default();
+                let y_min = column_min_y[column];
+                if y_min != i32::MAX {
+                    let y_max = column_max_y[column];
+                    let z = z_start + grid_z;
+                    let writable = region.can_write(BlockPos::new(x, y_min, z));
+                    let mut y = y_min;
+                    while y <= y_max {
+                        let pos = BlockPos::new(x, y, z);
+                        if writable {
+                            let state = region.block(pos);
+                            for target in &config.targets {
+                                if target.target.matches(state, y) {
+                                    if oracle_air_allows(config, region, random, pos) {
+                                        region.set_block_in_section(pos, target.state);
+                                        placed += 1;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        y += 1;
+                    }
+                }
+                grid_z += 1;
+            }
+            grid_x += 1;
+        }
+        placed > 0
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::manual_midpoint,
+        clippy::too_many_lines
+    )]
+    fn oracle_do_place_ore(
+        config: &OreConfig,
+        region: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        shape: &OreShape,
+    ) -> bool {
+        let sine = Sine::current();
+        let OreShape {
+            x0,
+            x1,
+            z0,
+            z1,
+            y0,
+            y1,
+            x_start,
+            y_start,
+            z_start,
+            size_xz,
+            size_y,
+        } = *shape;
+        let mut placed = 0;
+        let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
+        let mut tested = vec![0u64; tested_len.div_ceil(64)];
+        let mut data = vec![0.0; usize::try_from(config.size * 4).unwrap_or_default()];
+        let mut axis: Vec<f64> = Vec::new();
+        let mut index = 0;
+        while index < config.size {
+            let step = index as f32 / config.size as f32;
+            let offset = usize::try_from(index * 4).unwrap_or_default();
+            data[offset] = lerp(f64::from(step), x0, x1);
+            data[offset + 1] = lerp(f64::from(step), y0, y1);
+            data[offset + 2] = lerp(f64::from(step), z0, z1);
+            let scale = random.next_double() * f64::from(config.size) / 16.0;
+            data[offset + 3] =
+                (f64::from(sine.sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0)
+                    / 2.0;
+            index += 1;
+        }
+        let outer_end = config.size - 1;
+        let mut first = 0;
+        while first < outer_end {
+            let first_offset = usize::try_from(first * 4).unwrap_or_default();
+            if data[first_offset + 3] > 0.0 {
+                let mut second = first + 1;
+                while second < config.size {
+                    let second_offset = usize::try_from(second * 4).unwrap_or_default();
+                    if data[second_offset + 3] > 0.0 {
+                        let dx = data[first_offset] - data[second_offset];
+                        let dy = data[first_offset + 1] - data[second_offset + 1];
+                        let dz = data[first_offset + 2] - data[second_offset + 2];
+                        let dr = data[first_offset + 3] - data[second_offset + 3];
+                        if dr * dr > dx * dx + dy * dy + dz * dz {
+                            if dr > 0.0 {
+                                data[second_offset + 3] = -1.0;
+                            } else {
+                                data[first_offset + 3] = -1.0;
+                            }
+                        }
+                    }
+                    second += 1;
+                }
+            }
+            first += 1;
+        }
+        let mut index = 0;
+        while index < config.size {
+            let offset = usize::try_from(index * 4).unwrap_or_default();
+            let radius = data[offset + 3];
+            if radius >= 0.0 {
+                let center_x = data[offset];
+                let center_y = data[offset + 1];
+                let center_z = data[offset + 2];
+                let x_min = ((center_x - radius).floor() as i32).max(x_start);
+                let y_min = ((center_y - radius).floor() as i32).max(y_start);
+                let z_min = ((center_z - radius).floor() as i32).max(z_start);
+                let x_max = ((center_x + radius).floor() as i32).max(x_min);
+                let y_max = ((center_y + radius).floor() as i32).max(y_min);
+                let z_max = ((center_z + radius).floor() as i32).max(z_min);
+                let build_min = region.min_y();
+                let build_max = region.min_y() + region.height() - 1;
+                let y_min = y_min.max(build_min);
+                let y_max = y_max.min(build_max);
+                if y_min > y_max {
+                    index += 1;
+                    continue;
+                }
+                let z_count = usize::try_from(z_max - z_min + 1).unwrap_or(0);
+                let y_count = usize::try_from(y_max - y_min + 1).unwrap_or(0);
+                axis.clear();
+                axis.resize(z_count + y_count, 0.0);
+                for (slot, z) in (z_min..=z_max).enumerate() {
+                    let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
+                    axis[slot] = normalized_z * normalized_z;
+                }
+                for (slot, y) in (y_min..=y_max).enumerate() {
+                    let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
+                    axis[z_count + slot] = normalized_y * normalized_y;
+                }
+                let stride_z = size_xz * size_y;
+                let mut x = x_min;
+                loop {
+                    let normalized_x = (f64::from(x) + 0.5 - center_x) / radius;
+                    let normalized_x2 = normalized_x * normalized_x;
+                    if normalized_x2 < 1.0 {
+                        let mut bit_xy = x - x_start + (y_min - y_start) * size_xz;
+                        let mut y = y_min;
+                        loop {
+                            let y_slot = usize::try_from(y - y_min).unwrap_or(0);
+                            let normalized_xy = normalized_x2 + axis[z_count + y_slot];
+                            if normalized_xy < 1.0 {
+                                let mut bit = bit_xy + (z_min - z_start) * stride_z;
+                                let mut z = z_min;
+                                loop {
+                                    let z_slot = usize::try_from(z - z_min).unwrap_or(0);
+                                    if normalized_xy + axis[z_slot] < 1.0 {
+                                        let bit = usize::try_from(bit).unwrap_or_default();
+                                        let word = bit / 64;
+                                        if word >= tested.len() {
+                                            tested.resize(word + 1, 0);
+                                        }
+                                        let mask = 1u64 << (bit % 64);
+                                        if tested[word] & mask == 0 {
+                                            tested[word] |= mask;
+                                            let pos = BlockPos::new(x, y, z);
+                                            if region.can_write(pos) {
+                                                let state = region.block(pos);
+                                                if let Some(replacement) = oracle_replacement(
+                                                    config, region, random, state, pos,
+                                                ) {
+                                                    region.set_block_in_section(pos, replacement);
+                                                    placed += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if z >= z_max {
+                                        break;
+                                    }
+                                    z += 1;
+                                    bit += stride_z;
+                                }
+                            }
+                            if y >= y_max {
+                                break;
+                            }
+                            y += 1;
+                            bit_xy += size_xz;
+                        }
+                    }
+                    if x >= x_max {
+                        break;
+                    }
+                    x += 1;
+                }
+            }
+            index += 1;
+        }
+        placed > 0
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::manual_midpoint
+    )]
+    fn oracle_place_ore(
+        config: &OreConfig,
+        region: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let direction = random.next_float() * std::f32::consts::PI;
+        let spread_xz = config.size as f32 / 8.0;
+        let max_radius = ((config.size as f32 / 16.0 * 2.0 + 1.0) / 2.0).ceil() as i32;
+        let direction = f64::from(direction);
+        let spread_xz_f64 = f64::from(spread_xz);
+        let x0 = f64::from(origin.x) + direction.sin() * spread_xz_f64;
+        let x1 = f64::from(origin.x) - direction.sin() * spread_xz_f64;
+        let z0 = f64::from(origin.z) + direction.cos() * spread_xz_f64;
+        let z1 = f64::from(origin.z) - direction.cos() * spread_xz_f64;
+        let y0 = f64::from(origin.y + random.next_int_bounded(3) - 2);
+        let y1 = f64::from(origin.y + random.next_int_bounded(3) - 2);
+        let x_start = origin.x - spread_xz.ceil() as i32 - max_radius;
+        let y_start = origin.y - 2 - max_radius;
+        let z_start = origin.z - spread_xz.ceil() as i32 - max_radius;
+        let size_xz = 2 * (spread_xz.ceil() as i32 + max_radius);
+        let size_y = 2 * (2 + max_radius);
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            for x in x_start..x_start + size_xz {
+                for z in z_start..z_start + size_xz {
+                    if y_start <= region.height_at(HeightmapKind::OceanFloorWg, x, z) {
+                        return oracle_do_place_ore_26_4(
+                            config, region, random, x0, x1, z0, z1, y0, y1, x_start, z_start,
+                            size_xz,
+                        );
+                    }
+                }
+            }
+            return false;
+        }
+        for x in x_start..=x_start + size_xz {
+            for z in z_start..=z_start + size_xz {
+                if y_start <= region.height_at(HeightmapKind::OceanFloorWg, x, z) {
+                    let shape = OreShape {
+                        x0,
+                        x1,
+                        z0,
+                        z1,
+                        y0,
+                        y1,
+                        x_start,
+                        y_start,
+                        z_start,
+                        size_xz,
+                        size_y,
+                    };
+                    return oracle_do_place_ore(config, region, random, &shape);
+                }
+            }
+        }
+        false
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the terrain pattern hash"
+    )]
+    fn pattern_state(x: i32, y: i32, z: i32, states: &[u16]) -> u16 {
+        let mut v = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+            ^ (z as u64).wrapping_mul(0x1656_667B_19E3_7799);
+        v ^= v >> 29;
+        v = v.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        v ^= v >> 32;
+        let slot = usize::try_from(v % 16).unwrap_or(0);
+        let index = match slot {
+            0..=4 => 0,
+            5 | 6 => 1,
+            7 => 2,
+            8 => 3,
+            9 => 4,
+            10 => 5,
+            11 => 6,
+            12 => 7,
+            13 => 8,
+            14 => 9,
+            _ => 10,
+        };
+        states[index]
+    }
+
+    /// Mixed stone-like terrain with air pockets over the band the placements
+    /// reach, for a 5x5 chunk area, with the world-generation heightmaps stored
+    /// (as the terrain step leaves them).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn oracle_terrain(
+        version: plank_data::GameVersion,
+        dimension_name: &str,
+    ) -> (
+        rustc_hash::FxHashMap<plank_types::ChunkPos, crate::feature::level::ProtoChunk>,
+        i32,
+    ) {
+        use plank_types::ChunkPos;
+        use rustc_hash::FxHashMap;
+
+        use crate::feature::level::ProtoChunk;
+
+        let names = [
+            "minecraft:stone",
+            "minecraft:deepslate",
+            "minecraft:tuff",
+            "minecraft:granite",
+            "minecraft:andesite",
+            "minecraft:diorite",
+            "minecraft:dirt",
+            "minecraft:gravel",
+            "minecraft:air",
+            "minecraft:netherrack",
+            "minecraft:blackstone",
+        ];
+        let states: Vec<u16> = names
+            .iter()
+            .map(|name| plank_data::blocks::default_state(name).unwrap())
+            .collect();
+        let dimension = plank_data::dimension::dimension_type(dimension_name).unwrap();
+        let mut map = FxHashMap::default();
+        let mut min_y = 0;
+        for chunk_z in -2..=2 {
+            for chunk_x in -2..=2 {
+                let mut chunk = plank_world::Chunk::empty_for(
+                    version,
+                    ChunkPos::new(chunk_x, chunk_z),
+                    dimension,
+                    0,
+                );
+                min_y = chunk.min_y();
+                let height = i32::try_from(chunk.height()).unwrap_or(0);
+                let top = (min_y + 180).min(min_y + height);
+                for y in min_y + 4..top {
+                    let section_index = usize::try_from((y - min_y) >> 4).unwrap_or(0);
+                    let local_y = usize::try_from((y - min_y) & 15).unwrap_or(0);
+                    let section = chunk.section_mut(section_index).unwrap();
+                    for local_z in 0..16usize {
+                        for local_x in 0..16usize {
+                            let world_x = chunk_x * 16 + i32::try_from(local_x).unwrap_or(0);
+                            let world_z = chunk_z * 16 + i32::try_from(local_z).unwrap_or(0);
+                            section.set_block(
+                                local_x,
+                                local_y,
+                                local_z,
+                                pattern_state(world_x, y, world_z, &states),
+                            );
+                        }
+                    }
+                }
+                chunk.prime_heightmaps(&[
+                    HeightmapKind::WorldSurfaceWg,
+                    HeightmapKind::OceanFloorWg,
+                ]);
+                map.insert(ChunkPos::new(chunk_x, chunk_z), ProtoChunk::new(chunk));
+            }
+        }
+        (map, min_y)
+    }
+
+    fn block_in(
+        map: &rustc_hash::FxHashMap<plank_types::ChunkPos, crate::feature::level::ProtoChunk>,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> u16 {
+        let chunk_pos = plank_types::ChunkPos::new(x >> 4, z >> 4);
+        map.get(&chunk_pos).map_or(0, |proto| {
+            proto.chunk.block(
+                usize::try_from(x & 15).unwrap_or(0),
+                y,
+                usize::try_from(z & 15).unwrap_or(0),
+            )
+        })
+    }
+
+    /// Every configured ore (and scattered ore) feature of both game versions,
+    /// placed on mixed terrain in both dimensions over several seeds and
+    /// positions (interior, negative and chunk-border origins), through the
+    /// live placement and through the unchanged oracle above: the return value,
+    /// the random state after the call and every block around the origin must
+    /// agree.
+    #[test]
+    fn ore_placement_matches_the_unchanged_oracle_for_every_configured_ore() {
+        use plank_data::{GameVersion, game_data};
+        use plank_types::ChunkPos;
+        use rustc_hash::FxHashMap;
+
+        use crate::feature::level::ProtoChunk;
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut placed_true = 0usize;
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let mut configs: Vec<(String, bool, OreConfig)> = Vec::new();
+                for (id, source) in plank_data::worldgen::current_tables().features {
+                    let value: Value = serde_json::from_str(source).expect("feature table");
+                    let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+                    if kind == "minecraft:ore" || kind == "minecraft:scattered_ore" {
+                        let scattered = kind == "minecraft:scattered_ore";
+                        configs.push((
+                            (*id).to_owned(),
+                            scattered,
+                            OreConfig::decode(&value).expect("ore config"),
+                        ));
+                    }
+                }
+                assert!(configs.len() >= 30, "ore configs found: {}", configs.len());
+                for dimension_name in ["minecraft:overworld", "minecraft:the_nether"] {
+                    let (terrain, min_y) = oracle_terrain(version, dimension_name);
+                    let sea_level = if dimension_name.ends_with("nether") {
+                        32
+                    } else {
+                        63
+                    };
+                    let origins = [
+                        BlockPos::new(8, min_y + 70, 8),
+                        BlockPos::new(-8, min_y + 34, -8),
+                        BlockPos::new(0, min_y + 118, -1),
+                        BlockPos::new(-1, min_y + 70, 16),
+                    ];
+                    for (id, scattered, config) in &configs {
+                        for origin in origins {
+                            for seed in [0i64, 424_242] {
+                                let run = |oracle: bool| {
+                                    let mut chunks: FxHashMap<ChunkPos, ProtoChunk> =
+                                        terrain.clone();
+                                    let center = origin.chunk();
+                                    let fallback = |_: i32, _: i32, _: i32| 0;
+                                    let mut level = FeatureLevel::new(
+                                        &mut chunks,
+                                        center,
+                                        seed,
+                                        sea_level,
+                                        &fallback,
+                                    );
+                                    let mut random = Random::legacy(seed);
+                                    let placed = match (oracle, *scattered) {
+                                        (true, true) => oracle_place_scattered(
+                                            config,
+                                            &mut level,
+                                            &mut random,
+                                            origin,
+                                        ),
+                                        (true, false) => oracle_place_ore(
+                                            config,
+                                            &mut level,
+                                            &mut random,
+                                            origin,
+                                        ),
+                                        (false, true) => place_scattered_ore(
+                                            config,
+                                            &mut level,
+                                            &mut random,
+                                            origin,
+                                        ),
+                                        (false, false) => {
+                                            place_ore(config, &mut level, &mut random, origin)
+                                        }
+                                    };
+                                    drop(level);
+                                    (placed, random, chunks)
+                                };
+                                let (placed_new, random_new, chunks_new) = run(false);
+                                let (placed_old, random_old, chunks_old) = run(true);
+                                assert_eq!(
+                                    placed_new, placed_old,
+                                    "{id} at {origin:?} seed {seed}"
+                                );
+                                assert_eq!(
+                                    random_new, random_old,
+                                    "{id} at {origin:?} seed {seed}"
+                                );
+                                if placed_new && !scattered {
+                                    placed_true += 1;
+                                }
+                                for x in origin.x - 18..=origin.x + 18 {
+                                    for z in origin.z - 18..=origin.z + 18 {
+                                        for y in origin.y - 18..=origin.y + 18 {
+                                            let (new_state, old_state) = (
+                                                block_in(&chunks_new, x, y, z),
+                                                block_in(&chunks_old, x, y, z),
+                                            );
+                                            assert_eq!(
+                                                new_state, old_state,
+                                                "{id} at {origin:?} seed {seed} block ({x}, {y}, {z})"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        assert!(placed_true >= 50, "placements that placed: {placed_true}");
+    }
+
     /// A block match ignores the state's properties, as the old index comparison did.
     #[test]
     fn block_rules_compare_block_indices() {
