@@ -887,6 +887,99 @@ fn bundle_item_selected_toggles_the_menu_slot() {
     assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
 }
 
+/// A creative pick with the copy-data modifier keeps the block entity's data: a written
+/// sign picked this way carries its text, a plain pick does not.
+#[test]
+fn pick_block_with_data_copies_the_block_entity() {
+    use plank_items::ComponentValue;
+    use plank_items::components::ComponentType;
+    use plank_world::{BlockEntity, LocalPos};
+
+    let mut game = Game::new(None);
+    for _ in 0..3 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    let pos = BlockPos::new(3, -60, 0);
+    let sign_state = plank_data::blocks::default_state("minecraft:oak_sign").unwrap();
+    let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .unwrap()
+        .id_of("minecraft:sign")
+        .unwrap();
+    {
+        let chunk = game
+            .state
+            .world
+            .chunks
+            .get_mut(pos.chunk())
+            .expect("loaded");
+        chunk.set_block(3, -60, 0, sign_state);
+        let mut entity = BlockEntity::new_at(kind, 3, -60, 0).unwrap();
+        let mut front = Compound::new();
+        front.insert("has_glowing_text", Tag::Byte(0));
+        front.insert("color", Tag::String("black".into()));
+        front.insert(
+            "messages",
+            Tag::List(vec![
+                Tag::String("hello".into()),
+                Tag::String(String::new()),
+                Tag::String(String::new()),
+                Tag::String(String::new()),
+            ]),
+        );
+        entity.nbt.insert("front_text", Tag::Compound(front));
+        chunk
+            .block_entities_mut()
+            .insert(LocalPos::from_block(3, -60, 0), entity);
+    }
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    let pick = |include_data| {
+        play::Serverbound::PickItemFromBlock(PickItemFromBlock { pos, include_data })
+    };
+    // Without the modifier: the plain clone item, no data.
+    game.take();
+    game.packet(pick(false));
+    assert_eq!(
+        game.inv().stack(0).unwrap(),
+        ItemStack::of(ItemId::from_name("minecraft:oak_sign").unwrap(), 1)
+    );
+    assert!(
+        game.inv()
+            .stack(0)
+            .unwrap()
+            .get(ComponentType::BLOCK_ENTITY_DATA)
+            .is_none()
+    );
+    // With it: the block entity's saved data on the stack.
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, ItemStack::EMPTY);
+    game.packet(pick(true));
+    let stack = game.inv().stack(0).unwrap();
+    let Some(ComponentValue::BlockEntityData(data)) = stack.get(ComponentType::BLOCK_ENTITY_DATA)
+    else {
+        panic!("the picked sign carries block_entity_data");
+    };
+    let front = data.tag.compound("front_text").expect("front_text");
+    assert_eq!(
+        front.get("messages"),
+        Some(&Tag::List(vec![
+            Tag::String("hello".into()),
+            Tag::String(String::new()),
+            Tag::String(String::new()),
+            Tag::String(String::new()),
+        ]))
+    );
+}
+
 #[test]
 fn pick_block_selects_or_adds_the_clone_item() {
     let mut game = Game::new(None);
