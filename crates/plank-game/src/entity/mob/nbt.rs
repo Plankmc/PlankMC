@@ -100,21 +100,7 @@ pub fn decode(
         entity.base.unknown.remove("Paper.SpawnReason");
     }
     if let EntityKind::Mob(mob) = &mut entity.kind {
-        // `Entity.load`: the rotation (0 without a `Rotation` key, over the constructor's random
-        // yaw) is also the head's and the body's.
-        let yaw = entity.base.yaw;
-        mob.mob.body.head_yaw = yaw;
-        mob.mob.body.old_head_yaw = yaw;
-        mob.mob.body.body_yaw = yaw;
-        mob.mob.body.old_body_yaw = yaw;
-        load(mob, stored, type_id, e);
-        // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
-        // when the egg's home is missing (the species codec has no position).
-        if let Species::Turtle(turtle) = &mut mob.species
-            && !stored.contains_key("home_pos")
-        {
-            turtle.home_pos = crate::entity::ai::goal::target::block_of(entity.base.pos);
-        }
+        load_live(&mut entity.base, mob, stored, type_id, e);
     }
     super::spawn::sync_data(&mut entity);
     // `Entity.load`'s default: without a saved (valid) reason the mob takes the mob-spawner,
@@ -135,6 +121,31 @@ pub fn decode(
     entity.base.width = width;
     entity.base.height = height;
     Some(Box::new(entity))
+}
+
+/// `Entity.load`'s living, mob and species keys on a live mob: the body rotation first (the
+/// loaded rotation is also the head's and the body's), then the keys. The constructor does
+/// not run, so nothing is drawn for the UUID, the yaw or the species fields.
+pub(crate) fn load_live(
+    base: &mut EntityBase,
+    mob: &mut Mob,
+    stored: &Compound,
+    type_id: i32,
+    e: &mut JavaRandom,
+) {
+    let yaw = base.yaw;
+    mob.mob.body.head_yaw = yaw;
+    mob.mob.body.old_head_yaw = yaw;
+    mob.mob.body.body_yaw = yaw;
+    mob.mob.body.old_body_yaw = yaw;
+    load(mob, stored, type_id, e);
+    // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
+    // when the egg's home is missing (the species codec has no position).
+    if let Species::Turtle(turtle) = &mut mob.species
+        && !stored.contains_key("home_pos")
+    {
+        turtle.home_pos = crate::entity::ai::goal::target::block_of(base.pos);
+    }
 }
 
 /// `readAdditionalSaveData` of the living, mob, ageable, animal and species keys. A `Brain`

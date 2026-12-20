@@ -287,6 +287,7 @@ mod tests {
             Some(&mut grid),
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert!(grid.get(0).is_empty());
@@ -404,6 +405,7 @@ mod tests {
                 Some(&mut grid),
                 &player(),
                 true,
+                &mut crate::loot::random::LegacyRandom::new(0),
                 &mut out,
             );
             assert!(out.drops.is_empty(), "{input:?}");
@@ -421,6 +423,7 @@ mod tests {
             Some(&mut grid),
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut MenuOutput::default(),
         );
         assert_eq!(menus.open_menu().unwrap().core.carried, stack("dirt", 1));
@@ -438,6 +441,7 @@ mod tests {
             Some(&mut grid),
             &creative,
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut MenuOutput::default(),
         );
         assert_eq!(
@@ -465,6 +469,7 @@ mod tests {
             Some(&mut grid),
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert!(grid.get(0).is_empty());

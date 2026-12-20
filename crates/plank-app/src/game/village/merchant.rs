@@ -617,6 +617,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             local_changed: false,
             local_notifications: 0,
             take_craft: plank_game::menu::TakeCraft::Removed,
+            random: None,
         };
         let Some(merchant) = menu.logic.as_merchant() else {
             return;
@@ -987,6 +988,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 local_changed: false,
                 local_notifications: 0,
                 take_craft: plank_game::menu::TakeCraft::Removed,
+                random: None,
             };
             let merchant = menu.logic.as_merchant()?;
             merchant.complete_trade(
@@ -1211,6 +1213,7 @@ pub(crate) fn sync_live_offers(
                 local_changed: false,
                 local_notifications: 0,
                 take_craft: plank_game::menu::TakeCraft::Removed,
+                random: None,
             };
             let Some(merchant) = menu.logic.as_merchant() else {
                 return false;
@@ -1266,6 +1269,7 @@ pub(crate) fn refresh_prices_after_witnessed_kill(
             local_changed: false,
             local_notifications: 0,
             take_craft: plank_game::menu::TakeCraft::Removed,
+            random: None,
         };
         let Some(merchant_menu) = menu.logic.as_merchant() else {
             return false;

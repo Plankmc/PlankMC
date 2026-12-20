@@ -125,6 +125,7 @@ mod tests {
             Some(&mut chest),
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert!(chest.get(0).is_empty());

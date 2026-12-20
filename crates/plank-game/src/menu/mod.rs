@@ -354,6 +354,9 @@ pub struct Access<'a> {
     /// click engine sets it for swap takes, a menu's quick move for its own, and a result
     /// menu that counts spends it (`std::mem::take`).
     pub take_craft: TakeCraft,
+    /// The level random of a click (`Entity.level().getRandom()`), where a menu sound's
+    /// pitch is drawn as vanilla draws it; `None` off the click path.
+    pub random: Option<&'a mut dyn crate::loot::random::RandomSource>,
 }
 
 impl Access<'_> {
@@ -983,7 +986,8 @@ pub(crate) fn shorten<'a>(
 
 /// Splits a menu into its core, logic and an [`Access`] over its storages.
 macro_rules! split {
-    ($menu:expr, $inventory:expr, $external:expr) => {{
+    ($menu:expr, $inventory:expr, $external:expr) => {{ $crate::menu::split!($menu, $inventory, $external, None) }};
+    ($menu:expr, $inventory:expr, $external:expr, $random:expr) => {{
         let $crate::menu::Menu { core, local, logic } = $menu;
         (
             core,
@@ -995,6 +999,7 @@ macro_rules! split {
                 local_changed: false,
                 local_notifications: 0,
                 take_craft: $crate::menu::TakeCraft::Removed,
+                random: $random,
             },
         )
     }};

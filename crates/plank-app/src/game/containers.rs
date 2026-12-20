@@ -102,6 +102,7 @@ use plank_game::interaction::rules::{
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
+use plank_game::loot::random::RandomSource;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
 use plank_game::menu::furnace::{self as furnace_menu, FurnaceAwards};
 use plank_game::menu::horse::{SLOT_BODY_ARMOR, SLOT_SADDLE};
@@ -421,11 +422,11 @@ fn run_lent<R>(
     viewing: Option<Viewing>,
     mount_chest: Option<&mut Vec<ItemSlot>>,
     ender: &mut EnderItems,
-    f: impl FnOnce(Option<&mut dyn Storage>) -> R,
+    f: impl FnOnce(Option<&mut dyn Storage>, &mut dyn RandomSource) -> R,
 ) -> (R, Vec<BlockPos>) {
     // A mount's chest: its slots are lent while the menu works on them.
     if let Some(chest) = mount_chest {
-        let result = f(Some(chest));
+        let result = f(Some(chest), &mut changes.context.random);
         return (result, Vec::new());
     }
     // A vehicle's own container: its slots are lent while the menu works on them.
@@ -436,7 +437,7 @@ fn run_lent<R>(
             || vec![ItemSlot::Empty; size],
             |container| container.slots(size),
         );
-        let result = f(Some(&mut slots));
+        let result = f(Some(&mut slots), &mut changes.context.random);
         if let Some(container) = container.as_mut() {
             container.set_slots(&slots);
             put_vehicle_container(changes, vehicle, container.clone());
@@ -455,7 +456,7 @@ fn run_lent<R>(
             Some(lent) => Some(lent),
             None => None,
         };
-        f(external)
+        f(external, &mut changes.context.random)
     };
     let positions = put_back(changes, entries);
     (result, positions)
@@ -617,6 +618,26 @@ pub(crate) fn with_menus<R>(
     connection: ConnectionId,
     f: impl FnOnce(&mut PlayerMenus, &mut PlayerInventory, Option<&mut dyn Storage>, bool) -> R,
 ) -> Option<R> {
+    with_menus_random(
+        state,
+        connection,
+        |menus, items, external, valid, _random| f(menus, items, external, valid),
+    )
+}
+
+/// [`with_menus`] with the level random of the running level handed to `f`: a menu click
+/// draws a bundle sound's pitch from it where vanilla draws it.
+pub(crate) fn with_menus_random<R>(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    f: impl FnOnce(
+        &mut PlayerMenus,
+        &mut PlayerInventory,
+        Option<&mut dyn Storage>,
+        bool,
+        &mut dyn RandomSource,
+    ) -> R,
+) -> Option<R> {
     let valid = still_valid(state, connection)
         && super::village::merchant::still_valid(state, connection)
         && super::recipes::crafting_table_still_valid(state, connection)
@@ -654,7 +675,7 @@ pub(crate) fn with_menus<R>(
         viewing,
         mount.map(|_| chest.as_mut()),
         &mut inv.ender,
-        |external| f(&mut inv.menus, &mut inv.items, external, valid),
+        |external, random| f(&mut inv.menus, &mut inv.items, external, valid, random),
     );
     if let Some(mount) = mount {
         put_mount_chest_in(block_changes, mount.mount, mount.columns, &chest);
@@ -1749,7 +1770,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
                 Some(viewing),
                 None,
                 &mut inv.ender,
-                |external| {
+                |external, _random| {
                     inv.menus
                         .close(&mut inv.items, external, &menu_state, &mut out);
                 },
