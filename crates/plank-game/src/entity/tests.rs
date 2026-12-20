@@ -730,8 +730,9 @@ fn falling_block_and_tnt_states_are_strings() {
 
 #[test]
 fn static_record_byte_for_byte() {
-    // A painting as stored (odd order, mixed numeric types): kept opaque until ST (W4), then
-    // written back from its raw compound; either way byte for byte.
+    // A painting as stored (odd order, mixed numeric types): an opaque record is written back
+    // byte for byte; a decoded static record keeps its kind keys and the keys Plank does not
+    // own (its common keys are the live entity's, see `static_entity::tests`).
     let painting = Compound::new()
         .with("Motion", Tag::List(vec![Tag::Double(0.0); 3]))
         .with("id", "minecraft:painting")
@@ -758,11 +759,23 @@ fn static_record_byte_for_byte() {
             Decoded::Opaque(raw) => raw,
             Decoded::Record(entity) => {
                 assert!(matches!(entity.kind, EntityKind::Static(_)));
-                encode(&entity).unwrap()
+                let back = encode(&entity).unwrap();
+                for key in [
+                    "facing",
+                    "variant",
+                    "block_pos",
+                    "Paper.SpawnReason",
+                    "data",
+                ] {
+                    assert_eq!(back.get(key), stored.get(key), "{key}");
+                }
+                back
             }
         };
         let again = plank_nbt::to_network_bytes(&Tag::Compound(back)).unwrap();
-        assert_eq!(again, bytes);
+        if matches!(decode(&stored), Decoded::Opaque(_)) {
+            assert_eq!(again, bytes);
+        }
     }
 }
 

@@ -317,8 +317,10 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         let name = types::type_name(entity.base.type_id)?;
         let mut out = stored.raw.clone();
         // `Passengers` is written by `encode_root` from the live graph (or kept as stored).
-        for key in COMMON_KEYS.iter().filter(|key| **key != "Passengers") {
-            out.remove(*key);
+        for key in COMMON_KEYS {
+            if *key != "Passengers" {
+                out.remove(key);
+            }
         }
         let live = encode_common(name, &entity.base);
         for (key, value) in live.iter() {

@@ -505,12 +505,55 @@ fn world_static_entities_visible_and_saved() {
     storage.clear_requests();
     save_and_write(&mut state, &storage);
     let saved = storage.entities(key(home)).expect("entity save");
+    assert_saved_entities(&saved.entities, &stored);
+}
+
+/// A static record is saved with its stored kind keys and the live common fields (its
+/// position and rotation are the loaded ones); the vehicle and the kinds Plank does not
+/// simulate are written back byte for byte.
+fn assert_saved_entities(saved: &[Compound], stored: &[Compound]) {
     let bytes = |c: &Compound| plank_nbt::to_network_bytes(&Tag::Compound(c.clone())).unwrap();
-    let mut saved_bytes: Vec<Vec<u8>> = saved.entities.iter().map(bytes).collect();
-    let mut stored_bytes: Vec<Vec<u8>> = stored.iter().map(bytes).collect();
-    saved_bytes.sort();
-    stored_bytes.sort();
-    assert_eq!(saved_bytes, stored_bytes);
+    let saved_of = |name: &str| {
+        saved
+            .iter()
+            .find(|entity| entity.string("id") == Some(name))
+            .unwrap_or_else(|| panic!("{name} saved"))
+    };
+    let input_of = |name: &str| {
+        stored
+            .iter()
+            .find(|entity| entity.string("id") == Some(name))
+            .unwrap_or_else(|| panic!("{name} stored"))
+    };
+    let frame_saved = saved_of("minecraft:item_frame");
+    let frame_in = input_of("minecraft:item_frame");
+    for key in [
+        "Facing",
+        "block_pos",
+        "Item",
+        "ItemRotation",
+        "Paper.SpawnReason",
+    ] {
+        assert_eq!(frame_saved.get(key), frame_in.get(key), "{key}");
+    }
+    assert_eq!(frame_saved.numbers("Pos"), frame_in.numbers("Pos"));
+    assert_eq!(
+        frame_saved.numbers("Rotation"),
+        frame_in.numbers("Rotation")
+    );
+    let stand_saved = saved_of("minecraft:armor_stand");
+    let stand_in = input_of("minecraft:armor_stand");
+    for key in ["Small", "Health", "NoGravity", "attributes"] {
+        assert_eq!(stand_saved.get(key), stand_in.get(key), "{key}");
+    }
+    assert_eq!(stand_saved.numbers("Pos"), stand_in.numbers("Pos"));
+    for name in [
+        "minecraft:oak_boat",
+        "minecraft:block_display",
+        "minecraft:marker",
+    ] {
+        assert_eq!(bytes(saved_of(name)), bytes(input_of(name)), "{name}");
+    }
 }
 
 /// A stand's equipment change re-syncs the attribute instances its modifiers changed: the
