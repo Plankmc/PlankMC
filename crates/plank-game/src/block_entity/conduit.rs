@@ -160,7 +160,7 @@ fn apply_effects(world: &mut dyn BlockWorld, pos: BlockPos, effect_blocks: &[Blo
         .filter(|player| !player.spectator)
         .filter(|player| super::beacon::intersects(&player.bounding_box, &box_))
         .filter(|player| closer_than(pos, containing(player.feet), effect_range))
-        .filter(|player| in_water_or_rain(world.as_dyn(), player.feet, player.eyes.y))
+        .filter(|player| in_water_or_rain(world.as_dyn(), player))
         .map(|player| player.entity_id)
         .collect();
     for player in players {
@@ -210,14 +210,60 @@ pub fn containing(pos: Vec3) -> BlockPos {
     )
 }
 
-/// `Entity.isInWaterOrRain` for a player at `feet` with eye height `eye_y`.
-fn in_water_or_rain(world: &dyn BlockWorld, feet: Vec3, eye_y: f64) -> bool {
-    let feet_pos = containing(feet);
-    let eye_pos = containing(Vec3::new(feet.x, eye_y, feet.z));
-    state::is_water(world.state(feet_pos))
-        || state::is_water(world.state(eye_pos))
-        || crate::world::weather::is_raining_at(world, feet_pos)
-        || crate::world::weather::is_raining_at(world, eye_pos)
+/// `Entity.isInWaterOrRain`: `isInWater` (water of the fluid interaction box whose surface
+/// reaches the box's bottom) or `isInRain` (rain at the feet cell or at the box's top).
+fn in_water_or_rain(world: &dyn BlockWorld, player: &crate::world::PlayerFacts) -> bool {
+    let block = containing(player.feet);
+    let top = containing(Vec3::new(
+        f64::from(block.x),
+        player.bounding_box[4],
+        f64::from(block.z),
+    ));
+    is_in_water(world, &player.bounding_box)
+        || crate::world::weather::is_raining_at(world, block)
+        || crate::world::weather::is_raining_at(world, top)
+}
+
+/// `Entity.isInWater`: the fluid interaction box (the bounding box deflated by 0.001) meets
+/// water whose surface is not below its bottom (`EntityFluidInteraction.update`).
+fn is_in_water(world: &dyn BlockWorld, bounding_box: &[f64; 6]) -> bool {
+    let margin = 0.001;
+    let min_y = bounding_box[1] + margin;
+    let x0 = floor(bounding_box[0] + margin);
+    let y0 = floor(min_y);
+    let z0 = floor(bounding_box[2] + margin);
+    let x1 = ceil(bounding_box[3] - margin) - 1;
+    let y1 = ceil(bounding_box[4] - margin) - 1;
+    let z1 = ceil(bounding_box[5] - margin) - 1;
+    for y in y0..=y1 {
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let pos = BlockPos::new(x, y, z);
+                let fluid = crate::fluids::state::fluid_state(world.state(pos));
+                if fluid.is_empty() {
+                    continue;
+                }
+                let surface = f64::from(y) + f64::from(fluid.height(world, pos));
+                if surface >= min_y && fluid.is_water() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla's Mth.floor to int"
+)]
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
+}
+
+#[allow(clippy::cast_possible_truncation, reason = "vanilla's Mth.ceil to int")]
+fn ceil(value: f64) -> i32 {
+    value.ceil() as i32
 }
 
 /// `ConduitBlockEntity.updateAndAttackTarget`: keeps or finds the eye's target, hurts it and
