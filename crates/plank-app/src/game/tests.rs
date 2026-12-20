@@ -134,6 +134,27 @@ fn packet_id(bytes: &Bytes) -> Option<i32> {
     VarInt::decode(&mut body).ok().map(|id| id.0)
 }
 
+/// The packets of type `P` `recorder` got so far.
+fn decoded<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|message| match message {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?.0;
+                if id != P::ID {
+                    return None;
+                }
+                plank_protocol::decode_exact::<P>(body).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn info() -> WorldInfo {
     // The transient world reads the synchronized world clocks from the jar.
     plank_mojang::testing::install_registries().expect("official server jar");
@@ -269,6 +290,34 @@ fn join(
     pump(state, storage, channel);
     assert!(state.players.contains_key(&connection), "{name} was placed");
     recorder
+}
+
+/// Paper gives a client 30 seconds to answer a keep-alive (the default of its
+/// `paper.playerconnection.keepalive` setting) while the interval between sends stays 15
+/// seconds; the official server disconnects at the next send instead.
+#[test]
+fn a_pending_keep_alive_gets_paper_s_grace() {
+    use plank_protocol::packets::play::{Disconnect, KeepAlive};
+
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    let start = Instant::now();
+    state.tick(start + std::time::Duration::from_secs(16));
+    assert_eq!(
+        decoded::<KeepAlive>(&client).len(),
+        1,
+        "the first keep-alive"
+    );
+    // No reply yet: fifteen seconds after the send, Paper keeps waiting.
+    state.tick(start + std::time::Duration::from_secs(31));
+    assert!(
+        decoded::<Disconnect>(&client).is_empty(),
+        "kicked fifteen seconds after the keep-alive"
+    );
+    // Thirty seconds after the send, it times out.
+    state.tick(start + std::time::Duration::from_secs(47));
+    let kicks = decoded::<Disconnect>(&client);
+    assert_eq!(kicks.len(), 1, "{kicks:?}");
 }
 
 #[test]

@@ -44,6 +44,9 @@ use crate::tap;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Keep-alive interval during configuration (play keep-alives are sent by the game).
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Paper's `KEEPALIVE_LIMIT` (its `paper.playerconnection.keepalive` setting, 30 seconds by
+/// default): how long a pending keep-alive reply may take.
+const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Flush the writer buffer early once it grows past this size.
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
@@ -1298,14 +1301,19 @@ async fn configuration_loop(
         tokio::select! {
             filled = conn.fill() => filled?,
             _ = ticker.tick() => {
+                let elapsed = keep_alive_sent.elapsed();
                 if keep_alive_pending.is_some() {
-                    let reason = TextComponent::translatable("disconnect.timeout", vec![]);
-                    return config_disconnect(conn, reason).await;
+                    // Paper - a pending reply gets 30 seconds, not one interval.
+                    if elapsed >= KEEP_ALIVE_TIMEOUT {
+                        let reason = TextComponent::translatable("disconnect.timeout", vec![]);
+                        return config_disconnect(conn, reason).await;
+                    }
+                } else {
+                    let challenge = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                    keep_alive_pending = Some(challenge);
+                    keep_alive_sent = Instant::now();
+                    conn.send(&cfg::KeepAlive { id: challenge }).await?;
                 }
-                let challenge = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-                keep_alive_pending = Some(challenge);
-                keep_alive_sent = Instant::now();
-                conn.send(&cfg::KeepAlive { id: challenge }).await?;
             }
             outcome = async {
                 match &waiting {

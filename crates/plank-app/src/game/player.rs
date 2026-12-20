@@ -67,6 +67,9 @@ pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransitio
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Paper's `KEEPALIVE_LIMIT` (its `paper.playerconnection.keepalive` setting, 30 seconds by
+/// default): how long a pending keep-alive reply may take.
+const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// `game_event` `WIN_GAME`: the client shows the end credits.
 const WIN_GAME: u8 = 4;
 /// Smallest view distance vanilla uses for chunk tracking.
@@ -1455,13 +1458,18 @@ impl Player {
         self.keep_alive(now, millis);
     }
 
-    /// `ServerCommonPacketListenerImpl.keepConnectionAlive`.
+    /// `ServerCommonPacketListenerImpl.keepConnectionAlive`, with Paper's longer grace for a
+    /// pending reply: a new challenge every 15 seconds, and a pending one disconnects only
+    /// after 30 seconds (Paper's `paper.playerconnection.keepalive` default).
     fn keep_alive(&mut self, now: Instant, millis: u64) {
-        if now.duration_since(self.keep_alive_sent) < KEEP_ALIVE_INTERVAL {
+        let elapsed = now.duration_since(self.keep_alive_sent);
+        if elapsed < KEEP_ALIVE_INTERVAL {
             return;
         }
         if self.keep_alive_pending.is_some() {
-            self.kick(TextComponent::translatable("disconnect.timeout", vec![]));
+            if elapsed >= KEEP_ALIVE_TIMEOUT {
+                self.kick(TextComponent::translatable("disconnect.timeout", vec![]));
+            }
             return;
         }
         let challenge = i64::try_from(millis).unwrap_or(i64::MAX);
