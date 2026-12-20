@@ -441,7 +441,10 @@ pub fn hurt(
         }
     } else if full {
         play_hurt_sound(ctx, kind);
-        if let Some(sound) = secondary_hurt_sound(source) {
+        // 26.4 `playSecondaryHurtSound` returns early for a silent entity; 26.3 plays it.
+        let silent_skip =
+            plank_data::game_data::current() == plank_data::GameVersion::V26_4 && ctx.is_silent();
+        if !silent_skip && let Some(sound) = secondary_hurt_sound(source) {
             let source = if ctx.is_player() {
                 SoundSource::Players
             } else {
@@ -1575,6 +1578,10 @@ mod tests {
     const STAND: i32 = 3;
 
     /// A living entity in a [`MemoryWorld`] with settable equipment, abilities and motion.
+    #[allow(
+        clippy::struct_excessive_bools,
+        reason = "the context mirrors independent entity flags"
+    )]
     struct TestCtx {
         world: MemoryWorld,
         events: LivingEvents,
@@ -1587,6 +1594,7 @@ mod tests {
         motion: Vec3,
         sources: Vec<(EntityRef, SourceEntity)>,
         scoreboard_name: Option<&'static str>,
+        silent: bool,
     }
 
     impl TestCtx {
@@ -1604,6 +1612,7 @@ mod tests {
                 position: Vec3::new(0.5, 64.0, 0.5),
                 motion: Vec3::new(0.0, -0.0784, 0.0),
                 scoreboard_name: None,
+                silent: false,
                 sources: vec![
                     (
                         EntityRef::Player(ATTACKER),
@@ -1667,6 +1676,9 @@ mod tests {
         }
         fn is_player(&self) -> bool {
             self.player
+        }
+        fn is_silent(&self) -> bool {
+            self.silent
         }
         fn position(&self) -> Vec3 {
             self.position
@@ -2420,6 +2432,28 @@ mod tests {
         assert!((lateral - 0.4).abs() < 1e-9, "{:?}", ctx.motion);
     }
 
+    /// 26.4 `playSecondaryHurtSound` returns early for a silent entity; 26.3 plays it.
+    #[test]
+    fn thorns_secondary_sound_skips_a_silent_hurt_on_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        for (version, heard) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+            game_data::with_version(version, || {
+                let mut ctx = TestCtx::new();
+                ctx.silent = true;
+                let (_, _, events) = fresh(&mut ctx, &DamageSource::of("minecraft:thorns"), 1.0);
+                let thorns = sound("minecraft:enchant.thorns.hit");
+                assert_eq!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        LivingEvent::LevelSound { sound, .. } if *sound == thorns
+                    )),
+                    heard,
+                    "{version:?}"
+                );
+            });
+        }
+    }
     /// D23: the hurt sound of a player is its damage type's, unheard by the player; pitch
     /// `1 ± 0.2` from the entity random; non-players use the generic hurt sound.
     #[test]
