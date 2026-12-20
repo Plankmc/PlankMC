@@ -57,6 +57,25 @@ impl BeaconMenu {
     }
 }
 
+/// Destination for a shift-click from `clicked_index` holding `held`.
+fn destination_for_shift_click(
+    clicked_index: usize,
+    held: &ItemStack,
+    payment_slot_free: bool,
+) -> (usize, usize, bool) {
+    if clicked_index == SLOT_PAYMENT {
+        (1, SLOT_COUNT, true)
+    } else if payment_slot_free && may_place(WsRule::BeaconPayment, held) && held.count() == 1 {
+        (0, 1, false)
+    } else if (1..28).contains(&clicked_index) {
+        (28, SLOT_COUNT, false)
+    } else if (28..SLOT_COUNT).contains(&clicked_index) {
+        (1, 28, false)
+    } else {
+        (1, SLOT_COUNT, false)
+    }
+}
+
 impl MenuLogic for BeaconMenu {
     fn menu_type(&self) -> Option<i32> {
         beacon_menu_type()
@@ -64,48 +83,48 @@ impl MenuLogic for BeaconMenu {
 
     fn quick_move_stack(
         &mut self,
-        core: &mut MenuCore,
-        access: &mut Access<'_>,
+        menu_core: &mut MenuCore,
+        slot_access: &mut Access<'_>,
         _player: &PlayerState,
-        index: usize,
-        out: &mut MenuOutput,
+        clicked_index: usize,
+        output: &mut MenuOutput,
     ) -> ItemStack {
-        let Some(slot) = core.slots.get(index).copied() else {
+        let Some(clicked_slot) = menu_core.slots.get(clicked_index).copied() else {
             return ItemStack::EMPTY;
         };
-        let Some(mut stack) = access.stack(&slot) else {
-            out.refused_locked = true;
+        let Some(mut held) = slot_access.stack(&clicked_slot) else {
+            output.refused_locked = true;
             return ItemStack::EMPTY;
         };
-        if stack.is_empty() {
+        if held.is_empty() {
             return ItemStack::EMPTY;
         }
-        let clicked = stack.clone();
-        let payment_free = local_stack(access, SLOT_PAYMENT).is_empty();
-        let moved = if index == SLOT_PAYMENT {
-            move_item_stack_to(core, access, out, &mut stack, 1, 37, true)
-        } else if payment_free && may_place(WsRule::BeaconPayment, &stack) && stack.count() == 1 {
-            move_item_stack_to(core, access, out, &mut stack, 0, 1, false)
-        } else if (1..28).contains(&index) {
-            move_item_stack_to(core, access, out, &mut stack, 28, 37, false)
-        } else if (28..37).contains(&index) {
-            move_item_stack_to(core, access, out, &mut stack, 1, 28, false)
-        } else {
-            move_item_stack_to(core, access, out, &mut stack, 1, 37, false)
-        };
+        let original_held = held.clone();
+        let payment_slot_free = local_stack(slot_access, SLOT_PAYMENT).is_empty();
+        let (target_first, target_past_last, target_backwards) =
+            destination_for_shift_click(clicked_index, &held, payment_slot_free);
+        let moved = move_item_stack_to(
+            menu_core,
+            slot_access,
+            output,
+            &mut held,
+            target_first,
+            target_past_last,
+            target_backwards,
+        );
         if !moved {
             return ItemStack::EMPTY;
         }
-        if stack.is_empty() {
-            access.put_by_player(&slot, ItemStack::EMPTY, out);
+        if held.is_empty() {
+            slot_access.put_by_player(&clicked_slot, ItemStack::EMPTY, output);
         } else {
-            access.put_in_place(&slot, stack.clone());
+            slot_access.put_in_place(&clicked_slot, held.clone());
         }
-        if stack.count() == clicked.count() {
+        if held.count() == original_held.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(core, access, index, &stack, out);
-        clicked
+        self.on_take(menu_core, slot_access, clicked_index, &held, output);
+        original_held
     }
 
     fn removed(
