@@ -106,7 +106,10 @@ pub(crate) fn change_level(
         });
         return Ok(());
     }
-    let transition = LevelTransition::new(level, pos, rot.0, rot.1).with_relatives(relatives);
+    // The command moves through `teleportTo`, which resets the flying counter on success.
+    let transition = LevelTransition::new(level, pos, rot.0, rot.1)
+        .with_relatives(relatives)
+        .with_reset_flying_ticks();
     match exec.state().change_level(connection, transition) {
         LevelChange::Moved | LevelChange::SameLevel | LevelChange::Queued => Ok(()),
         LevelChange::Refused => Err(command_error(TextComponent::text(UNAVAILABLE))),
