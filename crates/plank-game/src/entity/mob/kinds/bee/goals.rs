@@ -1324,6 +1324,12 @@ impl GrowCropGoal {
 fn grow_one(state: u16) -> Option<u16> {
     use crate::blocks::families::state;
     let name = state::name(state);
+    // Pitcher crops are tagged but are double plants, not `CropBlock`: the official goal's
+    // class checks match none of their halves' classes, so the bee leaves them alone (only
+    // normal growth advances them, pairing the halves).
+    if name == "minecraft:pitcher_crop" {
+        return None;
+    }
     let age = state::get_int(state, "age")?;
     let max = match name {
         "minecraft:beetroots" => 3,
