@@ -142,6 +142,8 @@ pub mod custom {
     pub const TIME_SINCE_REST: &str = "minecraft:time_since_rest";
     /// `Stats.SLEEP_IN_BED`.
     pub const SLEEP_IN_BED: &str = "minecraft:sleep_in_bed";
+    /// `Stats.SLEEP_IN_STRAW_BED` (26.4).
+    pub const SLEEP_IN_STRAW_BED: &str = "minecraft:sleep_in_straw_bed";
     /// `Stats.LEAVE_GAME`.
     pub const LEAVE_GAME: &str = "minecraft:leave_game";
     /// `Stats.DEATHS`.

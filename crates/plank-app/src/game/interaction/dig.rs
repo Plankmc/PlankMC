@@ -58,6 +58,7 @@ impl ServerState {
         self.interaction.digs.insert(connection, dig);
         let ack_now = self.send_replies(connection, &outcome);
         self.damage_main_hand(connection, outcome.tool_damage);
+        self.break_exhaustion(connection, outcome.exhaustion);
         // `ackBlockChangesUpTo` after the action (also for ignored packets); a negative
         // sequence kicks (Paper).
         if !check_sequence(&mut self.block_changes, connection, sequence) {
@@ -88,6 +89,26 @@ impl ServerState {
         self.interaction.digs.insert(connection, dig);
         self.send_replies(connection, &outcome);
         self.damage_main_hand(connection, outcome.tool_damage);
+        self.break_exhaustion(connection, outcome.exhaustion);
+    }
+
+    /// `Block.playerDestroy`'s 0.005 of food exhaustion for the digger (creative and
+    /// spectator players are spared, as in `causeFoodExhaustion`).
+    fn break_exhaustion(&mut self, connection: ConnectionId, amount: f32) {
+        if amount <= 0.0 {
+            return;
+        }
+        if let Some(player) = self.players.get_mut(&connection) {
+            let invulnerable = matches!(
+                player.game_mode(),
+                plank_types::GameMode::Creative | plank_types::GameMode::Spectator
+            );
+            plank_game::living::food::cause_food_exhaustion(
+                player.living_mut(),
+                invulnerable,
+                amount,
+            );
+        }
     }
 
     /// Sends the digger's direct replies in order; returns the position whose block entity

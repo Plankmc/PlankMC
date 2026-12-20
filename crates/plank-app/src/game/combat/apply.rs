@@ -499,16 +499,15 @@ impl ServerState {
         source: &DamageSource,
         amount: f32,
     ) -> HurtOutcome {
-        // A player's melee hit: its main hand is the killer's weapon of a death in this hurt.
-        let weapon = match (source.direct, source.causing) {
-            (Some(EntityRef::Player(direct)), Some(EntityRef::Player(causing)))
-                if direct == causing =>
-            {
-                self.players
-                    .values()
-                    .find(|player| player.entity_id() == causing)
-                    .map(|player| (causing, player.main_hand_stack()))
-            }
+        // The causing player's main hand is the killer's weapon of a death in this hurt,
+        // whatever the direct entity: vanilla's loot reads the attacking entity's
+        // equipment (a melee hit, the player's projectile and a thorns kill alike).
+        let weapon = match source.causing {
+            Some(EntityRef::Player(causing)) => self
+                .players
+                .values()
+                .find(|player| player.entity_id() == causing)
+                .map(|player| (causing, player.main_hand_stack())),
             _ => None,
         };
         self.block_changes.context.mob_tick.killer_weapon = weapon;

@@ -1193,6 +1193,35 @@ fn crossing_a_block_sends_paper_s_three_updates() {
     );
 }
 
+/// A server-side move (vanilla's `setPosRaw`: a push, a fall, a teleport the
+/// client never walked) reaches the other player's waypoint on the next tracking
+/// pass, with no client movement packet in between.
+#[test]
+fn a_server_side_move_relays_a_waypoint_update() {
+    let (mut game, alpha, _bravo) = settled_pair();
+    let uuid = GameProfile::offline("Bravo").id;
+    let mark = packets(&alpha).len();
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .teleport_to_destination(Vec3::new(9.5, -60.0, -8.5), Vec3::ZERO, 0.0, 0.0, 0);
+    game.tick();
+    assert_eq!(
+        waypoints_since(&alpha, mark),
+        vec![waypoint(
+            WaypointOperation::Update,
+            uuid,
+            WaypointIcon::default_style(),
+            WaypointData::Vec3i {
+                x: 9,
+                y: -60,
+                z: -9
+            },
+        )]
+    );
+}
+
 #[test]
 fn far_players_get_an_azimuth_waypoint() {
     let mut game = game(2);

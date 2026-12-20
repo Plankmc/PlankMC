@@ -402,6 +402,43 @@ fn m11d_gt_polar_bear_spawn_lines_match_the_oracle() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Each tick first copies the current animation into the previous one, then steps it
+/// towards the standing end (or back), clamped; the warning timer only falls while
+/// positive.
+#[test]
+fn m11d_gt_polar_bear_animation_copies_the_previous_value_before_stepping() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:polar_bear", AT);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    set_standing(&mut cx, true);
+    post_tick(&mut cx);
+    let data = polar_bear_data(&cx).unwrap();
+    assert_eq!((data.stand_animation_o, data.stand_animation), (0.0, 1.0));
+    post_tick(&mut cx);
+    let data = polar_bear_data(&cx).unwrap();
+    assert_eq!((data.stand_animation_o, data.stand_animation), (1.0, 2.0));
+    set_standing(&mut cx, false);
+    post_tick(&mut cx);
+    let data = polar_bear_data(&cx).unwrap();
+    assert_eq!((data.stand_animation_o, data.stand_animation), (2.0, 1.0));
+    assert_eq!(data.warning_sound_ticks, 0, "never below zero");
+    // At the top end the copy still happens before the clamped step.
+    set_standing(&mut cx, true);
+    for _ in 0..6 {
+        post_tick(&mut cx);
+    }
+    let data = polar_bear_data(&cx).unwrap();
+    assert_eq!(
+        (data.stand_animation_o, data.stand_animation),
+        (STAND_ANIMATION_TICKS, STAND_ANIMATION_TICKS)
+    );
+}
+
 fn placement_name(placement: crate::entity::mob::placement::Placement) -> &'static str {
     use crate::entity::mob::placement::Placement;
     match placement {
