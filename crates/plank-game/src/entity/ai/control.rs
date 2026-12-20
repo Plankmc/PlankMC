@@ -644,46 +644,30 @@ impl LookControl {
     /// its current value instead of from zero.
     pub fn step_with_reset(
         &mut self,
-        angles: &mut LookRotations,
-        stand_at: Vec3,
-        eye_level: f64,
-        path_finished: bool,
-        head_room: f32,
-        zero_pitch: bool,
+        rot: &mut LookRotations,
+        pos: Vec3,
+        eye_y: f64,
+        nav_done: bool,
+        max_head_y_rot: f32,
+        reset_pitch: bool,
     ) {
-        let turned = self.turn_toward_wanted(angles, stand_at, eye_level, zero_pitch);
-        if !turned {
-            angles.head_yaw = rotate_towards(angles.head_yaw, angles.body_yaw, 10.0);
+        if reset_pitch {
+            rot.pitch = 0.0;
         }
-        if !path_finished {
-            angles.head_yaw = rotate_if_necessary(angles.head_yaw, angles.body_yaw, head_room);
+        if self.look_at_cooldown > 0 {
+            self.look_at_cooldown -= 1;
+            if let Some(yaw) = self.wanted_yaw(pos) {
+                rot.head_yaw = rotate_towards(rot.head_yaw, yaw, self.y_max_rot_speed);
+            }
+            if let Some(pitch) = self.wanted_pitch(pos, eye_y) {
+                rot.pitch = rotate_towards(rot.pitch, pitch, self.x_max_rot_angle);
+            }
+        } else {
+            rot.head_yaw = rotate_towards(rot.head_yaw, rot.body_yaw, 10.0);
         }
-    }
-
-    /// Prepares the pitch (zeroed when `zero_pitch`), then turns the head toward the
-    /// wanted point while the look cooldown runs, spending one tick of it first (yaw,
-    /// then pitch); reports whether the cooldown was running.
-    fn turn_toward_wanted(
-        &mut self,
-        angles: &mut LookRotations,
-        stand_at: Vec3,
-        eye_level: f64,
-        zero_pitch: bool,
-    ) -> bool {
-        if zero_pitch {
-            angles.pitch = 0.0;
+        if !nav_done {
+            rot.head_yaw = rotate_if_necessary(rot.head_yaw, rot.body_yaw, max_head_y_rot);
         }
-        if self.look_at_cooldown <= 0 {
-            return false;
-        }
-        self.look_at_cooldown -= 1;
-        if let Some(wished_yaw) = self.wanted_yaw(stand_at) {
-            angles.head_yaw = rotate_towards(angles.head_yaw, wished_yaw, self.y_max_rot_speed);
-        }
-        if let Some(wished_pitch) = self.wanted_pitch(stand_at, eye_level) {
-            angles.pitch = rotate_towards(angles.pitch, wished_pitch, self.x_max_rot_angle);
-        }
-        true
     }
 
     /// `getYRotD()`.
