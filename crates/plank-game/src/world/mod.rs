@@ -331,6 +331,10 @@ pub enum EndFightEvent {
         pos: Vec3,
         /// The player the damage source names as its entity, if any.
         player: Option<i32>,
+        /// Whether the dragon was already told inside the hurt (the official
+        /// `onDestroyedBy` runs synchronously there); the fight then only counts or
+        /// aborts, without telling the dragon again.
+        dragon_told: bool,
     },
 }
 

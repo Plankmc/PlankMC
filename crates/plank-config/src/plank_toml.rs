@@ -1,7 +1,8 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
 //! Tables: `[proxies]`, `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`,
-//! `[ticks]`, `[levels]` and `[world]`; `world-copy-on-incompatible` is a top-level key.
+//! `[ticks]`, `[levels]`, `[network]` and `[world]`; `world-copy-on-incompatible` is a
+//! top-level key.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
@@ -71,6 +72,8 @@ pub struct PlankConfig {
     pub ticks: TicksConfig,
     /// Which levels are loaded (M12).
     pub levels: LevelsConfig,
+    /// Network settings (`[network]`).
+    pub network: NetworkConfig,
     /// Which Minecraft release the server speaks (M15).
     pub world: WorldSettings,
     /// What to do when a world needs a copy before it can run (v1.0: data packs).
@@ -131,6 +134,28 @@ impl WorldCopyPolicy {
             Self::Ask => "ask",
             Self::Yes => "yes",
             Self::No => "no",
+        }
+    }
+}
+
+/// The default connection throttle in milliseconds: Paper's `settings.connection-throttle`
+/// in `bukkit.yml`.
+pub const DEFAULT_CONNECTION_THROTTLE_MS: i64 = 4000;
+
+/// Network settings: `[network]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct NetworkConfig {
+    /// `connection-throttle`: the smallest interval in milliseconds between two login
+    /// handshakes from one address; 0 or negative disables the throttle (Paper's
+    /// `bukkit.yml` semantics).
+    pub connection_throttle: i64,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            connection_throttle: DEFAULT_CONNECTION_THROTTLE_MS,
         }
     }
 }
@@ -396,6 +421,7 @@ mod tests {
             light: LightConfig::default(),
             ticks: TicksConfig::default(),
             levels: LevelsConfig::default(),
+            network: NetworkConfig::default(),
             world: WorldSettings::default(),
             world_copy_on_incompatible: WorldCopyPolicy::Ask,
         };
@@ -567,6 +593,35 @@ mod tests {
         assert!(load_text("world-copy-on-incompatible = \"maybe\"\n").is_err());
         assert!(load_text("world-copy-on-incompatible = true\n").is_err());
         assert!(load_text("world-copy = \"yes\"\n").is_err());
+    }
+
+    /// The connection throttle: Paper's `settings.connection-throttle` default of 4000 ms,
+    /// and -1 (or 0) disables it, as in `bukkit.yml`.
+    #[test]
+    fn network_table_connection_throttle() {
+        assert_eq!(PlankConfig::default().network.connection_throttle, 4000);
+        assert_eq!(
+            load_text("[network]\nconnection-throttle = -1\n")
+                .unwrap()
+                .network
+                .connection_throttle,
+            -1
+        );
+        assert_eq!(
+            load_text("[network]\nconnection-throttle = 0\n")
+                .unwrap()
+                .network
+                .connection_throttle,
+            0
+        );
+        assert!(load_text("[network]\nconnection-throttle = \"4000\"\n").is_err());
+        assert!(matches!(
+            load_text("[network]\nconnection-throttle-ms = 4000\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::UnknownKey,
+                ..
+            })
+        ));
     }
 
     /// M9 D4: `[ticks] max-block-ticks` and `max-fluid-ticks`, Paper's 65 536 by default, at

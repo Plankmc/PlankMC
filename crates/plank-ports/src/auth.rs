@@ -10,7 +10,7 @@
 
 use std::net::IpAddr;
 
-use plank_types::ProfileProperty;
+use plank_types::{GameProfile, ProfileProperty};
 use uuid::Uuid;
 
 /// The `hasJoined` query sent to the session server for one login attempt.
@@ -29,7 +29,10 @@ pub struct SessionQuery {
 pub struct AuthenticatedProfile {
     /// The account's UUID.
     pub id: Uuid,
-    /// Signed profile properties such as skin textures. The name comes from the request.
+    /// The name the session server returned for the account, when it sent one. Vanilla
+    /// and Paper log in with this name; the caller's `hello` name is the fallback.
+    pub name: Option<String>,
+    /// Signed profile properties such as skin textures.
     pub properties: Vec<ProfileProperty>,
 }
 
@@ -112,6 +115,13 @@ pub trait UserCache: Send + Sync {
 
     /// Records that `name` now belongs to `uuid`.
     fn record(&self, name: &str, uuid: Uuid);
+
+    /// The cached profile whose name matches `name` ignoring case, with the name as it was
+    /// recorded (vanilla's cache is keyed by the lower-cased name and keeps the recorded
+    /// case). The default finds nothing (caches that only remember joins by UUID).
+    fn by_name(&self, _name: &str) -> Option<GameProfile> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +131,7 @@ mod tests {
     fn profile() -> AuthenticatedProfile {
         AuthenticatedProfile {
             id: Uuid::from_u128(7),
+            name: Some("Notch".to_owned()),
             properties: vec![ProfileProperty {
                 name: "textures".to_owned(),
                 value: "dGV4dHVyZXM=".to_owned(),

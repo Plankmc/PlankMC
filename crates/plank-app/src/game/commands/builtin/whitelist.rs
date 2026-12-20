@@ -22,7 +22,9 @@ use plank_brigadier::{Requirement, argument, literal};
 use plank_types::TextComponent;
 use tracing::warn;
 
-use super::admin_common::{apply_kicks, arg, game_profiles, online, suggest_from, tr};
+use plank_ports::NameAndId;
+
+use super::admin_common::{apply_kicks, arg, online, suggest_from, tr, with_game_profiles};
 use crate::game::commands::arguments::GameProfileArgument;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, CommandResult, Context, Exec, command_error_key,
@@ -99,7 +101,10 @@ fn show(exec: &mut Exec<'_>) -> CommandResult {
 }
 
 fn add(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let profiles = game_profiles(context, exec, "targets")?;
+    with_game_profiles(context, exec, "targets", add_profiles)
+}
+
+fn add_profiles(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
     let mut count = 0;
     for profile in profiles {
         let name = profile.name.clone();
@@ -119,7 +124,10 @@ fn add(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn remove(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let profiles = game_profiles(context, exec, "targets")?;
+    with_game_profiles(context, exec, "targets", remove_profiles)
+}
+
+fn remove_profiles(exec: &mut Exec<'_>, profiles: Vec<NameAndId>) -> CommandOutcome {
     let mut count = 0;
     for profile in profiles {
         // Kicks are decided once, after every change (below).

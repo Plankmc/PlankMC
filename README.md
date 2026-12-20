@@ -119,7 +119,14 @@ With `proxy-protocol = true` every connection, status pings included, must begin
 protocol v1 or v2 header from the proxy in front of the server; the forwarded address is used for
 login (including IP bans and the session check), logs and the proxy forwarding checks. A missing
 or malformed header closes the connection instead of falling back to the socket address, so direct
-clients can no longer connect, exactly as in Paper.
+clients can no longer connect, exactly as in Paper. When proxy forwarding is on, firewall the server
+port so that only the proxy can connect to it.
+
+Connection limits live in `server.properties` as Plank-only keys (read when present, never
+written): `plank-max-connections` caps how many connections may be open at once in total
+(default 4096, status, login and play together) and `plank-max-connections-per-ip` caps
+how many may come from one address (default 1024). A value of 0 disables that cap.
+Connections over a cap are closed as soon as they are accepted.
 
 ## Worlds with data packs
 

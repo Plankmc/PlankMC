@@ -272,6 +272,107 @@ fn replaced_item_drops() {
     assert!(dropped);
 }
 
+/// Runs one direct equip of `stack` on mob `id` and returns what was equipped.
+fn run_equip(world: &mut MemoryWorld, id: i32, stack: ItemStack) -> ItemStack {
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    equip_stack(&mut cx, stack)
+}
+
+/// The drop-chance draw belongs to the occupied-slot path only: an empty slot draws
+/// nothing, an occupied slot draws exactly one float before any drop roll decides,
+/// and a refused equip draws nothing and marks nothing.
+#[test]
+fn equip_draws_the_drop_chance_only_for_an_occupied_slot() {
+    use crate::util::java_random::JavaRandom;
+
+    // Empty main hand: no draw, the equip lands, and the mob is marked persistent
+    // with a guaranteed drop chance.
+    let mut world = MemoryWorld::new();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    world.context().entity_random = JavaRandom::new(5);
+    let before = world.context_ref().entity_random.state();
+    let equipped = run_equip(&mut world, zombie, item("minecraft:bread", 3));
+    assert_eq!(equipped.count(), 3);
+    assert_eq!(
+        world.context_ref().entity_random.state(),
+        before,
+        "empty slot"
+    );
+    let record = mob(&world, zombie);
+    assert_eq!(record.mob.equipment.get(EquipmentSlot::Mainhand).count(), 3);
+    assert_eq!(record.mob.drop_chances.get(EquipmentSlot::Mainhand), 2.0);
+    assert!(record.mob.persistence_required);
+
+    // Occupied main hand with a zero drop chance: exactly one float is drawn (the
+    // roll that cannot drop), no item entity appears, the better sword is worn.
+    let mut world = MemoryWorld::new();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    world
+        .context()
+        .entities
+        .get_mut(zombie)
+        .unwrap()
+        .base
+        .silent = true;
+    {
+        let record = mob_mut(&mut world, zombie);
+        record
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, item("minecraft:wooden_sword", 1));
+        record.mob.drop_chances.set(EquipmentSlot::Mainhand, 0.0);
+    }
+    world.context().entity_random = JavaRandom::new(5);
+    let equipped = run_equip(&mut world, zombie, item("minecraft:iron_sword", 1));
+    assert_eq!(equipped.item().name(), "minecraft:iron_sword");
+    let mut expected = JavaRandom::new(5);
+    let _ = expected.next_float();
+    assert_eq!(
+        world.context_ref().entity_random.state(),
+        expected.state(),
+        "one drop-chance float"
+    );
+    assert!(
+        !world.context_ref().entities.iter().any(|e| matches!(
+            &e.kind,
+            EntityKind::Item(item) if item.stack().item().name() == "minecraft:wooden_sword"
+        )),
+        "a zero chance never drops the old sword"
+    );
+
+    // Refused (bread does not replace bread): no draw, neither mark moves.
+    let mut world = MemoryWorld::new();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    world
+        .context()
+        .entities
+        .get_mut(zombie)
+        .unwrap()
+        .base
+        .silent = true;
+    mob_mut(&mut world, zombie)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, item("minecraft:bread", 1));
+    world.context().entity_random = JavaRandom::new(5);
+    let before = world.context_ref().entity_random.state();
+    let equipped = run_equip(&mut world, zombie, item("minecraft:bread", 1));
+    assert!(equipped.is_empty());
+    assert_eq!(
+        world.context_ref().entity_random.state(),
+        before,
+        "refused equip"
+    );
+    let record = mob(&world, zombie);
+    assert!(!record.mob.persistence_required);
+    assert_eq!(record.mob.equipment.get(EquipmentSlot::Mainhand).count(), 1);
+}
+
 /// A missing equip sound draws no seed; a present one draws exactly one.
 #[test]
 fn a_missing_equip_sound_draws_no_seed() {

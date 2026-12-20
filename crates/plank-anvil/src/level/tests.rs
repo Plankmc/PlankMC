@@ -1610,6 +1610,34 @@ fn a_stored_level_uuid_is_kept() {
     assert_eq!(info.world_uuid_of(LevelId::NETHER), Some(uuid));
 }
 
+/// Paper keeps the difficulty per level: a level other than the overworld reads its own
+/// `difficulty_settings` from its overrides, not the overworld's.
+#[test]
+fn other_levels_read_their_own_difficulty() {
+    let world = World::copy_of("flat");
+    put(
+        &level_file(&world, LevelId::NETHER, saved_data::LEVEL_OVERRIDES),
+        &saved_data::wrap(
+            Compound::new().with(
+                "difficulty_settings",
+                Compound::new()
+                    .with("difficulty", "hard")
+                    .with("hardcore", false)
+                    .with("locked", true),
+            ),
+        ),
+    );
+    let (_, info) = world.read();
+    let nether = info
+        .levels
+        .iter()
+        .find(|data| data.level == LevelId::NETHER)
+        .unwrap();
+    assert_eq!(nether.difficulty, Difficulty::Hard);
+    assert!(nether.difficulty_locked);
+    assert_eq!(info.difficulty, Difficulty::Easy);
+}
+
 #[test]
 fn a_level_save_writes_only_that_levels_paper_data() {
     let world = World::copy_of("flat");

@@ -221,6 +221,250 @@ fn vanilla_26_4_reference_join() {
     }
 }
 
+/// Whether the trace shows a sleeping pose (synched data index 6 = pose 2) since `mark`
+/// (the watcher's view of the sleeper; only Alpha sleeps in the straw bed test).
+fn sleeping_pose_seen(trace: &JoinTrace, mark: usize) -> bool {
+    use plank_protocol::packets::play::entity::{EntityDataValue, SetEntityData};
+
+    trace
+        .play_since_name(mark, "minecraft:set_entity_data")
+        .filter_map(|packet| decode_in::<SetEntityData>(trace.version, packet).ok())
+        .flat_map(|data| data.items)
+        .any(|item| item.index == 6 && item.value == EntityDataValue::Pose(2))
+}
+
+/// One straw-bed sleep on a 26.4 server: Alpha uses the straw bed at night with
+/// `players_sleeping_percentage 1`; the facts are the sleeping pose, the overlay chats,
+/// the `sleep_in_straw_bed` statistic, the skipped night and the head block after waking
+/// (destroyed on leave).
+async fn straw_bed_facts(addr: SocketAddr, rcon: &mut Rcon) -> anyhow::Result<BTreeSet<String>> {
+    let mut setup_answers = Vec::new();
+    for command in ["gamerule players_sleeping_percentage 1", "time set 13000"] {
+        setup_answers.push(rcon.command(command)?);
+    }
+    let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    let mut session = Session::join_with_login(addr, "Alpha", KnownPacks::Echo, &options).await?;
+    session.wait_ready().await?;
+    session.pump_for(Duration::from_millis(500)).await?;
+    session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            chunk_positions(trace).contains(&(0, 0))
+        })
+        .await?;
+    // The bed goes in once the spawn chunk is loaded (Plank's setblock refuses an
+    // unloaded position; vanilla's loads it).
+    for command in [
+        "setblock 2 -60 0 minecraft:straw_bed[part=foot,facing=south]",
+        "setblock 2 -60 1 minecraft:straw_bed[part=head,facing=south]",
+    ] {
+        setup_answers.push(rcon.command(command)?);
+    }
+    // Beside the bed, whatever column the spawn search picked.
+    rcon.command("tp Alpha 1.5 -60 0.5")?;
+    session.pump_for(Duration::from_secs(1)).await?;
+    // Bravo watches: the sleeping pose is synched data other players receive.
+    let mut watcher = Session::join_with_login(addr, "Bravo", KnownPacks::Echo, &options).await?;
+    watcher.wait_ready().await?;
+    watcher.pump_for(Duration::from_secs(1)).await?;
+    // Night, held still, and no monsters to refuse the rest or kill the watcher.
+    for command in ["difficulty peaceful", "time set 13000"] {
+        rcon.command(command)?;
+    }
+    session.pump_for(Duration::from_secs(2)).await?;
+    watcher.pump_for(Duration::from_millis(500)).await?;
+    let head = BlockPos::new(2, -60, 1);
+    let pos_before = rcon.command("data get entity Alpha Pos")?;
+    let mark = session.mark();
+    let watch_mark = watcher.mark();
+    session
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(2, -60, 0),
+            1,
+            [0.5, 1.0, 0.5],
+        )
+        .await?;
+    session.pump_for(Duration::from_millis(300)).await?;
+    let pos_after_use = rcon.command("data get entity Alpha Pos")?;
+    let head_after_use = rcon.command("execute if block 2 -60 1 minecraft:straw_bed")?;
+    let slept = watcher
+        .pump_until(Duration::from_secs(15), &mut |trace| {
+            sleeping_pose_seen(trace, watch_mark)
+        })
+        .await?;
+    // Deep sleep after 100 ticks skips the night and wakes the sleeper; give it room.
+    session.pump_for(Duration::from_secs(8)).await?;
+    watcher.pump_for(Duration::from_millis(500)).await?;
+    let mut facts = BTreeSet::from([
+        format!("slept pose: {slept}"),
+        format!("pos before use: {pos_before}"),
+        format!("pos after use: {pos_after_use}"),
+        format!("head straw after use: {head_after_use}"),
+        format!("setup answers: {setup_answers:?}"),
+    ]);
+    for chat in session.trace().system_chats_since(mark)? {
+        if chat.overlay {
+            facts.insert(format!("overlay: {}", chat.plain()));
+        }
+    }
+    for chat in session.trace().system_chats_since(mark)? {
+        facts.insert(format!("chat {}: {}", chat.overlay, chat.plain()));
+    }
+    facts.insert(format!(
+        "head block updates (watcher): {:?}",
+        watcher
+            .trace()
+            .play_since_name(watch_mark, "minecraft:block_update")
+            .filter_map(|packet| decode::<BlockUpdate>(packet).ok())
+            .filter(|update| update.pos == head)
+            .map(|update| update.state.0)
+            .collect::<Vec<_>>()
+    ));
+    facts.insert(format!(
+        "positions since use: {:?}",
+        session
+            .trace()
+            .play_since_name(mark, "minecraft:player_position")
+            .filter_map(|packet| decode_in::<PlayerPosition>(session.trace().version, packet).ok())
+            .map(|position| (position.x, position.y, position.z))
+            .collect::<Vec<_>>()
+    ));
+    let head_air = rcon.command("execute if block 2 -60 1 minecraft:air")?;
+    facts.insert(format!("head is air after wake: {head_air}"));
+    let foot_straw = rcon.command("execute if block 2 -60 0 minecraft:straw_bed")?;
+    facts.insert(format!("foot still straw: {foot_straw}"));
+    session.disconnect().await?;
+    Ok(facts)
+}
+
+/// Sleeping in a straw bed (26.4 only) against the official 26.4 server: the pose, the
+/// action bar, the straw statistic, the skipped night and the bed destroyed on leave.
+#[test]
+fn straw_bed_sleep_matches_the_vanilla_26_4_server() {
+    let runtime = runtime();
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
+    let world = TempWorld::empty().unwrap();
+    let props = PaperProps::flat(4).with_vanilla(&dir, &jar);
+    let vanilla = ThrowawayPaper::start(world.path(), &props).expect("start vanilla 26.4");
+    let mut vanilla_rcon = vanilla
+        .rcon_target()
+        .wait_ready(Duration::from_secs(60))
+        .expect("vanilla RCON");
+    let vanilla_facts = runtime.block_on(straw_bed_facts(vanilla.addr(), &mut vanilla_rcon));
+    drop(vanilla);
+
+    let (plank, mut plank_rcon) = start_plank_26_4(4);
+    let plank_facts = runtime.block_on(straw_bed_facts(plank.local_addr(), &mut plank_rcon));
+    plank.shutdown();
+
+    let vanilla_facts = vanilla_facts.expect("the vanilla straw bed sleep");
+    let plank_facts = plank_facts.expect("the Plank straw bed sleep");
+    println!("vanilla facts: {vanilla_facts:?}\nplank facts: {plank_facts:?}");
+    assert_eq!(plank_facts, vanilla_facts, "straw bed sleep facts");
+    assert!(
+        plank_facts.contains("slept pose: true"),
+        "the player actually slept: {plank_facts:?}"
+    );
+}
+
+/// The position a dead player respawns at on a 26.4 server whose default game mode is
+/// adventure: no `respawn_radius` walk, the spawn column itself.
+async fn adventure_respawn_position(
+    addr: SocketAddr,
+    rcon: &mut Rcon,
+) -> anyhow::Result<(f64, f64, f64)> {
+    rcon.command("gamerule respawn_radius 10")?;
+    let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    let mut session = Session::join_with_login(addr, "Alpha", KnownPacks::Echo, &options).await?;
+    session.wait_ready().await?;
+    session.pump_for(Duration::from_millis(500)).await?;
+    session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            chunk_positions(trace).contains(&(0, 0))
+        })
+        .await?;
+    let mark = session.mark();
+    rcon.command("kill Alpha")?;
+    session
+        .pump_until(Duration::from_secs(15), &mut |trace| {
+            trace
+                .play_since_name(mark, "minecraft:respawn")
+                .next()
+                .is_some()
+        })
+        .await?;
+    session
+        .pump_until(Duration::from_secs(15), &mut |trace| {
+            trace
+                .play_since_name(mark, "minecraft:player_position")
+                .next()
+                .is_some()
+        })
+        .await?;
+    session.pump_for(Duration::from_millis(500)).await?;
+    let position = session
+        .trace()
+        .play_since_name(mark, "minecraft:player_position")
+        .filter_map(|packet| decode::<PlayerPosition>(packet).ok())
+        .last()
+        .expect("the respawn position packet");
+    session.disconnect().await?;
+    Ok((position.x, position.y, position.z))
+}
+
+/// With `gamemode=adventure` as the default, a death respawn lands on the spawn column
+/// (the height fix-up), never scattered by `respawn_radius`: Paper 26.4 and Plank agree.
+#[test]
+fn adventure_default_respawn_matches_paper_26_4() {
+    let runtime = runtime();
+    ensure_paper_26_4().expect("the Paper 26.4 reference container (runtime source)");
+    let world = TempWorld::empty().unwrap();
+    let props = paper_26_4_props(4).with("gamemode", "adventure");
+    let paper = ThrowawayPaper::start(world.path(), &props).expect("start adventure Paper 26.4");
+    let mut paper_rcon = paper
+        .rcon_target()
+        .wait_ready(Duration::from_secs(60))
+        .expect("Paper RCON");
+    let paper_position =
+        runtime.block_on(adventure_respawn_position(paper.addr(), &mut paper_rcon));
+    drop(paper);
+
+    let plank_world = TempWorld::empty().unwrap();
+    let mut settings = reference_settings();
+    settings.view_distance = 4;
+    settings.simulation_distance = 4;
+    settings.spawn_protection = 0;
+    settings.game_mode = plank_types::GameMode::Adventure;
+    let config = plank_server::WorldConfig {
+        allow_end: true,
+        ..reference_world(plank_world.path())
+    };
+    let mut plank_config = PlankConfig::default();
+    plank_config.world.game_version = plank_data::GameVersion::V26_4;
+    let mut launch =
+        launch_config_with(&plank_world, settings, config, Some(256), plank_config).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        password: THROWAWAY_RCON_PASSWORD.to_owned(),
+    });
+    let plank = start_plank_launch(plank_world, launch).unwrap();
+    let mut plank_rcon = RconTarget::new(plank.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD)
+        .wait_ready(Duration::from_secs(60))
+        .expect("Plank RCON");
+    let plank_position = runtime.block_on(adventure_respawn_position(
+        plank.local_addr(),
+        &mut plank_rcon,
+    ));
+    plank.shutdown();
+
+    let paper_position = paper_position.expect("the Paper adventure respawn");
+    let plank_position = plank_position.expect("the Plank adventure respawn");
+    println!("paper: {paper_position:?}\nplank: {plank_position:?}");
+    assert_eq!(plank_position.0, 0.5, "on the spawn column, not scattered");
+    assert_eq!(plank_position.2, 0.5, "on the spawn column, not scattered");
+    assert_eq!(plank_position, paper_position, "respawn positions agree");
+}
+
 #[test]
 fn paper_26_4_reference_chat_and_disconnect() {
     let addr = ensure_paper_26_4().expect("Paper 26.4 reference server");
@@ -388,7 +632,7 @@ struct Facts {
 }
 
 /// An in-process Plank 26.4 with RCON on a fresh flat world (the reference settings and seed).
-fn start_plank_26_4(view_distance: u8) -> (PlankUnderTest, Rcon) {
+pub(crate) fn start_plank_26_4(view_distance: u8) -> (PlankUnderTest, Rcon) {
     let world = TempWorld::empty().unwrap();
     let mut settings = reference_settings();
     settings.view_distance = view_distance;
@@ -415,7 +659,7 @@ fn start_plank_26_4(view_distance: u8) -> (PlankUnderTest, Rcon) {
 
 /// A throwaway Paper 26.4 (fresh flat world, reference seed) with RCON, its runtime copied
 /// from the 26.4 reference container.
-fn start_paper_26_4(view_distance: u8) -> (ThrowawayPaper, Rcon) {
+pub(crate) fn start_paper_26_4(view_distance: u8) -> (ThrowawayPaper, Rcon) {
     ensure_paper_26_4().expect("the Paper 26.4 reference container (runtime source)");
     let world = TempWorld::empty().unwrap();
     let paper = ThrowawayPaper::start(world.path(), &paper_26_4_props(view_distance))

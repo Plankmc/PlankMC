@@ -1504,54 +1504,57 @@ impl<'a> SurfaceGenerator<'a> {
         min_y: i32,
         max_y: i32,
     ) {
-        let pillar_buffer = (f64::from(self.noise("minecraft:badlands_surface").get(
-            f64::from(world_x),
-            0.0,
-            f64::from(world_z),
-        )) * 8.25)
-            .abs()
-            .min(
-                // A float noise times a float constant: the product is a float.
-                f64::from(
-                    self.noise("minecraft:badlands_pillar").get(
-                        f64::from(world_x) * 0.2,
-                        0.0,
-                        f64::from(world_z) * 0.2,
-                    ) * 15.0,
-                ),
-            );
-        if pillar_buffer <= 0.0 {
+        // The roof sample is taken only past the margin test, in this order.
+        let margin = self.badlands_pillar_margin(world_x, world_z);
+        if margin <= 0.0 {
             return;
         }
-        let pillar_floor = (f64::from(self.noise("minecraft:badlands_pillar_roof").get(
-            f64::from(world_x) * 0.75,
-            0.0,
-            f64::from(world_z) * 0.75,
-        )) * 1.5)
-            .abs();
-        let start_y = (64.0
-            + (pillar_buffer * pillar_buffer * 2.5).min((pillar_floor * 50.0).ceil() + 24.0))
-        .floor() as i32;
-        if height > start_y || start_y >= max_y {
+        let roof = self.badlands_roof_amount(world_x, world_z);
+        let top_y = badlands_pillar_top(margin, roof);
+        if height > top_y || top_y >= max_y {
             return;
         }
         let stone = blocks::default_state(self.settings.default_block()).unwrap_or(0);
         let water = blocks::default_state("minecraft:water").unwrap_or(0);
-        for y in (min_y..=start_y).rev() {
-            let old = chunk.block(x, y, z);
-            if old == stone {
-                break;
-            }
-            if old == water {
-                return;
-            }
+        if !column_open_below(chunk, x, z, min_y, top_y, stone, water) {
+            return;
         }
-        for y in (min_y..=start_y).rev() {
+        for y in (min_y..=top_y).rev() {
             if !blocks::is_air(chunk.block(x, y, z)) {
                 break;
             }
             chunk.set_block_unmapped(x, y, z, stone);
         }
+    }
+
+    /// How far a badlands pillar may rise at this column: the smaller of the surface
+    /// amount and the pillar amount, each sampled at its own scale.
+    fn badlands_pillar_margin(&self, world_x: i32, world_z: i32) -> f64 {
+        let surface_part = (f64::from(self.noise("minecraft:badlands_surface").get(
+            f64::from(world_x),
+            0.0,
+            f64::from(world_z),
+        )) * 8.25)
+            .abs();
+        // A float noise times a float constant: the product stays a float.
+        let pillar_part = f64::from(
+            self.noise("minecraft:badlands_pillar").get(
+                f64::from(world_x) * 0.2,
+                0.0,
+                f64::from(world_z) * 0.2,
+            ) * 15.0,
+        );
+        surface_part.min(pillar_part)
+    }
+
+    /// The roof amount capping a badlands pillar at this column.
+    fn badlands_roof_amount(&self, world_x: i32, world_z: i32) -> f64 {
+        (f64::from(self.noise("minecraft:badlands_pillar_roof").get(
+            f64::from(world_x) * 0.75,
+            0.0,
+            f64::from(world_z) * 0.75,
+        )) * 1.5)
+            .abs()
     }
 
     #[allow(
@@ -1572,74 +1575,90 @@ impl<'a> SurfaceGenerator<'a> {
         surface_biome: u32,
         mask: Option<&CarvingMask>,
     ) {
-        let iceberg = (f64::from(self.noise("minecraft:iceberg_surface").get(
-            f64::from(world_x),
-            0.0,
-            f64::from(world_z),
-        )) * 8.25)
-            .abs()
-            .min(
-                // A float noise times a float constant: the product is a float.
-                f64::from(
-                    self.noise("minecraft:iceberg_pillar").get(
-                        f64::from(world_x) * 1.28,
-                        0.0,
-                        f64::from(world_z) * 1.28,
-                    ) * 15.0,
-                ),
-            );
-        if iceberg <= 1.8 {
+        // The roof sample is taken only past the margin test, in this order.
+        let margin = self.iceberg_pillar_margin(world_x, world_z);
+        if margin <= 1.8 {
             return;
         }
-        let roof = (f64::from(self.noise("minecraft:iceberg_pillar_roof").get(
-            f64::from(world_x) * 1.17,
-            0.0,
-            f64::from(world_z) * 1.17,
-        )) * 1.5)
-            .abs();
-        let mut top = (iceberg * iceberg * 1.2).min((roof * 40.0).ceil() + 14.0);
-        let temperature = climate::height_adjusted_temperature(
+        let roof = self.iceberg_roof_amount(world_x, world_z);
+        let mut headroom = (margin * margin * 1.2).min((roof * 40.0).ceil() + 14.0);
+        let warmth = climate::height_adjusted_temperature(
             climate::climate(surface_biome),
             BlockPos::new(world_x, self.settings.sea_level(), world_z),
             self.settings.sea_level(),
         );
-        if temperature > 0.1 {
-            top -= 2.0;
+        if warmth > 0.1 {
+            headroom -= 2.0;
         }
-        if top <= 2.0 {
+        if headroom <= 2.0 {
             return;
         }
-        let bottom = f64::from(self.settings.sea_level()) - top - 7.0;
-        top += f64::from(self.settings.sea_level());
+        let sea_level = self.settings.sea_level();
+        let keel = f64::from(sea_level) - headroom - 7.0;
+        let summit = headroom + f64::from(sea_level);
+        let summit_row = summit as i32;
+        let keel_row = keel as i32;
+        // Snow draws come in this order: the greatest depth first, then the lowest
+        // height at which snow may lie.
         let mut random = self.positional.at(world_x, 0, world_z);
-        let max_snow_depth = 2 + random.next_int_bounded(4);
-        let min_snow_height = self.settings.sea_level() + 18 + random.next_int_bounded(10);
+        let deepest_snow = 2 + random.next_int_bounded(4);
+        let snow_from = sea_level + 18 + random.next_int_bounded(10);
         let mut snow_depth = 0;
         let snow = blocks::default_state("minecraft:snow_block").unwrap_or(0);
         let packed_ice = blocks::default_state("minecraft:packed_ice").unwrap_or(0);
         let water = blocks::default_state("minecraft:water").unwrap_or(0);
-        let start = height.max(top as i32 + 1).min(max_y - 1);
+        let start = height.max(summit_row + 1).min(max_y - 1);
         for y in (min_surface_level.max(min_y)..=start).rev() {
             let old = chunk.block(x, y, z);
-            let replace_air = blocks::is_air(old) && y < top as i32 && random.next_double() > 0.01;
-            let replace_water = old == water
-                && y > bottom as i32
-                && y < self.settings.sea_level()
-                && random.next_double() > 0.15;
-            if replace_air || replace_water {
-                let state = if snow_depth <= max_snow_depth && y > min_snow_height {
-                    snow_depth += 1;
-                    snow
-                } else {
-                    packed_ice
-                };
-                // 26.4 builds icebergs after carving: a carved block stays as it is, but it
-                // counts for the snow depth.
-                if !mask.is_some_and(|mask| mask.is_carved(x, y, z)) {
-                    chunk.set_block_unmapped(x, y, z, state);
-                }
+            // Chance draws happen only under their block and height tests, air first.
+            let fills_air = blocks::is_air(old) && y < summit_row && random.next_double() > 0.01;
+            let fills_water =
+                old == water && y > keel_row && y < sea_level && random.next_double() > 0.15;
+            if !fills_air && !fills_water {
+                continue;
+            }
+            let state = if snow_depth <= deepest_snow && y > snow_from {
+                snow_depth += 1;
+                snow
+            } else {
+                packed_ice
+            };
+            // 26.4 builds icebergs after carving: a carved block stays as it is, but it
+            // counts for the snow depth.
+            if !mask.is_some_and(|mask| mask.is_carved(x, y, z)) {
+                chunk.set_block_unmapped(x, y, z, state);
             }
         }
+    }
+
+    /// How thick an iceberg may grow at this column: the smaller of the surface amount
+    /// and the pillar amount, each sampled at its own scale.
+    fn iceberg_pillar_margin(&self, world_x: i32, world_z: i32) -> f64 {
+        let surface_part = (f64::from(self.noise("minecraft:iceberg_surface").get(
+            f64::from(world_x),
+            0.0,
+            f64::from(world_z),
+        )) * 8.25)
+            .abs();
+        // A float noise times a float constant: the product stays a float.
+        let pillar_part = f64::from(
+            self.noise("minecraft:iceberg_pillar").get(
+                f64::from(world_x) * 1.28,
+                0.0,
+                f64::from(world_z) * 1.28,
+            ) * 15.0,
+        );
+        surface_part.min(pillar_part)
+    }
+
+    /// The roof amount capping an iceberg at this column.
+    fn iceberg_roof_amount(&self, world_x: i32, world_z: i32) -> f64 {
+        (f64::from(self.noise("minecraft:iceberg_pillar_roof").get(
+            f64::from(world_x) * 1.17,
+            0.0,
+            f64::from(world_z) * 1.17,
+        )) * 1.5)
+            .abs()
     }
 
     fn band(&self, x: i32, y: i32, z: i32) -> u16 {
@@ -2067,6 +2086,40 @@ impl<'a> SurfaceGenerator<'a> {
             .get(id)
             .unwrap_or_else(|| panic!("compiled positional random factory '{id}'"))
     }
+}
+
+/// The highest row a badlands pillar reaches: the sea-level base plus the smaller of
+/// the squared-margin rise and the ceilinged roof rise, floored.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the bounded extension heights intentionally use Java numeric narrowing"
+)]
+fn badlands_pillar_top(margin: f64, roof: f64) -> i32 {
+    let rise = (margin * margin * 2.5).min((roof * 50.0).ceil() + 24.0);
+    (64.0 + rise).floor() as i32
+}
+
+/// Whether the column up to `top_y` may be filled: scanning down from the top, stone
+/// leaves it open and water closes it; anything else is passed over.
+fn column_open_below(
+    chunk: &Chunk,
+    x: usize,
+    z: usize,
+    min_y: i32,
+    top_y: i32,
+    stone: u16,
+    water: u16,
+) -> bool {
+    for y in (min_y..=top_y).rev() {
+        let old = chunk.block(x, y, z);
+        if old == stone {
+            return true;
+        }
+        if old == water {
+            return false;
+        }
+    }
+    true
 }
 
 fn resolve_anchor(anchor: VerticalAnchor, context: &MaterialContext<'_>) -> i32 {
@@ -2704,5 +2757,26 @@ mod column_walk_tests {
         for (a, b) in cached.sections().iter().zip(oracle.sections()) {
             assert_eq!(a.random_ticks(), b.random_ticks(), "random-tick order");
         }
+    }
+
+    /// One band run from a seed: the stroke count draw comes first, then width and start
+    /// per stroke, so the same seed must paint the same cells and a different seed other
+    /// cells.
+    #[test]
+    fn band_strokes_follow_the_seed() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let paint = |seed: i64| {
+            let mut bands = vec![0u16; 192];
+            make_bands(&mut Random::xoroshiro(seed), &mut bands, 1, 7);
+            bands
+        };
+        let first = paint(42);
+        assert_eq!(first, paint(42), "the same seed replays the same strokes");
+        assert_ne!(
+            first,
+            paint(43),
+            "a different seed paints different strokes"
+        );
+        assert!(first.contains(&7), "the strokes painted some cells");
     }
 }

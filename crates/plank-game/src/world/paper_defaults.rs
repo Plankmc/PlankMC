@@ -44,6 +44,11 @@ pub const PHANTOM_INSOMNIA_START_TICKS: i32 = 72_000;
 /// as spectators are.
 pub const PHANTOM_EXCLUDE_CREATIVE: bool = true;
 
+/// `unsupported-settings.fix-invulnerable-end-crystal-exploit`: a crystal the dragon fight
+/// generated that is still invulnerable outside an active respawn ritual (or in another
+/// world) becomes vulnerable again and loses its beam.
+pub const FIX_INVULNERABLE_END_CRYSTAL_EXPLOIT: bool = true;
+
 /// `fishing-time-range.minimum`: the shortest wait before a fish starts to come, in ticks.
 pub const FISHING_MIN_WAIT_TIME: i32 = 100;
 

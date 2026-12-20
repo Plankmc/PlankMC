@@ -157,6 +157,7 @@ fn apply_effects(world: &mut dyn BlockWorld, pos: BlockPos, effect_blocks: &[Blo
     let players: Vec<i32> = world
         .players()
         .iter()
+        .filter(|player| !player.spectator)
         .filter(|player| super::beacon::intersects(&player.bounding_box, &box_))
         .filter(|player| closer_than(pos, containing(player.feet), effect_range))
         .filter(|player| in_water_or_rain(world.as_dyn(), player.feet, player.eyes.y))

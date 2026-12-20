@@ -7,10 +7,10 @@
 //! Nothing banned: `commands.ban.failed`.
 
 use plank_brigadier::{Requirement, argument, literal};
-use plank_ports::BanInfo;
+use plank_ports::{BanInfo, NameAndId};
 use plank_types::TextComponent;
 
-use super::admin_common::{apply_kicks, arg, game_profiles, message, online};
+use super::admin_common::{apply_kicks, arg, message, online, with_game_profiles};
 use crate::admin::texts;
 use crate::game::commands::arguments::{GameProfileArgument, MessageArgument};
 use crate::game::commands::{
@@ -35,14 +35,25 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 }
 
 fn ban(context: &Context, exec: &mut Exec<'_>, reason: Option<&TextComponent>) -> CommandOutcome {
-    let profiles = game_profiles(context, exec, "targets")?;
     let source = exec.source().text_name.clone();
+    let reason = reason.cloned();
+    with_game_profiles(context, exec, "targets", move |exec, profiles| {
+        ban_profiles(exec, profiles, &source, reason.as_ref())
+    })
+}
+
+fn ban_profiles(
+    exec: &mut Exec<'_>,
+    profiles: Vec<NameAndId>,
+    source: &str,
+    reason: Option<&TextComponent>,
+) -> CommandOutcome {
     let mut count = 0;
     for profile in profiles {
         let now = crate::game::now_ms();
         let ban = BanInfo {
             created_ms: now,
-            source: source.clone(),
+            source: source.to_owned(),
             expires_ms: None,
             reason: reason.map(render_english),
         };
