@@ -248,28 +248,23 @@ pub fn explode_with(
 /// cart is destroyed normally; otherwise a fuse is lit from the entity random (when none is
 /// running yet).
 pub fn destroy(world: &mut dyn BlockWorld, id: i32, hit_source: &DamageSource) {
-    if would_destroy_normally(world, id, hit_source) {
-        crate::entity::vehicle::tick::destroy(world, id);
-        return;
-    }
-    let running_fuse = fuse(world, id);
-    if running_fuse >= 0 {
-        return;
-    }
-    // Priming comes before either draw; the two twenty-bound draws are then summed taken
-    // in the order they were drawn.
-    prime_with(world, id, Some(hit_source));
-    let first_draw = world.context().entity_random.next_int(20);
-    let second_draw = world.context().entity_random.next_int(20);
-    set_fuse(world, id, first_draw + second_draw);
-}
-
-/// Whether a hit from `source` destroys the cart normally: the source does not ignite it
-/// and the cart's horizontal speed is below the threshold. The horizontal speed is read
-/// first, and the igniting test runs before the threshold comparison.
-fn would_destroy_normally(world: &dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    // The horizontal speed is read once, first. The igniting test is evaluated before the
+    // speed threshold is compared: only a non-igniting source on a slow cart destroys it
+    // normally; anything else only lights a fuse (when none is already running).
     let flat_speed_sqr = horizontal_distance_sqr(motion(world, id));
-    !ignites(world, source) && flat_speed_sqr < f64::from(0.01_f32)
+    let destructive = !ignites(world.as_dyn(), hit_source) && flat_speed_sqr < f64::from(0.01_f32);
+    match (destructive, fuse(world, id)) {
+        (true, _) => crate::entity::vehicle::tick::destroy(world, id),
+        (false, 0..) => {}
+        (false, _) => {
+            // Priming comes before either draw; the two twenty-bound draws are then
+            // summed taken in the order they were drawn.
+            prime_with(world, id, Some(hit_source));
+            let first_draw = world.context().entity_random.next_int(20);
+            let second_draw = world.context().entity_random.next_int(20);
+            set_fuse(world, id, first_draw + second_draw);
+        }
+    }
 }
 
 /// `MinecartTNT.damageSourceIgnitesTnt`: a flaming projectile as the direct entity, or a
