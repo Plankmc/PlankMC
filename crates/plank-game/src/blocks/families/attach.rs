@@ -11,9 +11,9 @@ use plank_data::physics::SupportType;
 use plank_types::BlockPos;
 
 use super::state::{
-    self, axis, clockwise, counter_clockwise, get, get_dir, get_int, in_tag, is_horizontal,
-    is_solid, name, rotation_segment, segment_direction, sturdy, sturdy_as, supports_center,
-    to_y_rot, with, with_bool, with_dir, with_int,
+    self, axis, clockwise, counter_clockwise, get, get_dir, get_int, in_tag, is_solid, name,
+    rotation_segment, segment_direction, sturdy, sturdy_as, supports_center, to_y_rot, with,
+    with_bool, with_dir, with_int,
 };
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;

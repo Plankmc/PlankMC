@@ -146,10 +146,12 @@ pub enum UseReply {
         anchor: bool,
     },
     /// A message to the user: `displayClientMessage` above the hotbar when `overlay`, else in
-    /// the chat (the bed's refusals, M10 D32).
+    /// the chat (the bed's refusals, M10 D32; the debug stick's property messages).
     Message {
         /// The translation key.
         key: &'static str,
+        /// The translation arguments, in order.
+        args: Vec<String>,
         /// Above the hotbar.
         overlay: bool,
     },
@@ -372,6 +374,40 @@ fn m9b_item_use_on(
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
+    // `DebugStickItem.useOn`: a right-click selects the block's next property (the
+    // previous one when sneaking). Without game-master rights it fails.
+    if stack.item().name() == "minecraft:debug_stick" {
+        let placer = context.placer;
+        let state = world.state(hit.pos);
+        let done = super::debug_stick::handle_interaction(
+            world,
+            stack,
+            state,
+            hit.pos,
+            true,
+            placer.secondary_use,
+            placer.mode,
+            placer.op_level,
+        );
+        return Some(UseOutcome {
+            result: if done.handled {
+                // `InteractionResult.SUCCESS` is client-predicted.
+                InteractionResult::Success(SwingSource::Client)
+            } else {
+                InteractionResult::Fail
+            },
+            replies: done
+                .message
+                .map(|(key, args)| {
+                    vec![UseReply::Message {
+                        key,
+                        args,
+                        overlay: true,
+                    }]
+                })
+                .unwrap_or_default(),
+        });
+    }
     match stack.item().name() {
         "minecraft:bone_meal" => super::bone_meal::use_on(world, context, hand, stack, hit),
         "minecraft:flint_and_steel" | "minecraft:fire_charge" => {

@@ -87,6 +87,8 @@ pub struct Digger<'a> {
     pub mode: GameMode,
     /// The main-hand stack.
     pub main_hand: &'a ItemStack,
+    /// `isSecondaryUseActive`: the sneak key (the debug stick cycles backwards).
+    pub secondary_use: bool,
     /// Speed modifiers.
     pub conditions: DigConditions,
     /// Operator level (game-master blocks).
@@ -135,6 +137,11 @@ pub struct DigOutcome {
     /// its block entity are resent): by the `block.break` hook (ADR 0022), or (D23) because
     /// the block is a container whose loot table was never rolled.
     pub break_cancelled: bool,
+    /// The main-hand stack after the debug stick selected a property; the inventory
+    /// applies it.
+    pub held_item: Option<ItemStack>,
+    /// A message above the hotbar for the digger: the debug stick's property message.
+    pub message: Option<(&'static str, Vec<String>)>,
 }
 
 /// A player's digging state (`ServerPlayerGameMode`'s digging fields).
@@ -477,6 +484,26 @@ pub fn destroy_block(
 ) -> bool {
     let state = world.state(pos);
     if block_action_restricted(digger.mode, digger.main_hand, world.as_dyn(), pos) {
+        return false;
+    }
+    // `DebugStickItem.canDestroyBlock`: the stick never breaks a block; a left-click
+    // selects the block's next property instead (and may change the held stack).
+    if digger.main_hand.item().name() == "minecraft:debug_stick" {
+        let mut stack = digger.main_hand.clone();
+        let done = super::debug_stick::handle_interaction(
+            world,
+            &mut stack,
+            state,
+            pos,
+            false,
+            digger.secondary_use,
+            digger.mode,
+            digger.op_level,
+        );
+        if stack != *digger.main_hand {
+            out.held_item = Some(stack);
+        }
+        out.message = done.message;
         return false;
     }
     if !can_destroy_block(digger.main_hand, digger.mode) {

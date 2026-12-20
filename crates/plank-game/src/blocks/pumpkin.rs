@@ -51,7 +51,7 @@ pub fn use_item_on(
     } else {
         clicked
     };
-    let [sx, sy, sz] = step(direction);
+    let [sx, _, sz] = step(direction);
     // The loot table's consumer spawns the seeds at the block corner facing that way.
     let random = &mut *context.random;
     let motion = [

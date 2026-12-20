@@ -485,8 +485,8 @@ impl ServerState {
                 UseReply::SetRespawn { pos, anchor } => {
                     self.set_respawn_from_block(connection, *pos, *anchor);
                 }
-                UseReply::Message { key, overlay } => {
-                    self.send_player_message(connection, key, *overlay);
+                UseReply::Message { key, args, overlay } => {
+                    self.send_player_message(connection, key, args, *overlay);
                 }
                 // The bed's sleep (M11d CT's state, started here).
                 UseReply::StartSleep { pos } => self.start_sleep(connection, *pos),

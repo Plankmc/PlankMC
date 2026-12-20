@@ -8,6 +8,7 @@ pub mod bucket;
 pub mod bundle;
 pub mod clip;
 pub mod consume;
+pub mod debug_stick;
 pub mod destroy_speed;
 pub mod dig;
 pub mod item_use;

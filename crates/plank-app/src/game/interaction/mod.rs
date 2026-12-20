@@ -564,6 +564,7 @@ impl ServerState {
             uuid: uuid.as_u128(),
             mode: player.game_mode(),
             main_hand,
+            secondary_use: player.shift_key_down(),
             conditions: DigConditions {
                 attributes: MiningAttributes::with_tool_enchantments(main_hand),
                 eyes_in_water: in_water,

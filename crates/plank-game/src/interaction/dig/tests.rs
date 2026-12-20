@@ -30,6 +30,7 @@ fn digger(mode: GameMode, main_hand: &ItemStack) -> Digger<'_> {
         uuid: 0x1234,
         mode,
         main_hand,
+        secondary_use: false,
         conditions: DigConditions::default(),
         op_level: 0,
         spawn_protection: SpawnProtection {
@@ -961,4 +962,33 @@ mod hooks {
         assert_eq!(level_events(&events), [(2001, Some(ID))]);
         assert!(spawned(&events).is_empty());
     }
+}
+
+/// The debug stick never breaks a block: a left-click selects the block's next property
+/// and sends its message, and the held stack's new component comes back in the outcome.
+#[test]
+fn debug_stick_selects_instead_of_breaking() {
+    let mut s = Session::new("minecraft:oak_stairs");
+    let stick = stack("minecraft:debug_stick");
+    let who = Digger {
+        op_level: 2,
+        ..digger(GameMode::Creative, &stick)
+    };
+    let out = s.act(&who, DigAction::Start);
+    assert!(!out.broke);
+    assert_eq!(s.block(), state("minecraft:oak_stairs"));
+    let (key, args) = out.message.expect("the select message");
+    assert_eq!(key, "item.minecraft.debug_stick.select");
+    assert_eq!(args, ["facing", "north"]);
+    let held = out.held_item.expect("the changed stack");
+    // The next left-click selects the next property; the state is untouched.
+    let who = Digger {
+        op_level: 2,
+        ..digger(GameMode::Creative, &held)
+    };
+    let out = s.act(&who, DigAction::Start);
+    let (key, args) = out.message.expect("the select message");
+    assert_eq!(key, "item.minecraft.debug_stick.select");
+    assert_eq!(args, ["half", "bottom"]);
+    assert_eq!(s.block(), state("minecraft:oak_stairs"));
 }

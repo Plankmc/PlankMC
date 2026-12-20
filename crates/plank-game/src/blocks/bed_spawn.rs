@@ -74,9 +74,11 @@ pub fn use_without_item(
         destroy_on_use(world, head, pos, straw);
         let mut outcome = UseOutcome::of(success);
         if let Some(key) = rule.error_message {
-            outcome
-                .replies
-                .push(UseReply::Message { key, overlay: true });
+            outcome.replies.push(UseReply::Message {
+                key,
+                args: Vec::new(),
+                overlay: true,
+            });
         }
         return Some(outcome);
     }
@@ -104,7 +106,11 @@ pub fn use_without_item(
     }
     if !rule.can_sleep.test(world.as_dyn()) {
         if let Some(key) = rule.error_message {
-            replies.push(UseReply::Message { key, overlay: true });
+            replies.push(UseReply::Message {
+                key,
+                args: Vec::new(),
+                overlay: true,
+            });
         }
         return Some(UseOutcome {
             result: success,
@@ -116,6 +122,7 @@ pub fn use_without_item(
     {
         replies.push(UseReply::Message {
             key: "block.minecraft.bed.not_safe",
+            args: Vec::new(),
             overlay: true,
         });
         return Some(UseOutcome {
@@ -231,7 +238,11 @@ fn destroy_on_use(world: &mut dyn BlockWorld, head: u16, pos: BlockPos, straw: b
 fn refused(result: InteractionResult, key: &'static str) -> UseOutcome {
     UseOutcome {
         result,
-        replies: vec![UseReply::Message { key, overlay: true }],
+        replies: vec![UseReply::Message {
+            key,
+            args: Vec::new(),
+            overlay: true,
+        }],
     }
 }
 
@@ -342,6 +353,7 @@ mod tests {
                 },
                 UseReply::Message {
                     key: "block.minecraft.bed.no_sleep",
+                    args: Vec::new(),
                     overlay: true
                 }
             ]
@@ -370,6 +382,7 @@ mod tests {
             outcome.replies,
             [UseReply::Message {
                 key: "block.minecraft.bed.too_far_away",
+                args: Vec::new(),
                 overlay: true
             }]
         );
@@ -382,6 +395,7 @@ mod tests {
             outcome.replies,
             [UseReply::Message {
                 key: "block.minecraft.bed.obstructed",
+                args: Vec::new(),
                 overlay: true
             }]
         );
@@ -456,6 +470,7 @@ mod tests {
                 },
                 UseReply::Message {
                     key: "block.minecraft.bed.not_safe",
+                    args: Vec::new(),
                     overlay: true
                 }
             ]
@@ -541,6 +556,7 @@ mod tests {
             outcome.replies,
             [UseReply::Message {
                 key: "block.minecraft.bed.occupied",
+                args: Vec::new(),
                 overlay: true
             }]
         );
