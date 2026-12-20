@@ -13,6 +13,9 @@
 //! * [`cauldrons`]: buckets and bottles in and out of every cauldron kind (with the
 //!   under-water refusal for lava and powder snow), and washing dyed leather, a
 //!   banner and a dyed shulker box in water, one level at a time.
+//! * [`compass_lodestone_26_3`] and [`compass_lodestone_26_4`]: a compass bound to a
+//!   lodestone by hand, a stack of two leaving a bound compass in the inventory, a
+//!   click on stone, and the target cleared once the lodestone is removed.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -287,6 +290,49 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     s.finish().await
 }
 
+const LODESTONE: BlockPos = BlockPos::new(0, -60, 0);
+
+/// A compass binds to a lodestone by hand (the lock sound and the held stack's new tracker),
+/// a stack of two leaves a bound compass in the inventory, another block binds nothing, and a
+/// tracked compass loses its target when its lodestone is removed (the next tick's slot
+/// update).
+async fn compass_lodestone_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:compass 1",
+        "setblock 0 -60 0 minecraft:lodestone",
+    ])
+    .await?;
+    s.steps("settle", 2).await?;
+    // One compass: the held stack itself becomes the bound compass.
+    s.use_on_step("bind one", ALPHA, LODESTONE, SOUTH).await?;
+    s.steps("after bind one", 2).await?;
+    // A stack of two: one is used and a bound compass goes to the inventory (slot 2).
+    s.commands(&["give Alpha minecraft:compass 2"]).await?;
+    s.session(ALPHA)?.set_carried_item(1).await?;
+    s.use_on_step("bind stacked", ALPHA, LODESTONE, SOUTH)
+        .await?;
+    s.steps("after bind stacked", 2).await?;
+    // Another block: the compass is not bound there.
+    s.commands(&["setblock 1 -60 0 minecraft:stone"]).await?;
+    s.session(ALPHA)?.set_carried_item(0).await?;
+    s.use_on_step("compass on stone", ALPHA, BlockPos::new(1, -60, 0), SOUTH)
+        .await?;
+    s.steps("after stone", 2).await?;
+    // The lodestone is gone: the inventory tick clears both targets, and the slot updates
+    // follow with the next tick's broadcast.
+    s.commands(&["setblock 0 -60 0 minecraft:air"]).await?;
+    s.steps("after lodestone removal", 3).await?;
+    s.finish().await
+}
+
+fn compass_lodestone_run(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(compass_lodestone_script(server))
+}
+
 const CAULDRON: BlockPos = BlockPos::new(0, -60, 0);
 
 /// Puts the cauldron's saved state on the report.
@@ -448,4 +494,23 @@ fn bookshelf_and_pot() {
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn cauldrons() {
     differential("cauldrons", &setup(), cauldrons_run);
+}
+
+/// A compass on a lodestone in 26.3.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn compass_lodestone_26_3() {
+    differential("compass_lodestone_26_3", &setup(), compass_lodestone_run);
+}
+
+/// A compass on a lodestone in 26.4.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn compass_lodestone_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..setup()
+    };
+    differential("compass_lodestone_26_4", &setup, compass_lodestone_run);
 }

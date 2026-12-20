@@ -1902,6 +1902,8 @@ impl ServerState {
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
+        // 6b. The carried compasses' inventory tick (a lost lodestone clears the target).
+        inventory::tick_compasses(self);
         // 6b. Maps: the carried decorations, the colour scan of maps in hand and their update
         // packets (vanilla's inventory tick and `synchronizeSpecialItemUpdates`).
         self.tick_maps();

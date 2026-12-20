@@ -1,4 +1,5 @@
-//! `CompassItem.useOn`: a compass binds to a lodestone.
+//! `CompassItem.useOn` and `CompassItem.inventoryTick`: a compass binds to a lodestone and a
+//! bound compass forgets a lodestone that is gone.
 
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome, UseR
 use crate::blocks::families::state::name;
 use crate::redstone::interact::play_sound;
 use crate::stat::StatKind;
+use crate::village::poi::PoiKind;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
 
@@ -89,4 +91,150 @@ pub fn use_on(
         result: InteractionResult::Success(SwingSource::Client),
         replies,
     })
+}
+
+/// `CompassItem.inventoryTick`'s tracker step (`LodestoneTracker.tick`): a tracked compass
+/// whose lodestone is gone loses its target. The lookup only happens when the target's chunk
+/// is loaded (Paper: "prevent compass from loading chunks"); an unloaded chunk keeps it.
+pub fn tick_tracker(world: &mut dyn BlockWorld, stack: &mut ItemStack) {
+    let Some(ComponentValue::LodestoneTracker(tracker)) =
+        stack.get(ComponentType::LODESTONE_TRACKER)
+    else {
+        return;
+    };
+    if !tracker.tracked {
+        return;
+    }
+    let Some(target) = tracker.target.as_ref() else {
+        return;
+    };
+    let pos = plank_types::BlockPos::new(target.pos.x, target.pos.y, target.pos.z);
+    // A target of another dimension is left alone.
+    if target.dimension.as_str() != world.context_ref().environment.level_id
+        || !in_world_bounds(world, pos)
+    {
+        return;
+    }
+    // `!level.hasChunkAt(pos) || getPoiManager().existsAtPosition(...)`: an unloaded chunk
+    // never loads for a compass, so its missing records keep the target.
+    let exists = world
+        .poi_manager()
+        .and_then(|poi| poi.exists_at_position(PoiKind::Lodestone, pos));
+    if exists == Some(false) {
+        stack.set(
+            ComponentType::LODESTONE_TRACKER,
+            ComponentValue::LodestoneTracker(Arc::new(LodestoneTracker {
+                target: None,
+                tracked: true,
+            })),
+        );
+    }
+}
+
+/// `Level.isInWorldBounds`: inside the build height and the hard ±30,000,000 block limit (not
+/// the world border, which [`BlockWorld::in_bounds`] uses).
+fn in_world_bounds(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
+    let min_y = i64::from(world.min_y());
+    let y = i64::from(pos.y);
+    (min_y..min_y + i64::from(world.height())).contains(&y)
+        && (-30_000_000..30_000_000).contains(&pos.x)
+        && (-30_000_000..30_000_000).contains(&pos.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_items::ItemId;
+    use plank_types::BlockPos;
+
+    use super::*;
+    use crate::village::poi::PoiKind;
+    use crate::world::memory::MemoryWorld;
+
+    const POS: BlockPos = BlockPos::new(0, 0, 0);
+
+    /// A compass tracking a lodestone at `pos` in `dimension`.
+    fn tracked(dimension: &str) -> ItemStack {
+        let mut stack = ItemStack::of(ItemId::from_name("minecraft:compass").unwrap(), 1);
+        stack.set(
+            ComponentType::LODESTONE_TRACKER,
+            ComponentValue::LodestoneTracker(Arc::new(LodestoneTracker {
+                target: Some(GlobalPos {
+                    dimension: Identifier::parse(dimension).unwrap(),
+                    pos: Pos {
+                        x: POS.x,
+                        y: POS.y,
+                        z: POS.z,
+                    },
+                }),
+                tracked: true,
+            })),
+        );
+        stack
+    }
+
+    fn target(stack: &ItemStack) -> Option<GlobalPos> {
+        match stack.get(ComponentType::LODESTONE_TRACKER) {
+            Some(ComponentValue::LodestoneTracker(tracker)) => tracker.target.clone(),
+            other => panic!("no tracker: {other:?}"),
+        }
+    }
+
+    /// `LodestoneTracker.tick`: a lost lodestone clears the target, an unloaded chunk and
+    /// another dimension keep it (Paper does not load the chunk for a compass).
+    #[test]
+    fn a_tracked_compass_forgets_a_lost_lodestone() {
+        let mut world = MemoryWorld::new();
+        world.poi_mut().mark_loaded(POS.chunk());
+        world.poi_mut().add(POS, PoiKind::Lodestone);
+        let mut stack = tracked("minecraft:overworld");
+        tick_tracker(&mut world, &mut stack);
+        assert_eq!(
+            target(&stack),
+            Some(GlobalPos {
+                dimension: Identifier::parse("minecraft:overworld").unwrap(),
+                pos: Pos {
+                    x: POS.x,
+                    y: POS.y,
+                    z: POS.z
+                }
+            })
+        );
+        // The lodestone is gone: the next tick clears the target, tracked stays true.
+        world.poi_mut().remove(POS);
+        tick_tracker(&mut world, &mut stack);
+        assert_eq!(target(&stack), None);
+        let Some(ComponentValue::LodestoneTracker(tracker)) =
+            stack.get(ComponentType::LODESTONE_TRACKER)
+        else {
+            panic!("the tracker stays");
+        };
+        assert!(tracker.tracked);
+
+        // Unloaded records: nobody can tell, so the target stays (Paper).
+        let mut world = MemoryWorld::new();
+        let mut stack = tracked("minecraft:overworld");
+        tick_tracker(&mut world, &mut stack);
+        assert!(target(&stack).is_some());
+
+        // Another dimension: no lookup at all, even with the chunk loaded.
+        let mut world = MemoryWorld::new();
+        world.poi_mut().mark_loaded(POS.chunk());
+        let mut stack = tracked("minecraft:the_nether");
+        tick_tracker(&mut world, &mut stack);
+        assert!(target(&stack).is_some());
+
+        // A compass that is not tracked keeps whatever it holds.
+        let mut world = MemoryWorld::new();
+        world.poi_mut().mark_loaded(POS.chunk());
+        let mut stack = tracked("minecraft:overworld");
+        stack.set(
+            ComponentType::LODESTONE_TRACKER,
+            ComponentValue::LodestoneTracker(Arc::new(LodestoneTracker {
+                target: target(&stack),
+                tracked: false,
+            })),
+        );
+        tick_tracker(&mut world, &mut stack);
+        assert!(target(&stack).is_some());
+    }
 }
