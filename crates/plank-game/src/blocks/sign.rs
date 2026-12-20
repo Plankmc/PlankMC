@@ -216,6 +216,19 @@ pub fn is_facing_front(state: u16, pos: BlockPos, player: Vec3) -> bool {
     wrap_degrees(player_angle - sign_angle).abs() <= 90.0
 }
 
+/// `MAX_SIGN_LINE_LENGTH`: Paper's `Paper.maxSignLength` (80 by default), the application
+/// limit on a raw sign line before its formatting is stripped.
+pub const MAX_SIGN_LINE_LENGTH: usize = 80;
+
+/// The line limiter of `ServerGamePacketListenerImpl.handleSignUpdate`: keeps the first
+/// [`MAX_SIGN_LINE_LENGTH`] code points of a raw line (a code point can be two UTF-16 units,
+/// so the cut is by code point, not by unit or byte).
+pub fn limit_sign_line(line: &str) -> &str {
+    line.char_indices()
+        .nth(MAX_SIGN_LINE_LENGTH)
+        .map_or(line, |(end, _)| &line[..end])
+}
+
 /// `ChatFormatting.stripFormatting`: removes `§` followed by a formatting code.
 pub fn strip_formatting(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
@@ -444,6 +457,16 @@ mod tests {
         assert_eq!(strip_formatting("§aHello §lworld§r!"), "Hello world!");
         assert_eq!(strip_formatting("50§ off"), "50§ off");
         assert_eq!(strip_formatting("§"), "§");
+    }
+
+    /// Paper's application limit counts code points (UTF-16 surrogate pairs included), not
+    /// bytes or UTF-16 units.
+    #[test]
+    fn sign_lines_keep_eighty_code_points() {
+        assert_eq!(limit_sign_line("short"), "short");
+        assert_eq!(limit_sign_line(&"a".repeat(80)), "a".repeat(80));
+        assert_eq!(limit_sign_line(&"a".repeat(81)), "a".repeat(80));
+        assert_eq!(limit_sign_line(&"é".repeat(81)), "é".repeat(80));
     }
 
     #[test]
