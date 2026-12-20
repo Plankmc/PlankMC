@@ -621,7 +621,8 @@ fn spawn_cobwebs(ctx: &mut dyn LivingCtx, feet: Vec3) {
 
 /// `Player.getDestroySpeed`'s effect factors, applied one after the other in this order:
 /// haste or conduit power multiply by `1 + (amplifier + 1) × 0.2` (the larger amplifier of
-/// the two), then mining fatigue by 0.3, 0.09, 0.0027 or 0.00081 (amplifier 0, 1, 2, more).
+/// the two), then mining fatigue by `0.3` to the power `amplifier + 1` (0.3, 0.09, 0.027,
+/// 0.0081, ... with no cap).
 /// Digging (not an effect rule) applies them; the two multiplications stay separate so the
 /// f32 rounding matches vanilla's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -652,12 +653,13 @@ pub fn dig_speed_factors(effects: &super::Effects) -> DigSpeedFactors {
         factors.haste = 1.0 + level * 0.2;
     }
     if let Some(amplifier) = effects.amplifier(effect_id("minecraft:mining_fatigue")) {
-        factors.fatigue = match amplifier {
-            0 => 0.3,
-            1 => 0.09,
-            2 => 0.0027,
-            _ => 8.1e-4,
-        };
+        // `(float) Math.pow(0.3, amplifier + 1)`: a double power cast to float.
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the official value is a double cast to float"
+        )]
+        let factor = 0.3_f64.powf(f64::from(amplifier + 1)) as f32;
+        factors.fatigue = factor;
     }
     factors
 }
