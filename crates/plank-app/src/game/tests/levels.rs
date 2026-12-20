@@ -289,6 +289,60 @@ fn a_map_made_in_the_overworld_is_shown_in_the_nether() {
     );
 }
 
+/// Locking a map copies its live decorations to the locked copy: the banner marker (also in
+/// the locked data) and the frame decoration (not in the locked data) both survive.
+#[test]
+fn locking_a_map_keeps_its_banner_and_frame_decorations() {
+    use plank_game::map::{Banner, Frame, MapData, frame_entity_key, frame_key};
+    use plank_items::components::scalar::DyeColor;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+    use plank_types::BlockPos;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let dimension = Identifier::parse("minecraft:overworld").unwrap();
+    let mut data = MapData::fresh(0.0, 0.0, 0, true, false, dimension);
+    let banner = Banner {
+        pos: BlockPos::new(2, -60, 2),
+        color: DyeColor::White,
+        name: None,
+    };
+    data.banners.insert(banner.id(), banner);
+    let frame = Frame {
+        pos: BlockPos::new(8, -60, 4),
+        rotation: 90,
+        entity_id: 13,
+    };
+    data.frames.insert(frame_key(frame.pos), frame);
+    state.maps.insert(7, data);
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    assert!(state.lock_map(&mut stack));
+    let Some(ComponentValue::Int(new_id)) = stack.get(ComponentType::MAP_ID).cloned() else {
+        panic!("no locked map id");
+    };
+    let entry = state.maps.get(new_id).unwrap();
+    assert!(entry.data.locked);
+    assert!(
+        entry.data.banners.contains_key("banner-2,-60,2"),
+        "banner data copied"
+    );
+    assert!(
+        entry.data.frames.is_empty(),
+        "frame markers are not copied, like vanilla"
+    );
+    assert!(
+        entry.runtime.decoration("banner-2,-60,2").is_some(),
+        "the locked copy lost the banner decoration"
+    );
+    assert!(
+        entry.runtime.decoration(&frame_entity_key(13)).is_some(),
+        "the locked copy lost the frame decoration (copied with the decorations)"
+    );
+}
+
 /// The shutdown saves the chunks of every level: here only the nether has any.
 #[test]
 fn shutdown_saves_every_levels_chunks() {

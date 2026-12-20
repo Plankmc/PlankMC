@@ -371,6 +371,38 @@ impl MapData {
         }
     }
 
+    /// Restores the decorations of the saved banner and frame markers into `runtime` (the
+    /// `MapItemSavedData` constructor adds a decoration for every marker it loads, at the
+    /// marker's block position), so they are sent to viewers before any tick recomputes them.
+    pub fn seed_runtime(&self, runtime: &mut MapRuntime) {
+        for banner in self.banners.values() {
+            add_decoration(
+                self,
+                runtime,
+                banner.decoration(),
+                None,
+                &banner.id(),
+                f64::from(banner.pos.x),
+                f64::from(banner.pos.z),
+                180.0,
+                banner.name.clone(),
+            );
+        }
+        for frame in self.frames.values() {
+            add_decoration(
+                self,
+                runtime,
+                DecorationType::frame(),
+                None,
+                &frame_entity_key(frame.entity_id),
+                f64::from(frame.pos.x),
+                f64::from(frame.pos.z),
+                f64::from(frame.rotation),
+                None,
+            );
+        }
+    }
+
     /// `MapItemSavedData.scaled`: a fresh map one scale larger, centred like this one.
     #[must_use]
     pub fn scaled(&self) -> Self {
@@ -764,6 +796,18 @@ impl MapRuntime {
     /// An empty runtime.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The runtime a locked copy starts with (`MapItemSavedData.locked` copies the
+    /// decorations and the tracked count; the viewers of a fresh saved-data object start
+    /// empty, so none carry over).
+    #[must_use]
+    pub fn copied_decorations(&self) -> Self {
+        Self {
+            decorations: self.decorations.clone(),
+            tracked_count: self.tracked_count,
+            viewers: Vec::new(),
+        }
     }
 
     /// The decorations, in insertion order.

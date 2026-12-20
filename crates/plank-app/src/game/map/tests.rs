@@ -20,6 +20,44 @@ fn creating_maps_takes_ids_from_the_index() {
     assert_eq!(maps.get(second).unwrap().data.scale, 0);
 }
 
+/// A map loaded from disk starts with its saved banner and frame markers as decorations
+/// (the saved-data constructor adds them), so they are sent to viewers before any tick.
+#[test]
+fn inserted_maps_restore_their_saved_markers_as_decorations() {
+    use plank_game::map::{Banner, Frame, frame_entity_key, frame_key};
+    use plank_items::components::scalar::DyeColor;
+    use plank_types::BlockPos;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut data = MapData::fresh(0.0, 0.0, 0, true, false, overworld());
+    let banner = Banner {
+        pos: BlockPos::new(2, -60, 2),
+        color: DyeColor::White,
+        name: None,
+    };
+    data.banners.insert(banner.id(), banner);
+    let frame = Frame {
+        pos: BlockPos::new(8, -60, 4),
+        rotation: 90,
+        entity_id: 13,
+    };
+    data.frames.insert(frame_key(frame.pos), frame);
+    let mut maps = Maps::new();
+    maps.insert(7, data);
+    let runtime = &maps.get(7).unwrap().runtime;
+    let banner_deco = runtime
+        .decoration("banner-2,-60,2")
+        .expect("the saved banner decoration");
+    assert_eq!(banner_deco.kind.name(), "minecraft:banner_white");
+    assert_eq!((banner_deco.x, banner_deco.y, banner_deco.rot), (4, 4, 8));
+    let frame_deco = runtime
+        .decoration(&frame_entity_key(13))
+        .expect("the saved frame decoration");
+    assert_eq!(frame_deco.kind.name(), "minecraft:frame");
+    assert_eq!((frame_deco.x, frame_deco.y, frame_deco.rot), (16, 8, 4));
+    assert_eq!(runtime.tracked_count(), 2);
+}
+
 #[test]
 fn dirty_maps_are_handed_over_once() {
     let mut maps = Maps::new();

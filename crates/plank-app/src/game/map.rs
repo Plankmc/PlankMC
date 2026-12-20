@@ -69,15 +69,13 @@ impl Maps {
         self.maps.get_mut(&id)
     }
 
-    /// Adds a loaded map (a map loaded from disk replaces nothing: ids are unique).
+    /// Adds a loaded map (a map loaded from disk replaces nothing: ids are unique). Its
+    /// saved banner and frame markers become decorations right away, like vanilla's
+    /// saved-data constructor.
     pub fn insert(&mut self, id: MapId, data: MapData) {
-        self.maps.insert(
-            id,
-            MapEntry {
-                data,
-                runtime: MapRuntime::new(),
-            },
-        );
+        let mut runtime = MapRuntime::new();
+        data.seed_runtime(&mut runtime);
+        self.maps.insert(id, MapEntry { data, runtime });
     }
 
     /// Creates a map of `dimension` centred on (`origin_x`, `origin_z`) with a fresh id from
@@ -621,8 +619,14 @@ impl ServerState {
             return false;
         }
         let data = entry.data.locked();
+        // `MapItemSavedData.locked` copies the decorations too (frame markers are not in
+        // the locked data, but their decorations carry over).
+        let runtime = entry.runtime.copied_decorations();
         let new_id = self.next_map_id();
         self.maps.insert(new_id, data);
+        if let Some(entry) = self.maps.get_mut(new_id) {
+            entry.runtime = runtime;
+        }
         stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
         true
     }

@@ -26,8 +26,8 @@ use plank_protocol::packets::play::{Interact, InteractionHand, UseItem};
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_testkit::client::Session;
 use plank_testkit::inventory_cases::side_by_side;
-use plank_testkit::tick_cases::{EntityLabels, Kind, TickServer, TickSetup};
-use plank_types::Vec3;
+use plank_testkit::tick_cases::{EntityLabels, Kind, TickScript, TickServer, TickSetup};
+use plank_types::{BlockPos, Vec3};
 
 use crate::differential_mobs::{ALPHA, Lab, Style, diff, differential, packet_line, runtime};
 
@@ -394,4 +394,142 @@ fn map_made_in_overworld_shown_in_nether() {
         .with_operators(&[ALPHA, BRAVO])
         .with_dimensions("minecraft:flat_all_dimensions");
     differential_two("maps_nether", &setup, overworld_map_in_nether_boxed);
+}
+
+// =============================================================================================
+// A banner marker after a restart
+// =============================================================================================
+
+/// The rendered lines of `name` in TickScript records `from..` that `keep` accepts (sorted).
+fn script_lines(
+    s: &TickScript<'_>,
+    from: usize,
+    name: &str,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for index in from..s.records().len() {
+        let record = &s.records()[index];
+        let Some(step) = record.player(name) else {
+            continue;
+        };
+        let Some(player) = s.players().iter().find(|p| p.name == name) else {
+            continue;
+        };
+        let mut labels = s.labels().clone();
+        for packet in player
+            .session
+            .trace()
+            .packets
+            .get(step.start..step.end)
+            .unwrap_or_default()
+        {
+            if let Some(line) = packet_line(packet, &mut labels, Style::QUIET)
+                && keep(&line)
+            {
+                lines.push(line);
+            }
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    lines.retain(|line| line != "~tick~" && line != "bundle");
+    lines
+}
+
+/// Alpha creates a map, paints a little, and marks the banner at (2, -60, 2) on it.
+async fn mark_banner_phase_a(server: &TickServer) -> Result<()> {
+    let mut s = TickScript::start(server, &[ALPHA]).await?;
+    s.set_movement_quiet(true);
+    s.commands(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 6000",
+        "difficulty peaceful",
+        "gamerule doMobSpawning false",
+        "setblock 2 -60 2 minecraft:white_banner",
+        "give Alpha minecraft:map 1",
+    ])
+    .await?;
+    s.steps("settle", 10).await?;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(0),
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .await?;
+    s.end("use the empty map", &marks).await?;
+    s.steps("paint", 20).await?;
+    let from_mark = s.records().len();
+    s.use_on_step("mark the banner", ALPHA, BlockPos::new(2, -60, 2), 1)
+        .await?;
+    s.steps("marked", 15).await?;
+    let marked = script_lines(&s, from_mark, ALPHA, |line| line.starts_with("map "));
+    ensure!(
+        marked.iter().any(|line| line.contains("@5,5:")),
+        "phase A did not mark the banner: {marked:?}"
+    );
+    s.finish().await?;
+    Ok(())
+}
+
+/// Alpha rejoins holding the same map: its banner decoration is sent again after the restart.
+async fn banner_after_restart_phase_b(server: &TickServer) -> Result<Vec<String>> {
+    let mut s = TickScript::start(server, &[ALPHA]).await?;
+    s.set_movement_quiet(true);
+    // Alpha's first map packet can follow within a tick of joining (before any step), so
+    // collect from the whole trace instead of from the step records.
+    let mark = 0;
+    s.commands(&["gamemode survival Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+        .await?;
+    s.steps("hold", 20).await?;
+    let mut labels = s.labels().clone();
+    let alpha = s.players().iter().find(|p| p.name == ALPHA).unwrap();
+    let lines = trace_lines(alpha.session.trace(), mark, &mut labels, |line| {
+        line.starts_with("map ")
+            && line.contains("decorations [")
+            && !line.contains("decorations []")
+    });
+    ensure!(
+        lines.iter().any(|line| line.contains("@4,4:")),
+        "no banner decoration after the restart: {lines:?}"
+    );
+    s.finish().await?;
+    Ok(lines)
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, each restarted once"]
+fn banner_marker_survives_restart() {
+    let rt = runtime();
+    let setup = TickSetup::default().with_operators(&[ALPHA]);
+    let mut sides: Vec<Vec<String>> = Vec::new();
+    for kind in [Kind::Paper, Kind::Plank] {
+        let server = TickServer::start(kind, &setup).unwrap();
+        rt.block_on(mark_banner_phase_a(&server))
+            .unwrap_or_else(|e| panic!("{kind:?} phase A failed: {e:#}"));
+        let world = server.stop().unwrap();
+        let setup_b = setup.clone().with_world(world.path());
+        let server = TickServer::start(kind, &setup_b).unwrap();
+        let lines = rt
+            .block_on(banner_after_restart_phase_b(&server))
+            .unwrap_or_else(|e| panic!("{kind:?} phase B failed: {e:#}"));
+        drop(server.stop().unwrap());
+        sides.push(lines);
+    }
+    let problems = diff(&sides[0], &sides[1]);
+    println!(
+        "banner_marker_survives_restart: Paper {} lines, Plank {} lines, {} differences",
+        sides[0].len(),
+        sides[1].len(),
+        problems.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "banner marker after restart differs:\n{}",
+        problems.join("\n")
+    );
 }
