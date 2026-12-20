@@ -67,6 +67,11 @@ pub(crate) const SPAWN_TICKET_TIMEOUT: i64 = 20;
 
 /// The radius of the end's `dragon` ticket's square (`addTicketWithRadius(DRAGON, (0, 0), 9)`).
 pub(crate) const DRAGON_TICKET_RADIUS: i32 = 9;
+/// How far the `dragon` ticket simulates around its centre: `addTicketWithRadius` puts it at
+/// ticket level 33 − 9 = 24 (`TicketType.DRAGON` loads and simulates), and the simulation
+/// tracker spreads one level per chunk, so entity ticking (level ≤ 31) reaches Chebyshev 7
+/// and block ticking (level ≤ 32) Chebyshev 8.
+pub(crate) const DRAGON_TICKET_ENTITY_DISTANCE: i32 = 7;
 
 /// The radius of a `forced` ticket's square (ticket level 31: chunks within two are FULL).
 pub(crate) const FORCED_TICKET_RADIUS: i32 = 2;
@@ -231,7 +236,8 @@ impl ChunkManager {
     /// Holds (`wanted`) or releases the end's `dragon` ticket: the square of radius 9 around
     /// chunk (0, 0) (vanilla adds it every tick while a player takes part in the fight and
     /// removes it once none does). A new one queues the positions that still need a load,
-    /// nearest the centre first, like a pearl ticket; it has no timeout.
+    /// nearest the centre first, like a pearl ticket; it has no timeout. While held it also
+    /// simulates (see [`DRAGON_TICKET_ENTITY_DISTANCE`], `ticking.rs`).
     pub(in crate::game) fn set_dragon_ticket(&mut self, wanted: bool, now: u64) {
         if self.pearl_tickets.dragon == wanted {
             return;
@@ -318,6 +324,16 @@ impl ChunkManager {
     /// The centres of the `portal` tickets, in ascending packed-key order (M12 Q2).
     pub(super) fn portal_ticket_centres(&self) -> Vec<ChunkPos> {
         self.timed_centres(TimedTicket::Portal)
+    }
+
+    /// The centre of the end's `dragon` ticket while it is held (the origin), empty otherwise
+    /// (it simulates Chebyshev 7 around it, `ticking.rs`).
+    pub(super) fn dragon_ticket_centres(&self) -> Vec<ChunkPos> {
+        if self.pearl_tickets.dragon {
+            vec![ChunkPos::new(0, 0)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The centres of the `forced` chunk tickets, in ascending packed-key order (they

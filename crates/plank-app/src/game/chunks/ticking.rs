@@ -60,9 +60,16 @@ use super::holder::ChunkHolder;
 /// entity-ticking ticket level 31 is two levels below FULL, 33).
 const NEIGHBOURHOOD: i32 = 2;
 
-/// The inputs of a ticking update: the tick distance, the player centres, the `ender_pearl`
-/// and the `portal` ticket centres.
-type TickingInputs = (i32, Vec<ChunkPos>, Vec<ChunkPos>, Vec<ChunkPos>);
+/// The inputs of a ticking update: the tick distance, the player centres, the level-31 ticket
+/// centres (`ender_pearl` and `forced`), the level-30 `portal` centres and the `dragon`
+/// centre.
+type TickingInputs = (
+    i32,
+    Vec<ChunkPos>,
+    Vec<ChunkPos>,
+    Vec<ChunkPos>,
+    Vec<ChunkPos>,
+);
 
 /// The ticking levels of one level's chunks; see the module documentation.
 #[derive(Debug, Default)]
@@ -126,21 +133,29 @@ impl TickingAreas {
         changed: bool,
         lit: impl Fn(ChunkPos) -> bool,
     ) -> Vec<ChunkPos> {
-        self.update_with_tickets(centers, (Vec::new(), Vec::new()), distance, changed, lit)
+        self.update_with_tickets(
+            centers,
+            (Vec::new(), Vec::new(), Vec::new()),
+            distance,
+            changed,
+            lit,
+        )
     }
 
-    /// [`TickingAreas::update`] with the centres of the `ender_pearl` tickets (`tickets.0`, in
-    /// packed-key order), each simulated with distance 0 (B22), and of the `portal` tickets
-    /// (`tickets.1`), each simulated with distance 1 (ticket level 30, M12 Q2).
+    /// [`TickingAreas::update`] with the centres of the level-31 tickets (`tickets.0`:
+    /// `ender_pearl` and `forced`, packed-key order), each simulated with distance 0 (B22),
+    /// of the `portal` tickets (`tickets.1`), each simulated with distance 1 (ticket level
+    /// 30, M12 Q2), and of the `dragon` ticket (`tickets.2`), simulated with distance 7
+    /// (ticket level 24, radius 9).
     pub fn update_with_tickets(
         &mut self,
         centers: Vec<ChunkPos>,
-        tickets: (Vec<ChunkPos>, Vec<ChunkPos>),
+        tickets: (Vec<ChunkPos>, Vec<ChunkPos>, Vec<ChunkPos>),
         distance: i32,
         changed: bool,
         lit: impl Fn(ChunkPos) -> bool,
     ) -> Vec<ChunkPos> {
-        let inputs = (distance, centers, tickets.0, tickets.1);
+        let inputs = (distance, centers, tickets.0, tickets.1, tickets.2);
         if !changed && self.inputs.as_ref() == Some(&inputs) {
             return Vec::new();
         }
@@ -150,10 +165,16 @@ impl TickingAreas {
         let mut entity = entity_ticking_set(&inputs.1, distance, &lit);
         entity.extend(entity_ticking_set(&inputs.2, 0, &lit));
         entity.extend(entity_ticking_set(&inputs.3, 1, &lit));
+        entity.extend(entity_ticking_set(
+            &inputs.4,
+            super::tickets::DRAGON_TICKET_ENTITY_DISTANCE,
+            &lit,
+        ));
         self.block_ticking = block_ticking_set(&entity);
         let mut centres = inputs.1.clone();
         centres.extend(inputs.2.iter().copied());
         centres.extend(inputs.3.iter().copied());
+        centres.extend(inputs.4.iter().copied());
         self.update_entity_list(&entity, &centres);
         self.inputs = Some(inputs);
         let mut started: Vec<ChunkPos> = self
@@ -346,7 +367,11 @@ impl ChunkManager {
         zero_distance.extend(self.forced_chunk_centres());
         zero_distance.sort_unstable_by_key(|pos| pos.pack());
         zero_distance.dedup();
-        let tickets = (zero_distance, self.portal_ticket_centres());
+        let tickets = (
+            zero_distance,
+            self.portal_ticket_centres(),
+            self.dragon_ticket_centres(),
+        );
         let holders = &self.holders;
         self.ticking
             .update_with_tickets(centers, tickets, distance, changed, |pos| {
@@ -919,5 +944,52 @@ mod tests {
         chunks.update_ticking(1, true);
         assert!(!chunks.ticking.entity_ticking().contains(&forced));
         assert!(chunks.ticking.entity_ticking().contains(&portal));
+    }
+
+    /// The end's `dragon` ticket (radius 9 at the origin, ticket level 33 − 9 = 24) simulates:
+    /// entity ticking reaches Chebyshev 7 (level 31) and block ticking Chebyshev 8 (level 32),
+    /// so the outer arena keeps simulating with no player ticket reaching it, and the chunks
+    /// random-tick. Releasing the ticket ends it.
+    #[test]
+    fn dragon_ticket_simulates_the_arena() {
+        let (mut chunks, storage) = manager();
+        let origin = ChunkPos::new(0, 0);
+        chunks.set_dragon_ticket(true, 1);
+        chunks.issue_loads(&storage);
+        for pos in square(origin, 9) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        // Player tick distance 0: only the dragon ticket can simulate past the centre.
+        chunks.update_ticking(0, true);
+        for pos in [
+            ChunkPos::new(7, 0),
+            ChunkPos::new(0, 7),
+            ChunkPos::new(7, 7),
+            ChunkPos::new(-7, -7),
+        ] {
+            assert!(
+                chunks.is_entity_ticking(pos),
+                "{pos} entity-ticks on the dragon ticket"
+            );
+            assert!(
+                chunks.ticking.entity_ticking().contains(&pos),
+                "{pos} random-ticks"
+            );
+        }
+        assert!(!chunks.is_entity_ticking(ChunkPos::new(8, 0)));
+        assert!(chunks.is_block_ticking(ChunkPos::new(8, 0)));
+        assert!(chunks.is_block_ticking(ChunkPos::new(8, 8)));
+        assert!(!chunks.is_block_ticking(ChunkPos::new(9, 0)));
+
+        chunks.set_dragon_ticket(false, 2);
+        chunks.update_ticking(0, true);
+        assert!(!chunks.is_entity_ticking(ChunkPos::new(7, 7)));
+        assert!(
+            !chunks
+                .ticking
+                .entity_ticking()
+                .contains(&ChunkPos::new(7, 7))
+        );
     }
 }
