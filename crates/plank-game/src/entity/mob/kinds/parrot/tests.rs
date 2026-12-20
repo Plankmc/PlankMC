@@ -846,3 +846,91 @@ fn mv_b2_imitation_map_and_silent_filter_in_26_4() {
         assert!(!can_imitate(&facts(&world)), "26.4 filters before the pick");
     });
 }
+
+/// The imitation draws: all from the level random (official `level.getRandom()`), and the
+/// silence check sits after the pick in 26.3 (26.4 filters the list before it).
+#[test]
+fn mv_b2_imitation_uses_the_level_random_and_26_3_checks_silence_after_the_pick() {
+    use plank_data::{GameVersion, game_data};
+
+    fn imitation_pitches(world: &MemoryWorld) -> Vec<f32> {
+        world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                crate::entity::events::EntityEvent::Sound { pitch, .. } => Some(*pitch),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let seed = (0..1000i64)
+        .map(|index| index << 20)
+        .find(|seed| {
+            let mut random = LegacyRandom::new(*seed);
+            random.next_int_bounded(2) == 0
+        })
+        .expect("a seed whose one-in-two roll passes");
+    let entity_seed = (0..1000i64)
+        .map(|index| index << 20)
+        .find(|seed| JavaRandom::new(*seed).next_int(2) == 0)
+        .expect("an entity seed whose one-in-two roll passes");
+
+    // Version, picked mob silent, level draws used (roll, pick, pitch).
+    for (version, silent, draws) in [
+        (GameVersion::V26_3, true, 2),
+        (GameVersion::V26_3, false, 4),
+        (GameVersion::V26_4, true, 1),
+        (GameVersion::V26_4, false, 4),
+    ] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = world.add_mob("minecraft:parrot", AT);
+            let other = world.add_mob("minecraft:creeper", AT);
+            world.context().entities.get_mut(other).unwrap().base.silent = silent;
+            world.context().random = LegacyRandom::new(seed);
+            world.context().entity_random = JavaRandom::new(entity_seed);
+            let mut expected = LegacyRandom::new(seed);
+            let _ = expected.next_int_bounded(2);
+            if draws > 1 {
+                let _ = expected.next_int_bounded(1);
+            }
+            if draws > 3 {
+                expected.next_float();
+                expected.next_float();
+            }
+            let mut players = MemoryPlayers::new();
+            {
+                let mut cx = MobCtx {
+                    world: &mut world,
+                    players: &mut players,
+                    id,
+                };
+                imitate_nearby_mobs(&mut cx);
+            }
+            let pitches = imitation_pitches(&world);
+            if silent {
+                assert!(
+                    pitches.is_empty(),
+                    "{version:?}: a silent picked mob is not imitated"
+                );
+            } else {
+                assert_eq!(pitches.len(), 1, "{version:?}: the imitation sound");
+            }
+            assert_eq!(
+                world.context().random.next_long(),
+                expected.next_long(),
+                "{version:?} silent={silent}: the level random draws"
+            );
+            let mut untouched = JavaRandom::new(entity_seed);
+            assert_eq!(
+                world.context().entity_random.next_long(),
+                untouched.next_long(),
+                "{version:?} silent={silent}: no draw from the entity random"
+            );
+        });
+    }
+}
