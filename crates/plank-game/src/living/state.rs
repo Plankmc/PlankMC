@@ -89,6 +89,9 @@ pub struct LivingState {
     pub last_damage: Option<(DamageSource, i64)>,
     /// Kill credit: the player (entity id) who hurt this entity and the time (100 ticks).
     pub kill_credit: Option<(i32, i64)>,
+    /// `lastHurtByMob`: the living entity (player or mob) that hurt this entity and the time
+    /// (100 ticks).
+    pub mob_credit: Option<(crate::entity::EntityRef, i64)>,
     /// `combatTracker`.
     pub combat: CombatTracker,
     /// The attribute map (D21).
@@ -170,6 +173,7 @@ impl LivingState {
             dead: false,
             last_damage: None,
             kill_credit: None,
+            mob_credit: None,
             combat: CombatTracker::default(),
             attributes: AttributeMap::for_player(),
             effects: Effects::default(),
@@ -327,6 +331,14 @@ impl LivingState {
         self.kill_credit
             .filter(|(_, time)| game_time - time <= KILL_CREDIT_TICKS)
             .map(|(id, _)| id)
+    }
+
+    /// The living entity that hurt this entity within the last 100 ticks
+    /// (`lastHurtByMob`, the second half of `getKillCredit`).
+    pub fn mob_credit_at(&self, game_time: i64) -> Option<crate::entity::EntityRef> {
+        self.mob_credit
+            .filter(|(_, time)| game_time - time <= KILL_CREDIT_TICKS)
+            .map(|(entity, _)| entity)
     }
 }
 

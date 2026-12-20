@@ -411,11 +411,15 @@ pub fn hurt(
         health_damage,
     );
     let game_time = ctx.world().game_time();
-    // Kill credit: a player cause is remembered for 100 ticks.
-    if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
-        && causing.player
-    {
-        state.kill_credit = Some((cause.id(), game_time));
+    // Kill credit: a player cause is remembered for 100 ticks, and any living cause as the
+    // mob memory (`setLastHurtByMob`).
+    if let (Some(cause), Some(causing)) = (source.causing, &entities.causing) {
+        if causing.player {
+            state.kill_credit = Some((cause.id(), game_time));
+        }
+        if causing.living {
+            state.mob_credit = Some((cause, game_time));
+        }
     }
     if full {
         let blocking = Blocking {
@@ -1377,9 +1381,15 @@ fn record_damage(
     entry.fall_location = fall_location(state, ctx);
     entry.causing = entities.causing.as_ref().map(named);
     entry.direct = entities.direct.as_ref().map(named);
+    // `getKillCredit`: the player memory first, then the mob memory.
     entry.kill_credit = state
         .kill_credit_at(game_time)
         .and_then(|id| ctx.source_entity(EntityRef::Player(id)))
+        .or_else(|| {
+            state
+                .mob_credit_at(game_time)
+                .and_then(|entity| ctx.source_entity(entity))
+        })
         .map(|killer| killer.name);
     state.combat.record(entry, game_time);
     let living_cause = entities.causing.as_ref().is_some_and(|c| c.living);
@@ -2316,6 +2326,32 @@ mod tests {
         state.damage_cooldown = 0;
         hurt(&mut state, &mut ctx, &generic, 10.0);
         assert_eq!((state.absorption, state.health), (0.0, 12.0));
+    }
+
+    /// `DamageSource.getLocalizedDeathMessage` names `getKillCredit`, whose mob half
+    /// (`lastHurtByMob`) is a recent ordinary mob, not only a player.
+    #[test]
+    fn a_recent_mob_attacker_names_the_death_message() {
+        let mut ctx = TestCtx::new();
+        ctx.sources
+            .push((EntityRef::Stored(9), source_entity("Zombie", true, false)));
+        let mut state = LivingState::new_player();
+        hurt(
+            &mut state,
+            &mut ctx,
+            &by("minecraft:mob_attack", EntityRef::Stored(9)),
+            4.0,
+        );
+        state.damage_cooldown = 0;
+        // The fatal hit has no entity of its own (a cactus).
+        hurt(
+            &mut state,
+            &mut ctx,
+            &DamageSource::of("minecraft:cactus"),
+            4.0,
+        );
+        let last = state.combat.entries.last().expect("the cactus entry");
+        assert_eq!(last.kill_credit, Some(TextComponent::text("Zombie")));
     }
 
     /// D23: the food exhaustion of a hurt comes from the damage type.
