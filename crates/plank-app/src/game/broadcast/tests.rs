@@ -343,6 +343,44 @@ fn end_portal_spawn_event_uses_paper_relative_positions() {
     assert_eq!(event.pos, BlockPos::new(30, -60, 10));
 }
 
+/// Paper's wither spawn event (1023) has the same patch shape as the end-portal spawn
+/// event: view-distance-relative placement at the event's height, `global` always set,
+/// and the sound radius gating with the gamerule off.
+#[test]
+fn wither_spawn_event_uses_paper_relative_positions() {
+    let (mut state, _storage, _channel, recorder) = ready();
+    let push = |state: &mut ServerState, pos: BlockPos| {
+        state
+            .block_changes
+            .context
+            .events
+            .push(WorldEvent::LevelEvent {
+                event: 1023,
+                pos,
+                data: 0,
+                global: true,
+                except: None,
+            });
+        state.tick(Instant::now());
+    };
+    push(&mut state, BlockPos::new(100, 0, 0));
+    let sent = only(&packets(&recorder), &[cb::LEVEL_EVENT]);
+    assert_eq!(sent.len(), 1);
+    let event: LevelEvent = decode(&sent[0].1);
+    assert!(event.global);
+    assert_eq!(event.pos, BlockPos::new(32, 0, 0));
+    state.console_command("gamerule global_sound_events false");
+    recorder.0.lock().unwrap().clear();
+    push(&mut state, BlockPos::new(100, 0, 0));
+    assert!(only(&packets(&recorder), &[cb::LEVEL_EVENT]).is_empty());
+    push(&mut state, BlockPos::new(30, -60, 10));
+    let sent = only(&packets(&recorder), &[cb::LEVEL_EVENT]);
+    assert_eq!(sent.len(), 1);
+    let event: LevelEvent = decode(&sent[0].1);
+    assert!(event.global);
+    assert_eq!(event.pos, BlockPos::new(30, -60, 10));
+}
+
 #[test]
 fn direct_sounds_go_inline_by_name() {
     use plank_game::world::events::SoundSource;

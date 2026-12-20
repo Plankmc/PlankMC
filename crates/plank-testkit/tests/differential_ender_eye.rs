@@ -8,8 +8,9 @@
 //!   view-distance-relative placement.
 //! * [`ender_eye_throw`]: on a normal world, a survival throw toward the located
 //!   stronghold: the eye's spawn bundle, the launch sound, the eye's saved
-//!   position and motion over 80 stepped ticks, its death by the 84th step (exactly one
-//!   of the drop/shatter branches, the roll being unseeded on both servers) and the eye
+//!   position and motion over 80 stepped ticks, its death on its 81st tick (counted
+//!   from its measured first tick on each server; exactly one of the drop/shatter
+//!   branches, the roll being unseeded on both servers) and the eye
 //!   count left in the hand.
 //!
 //! ```text
@@ -29,9 +30,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
-use plank_protocol::State;
-use plank_protocol::ids_26_3::play::clientbound as cb;
+use anyhow::{Context, Result, bail, ensure};
 use plank_testkit::fixtures::copy_tree;
 use plank_testkit::harness::TempWorld;
 use plank_testkit::inventory_cases::{Report, side_by_side};
@@ -439,7 +438,6 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
 
     let chunks = flight_chunks(tx, tz);
     let marks = s.begin();
-    let bravo_mark = s.session(BRAVO)?.trace().packets.len();
     s.session(ALPHA)?
         .use_item(
             plank_protocol::packets::play::InteractionHand::MainHand,
@@ -447,20 +445,6 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
             0.0,
         )
         .await?;
-    // Wait until Bravo has seen the eye spawn, so the eye exists on both servers
-    // before the first stepped tick (its life counts from there).
-    let seen = s
-        .session(BRAVO)?
-        .pump_until(Duration::from_secs(15), &mut |trace| {
-            trace
-                .packets
-                .get(bravo_mark..)
-                .unwrap_or_default()
-                .iter()
-                .any(|p| p.state == State::Play && p.id == cb::ADD_ENTITY)
-        })
-        .await?;
-    ensure!(seen, "the eye's spawn never reached Bravo");
     s.end("throw", &marks).await?;
 
     let lines = all_lines(&s);
@@ -472,27 +456,58 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
             .to_string(),
     );
 
-    for (label, steps) in [
-        ("after 1 step", 1),
-        ("after 10 steps", 9),
-        ("after 40 steps", 30),
-        ("after 80 steps", 40),
-    ] {
-        s.steps(label, steps).await?;
-        report.put(format!("eye {label}"), eye_row(&mut s, &chunks).await?);
-    }
-    // The eye dies on its 81st tick; allow a few steps of slack for the packet being
-    // processed inside the first stepped tick on a loaded server (the exact tick is
-    // pinned by the unit tests).
-    let mut gone = false;
-    for extra in 1..=4 {
-        s.steps(&format!("death step {extra}"), 1).await?;
-        if eye_row(&mut s, &chunks).await? == "-" {
-            gone = true;
-            break;
+    // The eye's first tick, measured from its first saved motion on this server: an
+    // eye added during a stepped tick has not ticked yet (its motion is still the
+    // spawn zero), so its first tick is the next step; an eye added between ticks
+    // ticks in the step it first appears in. The checkpoints and the death step are
+    // counted in eye ticks from there, separately on each server, so the death tick
+    // stays an exact comparison however the use packet landed.
+    let mut step_idx = 0;
+    let mut first_tick = None;
+    while first_tick.is_none() {
+        s.steps("process throw", 1).await?;
+        step_idx += 1;
+        let entities = s.saved_entity_list(&chunks).await?;
+        if let Some(eye) = entities
+            .iter()
+            .find(|e| e.string("id") == Some("minecraft:eye_of_ender"))
+        {
+            let still = eye
+                .numbers("Motion")
+                .is_some_and(|motion| motion.iter().all(|v| *v == 0.0));
+            first_tick = Some(if still { step_idx + 1 } else { step_idx });
+        } else if step_idx >= 3 {
+            bail!("the eye never appeared in the saved chunks");
         }
     }
-    report.put("eye gone by step 84".to_owned(), gone.to_string());
+    let first_tick = first_tick.expect("measured above");
+    for age in [1, 10, 40, 80] {
+        let target = first_tick + age - 1;
+        while step_idx < target {
+            s.steps("step", 1).await?;
+            step_idx += 1;
+        }
+        report.put(format!("eye at age {age}"), eye_row(&mut s, &chunks).await?);
+    }
+    // Death on the eye's 81st tick, exactly, on each server.
+    let mut death_age = None;
+    while death_age.is_none() {
+        s.steps("death watch", 1).await?;
+        step_idx += 1;
+        if eye_row(&mut s, &chunks).await? == "-" {
+            death_age = Some(step_idx - first_tick + 1);
+        } else if step_idx - first_tick > 90 {
+            bail!("the eye is still flying past its 90th tick");
+        }
+    }
+    report.put(
+        "eye ticks until death".to_owned(),
+        death_age.expect("measured above").to_string(),
+    );
+    ensure!(
+        death_age == Some(81),
+        "the eye died on tick {death_age:?}, not 81"
+    );
     // Bravo's spawn bundle for the eye.
     let spawn = s
         .records()
@@ -502,7 +517,7 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
                 .players
                 .iter()
                 .find(|player| player.name == BRAVO)
-                .map(|player| player.lines.iter())
+                .map(|player| player.early.iter().chain(player.lines.iter()))
         })
         .flatten()
         .find(|line| line.contains("add_entity") && line.contains("eye_of_ender"))
