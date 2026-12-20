@@ -157,25 +157,20 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
         remaining if remaining > 0 => set_fuse(world, id, remaining - 1),
         0 => {
             let flat_speed_sqr = horizontal_distance_sqr(motion(world, id));
-            let ignition = ignition(world.as_dyn(), id);
-            explode_with(world, id, ignition.as_ref(), flat_speed_sqr);
+            let priming = ignition(world.as_dyn(), id);
+            explode_with(world, id, priming.as_ref(), flat_speed_sqr);
             return;
         }
         _ => {}
     }
-    explode_on_hard_collision(world, id);
-}
-
-/// A cart that ran into a block at speed explodes: the horizontal collision is read first,
-/// then the squared horizontal speed is compared with the threshold.
-fn explode_on_hard_collision(world: &mut dyn BlockWorld, id: i32) {
-    if !horizontal_collision(world, id) {
-        return;
-    }
-    let flat_speed_sqr = horizontal_distance_sqr(motion(world, id));
-    if flat_speed_sqr >= f64::from(0.01_f32) {
-        let ignition = ignition(world.as_dyn(), id);
-        explode_with(world, id, ignition.as_ref(), flat_speed_sqr);
+    // A cart that ran into a block at speed explodes: the horizontal collision is read
+    // first, then the squared horizontal speed is compared with the threshold.
+    if horizontal_collision(world, id) {
+        let flat_speed_sqr = horizontal_distance_sqr(motion(world, id));
+        if flat_speed_sqr >= f64::from(0.01_f32) {
+            let priming = ignition(world.as_dyn(), id);
+            explode_with(world, id, priming.as_ref(), flat_speed_sqr);
+        }
     }
 }
 
