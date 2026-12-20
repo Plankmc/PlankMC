@@ -203,6 +203,9 @@ pub struct ExplosionDamage {
     /// A simple calculator: a flying player's knockback multiplier is 0 (M10's calculator:
     /// `false`, flying players are pushed).
     pub spares_flying_players: bool,
+    /// A position whose resistance is fixed whatever is there (the respawn anchor's own cell
+    /// when water would flow into it: `Blocks.WATER.getExplosionResistance()`).
+    pub resistance_override: Option<(BlockPos, f32)>,
 }
 
 impl ExplosionDamage {
@@ -212,6 +215,7 @@ impl ExplosionDamage {
         knockback_multiplier: 1.0,
         immune_blocks: None,
         spares_flying_players: false,
+        resistance_override: None,
     };
 
     /// A thrown or summoned wind charge's calculator (`WindCharge`): no damage, knockback ×
@@ -221,6 +225,7 @@ impl ExplosionDamage {
         knockback_multiplier: 1.22,
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
+        resistance_override: None,
     };
 
     /// `AbstractWindCharge`'s calculator (breeze charges, the wind charged effect's burst): no
@@ -230,6 +235,7 @@ impl ExplosionDamage {
         knockback_multiplier: 1.0,
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
+        resistance_override: None,
     };
 
     /// Wind Burst's calculator at `level` (`enchantment/wind_burst.json`): no damage, the
@@ -257,6 +263,15 @@ impl ExplosionDamage {
                 crate::blocks::families::state::in_tag(state, tag).then_some(IMMUNE_RESISTANCE)
             }
             None => block_resistance(state),
+        }
+    }
+
+    /// [`ExplosionDamage::resistance`] with the position known: a fixed resistance at the
+    /// override position wins (the respawn anchor's cell in water), whatever is there.
+    pub fn resistance_at(&self, pos: BlockPos, state: u16) -> Option<f32> {
+        match self.resistance_override {
+            Some((at, resistance)) if at == pos => Some(resistance),
+            _ => self.resistance(state),
         }
     }
 
@@ -584,7 +599,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                         break;
                     }
                     let state = world.state(pos);
-                    if let Some(resistance) = params.damage.resistance(state) {
+                    if let Some(resistance) = params.damage.resistance_at(pos, state) {
                         power -= (resistance + 0.3) * 0.3;
                     }
                     if power > 0.0
