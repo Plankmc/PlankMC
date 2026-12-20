@@ -239,34 +239,111 @@ impl Beardifier {
     }
 
     fn sample_unchecked(&self, x: i32, y: i32, z: i32) -> f32 {
+        // The running sum starts at +0.0 and is never -0.0 (only -0.0 + -0.0 is -0.0
+        // under round-to-nearest, and the start is +0.0), so skipping a term that is
+        // exactly +0.0 cannot change the sum: `value + 0.0 == value` for every value
+        // the sum takes here. Each skip below is a case where the term the plain loop
+        // would add is exactly +0.0:
+        //
+        // * `None` adds the literal 0.0.
+        // * Beard kinds add `beard_contribution(...) * scale`, and out of kernel range
+        //   `beard_contribution` returns the literal 0.0; dx and dz are box distances
+        //   (>= 0), so dx >= 12 (or dz) is out of range, dy >= 12 is out of range for
+        //   `BeardBox` (dy >= 0), and for `BeardThin` dy is the signed height above the
+        //   ground, out of range exactly when dy < -12 or dy >= 12. Junctions use the
+        //   signed offsets directly, out of range when any lies outside [-12, 12).
+        // * `Bury` adds `bury_contribution(dx, dy / 2, dz)`, which is the literal 0.0
+        //   when the squared distance is >= 36.0. One squared term alone reaches 36.0
+        //   when dx >= 6 or dz >= 6 (the integers convert to floats >= 6.0), or when
+        //   |dy| >= 12 so |dy / 2| >= 6.0; the other terms are squares (>= 0.0, never
+        //   NaN here), so the f32 sum is >= 36.0 as well.
+        // * `Encapsulate` halves every distance, so one term reaches 36.0 squared
+        //   when dx, dy or dz is >= 12, and `0.0 * 0.8` is +0.0.
+        //
+        // Piece and junction order is unchanged, every kept term is computed with the
+        // same operations in the same precision as before, and no operation is
+        // reassociated or fused.
         let mut value = 0.0_f32;
         for rigid in &self.rigids {
             let bbox = &rigid.bbox;
-            let dx = 0.max((bbox.min_x - x).max(x - bbox.max_x));
-            let dz = 0.max((bbox.min_z - z).max(z - bbox.max_z));
-            let ground_y = bbox.min_y + rigid.ground_level_delta;
-            let dy_to_ground = y - ground_y;
-            let dy = match rigid.adaptation {
-                TerrainAdaptation::None => 0,
-                TerrainAdaptation::Bury | TerrainAdaptation::BeardThin => dy_to_ground,
-                TerrainAdaptation::BeardBox => 0.max((ground_y - y).max(y - bbox.max_y)),
-                TerrainAdaptation::Encapsulate => 0.max((bbox.min_y - y).max(y - bbox.max_y)),
-            };
-            value += match rigid.adaptation {
-                TerrainAdaptation::None => 0.0,
-                TerrainAdaptation::Bury => bury_contribution(int_f32(dx), half(dy), int_f32(dz)),
-                TerrainAdaptation::BeardThin | TerrainAdaptation::BeardBox => {
-                    beard_contribution(dx, dy, dz, dy_to_ground) * 0.8
+            match rigid.adaptation {
+                TerrainAdaptation::None => {}
+                TerrainAdaptation::BeardThin => {
+                    let dx = 0.max((bbox.min_x - x).max(x - bbox.max_x));
+                    if dx >= KERNEL_RADIUS {
+                        continue;
+                    }
+                    let dz = 0.max((bbox.min_z - z).max(z - bbox.max_z));
+                    if dz >= KERNEL_RADIUS {
+                        continue;
+                    }
+                    let dy = y - (bbox.min_y + rigid.ground_level_delta);
+                    if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dy) {
+                        continue;
+                    }
+                    value += beard_contribution(dx, dy, dz, dy) * 0.8;
+                }
+                TerrainAdaptation::BeardBox => {
+                    let dx = 0.max((bbox.min_x - x).max(x - bbox.max_x));
+                    if dx >= KERNEL_RADIUS {
+                        continue;
+                    }
+                    let dz = 0.max((bbox.min_z - z).max(z - bbox.max_z));
+                    if dz >= KERNEL_RADIUS {
+                        continue;
+                    }
+                    let ground_y = bbox.min_y + rigid.ground_level_delta;
+                    let dy = 0.max((ground_y - y).max(y - bbox.max_y));
+                    if dy >= KERNEL_RADIUS {
+                        continue;
+                    }
+                    value += beard_contribution(dx, dy, dz, y - ground_y) * 0.8;
+                }
+                TerrainAdaptation::Bury => {
+                    let dx = 0.max((bbox.min_x - x).max(x - bbox.max_x));
+                    if dx >= 6 {
+                        continue;
+                    }
+                    let dz = 0.max((bbox.min_z - z).max(z - bbox.max_z));
+                    if dz >= 6 {
+                        continue;
+                    }
+                    let dy = y - (bbox.min_y + rigid.ground_level_delta);
+                    if dy >= 12 || dy <= -12 {
+                        continue;
+                    }
+                    value += bury_contribution(int_f32(dx), half(dy), int_f32(dz));
                 }
                 TerrainAdaptation::Encapsulate => {
-                    bury_contribution(half(dx), half(dy), half(dz)) * 0.8
+                    let dx = 0.max((bbox.min_x - x).max(x - bbox.max_x));
+                    if dx >= 2 * KERNEL_RADIUS {
+                        continue;
+                    }
+                    let dz = 0.max((bbox.min_z - z).max(z - bbox.max_z));
+                    if dz >= 2 * KERNEL_RADIUS {
+                        continue;
+                    }
+                    let dy = 0.max((bbox.min_y - y).max(y - bbox.max_y));
+                    if dy >= 2 * KERNEL_RADIUS {
+                        continue;
+                    }
+                    value += bury_contribution(half(dx), half(dy), half(dz)) * 0.8;
                 }
-            };
+            }
         }
         for junction in &self.junctions {
             let dx = x - junction.source_x;
+            if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dx) {
+                continue;
+            }
             let dy = y - junction.source_ground_y;
+            if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dy) {
+                continue;
+            }
             let dz = z - junction.source_z;
+            if !(-KERNEL_RADIUS..KERNEL_RADIUS).contains(&dz) {
+                continue;
+            }
             value += beard_contribution(dx, dy, dz, dy) * 0.4;
         }
         value
@@ -464,6 +541,127 @@ mod tests {
         }));
         let affected = BoundingBox::encapsulating_boxes(&boxes).map(|bbox| bbox.inflated_by(24));
         Beardifier::new(rigids, junctions, affected)
+    }
+
+    /// The original sampler, kept as the oracle for bit-pattern comparisons: the plain
+    /// per-piece loop with no early exits.
+    fn oracle_sample_unchecked(beardifier: &Beardifier, x: i32, y: i32, z: i32) -> f32 {
+        let mut value = 0.0_f32;
+        for rigid in &beardifier.rigids {
+            let bbox = &rigid.bbox;
+            let dx = 0.max((bbox.min_x - x).max(x - bbox.max_x));
+            let dz = 0.max((bbox.min_z - z).max(z - bbox.max_z));
+            let ground_y = bbox.min_y + rigid.ground_level_delta;
+            let dy_to_ground = y - ground_y;
+            let dy = match rigid.adaptation {
+                TerrainAdaptation::None => 0,
+                TerrainAdaptation::Bury | TerrainAdaptation::BeardThin => dy_to_ground,
+                TerrainAdaptation::BeardBox => 0.max((ground_y - y).max(y - bbox.max_y)),
+                TerrainAdaptation::Encapsulate => 0.max((bbox.min_y - y).max(y - bbox.max_y)),
+            };
+            value += match rigid.adaptation {
+                TerrainAdaptation::None => 0.0,
+                TerrainAdaptation::Bury => bury_contribution(int_f32(dx), half(dy), int_f32(dz)),
+                TerrainAdaptation::BeardThin | TerrainAdaptation::BeardBox => {
+                    beard_contribution(dx, dy, dz, dy_to_ground) * 0.8
+                }
+                TerrainAdaptation::Encapsulate => {
+                    bury_contribution(half(dx), half(dy), half(dz)) * 0.8
+                }
+            };
+        }
+        for junction in &beardifier.junctions {
+            let dx = x - junction.source_x;
+            let dy = y - junction.source_ground_y;
+            let dz = z - junction.source_z;
+            value += beard_contribution(dx, dy, dz, dy) * 0.4;
+        }
+        value
+    }
+
+    /// The original `sample`: the affected-box check, then the plain loop.
+    fn oracle_sample(beardifier: &Beardifier, x: i32, y: i32, z: i32) -> f32 {
+        match beardifier.affected {
+            Some(affected) if affected.is_inside_xyz(x, y, z) => {
+                oracle_sample_unchecked(beardifier, x, y, z)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Every point of `bounds` (step 1) must give the same float bits from the sampler
+    /// and from the oracle.
+    fn assert_box_matches_oracle(beardifier: &Beardifier, bounds: &BoundingBox) {
+        for x in bounds.min_x..=bounds.max_x {
+            for y in bounds.min_y..=bounds.max_y {
+                for z in bounds.min_z..=bounds.max_z {
+                    assert_eq!(
+                        beardifier.sample(x, y, z).to_bits(),
+                        oracle_sample(beardifier, x, y, z).to_bits(),
+                        "sample differs at {x} {y} {z}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The whole affected box at step 3 (two blocks past every edge included), plus
+    /// every point of each piece box and junction source inflated past the kernel and
+    /// cone reach, where the exact-zero skips apply.
+    fn assert_matches_oracle(beardifier: &Beardifier) {
+        let Some(affected) = beardifier.affected else {
+            assert_eq!(beardifier.sample(0, 0, 0).to_bits(), 0);
+            return;
+        };
+        let bounds = affected.inflated_by(2);
+        let mut x = bounds.min_x;
+        while x <= bounds.max_x {
+            let mut y = bounds.min_y;
+            while y <= bounds.max_y {
+                let mut z = bounds.min_z;
+                while z <= bounds.max_z {
+                    assert_eq!(
+                        beardifier.sample(x, y, z).to_bits(),
+                        oracle_sample(beardifier, x, y, z).to_bits(),
+                        "sample differs at {x} {y} {z}"
+                    );
+                    z += 3;
+                }
+                y += 3;
+            }
+            x += 3;
+        }
+        for rigid in beardifier.rigids() {
+            assert_box_matches_oracle(beardifier, &rigid.bbox.inflated_by(KERNEL_RADIUS + 1));
+        }
+        for junction in beardifier.junctions() {
+            let source = BoundingBox::new(
+                junction.source_x,
+                junction.source_ground_y,
+                junction.source_z,
+                junction.source_x,
+                junction.source_ground_y,
+                junction.source_z,
+            );
+            assert_box_matches_oracle(beardifier, &source.inflated_by(KERNEL_RADIUS + 1));
+        }
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 11
+        }
+
+        fn range(&mut self, lo: i32, hi: i32) -> i32 {
+            let span = u64::try_from(hi - lo + 1).unwrap();
+            lo + i32::try_from(self.next() % span).unwrap()
+        }
     }
 
     /// `(points, nonzero, hash)` over the oracle's sample grid.
@@ -695,5 +893,73 @@ mod tests {
         );
         assert_eq!(beardifier.sample(1_000, 64, 0).to_bits(), 0);
         assert_ne!(beardifier.sample(25, 58, -15), 0.0);
+    }
+
+    #[test]
+    fn samples_match_the_original_sampler() {
+        for (_, beardifier) in cases() {
+            assert_matches_oracle(&beardifier);
+        }
+    }
+
+    #[test]
+    fn randomized_layouts_match_the_original_sampler() {
+        use TerrainAdaptation::{BeardBox, BeardThin, Bury, Encapsulate, None};
+        let adaptations = [None, Bury, BeardThin, BeardBox, Encapsulate];
+        let projections = [Projection::Rigid, Projection::TerrainMatching];
+        for seed in [1_u64, 7, 42, 1_234, 98_765, 20_261_220] {
+            let mut rng = Lcg(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1));
+            let mut rigids = Vec::new();
+            for _ in 0..rng.range(1, 5) {
+                let min = (rng.range(-70, 50), rng.range(-40, 80), rng.range(-70, 50));
+                let max = (
+                    min.0 + rng.range(0, 10),
+                    min.1 + rng.range(0, 14),
+                    min.2 + rng.range(0, 10),
+                );
+                let adaptation = adaptations[usize::try_from(rng.range(0, 4)).unwrap()];
+                rigids.push(rigid(adaptation, rng.range(-4, 8), min, max));
+            }
+            let mut junctions = Vec::new();
+            for _ in 0..rng.range(0, 4) {
+                let projection = projections[usize::try_from(rng.range(0, 1)).unwrap()];
+                junctions.push(junction(
+                    rng.range(-70, 70),
+                    rng.range(-30, 90),
+                    rng.range(-70, 70),
+                    rng.range(-6, 6),
+                    projection,
+                ));
+            }
+            assert_matches_oracle(&beardifier(rigids, junctions));
+        }
+    }
+
+    /// Real starts at seed 0 (the chunks the jigsaw oracle pins), including negative
+    /// coordinates: every point of the affected box a chunk's beardifier covers.
+    #[test]
+    fn real_starts_match_the_original_sampler() {
+        use crate::pipeline::OverworldGenerator;
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = OverworldGenerator::new(0).unwrap();
+        let env = generator.structure_env();
+        for (id, chunk_x, chunk_z) in [
+            ("minecraft:village_plains", -117, -120),
+            ("minecraft:village_savanna", 34, -66),
+            ("minecraft:ancient_city", 50, 79),
+            ("minecraft:trial_chambers", -95, -126),
+        ] {
+            let chunk = ChunkPos::new(chunk_x, chunk_z);
+            let structure = env.registry.structure(id).unwrap();
+            let start = structure.generate(&env, chunk, 0);
+            assert!(start.is_valid(), "{id}");
+            let beardifier = Beardifier::for_starts(chunk, [&start]);
+            assert!(
+                !beardifier.rigids().is_empty() || !beardifier.junctions().is_empty(),
+                "{id} contributes nothing at its start chunk"
+            );
+            let affected = beardifier.affected_box().unwrap();
+            assert_box_matches_oracle(&beardifier, &affected.inflated_by(1));
+        }
     }
 }
