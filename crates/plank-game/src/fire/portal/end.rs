@@ -331,4 +331,30 @@ mod tests {
         assert_eq!(world.state(BlockPos::new(8, -39, 8)), 0);
         assert_eq!(world.state(BlockPos::new(12, -40, 8)), end_stone);
     }
+
+    /// The seeded draws fix every layer: sizes 5, 4.5, 3, 2.5 and 1 going down, each
+    /// disc cut by the squared distance against (size + 1) squared within its bounds.
+    #[test]
+    fn end_island_layer_sizes_follow_the_seed() {
+        let mut world = MemoryWorld::new();
+        let origin = BlockPos::new(8, -40, 8);
+        place_end_island(&mut world, origin);
+        let end_stone = block("minecraft:end_stone");
+        let at = |dx: i32, dy: i32, dz: i32| world.state(BlockPos::new(8 + dx, -40 + dy, 8 + dz));
+        // Top disc (size 5, limit 36): (5, 3) is in, (5, 4) is out.
+        assert_eq!(at(5, 0, 3), end_stone);
+        assert_eq!(at(5, 0, 4), 0);
+        // Next disc (size 4.5, limit 30.25): (5, 2) is in, (5, 3) is out.
+        assert_eq!(at(5, -1, 2), end_stone);
+        assert_eq!(at(5, -1, 3), 0);
+        // Then size 3 (limit 16) and size 2.5 (limit 12.25) discs.
+        assert_eq!(at(3, -2, 2), end_stone);
+        assert_eq!(at(3, -2, 3), 0);
+        assert_eq!(at(3, -3, 1), end_stone);
+        assert_eq!(at(3, -3, 2), 0);
+        // The last disc (size 1) still fills its corners, and nothing lands below it.
+        assert_eq!(at(-1, -4, -1), end_stone);
+        assert_eq!(at(-2, -4, 0), 0);
+        assert_eq!(at(0, -5, 0), 0);
+    }
 }
