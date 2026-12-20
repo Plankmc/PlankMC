@@ -9,12 +9,12 @@
 
 use plank_data::blocks;
 use plank_data::dimension::dimension_type;
-use plank_data::registry;
+use plank_data::{GameVersion, game_data, registry};
 use plank_types::ChunkPos;
 use plank_world::{Chunk, ContainerKind};
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::density::{
-    ChunkNoise, DensityCompiler, DensityContext, DensityPos, NoiseGenerator,
+    ChunkNoise, DensityCompiler, DensityContext, DensityPos, NoiseGenerator, NoiseRouter,
 };
 use plank_worldgen::material::SurfaceGenerator;
 use plank_worldgen::pipeline::oracle_state;
@@ -641,4 +641,159 @@ fn end_decorated_chunks_match_vanilla_26_3() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Every cell of a filled chunk must carry the biome the per-cell lookup gives it.
+fn assert_fill_matches_per_cell(
+    source: &BiomeSource,
+    router: &NoiseRouter,
+    chunk: &Chunk,
+    label: &str,
+) {
+    let pos = chunk.pos();
+    for (section_index, section) in chunk.sections().iter().enumerate() {
+        let section_y = chunk.min_section_y() + i32::try_from(section_index).unwrap();
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    let quart = (pos.x * 4 + x, section_y * 4 + y, pos.z * 4 + z);
+                    let expected = source.biome_at(router, quart.0, quart.1, quart.2).unwrap();
+                    let actual = section.biomes().get(ContainerKind::Biomes.index(
+                        usize::try_from(x).unwrap(),
+                        usize::try_from(y).unwrap(),
+                        usize::try_from(z).unwrap(),
+                    ));
+                    assert_eq!(
+                        actual, expected,
+                        "{label} quart {quart:?} section {section_index}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The erosion the end biome source reads is the same at every Y of the chunk-derived
+/// column: sampling it once for a chunk fill must not change any cell.
+#[test]
+fn end_biome_fill_matches_per_cell_result() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let end = dimension_type("minecraft:the_end").unwrap();
+    let source = BiomeSource::the_end().unwrap();
+    // Inside the central disc, on both edges of it, and far outside it.
+    let chunks = [
+        (0, 0),
+        (64, 0),
+        (65, 0),
+        (45, 45),
+        (46, 46),
+        (100, 100),
+        (-300, 250),
+        (2000, -1500),
+    ];
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            for seed in [0, 1_234_567, -42] {
+                let settings = DensityCompiler::new(seed)
+                    .compile_settings("minecraft:end")
+                    .unwrap();
+                let router = settings.router();
+                for (chunk_x, chunk_z) in chunks {
+                    let label = format!("{version} seed {seed} chunk {chunk_x},{chunk_z}");
+                    let sample_x = (chunk_x * 2 + 1) * 8;
+                    let sample_z = (chunk_z * 2 + 1) * 8;
+                    let at_zero = router
+                        .sample("erosion", DensityPos::new(sample_x, 0, sample_z))
+                        .unwrap()
+                        .to_bits();
+                    for y in [-1024, -64, 64, 512] {
+                        assert_eq!(
+                            router
+                                .sample("erosion", DensityPos::new(sample_x, y, sample_z))
+                                .unwrap()
+                                .to_bits(),
+                            at_zero,
+                            "{label} erosion at y {y}"
+                        );
+                    }
+                    let mut chunk =
+                        Chunk::empty(ChunkPos::new(chunk_x, chunk_z), end, plains_biome_id());
+                    source.fill_chunk(router, &mut chunk);
+                    assert_fill_matches_per_cell(&source, router, &chunk, &label);
+                }
+            }
+        });
+    }
+}
+
+/// The stored-cells fill behind the 26.4 upscale answers the per-cell result at every
+/// sampled Y of the chunk, on both sides of the central disc.
+#[test]
+fn end_stored_noise_biome_matches_per_cell_result() {
+    use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let end = dimension_type("minecraft:the_end").unwrap();
+    let source = BiomeSource::the_end().unwrap();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            for seed in [0, 1_234_567] {
+                let generator =
+                    NoiseChunkGenerator::new(seed, GeneratorSpec::end().unwrap()).unwrap();
+                let settings = DensityCompiler::new(seed)
+                    .compile_settings("minecraft:end")
+                    .unwrap();
+                let first_quart_y = end.min_y.div_euclid(4);
+                let quart_count = i32::try_from(end.section_count() * 4).unwrap();
+                let quart_ys = [
+                    first_quart_y,
+                    first_quart_y + 1,
+                    first_quart_y + 17,
+                    first_quart_y + quart_count / 2,
+                    first_quart_y + quart_count - 2,
+                    first_quart_y + quart_count - 1,
+                ];
+                for (chunk_x, chunk_z) in [(0, 0), (65, 0), (100, 100), (-300, 250)] {
+                    for quart_y in quart_ys {
+                        for (x, z) in [(0, 0), (3, 3)] {
+                            let quart = (chunk_x * 4 + x, quart_y, chunk_z * 4 + z);
+                            assert_eq!(
+                                generator.stored_noise_biome(quart.0, quart.1, quart.2, end),
+                                source
+                                    .biome_at(settings.router(), quart.0, quart.1, quart.2)
+                                    .unwrap(),
+                                "{version} seed {seed} quart {quart:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// With a router whose erosion is not the end islands function, the end source's fill
+/// keeps the per-cell result: the once-per-chunk shortcut must not fire there.
+#[test]
+fn end_biome_fill_with_non_end_router_matches_per_cell_result() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let end = dimension_type("minecraft:the_end").unwrap();
+    let source = BiomeSource::the_end().unwrap();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let settings = DensityCompiler::new(1_234_567)
+                .compile_settings("minecraft:overworld")
+                .unwrap();
+            for (chunk_x, chunk_z) in [(0, 0), (100, 100), (-300, 250)] {
+                let mut chunk =
+                    Chunk::empty(ChunkPos::new(chunk_x, chunk_z), end, plains_biome_id());
+                source.fill_chunk(settings.router(), &mut chunk);
+                assert_fill_matches_per_cell(
+                    &source,
+                    settings.router(),
+                    &chunk,
+                    &format!("{version} overworld-router chunk {chunk_x},{chunk_z}"),
+                );
+            }
+        });
+    }
 }

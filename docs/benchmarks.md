@@ -5322,3 +5322,44 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
+## 2026-12-19 - End biome fill: the islands erosion sampled once per chunk
+
+Base `714231981`; two steps: sample the End router's `erosion` once per biome fill
+(the source asks for it at one chunk-derived column, and the islands function ignores
+Y) and reuse it for every cell of that fill, in the direct fill, the stored-cells fill
+and the 26.4 upscale that reads them; then memoise the islands height per section
+inside one volume call. Arms BASE (base), BASE2 (base again, the noise band), S (the
+once-per-fill sample) and SB (both steps); seed 1234567, server pinned to 4 CPUs,
+three blocks per cell with rotated arm order, on a 6-vCPU cloud VM. The End squares
+are pregenerated through the world-start path with its in-process CPU ticks; the
+overworld control is the bulk square through the real server. Every run produced the
+full square (End squares 1,089 FULL, bulk 4,225 FULL, none missing), and the
+decompressed chunk payload of every chunk (sha256 by position, chunk region tree
+only) was identical to BASE in every cell, block and arm.
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE | SB/S |
+|---|---:|---:|---:|---:|
+| End outer (100,100) r16 w1 (26.4) | 38.22 | 1.001 [0.999-1.002], band 0.22 % | 0.075 [0.074-0.075] | 1.000 [1.000-1.000] |
+| End outer (100,100) r16 w4 (26.4) | 50.43 | 0.999 [0.974-1.000], band 2.59 % | 0.079 [0.079-0.080] | 0.998 [0.998-1.000] |
+| End outer (100,100) r16 w1 (26.3) | 37.46 | 1.000 [1.000-1.000], band 0.05 % | 0.059 [0.059-0.060] | 1.000 [0.996-1.004] |
+| End main (0,0) r16 w1 (26.4) | 1.44 | 1.006 [1.006-1.006], band 0.64 % | 1.000 [1.000-1.006] | 1.000 [0.975-1.013] |
+| bulk r32 w1 (26.4, control) | 14.09 | 1.002 [0.997-1.004], band 0.43 % | 1.001 [0.998-1.006] | 1.002 [0.996-1.007] |
+
+Absolute medians (CPU ms/chunk): End outer w1 BASE 38.22, S 2.86, SB 2.86; outer w4
+BASE 50.43, S 3.99, SB 3.98; outer 26.3 BASE 37.46, S 2.21, SB 2.20; main BASE 1.44,
+S 1.44; bulk BASE 14.09, S 14.09, SB 14.19. Wall follows CPU at the outer cells
+(S/BASE 0.069 w1, 0.073 w4, 0.056 in 26.3) and is unchanged elsewhere.
+
+- Sampling once per fill removes about 92-94 % of outer-island CPU in both versions
+  and at both worker counts, beyond every band and in the same direction in every
+  block, with no change at the main island or in the overworld control. Kept.
+- The per-section memo in a volume is within noise everywhere (SB/S medians 0.998
+  to 1.002, well inside the bands): the volume shapes the terrain fill asks for
+  touch distinct sections. Rejected and reverted.
+
+Peak RSS medians (whole process): bulk BASE 401 MiB, S 400; End outer w1 BASE 136,
+S 133; outer w4 BASE 148, S 147; outer 26.3 BASE 126, S 125; main BASE 118, S 119
+MiB. Sporadic higher readings of the same size occur in every arm, BASE included.
+No state is retained between fills, so there is no new standing allocation.
