@@ -1424,9 +1424,9 @@ fn dragon_contact_health_line(l: &str) -> Option<String> {
 /// Alpha stands at a hovering dragon's head, then under its wing. The dragon hovers at
 /// (100.5, 79, 12) facing -Z, so its head hangs at (100.5, 78, 5.5) with Alpha's platform
 /// under it, and wing1's inflated box covers (104.5, 78, 12.5). The head phase compares the
-/// head hurt's packets (one tick: the end level's difficulty scaling and the regeneration
-/// after it are the same on both servers, the second tick's cooldown outcome is not part of
-/// the contact); the wing phase (the dragon sits, so no wing damage) compares the push's
+/// head hurt's packets (the contact tick only: the end level's difficulty scaling is the
+/// same on both servers; the second tick's cooldown outcome is not part of the contact);
+/// the wing phase (the dragon sits, so no wing damage) compares the push's
 /// motion packets on a zombie under the wing.
 async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
@@ -1448,9 +1448,11 @@ async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     // Let the parts settle: the head contact reads the previous tick's head box.
     lab.steps("settle", 3).await?;
-    let from = lab.s.records().len();
     lab.cmd("execute in minecraft:the_end run tp Alpha 100.5 78 5.5 0 0")
         .await?;
+    // The window is the contact tick only (the teleport's own record, with any health
+    // regeneration it carries, is not part of the contact).
+    let from = lab.s.records().len();
     lab.steps("head", 1).await?;
     lab.require_lines(from, "the head hurt Alpha", |l| {
         l.starts_with("damage_event @Alpha mob_attack")
