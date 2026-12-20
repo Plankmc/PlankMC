@@ -1788,7 +1788,55 @@ const KNOWN_BLOCKS: &[Known] = &[
               the block update by one tick; Paper sends it before the block update when its \
               light engine ran in time (S6; the content is compared and equal)",
     },
+    // ---- Carving a pumpkin --------------------------------------------------------------
+    // The seed drop is a deferred item spawn: the application sends the outbox's sounds
+    // first and the collected item spawns after them, while Paper adds the item entity
+    // inside the interaction. Both packets carry the same content in the same tick.
+    Known {
+        label: "shears carve a pumpkin (top face) @Alpha",
+        paper: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (8.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        plank: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (8.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        why: SEEDS_AFTER_SOUND,
+    },
+    Known {
+        label: "shears carve a pumpkin (top face) @Bravo",
+        paper: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (8.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        plank: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (8.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        why: SEEDS_AFTER_SOUND,
+    },
+    Known {
+        label: "shears carve a pumpkin (east face) @Alpha",
+        paper: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (9.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        plank: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (9.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        why: SEEDS_AFTER_SOUND,
+    },
+    Known {
+        label: "shears carve a pumpkin (east face) @Bravo",
+        paper: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (9.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        plank: Expect::Has(
+            "sound block.pumpkin.carve source 4 at (9.5, -59.5, 33.5) volume 1 pitch 1.0",
+        ),
+        why: SEEDS_AFTER_SOUND,
+    },
 ];
+
+/// Why the carved pumpkin's seed drop is pinned: see the known rows.
+const SEEDS_AFTER_SOUND: &str = "the seed item spawn is dispatched after the outbox's \
+    sound packets (same tick, same content); Paper adds the item inside the interaction";
 
 /// The rows whose experience orbs [`canonical_orbs`] rewrites.
 const ORE_EXPERIENCE: &str = "survival diamond ore with a diamond pickaxe (experience)";
