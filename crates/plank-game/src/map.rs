@@ -309,6 +309,15 @@ pub struct MapData {
     dirty: bool,
 }
 
+/// The centre of the span-sized area containing `origin` on one axis: the 64 offset
+/// lands before the division and floor, and the centre is the area index times the
+/// span, plus half the span, minus 64.
+fn area_centre(origin: f64, span: i32) -> i32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let sector = ((origin + 64.0) / f64::from(span)).floor() as i32;
+    sector * span + span / 2 - 64
+}
+
 impl MapData {
     /// `MapItemSavedData.createFresh`: a map centred on the area containing (`origin_x`,
     /// `origin_z`), with `scale` and the tracking flags.
@@ -320,19 +329,17 @@ impl MapData {
         unlimited_tracking: bool,
         dimension: Identifier,
     ) -> Self {
-        let scale = scale.clamp(0, MAX_SCALE);
-        let size = MAP_SIZE_I32 * (1 << scale);
-        #[allow(clippy::cast_possible_truncation)]
-        let area_x = ((origin_x + 64.0) / f64::from(size)).floor() as i32;
-        #[allow(clippy::cast_possible_truncation)]
-        let area_z = ((origin_z + 64.0) / f64::from(size)).floor() as i32;
-        let x = area_x * size + size / 2 - 64;
-        let z = area_z * size + size / 2 - 64;
+        // The scale is clamped before it sizes the area, then each axis centres on the
+        // area containing its origin.
+        let rung = scale.clamp(0, MAX_SCALE);
+        let span = MAP_SIZE_I32 * (1 << rung);
+        let centre_east = area_centre(origin_x, span);
+        let centre_south = area_centre(origin_z, span);
         Self {
-            center_x: x,
-            center_z: z,
+            center_x: centre_east,
+            center_z: centre_south,
             dimension,
-            scale,
+            scale: rung,
             tracking_position,
             unlimited_tracking,
             locked: false,
