@@ -2150,13 +2150,15 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             );
         }
         println!(
-            "{name} ({dimension}): resident {} KiB after; light: {} of {} equal-block sections              differ (example: {:?})",
+            "{name} ({dimension}): resident {} KiB after; light: {} of {} equal-block sections              differ, {} without finished light on both sides (example: {:?})",
             resident_kib().unwrap_or(0),
             light.differing,
             light.compared,
+            light.unfinished,
             light.example
         );
         light_total.compared += light.compared;
+        light_total.unfinished += light.unfinished;
         light_total.differing += light.differing;
         if light_total.example.is_none() {
             light_total.example = light.example;
@@ -2184,9 +2186,17 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
     }
     println!("{name}: {sections_dropped} sections outside their dimension dropped");
     println!(
-        "{name}: light total: {} of {} equal-block sections differ (example: {:?})",
-        light_total.differing, light_total.compared, light_total.example
+        "{name}: light total: {} of {} equal-block sections differ, {} without finished light on both sides (example: {:?})",
+        light_total.differing, light_total.compared, light_total.unfinished, light_total.example
     );
+    if allowed.light_must_match {
+        // The five edge sections this rule leaves out must not turn the proof into a no-op:
+        // a comparison that must prove light equal has to compare some finished sections.
+        assert!(
+            light_total.compared > 0,
+            "{name}: no section with finished light on both sides was compared"
+        );
+    }
     for (label, old, new) in [
         ("chunks", source_totals.chunks, result_totals.chunks),
         ("blocks", source_totals.blocks, result_totals.blocks),
@@ -3229,13 +3239,63 @@ fn compare_documents(
 /// Light differences of sections whose block states are equal.
 #[derive(Debug, Default)]
 struct LightCounts {
+    /// Sections with finished light on both sides, compared.
     compared: usize,
+    /// Sections whose light is not finished on both sides, not compared.
+    unfinished: usize,
     differing: usize,
     example: Option<String>,
 }
 
-/// Compares the stored light of every section whose block states are equal. A difference is
-/// counted, and it is a finding where the comparison must prove light equal.
+/// One kind of stored light.
+#[derive(Debug, Clone, Copy)]
+enum LightKind {
+    Sky,
+    Block,
+}
+
+impl LightKind {
+    /// The Starlight state key and the light array key of this kind.
+    fn keys(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Sky => ("starlight.skylight_state", "SkyLight"),
+            Self::Block => ("starlight.blocklight_state", "BlockLight"),
+        }
+    }
+}
+
+/// One section's light of `kind` when the server finished lighting it, else `None`.
+///
+/// The rule is the same on both sides and comes from what each engine stores. The official
+/// server writes a section's 2048-byte light array only when it has a light layer for it
+/// (`SerializableChunkData.save`): an absent array is a section it never lit. Plank stores
+/// Starlight's `starlight.{sky,block}light_state` beside the array, where 1 (UNINIT) is the
+/// known all-zero value, 2 (INIT) is the stored array, and 0 (NULL) or 3 (HIDDEN) is no
+/// finished light. A section still being lit at the loaded-area edge when a server saves is
+/// therefore not compared; a finished section's values are compared exactly.
+fn finished_light(section: &Compound, kind: LightKind) -> Option<Vec<i8>> {
+    let (state_key, array_key) = kind.keys();
+    let array = section
+        .byte_array(array_key)
+        .filter(|data| data.len() == 2048)
+        .map(<[i8]>::to_vec);
+    match section
+        .get(state_key)
+        .map(|state| state.as_i64().unwrap_or(0))
+    {
+        // UNINIT: the engine knows the section is all zero.
+        Some(1) => Some(vec![0; 2048]),
+        // INIT, or no Starlight state key (the official form): the stored array is the
+        // finished layer.
+        Some(2) | None => array,
+        // NULL, HIDDEN, a negative state or one the format does not define: no light.
+        Some(_) => None,
+    }
+}
+
+/// Compares the stored light of every section whose block states are equal and whose light
+/// both sides finished. A difference is counted, and it is a finding where the comparison
+/// must prove light equal.
 fn compare_light(
     dimension: &str,
     pos: ChunkPos,
@@ -3264,14 +3324,20 @@ fn compare_light(
         if left_states.palette != right_states.palette || left_states.data != right_states.data {
             continue;
         }
-        counts.compared += 1;
-        for key in ["SkyLight", "BlockLight"] {
-            let left_light = left_section.byte_array(key);
-            let right_light = right_section.byte_array(key);
+        let mut compared = false;
+        for kind in [LightKind::Sky, LightKind::Block] {
+            let (Some(left_light), Some(right_light)) = (
+                finished_light(left_section, kind),
+                finished_light(right_section, kind),
+            ) else {
+                continue;
+            };
+            compared = true;
             if left_light == right_light {
                 continue;
             }
             counts.differing += 1;
+            let (_, key) = kind.keys();
             let example = format!("{dimension} {pos:?} section {y} {key}");
             if counts.example.is_none() {
                 counts.example = Some(example.clone());
@@ -3279,18 +3345,92 @@ fn compare_light(
             if must_match {
                 differences.add("light", || {
                     let first = left_light
-                        .zip(right_light)
-                        .and_then(|(left, right)| left.iter().zip(right).position(|(a, b)| a != b));
+                        .iter()
+                        .zip(&right_light)
+                        .position(|(left, right)| left != right);
                     format!(
                         "{example}: left {} bytes right {} bytes, first difference at {first:?}",
-                        left_light.map_or(0, <[i8]>::len),
-                        right_light.map_or(0, <[i8]>::len),
+                        left_light.len(),
+                        right_light.len(),
                     )
                 });
             }
             break;
         }
+        if compared {
+            counts.compared += 1;
+        } else {
+            counts.unfinished += 1;
+        }
     }
+}
+
+/// The rule of [`compare_light`]: a light difference in a section both sides finished is a
+/// finding, and a section without finished light on either side is left out.
+#[test]
+fn a_finished_light_difference_is_a_finding_and_an_unfinished_one_is_not() {
+    let section = |y: i32, sky: Option<&[i8]>, state: Option<i64>| {
+        let mut section = Compound::new().with("Y", i8::try_from(y).unwrap());
+        if let Some(sky) = sky {
+            section.insert("SkyLight", Tag::ByteArray(sky.to_vec()));
+        }
+        if let Some(state) = state {
+            section.insert("starlight.skylight_state", state);
+        }
+        Tag::Compound(section)
+    };
+    let chunk = |sections: Vec<Tag>| Compound::new().with("sections", Tag::List(sections));
+    let light_of = |left: &Compound, right: &Compound| {
+        let mut counts = LightCounts::default();
+        let mut differences = Differences::default();
+        compare_light(
+            "minecraft:overworld",
+            ChunkPos::new(0, 0),
+            left,
+            right,
+            true,
+            &mut counts,
+            &mut differences,
+        );
+        (counts, differences.count("light"))
+    };
+    let dark = vec![0i8; 2048];
+    let mut lit = dark.clone();
+    lit[7] = 15;
+
+    // Both sides finished and differ: a finding.
+    let (counts, found) = light_of(
+        &chunk(vec![section(-4, Some(&dark), None)]),
+        &chunk(vec![section(-4, Some(&lit), None)]),
+    );
+    assert_eq!((counts.compared, counts.differing, found), (1, 1, 1));
+
+    // One side has no light layer at all: not finished, so not compared and not a finding.
+    let (counts, found) = light_of(
+        &chunk(vec![section(-4, Some(&dark), None)]),
+        &chunk(vec![section(-4, None, None)]),
+    );
+    assert_eq!(
+        (counts.compared, counts.differing, counts.unfinished, found),
+        (0, 0, 1, 0)
+    );
+
+    // Starlight's NULL state: not finished either, even with an array.
+    let (counts, found) = light_of(
+        &chunk(vec![section(-4, Some(&dark), None)]),
+        &chunk(vec![section(-4, Some(&lit), Some(0))]),
+    );
+    assert_eq!(
+        (counts.compared, counts.differing, counts.unfinished, found),
+        (0, 0, 1, 0)
+    );
+
+    // UNINIT is a finished all-zero value: equal to a stored dark array.
+    let (counts, found) = light_of(
+        &chunk(vec![section(-4, Some(&dark), None)]),
+        &chunk(vec![section(-4, None, Some(1))]),
+    );
+    assert_eq!((counts.compared, counts.differing, found), (1, 0, 0));
 }
 
 /// Renames the flowing fluid names of a tick list to their 26.4 names.
