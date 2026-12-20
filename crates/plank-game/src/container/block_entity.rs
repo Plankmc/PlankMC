@@ -20,8 +20,10 @@
 //! (hoppers override both without it: [`ContainerContents::without_set_counts`]);
 //! [`Storage::set_changed`] counts as one more.
 
+use plank_items::codec::Codec;
 use plank_items::components::text::decode_component;
 use plank_items::ops::NbtOps;
+use plank_items::registry::{Holder, HolderSet};
 use plank_items::slot::{decode_slot_list, encode_slot_list};
 use plank_items::{ComponentType, ComponentValue, Error, ItemId, ItemSlot, ItemStack};
 use plank_nbt::{Compound, Tag};
@@ -276,7 +278,327 @@ fn item_predicate_matches(predicate: &Compound, stack: &ItemStack) -> bool {
             Tag::Compound(components) => components_match(components, stack),
             _ => false,
         },
+        "predicates" => match value {
+            Tag::Compound(predicates) => partial_predicates_match(predicates, stack),
+            _ => false,
+        },
         _ => false,
+    })
+}
+
+/// A range of ints (`MinMaxBounds.Ints`): absent bounds are unbounded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct IntRange {
+    min: Option<i32>,
+    max: Option<i32>,
+}
+
+impl IntRange {
+    const ANY: Self = Self {
+        min: None,
+        max: None,
+    };
+
+    fn matches(self, value: i32) -> bool {
+        self.min.is_none_or(|min| value >= min) && self.max.is_none_or(|max| value <= max)
+    }
+
+    /// A bare int is exact; a compound may give `min` and `max`.
+    fn decode(value: &Tag) -> Option<Self> {
+        match value {
+            Tag::Int(exact) => Some(Self {
+                min: Some(*exact),
+                max: Some(*exact),
+            }),
+            Tag::Compound(range) => Some(Self {
+                min: range.int("min"),
+                max: range.int("max"),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// `NbtUtils.compareNbt(expected, actual, partialListMatches)`: compounds match key by key
+/// (extra actual keys allowed), lists when every expected element matches some actual one,
+/// other tags by equality.
+fn nbt_compare(expected: &Tag, actual: &Tag, partial_list: bool) -> bool {
+    match (expected, actual) {
+        (Tag::Compound(expected), Tag::Compound(actual)) => expected.iter().all(|(key, tag)| {
+            actual
+                .get(key)
+                .is_some_and(|other| nbt_compare(tag, other, partial_list))
+        }),
+        (Tag::List(expected), Tag::List(actual)) if partial_list => {
+            if expected.is_empty() {
+                return actual.is_empty();
+            }
+            expected.iter().all(|tag| {
+                actual
+                    .iter()
+                    .any(|value| nbt_compare(tag, value, partial_list))
+            })
+        }
+        _ => expected == actual,
+    }
+}
+
+/// Whether registry entry `id` is in `set`, a direct list or a tag of `registry`.
+fn holder_set_has<R: plank_items::registry::RegistryKind>(
+    set: &HolderSet<R>,
+    id: u32,
+    registry: &str,
+) -> bool {
+    match set {
+        HolderSet::Direct(_) => set.contains_direct(id),
+        HolderSet::Tag(tag) => plank_data::tags::registry_tag(registry, tag.as_str())
+            .is_some_and(|tag| tag.contains(id)),
+    }
+}
+
+/// The registry id of a holder, when it names one.
+fn holder_id<R: plank_items::registry::RegistryKind, D>(holder: &Holder<R, D>) -> Option<u32> {
+    match holder {
+        Holder::Reference(reference) => Some(reference.id()),
+        Holder::Direct(_) => None,
+    }
+}
+
+/// One `EnchantmentPredicate`: a holder set of enchantments and a level range.
+#[derive(Debug, Clone, PartialEq)]
+struct EnchantmentEntry {
+    enchantments: Option<HolderSet<plank_items::registry::Enchantments>>,
+    levels: IntRange,
+}
+
+impl EnchantmentEntry {
+    /// `EnchantmentPredicate.containedIn(ItemEnchantments)`.
+    fn contained_in(
+        &self,
+        levels: &std::collections::BTreeMap<
+            plank_items::registry::Ref<plank_items::registry::Enchantments>,
+            i32,
+        >,
+    ) -> bool {
+        if let Some(set) = &self.enchantments {
+            return levels.iter().any(|(enchantment, level)| {
+                *level > 0
+                    && holder_set_has(set, enchantment.id(), "minecraft:enchantment")
+                    && (self.levels == IntRange::ANY || self.levels.matches(*level))
+            });
+        }
+        if self.levels != IntRange::ANY {
+            return levels.values().any(|level| self.levels.matches(*level));
+        }
+        !levels.is_empty()
+    }
+}
+
+/// One partial item sub-predicate (`DataComponentPredicate`) of a lock.
+#[derive(Debug, Clone, PartialEq)]
+enum PartialPredicate {
+    /// `custom_data`: the stack's data contains this tag (`NbtPredicate`).
+    CustomData(Tag),
+    /// `damage`: ranges over the remaining durability and the damage.
+    Damage {
+        durability: IntRange,
+        damage: IntRange,
+    },
+    /// `enchantments` / `stored_enchantments`.
+    Enchantments {
+        stored: bool,
+        entries: Vec<EnchantmentEntry>,
+    },
+    /// `trim`: the material and pattern holder sets.
+    Trim {
+        material: Option<HolderSet<plank_items::registry::TrimMaterials>>,
+        pattern: Option<HolderSet<plank_items::registry::TrimPatterns>>,
+    },
+    /// `potion_contents`: the potion holder set (the effects predicate is not modelled).
+    Potion(Option<HolderSet<plank_items::registry::Potions>>),
+    /// `jukebox_playable`: the song holder set.
+    Jukebox(Option<HolderSet<plank_items::registry::JukeboxSongs>>),
+    /// `villager/variant`: the villager type holder set.
+    VillagerVariant(HolderSet<plank_items::registry::VillagerTypes>),
+}
+
+impl PartialPredicate {
+    /// The predicate of `name` with `value`, `None` for a type not modelled (it matches
+    /// nothing, as an unknown predicate does in vanilla's dispatch map).
+    fn decode(name: &str, value: &Tag) -> Option<Self> {
+        let map = |value: &Tag| match value {
+            Tag::Compound(compound) => Some(compound.clone()),
+            _ => None,
+        };
+        match name {
+            "minecraft:custom_data" => Some(Self::CustomData(value.clone())),
+            "minecraft:damage" => {
+                let compound = map(value)?;
+                Some(Self::Damage {
+                    durability: compound
+                        .get("durability")
+                        .and_then(IntRange::decode)
+                        .unwrap_or(IntRange::ANY),
+                    damage: compound
+                        .get("damage")
+                        .and_then(IntRange::decode)
+                        .unwrap_or(IntRange::ANY),
+                })
+            }
+            "minecraft:enchantments" | "minecraft:stored_enchantments" => {
+                let Tag::List(entries) = value else {
+                    return None;
+                };
+                let mut out = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let Tag::Compound(entry) = entry else {
+                        return None;
+                    };
+                    let enchantments = match entry.get("enchantments") {
+                        Some(tag) => Some(HolderSet::decode(&NbtOps, tag).ok()?),
+                        None => None,
+                    };
+                    out.push(EnchantmentEntry {
+                        enchantments,
+                        levels: entry
+                            .get("levels")
+                            .and_then(IntRange::decode)
+                            .unwrap_or(IntRange::ANY),
+                    });
+                }
+                Some(Self::Enchantments {
+                    stored: name == "minecraft:stored_enchantments",
+                    entries: out,
+                })
+            }
+            "minecraft:trim" => {
+                let compound = map(value)?;
+                Some(Self::Trim {
+                    material: compound
+                        .get("material")
+                        .map(|tag| HolderSet::decode(&NbtOps, tag))
+                        .transpose()
+                        .ok()?,
+                    pattern: compound
+                        .get("pattern")
+                        .map(|tag| HolderSet::decode(&NbtOps, tag))
+                        .transpose()
+                        .ok()?,
+                })
+            }
+            "minecraft:potion_contents" => {
+                let compound = map(value)?;
+                Some(Self::Potion(
+                    compound
+                        .get("potions")
+                        .map(|tag| HolderSet::decode(&NbtOps, tag))
+                        .transpose()
+                        .ok()?,
+                ))
+            }
+            "minecraft:jukebox_playable" => {
+                let compound = map(value)?;
+                Some(Self::Jukebox(
+                    compound
+                        .get("song")
+                        .map(|tag| HolderSet::decode(&NbtOps, tag))
+                        .transpose()
+                        .ok()?,
+                ))
+            }
+            "minecraft:villager/variant" => Some(Self::VillagerVariant(
+                HolderSet::decode(&NbtOps, value).ok()?,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether `stack` satisfies the predicate.
+    fn matches(&self, stack: &ItemStack) -> bool {
+        match self {
+            Self::CustomData(expected) => {
+                let actual = match stack.get(ComponentType::CUSTOM_DATA) {
+                    Some(ComponentValue::Nbt(data)) => Tag::Compound(data.0.clone()),
+                    _ => Tag::Compound(Compound::new()),
+                };
+                nbt_compare(expected, &actual, true)
+            }
+            Self::Damage { durability, damage } => {
+                let Some(ComponentValue::Int(damage_value)) = stack.get(ComponentType::DAMAGE)
+                else {
+                    return false;
+                };
+                let max = match stack.get(ComponentType::MAX_DAMAGE) {
+                    Some(ComponentValue::Int(max)) => *max,
+                    _ => 0,
+                };
+                durability.matches(max - damage_value) && damage.matches(*damage_value)
+            }
+            Self::Enchantments { stored, entries } => {
+                let ty = if *stored {
+                    ComponentType::STORED_ENCHANTMENTS
+                } else {
+                    ComponentType::ENCHANTMENTS
+                };
+                let empty = std::collections::BTreeMap::new();
+                let levels = match stack.get(ty) {
+                    Some(ComponentValue::Enchantments(enchantments)) => &enchantments.levels,
+                    _ => &empty,
+                };
+                entries.iter().all(|entry| entry.contained_in(levels))
+            }
+            Self::Trim { material, pattern } => {
+                let Some(ComponentValue::Trim(trim)) = stack.get(ComponentType::TRIM) else {
+                    return false;
+                };
+                let material_ok = material.as_ref().is_none_or(|set| {
+                    holder_id(&trim.material)
+                        .is_some_and(|id| holder_set_has(set, id, "minecraft:trim_material"))
+                });
+                let pattern_ok = pattern.as_ref().is_none_or(|set| {
+                    holder_id(&trim.pattern)
+                        .is_some_and(|id| holder_set_has(set, id, "minecraft:trim_pattern"))
+                });
+                material_ok && pattern_ok
+            }
+            Self::Potion(potions) => {
+                let Some(ComponentValue::PotionContents(contents)) =
+                    stack.get(ComponentType::POTION_CONTENTS)
+                else {
+                    return false;
+                };
+                let Some(set) = potions else {
+                    return true;
+                };
+                contents
+                    .potion
+                    .as_ref()
+                    .is_some_and(|potion| holder_set_has(set, potion.id(), "minecraft:potion"))
+            }
+            Self::Jukebox(songs) => {
+                let Some(ComponentValue::Ref(song)) = stack.get(ComponentType::JUKEBOX_PLAYABLE)
+                else {
+                    return false;
+                };
+                songs
+                    .as_ref()
+                    .is_none_or(|set| holder_set_has(set, *song, "minecraft:jukebox_song"))
+            }
+            Self::VillagerVariant(types) => match stack.get(ComponentType::VILLAGER_VARIANT) {
+                Some(ComponentValue::Ref(kind)) => {
+                    holder_set_has(types, *kind, "minecraft:villager_type")
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+/// `DataComponentMatchers.test`'s partial half: every named predicate must match; an empty
+/// map matches everything.
+fn partial_predicates_match(predicates: &Compound, stack: &ItemStack) -> bool {
+    predicates.iter().all(|(name, value)| {
+        PartialPredicate::decode(name, value).is_some_and(|predicate| predicate.matches(stack))
     })
 }
 
@@ -531,9 +853,95 @@ mod tests {
             .unwrap(),
         );
         assert!(lock_allows(&by_name, &key, false));
-        let unsupported =
-            Compound::new().with(LOCK, Compound::new().with("predicates", Compound::new()));
+        // An empty partial map matches everything (`DataComponentMatchers.ANY`).
+        let empty = Compound::new().with(LOCK, Compound::new().with("predicates", Compound::new()));
+        assert!(lock_allows(&empty, &key, false));
+        // A type not modelled matches nothing.
+        let unsupported = Compound::new().with(
+            LOCK,
+            Compound::new().with(
+                "predicates",
+                Compound::new().with("minecraft:fireworks", Compound::new()),
+            ),
+        );
         assert!(!lock_allows(&unsupported, &key, false));
+    }
+
+    /// A partial `custom_data` predicate opens the container for a key whose data contains
+    /// the expected entries (extra fields allowed, lists matched element-wise).
+    #[test]
+    fn lock_partial_custom_data() {
+        let lock = Compound::new().with(
+            LOCK,
+            Compound::new().with(
+                "predicates",
+                Compound::new().with(
+                    "minecraft:custom_data",
+                    Compound::new()
+                        .with("quest", "open")
+                        .with("tags", Tag::List(vec![Tag::String("a".into())])),
+                ),
+            ),
+        );
+        let mut key = stack("minecraft:stick", 1);
+        assert!(!lock_allows(&lock, &key, false));
+        key.set(
+            ComponentType::CUSTOM_DATA,
+            ComponentValue::decode(
+                ComponentType::CUSTOM_DATA,
+                &NbtOps,
+                &Tag::Compound(Compound::new().with("quest", "open").with("other", 3).with(
+                    "tags",
+                    Tag::List(vec![Tag::String("b".into()), Tag::String("a".into())]),
+                )),
+            )
+            .unwrap(),
+        );
+        assert!(lock_allows(&lock, &key, false));
+        // A different value keeps it locked.
+        let other = Compound::new().with(
+            LOCK,
+            Compound::new().with(
+                "predicates",
+                Compound::new().with(
+                    "minecraft:custom_data",
+                    Compound::new().with("quest", "closed"),
+                ),
+            ),
+        );
+        assert!(!lock_allows(&other, &key, false));
+    }
+
+    /// A partial `damage` predicate reads the remaining durability and the damage.
+    #[test]
+    fn lock_partial_damage() {
+        let lock = |durability: Tag| {
+            Compound::new().with(
+                LOCK,
+                Compound::new().with(
+                    "predicates",
+                    Compound::new().with(
+                        "minecraft:damage",
+                        Compound::new().with("durability", durability),
+                    ),
+                ),
+            )
+        };
+        let mut sword = stack("minecraft:diamond_sword", 1);
+        sword.set(ComponentType::DAMAGE, ComponentValue::Int(10));
+        let max = match sword.get(ComponentType::MAX_DAMAGE) {
+            Some(ComponentValue::Int(max)) => *max,
+            _ => panic!("no max damage"),
+        };
+        assert!(lock_allows(&lock(Tag::Int(max - 10)), &sword, false));
+        assert!(!lock_allows(&lock(Tag::Int(max - 9)), &sword, false));
+        assert!(lock_allows(
+            &lock(Tag::Compound(
+                Compound::new().with("min", max - 10).with("max", max - 10)
+            )),
+            &sword,
+            false
+        ));
     }
 
     #[test]
