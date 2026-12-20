@@ -368,6 +368,10 @@ impl ServerState {
         let mut menu = None;
         // M10 D30: the user lent to a cake for the use (FO).
         self.block_changes.context.eater = self.cake_eater(connection);
+        // The placing player's name, lent for the use so a placed structure block takes
+        // it as its author (`createdBy`).
+        self.block_changes.context.placer_name =
+            self.players.get(&connection).map(|p| p.name().to_owned());
         let result = {
             let mut world = LevelBlocks::new(
                 &mut self.world.chunks,
@@ -410,6 +414,7 @@ impl ServerState {
         {
             self.feed_cake_slices(connection, eater.slices);
         }
+        self.block_changes.context.placer_name = None;
         (result, menu)
     }
 
@@ -980,6 +985,7 @@ const LECTERN_CLASS: &str = "LecternBlock";
 /// * The other game-master blocks (structure, jigsaw and test blocks): `SUCCESS` for a player
 ///   who may use them (creative, op level 2) when the block entity is there; their screens are
 ///   client-side. Command blocks are not here: [`block_menu`] sends their data itself.
+///   client-side, opened from the block entity data the chunk and block updates carry.
 pub(crate) fn menu_outside_m7(
     world: &dyn BlockWorld,
     placer: &Placer,

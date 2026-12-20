@@ -2469,6 +2469,7 @@ impl<'a> TickScript<'a> {
     /// Reads every player until no chunk arrived for `quiet` (at most [`CHUNKS_MAX`]), then
     /// settles: the end of the chunk loading a teleport started.
     pub async fn settle_chunks(&mut self, quiet: Duration) -> Result<()> {
+        let version = self.version;
         let reads = self.players.iter_mut().map(|player| async move {
             let read = player
                 .session

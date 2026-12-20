@@ -38,6 +38,8 @@ mod portal;
 mod query;
 /// Joins held until their spawn area exists, respawns held until their chunks load (M12 SP).
 mod spawn_prep;
+/// The `set_structure_block` packet (structure blocks).
+mod structure_blocks;
 /// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
 mod world_state;
 
@@ -103,6 +105,51 @@ impl ChunkGenerator for TestGenerator {
             ];
             count
         ])
+    }
+
+    fn place_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_jar_template(
+            level, template, pos, rotation, mirror, integrity, seed, strict,
+        )
+    }
+
+    fn place_structure_template(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_structure_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
+        plank_worldgen::jar_template_size(id)
     }
 }
 

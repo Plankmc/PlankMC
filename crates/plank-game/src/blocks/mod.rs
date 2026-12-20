@@ -49,6 +49,7 @@ pub mod sculk;
 pub mod shape_update;
 pub mod shelf;
 pub mod sign;
+pub mod structure_block;
 pub mod support;
 pub mod tnt;
 pub mod weathering;

@@ -189,6 +189,10 @@ pub struct WorldContext {
     /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
     /// by the application for one use, `None` otherwise.
     pub eater: Option<crate::blocks::cake::Eater>,
+    /// The plain-text name of the player placing a block in progress, as a structure block
+    /// reads it for its `author` (`StructureBlock.setPlacedBy`'s `createdBy`): lent by the
+    /// application for one use, `None` otherwise.
+    pub placer_name: Option<String>,
     /// The crossbow's charging sound flags (M10b B34, X1 S10): fields of vanilla's shared
     /// `CrossbowItem` instance, so one pair per server, not per player.
     pub crossbow_sounds: CrossbowSoundFlags,
@@ -415,6 +419,7 @@ impl WorldContext {
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,
+            placer_name: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
             optional_success: OptionalSuccessFlags::default(),
             features: std::sync::Arc::new(features::NoFeatures),

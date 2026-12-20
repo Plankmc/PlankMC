@@ -517,6 +517,17 @@ pub trait WorldStorage: Send + Sync {
     /// persistent maps ignores it.
     fn save_maps(&self, _save: MapsSave) {}
 
+    /// Saves a structure template's file NBT under `id` (the world's `generated` folder),
+    /// synchronously, as vanilla's template manager does. Whether it was written.
+    fn save_structure_template(&self, _id: &str, _template: &plank_nbt::Compound) -> bool {
+        false
+    }
+
+    /// Loads a structure template's file NBT from the world's `generated` folder.
+    fn load_structure_template(&self, _id: &str) -> Option<plank_nbt::Compound> {
+        None
+    }
+
     /// Completes with [`IoCompletion::Flushed`] once every write pending at submission is
     /// written (or failed) and synced to disk.
     fn flush(&self, token: u64);

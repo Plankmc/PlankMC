@@ -703,8 +703,3 @@ async fn hand_items_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     Ok(())
 }
-
-/// The line with every entity label normalised (spawn order differs per server).
-fn pet_line(l: &str) -> Option<String> {
-    pet_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
-}

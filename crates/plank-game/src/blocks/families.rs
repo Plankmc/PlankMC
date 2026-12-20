@@ -1040,6 +1040,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Analog(AnalogKind::CommandBlock) => {
                 super::command_block::neighbor_changed(world, state, pos);
             }
+            _ if super::structure_block::is_structure_block(state) => {
+                super::structure_block::neighbor_changed(world, pos);
+            }
             _ => {}
         }
     }
@@ -1397,6 +1400,9 @@ impl BlockBehaviour for FamiliesBehaviour {
                             .is_some()
                     }),
                 );
+            }
+            _ if super::structure_block::is_structure_block(state) => {
+                super::structure_block::set_placed_by(world, pos);
             }
             // A placed kelp head draws its random age (`growth_plants::placement_head_age`).
             Reactor::Kelp => growth_plants::draw_head_age(world),

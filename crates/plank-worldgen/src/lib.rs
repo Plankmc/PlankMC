@@ -626,6 +626,121 @@ impl ChunkGenerator for FlatGenerator {
             level, template, pos, rotation, mirror, integrity, seed, strict,
         )
     }
+
+    fn place_structure_template(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        place_structure_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
+        jar_template_size(id)
+    }
+}
+
+/// The size of the game's own template `id` (`StructureTemplate.getSize()`), or `None` when
+/// the id names no template in the jar (a missing entry is the empty template, which the
+/// template manager does not load).
+pub fn jar_template_size(id: &str) -> Option<(i32, i32, i32)> {
+    let template = crate::structure::template::template(id).ok()?;
+    (template.palette_count() > 0).then(|| template.raw_size())
+}
+
+/// Places the game's own template `id` on a live level (`/place template`): `rotation` and
+/// `mirror` are the codes of [`ChunkGenerator::place_template`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeTemplate"
+)]
+pub fn place_jar_template(
+    level: &mut dyn PlaceLevel,
+    template: &str,
+    pos: BlockPos,
+    rotation: u8,
+    mirror: u8,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::types::{Mirror, Rotation};
+
+    let rotation = match rotation {
+        1 => Rotation::Clockwise90,
+        2 => Rotation::Clockwise180,
+        3 => Rotation::Counterclockwise90,
+        _ => Rotation::None,
+    };
+    let mirror = match mirror {
+        1 => Mirror::LeftRight,
+        2 => Mirror::FrontBack,
+        _ => Mirror::None,
+    };
+    crate::pipeline::place_template_in(
+        level, template, pos, rotation, mirror, integrity, seed, strict,
+    )
+}
+
+/// A structure block's load from a template file's NBT on a live level (`placeStructure`):
+/// `rotation` and `mirror` are the codes of [`ChunkGenerator::place_template`] (1 clockwise
+/// 90 / left-right, 2 clockwise 180 / front-back, 3 counterclockwise 90).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeStructure"
+)]
+pub fn place_structure_template(
+    level: &mut dyn PlaceLevel,
+    template_nbt: &plank_nbt::Compound,
+    pos: BlockPos,
+    rotation: u8,
+    mirror: u8,
+    ignore_entities: bool,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::types::{Mirror, Rotation};
+
+    let rotation = match rotation {
+        1 => Rotation::Clockwise90,
+        2 => Rotation::Clockwise180,
+        3 => Rotation::Counterclockwise90,
+        _ => Rotation::None,
+    };
+    let mirror = match mirror {
+        1 => Mirror::LeftRight,
+        2 => Mirror::FrontBack,
+        _ => Mirror::None,
+    };
+    crate::pipeline::place_template_nbt_in(
+        level,
+        template_nbt,
+        pos,
+        rotation,
+        mirror,
+        ignore_entities,
+        integrity,
+        seed,
+        strict,
+    )
 }
 
 /// A stand-in generator that produces air-only chunks that must never be saved.

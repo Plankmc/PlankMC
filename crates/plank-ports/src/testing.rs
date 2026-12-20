@@ -215,6 +215,7 @@ struct State {
     scripted_poi: HashMap<ChunkKey, PoiLoadResult>,
     refused_poi: HashSet<ChunkKey>,
     players: HashMap<Uuid, PlayerSave>,
+    structures: HashMap<String, plank_nbt::Compound>,
     level: Option<LevelSave>,
     failed: HashMap<ChunkKey, (ChunkSave, u64)>,
     refused: HashSet<ChunkKey>,
@@ -860,6 +861,17 @@ impl WorldStorage for MemoryStorage {
         if !state.shut_down {
             state.jobs.push_back(Job::SaveLevel(Box::new(save)));
         }
+    }
+
+    fn save_structure_template(&self, id: &str, template: &plank_nbt::Compound) -> bool {
+        self.state()
+            .structures
+            .insert(id.to_owned(), template.clone());
+        true
+    }
+
+    fn load_structure_template(&self, id: &str) -> Option<plank_nbt::Compound> {
+        self.state().structures.get(id).cloned()
     }
 
     fn flush(&self, token: u64) {

@@ -505,6 +505,34 @@ pub trait ChunkGenerator: Send + Sync {
         );
         PlaceOutcome::Failed
     }
+
+    /// A structure block's load: places the template decoded from its file NBT
+    /// (`placeStructure`), with the codes of [`Self::place_template`] and the entity
+    /// switch. The default places nothing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's placeStructure"
+    )]
+    fn place_structure_template(
+        &self,
+        _template_nbt: &plank_nbt::Compound,
+        _pos: BlockPos,
+        _rotation: u8,
+        _mirror: u8,
+        _ignore_entities: bool,
+        _integrity: f32,
+        _seed: i64,
+        _strict: bool,
+        _level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        PlaceOutcome::Failed
+    }
+
+    /// The size of the game's own template `id`, or `None` when the jar has no such
+    /// template. The default knows none.
+    fn jar_template_size(&self, _id: &str) -> Option<(i32, i32, i32)> {
+        None
+    }
 }
 
 /// What a `/place` world-generation action did.

@@ -87,6 +87,11 @@ pub(crate) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
     Ok(template)
 }
 
+/// A template decoded from a structure file's NBT (`StructureTemplate.load`).
+pub(crate) fn from_nbt(tag: &Compound) -> Template {
+    palette::decode_nbt(tag)
+}
+
 impl Template {
     fn new(
         size: (i32, i32, i32),
@@ -123,7 +128,6 @@ impl Template {
     }
 
     /// The number of palettes (0 for a missing template).
-    #[cfg(test)]
     pub(crate) fn palette_count(&self) -> usize {
         self.palettes.len()
     }

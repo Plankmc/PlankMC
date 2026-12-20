@@ -1362,6 +1362,9 @@ impl ServerState {
                 EntityEvent::CommandBlockRun { pos } => {
                     self.execute_command_block_run(pos);
                 }
+                EntityEvent::StructureBlockTrigger { pos } => {
+                    super::structure_blocks::trigger(self, pos);
+                }
                 EntityEvent::PlayerEffect { target, effect } => {
                     if let Some(connection) = self.connection_of(target) {
                         let _ = self.with_living(connection, |state, ctx| {
@@ -1879,6 +1882,7 @@ impl ServerState {
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
+                | EntityEvent::StructureBlockTrigger { .. }
             | EntityEvent::PlayerEffect { .. }
             // The drain refreshes the merchant's prices before this tracker pass.
             | EntityEvent::MerchantPrices { .. }

@@ -1267,6 +1267,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PlayerFall { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
+            | EntityEvent::StructureBlockTrigger { .. }
             | EntityEvent::MerchantPrices { .. } => {}
         }
     }
@@ -1316,6 +1317,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         // merchant's prices (it needs the game state).
         | EntityEvent::CommandBlock { .. }
         | EntityEvent::CommandBlockRun { .. }
+                | EntityEvent::StructureBlockTrigger { .. }
         | EntityEvent::MerchantPrices { .. } => false,
     }
 }

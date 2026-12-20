@@ -121,11 +121,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   and comparator signal, gated by the `command_blocks_work` rule at gamemaster level;
   opening one sends its saved fields for the client editor, the editor packets save its
   mode, conditional, automatic, command and track switch, and the command block
-  minecart runs on activator rails and takes the same editor packet); data packs are not
+  minecart runs on activator rails and takes the same editor packet); structure blocks save, load, scan and trigger by redstone behind their screen packet; data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
   arguments are relayed unsigned.
-- Ignored serverbound play packets: the gamemaster block editors (command, jigsaw,
-  structure, test and test-instance blocks), the tag queries, the packet game-rule
+- Ignored serverbound play packets: the gamemaster block editors (jigsaw,
+  test and test-instance blocks), the tag queries, the packet game-rule
   editor and a few protocol replies are dropped; each one is named with what is
   lost in the known differences ("Ignored serverbound play packets").
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
