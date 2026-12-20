@@ -2168,7 +2168,7 @@ pub(crate) fn place_template_nbt_in(
         processor_integrity,
         seed,
         strict,
-        true,
+        false,
     )
 }
 
@@ -2205,7 +2205,7 @@ pub(crate) fn place_jar_template_block_in(
         processor_integrity,
         seed,
         strict,
-        true,
+        false,
     )
 }
 

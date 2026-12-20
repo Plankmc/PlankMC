@@ -23,6 +23,7 @@ struct TestPlace {
     random: LegacyRandom,
     writes: usize,
     flat_chunks: bool,
+    missing: Vec<ChunkPos>,
 }
 
 impl TestPlace {
@@ -33,6 +34,7 @@ impl TestPlace {
             random: LegacyRandom::new(0),
             writes: 0,
             flat_chunks: false,
+            missing: Vec::new(),
         }
     }
 
@@ -56,6 +58,9 @@ impl TestPlace {
 
 impl PlaceLevel for TestPlace {
     fn chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
+        if self.missing.contains(&pos) {
+            return None;
+        }
         let dimension = dimension_type("minecraft:overworld")?;
         if self.flat_chunks {
             use plank_ports::ChunkGenerator as _;
@@ -203,6 +208,79 @@ fn a_large_template_places_past_the_origin_neighbours() {
             "the wall is cut off before x={x}"
         );
     }
+}
+
+/// A structure block's load has no loaded-chunk precheck (that check is the command's
+/// only): a one-block template on the last block of a loaded chunk places even though
+/// the next chunk is not loaded, while `/place template` of the same corner refuses.
+#[test]
+fn structure_block_loads_skip_the_loaded_chunk_precheck() {
+    use plank_nbt::Tag;
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+    let one_block = Compound::new()
+        .with("size", ints([1, 1, 1]))
+        .with(
+            "palette",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:stone"),
+            )]),
+        )
+        .with(
+            "blocks",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("pos", ints([0, 0, 0]))
+                    .with("state", 0),
+            )]),
+        )
+        .with("entities", Tag::List(Vec::new()))
+        .with("DataVersion", 5023);
+    let pos = BlockPos::new(15, 64, 0);
+
+    let mut level = TestPlace::new();
+    level.missing.push(ChunkPos::new(1, 0));
+    let placed = plank_worldgen::place_structure_template(
+        &mut level, &one_block, pos, 0, 0, false, 1.0, 0, false,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    assert_eq!(
+        level.world.state(pos),
+        plank_data::blocks::default_state("minecraft:stone").unwrap()
+    );
+
+    // The jar-template block load skips the check too.
+    let generator = generator();
+    let mut level = TestPlace::new();
+    level.missing.push(ChunkPos::new(1, 0));
+    let placed = generator.place_jar_template(
+        "minecraft:igloo/bottom",
+        pos,
+        0,
+        0,
+        false,
+        1.0,
+        0,
+        false,
+        &mut level,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    assert!(level.writes > 0);
+
+    // The command path keeps its precheck.
+    let mut level = TestPlace::new();
+    level.missing.push(ChunkPos::new(1, 0));
+    let placed = generator.place_template(
+        "minecraft:igloo/bottom",
+        pos,
+        0,
+        0,
+        1.0,
+        0,
+        false,
+        &mut level,
+    );
+    assert_eq!(placed, PlaceOutcome::NotLoaded);
 }
 
 #[test]
