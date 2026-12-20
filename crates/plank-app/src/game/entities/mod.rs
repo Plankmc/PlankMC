@@ -1280,8 +1280,13 @@ impl ServerState {
                     silent,
                 } => self.port_death(target, &source, silent),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
-                EntityEvent::CommandBlock { id, command } => {
-                    self.run_command_block(id, &command);
+                EntityEvent::CommandBlock {
+                    id,
+                    command,
+                    pos,
+                    rot,
+                } => {
+                    self.run_command_block(id, &command, pos, rot);
                 }
                 EntityEvent::CommandBlockRun { pos } => {
                     self.execute_command_block_run(pos);
@@ -1329,15 +1334,19 @@ impl ServerState {
     /// back; the `command_blocks_work` rule gates it. The source level is the level the
     /// game works on, the cart's own (`createCommandSourceStack` hands it the cart's
     /// level).
-    fn run_command_block(&mut self, id: i32, command: &str) {
+    fn run_command_block(
+        &mut self,
+        id: i32,
+        command: &str,
+        pos: plank_types::Vec3,
+        rot: (f32, f32),
+    ) {
         if !self.game_rule_bool("command_blocks_work") {
             return;
         }
         let Some(entity) = self.block_changes.context.entities.get(id) else {
             return;
         };
-        let pos = entity.base.pos;
-        let rot = (entity.base.pitch, entity.base.yaw);
         // The source name is the cart's display name (`FOR_ENTITY`): its custom name,
         // else the translatable type description.
         let type_name = type_info(entity.base.type_id).map_or("", |info| info.name);

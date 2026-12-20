@@ -813,6 +813,8 @@ fn a_command_minecart_runs_its_queued_command() {
             .push(EntityEvent::CommandBlock {
                 id: cart,
                 command: command.to_owned(),
+                pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
+                rot: (0.0, 0.0),
             });
         state.drain_entity_events();
     };
@@ -835,6 +837,55 @@ fn a_command_minecart_runs_its_queued_command() {
         &format!("setblock {} {} {} stone", other.x, other.y, other.z),
     );
     assert_eq!(state.level_blocks().state(other), 0);
+}
+
+/// A moving cart's command runs with the rotation it had at activation, not the one the
+/// rest of its tick leaves it with: activation queues the run mid-tick, before the
+/// minecart tick updates yaw, and vanilla reads the rotation inline there. The queued
+/// run is drained after the yaw below changes to south; the caret command must still
+/// place its block forwards of the activation heading (west).
+#[test]
+fn a_cart_command_keeps_its_activation_rotation() {
+    use plank_game::entity::vehicle::command_minecart;
+    use plank_game::world::BlockWorld as _;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let cart = state
+        .summon_entity(
+            "minecraft:command_block_minecart",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    {
+        let mut world = state.level_blocks();
+        command_minecart::set_command(&mut world, cart, "setblock ^ ^ ^1 minecraft:stone");
+        let entity = world.context().entities.get_mut(cart).unwrap();
+        entity.base.yaw = 90.0; // facing west
+        entity.base.pitch = 0.0;
+        entity.base.tick_count = command_minecart::ACTIVATION_DELAY;
+        command_minecart::activate(&mut world, cart, true);
+    }
+    // The rest of the cart's tick turns it south before the queued run drains.
+    state
+        .block_changes
+        .context
+        .entities
+        .get_mut(cart)
+        .unwrap()
+        .base
+        .yaw = 0.0;
+    state.drain_entity_events();
+    assert_eq!(
+        state_at(&mut state, BlockPos::new(-1, -60, 0)),
+        stone_state(),
+        "forwards of the activation heading (west)"
+    );
+    assert_eq!(
+        state_at(&mut state, BlockPos::new(0, -60, 1)),
+        0,
+        "not forwards of the post-tick heading (south)"
+    );
 }
 
 /// `handleSetCommandMinecart`: a creative operator edits the cart through the packet
@@ -1202,6 +1253,8 @@ fn a_saved_leading_slash_runs_in_block_and_cart() {
         .push(EntityEvent::CommandBlock {
             id: cart,
             command: "/setblock 4 -60 4 minecraft:stone".to_owned(),
+            pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
+            rot: (0.0, 0.0),
         });
     state.drain_entity_events();
     assert_eq!(

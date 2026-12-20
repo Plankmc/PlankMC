@@ -304,11 +304,17 @@ pub enum EntityEvent {
     },
     /// M11d MH: a command block entity (a minecart) runs `command`. The dispatcher lives in
     /// the application, so the domain queues the request and the drain parses and runs it.
+    /// `pos` and `rot` are the cart's at activation: vanilla runs the command inline there,
+    /// before the rest of the cart's tick moves it and turns it.
     CommandBlock {
         /// The entity id.
         id: i32,
         /// The command, without its leading slash.
         command: String,
+        /// The cart's position at activation.
+        pos: Vec3,
+        /// The cart's `(pitch, yaw)` at activation.
+        rot: (f32, f32),
     },
     /// A command block's scheduled tick decided to execute it (and its chain): the
     /// application performs the command at `pos` and walks the chain from there.
