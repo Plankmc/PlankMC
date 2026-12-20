@@ -280,6 +280,25 @@ impl RuleTest {
             Self::Not(rule) => !rule.matches(state, y),
         }
     }
+
+    /// [`RuleTest::matches`] with the block index of the state already resolved
+    /// by the caller: the index is a pure function of the state, so a candidate
+    /// block tested against several targets (or a compound rule with several
+    /// leaves) resolves it once instead of per leaf.
+    fn matches_with_index(&self, block_index: Option<usize>, y: i32) -> bool {
+        match self {
+            Self::Block(target) => block_index == *target,
+            Self::Tag(tag) => block_index.is_some_and(|block| tag.matches(block)),
+            Self::Height { min, max } => (*min..=*max).contains(&y),
+            Self::Any(rules) => rules
+                .iter()
+                .any(|rule| rule.matches_with_index(block_index, y)),
+            Self::All(rules) => rules
+                .iter()
+                .all(|rule| rule.matches_with_index(block_index, y)),
+            Self::Not(rule) => !rule.matches_with_index(block_index, y),
+        }
+    }
 }
 
 fn integer(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32, FeatureError> {
@@ -408,7 +427,8 @@ fn do_place_ore(
     let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
     // Reused across ore features: the visited-position bitset, the vein data and the
     // per-axis normalized offsets.
-    let (mut tested, mut data, mut axis, column_min_y, column_max_y) = region.take_ore_scratch();
+    let (mut tested, mut data, mut axis, column_min_y, column_max_y, column_states) =
+        region.take_ore_scratch();
     tested.clear();
     tested.resize(tested_len.div_ceil(64), 0);
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
@@ -550,7 +570,14 @@ fn do_place_ore(
         }
         index += 1;
     }
-    region.restore_ore_scratch(tested, data, axis, column_min_y, column_max_y);
+    region.restore_ore_scratch(
+        tested,
+        data,
+        axis,
+        column_min_y,
+        column_max_y,
+        column_states,
+    );
     placed > 0
 }
 
@@ -581,7 +608,8 @@ fn do_place_ore_26_4(
 ) -> bool {
     let sine = Sine::current();
     let mut placed = 0;
-    let (tested, mut data, axis, mut column_min_y, mut column_max_y) = region.take_ore_scratch();
+    let (tested, mut data, mut axis, mut column_min_y, mut column_max_y, mut column_states) =
+        region.take_ore_scratch();
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
     let mut max_radius = 0.0_f64;
     let mut index = 0;
@@ -659,6 +687,15 @@ fn do_place_ore_26_4(
             touched_max_x = touched_max_x.max(x_max - x_start);
             touched_min_z = touched_min_z.min(z_min - z_start);
             touched_max_z = touched_max_z.max(z_max - z_start);
+            // dz*dz depends on z and the centre only, so it is the same f64 value
+            // for every x: compute it once per sphere instead of per (x, z).
+            let z_count = usize::try_from(z_max - z_min + 1).unwrap_or(0);
+            axis.clear();
+            axis.resize(z_count, 0.0);
+            for (slot, z) in (z_min..=z_max).enumerate() {
+                let dz = f64::from(z) + 0.5 - center_z;
+                axis[slot] = dz * dz;
+            }
             let mut x = x_min;
             while x <= x_max {
                 let dx = f64::from(x) + 0.5 - center_x;
@@ -666,9 +703,9 @@ fn do_place_ore_26_4(
                 if remaining_after_x > 0.0 {
                     let row_offset = (x - x_start) * size_xz - z_start;
                     let mut z = z_min;
+                    let mut z_slot = 0usize;
                     while z <= z_max {
-                        let dz = f64::from(z) + 0.5 - center_z;
-                        let remaining = remaining_after_x - dz * dz;
+                        let remaining = remaining_after_x - axis[z_slot];
                         if remaining > 0.0 {
                             let half_span = remaining.sqrt();
                             let y_low =
@@ -682,6 +719,7 @@ fn do_place_ore_26_4(
                             }
                         }
                         z += 1;
+                        z_slot += 1;
                     }
                 }
                 x += 1;
@@ -701,13 +739,21 @@ fn do_place_ore_26_4(
                 let y_max = column_max_y[column];
                 let z = z_start + grid_z;
                 let writable = region.can_write(BlockPos::new(x, y_min, z));
-                let mut y = y_min;
-                while y <= y_max {
-                    let pos = BlockPos::new(x, y, z);
-                    if writable {
-                        let state = region.block(pos);
+                if writable {
+                    // One chunk lookup for the whole column instead of one per
+                    // block. Each position is written at most once here, at its
+                    // own turn, so its snapshot state is the state a fresh read
+                    // at that turn would give; neighbour (air-exposure) reads
+                    // still go through `region.block` and see the writes.
+                    region.fill_column_states(x, z, y_min, y_max, &mut column_states);
+                    let mut y = y_min;
+                    while y <= y_max {
+                        let pos = BlockPos::new(x, y, z);
+                        let slot = usize::try_from(y - y_min).unwrap_or(0);
+                        let state = column_states[slot];
+                        let block_index = plank_data::blocks::block_index(state);
                         for target in &config.targets {
-                            if target.target.matches(state, y) {
+                            if target.target.matches_with_index(block_index, y) {
                                 if air_exposure_allows(config, region, random, pos) {
                                     region.set_block_in_section(pos, target.state);
                                     placed += 1;
@@ -715,15 +761,22 @@ fn do_place_ore_26_4(
                                 break;
                             }
                         }
+                        y += 1;
                     }
-                    y += 1;
                 }
             }
             grid_z += 1;
         }
         grid_x += 1;
     }
-    region.restore_ore_scratch(tested, data, axis, column_min_y, column_max_y);
+    region.restore_ore_scratch(
+        tested,
+        data,
+        axis,
+        column_min_y,
+        column_max_y,
+        column_states,
+    );
     placed > 0
 }
 
@@ -778,8 +831,9 @@ fn replacement(
     state: u16,
     pos: BlockPos,
 ) -> Option<u16> {
+    let block_index = plank_data::blocks::block_index(state);
     for target in &config.targets {
-        if !target.target.matches(state, pos.y) {
+        if !target.target.matches_with_index(block_index, pos.y) {
             continue;
         }
         let skip_air_check = if config.discard_chance_on_air_exposure <= 0.0 {

@@ -157,6 +157,7 @@ pub struct FeatureLevel<'a> {
     ore_axis: Vec<f64>,
     ore_column_min_y: Vec<i32>,
     ore_column_max_y: Vec<i32>,
+    ore_column_states: Vec<u16>,
     /// Reused scratch of placed-feature placement: the depth-first stack and its output.
     placement_stack: Vec<(BlockPos, usize)>,
     placement_produced: Vec<BlockPos>,
@@ -252,6 +253,7 @@ impl<'a> FeatureLevel<'a> {
             ore_axis: Vec::new(),
             ore_column_min_y: Vec::new(),
             ore_column_max_y: Vec::new(),
+            ore_column_states: Vec::new(),
             placement_stack: Vec::new(),
             placement_produced: Vec::new(),
             last_biome: std::cell::Cell::new(None),
@@ -263,13 +265,14 @@ impl<'a> FeatureLevel<'a> {
     /// the per-column covered Y ranges.
     pub(crate) fn take_ore_scratch(
         &mut self,
-    ) -> (Vec<u64>, Vec<f64>, Vec<f64>, Vec<i32>, Vec<i32>) {
+    ) -> (Vec<u64>, Vec<f64>, Vec<f64>, Vec<i32>, Vec<i32>, Vec<u16>) {
         (
             std::mem::take(&mut self.ore_tested),
             std::mem::take(&mut self.ore_data),
             std::mem::take(&mut self.ore_axis),
             std::mem::take(&mut self.ore_column_min_y),
             std::mem::take(&mut self.ore_column_max_y),
+            std::mem::take(&mut self.ore_column_states),
         )
     }
 
@@ -281,12 +284,14 @@ impl<'a> FeatureLevel<'a> {
         axis: Vec<f64>,
         column_min_y: Vec<i32>,
         column_max_y: Vec<i32>,
+        column_states: Vec<u16>,
     ) {
         self.ore_tested = tested;
         self.ore_data = data;
         self.ore_axis = axis;
         self.ore_column_min_y = column_min_y;
         self.ore_column_max_y = column_max_y;
+        self.ore_column_states = column_states;
     }
 
     /// Takes the placed-feature scratch buffers ([`FeatureLevel::restore_placement_scratch`]
@@ -526,6 +531,72 @@ impl<'a> FeatureLevel<'a> {
                 usize::try_from(pos.z & 15).unwrap_or(0),
             ),
             None => air(),
+        }
+    }
+
+    /// Fills `out` with the states of column `(x, z)` from `y_min` to `y_max`
+    /// inclusive (bottom first), each exactly as [`FeatureLevel::block`] would
+    /// answer at this moment, but with the chunk looked up once for the whole
+    /// column. Callers that write into the column while consuming the snapshot
+    /// may only use each entry for its own position before writing it: the
+    /// snapshot predates those writes. (Ore placement writes each covered
+    /// position once, in increasing Y, and reads neighbours fresh through
+    /// [`FeatureLevel::block`], so every snapshot entry is still the state a
+    /// fresh read would give at its turn.)
+    pub(crate) fn fill_column_states(
+        &self,
+        x: i32,
+        z: i32,
+        y_min: i32,
+        y_max: i32,
+        out: &mut Vec<u16>,
+    ) {
+        out.clear();
+        if y_max < y_min {
+            return;
+        }
+        let count = usize::try_from(y_max - y_min + 1).unwrap_or(0);
+        out.resize(count, 0);
+        let Some(proto) = self.proto(ChunkPos::new(x >> 4, z >> 4)) else {
+            for slot in 0..count {
+                let y = y_min + i32::try_from(slot).unwrap_or(0);
+                if self.is_outside_build_height(y) {
+                    out[slot] = void_air();
+                }
+            }
+            return;
+        };
+        let chunk = &proto.chunk;
+        let local_x = usize::try_from(x & 15).unwrap_or(0);
+        let local_z = usize::try_from(z & 15).unwrap_or(0);
+        if chunk.has_debug_blocks() {
+            for slot in 0..count {
+                let y = y_min + i32::try_from(slot).unwrap_or(0);
+                out[slot] = if self.is_outside_build_height(y) {
+                    void_air()
+                } else {
+                    chunk.block(local_x, y, local_z)
+                };
+            }
+            return;
+        }
+        let chunk_min_y = chunk.min_y();
+        let chunk_height = i32::try_from(chunk.height()).unwrap_or(0);
+        let sections = chunk.sections();
+        for slot in 0..count {
+            let y = y_min + i32::try_from(slot).unwrap_or(0);
+            out[slot] = if self.is_outside_build_height(y) {
+                void_air()
+            } else {
+                let offset = y - chunk_min_y;
+                if offset < 0 || offset >= chunk_height {
+                    0
+                } else {
+                    let section_index = usize::try_from(offset >> 4).unwrap_or(0);
+                    let local_y = usize::try_from(offset & 15).unwrap_or(0);
+                    sections[section_index].block(local_x, local_y, local_z)
+                }
+            };
         }
     }
 
