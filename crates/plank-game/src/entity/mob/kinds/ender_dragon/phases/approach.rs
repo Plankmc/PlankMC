@@ -41,20 +41,13 @@ impl ApproachPhase {
     /// `findNewTarget`.
     fn find_new_target(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
         if self.path.as_ref().is_none_or(DragonPath::is_done) {
-            let current = cx.find_closest_node();
-            let egg = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
-            let target = if let Some((_, player)) = nearest_player_to(cx, egg) {
-                let aim = normalize(Vec3::new(player.x, 0.0, player.z));
-                #[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
-                cx.find_closest_node_at(-aim.x * 40.0, 105.0, -aim.z * 40.0)
-            } else {
-                #[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
-                cx.find_closest_node_at(40.0, f64::from(egg.1), 0.0)
-            };
-            let final_node = DragonNode::new(egg.0, egg.1, egg.2);
-            self.path = cx.find_path(current, target, Some(final_node));
-            if let Some(path) = &mut self.path {
-                path.advance();
+            let origin_slot = cx.find_closest_node();
+            let podium_top = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
+            let circle_slot = approach_circle_slot(cx, podium_top);
+            let endpoint = DragonNode::new(podium_top.0, podium_top.1, podium_top.2);
+            self.path = cx.find_path(origin_slot, circle_slot, Some(endpoint));
+            if let Some(flown) = &mut self.path {
+                flown.advance();
             }
         }
         self.navigate(cx);
@@ -87,5 +80,18 @@ impl ApproachPhase {
             f64::from(y),
             f64::from(current.2),
         ));
+    }
+}
+
+/// The circle slot the approach first heads for: opposite the nearest player to the
+/// podium, scaled out to the inner ring's height, or the plain east point of that
+/// ring when nobody is near the podium.
+#[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
+fn approach_circle_slot(cx: &PhaseCx<'_>, podium_top: (i32, i32, i32)) -> usize {
+    if let Some((_, closest_player)) = nearest_player_to(cx, podium_top) {
+        let aim = normalize(Vec3::new(closest_player.x, 0.0, closest_player.z));
+        cx.find_closest_node_at(-aim.x * 40.0, 105.0, -aim.z * 40.0)
+    } else {
+        cx.find_closest_node_at(40.0, f64::from(podium_top.1), 0.0)
     }
 }
