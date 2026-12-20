@@ -125,24 +125,6 @@ impl Trace {
     }
 }
 
-/// The reusable scratch buffers of ore placement (see
-/// [`FeatureLevel::take_ore_scratch`]).
-pub(crate) struct OreScratch {
-    /// Visited-position bitset words (26.3 placement).
-    pub(crate) tested: Vec<u64>,
-    /// Vein sphere centres and radii.
-    pub(crate) data: Vec<f64>,
-    /// Per-axis squared offsets (26.3) / per-Z squared offsets (26.4).
-    pub(crate) axis: Vec<f64>,
-    /// 26.4 per-column covered Y ranges.
-    pub(crate) column_min_y: Vec<i32>,
-    pub(crate) column_max_y: Vec<i32>,
-    /// 26.4 candidate states of one column.
-    pub(crate) column_states: Vec<u16>,
-    /// 26.4 deferred writes of one column (`(y, state)`).
-    pub(crate) column_writes: Vec<(i32, u16)>,
-}
-
 /// The level features see (vanilla `WorldGenRegion` during the features step).
 pub struct FeatureLevel<'a> {
     chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
@@ -168,15 +150,10 @@ pub struct FeatureLevel<'a> {
     /// The live level's facts (difficulty, clocks, moon) the region delegates to.
     facts: plank_ports::GenerationFacts,
     /// Reused scratch of ore placement: the visited-position bitset (words), the vein
-    /// data, the per-axis normalized offsets and the 26.4 per-column covered Y ranges,
-    /// so each ore feature allocates nothing.
+    /// data and the per-axis normalized offsets, so each ore feature allocates nothing.
     ore_tested: Vec<u64>,
     ore_data: Vec<f64>,
     ore_axis: Vec<f64>,
-    ore_column_min_y: Vec<i32>,
-    ore_column_max_y: Vec<i32>,
-    ore_column_states: Vec<u16>,
-    ore_column_writes: Vec<(i32, u16)>,
     /// Reused scratch of placed-feature placement: the depth-first stack and its output.
     placement_stack: Vec<(BlockPos, usize)>,
     placement_produced: Vec<BlockPos>,
@@ -270,10 +247,6 @@ impl<'a> FeatureLevel<'a> {
             ore_tested: Vec::new(),
             ore_data: Vec::new(),
             ore_axis: Vec::new(),
-            ore_column_min_y: Vec::new(),
-            ore_column_max_y: Vec::new(),
-            ore_column_states: Vec::new(),
-            ore_column_writes: Vec::new(),
             placement_stack: Vec::new(),
             placement_produced: Vec::new(),
             last_biome: std::cell::Cell::new(None),
@@ -281,38 +254,20 @@ impl<'a> FeatureLevel<'a> {
     }
 
     /// Takes the ore-placement scratch buffers ([`FeatureLevel::restore_ore_scratch`] puts
-    /// them back): the visited-position bitset, the vein data, the per-axis offsets,
-    /// the per-column covered Y ranges, column states and deferred column writes.
-    pub(crate) fn take_ore_scratch(&mut self) -> OreScratch {
-        OreScratch {
-            tested: std::mem::take(&mut self.ore_tested),
-            data: std::mem::take(&mut self.ore_data),
-            axis: std::mem::take(&mut self.ore_axis),
-            column_min_y: std::mem::take(&mut self.ore_column_min_y),
-            column_max_y: std::mem::take(&mut self.ore_column_max_y),
-            column_states: std::mem::take(&mut self.ore_column_states),
-            column_writes: std::mem::take(&mut self.ore_column_writes),
-        }
+    /// them back): the visited-position bitset, the vein data and the per-axis offsets.
+    pub(crate) fn take_ore_scratch(&mut self) -> (Vec<u64>, Vec<f64>, Vec<f64>) {
+        (
+            std::mem::take(&mut self.ore_tested),
+            std::mem::take(&mut self.ore_data),
+            std::mem::take(&mut self.ore_axis),
+        )
     }
 
     /// Puts the ore-placement scratch buffers back.
-    pub(crate) fn restore_ore_scratch(&mut self, scratch: OreScratch) {
-        let OreScratch {
-            tested,
-            data,
-            axis,
-            column_min_y,
-            column_max_y,
-            column_states,
-            column_writes,
-        } = scratch;
+    pub(crate) fn restore_ore_scratch(&mut self, tested: Vec<u64>, data: Vec<f64>, axis: Vec<f64>) {
         self.ore_tested = tested;
         self.ore_data = data;
         self.ore_axis = axis;
-        self.ore_column_min_y = column_min_y;
-        self.ore_column_max_y = column_max_y;
-        self.ore_column_states = column_states;
-        self.ore_column_writes = column_writes;
     }
 
     /// Takes the placed-feature scratch buffers ([`FeatureLevel::restore_placement_scratch`]
@@ -555,99 +510,6 @@ impl<'a> FeatureLevel<'a> {
         }
     }
 
-    /// Fills `out` with the states of column `(x, z)` from `y_min` to `y_max`
-    /// inclusive (bottom first), each exactly as [`FeatureLevel::block`] would
-    /// answer at this moment, but with the chunk looked up once for the whole
-    /// column. Callers that write into the column while consuming the snapshot
-    /// may only use each entry for its own position before writing it: the
-    /// snapshot predates those writes. (Ore placement writes each covered
-    /// position once, in increasing Y, and reads neighbours fresh through
-    /// [`FeatureLevel::block`], so every snapshot entry is still the state a
-    /// fresh read would give at its turn.)
-    pub(crate) fn fill_column_states(
-        &self,
-        x: i32,
-        z: i32,
-        y_min: i32,
-        y_max: i32,
-        out: &mut Vec<u16>,
-    ) {
-        out.clear();
-        if y_max < y_min {
-            return;
-        }
-        let count = usize::try_from(y_max - y_min + 1).unwrap_or(0);
-        out.resize(count, 0);
-        let Some(proto) = self.proto(ChunkPos::new(x >> 4, z >> 4)) else {
-            for slot in 0..count {
-                let y = y_min + i32::try_from(slot).unwrap_or(0);
-                if self.is_outside_build_height(y) {
-                    out[slot] = void_air();
-                }
-            }
-            return;
-        };
-        let chunk = &proto.chunk;
-        let local_x = usize::try_from(x & 15).unwrap_or(0);
-        let local_z = usize::try_from(z & 15).unwrap_or(0);
-        if chunk.has_debug_blocks() {
-            for slot in 0..count {
-                let y = y_min + i32::try_from(slot).unwrap_or(0);
-                out[slot] = if self.is_outside_build_height(y) {
-                    void_air()
-                } else {
-                    chunk.block(local_x, y, local_z)
-                };
-            }
-            return;
-        }
-        let chunk_min_y = chunk.min_y();
-        let chunk_height = i32::try_from(chunk.height()).unwrap_or(0);
-        let sections = chunk.sections();
-        let level_top = self.min_y + self.height - 1;
-        let mut y = y_min;
-        while y <= y_max {
-            if self.is_outside_build_height(y) {
-                out[usize::try_from(y - y_min).unwrap_or(0)] = void_air();
-                y += 1;
-                continue;
-            }
-            let offset = y - chunk_min_y;
-            if offset < 0 || offset >= chunk_height {
-                // Outside this chunk's own range `block` answers air, which the
-                // resize above already left here.
-                y += 1;
-                continue;
-            }
-            let section_index = usize::try_from(offset >> 4).unwrap_or(0);
-            let section_end = (chunk_min_y
-                .saturating_add(i32::try_from(section_index).unwrap_or(0).saturating_mul(16))
-                .saturating_add(15))
-            .min(y_max)
-            .min(level_top);
-            let start = usize::try_from(y - y_min).unwrap_or(0);
-            let span = usize::try_from(section_end - y + 1).unwrap_or(0);
-            match sections[section_index].blocks().palette() {
-                // A single-valued section holds that state in every cell, so the
-                // whole segment is one fill instead of a storage read per block.
-                plank_world::Palette::Single(value) => {
-                    let value = u16::try_from(*value).unwrap_or_default();
-                    out[start..start + span].fill(value);
-                }
-                _ => {
-                    for step in 0..span {
-                        let local_y =
-                            usize::try_from((offset & 15) + i32::try_from(step).unwrap_or(0))
-                                .unwrap_or(0);
-                        out[start + step] =
-                            sections[section_index].block(local_x, local_y, local_z);
-                    }
-                }
-            }
-            y = section_end + 1;
-        }
-    }
-
     /// `isEmptyBlock`: the state at `pos` is air.
     pub fn is_empty(&self, pos: BlockPos) -> bool {
         blocks::is_air(self.block(pos))
@@ -744,52 +606,6 @@ impl<'a> FeatureLevel<'a> {
                     state,
                 );
             }
-        }
-    }
-
-    /// Applies deferred `(y, state)` writes of one column `(x, z)` in order,
-    /// exactly as [`FeatureLevel::set_block_in_section`] on each, but with the
-    /// chunk looked up once and each section resolved once per run of writes
-    /// into it. Writes are distinct positions in increasing Y (ore placement),
-    /// so grouping consecutive same-section writes changes nothing observable.
-    pub(crate) fn write_column_blocks(&mut self, x: i32, z: i32, writes: &[(i32, u16)]) {
-        if writes.is_empty() {
-            return;
-        }
-        let level_min_y = self.min_y;
-        let level_top = self.min_y + self.height;
-        let Some(proto) = self.chunks.get_mut(&ChunkPos::new(x >> 4, z >> 4)) else {
-            return;
-        };
-        let chunk = &mut proto.chunk;
-        let local_x = usize::try_from(x & 15).unwrap_or(0);
-        let local_z = usize::try_from(z & 15).unwrap_or(0);
-        let mut start = 0;
-        while start < writes.len() {
-            let (y, _) = writes[start];
-            if y < level_min_y || y >= level_top {
-                start += 1;
-                continue;
-            }
-            let index = usize::try_from((y - chunk.min_y()) >> 4).unwrap_or(0);
-            let mut end = start + 1;
-            while end < writes.len() {
-                let (next_y, _) = writes[end];
-                if next_y < level_min_y
-                    || next_y >= level_top
-                    || usize::try_from((next_y - chunk.min_y()) >> 4).unwrap_or(0) != index
-                {
-                    break;
-                }
-                end += 1;
-            }
-            if let Some(section) = chunk.section_mut(index) {
-                for &(write_y, state) in &writes[start..end] {
-                    let local_y = usize::try_from(write_y & 15).unwrap_or(0);
-                    section.set_block(local_x, local_y, local_z, state);
-                }
-            }
-            start = end;
         }
     }
 
