@@ -736,18 +736,27 @@ impl Viewer {
         }
     }
 
-    fn mark_colors_dirty(&mut self, x: i32, y: i32) {
-        if self.dirty_data {
-            self.min_x = self.min_x.min(x);
-            self.min_y = self.min_y.min(y);
-            self.max_x = self.max_x.max(x);
-            self.max_y = self.max_y.max(y);
-        } else {
+    fn mark_colors_dirty(&mut self, column: i32, row: i32) {
+        // A clean rectangle starts at the point, then every point grows it to include
+        // itself; the four bounds are independent, so their order cannot be seen.
+        if !self.dirty_data {
             self.dirty_data = true;
-            self.min_x = x;
-            self.min_y = y;
-            self.max_x = x;
-            self.max_y = y;
+            self.min_x = column;
+            self.min_y = row;
+            self.max_x = column;
+            self.max_y = row;
+        }
+        if column < self.min_x {
+            self.min_x = column;
+        }
+        if row < self.min_y {
+            self.min_y = row;
+        }
+        if column > self.max_x {
+            self.max_x = column;
+        }
+        if row > self.max_y {
+            self.max_y = row;
         }
     }
 }
