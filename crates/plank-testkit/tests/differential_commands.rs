@@ -2744,10 +2744,12 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
         paper: Expect::Has("set_passengers other []"),
-        plank: Expect::Is("-"),
-        why: "Plank sends no signal packet to Bravo for the sneak dismount in \
-              this row's window; Paper sends the passenger update and a \
-              waypoint track",
+        plank: Expect::Has("waypoint Update"),
+        why: "both servers relay Bravo's waypoint for the dismount in this \
+              row's window (vanilla relays on every setPosRaw, and Plank now \
+              relays server-side player movement too); Paper additionally \
+              sends the intermediate set_passengers and a waypoint track, \
+              Plank only the update",
     },
     Known {
         label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha",
