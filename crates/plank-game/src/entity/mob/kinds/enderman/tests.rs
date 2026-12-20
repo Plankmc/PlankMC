@@ -486,3 +486,211 @@ fn a_carried_block_drops_as_if_silk_touched() {
     let names: Vec<&str> = items.iter().map(|stack| stack.item().name()).collect();
     assert_eq!(names, vec!["minecraft:grass_block"]);
 }
+
+#[test]
+fn teleport_towards_draws_stay_pinned() {
+    // The direction is normalised before any draw; the destination draws land in
+    // double, int, double order around it.
+    let mut world = MemoryWorld::new();
+    floor(&mut world, 40);
+    let id = world.add_mob("minecraft:enderman", AT);
+    let height = with_cx(&mut world, id, |cx| f64::from(cx.base().height));
+    let target = LivingFacts {
+        entity: EntityRef::Player(PLAYER),
+        type_id: crate::entity::types::type_id("minecraft:player").expect("player type"),
+        pos: Vec3::new(20.5, 64.0, 0.5),
+        eye_pos: Vec3::new(20.5, 65.62, 0.5),
+        bounding_box: plank_data::shapes::Aabb::default(),
+        alive: true,
+        spectator: false,
+        creative: false,
+        invulnerable: false,
+        is_player: true,
+        baby: false,
+        in_water: false,
+        sprinting: false,
+        invisible: false,
+        silent: false,
+        sneaking: false,
+        head: plank_items::ItemId::AIR,
+        hands: [plank_items::ItemId::AIR; 2],
+        in_love: false,
+        last_hurt_by: None,
+    };
+    let mut tested = 0;
+    for seed in [42_i64, -7, 2024, 7, 99, 12_345, 555, 31_337] {
+        let mut expect = JavaRandom::new(seed).with_float_double();
+        let dir = normalize(Vec3::new(
+            AT.x - target.pos.x,
+            AT.y + height * 0.5 - target.eye_pos.y,
+            AT.z - target.pos.z,
+        ));
+        let x = AT.x + (expect.next_double() - 0.5) * 8.0 - dir.x * 16.0;
+        let y = AT.y + f64::from(expect.next_int(16) - 8) - dir.y * 16.0;
+        let z = AT.z + (expect.next_double() - 0.5) * 8.0 - dir.z * 16.0;
+        // A candidate below the floor top is refused by the downward landing scan.
+        if y < 65.0 {
+            continue;
+        }
+        world.context().entities.get_mut(id).unwrap().base.pos = AT;
+        world.seed_randoms(seed, 1, 2);
+        assert!(
+            with_cx(&mut world, id, |cx| teleport_towards(cx, None, &target)),
+            "seed {seed}"
+        );
+        let pos = world.context_ref().entities.get(id).unwrap().base.pos;
+        // The x/z carry the draws exactly; the landing scan keeps the candidate's
+        // fractional height above the floor.
+        assert_eq!((pos.x, pos.z), (x, z), "seed {seed}");
+        assert!((64.0..65.0).contains(&pos.y), "seed {seed}: {pos:?}");
+        tested += 1;
+        if tested == 3 {
+            break;
+        }
+    }
+    assert_eq!(tested, 3);
+}
+
+#[test]
+fn daylight_escape_roll_and_guards_stay_pinned() {
+    let setup = || {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, 40);
+        world.light_all();
+        let id = world.add_mob("minecraft:enderman", AT);
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .tick_count = 1000;
+        world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(0.5, 64.0, 10.5)));
+        mob_mut(&mut world, id).mob.target = Some(EntityRef::Player(PLAYER));
+        (world, id)
+    };
+    let (mut world, id) = setup();
+    let light = with_cx(&mut world, id, |cx| light_value(cx));
+    assert!(light > 0.5, "bright enough: {light}");
+    let threshold = (light - 0.4) * 2.0;
+    let (mut win, mut lose) = (None, None);
+    for seed in 0..100_000_i64 {
+        let roll = JavaRandom::new(seed).with_float_double().next_float() * 30.0;
+        if roll < threshold {
+            win.get_or_insert(seed);
+        } else {
+            lose.get_or_insert(seed);
+        }
+        if win.is_some() && lose.is_some() {
+            break;
+        }
+    }
+    let win = win.expect("a winning roll");
+    let lose = lose.expect("a losing roll");
+    world.seed_randoms(win, 1, 2);
+    with_ai(&mut world, id, custom_server_ai_step);
+    assert_eq!(
+        mob(&world, id).mob.target,
+        None,
+        "a winning roll clears the target"
+    );
+    // A losing roll keeps the target and the place.
+    let (mut world, id) = setup();
+    world.seed_randoms(lose, 1, 2);
+    with_ai(&mut world, id, custom_server_ai_step);
+    assert_eq!(mob(&world, id).mob.target, Some(EntityRef::Player(PLAYER)));
+    assert_eq!(world.context_ref().entities.get(id).unwrap().base.pos, AT);
+    // A recent target change returns behind the guard: no draw is consumed.
+    let (mut world, id) = setup();
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .tick_count = 10;
+    world.seed_randoms(win, 1, 2);
+    with_ai(&mut world, id, custom_server_ai_step);
+    assert_eq!(mob(&world, id).mob.target, Some(EntityRef::Player(PLAYER)));
+    let drawn = with_cx(&mut world, id, |cx| cx.e().next_float());
+    let fresh = JavaRandom::new(win).with_float_double().next_float();
+    assert_eq!(drawn, fresh, "no draw behind the guard");
+}
+
+#[test]
+fn freeze_goal_stores_target_then_guards_range() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world, 40);
+    world.light_all();
+    // A staring player 30 blocks out: stored first, then refused by the range guard
+    // (the stare test never runs out of range).
+    world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(0.5, 64.0, 30.5)));
+    let dy = 64.0 + 2.55 - (64.0 + 1.62);
+    #[allow(clippy::cast_possible_truncation)]
+    let pitch = (-(f64::atan2(dy, 30.0)).to_degrees()) as f32;
+    let player = world.memory_players_mut().get_mut(PLAYER).unwrap();
+    player.yaw = 180.0;
+    player.pitch = pitch;
+    let id = world.add_mob("minecraft:enderman", AT);
+    mob_mut(&mut world, id).mob.target = Some(EntityRef::Player(PLAYER));
+    let mut goal = FreezeWhenLookedAt::default();
+    assert!(!with_ai(&mut world, id, |cx| goal.can_use(cx)));
+    assert_eq!(
+        goal.target,
+        Some(EntityRef::Player(PLAYER)),
+        "stored before the range guard"
+    );
+    // In range and stared at: usable.
+    staring_player(&mut world, 180.0);
+    assert!(with_ai(&mut world, id, |cx| goal.can_use(cx)));
+    // A non-player target is refused without the later tests (and still stored).
+    let other = world.add_mob("minecraft:enderman", Vec3::new(2.5, 64.0, 0.5));
+    mob_mut(&mut world, id).mob.target = Some(EntityRef::Stored(other));
+    assert!(!with_ai(&mut world, id, |cx| goal.can_use(cx)));
+    assert_eq!(goal.target, Some(EntityRef::Stored(other)));
+}
+
+#[test]
+fn look_goal_chases_after_the_wait_and_counts_below_it() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world, 40);
+    world.light_all();
+    world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(0.5, 64.0, 30.5)));
+    let id = world.add_mob("minecraft:enderman", AT);
+    mob_mut(&mut world, id).mob.target = Some(EntityRef::Player(PLAYER));
+    let mut goal = LookForPlayer {
+        target: Some(EntityRef::Player(PLAYER)),
+        ..Default::default()
+    };
+    // Below the wait the far counter climbs and nothing moves (post-increment read).
+    with_ai(&mut world, id, |cx| goal.tick(cx));
+    assert_eq!(goal.teleport_time, 1);
+    assert_eq!(world.context_ref().entities.get(id).unwrap().base.pos, AT);
+    // At the wait it steps towards the player and the counter resets.
+    goal.teleport_time = crate::entity::ai::goal::reduced_tick_delay(30);
+    world.seed_randoms(123, 1, 2);
+    with_ai(&mut world, id, |cx| goal.tick(cx));
+    assert_eq!(goal.teleport_time, 0);
+    let pos = world.context_ref().entities.get(id).unwrap().base.pos;
+    assert!(pos.z > AT.z + 8.0, "stepped towards: {pos:?}");
+}
+
+#[test]
+fn look_goal_continues_on_a_live_target_without_a_pending_player() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world, 12);
+    world.light_all();
+    // Facing away: continuation in the target branch does not consult the stare.
+    staring_player(&mut world, 0.0);
+    let id = world.add_mob("minecraft:enderman", AT);
+    let mut goal = LookForPlayer::default();
+    assert!(
+        !with_ai(&mut world, id, |cx| goal.can_continue(cx)),
+        "nothing remembered"
+    );
+    let mut engaged = LookForPlayer {
+        target: Some(EntityRef::Player(PLAYER)),
+        ..Default::default()
+    };
+    assert!(with_ai(&mut world, id, |cx| engaged.can_continue(cx)));
+}
