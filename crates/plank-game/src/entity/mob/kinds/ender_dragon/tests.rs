@@ -660,6 +660,162 @@ fn m11c2_de_sitting_dragon_refuses_knockback() {
     assert_ne!(motion(&world), before, "a flying dragon is pushed");
 }
 
+/// The contact world's dragon at the origin hovering (yaw 0, so the head hangs at -Z and the
+/// wings spread on X), game time 100 on normal difficulty, and one player at `feet`.
+fn contact_world(feet: Vec3) -> (crate::world::memory::MemoryWorld, i32, i32) {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    world.set_game_time(100);
+    let dragon = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    let player = 7;
+    world.add_player(crate::world::PlayerFacts::standing(player, feet));
+    (world, dragon, player)
+}
+
+/// The health and motion of the memory player `id`.
+fn contact_player(world: &crate::world::memory::MemoryWorld, id: i32) -> (f32, Vec3) {
+    let player = world.memory_players().get(id).expect("the player");
+    (player.state.health, player.motion)
+}
+
+/// `EnderDragon.knockBack`'s push of a player under wing1: the offset from the body box centre
+/// at 4/max(d², 0.1) and 0.2 up. The hovering dragon sits, so the push lands without the 5
+/// damage that only a non-sitting dragon deals.
+#[test]
+fn m11c2_de_wing_pushes_a_player_under_it() {
+    let feet = Vec3::new(5.5, 64.0, 0.5);
+    let (mut world, dragon, player) = contact_world(feet);
+    world.step(1);
+    let (health, motion) = contact_player(&world, player);
+    assert_eq!(health, 20.0, "a sitting dragon's wing only pushes");
+    // The expected push from the placed body box centre (the dragon did not move).
+    let body = mob(&world, dragon)
+        .mob
+        .parts
+        .as_ref()
+        .unwrap()
+        .by_name("body")
+        .unwrap()
+        .bounds;
+    let (xm, zm) = (
+        f64::midpoint(body[0], body[3]),
+        f64::midpoint(body[2], body[5]),
+    );
+    let (xd, zd) = (feet.x - xm, feet.z - zm);
+    let dd = (xd * xd + zd * zd).max(0.1);
+    let expected = Vec3::new(xd / dd * 4.0, f64::from(0.2_f32), zd / dd * 4.0);
+    assert_eq!(motion, expected, "the wing push, exactly");
+}
+
+/// A flying dragon's wing also hurts: 5 `mob_attack` damage, on top of the same push.
+#[test]
+fn m11c2_de_wing_hurts_a_player_when_not_sitting() {
+    let (mut world, dragon, player) = contact_world(Vec3::new(5.5, 64.0, 0.5));
+    record::set_phase(&mut world, dragon, phases::DragonPhase::HoldingPattern);
+    world.step(1);
+    let (health, motion) = contact_player(&world, player);
+    assert_eq!(health, 15.0, "20 minus the wing's 5 damage");
+    assert!(
+        motion.x > 0.0,
+        "pushed away from the body centre: {motion:?}"
+    );
+}
+
+/// The wing's damage waits until the victim was not hurt by a mob recently
+/// (`lastHurtByMobTimestamp < tickCount - 2`): the push still lands.
+#[test]
+fn m11c2_de_wing_damage_waits_for_the_last_hurt_gate() {
+    let (mut world, dragon, player) = contact_world(Vec3::new(5.5, 64.0, 0.5));
+    record::set_phase(&mut world, dragon, phases::DragonPhase::HoldingPattern);
+    // Hurt by a mob at the current game time: the gate is closed this tick.
+    world
+        .memory_players_mut()
+        .get_mut(player)
+        .unwrap()
+        .last_hurt_by = Some((EntityRef::Stored(999), 100));
+    world.step(1);
+    let (health, motion) = contact_player(&world, player);
+    assert_eq!(
+        health, 20.0,
+        "the recent mob hurt suppresses the wing damage"
+    );
+    assert!(motion.x > 0.0, "the push itself is not gated: {motion:?}");
+}
+
+/// `EnderDragon.hurt` on the head and neck boxes: a player at the head takes the dragon's
+/// 10 `mob_attack` damage. The head box used is the one placed by the previous tick (the
+/// contact runs before this tick's head placement), so the hurt lands on the second tick.
+#[test]
+fn m11c2_de_head_hurts_a_player_at_the_head() {
+    // The hovering head hangs at the dragon's (0.5, 63, -6.0); stand the player there.
+    let (mut world, dragon, player) = contact_world(Vec3::new(0.5, 63.0, -6.0));
+    world.step(1);
+    let (health, _) = contact_player(&world, player);
+    assert_eq!(
+        health, 20.0,
+        "the first tick still sees the parts at their spawn"
+    );
+    world.step(1);
+    let (health, _) = contact_player(&world, player);
+    assert_eq!(health, 10.0, "20 minus the head's (or neck's) 10 damage");
+    let last = world.memory_players().get(player).unwrap().last_hurt_by;
+    assert_eq!(last.map(|(by, _)| by), Some(EntityRef::Stored(dragon)));
+}
+
+/// While the dragon's own `hurtTime` runs (`wasHurtRecently`), no wing push and no head or
+/// neck hurt happens at all; the contact resumes the tick it runs out.
+#[test]
+fn m11c2_de_contact_skipped_while_the_dragon_was_hurt_recently() {
+    let feet = Vec3::new(5.5, 64.0, 0.5);
+    let (mut world, dragon, player) = contact_world(feet);
+    mob_mut(&mut world, dragon).living.hurt_time = 5;
+    world.step(1);
+    let (health, motion) = contact_player(&world, player);
+    assert_eq!(
+        (health, motion),
+        (20.0, Vec3::ZERO),
+        "no contact while hurtTime runs"
+    );
+    // The living tick counts hurtTime down before the dragon's step: after four more ticks
+    // it reaches zero and the same standing player is pushed.
+    world.step(4);
+    let (_, motion) = contact_player(&world, player);
+    assert!(motion.x > 0.0, "the contact resumes: {motion:?}");
+}
+
+/// `EntitySelector.NO_CREATIVE_OR_SPECTATOR`: a creative player under a wing is not pushed
+/// and a spectator at the head is not hurt.
+#[test]
+fn m11c2_de_contact_skips_creative_and_spectator_players() {
+    let mut creative = crate::world::PlayerFacts::standing(7, Vec3::new(5.5, 64.0, 0.5));
+    creative.game_mode = plank_types::GameMode::Creative;
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    world.set_game_time(100);
+    let _dragon = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    world.add_player(creative);
+    world.step(1);
+    assert_eq!(
+        contact_player(&world, 7),
+        (20.0, Vec3::ZERO),
+        "a creative player is out of the wing's reach"
+    );
+
+    let mut spectator = crate::world::PlayerFacts::standing(7, Vec3::new(0.5, 63.0, -6.0));
+    spectator.spectator = true;
+    let mut world = crate::world::memory::MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    world.set_game_time(100);
+    let _dragon = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    world.add_player(spectator);
+    world.step(2);
+    assert_eq!(
+        contact_player(&world, 7),
+        (20.0, Vec3::ZERO),
+        "a spectator at the head takes nothing"
+    );
+}
+
 /// `EnderDragon.hurtServer` always hurts `this.body`: a direct hit on the dragon takes the
 /// body part's rule (a quarter plus at most one), not the full amount.
 #[test]

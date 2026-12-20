@@ -1421,6 +1421,7 @@ pub fn overrides_travel(mob: &Mob) -> bool {
 /// M11c1 kind's own); the landing with a fall it made.
 pub fn travel(
     world: &mut dyn crate::world::BlockWorld,
+    players: &mut dyn crate::entity::players::PlayerPort,
     id: i32,
 ) -> Option<crate::entity::physics::movement::Landing> {
     let is_dragon = matches!(
@@ -1428,7 +1429,7 @@ pub fn travel(
         Some(crate::entity::EntityKind::Mob(mob)) if matches!(mob.species, Species::EnderDragon(_))
     );
     if is_dragon {
-        return ender_dragon::travel(world, id);
+        return ender_dragon::travel(world, players, id);
     }
     let which = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(crate::entity::EntityKind::Mob(mob)) => Which::of(&mob.species),

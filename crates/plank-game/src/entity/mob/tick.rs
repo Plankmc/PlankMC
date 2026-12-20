@@ -1294,7 +1294,7 @@ fn travel_mob(
     }
     // The squids' own `travel` (AQ): a move by the motion alone.
     if own_travel {
-        super::kinds::travel(world, id)
+        super::kinds::travel(world, players, id)
     } else {
         let outcome = travel::travel_stored(world, id, &input)?;
         outcome.landing

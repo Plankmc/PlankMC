@@ -991,11 +991,12 @@ fn add_arrow(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `EnchantmentHelper.doPostAttackEffectsWithItemSource` of a projectile hit: the
-/// victim's equipment first (Thorns: damage to the attacker, the armor's durability),
-/// then the weapon's effects (Fire Aspect). A player's equipment comes through the
-/// port, a mob's from its record; with no weapon only the victim's side runs.
-pub(super) fn post_attack_effects(
+/// `EnchantmentHelper.doPostAttackEffectsWithItemSource` of a hit (a projectile's, or the
+/// dragon's wing and head contact): the victim's equipment first (Thorns: damage to the
+/// attacker, the armor's durability), then the weapon's effects (Fire Aspect). A player's
+/// equipment comes through the port, a mob's from its record; with no weapon only the
+/// victim's side runs.
+pub(crate) fn post_attack_effects(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     weapon: Option<&ItemStack>,

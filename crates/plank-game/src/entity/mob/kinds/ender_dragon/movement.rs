@@ -1,7 +1,8 @@
 //! The ender dragon's `aiStep` body: the crystal heal link, the flap timer, the flight
 //! history, the phase machine's tick, the steering toward the phase's target, the move and
-//! the motion's slide, the parts' placement and the wall check (`EnderDragon.aiStep`,
-//! `tickPart`, `checkWalls`).
+//! the motion's slide, the parts' placement, the wing knockback and head/neck hurt between
+//! the body/wing placement and the head placement, and the wall check (`EnderDragon.aiStep`,
+//! `tickPart`, `knockBack`, `hurt`, `checkWalls`).
 //!
 //! The dragon is not a path mob and does not use `LivingEntity.travel`: its `aiStep` moves it
 //! directly by `moveRelative` then `move(SELF, ...)` (no gravity, no collision: `noPhysics`),
@@ -10,8 +11,10 @@
 //! motion first (the dragon's `aiStep` never calls `LivingEntity.aiStep`); [`super::pre_ai_step`]
 //! saves the motion before that cut and this restores it.
 //!
-//! Draws: `E` once per tick for the crystal search (`nextInt(10)`), the phase's own draws, and
-//! three ints per destroyed wall block. The flap timer's `Math.pow` draws nothing.
+//! Draws: `E` once per tick for the crystal search (`nextInt(10)`), the phase's own draws, a
+//! contact hurt's draws (its damage pipeline and post-attack effects, only with enchantments
+//! in play), and three ints per destroyed wall block. The flap timer's `Math.pow` draws
+//! nothing.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -21,8 +24,12 @@
 use plank_types::Vec3;
 
 use crate::entity::EntityKind;
+use crate::entity::EntityRef;
+use crate::entity::mob::MobCtx;
 use crate::entity::physics::movement::Landing;
+use crate::entity::players::{PlayerChange, PlayerPort};
 use crate::interaction::place_context::{mth_cos, mth_sin};
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 
 use super::flight::mth_floor_double;
@@ -130,7 +137,11 @@ impl Facts {
 
 /// The dragon's whole server `aiStep` (see the module documentation). No landing: the dragon
 /// never reports fall damage.
-pub fn ai_step(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
+pub fn ai_step(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+) -> Option<Landing> {
     super::parts::ensure(world, id);
     let facts = Facts::read(world, id)?;
     let mut data = record::take(world, id)?;
@@ -215,6 +226,25 @@ pub fn ai_step(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
     data.y_rot_a = body.y_rot_a;
     // `yBodyRot = getYRot()`.
     let body_yaw = body.yaw;
+    finish_step(world, players, id, &mut data, &mut body, body_yaw)?;
+    None
+}
+
+/// The tail of `aiStep` after the steering: place the parts, run the contact block, break
+/// the walls touched, and write the body back. `None` when the dragon left the store during
+/// the contact (a hurt it dealt came back on it lethally).
+fn finish_step(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    data: &mut EnderDragonData,
+    body: &mut DragonBody,
+    body_yaw: f32,
+) -> Option<()> {
+    // The head and neck boxes the contact reads are the ones of the previous placement:
+    // officially the contact runs before this tick's head and neck placement.
+    let head_before = super::parts::box_of(world, id, crate::entity::multipart::PartAnchor::Head);
+    let neck_before = super::parts::box_of(world, id, crate::entity::multipart::PartAnchor::Neck);
     // The parts follow the final position.
     super::parts::update(
         world,
@@ -225,16 +255,248 @@ pub fn ai_step(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
         data.phases.is_sitting(),
         body.hurt_time,
     );
+    let boxes = ContactBoxes {
+        head_before,
+        neck_before,
+        wings: [
+            super::parts::box_of(world, id, crate::entity::multipart::PartAnchor::Wing(true)),
+            super::parts::box_of(world, id, crate::entity::multipart::PartAnchor::Wing(false)),
+        ],
+        body: super::parts::box_of(world, id, crate::entity::multipart::PartAnchor::Body),
+    };
+    let wall_boxes = super::parts::boxes(world, id);
+    let sitting = data.phases.is_sitting();
+    // The data goes back for the contact: a hurt it deals can come back on the dragon
+    // (Thorns), and that hurt reads the dragon's record and phase as stored.
+    record::put(world, id, std::mem::take(data));
+    contact(world, players, id, sitting, &boxes);
     // `checkWalls`: break what the head, neck and body touch, or remember the wall.
     let mut in_wall = false;
-    for bounds in super::parts::boxes(world, id) {
-        in_wall |= check_walls(world, &bounds);
+    for bounds in &wall_boxes {
+        in_wall |= check_walls(world, bounds);
+    }
+    // The contact may have hurt (or removed) the dragon: take the record back as it stands.
+    let mut data = record::take(world, id)?;
+    // A hurt taken during the contact is already in the record (and its health synced); the
+    // snapshot body health must not overwrite it.
+    if let Some(EntityKind::Mob(mob)) = world.context_ref().entities.get(id).map(|e| &e.kind) {
+        body.health = mob.living.health;
     }
     data.in_wall = in_wall;
-    write_body(world, id, &body, body_yaw);
+    write_body(world, id, body, body_yaw);
     sync_phase(world, id, data.phases.current);
     record::put(world, id, data);
-    None
+    Some(())
+}
+
+/// The part boxes the contact reads: the head and neck as placed by the previous tick (the
+/// contact runs before this tick's head placement), the wings and body as just placed.
+struct ContactBoxes {
+    head_before: Option<[f64; 6]>,
+    neck_before: Option<[f64; 6]>,
+    wings: [Option<[f64; 6]>; 2],
+    body: Option<[f64; 6]>,
+}
+
+/// The contact block of `EnderDragon.aiStep`, between the body/wing placement and the head
+/// placement: skipped entirely while the dragon was hurt recently (`!wasHurtRecently()`,
+/// its `hurtTime` still running), then in this order: the wing1 knockback, the wing2
+/// knockback, the head hurt and the neck hurt. Each query excludes the dragon itself and
+/// creative or spectator players (`NO_CREATIVE_OR_SPECTATOR`); the boxes are the wings
+/// inflated by (4, 2, 4) and moved down 2, the head and neck inflated by 1. Paper changes
+/// only the wing push's call, which passes the dragon as the pushing entity for its
+/// pushed-by-entity event; with no listener the motion is the same (that event is not
+/// fired here).
+fn contact(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    sitting: bool,
+    boxes: &ContactBoxes,
+) {
+    let hurt_time = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Mob(mob)) => mob.living.hurt_time,
+        _ => return,
+    };
+    if hurt_time > 0 {
+        return;
+    }
+    let Some(body) = boxes.body else {
+        return;
+    };
+    let (xm, zm) = (
+        f64::midpoint(body[0], body[3]),
+        f64::midpoint(body[2], body[5]),
+    );
+    let mut cx = MobCtx { world, players, id };
+    for wing in boxes.wings.into_iter().flatten() {
+        knock_back(&mut cx, wing, xm, zm, sitting);
+        if cx.entity().is_none() {
+            return;
+        }
+    }
+    for part in [boxes.head_before, boxes.neck_before].into_iter().flatten() {
+        hurt_touch(&mut cx, part);
+        if cx.entity().is_none() {
+            return;
+        }
+    }
+}
+
+/// `EnderDragon.knockBack`: push every living entity in the wing's box away from the body
+/// box centre (`4/d` along the offset, `max(d², 0.1)`, 0.2 up), and hurt it for 5 with the
+/// dragon's `mob_attack` source when the dragon is not sitting, the victim was not hurt by
+/// a mob in the last two ticks, and the teams allow it. The push is not gated on teams (and
+/// Paper's pushed-by-entity event on it is not fired, see [`contact`]).
+fn knock_back(cx: &mut MobCtx<'_>, wing: [f64; 6], xm: f64, zm: f64, sitting: bool) {
+    let mut area = crate::entity::ai::goal::target::inflate(wing, 4.0, 2.0, 4.0);
+    area[1] -= 2.0;
+    area[4] -= 2.0;
+    for victim in touch_victims(cx, &area) {
+        let (xd, zd) = (victim.pos.x - xm, victim.pos.z - zm);
+        let dd = (xd * xd + zd * zd).max(0.1);
+        push(
+            cx,
+            victim.entity,
+            Vec3::new(xd / dd * 4.0, f64::from(0.2_f32), zd / dd * 4.0),
+        );
+        if !sitting && hurt_by_mob_gate(cx, victim.entity) && teams_allow_damage(cx, victim.entity)
+        {
+            let source = touch_source(cx.id);
+            cx.hurt(victim.entity, &source, 5.0);
+            post_touch(cx, victim.entity, &source);
+        }
+    }
+}
+
+/// `EnderDragon.hurt` of the head and neck boxes: hurt every living entity touched for 10
+/// with the dragon's `mob_attack` source, when the teams allow it.
+fn hurt_touch(cx: &mut MobCtx<'_>, part: [f64; 6]) {
+    let area = crate::entity::ai::goal::target::inflate(part, 1.0, 1.0, 1.0);
+    for victim in touch_victims(cx, &area) {
+        if teams_allow_damage(cx, victim.entity) {
+            let source = touch_source(cx.id);
+            cx.hurt(victim.entity, &source, 10.0);
+            post_touch(cx, victim.entity, &source);
+        }
+    }
+}
+
+/// The living entities in `area` for one contact query, in index order: the dragon itself
+/// and creative or spectator players are out (`NO_CREATIVE_OR_SPECTATOR`), and each entity
+/// counts once (a part entry of another dragon resolves to that dragon's own facts here,
+/// where vanilla lists the part, which its `hurt`/`knockBack` then pass over).
+fn touch_victims(cx: &MobCtx<'_>, area: &[f64; 6]) -> Vec<crate::entity::ai::LivingFacts> {
+    let me = EntityRef::Stored(cx.id);
+    let mut out: Vec<crate::entity::ai::LivingFacts> = Vec::new();
+    for facts in cx.living_in_of(area, &|_, _| true, &mut |facts| {
+        facts.entity != me && !(facts.is_player && (facts.creative || facts.spectator))
+    }) {
+        if !out.iter().any(|seen| seen.entity == facts.entity) {
+            out.push(facts);
+        }
+    }
+    out
+}
+
+/// `mobAttack(this)`: `minecraft:mob_attack` with the dragon as direct and causing entity.
+fn touch_source(id: i32) -> DamageSource {
+    let mut source = DamageSource::of("minecraft:mob_attack");
+    source.direct = Some(EntityRef::Stored(id));
+    source.causing = Some(EntityRef::Stored(id));
+    source
+}
+
+/// `EnchantmentHelper.doPostAttackEffects` of a contact hurt, run whether the hurt landed
+/// or not, as officially: the victim equipment's effects (Thorns) and the dragon's main
+/// hand's (its weapon item). The dragon's own record is back in the store while this runs
+/// (see [`ai_step`]), so a Thorns hit reads its phase rules.
+fn post_touch(cx: &mut MobCtx<'_>, victim: EntityRef, source: &DamageSource) {
+    let weapon = match cx.entity().map(|e| &e.kind) {
+        Some(EntityKind::Mob(mob)) => mob
+            .mob
+            .equipment
+            .get(plank_items::components::equippable::EquipmentSlot::Mainhand)
+            .clone(),
+        _ => return,
+    };
+    let world: &mut dyn BlockWorld = cx.world;
+    let players: &mut dyn PlayerPort = cx.players;
+    crate::entity::projectile::arrow::post_attack_effects(
+        world,
+        players,
+        Some(&weapon),
+        victim,
+        source,
+    );
+}
+
+/// `Entity.push(Vec3)` of `target` (Paper's call passes the dragon as the pushing entity;
+/// the pushed-by-entity event it fires is not modelled): a finite impulse grows the motion
+/// and marks it for sync.
+fn push(cx: &mut MobCtx<'_>, target: EntityRef, by: Vec3) {
+    if !by.x.is_finite() || !by.y.is_finite() || !by.z.is_finite() {
+        return;
+    }
+    match target {
+        EntityRef::Player(player) => {
+            cx.players.apply(cx.world, player, PlayerChange::Push(by));
+        }
+        EntityRef::Stored(id) => {
+            if let Some(entity) = cx.world.context().entities.get_mut(id) {
+                let base = &mut entity.base;
+                base.motion = Vec3::new(
+                    base.motion.x + by.x,
+                    base.motion.y + by.y,
+                    base.motion.z + by.z,
+                );
+                base.needs_sync = true;
+            }
+        }
+    }
+}
+
+/// `livingTarget.getLastHurtByMobTimestamp() < entity.tickCount - 2`: the victim was not
+/// hurt by a mob in the last two ticks. A stored victim's stamp is its own tick count at
+/// that hurt (kept after the memory expires, as officially); a player's stamp runs on the
+/// game-time clock the player port keeps for its last-hurt-by record.
+fn hurt_by_mob_gate(cx: &MobCtx<'_>, victim: EntityRef) -> bool {
+    match victim {
+        EntityRef::Stored(id) => {
+            let Some(entity) = cx.world.context_ref().entities.get(id) else {
+                return false;
+            };
+            let EntityKind::Mob(mob) = &entity.kind else {
+                return false;
+            };
+            mob.mob.last_hurt_by_mob_stamp < entity.base.tick_count.wrapping_sub(2)
+        }
+        EntityRef::Player(player) => {
+            let stamp = cx
+                .players
+                .living(player)
+                .and_then(|living| living.last_hurt_by.map(|(_, stamp)| stamp))
+                .unwrap_or(0);
+            let now = i32::try_from(cx.world.game_time()).unwrap_or(i32::MAX);
+            stamp < now.wrapping_sub(2)
+        }
+    }
+}
+
+/// `EnderDragon.doTeamsAllowDamage(target)`: the dragon's team against the victim's (a
+/// tame victim's root owner's team included), allies only with friendly fire.
+fn teams_allow_damage(cx: &MobCtx<'_>, victim: EntityRef) -> bool {
+    use crate::entity::index::IndexEntry;
+    let dragon = crate::combat::sweep::team_of(cx.world.as_dyn(), IndexEntry::Entity(cx.id));
+    let theirs = match victim {
+        EntityRef::Player(player) => {
+            crate::combat::sweep::team_of(cx.world.as_dyn(), IndexEntry::Player(player))
+        }
+        EntityRef::Stored(id) => {
+            crate::combat::sweep::team_of(cx.world.as_dyn(), IndexEntry::Entity(id))
+        }
+    };
+    cx.world.context_ref().teams.can_hurt_ids(dragon, theirs)
 }
 
 /// Writes the phase id to the synched `DATA_PHASE` when it changed (`setPhase` does it at
