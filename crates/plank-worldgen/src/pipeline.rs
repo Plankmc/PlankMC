@@ -1976,7 +1976,10 @@ pub(crate) fn place_structure_in(
             return PlaceOutcome::NotLoaded;
         }
     }
-    let mut random = crate::random::Random::legacy(level.next_random());
+    // Vanilla passes the live level random into every chunk of the placement, so its
+    // draws (loot seeds included) come from that stream and leave it advanced.
+    let mut state = level.level_random_state();
+    let mut random = crate::structure::jigsaw::level_random(&state);
     let min_y = level.min_y();
     let max_y = min_y + level.height();
     for chunk in bbox.intersecting_chunks() {
@@ -2005,6 +2008,8 @@ pub(crate) fn place_structure_in(
             },
         );
     }
+    crate::structure::jigsaw::store_level_random(random, &mut state);
+    level.set_level_random_state(state);
     PlaceOutcome::Placed
 }
 

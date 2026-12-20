@@ -699,6 +699,52 @@ fn places_a_structure_found_by_locate() {
     assert!(level.writes > 0);
 }
 
+/// `/place structure` places its pieces with the live level random as it stands (and
+/// leaves it advanced by the placement draws), not with a separate stream seeded from
+/// a single drawn long.
+#[test]
+fn place_structure_draws_from_the_live_stream() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let generator = generator();
+    let initial = LegacyRandom::new(424_242).state();
+    let mut one_draw = LegacyRandom::new(424_242);
+    one_draw.next_long();
+    let one_draw_state = one_draw.state();
+
+    // Some mineshafts' placements draw nothing (a room alone); find one whose corridor
+    // draws from the placement random, from the same starting live stream each time.
+    let mut placed = None;
+    for cz in -10..=10 {
+        for cx in -10..=10 {
+            let pos = BlockPos::new(cx * 16 + 8, 64, cz * 16 + 8);
+            let mut level = TestPlace::new();
+            level.random = LegacyRandom::new(424_242);
+            let outcome =
+                ChunkGenerator::place_structure(&generator, "minecraft:mineshaft", pos, &mut level);
+            if outcome == PlaceOutcome::Placed
+                && level.writes > 0
+                && level.random.state() != one_draw_state
+            {
+                assert_ne!(
+                    level.random.state(),
+                    initial,
+                    "the live random did not advance"
+                );
+                placed = Some(pos);
+                break;
+            }
+        }
+        if placed.is_some() {
+            break;
+        }
+    }
+    assert!(
+        placed.is_some(),
+        "no mineshaft placement drew from the live stream (every one left it after a \
+         single draw or untouched)"
+    );
+}
+
 /// A level filled with water of `level` (0 is a source) around the origin.
 struct Flooded {
     inner: TestPlace,
