@@ -43,7 +43,14 @@ impl ApproachPhase {
         if self.path.as_ref().is_none_or(DragonPath::is_done) {
             let origin_slot = cx.find_closest_node();
             let podium_top = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
-            let circle_slot = approach_circle_slot(cx, podium_top);
+            #[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
+            let circle_slot = match nearest_player_to(cx, podium_top) {
+                Some((_, closest_player)) => {
+                    let aim = normalize(Vec3::new(closest_player.x, 0.0, closest_player.z));
+                    cx.find_closest_node_at(-aim.x * 40.0, 105.0, -aim.z * 40.0)
+                }
+                None => cx.find_closest_node_at(40.0, f64::from(podium_top.1), 0.0),
+            };
             let endpoint = DragonNode::new(podium_top.0, podium_top.1, podium_top.2);
             self.path = cx.find_path(origin_slot, circle_slot, Some(endpoint));
             if let Some(flown) = &mut self.path {
@@ -80,18 +87,5 @@ impl ApproachPhase {
             f64::from(y),
             f64::from(current.2),
         ));
-    }
-}
-
-/// The circle slot the approach first heads for: opposite the nearest player to the
-/// podium, scaled out to the inner ring's height, or the plain east point of that
-/// ring when nobody is near the podium.
-#[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
-fn approach_circle_slot(cx: &PhaseCx<'_>, podium_top: (i32, i32, i32)) -> usize {
-    if let Some((_, closest_player)) = nearest_player_to(cx, podium_top) {
-        let aim = normalize(Vec3::new(closest_player.x, 0.0, closest_player.z));
-        cx.find_closest_node_at(-aim.x * 40.0, 105.0, -aim.z * 40.0)
-    } else {
-        cx.find_closest_node_at(40.0, f64::from(podium_top.1), 0.0)
     }
 }
