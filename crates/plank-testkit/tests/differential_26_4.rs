@@ -5401,6 +5401,50 @@ fn join_26_4_for(addr: SocketAddr, idle: Duration) -> usize {
         .expect("join the 26.4 server")
 }
 
+/// Sends `tick freeze` until the server confirms it, then checks `tick query` reports a
+/// frozen game.
+///
+/// A remote console command can fail while a loaded machine runs many servers at once (the
+/// upgrade proof runs beside other Docker tests); the old code ignored that error, and the
+/// player then joined an unfrozen server that ticked every loaded entity for the whole
+/// session (a sheep moved and a chicken's `EggLayTime` was 41 ticks apart in one run).
+/// Joining only after the confirmation makes the session start frozen.
+fn freeze_until_confirmed(mut command: impl FnMut(&str) -> anyhow::Result<String>) -> String {
+    for attempt in 1..=120 {
+        match command("tick freeze") {
+            Ok(reply) if reply.to_ascii_lowercase().contains("frozen") => {
+                let query = command("tick query").unwrap_or_default();
+                assert!(
+                    query.to_ascii_lowercase().contains("frozen"),
+                    "tick query after the freeze: {query:?}"
+                );
+                return reply;
+            }
+            Ok(reply) => println!("tick freeze answered {reply:?} (attempt {attempt}), retrying"),
+            Err(error) => println!("tick freeze failed ({error:#}) (attempt {attempt}), retrying"),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("the server did not confirm tick freeze");
+}
+
+/// [`freeze_until_confirmed`] retries a failed command and only returns once frozen.
+#[test]
+fn freeze_waits_for_the_confirmation() {
+    let mut calls = 0;
+    let reply = freeze_until_confirmed(|command| {
+        calls += 1;
+        match command {
+            "tick freeze" if calls < 3 => anyhow::bail!("connecting to RCON timed out"),
+            "tick freeze" => Ok("The game is frozen".to_owned()),
+            "tick query" => Ok("The game is frozen. Target tick rate: 20.0 per second.".to_owned()),
+            other => panic!("unexpected command {other:?}"),
+        }
+    });
+    assert_eq!(reply, "The game is frozen");
+    assert_eq!(calls, 4, "two failed freezes, the freeze, the query");
+}
+
 /// Starts Plank in 26.4 mode on a copy of `source` at `view`, joins a player for `idle`, and
 /// stops cleanly. Returns the saved world.
 fn start_plank_26_4_frozen(source: &Path, view: u8) -> (PlankUnderTest, Rcon) {
@@ -5421,11 +5465,8 @@ fn start_plank_26_4_frozen(source: &Path, view: u8) -> (PlankUnderTest, Rcon) {
     let target = RconTarget::new(server.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD);
     let mut rcon = target.wait_ready(Duration::from_secs(60)).unwrap();
     let _ = rcon.command("gamerule random_tick_speed 0").unwrap();
-    let out = rcon.command("tick freeze").unwrap();
-    assert!(
-        out.to_ascii_lowercase().contains("frozen"),
-        "tick freeze answered {out:?}"
-    );
+    let reply = freeze_until_confirmed(|command| rcon.command(command));
+    println!("Plank 26.4 frozen: {reply}");
     (server, rcon)
 }
 
@@ -5451,7 +5492,8 @@ fn official_26_4_run(
     let copy = TempWorld::copy_from(source).unwrap();
     let (props, _services) = official_26_4_props_for(view);
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the official 26.4");
-    let _ = server.rcon("tick freeze");
+    let reply = freeze_until_confirmed(|command| server.rcon(command));
+    println!("official 26.4 frozen: {reply}");
     let _ = server.rcon("gamerule randomTickSpeed 0");
     let chunks = join_26_4_for(server.addr(), Duration::from_secs(2));
     println!("official 26.4 (view {view}): {chunks} chunks arrived");
