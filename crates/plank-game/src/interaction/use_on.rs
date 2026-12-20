@@ -592,6 +592,10 @@ fn block_use_item_on(
     {
         return outcome;
     }
+    // An empty hand puts out a lit candle (`CandleBlock.useItemOn`).
+    if let Some(outcome) = crate::blocks::candle::use_item_on(world, context, stack, state, hit) {
+        return outcome;
+    }
     // M11d CG: a copper golem statue's pose cycle and the axe that gives the golem back.
     if let Some(outcome) =
         crate::blocks::golem_statue::use_item_on(world, context, hand, stack, state, hit)
@@ -1877,6 +1881,54 @@ mod tests {
             (at[0] - 1.15).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] - 0.5).abs() < 1e-9,
             "{at:?}"
         );
+    }
+
+    /// `CandleBlock.useItemOn`: an empty hand puts out a lit candle (flags 11, the
+    /// extinguish sound, a `block_change` game event from the player); a player who may
+    /// not build leaves it lit.
+    #[test]
+    fn an_empty_hand_puts_out_a_lit_candle() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(pos, sw("candle", &[("lit", "true")]));
+        world.listen(pos, 16);
+        let mut empty = ItemStack::EMPTY;
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut empty,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert!(!get_bool(world.state(pos), "lit"));
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].name, "minecraft:block.candle.extinguish");
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        // An adventure player may not build: the candle stays lit.
+        world.put(pos, sw("candle", &[("lit", "true")]));
+        let mut lit = ItemStack::EMPTY;
+        let who = looking_down(GameMode::Adventure, 0.5, 0.5);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut lit,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert!(!outcome.result.consumes_action(), "{outcome:?}");
+        assert!(get_bool(world.state(pos), "lit"));
     }
 
     #[test]

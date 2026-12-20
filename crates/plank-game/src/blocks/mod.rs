@@ -25,6 +25,7 @@ pub mod beehive;
 pub mod bookshelf;
 pub mod brittle_ice;
 pub mod cake;
+pub mod candle;
 pub mod cauldron;
 pub mod classes;
 pub mod composter;
