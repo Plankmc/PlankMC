@@ -743,12 +743,40 @@ mod tests {
         assert_eq!(entities(&world, "tadpole"), usize::try_from(count).unwrap());
     }
 
-    /// The hatch draws its count and each tadpole yaw in the official order
-    /// (the half-open two to six count, then per tadpole three doubles and
-    /// the half-open one to 361 yaw) from the seeded level random after the
-    /// placement delay draw.
+    /// The hatch count is the official half-open two to six draw from the
+    /// seeded level random, after the placement delay draw.
     #[test]
-    fn frogspawn_tadpole_count_and_yaw_follow_the_official_draws() {
+    fn frogspawn_tadpole_count_follows_the_official_draw() {
+        for seed in 0..8 {
+            let mut world = world_on("water");
+            for basin in [
+                p(7, 63, 8),
+                p(9, 63, 8),
+                p(8, 63, 7),
+                p(8, 63, 9),
+                p(8, 62, 8),
+            ] {
+                world.put(basin, s("stone"));
+            }
+            world.context().random = LegacyRandom::new(seed);
+            let mut expected = LegacyRandom::new(seed);
+            world.set_block_default(AT, s("frogspawn"), UpdateFlags::ALL);
+            let _delay = expected.next_int_origin_bound(FROGSPAWN_MIN_DELAY, FROGSPAWN_MAX_DELAY);
+            run_pending(&mut world);
+            let count = expected.next_int_origin_bound(2, 6);
+            assert_eq!(
+                entities(&world, "tadpole"),
+                usize::try_from(count).unwrap(),
+                "seed {seed}"
+            );
+        }
+    }
+
+    /// Each tadpole yaw is the official half-open one to 361 draw, taken
+    /// after its three position doubles and in the count draw order, from
+    /// the seeded level random after the placement delay draw.
+    #[test]
+    fn frogspawn_tadpole_yaw_follows_the_official_draw() {
         for seed in 0..8 {
             let mut world = world_on("water");
             for basin in [
@@ -773,11 +801,6 @@ mod tests {
                 expected.next_double();
                 drawn_yaws.push(expected.next_int_origin_bound(1, 361));
             }
-            assert_eq!(
-                entities(&world, "tadpole"),
-                usize::try_from(count).unwrap(),
-                "seed {seed}"
-            );
             #[allow(
                 clippy::cast_precision_loss,
                 reason = "the yaw bound is far below float exactness"
@@ -792,6 +815,11 @@ mod tests {
                 .filter(|entity| entity.base.type_id == type_id)
                 .map(|entity| entity.base.yaw)
                 .collect();
+            assert!(
+                yaws.iter()
+                    .all(|yaw| *yaw == yaw.trunc() && (1.0..=360.0).contains(yaw)),
+                "seed {seed}: {yaws:?}"
+            );
             yaws.sort_by(f32::total_cmp);
             assert_eq!(yaws, expected_yaws, "seed {seed}");
             assert_eq!(world.context_ref().random, expected, "seed {seed}");
