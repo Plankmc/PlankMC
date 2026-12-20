@@ -232,3 +232,28 @@ fn every_statistic_award_reaches_its_objective() {
         "awards that did not reach their objective: {problems:?}"
     );
 }
+
+/// `ServerPlayer.awardStat` with no objective watching the statistic changes no
+/// score, so the board stays clean and no `scoreboard.dat` is written for a
+/// plain visit (vanilla's `forAllObjectives` touches only the objectives with
+/// that criteria, and a score change is what marks the board dirty).
+#[test]
+fn an_award_without_a_watching_objective_leaves_the_board_clean() {
+    let (mut state, storage, channel, connection) = fixture();
+    // Discard whatever the join itself changed.
+    let _ = state.scoreboard.take_changes();
+    for _ in 0..3 {
+        tick(&mut state, &storage, &channel);
+    }
+    assert!(
+        state.scoreboard.take_changes().is_none(),
+        "the board was marked changed by a statistic no objective watches"
+    );
+    assert!(
+        state.players[&connection]
+            .stats()
+            .get(&StatKey::custom(custom::PLAY_TIME))
+            >= 1,
+        "the counter still advances"
+    );
+}

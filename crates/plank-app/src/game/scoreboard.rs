@@ -829,19 +829,28 @@ impl ServerState {
         change: StatScoreChange,
     ) {
         let criteria = key.criteria_name();
+        // `forAllObjectives` touches only the objectives with this criteria: with
+        // none watching, no score changes and the board stays clean (a plain
+        // visit must not write an empty `scoreboard.dat`).
+        let names: Vec<String> = self
+            .scoreboard
+            .board
+            .objective_names()
+            .filter(|name| {
+                self.scoreboard
+                    .board
+                    .objective(name)
+                    .is_some_and(|objective| objective.criteria == criteria)
+            })
+            .map(str::to_owned)
+            .collect();
+        if names.is_empty() {
+            return;
+        }
         let display = self.holder_display_name(holder);
         let mut packets = Vec::new();
         {
             let board = self.scoreboard_change();
-            let names: Vec<String> = board
-                .objective_names()
-                .filter(|name| {
-                    board
-                        .objective(name)
-                        .is_some_and(|objective| objective.criteria == criteria)
-                })
-                .map(str::to_owned)
-                .collect();
             for name in names {
                 let value = match change {
                     StatScoreChange::Add(amount) => board.add_score(&name, holder, amount),
