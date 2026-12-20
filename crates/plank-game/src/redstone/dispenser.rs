@@ -80,7 +80,7 @@
 //! list, an inline list runs as written, and the chain stops or falls through exactly as the
 //! official `DispenseBehavior.dispense` runs it (the smoke, then the behaviour's success or
 //! failure sound; a chain that runs out clicks failed before the smoke). Without the
-//! component the official chain is empty; the table above stays for 26.3.
+//! component the table above stays, as it does for every stack in 26.3.
 //!
 //! # Droppers
 //!
@@ -394,16 +394,17 @@ fn dispense_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     };
     if in_26_4() {
         // 26.4 (`DispenserBlock.getDispenseMethods`): the stack's `dispense_behavior`
-        // holder names the chain (a registry reference or an inline list); without the
-        // component the chain is empty and runs out at once.
-        let list = match stack.get(ComponentType::DISPENSE_BEHAVIOR) {
-            Some(ComponentValue::DispenseBehavior(holder)) => resolve_behaviours(holder),
-            _ => Vec::new(),
-        };
-        let result = dispense_chain(world, &mut source, slot, stack, &list);
-        source.set_item(slot, result);
-        source.close(world);
-        return;
+        // holder names the chain (a registry reference or an inline list). Without the
+        // component the built-in table below runs, as it does in 26.3.
+        if let Some(ComponentValue::DispenseBehavior(holder)) =
+            stack.get(ComponentType::DISPENSE_BEHAVIOR)
+        {
+            let list = resolve_behaviours(holder);
+            let result = dispense_chain(world, &mut source, slot, stack, &list);
+            source.set_item(slot, result);
+            source.close(world);
+            return;
+        }
     }
     let behaviour = behaviour_of(world.as_dyn(), &source, &stack);
     if behaviour == Behaviour::Projectile {
@@ -6295,6 +6296,34 @@ mod tests {
             assert_eq!(
                 arrow.base.pos,
                 Vec3::new(0.5 + 0.699_999_988_079_071, 64.5 + 0.1, 0.5)
+            );
+        });
+    }
+
+    /// 26.4 without the component: the built-in table still runs (a removed component does
+    /// not silence the dispenser).
+    #[test]
+    fn dispense_without_component_uses_the_builtin_table_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut dirt = stack("dirt", 1);
+            dirt.remove(ComponentType::DISPENSE_BEHAVIOR);
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, dirt)]);
+            let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(cube).unwrap().kind else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob
+                    .equipment
+                    .get(plank_items::components::equippable::EquipmentSlot::Body)
+                    .item()
+                    .name(),
+                "minecraft:dirt"
             );
         });
     }
