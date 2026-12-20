@@ -174,6 +174,22 @@ impl ServerState {
         self.in_level(destination.level, true, |state| {
             state.finish_respawn(connection, &destination, keep, immediate);
         });
+        // Paper's `PlayerList.respawn` calls `triggerDimensionChangeTriggers(level)` when
+        // the respawn level differs from the death level. The argument is the destination
+        // level and the player already is in it, so the old and new dimension keys are both
+        // the destination's.
+        if destination.level != old_level
+            && let Some(name) = destination.level.name()
+        {
+            self.trigger(
+                connection,
+                crate::game::advancements::TriggerEvent::ChangedDimension {
+                    from: name.to_owned(),
+                    to: name.to_owned(),
+                },
+            );
+            self.nether_travel_triggers(connection, name, name);
+        }
     }
 
     /// The respawn of `connection`'s player once the game works on the destination level.
