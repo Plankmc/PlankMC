@@ -1633,7 +1633,9 @@ fn a_comparator_reads_the_success_count() {
     assert_eq!(output, 3, "the comparator holds the count");
 }
 
-/// A tracked-off block still informs the ops (Paper), until `command_block_output` is off.
+/// A tracked-off block informs nobody: the official server gives its command a null
+/// feedback source. A tracked block is captured, but `command_block_output` off keeps
+/// the broadcast from the ops.
 #[test]
 fn admin_broadcast_follows_command_block_output() {
     use plank_ports::NameAndId;
@@ -1662,10 +1664,20 @@ fn admin_broadcast_follows_command_block_output() {
     power(&mut state, impulse);
     state.tick(Instant::now());
     assert_eq!(state_at(&mut state, marker), stone_state());
-    assert!(admin_chats(&recorder) >= 1, "the ops heard the run");
+    assert_eq!(
+        admin_chats(&recorder),
+        0,
+        "the ops did not hear the untracked run"
+    );
     assert_eq!(cb_fields(&mut state, impulse).last_output, None);
 
     recorder.0.lock().unwrap().clear();
+    state
+        .level_blocks()
+        .block_entity_mut(impulse)
+        .unwrap()
+        .nbt
+        .insert("TrackOutput", Tag::Byte(1));
     state
         .set_game_rule("command_block_output", RuleValue::Bool(false))
         .unwrap();
@@ -1679,6 +1691,10 @@ fn admin_broadcast_follows_command_block_output() {
     state.tick(Instant::now());
     assert_eq!(state_at(&mut state, marker), stone_state(), "it ran again");
     assert_eq!(admin_chats(&recorder), 0, "nobody heard it");
+    assert!(
+        cb_fields(&mut state, impulse).last_output.is_some(),
+        "tracked output is captured"
+    );
 }
 
 /// The block runs at gamemaster level (2, Paper's default command-block permission
