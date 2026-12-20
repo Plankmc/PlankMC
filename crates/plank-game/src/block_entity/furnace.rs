@@ -510,46 +510,63 @@ pub fn tick(
 ) -> TickOutcome {
     let mut outcome = TickOutcome::default();
     // The lit countdown runs before any presence test.
-    let mut burning = spend_lit_tick(keys, &mut outcome);
+    let mut burning = false;
+    if keys.lit_time_remaining > 0 {
+        outcome.was_lit = true;
+        keys.lit_time_remaining -= 1;
+        burning = keys.lit_time_remaining > 0;
+    }
     let input_present = !contents.get(INPUT_SLOT).is_empty();
     let fuel_present = !contents.get(FUEL_SLOT).is_empty();
     if burning || (fuel_present && input_present) {
         if !input_present {
             keys.cooking_timer = 0;
         } else if let Some(held_input) = contents.get(INPUT_SLOT).stack().cloned()
-            && let Some(recipe) =
+            && let Some(cooking_recipe) =
                 cooking::find(recipe_type, &held_input, None).and_then(cooking::cooking)
         {
-            let cooked_result = cooking::assemble(recipe.recipe);
+            let cooked_result = cooking::assemble(cooking_recipe.recipe);
             if !cooked_result.is_empty() && can_burn(contents, &cooked_result) {
-                if !burning
-                    && ignite(
-                        keys,
-                        contents,
-                        state,
-                        random,
-                        &mut outcome.drops,
-                        recipe.time,
-                    )
-                {
-                    burning = true;
-                    outcome.changed = true;
+                if !burning {
+                    // Lighting the furnace: the fuel slot's burn time and speed (read with
+                    // the block's state) replace the lit time and speed.
+                    let fuel_stack = contents.get(FUEL_SLOT).stack().cloned();
+                    let (burn_ticks, fuel_speed) = fuel_stack
+                        .as_ref()
+                        .and_then(|slot_fuel| {
+                            crate::providers::cooking_fuel(slot_fuel, state, random)
+                        })
+                        .unwrap_or((0, 1.0));
+                    keys.lit_time_remaining = burn_ticks;
+                    keys.lit_total_time = burn_ticks;
+                    keys.speed_multiplier = fuel_speed;
+                    if keys.cooking_total_time > 0 && keys.cooking_timer < keys.cooking_total_time {
+                        // The timer keeps its share of the old total, applied to the new one.
+                        let progress_share =
+                            java_float(keys.cooking_timer) / java_float(keys.cooking_total_time);
+                        keys.cooking_total_time = keys.total_for(cooking_recipe.time);
+                        keys.cooking_timer =
+                            ceil_f32(progress_share * java_float(keys.cooking_total_time));
+                    }
+                    if burn_ticks > 0
+                        && let Some(consumed_fuel) = fuel_stack
+                    {
+                        consume_fuel(contents, &consumed_fuel, &mut outcome.drops);
+                        burning = true;
+                        outcome.changed = true;
+                    }
                 }
                 if burning {
                     // Paper: the total is recomputed from slot 0 whenever the timer starts.
                     if keys.cooking_timer == 0 {
-                        keys.cooking_total_time = keys.total_for(recipe.time);
+                        keys.cooking_total_time = keys.total_for(cooking_recipe.time);
                     }
                     keys.cooking_timer += 1;
                     if keys.cooking_timer >= keys.cooking_total_time {
-                        complete_cook(
-                            contents,
-                            keys,
-                            &held_input,
-                            &cooked_result,
-                            recipe.time,
-                            recipe.id,
-                        );
+                        keys.cooking_timer = 0;
+                        keys.cooking_total_time = keys.total_for(cooking_recipe.time);
+                        burn(contents, &held_input, &cooked_result);
+                        keys.count_recipe(cooking_recipe.id);
                         outcome.changed = true;
                     }
                 } else {
@@ -571,68 +588,6 @@ pub fn tick(
         outcome.changed = true;
     }
     outcome
-}
-
-/// Completes one cook: the timer resets and the total is recomputed, the result goes
-/// into the result slot, and the recipe is counted.
-fn complete_cook(
-    contents: &mut ContainerContents,
-    keys: &mut FurnaceLive,
-    input: &ItemStack,
-    result: &ItemStack,
-    recipe_time: i32,
-    recipe_id: &str,
-) {
-    keys.cooking_timer = 0;
-    keys.cooking_total_time = keys.total_for(recipe_time);
-    burn(contents, input, result);
-    keys.count_recipe(recipe_id);
-}
-
-/// Burns one tick off the lit time: marks the tick as begun lit and reports whether any
-/// lit time remains after the spend.
-fn spend_lit_tick(keys: &mut FurnaceLive, outcome: &mut TickOutcome) -> bool {
-    if keys.lit_time_remaining <= 0 {
-        return false;
-    }
-    outcome.was_lit = true;
-    keys.lit_time_remaining -= 1;
-    keys.lit_time_remaining > 0
-}
-
-/// Lights the furnace from the fuel slot: the fuel's burn time and speed (read with the
-/// block's state) replace the lit time and speed, a running cooking timer is rescaled
-/// to the new total in proportion and rounded up, and a fuel worth some ticks is
-/// consumed. Reports whether the furnace now burns.
-fn ignite(
-    keys: &mut FurnaceLive,
-    contents: &mut ContainerContents,
-    state: u16,
-    random: &mut dyn RandomSource,
-    drops: &mut Vec<ItemStack>,
-    recipe_time: i32,
-) -> bool {
-    let fuel_stack = contents.get(FUEL_SLOT).stack().cloned();
-    let (burn_ticks, fuel_speed) = fuel_stack
-        .as_ref()
-        .and_then(|fuel| crate::providers::cooking_fuel(fuel, state, random))
-        .unwrap_or((0, 1.0));
-    keys.lit_time_remaining = burn_ticks;
-    keys.lit_total_time = burn_ticks;
-    keys.speed_multiplier = fuel_speed;
-    if keys.cooking_total_time > 0 && keys.cooking_timer < keys.cooking_total_time {
-        // The timer keeps its share of the old total, applied to the new one.
-        let progress_share = java_float(keys.cooking_timer) / java_float(keys.cooking_total_time);
-        keys.cooking_total_time = keys.total_for(recipe_time);
-        keys.cooking_timer = ceil_f32(progress_share * java_float(keys.cooking_total_time));
-    }
-    if burn_ticks > 0
-        && let Some(fuel) = fuel_stack
-    {
-        consume_fuel(contents, &fuel, drops);
-        return true;
-    }
-    false
 }
 
 /// The ticker of furnaces, smokers and blast furnaces (see the module documentation): the
