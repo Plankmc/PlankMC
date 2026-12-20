@@ -544,7 +544,7 @@ async fn large_wall_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
     save.mode = StructureModeKind::Save;
-    save.name = "test:wall".to_owned();
+    "test:wall".clone_into(&mut save.name);
     save.offset = (2, 0, 2);
     save.size = (48, 1, 1);
     save.ignore_entities = true;
@@ -558,7 +558,7 @@ async fn large_wall_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settled", 1).await?;
     let from = lab.s.records().len();
     let mut load = packet(BlockPos::new(14, -60, 0), StructureUpdateType::LoadArea);
-    load.name = "test:wall".to_owned();
+    "test:wall".clone_into(&mut load.name);
     load.offset = (0, 0, 0);
     load.size = (48, 1, 1);
     structure_packet(lab, &load).await?;
@@ -755,7 +755,7 @@ async fn place_structure_desert_body(lab: &mut Lab<'_>) -> Result<()> {
             "execute if block {x} {y} {z} minecraft:sandstone run scoreboard players set {holder} sbx 1"
         ))
         .await?;
-        found += (get_score(lab, holder).await? == 1) as i32;
+        found += i32::from(get_score(lab, holder).await? == 1);
     }
     ensure!(found > 0, "no sandstone of the pyramid was placed");
     Ok(())
