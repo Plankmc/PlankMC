@@ -947,6 +947,23 @@ impl ServerState {
             });
             return;
         }
+        self.move_entity_cross(from, id, &arrival, change, false);
+    }
+
+    /// The cross-level half of [`Self::move_entity`]: the entity is removed from `from`
+    /// as changed dimension and a copy (its saved form read back, as `restoreFrom`) is
+    /// placed in the arrival level at the absolute placement; a static record snaps to
+    /// the arrival block and its stored keys follow. With `command_tail` the copy also
+    /// gets `performTeleport`'s tail (no vertical motion, on the ground, unless a living
+    /// entity is fall-flying). Returns the copy's id in the arrival level.
+    fn move_entity_cross(
+        &mut self,
+        from: LevelId,
+        id: i32,
+        arrival: &Arrival,
+        change: Placement,
+        command_tail: bool,
+    ) -> Option<i32> {
         let copy = self
             .in_level(from, false, |state| {
                 let mut view = state.level_blocks();
@@ -962,29 +979,83 @@ impl ServerState {
                     pitch: removed.base.pitch,
                 };
                 let placed = forcer::calculate_absolute(source, change, arrival.relatives);
-                place_base(&mut copy.base, placed);
+                if let EntityKind::Static(stored) = &mut copy.kind {
+                    let (pos, block) = stored.teleport_target(source.pos, placed.pos);
+                    let placed = Placement { pos, ..placed };
+                    place_base(&mut copy.base, placed);
+                    stored.write_base(&copy.base, block);
+                } else {
+                    place_base(&mut copy.base, placed);
+                }
                 copy.base.portal_cooldown = removed.base.portal_cooldown;
                 copy.base.portal = removed.base.portal;
                 Some(copy)
             })
-            .flatten();
-        let Some(mut copy) = copy else {
-            return;
-        };
+            .flatten()?;
+        let mut copy = copy;
         let pearl = is_type(copy.base.type_id, "minecraft:ender_pearl");
         self.in_level(arrival.level, false, |state| {
             let mut view = state.level_blocks();
-            let id = view.context().entity_ids.next();
-            copy.base.id = id;
+            let new_id = view.context().entity_ids.next();
+            copy.base.id = new_id;
             add_fresh_entity(&mut view, *copy);
+            if command_tail
+                && let Some(entity) = state.block_changes.context.entities.get_mut(new_id)
+            {
+                let plank_game::entity::Entity { base, kind } = entity;
+                let fall_flying = matches!(kind, EntityKind::Mob(mob) if mob.living.fall_flying);
+                if !fall_flying {
+                    base.motion.y = 0.0;
+                    base.on_ground = true;
+                }
+                if let EntityKind::Static(stored) = kind {
+                    let block = stored.block_pos();
+                    stored.write_base(base, block);
+                }
+            }
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
             if pearl {
-                state.pearl_arrival_ticket(id);
+                state.pearl_arrival_ticket(new_id);
             }
             state.refresh_store_records();
-        });
+            new_id
+        })
+    }
+
+    /// A command teleport of the stored entity `id` of level `from` into `level`
+    /// (`TeleportCommand.performTeleport` with `Entity.teleportCrossDimension`): the
+    /// absolute placement from `pos` and the angles (each an offset from the entity's own
+    /// when its flag is in `relatives`), the portal copy of [`Self::move_entity_cross`],
+    /// and `performTeleport`'s tail. Returns the copy's id in `level`, `None` when the
+    /// entity or the level is missing.
+    pub(in crate::game) fn teleport_stored_across(
+        &mut self,
+        from: LevelId,
+        id: i32,
+        level: LevelId,
+        pos: Vec3,
+        yaw: f32,
+        pitch: f32,
+        relatives: i32,
+    ) -> Option<i32> {
+        let arrival = Arrival {
+            level,
+            pos,
+            yaw,
+            pitch,
+            relatives,
+            missing_respawn_block: false,
+            after: AfterTransition::Nothing,
+        };
+        let change = Placement {
+            pos,
+            motion: Vec3::ZERO,
+            yaw,
+            pitch,
+        };
+        self.move_entity_cross(from, id, &arrival, change, true)
     }
 
     /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the

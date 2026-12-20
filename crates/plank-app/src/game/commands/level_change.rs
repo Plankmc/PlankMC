@@ -7,8 +7,9 @@
 //! another level swaps that level in for the operation.
 //!
 //! [`change_level`] moves a player inside its own level with the command teleport, and to
-//! another level through the level change ([`ServerState::change_level`]). Moving a non-player
-//! entity to another level is not available yet.
+//! another level through the level change ([`ServerState::change_level`]). A non-player
+//! entity moves to another level through the portal copy
+//! ([`ServerState::teleport_stored_across`]).
 
 use plank_brigadier::CommandSyntaxError;
 use plank_ports::{ConnectionId, LevelId};
@@ -113,7 +114,25 @@ pub(crate) fn change_level(
     }
 }
 
-/// Moves the stored entity `id` to another level: not available yet, like [`change_level`].
-pub(crate) fn change_entity_level(_id: i32) -> Result<(), CommandSyntaxError> {
-    Err(command_error(TextComponent::text(UNAVAILABLE)))
+/// Moves the stored entity `id` of level `from` to `pos` in `level`, facing `rot` (`(yaw,
+/// pitch)`, each absolute or, for the angles in `relatives`, an offset from the entity's
+/// own): `Entity.teleport` with the command's transition. `None` from the copy (the entity
+/// or the destination level missing) is the unavailable error, as for a refused player
+/// change.
+pub(crate) fn change_entity_level(
+    exec: &mut Exec<'_>,
+    from: LevelId,
+    id: i32,
+    level: LevelId,
+    pos: Vec3,
+    rot: (f32, f32),
+    relatives: i32,
+) -> Result<(), CommandSyntaxError> {
+    match exec
+        .state()
+        .teleport_stored_across(from, id, level, pos, rot.0, rot.1, relatives)
+    {
+        Some(_) => Ok(()),
+        None => Err(command_error(TextComponent::text(UNAVAILABLE))),
+    }
 }
