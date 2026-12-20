@@ -46,12 +46,13 @@ use plank_net::RconSettings;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
+use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::{
-    ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, LevelChunkWithLight,
-    LevelParticles, PlayerChat, PlayerLookAt, PlayerPosition, PlayerRotation, SetCamera,
-    SetPassengers, ShowDialog, SwingAnimation, TickingState, TickingStep, Waypoint,
+    AddEntity, ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, Interact,
+    LevelChunkWithLight, LevelParticles, PlayerChat, PlayerLookAt, PlayerPosition, PlayerRotation,
+    SetCamera, SetPassengers, ShowDialog, SwingAnimation, TickingState, TickingStep, Waypoint,
 };
-use plank_protocol::types::VarInt;
+use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
 use plank_testkit::client::{
     Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage,
@@ -1166,6 +1167,47 @@ impl<'a> Script<'a> {
         self.session(name).send_command(&input).await.unwrap();
         self.settle().await;
         self.record(&format!("{name}: /{command}"), &marks, mask);
+    }
+
+    /// The entity id the session of `name` last saw spawn with `uuid`.
+    fn entity_id_by_uuid(&mut self, name: &str, uuid: uuid::Uuid) -> i32 {
+        let trace = self.session(name).trace().clone();
+        trace
+            .play_since_name(0, "minecraft:add_entity")
+            .filter_map(|packet| decode_exact::<AddEntity>(&packet.body).ok())
+            .filter(|entity| entity.uuid == uuid)
+            .last()
+            .unwrap_or_else(|| panic!("{name} never saw entity {uuid} spawn"))
+            .entity_id
+            .0
+    }
+
+    /// `setup` runs quietly (RCON), then `name` uses its main hand on the
+    /// entity with `uuid` (one synthetic interact packet, optionally with the
+    /// secondary-action key held) at once; records what everyone received
+    /// since the setup, like a command row. The setup goes first so the
+    /// interact lands within the same tick or two, with no settle between
+    /// (a boarding cooldown is tick-counted, not wall-counted).
+    async fn interact_after(&mut self, name: &str, setup: &str, uuid: uuid::Uuid, secondary: bool) {
+        let entity_id = self.entity_id_by_uuid(name, uuid);
+        let marks = self.marks();
+        self.quietly(setup);
+        self.session(name)
+            .send(&Interact {
+                entity_id: VarInt(entity_id),
+                hand: InteractionHand::MainHand,
+                location: LpVec3(plank_types::Vec3::new(0.0, 0.5, 0.0)),
+                using_secondary_action: secondary,
+            })
+            .await
+            .unwrap();
+        self.settle().await;
+        let label = if secondary {
+            format!("{name}: interact sneak {uuid}")
+        } else {
+            format!("{name}: interact {uuid}")
+        };
+        self.record(&label, &marks, false);
     }
 
     /// Runs `command` through RCON; records the answer and what every player received.
@@ -2389,12 +2431,30 @@ async fn commands_1_script(server: &Server) -> Report {
         "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
     )
     .await;
-    for command in [
-        "ride @s mount @e[type=minecraft:oak_boat,limit=1]",
-        "ride @s dismount",
-    ] {
-        s.run("Alpha", command).await;
-    }
+    s.run("Alpha", "ride @s mount @e[type=minecraft:oak_boat,limit=1]")
+        .await;
+    // Boarding again at once, by hand (unlike the forced `/ride`): the
+    // setup dismounts Alpha and the interact follows within a tick or two.
+    // A player boards again at once (Paper clears a player's boarding
+    // cooldown on dismount; vanilla makes them wait 60 ticks). Remounted by
+    // the setup, the sneaking interact refuses instead (the mounted rider
+    // climbs off: holding shift dismounts, on both servers).
+    let boat = uuid::Uuid::from_u128((0x8f_u128 << 96) | (0x9a << 64) | (0xa5 << 32) | 0xb0);
+    s.interact_after(
+        "Alpha",
+        "execute as Alpha run ride @s dismount",
+        boat,
+        false,
+    )
+    .await;
+    s.interact_after(
+        "Alpha",
+        "execute as Alpha run ride @s mount @e[type=minecraft:oak_boat,limit=1]",
+        boat,
+        true,
+    )
+    .await;
+    s.run("Alpha", "ride @s dismount").await;
 
     // `/tag`.
     for command in [
@@ -2459,6 +2519,7 @@ async fn commands_1_script(server: &Server) -> Report {
         "rotate Bravo facing entity Alpha eyes",
         "rotate Bravo facing 0 -60 0",
         "rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10",
+        "rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 0 400",
     ] {
         s.run("Alpha", command).await;
     }
@@ -2467,6 +2528,8 @@ async fn commands_1_script(server: &Server) -> Report {
     for command in [
         "gamemode spectator Alpha",
         "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1]",
+        "spectate",
         "spectate",
         "gamemode spectator Bravo",
         "spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo",
@@ -2494,6 +2557,7 @@ async fn commands_1_script(server: &Server) -> Report {
         "enchant Alpha minecraft:sharpness",
         "enchant @e[type=minecraft:oak_boat,limit=1] minecraft:sharpness",
         "enchant @a minecraft:unbreaking",
+        "enchant @e[type=minecraft:zombie,tag=scene_cow] minecraft:sharpness 10",
     ] {
         s.run("Alpha", command).await;
     }
@@ -2553,11 +2617,51 @@ async fn commands_1_script(server: &Server) -> Report {
         true,
     )
     .await;
+    // A wide range, mostly outside the loaded chunks: the candidates' chunks
+    // are loaded or generated to read their top block, on both servers.
+    s.rcon_masked(
+        "spreadplayers 0 0 1 300 false @e[type=minecraft:cow,tag=spread_cow]",
+        true,
+    )
+    .await;
     s.finish().await
 }
 
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
+    Known {
+        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
+        paper: Expect::Has("set_passengers other [self]"),
+        plank: Expect::Has("player_position 30.5 -60.4125 30.5"),
+        why: "the row bundles the setup dismount (RCON) and the interact back to back: \
+              both servers dismount and board again at once (Paper clears a player's \
+              boarding cooldown on dismount), but the packets interleave in \
+              queue order, which differs",
+    },
+    Known {
+        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Is("-"),
+        why: "dismount and reboard within a tick net to no passenger change for \
+              Bravo in Plank's tracker diff; Paper sends the intermediate \
+              set_passengers and waypoint steps",
+    },
+    Known {
+        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
+        paper: Expect::Has("set_passengers other []"),
+        plank: Expect::Has("set_passengers other []"),
+        why: "both end with the sneaking rider dismounted (the setup mount finds \
+              Alpha already riding from the row above); the packet interleave \
+              of setup and dismount differs",
+    },
+    Known {
+        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
+        paper: Expect::Has("set_passengers other []"),
+        plank: Expect::Is("-"),
+        why: "Plank sends no signal packet to Bravo for the sneak dismount in \
+              this row's window; Paper sends the passenger update and a \
+              waypoint track",
+    },
     Known {
         label: "rcon: op Alpha @Alpha",
         paper: Expect::Has("entity_event 28 | system "),
@@ -2860,6 +2964,15 @@ async fn commands_2_script(server: &Server) -> Report {
     ] {
         s.run("Alpha", command).await;
     }
+    // A player at transmit range 0 leaves the list too, and returns with it.
+    for command in [
+        "attribute @s minecraft:waypoint_transmit_range base set 0",
+        "waypoint list",
+        "attribute @s minecraft:waypoint_transmit_range base set 60000000",
+        "waypoint list",
+    ] {
+        s.run("Alpha", command).await;
+    }
 
     // `/scoreboard players operation`: the official integer arithmetic - `/=` floors
     // and `%=` keeps the divisor's sign on negatives, and one source after another is
@@ -2903,6 +3016,9 @@ async fn commands_2_script(server: &Server) -> Report {
         "dialog clear @a",
         "dialog show @s minecraft:no_such_dialog",
         "dialog show @s {type:\"minecraft:no_such_type\"}",
+        "dialog show @s {type:\"minecraft:notice\"}",
+        "dialog show @s {type:\"minecraft:confirmation\",title:\"T\",yes:{label:\"Y\"}}",
+        "dialog show @s {type:\"minecraft:notice\",title:\"T\",action:{label:\"OK\",width:5000}}",
         "dialog show Nobody minecraft:custom_options",
         "dialog bogus @s",
     ] {

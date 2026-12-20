@@ -526,6 +526,11 @@ impl ServerState {
             return;
         }
         self.tracking.set_shift_key(connection, sneaking);
+        // The same shared flag, on the rider input the dismount check reads
+        // (`Player.rideTick`'s sneak is `isShiftKeyDown`).
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.set_ride_sneak(sneaking);
+        }
         self.interact_target(connection, target, hand, location, sneaking);
         self.detect_equipment_updates(connection);
     }

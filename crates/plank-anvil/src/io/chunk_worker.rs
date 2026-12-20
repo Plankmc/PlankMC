@@ -39,7 +39,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use plank_nbt::Compound;
 use plank_ports::{
@@ -169,6 +169,9 @@ enum Written {
     Skipped,
 }
 
+/// The channel a blocking load answers on (see [`ChunkJob::LoadBlocking`]).
+pub(crate) type BlockingReply = Sender<(ChunkLoadResult, EntityLoadResult, PoiLoadResult)>;
+
 /// One chunk worker's state.
 pub(crate) struct ChunkWorker {
     env: WorkerEnv,
@@ -177,7 +180,8 @@ pub(crate) struct ChunkWorker {
     /// Reused across the records this worker compresses.
     compressor: RegionCompressor,
     cache: RegionCache,
-    reads: VecDeque<ChunkKey>,
+    /// Loads in arrival order; a blocking load answers on its channel instead of the sink.
+    reads: VecDeque<(ChunkKey, Option<BlockingReply>)>,
     writes: HashMap<ChunkKey, Pending>,
     entity_writes: HashMap<ChunkKey, PendingEntities>,
     poi_writes: HashMap<ChunkKey, PendingPoi>,
@@ -304,7 +308,14 @@ impl ChunkWorker {
                 if self.shutting_down {
                     saturating_dec(&self.env.me().reads);
                 } else {
-                    self.reads.push_back(key);
+                    self.reads.push_back((key, None));
+                }
+            }
+            ChunkJob::LoadBlocking(key, reply) => {
+                if self.shutting_down {
+                    saturating_dec(&self.env.me().reads);
+                } else {
+                    self.reads.push_back((key, Some(reply)));
                 }
             }
             ChunkJob::Save(key, save, request) => self.absorb_save(key, save, request),
@@ -459,7 +470,7 @@ impl ChunkWorker {
     }
 
     fn read_next(&mut self) {
-        let Some(key) = self.reads.pop_front() else {
+        let Some((key, reply)) = self.reads.pop_front() else {
             return;
         };
         let result = match catch_unwind(AssertUnwindSafe(|| self.read(key))) {
@@ -502,12 +513,17 @@ impl ChunkWorker {
             }
         };
         saturating_dec(&self.env.me().reads);
-        self.env.sink.complete(IoCompletion::ChunkLoaded {
-            key,
-            result,
-            entities,
-            poi,
-        });
+        match reply {
+            Some(reply) => {
+                let _ = reply.send((result, entities, poi));
+            }
+            None => self.env.sink.complete(IoCompletion::ChunkLoaded {
+                key,
+                result,
+                entities,
+                poi,
+            }),
+        }
     }
 
     /// Loads a chunk's POI sections from its `poi/` record: every stored section with its
@@ -1381,8 +1397,10 @@ impl ChunkWorker {
         self.failed.clear();
         self.failed_entities.clear();
         self.failed_poi.clear();
-        for key in self.reads.drain(..) {
-            self.env.sink.complete(stopped_load(key));
+        for (key, reply) in self.reads.drain(..) {
+            if reply.is_none() {
+                self.env.sink.complete(stopped_load(key));
+            }
         }
         for (_, barrier) in self.barriers.drain(..) {
             barrier.arrive();
@@ -1391,7 +1409,8 @@ impl ChunkWorker {
         drain_dead(rx, |job| match job {
             ChunkJob::Load(key) => sink.complete(stopped_load(key)),
             ChunkJob::Flush(barrier) => barrier.arrive(),
-            ChunkJob::Save(..)
+            ChunkJob::LoadBlocking(..)
+            | ChunkJob::Save(..)
             | ChunkJob::SaveEntities(..)
             | ChunkJob::InvalidatePoi(..)
             | ChunkJob::SavePoi(..)

@@ -547,7 +547,8 @@ impl ServerState {
         // the info.
         let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
         // The stopwatches are global too: timers re-anchor at this start.
-        let stopwatches = stopwatches::Stopwatches::from_saved(info.stopwatches.as_ref(), now_ms());
+        let stopwatches =
+            stopwatches::Stopwatches::from_saved(info.stopwatches.as_ref(), monotonic_ms());
         let command_storage = command_storage::CommandStorage::from_saved(&info.command_storage);
         let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
@@ -1991,7 +1992,7 @@ impl ServerState {
         // by the overworld's save only.
         let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
         // The root `stopwatches` saved data is global, like the scoreboard.
-        let mut stopwatches = self.stopwatches.take_changes(now_ms()).map(Box::new);
+        let mut stopwatches = self.stopwatches.take_changes(monotonic_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
         // Maps are their own saved-data files, per level; the id counter is the overworld's.
         let last_map_id = self.map_index.last();
@@ -2236,6 +2237,14 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// `Util.getMillis`: milliseconds on a monotonic clock (based on
+/// `nanoTime`), unaffected by system-clock steps — the stopwatch clock.
+pub(crate) fn monotonic_ms() -> i64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = EPOCH.get_or_init(Instant::now);
+    i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
 /// Whether `packet` is `player_command` `START_FALL_FLYING` (M10b B31: it runs after the

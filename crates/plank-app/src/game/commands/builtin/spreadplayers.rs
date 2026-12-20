@@ -11,7 +11,7 @@ use plank_game::loot::random::{RandomSource as _, Seed128, Xoroshiro};
 use plank_game::world::BlockWorld;
 use plank_ports::LevelId;
 use plank_types::text::TranslationArg;
-use plank_types::{BlockPos, TextComponent, Vec3};
+use plank_types::{BlockPos, ChunkPos, TextComponent, Vec3};
 
 use crate::game::ServerState;
 use crate::game::commands::arguments::world::CommandWorld;
@@ -145,24 +145,41 @@ fn spread(context: &Context, exec: &mut Exec<'_>, max_height_arg: Option<i32>) -
 
     let average = with_level(exec, level, |exec| {
         let state = exec.state();
-        let world = state.level_blocks();
-        spread_positions(
-            &world,
-            &mut random,
-            center_x,
-            center_z,
-            spread_distance,
-            (min_x, min_z, max_x, max_z),
-            max_height,
-            min_y,
-            &mut positions,
-            respect_teams,
-        )?;
-        let spawn_ys: Vec<i32> = positions
-            .iter()
-            .map(|pos| pos.spawn_y(&world, max_height, min_y))
-            .collect();
-        drop(world);
+        let storage = std::sync::Arc::clone(&state.storage);
+        let generator = std::sync::Arc::clone(&state.world.generator);
+        let now = state.tick_count;
+        let spawn_ys: Vec<i32>;
+        {
+            let mut world = state.level_blocks();
+            let mut ensured: Option<ChunkPos> = None;
+            // Official `getBlockState`: the chunk of each column read is loaded
+            // or generated on the spot, so a candidate outside the loaded area
+            // reads real terrain instead of air.
+            let mut read = |pos: BlockPos| -> u16 {
+                let chunk = pos.chunk();
+                if ensured != Some(chunk) {
+                    world.ensure_chunk(chunk, &*storage, &*generator, now);
+                    ensured = Some(chunk);
+                }
+                world.state(pos)
+            };
+            spread_positions(
+                &mut read,
+                &mut random,
+                center_x,
+                center_z,
+                spread_distance,
+                (min_x, min_z, max_x, max_z),
+                max_height,
+                min_y,
+                &mut positions,
+                respect_teams,
+            )?;
+            spawn_ys = positions
+                .iter()
+                .map(|pos| pos.spawn_y(&mut read, max_height, min_y))
+                .collect();
+        }
         // `setPlayerPositions`: the average closest distance to another spot.
         let mut total = 0.0f64;
         for &index in &assignment {
@@ -259,16 +276,17 @@ impl SpreadPosition {
     }
 
     /// `Position.getSpawnY`: the first solid top with two air blocks above, from above
-    /// `maxHeight` down; `maxHeight + 1` when there is none.
+    /// `maxHeight` down; `maxHeight + 1` when there is none. `read` is the
+    /// ensuring block read (see `spread`).
     #[allow(clippy::cast_possible_truncation, reason = "a block position")]
-    fn spawn_y(&self, world: &dyn BlockWorld, max_height: i32, min_y: i32) -> i32 {
+    fn spawn_y(&self, read: &mut dyn FnMut(BlockPos) -> u16, max_height: i32, min_y: i32) -> i32 {
         let mut pos = BlockPos::new(self.x.floor() as i32, max_height + 1, self.z.floor() as i32);
-        let mut air2 = is_air(world.state(pos));
+        let mut air2 = is_air(read(pos));
         pos.y -= 1;
-        let mut air1 = is_air(world.state(pos));
+        let mut air1 = is_air(read(pos));
         while pos.y > min_y {
             pos.y -= 1;
-            let current = is_air(world.state(pos));
+            let current = is_air(read(pos));
             if !current && air1 && air2 {
                 return pos.y + 1;
             }
@@ -280,13 +298,13 @@ impl SpreadPosition {
 
     /// `Position.isSafe`: the spawn block can be teleported onto (and is not liquid).
     #[allow(clippy::cast_possible_truncation, reason = "a block position")]
-    fn is_safe(&self, world: &dyn BlockWorld, max_height: i32, min_y: i32) -> bool {
-        let y = self.spawn_y(world, max_height, min_y) - 1;
+    fn is_safe(&self, read: &mut dyn FnMut(BlockPos) -> u16, max_height: i32, min_y: i32) -> bool {
+        let y = self.spawn_y(read, max_height, min_y) - 1;
         if y >= max_height {
             return false;
         }
         let pos = BlockPos::new(self.x.floor() as i32, y, self.z.floor() as i32);
-        let state = world.state(pos);
+        let state = read(pos);
         // Vanilla's `!state.liquid()`: the LiquidBlock flag, only water and lava
         // themselves (a waterlogged slab's fluid does not count).
         !is_liquid_block(state) && can_teleport_to(state)
@@ -327,7 +345,7 @@ fn next_double_between(random: &mut Xoroshiro, min: f64, max: f64) -> f64 {
     reason = "the f64::MAX sentinel of vanilla's minDistance; the centre narrows to float in messages"
 )]
 fn spread_positions(
-    world: &dyn BlockWorld,
+    read: &mut dyn FnMut(BlockPos) -> u16,
     random: &mut Xoroshiro,
     center_x: f64,
     center_z: f64,
@@ -378,7 +396,7 @@ fn spread_positions(
         }
         if !has_collisions {
             for position in positions.iter_mut() {
-                if !position.is_safe(world, max_height, min_y) {
+                if !position.is_safe(read, max_height, min_y) {
                     *position = SpreadPosition::randomized(random, min_x, min_z, max_x, max_z);
                     has_collisions = true;
                 }
@@ -574,5 +592,61 @@ mod tests {
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.spreadplayers.success.entities");
         assert_eq!(cows(&mut server)[0].1, -60.0);
+    }
+
+    /// A generator whose chunks are stone up to y=-61 (spawn height -60), for the
+    /// unloaded-chunk test: the harness generator makes empty (all-air) chunks.
+    struct GroundGenerator;
+
+    impl plank_ports::ChunkGenerator for GroundGenerator {
+        fn generate(
+            &self,
+            pos: plank_types::ChunkPos,
+            dimension: &'static plank_data::dimension::DimensionType,
+        ) -> plank_world::Chunk {
+            let mut chunk = plank_world::Chunk::empty(pos, dimension, 0);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap_or(0);
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in dimension.min_y..=-61 {
+                        let _ = chunk.set_block_state(x, y, z, stone);
+                    }
+                }
+            }
+            chunk
+        }
+
+        fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
+            -60
+        }
+    }
+
+    /// Candidates outside the loaded chunks are loaded or generated to read their
+    /// top block (official `getBlockState`): a wide spread succeeds out in the
+    /// ungenerated terrain and leaves the landing chunk loaded.
+    #[test]
+    #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
+    fn spreads_into_unloaded_chunks() {
+        let mut server = server();
+        server.state.world.generator = std::sync::Arc::new(GroundGenerator);
+        server.run("summon minecraft:cow 0 -60 0");
+        server.chats();
+        server.run("spreadplayers 0 0 1 500 false @e[type=minecraft:cow]");
+        let chats = server.chats();
+        assert_eq!(
+            key(&chats[0]),
+            "commands.spreadplayers.success.entities",
+            "{chats:?}"
+        );
+        let spots = cows(&mut server);
+        assert_eq!(spots.len(), 1, "{spots:?}");
+        let (x, y, z) = spots[0];
+        assert_eq!(y, -60.0, "standing on the generated ground: {spots:?}");
+        assert!(x.abs() <= 500.0 && z.abs() <= 500.0, "{spots:?}");
+        let land_chunk = plank_types::BlockPos::new(x as i32, y as i32, z as i32).chunk();
+        assert!(
+            server.state.world.chunks.get(land_chunk).is_some(),
+            "the landing chunk at {land_chunk} was generated and kept"
+        );
     }
 }

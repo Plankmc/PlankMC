@@ -101,6 +101,9 @@ pub(crate) struct Player {
     /// The movement keys of the last player-input packet (M11d SK-R: the rider input a
     /// ridden mob reads). Not saved.
     ride_input: plank_game::entity::riding::RideInput,
+    /// `boardingCooldown`: ticks left before the player may board a vehicle
+    /// without force again (60 after leaving one). Not saved.
+    boarding_cooldown: i32,
     /// The `RootVehicle` compound read from the player data at join and written back at
     /// logout (M11d SK-R3): `Attach` is the directly ridden UUID and `Entity` the root stack.
     /// Taken by the join restore.
@@ -291,6 +294,7 @@ impl Player {
             portal: None,
             vehicle: None,
             ride_input: plank_game::entity::riding::RideInput::default(),
+            boarding_cooldown: 0,
             // Read before `raw` moves into its field below.
             root_vehicle: spawn
                 .raw
@@ -480,6 +484,23 @@ impl Player {
     /// ridden mob reads them on its next travel.
     pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
         self.ride_input = input;
+    }
+
+    /// `setShiftKeyDown` from an interact packet: the shared shift flag the
+    /// rider input and `canRide` read, written by both input packets.
+    pub(crate) fn set_ride_sneak(&mut self, sneak: bool) {
+        self.ride_input.sneak = sneak;
+    }
+
+    /// The boarding cooldown left (`Entity.boardingCooldown`).
+    pub(crate) fn boarding_cooldown(&self) -> i32 {
+        self.boarding_cooldown
+    }
+
+    /// Sets the boarding cooldown (`Entity.removePassenger` sets 60 on the
+    /// dismounted rider, players included).
+    pub(crate) fn set_boarding_cooldown(&mut self, ticks: i32) {
+        self.boarding_cooldown = ticks;
     }
 
     /// Takes the saved `RootVehicle` compound: the join restore reads it once.
@@ -871,7 +892,6 @@ impl Player {
     }
 
     /// The entity the spectator camera watches (`getCamera`); `None` is the player itself.
-    #[cfg(test)]
     pub(in crate::game) fn camera(&self) -> Option<i32> {
         self.camera
     }
@@ -1444,6 +1464,10 @@ impl Player {
     pub fn tick(&mut self, now: Instant, millis: u64) {
         if self.disconnected {
             return;
+        }
+        // The boarding cooldown counts down like an entity's (`Entity.tick`).
+        if self.boarding_cooldown > 0 {
+            self.boarding_cooldown -= 1;
         }
         // M11c2 SC: `ServerPlayer` ticks its warden spawn tracker every tick.
         self.warden_tracker.tick();

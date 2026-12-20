@@ -41,7 +41,7 @@ use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
 use plank_game::world::{
     BlockWorld, ContainerViewer, Environment, PlayerFacts, Rules, WorldBorder, WorldContext,
 };
-use plank_ports::ConnectionId;
+use plank_ports::{ChunkGenerator, ConnectionId, WorldStorage};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
 use rustc_hash::FxHashMap;
@@ -274,6 +274,19 @@ impl<'a> LevelBlocks<'a> {
 
     fn chunk_mut(&mut self, pos: BlockPos) -> Option<&mut Chunk> {
         self.chunks.get_mut(pos.chunk())
+    }
+
+    /// Loads or generates the chunk at `pos` so its blocks can be read now
+    /// (official `ServerLevel.getBlockState`): `true` when it is `Ready`
+    /// afterwards. See [`ChunkManager::ensure_ready`].
+    pub(crate) fn ensure_chunk(
+        &mut self,
+        pos: ChunkPos,
+        storage: &dyn WorldStorage,
+        generator: &dyn ChunkGenerator,
+        now: u64,
+    ) -> bool {
+        self.chunks.ensure_ready(pos, storage, generator, now)
     }
 }
 

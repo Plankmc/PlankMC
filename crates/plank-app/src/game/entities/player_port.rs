@@ -207,6 +207,23 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn boarding_cooldown(&self, player: i32) -> i32 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0, super::super::player::Player::boarding_cooldown)
+    }
+
+    fn set_boarding_cooldown(&mut self, player: i32, ticks: i32) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_boarding_cooldown(ticks);
+        }
+    }
+
     fn jump_power(&self, player: i32) -> f32 {
         self.players
             .values()

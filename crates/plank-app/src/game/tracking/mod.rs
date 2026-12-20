@@ -653,7 +653,13 @@ impl Tracking {
                 style: living_icon.style.clone(),
                 color: living_icon.transmitted_color(self.team_rgb.get(player.name()).copied()),
             },
-            range: WAYPOINT_RANGE,
+            // `WaypointTransmitter`'s range: the player's own transmit
+            // attribute, capped at the receiver-side maximum.
+            range: player
+                .living()
+                .attributes
+                .value("minecraft:waypoint_transmit_range")
+                .min(WAYPOINT_RANGE),
             first_tick: self
                 .tracked
                 .get(&player.connection_id())

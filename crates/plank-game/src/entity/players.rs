@@ -256,6 +256,18 @@ pub trait PlayerPort {
     fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
         let _ = (player, input);
     }
+    /// The player's `boardingCooldown` (ticks until it may board a vehicle
+    /// without force again; `Entity.removePassenger` sets 60 on every
+    /// passenger, players included). 0 by default.
+    fn boarding_cooldown(&self, player: i32) -> i32 {
+        let _ = player;
+        0
+    }
+    /// Sets the player's `boardingCooldown`. Does nothing by default; a port
+    /// through which players ride must override both methods.
+    fn set_boarding_cooldown(&mut self, player: i32, ticks: i32) {
+        let _ = (player, ticks);
+    }
     /// The jump charge (0 to 100) the last riding-jump command gave for `player` (M11d
     /// SK-R's jump bar). 0 by default.
     fn jump_power(&self, player: i32) -> f32 {

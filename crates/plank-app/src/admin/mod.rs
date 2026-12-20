@@ -271,6 +271,12 @@ impl AdminState {
         Outcome::changed(self.kick_unlisted(online))
     }
 
+    /// Rewrites one `server.properties` key off the game thread, as
+    /// `/whitelist on|off` and `/setidletimeout` do.
+    pub fn set_property(&self, key: &str, value: &str) {
+        self.properties.set(key, value);
+    }
+
     /// `/whitelist on|off`. Turning it on kicks unlisted players when the whitelist is
     /// enforced; turning it off kicks nobody. Unchanged when it already was in that state
     /// (`commands.whitelist.alreadyOn|alreadyOff`).

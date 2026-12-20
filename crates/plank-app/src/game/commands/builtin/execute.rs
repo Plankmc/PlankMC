@@ -1347,7 +1347,7 @@ fn conditionals(
                             ))],
                         ));
                     };
-                    Ok(range.matches(stopwatch.elapsed_seconds(crate::game::now_ms())))
+                    Ok(range.matches(stopwatch.elapsed_seconds(crate::game::monotonic_ms())))
                 }),
             )),
     );

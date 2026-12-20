@@ -226,6 +226,46 @@ impl WorldStorage for AnvilStorage {
         }
     }
 
+    fn load_chunk_blocking(
+        &self,
+        key: ChunkKey,
+    ) -> (ChunkLoadResult, EntityLoadResult, PoiLoadResult) {
+        let stopped = || {
+            (
+                ChunkLoadResult::Corrupt {
+                    reason: WORKER_STOPPED.to_owned(),
+                },
+                EntityLoadResult::Corrupt {
+                    reason: WORKER_STOPPED.to_owned(),
+                },
+                PoiLoadResult::Corrupt {
+                    reason: WORKER_STOPPED.to_owned(),
+                },
+            )
+        };
+        if self.is_shut_down() {
+            return stopped();
+        }
+        let (reply, answer) = mpsc::channel();
+        let index = route::worker_for(key, self.chunk_senders.len());
+        let worker = &self.counters.workers[index];
+        let sent = self.counters.submit(index, || {
+            worker.reads.fetch_add(1, Ordering::SeqCst);
+            if self.chunk_senders[index]
+                .send(ChunkJob::LoadBlocking(key, reply))
+                .is_ok()
+            {
+                return true;
+            }
+            saturating_dec(&worker.reads);
+            false
+        });
+        if !sent {
+            return stopped();
+        }
+        answer.recv().unwrap_or_else(|_| stopped())
+    }
+
     fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
         let request = self.next_save_request();
         if self.is_shut_down() {
@@ -448,6 +488,10 @@ fn spawn(
 /// A job for a chunk worker.
 pub(crate) enum ChunkJob {
     Load(ChunkKey),
+    /// A load answered on the caller's channel instead of the completion sink
+    /// (the synchronous read of `/spreadplayers`' chunk, through the same queue,
+    /// so queued saves stay ahead of it).
+    LoadBlocking(ChunkKey, chunk_worker::BlockingReply),
     Save(ChunkKey, ChunkSave, u64),
     SaveEntities(ChunkKey, EntitySave, u64),
     InvalidatePoi(ChunkKey, PoiInvalidation, u64),

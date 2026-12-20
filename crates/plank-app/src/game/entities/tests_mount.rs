@@ -271,6 +271,46 @@ fn a_player_rider_sends_set_passengers() {
     );
 }
 
+/// A sneaking interact packet writes the shared shift flag (`handleInteract`'s
+/// `setShiftKeyDown`), and the riding player's next tick reads it as the
+/// dismount key: the rider climbs off without any `player_input` packet.
+#[test]
+fn a_sneaking_interact_dismounts_the_rider() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let chicken = state.summon_entity("minecraft:chicken", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            chicken
+        ));
+    }
+    state.handle(
+        crate::game::Inbound::Packet {
+            connection: 1,
+            packet: plank_protocol::packets::play::Serverbound::Interact(
+                plank_protocol::packets::play::Interact {
+                    entity_id: plank_protocol::types::VarInt(chicken),
+                    hand: plank_protocol::packets::play::InteractionHand::MainHand,
+                    location: plank_protocol::types::LpVec3(Vec3::ZERO),
+                    using_secondary_action: true,
+                },
+            ),
+        },
+        Instant::now(),
+    );
+    state.tick(Instant::now());
+    assert_eq!(
+        state.players[&1].vehicle(),
+        None,
+        "the sneaking interact dismounted the rider"
+    );
+}
+
 #[test]
 fn a_jockey_saves_in_its_vehicle_and_reloads_linked() {
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});
