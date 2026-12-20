@@ -16,7 +16,8 @@
 use plank_game::blocks::structure_block::{
     Fields, Mirror, Mode, Rotation, fields, is_structure_block, with_fields,
 };
-use plank_game::entity::Entity;
+use plank_game::entity::static_entity::StaticKind;
+use plank_game::entity::{Entity, EntityKind};
 use plank_game::world::BlockWorld;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::packets::play::{
@@ -719,14 +720,57 @@ fn entity_info(entity: &Entity, min: BlockPos) -> Option<Tag> {
         pos.y - f64::from(min.y),
         pos.z - f64::from(min.z),
     );
-    let block_pos = (
-        relative.0.floor() as i32,
-        relative.1.floor() as i32,
-        relative.2.floor() as i32,
-    );
+    // A painting's block position is its attachment block; every other entity's is the
+    // block holding its position.
+    let painting_anchor = match &entity.kind {
+        EntityKind::Static(stored) if stored.kind() == Some(StaticKind::Painting) => {
+            stored.block_pos()
+        }
+        _ => None,
+    };
+    let block_pos = match painting_anchor {
+        Some(anchor) => (anchor.x - min.x, anchor.y - min.y, anchor.z - min.z),
+        None => (
+            relative.0.floor() as i32,
+            relative.1.floor() as i32,
+            relative.2.floor() as i32,
+        ),
+    };
     let mut tag = Compound::new()
         .with("pos", double_list(relative))
         .with("blockPos", int_list(block_pos));
     tag.insert("nbt", Tag::Compound(nbt));
     Some(Tag::Compound(tag))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plank_game::entity::static_entity::StaticEntity;
+    use plank_game::entity::{EntityBase, EntityKind};
+    use plank_types::Vec3;
+
+    /// A painting's saved `blockPos` is its attachment block relative to the area, not
+    /// the floor of its centre position (a wide painting's centre can sit in another
+    /// cell than its anchor).
+    #[test]
+    fn painting_anchor_is_the_attachment_block() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let painting = Entity {
+            base: EntityBase::new(7, 1, 0, Vec3::new(5.5, 65.5, 5.5), 0.0, 0.0),
+            kind: EntityKind::Static(StaticEntity {
+                raw: Compound::new()
+                    .with("id", "minecraft:painting")
+                    .with("block_pos", Tag::IntArray(vec![6, 64, 5]))
+                    .with("facing", 2),
+            }),
+        };
+        let tag = entity_info(&painting, BlockPos::new(0, 64, 0)).expect("a painting info");
+        let tag = tag.as_compound().expect("a compound");
+        assert_eq!(
+            tag.list("blockPos"),
+            Some(&[Tag::Int(6), Tag::Int(0), Tag::Int(5)][..]),
+            "the anchor block, not the floored centre (5, 1, 5)"
+        );
+    }
 }
