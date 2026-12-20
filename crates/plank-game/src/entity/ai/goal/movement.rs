@@ -262,21 +262,32 @@ impl RandomStrollGoal {
     /// `canUse`: unless forced, false when `noActionTime >= 100`, then
     /// `E.nextInt(reducedTickDelay(interval)) != 0` fails; then a random position.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if !self.force_trigger {
-            if self.check_no_action_time && cx.mob.mob().mob.body.no_action_time >= 100 {
-                return false;
-            }
-            let bound = reduced_tick_delay(self.interval);
-            if cx.mob.e().next_int(bound) != 0 {
-                return false;
-            }
-        }
-        let Some(pos) = self.position(cx) else {
+        if !self.stroll_due(cx) {
             return false;
-        };
-        self.wanted = pos;
-        self.force_trigger = false;
-        true
+        }
+        match self.position(cx) {
+            Some(wander_spot) => {
+                self.wanted = wander_spot;
+                self.force_trigger = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a stroll may start now: a forced stroll always may; otherwise the mob
+    /// must not have idled too long (tested first, so no interval draw is spent then)
+    /// and the interval draw must land on zero.
+    fn stroll_due(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        if self.force_trigger {
+            return true;
+        }
+        let idle_too_long =
+            self.check_no_action_time && cx.mob.mob().mob.body.no_action_time >= 100;
+        if idle_too_long {
+            return false;
+        }
+        cx.mob.e().next_int(reduced_tick_delay(self.interval)) == 0
     }
 
     /// `getPosition`: `DefaultRandomPos(10, 7)`; the water-avoiding stroll takes
