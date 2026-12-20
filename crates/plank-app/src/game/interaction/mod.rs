@@ -545,6 +545,10 @@ impl ServerState {
     }
 
     /// The view of a player the digging rules need, or `None` when they are gone.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla casts the double attribute value to float"
+    )]
     fn digger_of<'a>(
         &self,
         connection: ConnectionId,
@@ -559,6 +563,7 @@ impl ServerState {
         let spawn = spawn_point.pos;
         let any_ops = self.admin.snapshot().ops().next().is_some();
         let in_water = eyes_in_water_at(&self.world.chunks, eyes);
+        let attribute = |name: &str| player.living().attributes.value(name) as f32;
         Some(Digger {
             entity_id: player.entity_id(),
             uuid: uuid.as_u128(),
@@ -566,7 +571,13 @@ impl ServerState {
             main_hand,
             secondary_use: player.shift_key_down(),
             conditions: DigConditions {
-                attributes: MiningAttributes::with_tool_enchantments(main_hand),
+                attributes: MiningAttributes {
+                    // `getAttributeValue` of the live map (the attribute command writes it).
+                    mining_efficiency: attribute("minecraft:mining_efficiency"),
+                    block_break_speed: attribute("minecraft:block_break_speed"),
+                    submerged_mining_speed: attribute("minecraft:submerged_mining_speed"),
+                }
+                .with_tool_enchantments(main_hand),
                 eyes_in_water: in_water,
                 on_ground: player.on_ground(),
                 effect_factors: plank_game::living::effects::behaviour::dig_speed_factors(

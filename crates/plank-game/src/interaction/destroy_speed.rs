@@ -37,20 +37,19 @@ impl Default for MiningAttributes {
 }
 
 impl MiningAttributes {
-    /// The defaults plus what the held stack's Efficiency enchantment adds (its attribute
-    /// effect: `level² + 1` to `mining_efficiency`). Other attribute sources (item
-    /// `attribute_modifiers`, commands) come with the attribute model.
-    pub fn with_tool_enchantments(tool: &ItemStack) -> Self {
+    /// This map plus what the held stack's Efficiency enchantment adds (its attribute
+    /// effect: `level² + 1` to `mining_efficiency`). The map's other values are the
+    /// player's live attributes, which `/attribute` writes.
+    pub fn with_tool_enchantments(mut self, tool: &ItemStack) -> Self {
         let level = plank_items::registry::id_of("minecraft:enchantment", "minecraft:efficiency")
             .map_or(0, |id| crate::loot::eval::enchantment_level(tool, id));
-        let mut attributes = Self::default();
         if level > 0 {
             // Levels are at most 255.
             #[allow(clippy::cast_precision_loss)]
             let bonus = (level * level + 1) as f32;
-            attributes.mining_efficiency += bonus;
+            self.mining_efficiency += bonus;
         }
-        attributes
+        self
     }
 }
 

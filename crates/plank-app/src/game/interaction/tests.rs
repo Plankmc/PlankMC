@@ -771,3 +771,21 @@ fn the_digging_eye_point_follows_the_crouching_pose() {
     assert!(crouching.eyes.y < standing.eyes.y);
     assert!(crouching.conditions.eyes_in_water);
 }
+
+/// `Player.getDestroySpeed` reads the live attributes: a base set on the player (what the
+/// attribute command does) reaches the digging conditions, instead of vanilla's defaults.
+#[test]
+fn digging_reads_the_live_mining_attributes() {
+    let (mut state, _storage, _channel, _recorder, _target) = setup(|_| {});
+    {
+        let attributes = &mut state.players.get_mut(&1).unwrap().living_mut().attributes;
+        attributes.set_base("minecraft:mining_efficiency", 5.0);
+        attributes.set_base("minecraft:block_break_speed", 2.0);
+        attributes.set_base("minecraft:submerged_mining_speed", 0.5);
+    }
+    let stack = plank_items::ItemStack::EMPTY;
+    let digger = state.digger_of(1, &stack).unwrap();
+    assert_eq!(digger.conditions.attributes.mining_efficiency, 5.0);
+    assert_eq!(digger.conditions.attributes.block_break_speed, 2.0);
+    assert_eq!(digger.conditions.attributes.submerged_mining_speed, 0.5);
+}
