@@ -77,6 +77,9 @@ fn main() -> Result<()> {
             info!("Stopped during pregeneration");
             return Ok(());
         }
+        // The official server returns from `main` (a normal exit) when the EULA is not
+        // accepted; the gate has already logged its message.
+        Err(e) if plank_server::eula::not_accepted(&e) => return Ok(()),
         Err(e) => {
             error!("Failed to start the server: {e:#}");
             return Err(e);

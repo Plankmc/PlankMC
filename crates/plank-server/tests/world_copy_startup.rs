@@ -27,6 +27,7 @@ fn server_dir() -> tempfile::TempDir {
         "[auth]\ndiscovery-url = \"http://127.0.0.1:1/minecraft/client\"\n",
     )
     .unwrap();
+    fs::write(dir.path().join("eula.txt"), "eula=true\n").unwrap();
     dir
 }
 

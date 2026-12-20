@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod eula;
 pub mod logging;
 pub mod world_copy;
 
@@ -628,12 +629,18 @@ fn app_ports(
 /// later start (R83).
 ///
 /// Any reason to refuse the world (held lock, refused or unreadable `level.dat`, orphaned
-/// data, a storage failure during pregeneration) is an error.
+/// data, a storage failure during pregeneration) is an error, and so is a start whose EULA is
+/// not accepted ([`eula::EulaNotAccepted`], returned before anything is downloaded or opened).
 #[allow(clippy::too_many_lines, reason = "the startup sequence in order")]
 pub fn launch_cancellable(
     config: LaunchConfig,
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
+    // The official server's EULA gate comes first: no world is opened and, on a first
+    // start, the official server jar is not downloaded before the agreement.
+    if !eula::check(server_dir(&config)) {
+        return Err(anyhow::Error::new(eula::EulaNotAccepted));
+    }
     let config = apply_plank_settings(config);
     // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
     plank_app::install_protocol_hooks();
@@ -1400,6 +1407,12 @@ mod tests {
         );
     }
 
+    /// [`config`] with the EULA accepted in its server folder, for tests that start a server.
+    fn accepted_config(dir: &Path) -> LaunchConfig {
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        config(dir)
+    }
+
     /// One RCON request and its single response packet.
     fn rcon_request(stream: &mut TcpStream, id: i32, kind: i32, body: &str) -> (i32, String) {
         use std::io::{Read, Write};
@@ -1424,7 +1437,7 @@ mod tests {
                 bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 password: "pw".to_owned(),
             }),
-            ..config(dir.path())
+            ..accepted_config(dir.path())
         };
         let running = launch(config).expect("launch");
         let addr = running.rcon_addr().expect("RCON runs");
@@ -1560,7 +1573,7 @@ mod tests {
             assert_eq!(rcon.bind.ip(), expected, "rcon.ip={rcon_ip}");
             let running = launch(LaunchConfig {
                 rcon: Some(rcon),
-                ..config(dir.path())
+                ..accepted_config(dir.path())
             })
             .expect("launch");
             let addr = running.rcon_addr().expect("RCON runs");
@@ -1577,7 +1590,7 @@ mod tests {
     fn stop_closes_the_listener_before_stopping_the_game() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
-        let mut running = launch(config(dir.path())).expect("launch");
+        let mut running = launch(accepted_config(dir.path())).expect("launch");
         let addr = running.local_addr();
         assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok());
 
@@ -1603,13 +1616,42 @@ mod tests {
     fn a_cancelled_start_returns_none_and_releases_the_lock() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
-        let config = config(dir.path());
+        let config = accepted_config(dir.path());
         let world_dir = config.world.dir.clone();
         let cancel = Arc::new(AtomicBool::new(true));
         assert!(launch_cancellable(config, cancel).unwrap().is_none());
         // The world was created (and is valid), and nothing holds its lock any more.
         assert!(world_dir.join("level.dat").is_file());
         drop(plank_anvil::SessionLock::acquire(&world_dir).expect("lock released"));
+    }
+
+    #[test]
+    fn a_start_without_an_accepted_eula_downloads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let config = LaunchConfig {
+            mojang_cache: Some(cache.path().to_path_buf()),
+            ..config(dir.path())
+        };
+        let error = launch(config).err().expect("the server must not start");
+        assert!(eula::not_accepted(&error), "{error:#}");
+        assert!(!dir.path().join("world").exists(), "the world was opened");
+        assert_eq!(
+            std::fs::read_dir(cache.path()).unwrap().count(),
+            0,
+            "the official server jar was requested before the EULA was accepted"
+        );
+    }
+
+    #[test]
+    fn a_start_without_an_accepted_eula_opens_no_world() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let error = launch(config(dir.path()))
+            .err()
+            .expect("the server must not start");
+        assert!(eula::not_accepted(&error), "{error:#}");
+        assert!(!dir.path().join("world").exists(), "the world was opened");
     }
 
     #[test]

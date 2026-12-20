@@ -35,9 +35,13 @@ precedent as Paper:
 The downloaded file is Mojang's bundler jar; the real server jar is nested at
 `META-INF/versions/<version>/server-<version>.jar` and is extracted once to
 `cache/mojang_<version>.server.jar`. Entries are read with a zip reader, no Java is needed.
-Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula). Like
-vanilla and Paper, Plank does not add an `eula.txt` gate of its own (it never asked for one
-before this change); the note is documentation only.
+Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula), and both
+vanilla and Paper gate the start on it: they read `eula.txt` in the server directory (writing
+it with `eula=false` when it is missing or unreadable) and stop with "You need to agree to the
+EULA in order to run the server. Go to eula.txt for more info." until the file says
+`eula=true`. Paper also accepts the `com.mojang.eula.agree` system property. Plank does the
+same (the property is read from the environment), and its check runs **before** the download:
+a start whose EULA is not accepted makes no network call and writes no jar.
 
 `plank_data::lang::install`, `plank_data::worldgen::install_structure_templates` and the
 registry installers receive the data; all are idempotent. The dense template JSON is the same
