@@ -592,7 +592,7 @@ impl Vehicle {
                     ));
                     // The synched output is the command block's `getLastOutput`: empty
                     // while the output is not tracked.
-                    let output = if raw.boolean("TrackOutput") != Some(false) {
+                    let output = if raw.boolean("TrackOutput").unwrap_or(true) {
                         raw.get("LastOutput")
                             .and_then(static_entity::component)
                             .unwrap_or_else(|| Tag::String(String::new()))
