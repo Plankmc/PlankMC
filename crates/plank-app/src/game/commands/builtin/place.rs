@@ -226,6 +226,11 @@ fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comman
             "commands.place.jigsaw.invalid",
         ));
     }
+    // The origin chunk must be loaded even when the position defaulted to the source
+    // (an explicit position was already loaded-checked while parsing).
+    if exec.state().level_blocks().chunk_at(pos.chunk()).is_none() {
+        return Err(BlockPosArgument::not_loaded());
+    }
     let generator = Arc::clone(&exec.state().world.generator);
     let (outcome, entities) = {
         let mut level = CommandLevel::new(exec.state());
@@ -731,6 +736,18 @@ mod tests {
         server.run("place template test:mark 9 -60 9 clockwise_90 none 1.0 7 strict");
         assert_eq!(server.only_key(), "commands.place.template.success");
         assert_eq!(server.block(BlockPos::new(9, -60, 9)), stone);
+    }
+
+    /// A `/place jigsaw` whose position defaults to the (remote) source checks that the
+    /// origin chunk is loaded before resolving the layout, like every other form.
+    #[test]
+    fn place_jigsaw_defaults_check_the_origin_chunk_is_loaded() {
+        let mut server = server();
+        server.run(
+            "execute positioned 20000 -60 20000 run place jigsaw \
+             minecraft:village/plains/town_centers minecraft:bottom 1",
+        );
+        assert_eq!(server.only_key(), "argument.pos.unloaded");
     }
 
     #[test]
