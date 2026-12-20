@@ -1123,8 +1123,7 @@ fn dimension_game_time_after_a_nether_stay() {
             let gametime = |answer: &str| -> i64 {
                 answer
                     .split_whitespace()
-                    .filter_map(|word| word.parse::<i64>().ok())
-                    .next()
+                    .find_map(|word| word.parse::<i64>().ok())
                     .unwrap_or_else(|| panic!("no number in gametime answer {answer:?}"))
             };
             let overworld = gametime(
