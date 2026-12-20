@@ -45,6 +45,56 @@ fn harness_item() -> plank_items::ItemId {
     plank_items::ItemId::from_name("minecraft:white_harness").unwrap()
 }
 
+/// `continuousHeal` uses the fast rate in the cloud layer too: a hurt ghast at the
+/// overworld's cloud height heals one point at tick 20 in clear weather, where the slow rate
+/// would wait 600 ticks.
+#[test]
+fn m11d_hg_heals_fast_in_the_cloud_layer() {
+    use crate::entity::mob::MobCtx;
+    use crate::entity::players::NoPlayers;
+
+    let (mut world, id) = world_with_ghast();
+    let max = mob_in(&world, id).living.max_health();
+    {
+        let mob = mob_in_mut(&mut world, id);
+        mob.living.health = max - 1.0;
+    }
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.pos = Vec3::new(64.5, 192.33, 64.5);
+        entity.base.tick_count = 20;
+    }
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    ai_step(&mut cx);
+    assert_eq!(cx.mob().living.health, max, "fast heal in the clouds");
+
+    // Below the cloud layer the same tick heals nothing.
+    let (mut world, id) = world_with_ghast();
+    let max = mob_in(&world, id).living.max_health();
+    {
+        let mob = mob_in_mut(&mut world, id);
+        mob.living.health = max - 1.0;
+    }
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.pos = Vec3::new(64.5, 64.0, 64.5);
+        entity.base.tick_count = 20;
+    }
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    ai_step(&mut cx);
+    assert_eq!(cx.mob().living.health, max - 1.0, "slow heal below");
+}
+
 #[test]
 fn m11d_hg_nbt_round_trips_the_still_timeout() {
     let nbt = plank_nbt::Compound::new().with("still_timeout", 7);
