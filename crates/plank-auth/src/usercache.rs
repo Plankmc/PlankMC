@@ -167,13 +167,8 @@ impl UserCache for UserCacheFile {
         {
             let mut names = self.names.lock();
             let access = self.names.next_access();
-            if let Some(entry) = names.get_mut(&uuid)
-                && entry.name == name
-            {
-                // The same name: only its recency changes, so nothing is written.
-                entry.last_access = access;
-                return;
-            }
+            // Vanilla's `add` renews the expiry on every accepted join, even when the
+            // name did not change, and saves.
             names.insert(
                 uuid,
                 Entry {
@@ -781,16 +776,19 @@ mod tests {
         assert_eq!(cache.previous_name(Uuid::from_u128(10)), None);
     }
 
+    /// Vanilla's `add` renews the expiry on every accepted join and saves (Paper saves it
+    /// asynchronously), even when the name did not change: the entry stays trusted.
     #[test]
-    fn recording_an_unchanged_name_does_not_rewrite_the_file() {
-        let dir = TempDir::new("unchanged");
+    fn recording_a_known_name_renews_the_expiry_and_saves() {
+        let dir = TempDir::new("renew");
         let uuid = Uuid::from_u128(8);
+        let soon = now() + 3_600;
         write_cache(
             dir.path(),
             &format!(
                 r#"[{{"name":"Alex","uuid":"{}","expiresOn":"{}"}}]"#,
                 uuid.as_simple(),
-                format_timestamp(now() + 3_600)
+                format_timestamp(soon)
             ),
         );
         let cache = UserCacheFile::open_handle(dir.path());
@@ -798,11 +796,23 @@ mod tests {
 
         cache.record("Alex", uuid);
         cache.flush();
-        assert_eq!(cache.writes(), 0, "an unchanged name must not be written");
+        assert_eq!(cache.writes(), 1, "a join must save the renewed entry");
+        let expires = saved_entries(dir.path())[0]["expiresOn"]
+            .as_str()
+            .and_then(parse_timestamp)
+            .expect("a written expiry");
+        assert!(
+            expires > soon,
+            "the expiry must be renewed: {expires} <= {soon}"
+        );
+        assert!(
+            expires > now() + 28 * 86_400,
+            "the renewed expiry is about a month away: {expires}"
+        );
 
         cache.record("Alexandra", uuid);
         cache.flush();
-        assert_eq!(cache.writes(), 1);
+        assert_eq!(cache.writes(), 2, "a changed name is saved too");
     }
 
     #[test]
