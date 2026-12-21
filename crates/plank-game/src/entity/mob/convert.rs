@@ -441,9 +441,14 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
     mob.living.fall_flying = old_mob.living.fall_flying;
     mob.living.hurt_time = old_mob.living.hurt_time;
     mob.living.absorption = old_mob.living.absorption;
-    // `SINGLE.convert`'s `lastHurtByPlayerMemoryTime`: the recent-player-damage credit
-    // (and with it the experience window) survives the conversion.
-    mob.mob.last_hurt_by_player = old_mob.mob.last_hurt_by_player;
+    // `SINGLE.convert`'s `lastHurtByPlayerMemoryTime` only: the timer (and with it the
+    // experience and equipment windows) survives, the attacker identity does not, so
+    // the loot table's `killed_by_player` parameter stays unset; recorded
+    // identity-less, as a loaded saved credit is.
+    mob.mob.last_hurt_by_player = old_mob
+        .mob
+        .last_hurt_by_player
+        .map(|(_, _, time)| (0, -1, time));
     mob.mob.body.body_yaw = old_mob.mob.body.body_yaw;
     mob.mob.body.old_body_yaw = old_mob.mob.body.body_yaw;
     if params.preserve_can_pick_up_loot {

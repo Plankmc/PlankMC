@@ -8,7 +8,8 @@
 //! (the death sequence) runs the death-sound draws after both.
 //!
 //! The loot context carries the dying mob, the damage source's causing and direct entities
-//! and whether a player hurt the mob within the last 100 ticks (`killed_by_player`). Looting
+//! and whether the last player attacker is still credited by name (`killed_by_player`: the
+//! timer within the last 100 ticks and a known identity, which a conversion drops). Looting
 //! reads the attacker's main hand: a stored mob attacker has it in its equipment; a player's
 //! main-hand stack is not in the world facts (only its item id), so callers that know it pass
 //! it to [`capture`].
@@ -65,7 +66,11 @@ struct Dying {
     equipment: Equipment,
     chances: DropChances,
     table: Option<(String, i64)>,
+    /// `lastHurtByPlayerMemoryTime > 0`: experience and the equipment gate.
     recent_player: bool,
+    /// The attacker's identity is known on top of the timer (an identity-less credit,
+    /// as a conversion carries, has none): the loot table's `killed_by_player`.
+    player_identified: bool,
     origin: Vec3,
 }
 
@@ -109,6 +114,10 @@ impl Dying {
                 .mob
                 .last_hurt_by_player
                 .is_some_and(|(_, _, time)| time > 0),
+            player_identified: mob
+                .mob
+                .last_hurt_by_player
+                .is_some_and(|(uuid, _, time)| uuid != 0 && time > 0),
             origin: entity.base.pos,
         })
     }
@@ -203,7 +212,10 @@ pub fn capture(
         (Some(d), _) => source_facts(world.as_dyn(), d, None),
         _ => None,
     };
-    let killed_by_player = dying.recent_player;
+    // The loot table's `killed_by_player` (`LAST_DAMAGE_PLAYER`) needs the attacker
+    // identity on top of the timer; the equipment gate below uses the timer alone
+    // (`Mob.dropCustomDeathLoot`'s parameter is the timer).
+    let killed_by_player = dying.recent_player && dying.player_identified;
 
     // The loot table (its own random sequence, or the death seed).
     let (table_id, seed) = match &dying.table {
@@ -229,7 +241,8 @@ pub fn capture(
             continue;
         }
         let preserved = base_chance > 1.0;
-        if stack.is_empty() || prevents_equipment_drop(stack) || !(killed_by_player || preserved) {
+        if stack.is_empty() || prevents_equipment_drop(stack) || !(dying.recent_player || preserved)
+        {
             continue;
         }
         let chance = process_equipment_drop_chance(
@@ -899,9 +912,11 @@ mod tests {
         assert_eq!(experience(&mut world, jockey), 10);
     }
 
-    /// `ConversionType.SINGLE.convert` carries `lastHurtByPlayerMemoryTime`: a skeleton
-    /// hit by a player just before it turns into a stray still drops experience when
-    /// the stray dies inside the credit window.
+    /// `ConversionType.SINGLE.convert` carries only `lastHurtByPlayerMemoryTime`, not
+    /// the player: a skeleton hit by a player just before it turns into a stray still
+    /// drops experience when the stray dies inside the credit window, but the loot
+    /// table's `killed_by_player` pool (the stray's tipped arrow) does not roll,
+    /// because no `LAST_DAMAGE_PLAYER` parameter is set.
     #[test]
     fn conversion_keeps_the_player_damage_credit_for_experience() {
         let mut world = world(0);
@@ -926,13 +941,19 @@ mod tests {
         };
         assert_eq!(
             mob(&mut world, stray).mob.last_hurt_by_player,
-            Some((0, 1, 100)),
-            "the credit record carried over"
+            Some((0, -1, 100)),
+            "the timer carried over without the attacker's identity"
         );
         assert_eq!(
             experience(&mut world, stray),
             5,
             "the stray drops experience"
+        );
+        let drops = capture(&mut world, stray, &by_player(), None);
+        assert_eq!(
+            count_of(&drops.items, "minecraft:tipped_arrow"),
+            0,
+            "no killed_by_player loot without the attacker identity"
         );
     }
 

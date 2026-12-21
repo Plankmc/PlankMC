@@ -1095,6 +1095,11 @@ impl ServerState {
             let Some((0, attacker, remaining)) = mob.mob.last_hurt_by_player else {
                 return false;
             };
+            if attacker < 0 {
+                // An identity-less credit (a conversion carries the timer only):
+                // nothing to resolve, and the identity must not come back.
+                return false;
+            }
             let Some(uuid) = self
                 .players
                 .values()
