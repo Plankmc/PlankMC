@@ -708,6 +708,7 @@ mod tests {
         });
     }
 
+    /// A feature level over `chunks`, taking blocks outside them from `fallback`.
     fn level_over<'a>(
         chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
         fallback: &'a dyn Fn(i32, i32, i32) -> u32,
@@ -715,6 +716,7 @@ mod tests {
         FeatureLevel::new(chunks, ChunkPos::new(0, 0), 1, 63, fallback)
     }
 
+    /// The ice crevasse feature decoded from the shipped worldgen JSON.
     fn decoded_ice_crevasse() -> Crevasse {
         let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
         let value: serde_json::Value = serde_json::from_str(source).unwrap();

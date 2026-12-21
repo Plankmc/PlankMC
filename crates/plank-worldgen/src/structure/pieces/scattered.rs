@@ -782,8 +782,8 @@ impl DesertPyramidPiece {
         let mut roof_random = Random::legacy(level.seed())
             .fork_positional()
             .at(corner.x, corner.y, corner.z);
-        let roof_x = roof_random.next_int_bounded(x1 - x0 + 1) + x0;
-        let roof_z = roof_random.next_int_bounded(z1 - z0 + 1) + z0;
+        let roof_x = roof_random.next_int_between(x0, x1);
+        let roof_z = roof_random.next_int_between(z0, z1);
         let roof = BlockPos::new(
             header.world_x(roof_x, roof_z),
             header.world_y(y0),

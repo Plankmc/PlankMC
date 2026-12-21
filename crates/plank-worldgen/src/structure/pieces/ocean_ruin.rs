@@ -229,7 +229,7 @@ impl OceanRuinGenerator {
         );
         // Draw order matters: the spots around the large ruin come first, then the count.
         let mut candidate_spots = cluster_spots(random, cluster_origin);
-        let ruin_count = 4 + random.next_int_bounded(5);
+        let ruin_count = random.next_int_between(4, 8);
         for _ in 0..ruin_count {
             let Some((spot, spot_rotation)) = next_cluster_spot(&mut candidate_spots, random)
             else {
