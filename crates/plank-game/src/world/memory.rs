@@ -106,6 +106,9 @@ pub struct MemoryWorld {
     border: super::border::WorldBorder,
     /// The exploration-map seam a test installed ([`MemoryWorld::set_exploration_maps`]).
     exploration_maps: Option<Box<dyn crate::exploration::ExplorationMaps>>,
+    /// The nearest eye-located structure a test plants for an ender-eye throw
+    /// (`find_nearest_eye_structure`); `None` by default, as a level without one.
+    eye_structure: Option<BlockPos>,
 }
 
 impl Default for MemoryWorld {
@@ -152,6 +155,7 @@ impl MemoryWorld {
             game_event_records: Vec::new(),
             border: super::border::WorldBorder::new(),
             exploration_maps: None,
+            eye_structure: None,
         }
     }
 
@@ -164,6 +168,12 @@ impl MemoryWorld {
     /// Installs the exploration-map seam (and its map-store answers) for a test.
     pub fn set_exploration_maps(&mut self, maps: Box<dyn crate::exploration::ExplorationMaps>) {
         self.exploration_maps = Some(maps);
+    }
+
+    /// Plants (or clears) the nearest eye-located structure `find_nearest_eye_structure`
+    /// answers with, for ender-eye throw tests.
+    pub fn set_eye_structure(&mut self, pos: Option<BlockPos>) {
+        self.eye_structure = pos;
     }
 
     /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
@@ -1536,6 +1546,10 @@ impl BlockWorld for MemoryWorld {
 
     fn exploration_maps(&self) -> Option<&dyn crate::exploration::ExplorationMaps> {
         self.exploration_maps.as_deref()
+    }
+
+    fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        self.eye_structure
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {

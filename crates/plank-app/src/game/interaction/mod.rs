@@ -178,6 +178,7 @@ impl ServerState {
             &mut self.players,
             self.world.level,
             false,
+            i32::from(self.settings.view_distance) * 16,
         );
         for item in items {
             self.block_changes.context.events.push(item);

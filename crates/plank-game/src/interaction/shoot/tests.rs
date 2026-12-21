@@ -1065,6 +1065,7 @@ fn thrown_powers_and_y_offset() {
         known_movement: Vec3::new(0.0, 0.5, 0.25),
         on_ground: false,
         fall_flying: false,
+        half_height: 0.9,
     };
     let mut world = world();
     let mut held = stack("minecraft:snowball", 4);
@@ -1115,6 +1116,134 @@ fn throw_sound_sources() {
             "{item}"
         );
     }
+}
+
+/// `EnderEyeItem.use`: with a located stronghold the eye spawns at half the thrower's
+/// height with no motion and no owner, targeted 12 blocks toward the feature and 8 up;
+/// Paper's order (spawn, launch sound), one eye consumed in survival (none in creative),
+/// the used statistic and the `used_ender_eye` trigger with the squared horizontal
+/// distance to the feature.
+#[test]
+fn ender_eye_throw_spawns_toward_the_stronghold() {
+    let mut world = world();
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    let feature = BlockPos::new(100, 40, -50);
+    world.set_eye_structure(Some(feature));
+    let mut held = stack("minecraft:ender_eye", 2);
+    let motion = ShooterMotion {
+        half_height: 0.9,
+        ..ShooterMotion::default()
+    };
+    let result = use_in_air(&mut world, GameMode::Survival, &mut held, motion);
+    assert_eq!(
+        result,
+        InteractionResult::Success(crate::interaction::use_on::SwingSource::Server)
+    );
+    assert_eq!(held.count(), 1);
+    let spawned = records(&world);
+    assert_eq!(spawned.len(), 1);
+    let entity = spawned[0];
+    assert_eq!(entity.base.pos, Vec3::new(0.5, 64.9, 0.5));
+    assert_eq!(entity.base.motion, Vec3::ZERO);
+    assert_eq!(owner_of(entity), None);
+    match kind_of(entity) {
+        ProjectileKind::EyeOfEnder(state) => {
+            assert_eq!(state.stack, stack("minecraft:ender_eye", 1));
+            assert_eq!(state.life, 0);
+            let (dx, dz) = (99.5_f64, -50.5_f64);
+            let hd = (dx * dx + dz * dz).sqrt();
+            let target = state.target.expect("a target");
+            assert!(
+                (target.x - (0.5 + dx / hd * 12.0)).abs() < 1e-9,
+                "{target:?}"
+            );
+            assert_eq!(target.y, 72.9);
+            assert!(
+                (target.z - (0.5 + dz / hd * 12.0)).abs() < 1e-9,
+                "{target:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let entity_id = entity.id();
+    assert_eq!(
+        outbox(&mut world),
+        [
+            Out::Spawn(entity_id),
+            Out::Sound(
+                sound("minecraft:entity.ender_eye.launch"),
+                SoundSource::Neutral
+            )
+        ]
+    );
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("award:{ID}:Used:minecraft:ender_eye:1")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("trigger_facts:{ID}:minecraft:used_ender_eye")),
+        "{log:?}"
+    );
+    let facts = awards.facts.lock().unwrap();
+    let (player, trigger, facts) = facts.last().expect("the trigger facts");
+    assert_eq!(*player, ID);
+    assert_eq!(*trigger, "minecraft:used_ender_eye");
+    assert_eq!(
+        facts.distance,
+        Some((0.5_f64 - 100.0).powi(2) + (0.5_f64 + 50.0).powi(2))
+    );
+    // Creative: the eye is not consumed, everything else happens.
+    let mut creative = self::world();
+    creative.set_eye_structure(Some(feature));
+    let mut held = stack("minecraft:ender_eye", 1);
+    use_in_air(&mut creative, GameMode::Creative, &mut held, motion);
+    assert_eq!(held.count(), 1);
+    assert_eq!(records(&creative).len(), 1);
+}
+
+/// `EnderEyeItem.use` without a located structure: `CONSUME`, the eye stays in the hand
+/// and nothing happens.
+#[test]
+fn ender_eye_throw_without_a_stronghold_is_consumed() {
+    let mut world = world();
+    let mut held = stack("minecraft:ender_eye", 2);
+    assert_eq!(
+        use_in_air(
+            &mut world,
+            GameMode::Survival,
+            &mut held,
+            ShooterMotion::default()
+        ),
+        InteractionResult::Consume
+    );
+    assert_eq!(held.count(), 2);
+    assert!(records(&world).is_empty());
+    assert!(outbox(&mut world).is_empty());
+}
+
+/// `EnderEyeItem.use` aimed at an end portal frame passes, so the frame's own use runs.
+#[test]
+fn ender_eye_throw_passes_when_aimed_at_a_frame() {
+    let mut world = world();
+    world.set_eye_structure(Some(BlockPos::new(100, 40, -50)));
+    let frame = plank_data::blocks::default_state("minecraft:end_portal_frame").unwrap();
+    world.put(BlockPos::new(2, 66, 0), frame);
+    let mut held = stack("minecraft:ender_eye", 1);
+    assert_eq!(
+        use_in_air(
+            &mut world,
+            GameMode::Survival,
+            &mut held,
+            ShooterMotion::default()
+        ),
+        InteractionResult::Pass
+    );
+    assert_eq!(held.count(), 1);
+    assert!(records(&world).is_empty());
 }
 
 /// B35 (X1 S2): the items' `use_cooldown`: ender pearl 20 ticks, wind charge 10; the other

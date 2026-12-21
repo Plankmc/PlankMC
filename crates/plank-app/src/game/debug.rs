@@ -379,6 +379,7 @@ mod tests {
                 &mut self.state.players,
                 self.state.world.level,
                 false,
+                i32::from(self.state.settings.view_distance) * 16,
             );
         }
 
@@ -445,6 +446,7 @@ mod tests {
                 &mut game.state.players,
                 game.state.world.level,
                 false,
+                i32::from(game.state.settings.view_distance) * 16,
             );
             game.clear();
             game.tick();
@@ -571,6 +573,7 @@ mod tests {
                 &mut self.state.players,
                 self.state.world.level,
                 false,
+                i32::from(self.state.settings.view_distance) * 16,
             );
         }
     }

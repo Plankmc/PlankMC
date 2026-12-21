@@ -333,6 +333,7 @@ impl ServerState {
             &mut self.players,
             self.world.level,
             true,
+            i32::from(self.settings.view_distance) * 16,
         );
         self.spawn_from_events(items);
         self.drain_entity_events();
@@ -380,7 +381,8 @@ impl ServerState {
                 game_time,
                 obstacles,
             )
-            .with_players(players);
+            .with_players(players)
+            .with_generator(std::sync::Arc::clone(&self.world.generator));
             let interaction = &mut self.interaction;
             interaction
                 .signs

@@ -12,6 +12,7 @@ pub mod consume;
 pub mod debug_stick;
 pub mod destroy_speed;
 pub mod dig;
+pub mod ender_eye;
 pub mod instrument;
 pub mod item_use;
 pub mod lead;

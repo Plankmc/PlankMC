@@ -172,6 +172,9 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
             ProjectileKind::SmallFireball(fireball) | ProjectileKind::LargeFireball(fireball) => {
                 vec![(super::item::stack_value(&fireball.stack), false)]
             }
+            ProjectileKind::EyeOfEnder(state) => {
+                vec![(super::item::stack_value(&state.stack), false)]
+            }
             ProjectileKind::WindCharge(_)
             | ProjectileKind::ShulkerBullet(_)
             | ProjectileKind::LlamaSpit

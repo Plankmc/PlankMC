@@ -975,6 +975,12 @@ pub trait BlockWorld {
     fn exploration_maps(&self) -> Option<&dyn crate::exploration::ExplorationMaps> {
         None
     }
+    /// `ServerLevel.findNearestMapStructure(#minecraft:eye_of_ender_located, pos, 100,
+    /// false)`: the reference position of the nearest stronghold start within 100 chunks
+    /// of `pos`, when this level can locate structures. The default locates none.
+    fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        None
+    }
     /// The per-block behaviour (normally [`blocks::vanilla`]).
     fn behaviour(&self) -> &'static dyn BlockBehaviour;
     /// The loaded chunk at `pos` (the random-tick lists of its sections).

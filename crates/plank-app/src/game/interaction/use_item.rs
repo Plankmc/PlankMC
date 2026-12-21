@@ -381,6 +381,9 @@ impl ServerState {
                 known_movement: player.vitals().known_movement,
                 on_ground: player.on_ground(),
                 fall_flying: player.is_fall_flying(),
+                // `Entity.getY(0.5)`: half the pose's bounding-box height (an ender
+                // eye spawns there).
+                half_height: player.half_height(),
             })
     }
 

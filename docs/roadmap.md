@@ -90,7 +90,9 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   disarming tripwires, explosion ore experience and silverfish with Blast Protection
   knockback, Thorns and Punch against knockback resistance for projectile hits, and
   `force-gamemode` work since the v1 blocks-and-items package (brushing and the
-  bookshelf/pot flows compared with Paper by `differential_blocks_items`); each
+  bookshelf/pot flows compared with Paper by `differential_blocks_items`); eyes of
+  ender guide to the stronghold and fill end portal frames (compared with Paper by
+  `differential_ender_eye` in both versions); each
   item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
 - Area damage now reaches every living entity its source names (firework explosions,
   falling blocks, the mace smash, minecart pushes and end-crystal placement; see the audit

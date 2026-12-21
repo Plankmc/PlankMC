@@ -73,7 +73,7 @@ use crate::world::events::SoundSource;
 /// What a throw in the air reads about the thrower beyond the [`super::place_context::Placer`]
 /// (`shootFromRotation` adds the known movement, B11; a firework attaches only while
 /// gliding, B30). The application fills it in [`ItemUse::shooter`].
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShooterMotion {
     /// The known movement (the last accepted move delta).
     pub known_movement: Vec3,
@@ -81,6 +81,23 @@ pub struct ShooterMotion {
     pub on_ground: bool,
     /// Gliding (`isFallFlying`).
     pub fall_flying: bool,
+    /// Half the thrower's bounding-box height (`getY(0.5)` of an ender-eye throw: the
+    /// eye spawns at the thrower's feet plus half its height).
+    pub half_height: f64,
+}
+
+/// A standing player's half height: the float 1.8 widened and halved (`getY(0.5)`).
+pub const DEFAULT_HALF_HEIGHT: f64 = 0.899_999_976_158_142_1;
+
+impl Default for ShooterMotion {
+    fn default() -> Self {
+        Self {
+            known_movement: Vec3::ZERO,
+            on_ground: false,
+            fall_flying: false,
+            half_height: DEFAULT_HALF_HEIGHT,
+        }
+    }
 }
 
 /// Where the ammunition a weapon uses comes from (`Player.getProjectile`, B33): the off hand,
@@ -122,6 +139,14 @@ pub fn use_item(
     let archer = Archer::of_placer(context.placer, &item_use.shooter);
     match stack.item().name() {
         "minecraft:crossbow" => crossbow::use_charged(world, &archer, context, hand, stack),
+        "minecraft:ender_eye" => super::ender_eye::use_in_air(
+            world,
+            &archer,
+            context,
+            stack,
+            item_use.range,
+            item_use.shooter.half_height,
+        ),
         "minecraft:fishing_rod" => Some(fishing::use_rod(world, context, hand, stack, item_use)),
         "minecraft:firework_rocket" => {
             throwers::firework_while_gliding(world, &archer, item_use.shooter.fall_flying, stack)

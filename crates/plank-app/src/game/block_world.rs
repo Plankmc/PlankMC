@@ -203,6 +203,9 @@ pub(crate) struct LevelBlocks<'a> {
     /// The exploration-map seam (the structure search and the map store), when the view was
     /// built with it.
     maps: Option<super::map::MapSeam<'a>>,
+    /// The level's generator, for the ender-eye structure search, when the view was built
+    /// with it.
+    generator: Option<Arc<dyn plank_ports::ChunkGenerator>>,
     behaviour: &'static dyn BlockBehaviour,
 }
 
@@ -228,6 +231,7 @@ impl<'a> LevelBlocks<'a> {
             players: Vec::new(),
             raids: None,
             maps: None,
+            generator: None,
             behaviour: blocks::vanilla(),
         }
     }
@@ -276,6 +280,13 @@ impl<'a> LevelBlocks<'a> {
     #[must_use]
     pub fn with_maps(mut self, maps: super::map::MapSeam<'a>) -> Self {
         self.maps = Some(maps);
+        self
+    }
+
+    /// The same view with the level generator (the ender-eye structure search).
+    #[must_use]
+    pub fn with_generator(mut self, generator: Arc<dyn plank_ports::ChunkGenerator>) -> Self {
+        self.generator = Some(generator);
         self
     }
 
@@ -633,6 +644,14 @@ impl BlockWorld for LevelBlocks<'_> {
             .map(|maps| maps as &dyn plank_game::exploration::ExplorationMaps)
     }
 
+    fn find_nearest_eye_structure(&self, pos: BlockPos) -> Option<BlockPos> {
+        let generator = self.generator.as_ref()?;
+        let targets = eye_located_structures()?;
+        generator
+            .locate_structure(&targets, pos, 100)
+            .map(|(found, _)| found)
+    }
+
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
         self.behaviour
     }
@@ -656,6 +675,23 @@ impl BlockWorld for LevelBlocks<'_> {
     fn players(&self) -> &[PlayerFacts] {
         &self.players
     }
+}
+
+/// The members of `#minecraft:eye_of_ender_located` in the running version, as registry
+/// ids (the stronghold in both versions).
+fn eye_located_structures() -> Option<Vec<plank_types::Identifier>> {
+    let version = plank_data::game_data::current();
+    let tag = plank_data::tags::structure_tag(version, "minecraft:eye_of_ender_located")?;
+    let structures = plank_data::worldgen::current_tables().structures;
+    Some(
+        tag.ids
+            .iter()
+            .filter_map(|&index| {
+                let name = structures.get(usize::try_from(index).ok()?)?.0;
+                plank_types::Identifier::parse(name).ok()
+            })
+            .collect(),
+    )
 }
 
 impl ServerState {
@@ -706,6 +742,7 @@ impl ServerState {
         .with_players(inputs.players)
         .with_raids(&mut self.world.raids)
         .with_maps(maps)
+        .with_generator(Arc::clone(&self.world.generator))
     }
 
     /// [`ServerState::level_blocks`] next to the player map: the living tick resolves its
@@ -733,7 +770,8 @@ impl ServerState {
         .with_viewers(inputs.viewers)
         .with_players(facts)
         .with_raids(&mut self.world.raids)
-        .with_maps(maps);
+        .with_maps(maps)
+        .with_generator(Arc::clone(&self.world.generator));
         (world, &self.players)
     }
 
