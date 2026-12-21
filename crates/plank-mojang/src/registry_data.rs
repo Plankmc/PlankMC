@@ -1646,11 +1646,11 @@ mod tests {
         }
     }
 
-    /// The loader reads both releases' worldgen tables from their jars: every one of
-    /// the fourteen installed tables (the thirteen registries and the derived biome
-    /// generation settings) parses to exactly the committed generated table, entry
-    /// for entry in the same order, and the template collection over the installed
-    /// tables still yields the same 1,505 template ids.
+    /// The loader reads both releases' worldgen tables from their jars: the counts
+    /// per registry, the id order, spot values (one noise setting, one biome's
+    /// generation settings with its single written carver normalized, one template
+    /// pool), the installed tables holding the read entries, and the template
+    /// collection over the installed tables yielding 1,505 templates.
     #[test]
     fn the_loader_reads_the_worldgen_from_the_jar() {
         crate::testing::install_registries().expect("official server jars");
@@ -1658,33 +1658,21 @@ mod tests {
             let release = crate::version::game_version(version.name()).unwrap();
             let assets = crate::testing::assets_for(release).expect("official server jar");
             let loaded = assets.registry_data().expect("registry data");
-            let committed = plank_data::worldgen::tables(version);
             let installed =
                 plank_data::worldgen::installed_worldgen(version).expect("worldgen installed");
+            assert_worldgen_counts(version, &loaded.worldgen);
+            assert_worldgen_spot_values(version, &loaded.worldgen);
             for name in WORLDGEN_TABLE_NAMES {
                 let read = loaded_worldgen_table(&loaded.worldgen, name);
-                let expected = tables_worldgen_table(committed, name);
-                let installed_table = tables_worldgen_table(installed, name);
-                assert_eq!(read.len(), expected.len(), "{version} {name} count");
-                assert_eq!(
-                    read.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
-                    expected
-                        .iter()
-                        .map(|(id, _)| id.as_str())
-                        .collect::<Vec<_>>(),
-                    "{version} {name} ids in order"
+                assert!(
+                    read.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} {name} sorted by id"
                 );
-                for ((read_id, read_json), (expected_id, expected_json)) in
-                    read.iter().zip(expected.iter())
-                {
-                    assert_eq!(read_id, expected_id, "{version} {name}");
-                    let read_value: Value = serde_json::from_str(read_json)
-                        .unwrap_or_else(|_| panic!("parsing {read_id}"));
-                    let expected_value: Value = serde_json::from_str(expected_json)
-                        .unwrap_or_else(|_| panic!("parsing {expected_id}"));
-                    assert_eq!(read_value, expected_value, "{version} {name} {read_id}");
-                }
-                assert_eq!(installed_table, read, "{version} {name} installed");
+                assert_eq!(
+                    tables_worldgen_table(installed, name),
+                    read,
+                    "{version} {name} installed"
+                );
             }
             let templates = assets
                 .templates(&crate::templates::TemplateSelection {
@@ -1695,6 +1683,86 @@ mod tests {
                 .expect("structure templates");
             assert_eq!(templates.len(), 1505, "{version} templates");
         }
+    }
+
+    fn assert_worldgen_counts(
+        version: plank_data::GameVersion,
+        worldgen: &plank_data::worldgen::WorldgenData,
+    ) {
+        let expected: [usize; 14] = match version {
+            plank_data::GameVersion::V26_3 => {
+                [7, 55, 64, 2, 42, 8, 4, 240, 273, 40, 52, 21, 245, 67]
+            }
+            plank_data::GameVersion::V26_4 => {
+                [7, 55, 65, 2, 44, 8, 4, 261, 299, 40, 52, 21, 245, 68]
+            }
+        };
+        for (name, count) in WORLDGEN_TABLE_NAMES.iter().zip(expected) {
+            assert_eq!(
+                loaded_worldgen_table(worldgen, name).len(),
+                count,
+                "{version} {name}"
+            );
+        }
+    }
+
+    fn assert_worldgen_spot_values(
+        version: plank_data::GameVersion,
+        worldgen: &plank_data::worldgen::WorldgenData,
+    ) {
+        let overworld = provider_entry(&worldgen.noise_settings, "minecraft:overworld").unwrap();
+        assert!(
+            overworld.contains(r#""sea_level":63"#),
+            "{version} noise settings"
+        );
+        assert!(overworld.contains(r#""height":384"#) && overworld.contains(r#""min_y":-64"#));
+        // 26.4 no longer writes the default block (stone by the codec's default).
+        if version == plank_data::GameVersion::V26_3 {
+            assert!(overworld.contains(r#""default_block":"minecraft:stone""#));
+        }
+        // The nether biomes write their one carver as a plain string; the derived
+        // settings hold it as a one-element list.
+        let nether_wastes: Value = serde_json::from_str(
+            provider_entry(
+                &worldgen.biome_generation_settings,
+                "minecraft:nether_wastes",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            nether_wastes["carvers"],
+            serde_json::json!(["minecraft:nether_cave"]),
+            "{version}"
+        );
+        assert!(
+            nether_wastes["features"]
+                .as_array()
+                .is_some_and(|steps| steps.len() > 1 && steps.iter().all(Value::is_array)),
+            "{version}"
+        );
+        let plains: Value = serde_json::from_str(
+            provider_entry(&worldgen.biome_generation_settings, "minecraft:plains").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            plains["carvers"],
+            serde_json::json!([
+                "minecraft:cave",
+                "minecraft:cave_extra_underground",
+                "minecraft:canyon"
+            ]),
+            "{version}"
+        );
+        let empty: Value = serde_json::from_str(
+            provider_entry(&worldgen.template_pools, "minecraft:empty").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            empty,
+            serde_json::json!({"elements": [], "fallback": "minecraft:empty"}),
+            "{version}"
+        );
     }
 
     /// The fourteen worldgen tables by their file stem: the thirteen registries in

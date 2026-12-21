@@ -634,6 +634,29 @@ mod tests {
                         .collect(),
                 },
             );
+            // The structure tag test below indexes into the worldgen structures
+            // table, so install those too (field by field, as above).
+            let read = loaded.worldgen;
+            crate::worldgen::install_worldgen(
+                version,
+                crate::worldgen::WorldgenData {
+                    noise_settings: read.noise_settings,
+                    density_functions: read.density_functions,
+                    noises: read.noises,
+                    multi_noise_biome_source_parameter_lists: read
+                        .multi_noise_biome_source_parameter_lists,
+                    material_rules: read.material_rules,
+                    material_conditions: read.material_conditions,
+                    carvers: read.carvers,
+                    features: read.features,
+                    placed_features: read.placed_features,
+                    processor_lists: read.processor_lists,
+                    structures: read.structures,
+                    structure_sets: read.structure_sets,
+                    template_pools: read.template_pools,
+                    biome_generation_settings: read.biome_generation_settings,
+                },
+            );
         }
     }
 

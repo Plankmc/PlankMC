@@ -7,7 +7,7 @@
 //!
 //! [`Assets::templates`] collects the ids the world generation data names:
 //!
-//! * the configured features in `worldgen/feature.json` (fossil and template features);
+//! * the configured features (fossil and template features);
 //! * the jigsaw structures use: every start pool and pool alias target, each pool's fallback and
 //!   element locations, and the `pool` of every jigsaw block of every collected template,
 //!   followed transitively;
@@ -72,8 +72,8 @@ const ALPHABET: &[u8] =
 /// The most palette states a one-character cell can name (the alphabet minus the reserved one).
 const ONE_CHAR_STATES: usize = ALPHABET.len() - 1;
 
-/// The committed world generation tables the collection reads, as `(id, minified JSON)` slices
-/// sorted by id (the tables of `plank_data::worldgen`).
+/// The world generation tables the collection reads, as `(id, minified JSON)` slices
+/// sorted by id (the installed tables of `plank_data::worldgen`).
 pub struct TemplateSelection<'a> {
     /// `minecraft:worldgen/feature` entries.
     pub features: &'a [(&'a str, &'a str)],

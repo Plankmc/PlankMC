@@ -2610,6 +2610,7 @@ mod erosion_islands_tests {
     /// overworld and nether erosions are not.
     #[test]
     fn end_erosion_is_the_y_independent_islands_function() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             game_data::with_version(version, || {
                 let end = DensityCompiler::new(1_234_567)
