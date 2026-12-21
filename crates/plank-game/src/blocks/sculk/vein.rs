@@ -146,26 +146,29 @@ impl MultifaceSpreader {
     pub fn get_spread_from_face_toward_direction(
         &self,
         world: &dyn BlockWorld,
-        source_state: u16,
-        source_pos: BlockPos,
-        origin_face: Direction,
-        step_direction: Direction,
+        starting_state: u16,
+        starting_cell: BlockPos,
+        first_face: Direction,
+        travel_direction: Direction,
     ) -> Option<SpreadPos> {
-        // The axis check comes first, then whether the source may spread from the
-        // origin face at all; the spread kinds are tried in their stored order and
-        // the first landing that accepts a vein wins.
-        if state::axis(step_direction) == state::axis(origin_face) {
+        // The axis check comes first, then whether the source may spread from
+        // the first face at all; the spread kinds are tried in their stored
+        // order and the first landing that accepts a vein wins.
+        if state::axis(travel_direction) == state::axis(first_face) {
             return None;
         }
-        let source_ready = is_other_block_valid_as_source(source_state)
-            || has_face(source_state, origin_face) && !has_face(source_state, step_direction);
-        if !source_ready {
+        let source_may_spread = is_other_block_valid_as_source(starting_state)
+            || has_face(starting_state, first_face) && !has_face(starting_state, travel_direction);
+        if !source_may_spread {
             return None;
         }
-        self.spread_types
-            .iter()
-            .map(|kind| kind.spread_pos(source_pos, step_direction, origin_face))
-            .find(|landing| can_spread_into(world, source_pos, *landing))
+        for kind in self.spread_types.iter() {
+            let landing = kind.spread_pos(starting_cell, travel_direction, first_face);
+            if can_spread_into(world, starting_cell, landing) {
+                return Some(landing);
+            }
+        }
+        None
     }
 
     /// `spreadToFace`: places the vein at the spread position.
