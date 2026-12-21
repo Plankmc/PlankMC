@@ -16,7 +16,9 @@ use plank_types::{BlockPos, ChunkPos, TextComponent, Vec3};
 use crate::game::ServerState;
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{Coordinates, EntityArgument, EntitySelector, Vec2Argument};
-use crate::game::commands::level_change::{change_level, target_level, with_level};
+use crate::game::commands::level_change::{
+    change_entity_level, change_level, target_level, with_level,
+};
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
@@ -440,11 +442,16 @@ fn teleport_target(exec: &mut Exec<'_>, target: &SelectorTarget, level: LevelId,
             );
         }
         SelectorTarget::Entity(entity) => {
-            let id = entity.id;
             let angles = (entity.rot.1, entity.rot.0);
-            with_level(exec, target_level(target), |exec| {
-                exec.state().teleport_store_entity(id, dest, 0, angles);
-            });
+            let _ = change_entity_level(
+                exec,
+                target_level(target),
+                entity.id,
+                level,
+                dest,
+                angles,
+                0,
+            );
         }
     }
 }

@@ -698,6 +698,55 @@ fn tp_moves_a_non_player_across_levels() {
     );
 }
 
+/// `/spreadplayers` sends every target to the level the command runs in (official 26.3 and
+/// 26.4 `SpreadPlayersCommand.setPlayerPositions`: `entity.teleportTo(level, ...)` for
+/// players and non-players alike): a cow and a player in the nether are spread by a
+/// command run in the overworld and end up in the overworld at the chosen spot.
+#[test]
+fn spreadplayers_moves_targets_into_the_source_level() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    // Safe ground in the overworld for the spread search.
+    state.console_command("fill -8 -61 -8 8 -61 8 minecraft:stone");
+    state.console_command("execute in minecraft:the_nether run summon minecraft:cow 0.5 63.5 0.5");
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(0.5, 64.0, 0.5), 0.0, 0.0);
+    assert_eq!(state.change_level(1, transition), LevelChange::Moved);
+    let cows = |state: &mut ServerState, level: LevelId| {
+        state
+            .in_level(level, false, |state| {
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .filter(|e| {
+                        plank_game::entity::types::type_name(e.base.type_id)
+                            == Some("minecraft:cow")
+                    })
+                    .map(|e| e.base.pos)
+                    .collect::<Vec<Vec3>>()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(cows(&mut state, LevelId::NETHER).len(), 1);
+    state.console_command("spreadplayers 0 0 1 10 false @e");
+    let spread = cows(&mut state, LevelId::OVERWORLD);
+    assert_eq!(spread.len(), 1, "the cow is in the overworld: {spread:?}");
+    assert!(
+        cows(&mut state, LevelId::NETHER).is_empty(),
+        "the cow left the nether"
+    );
+    let cow = spread[0];
+    assert_eq!(cow.y, -60.0, "standing on the overworld floor: {cow:?}");
+    assert!(cow.x.abs() <= 10.0 && cow.z.abs() <= 10.0, "{cow:?}");
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::OVERWORLD),
+        "the player followed"
+    );
+}
+
 /// `/give` drops what does not fit at a player in the nether, in the nether.
 #[test]
 fn console_give_overflow_drops_in_the_players_level() {
