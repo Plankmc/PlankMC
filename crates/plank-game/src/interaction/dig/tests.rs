@@ -725,12 +725,12 @@ fn game_master_blocks_need_creative_op_level_2() {
     d.op_level = 2;
     let out = s.act(&d, DigAction::Start);
     assert!(out.broke);
-    // Paper's extra command-block right (creative with its OP-default permission) breaks
-    // command blocks at level 1, but the other game-master blocks still need level 2.
+    // A creative level-1 operator cannot break a command block either (vanilla's
+    // gamemaster right gates every game-master block's break).
     let mut s = Session::new("minecraft:command_block");
     let mut d = digger(GameMode::Creative, &hand);
     d.op_level = 1;
-    assert!(s.act(&d, DigAction::Start).broke);
+    assert!(!s.act(&d, DigAction::Start).broke);
     let mut s = Session::new("minecraft:structure_block");
     let mut d = digger(GameMode::Creative, &hand);
     d.op_level = 1;

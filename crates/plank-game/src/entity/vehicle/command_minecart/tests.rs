@@ -92,6 +92,41 @@ fn the_activator_gate_runs_once_per_four_ticks() {
     assert_eq!(last_execution(&world, id), 3);
 }
 
+/// `BaseCommandBlock.load` discards `LastExecution` when `UpdateLastExecution` is false:
+/// an imported cart carrying both tags runs at the stale time instead of skipping that
+/// activation.
+#[test]
+fn a_saved_execution_time_is_ignored_while_updates_are_off() {
+    let mut stored = plank_nbt::Compound::new();
+    stored.insert("id", Tag::String("minecraft:command_block_minecart".into()));
+    stored.insert(
+        "Pos",
+        Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+    );
+    stored.insert("Command", Tag::String("say hi".into()));
+    stored.insert("UpdateLastExecution", Tag::Byte(0));
+    stored.insert("LastExecution", Tag::Long(5));
+    let (base, vehicle) =
+        crate::entity::vehicle::nbt::decode_with_base(&stored).expect("a stored cart");
+    let entity = crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::Vehicle(vehicle),
+    };
+    let mut world = MemoryWorld::new();
+    world.set_game_time(5);
+    let id = world.context().entities.add(entity);
+    assert_eq!(
+        last_execution(&world, id),
+        NO_LAST_EXECUTION,
+        "the load discards the saved time"
+    );
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.tick_count = ACTIVATION_DELAY;
+    }
+    activate(&mut world, id, true);
+    assert_eq!(queued(&world), ["say hi"], "the activation runs");
+}
+
 #[test]
 fn searge_writes_its_output_without_a_command() {
     let mut world = MemoryWorld::new();

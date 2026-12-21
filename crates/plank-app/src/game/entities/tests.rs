@@ -835,6 +835,8 @@ fn a_command_minecart_runs_its_queued_command() {
             .push(EntityEvent::CommandBlock {
                 id: cart,
                 command: command.to_owned(),
+                pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
+                rot: (0.0, 0.0),
             });
         state.drain_entity_events();
     };
@@ -857,6 +859,55 @@ fn a_command_minecart_runs_its_queued_command() {
         &format!("setblock {} {} {} stone", other.x, other.y, other.z),
     );
     assert_eq!(state.level_blocks().state(other), 0);
+}
+
+/// A moving cart's command runs with the rotation it had at activation, not the one the
+/// rest of its tick leaves it with: activation queues the run mid-tick, before the
+/// minecart tick updates yaw, and vanilla reads the rotation inline there. The queued
+/// run is drained after the yaw below changes to south; the caret command must still
+/// place its block forwards of the activation heading (west).
+#[test]
+fn a_cart_command_keeps_its_activation_rotation() {
+    use plank_game::entity::vehicle::command_minecart;
+    use plank_game::world::BlockWorld as _;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let cart = state
+        .summon_entity(
+            "minecraft:command_block_minecart",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    {
+        let mut world = state.level_blocks();
+        command_minecart::set_command(&mut world, cart, "setblock ^ ^ ^1 minecraft:stone");
+        let entity = world.context().entities.get_mut(cart).unwrap();
+        entity.base.yaw = 90.0; // facing west
+        entity.base.pitch = 0.0;
+        entity.base.tick_count = command_minecart::ACTIVATION_DELAY;
+        command_minecart::activate(&mut world, cart, true);
+    }
+    // The rest of the cart's tick turns it south before the queued run drains.
+    state
+        .block_changes
+        .context
+        .entities
+        .get_mut(cart)
+        .unwrap()
+        .base
+        .yaw = 0.0;
+    state.drain_entity_events();
+    assert_eq!(
+        state_at(&mut state, BlockPos::new(-1, -60, 0)),
+        stone_state(),
+        "forwards of the activation heading (west)"
+    );
+    assert_eq!(
+        state_at(&mut state, BlockPos::new(0, -60, 1)),
+        0,
+        "not forwards of the post-tick heading (south)"
+    );
 }
 
 /// `handleSetCommandMinecart`: a creative operator edits the cart through the packet
@@ -1117,6 +1168,121 @@ fn a_chain_runs_in_one_tick_with_its_conditionals() {
     assert!(
         !cb_fields(&mut state, at(4)).condition_met,
         "conditional saw the failure"
+    );
+}
+
+/// Two repeating blocks due in the same tick run in scheduled order, inline: A executes
+/// before B's tick judges its conditional, so B sees A's new success count this tick and
+/// runs on the next (a repeating block runs on its previous mark). Deferred to after the
+/// scheduled ticks, B would mark against A's old count and lag a further tick.
+#[test]
+fn same_tick_repeating_blocks_run_in_scheduled_order() {
+    use plank_game::world::BlockWorld as _;
+    use plank_game::world::block_id;
+    use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let a = BlockPos::new(0, -60, 10);
+    let b = BlockPos::new(1, -60, 10);
+    let marker_a = BlockPos::new(0, -60, 20);
+    let marker_b = BlockPos::new(1, -60, 20);
+    put_command_block(
+        &mut state,
+        a,
+        "repeating_command_block",
+        false,
+        "setblock 0 -60 20 minecraft:stone",
+        Some(true),
+    );
+    put_command_block(
+        &mut state,
+        b,
+        "repeating_command_block",
+        true,
+        "setblock 1 -60 20 minecraft:stone",
+        Some(true),
+    );
+    {
+        let mut world = state.level_blocks();
+        for pos in [a, b] {
+            let block = block_id(world.state(pos));
+            assert!(schedule_tick(
+                &mut world,
+                TickKind::Block,
+                pos,
+                block,
+                1,
+                TickPriority::Normal,
+            ));
+        }
+    }
+    // Tick 1 marks both; tick 2 runs A (B marks against A's fresh count); tick 3 runs B.
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state_at(&mut state, marker_a), stone_state(), "A ran");
+    assert_eq!(
+        state_at(&mut state, marker_b),
+        stone_state(),
+        "B ran on the tick after A's success, not one later"
+    );
+}
+
+/// A command saved with a leading slash runs (`performPrefixedCommand` strips one slash):
+/// in an impulse block powered from above, and in a command minecart's queued run.
+#[test]
+fn a_saved_leading_slash_runs_in_block_and_cart() {
+    use plank_game::entity::events::EntityEvent;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = BlockPos::new(0, -60, 10);
+    let marker = BlockPos::new(0, -60, 20);
+    put_command_block(
+        &mut state,
+        at,
+        "command_block",
+        false,
+        "setblock 0 -60 20 minecraft:stone",
+        None,
+    );
+    // Save the slash as an imported world would carry it.
+    state
+        .level_blocks()
+        .block_entity_mut(at)
+        .unwrap()
+        .nbt
+        .insert(
+            "Command",
+            Tag::String("/setblock 0 -60 20 minecraft:stone".into()),
+        );
+    power(&mut state, at);
+    state.tick(Instant::now());
+    assert_eq!(state_at(&mut state, marker), stone_state(), "the block ran");
+
+    let cart = state
+        .summon_entity(
+            "minecraft:command_block_minecart",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    let cart_marker = BlockPos::new(4, -60, 4);
+    state
+        .block_changes
+        .context
+        .events
+        .entities
+        .push(EntityEvent::CommandBlock {
+            id: cart,
+            command: "/setblock 4 -60 4 minecraft:stone".to_owned(),
+            pos: plank_types::Vec3::new(0.5, -60.0, 0.5),
+            rot: (0.0, 0.0),
+        });
+    state.drain_entity_events();
+    assert_eq!(
+        state_at(&mut state, cart_marker),
+        stone_state(),
+        "the cart ran"
     );
 }
 
@@ -1489,7 +1655,9 @@ fn a_comparator_reads_the_success_count() {
     assert_eq!(output, 3, "the comparator holds the count");
 }
 
-/// A tracked-off block still informs the ops (Paper), until `command_block_output` is off.
+/// A tracked-off block informs nobody: the official server gives its command a null
+/// feedback source. A tracked block is captured, but `command_block_output` off keeps
+/// the broadcast from the ops.
 #[test]
 fn admin_broadcast_follows_command_block_output() {
     use plank_ports::NameAndId;
@@ -1518,10 +1686,20 @@ fn admin_broadcast_follows_command_block_output() {
     power(&mut state, impulse);
     state.tick(Instant::now());
     assert_eq!(state_at(&mut state, marker), stone_state());
-    assert!(admin_chats(&recorder) >= 1, "the ops heard the run");
+    assert_eq!(
+        admin_chats(&recorder),
+        0,
+        "the ops did not hear the untracked run"
+    );
     assert_eq!(cb_fields(&mut state, impulse).last_output, None);
 
     recorder.0.lock().unwrap().clear();
+    state
+        .level_blocks()
+        .block_entity_mut(impulse)
+        .unwrap()
+        .nbt
+        .insert("TrackOutput", Tag::Byte(1));
     state
         .set_game_rule("command_block_output", RuleValue::Bool(false))
         .unwrap();
@@ -1535,6 +1713,41 @@ fn admin_broadcast_follows_command_block_output() {
     state.tick(Instant::now());
     assert_eq!(state_at(&mut state, marker), stone_state(), "it ran again");
     assert_eq!(admin_chats(&recorder), 0, "nobody heard it");
+    assert!(
+        cb_fields(&mut state, impulse).last_output.is_some(),
+        "tracked output is captured"
+    );
+}
+
+/// The source permission level follows `[command-blocks] permissions-level`: lowered to
+/// moderator (1), a level-2 stored command (`setblock`) no longer runs from a block,
+/// while the default gamemaster (2) runs it.
+#[test]
+fn a_command_block_source_level_follows_the_setting() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    Arc::make_mut(&mut state.settings).command_block_permissions_level = 1;
+    let impulse = BlockPos::new(0, -60, 10);
+    let marker = BlockPos::new(1, -60, 20);
+    put_command_block(
+        &mut state,
+        impulse,
+        "command_block",
+        false,
+        "setblock 1 -60 20 minecraft:stone",
+        None,
+    );
+    power(&mut state, impulse);
+    state.tick(Instant::now());
+    assert_eq!(
+        state_at(&mut state, marker),
+        0,
+        "a level-2 command does not run at source level 1"
+    );
+    assert_eq!(
+        cb_fields(&mut state, impulse).success_count,
+        0,
+        "no success counted"
+    );
 }
 
 /// The block runs at gamemaster level (2, Paper's default command-block permission

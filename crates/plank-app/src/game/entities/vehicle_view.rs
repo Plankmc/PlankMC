@@ -18,7 +18,7 @@
 
 use uuid::Uuid;
 
-use plank_game::entity::vehicle::Vehicle;
+use plank_game::entity::vehicle::{MinecartKind, Vehicle, VehicleKind};
 use plank_game::entity::{Entity, EntityKind};
 use plank_protocol::packets::play::SetPassengers;
 use plank_protocol::types::VarInt;
@@ -55,6 +55,27 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         pairing: Pairing::default(),
     };
     view.pairing.dirty_on_add = true;
+    // A command cart's command and last output are synched fields the editor and the
+    // output capture set (often back to their empty defaults): give the tracker the full
+    // indexed list so a cleared field diffs against the last update and goes out, while
+    // the pairing above still sends only the non-default values.
+    if matches!(
+        vehicle.kind,
+        VehicleKind::Minecart(MinecartKind::CommandBlock)
+    ) {
+        view.pairing.kind_values = Some(
+            vehicle
+                .indexed_values(base.type_id)
+                .into_iter()
+                .filter_map(|(index, value)| {
+                    Some(plank_protocol::packets::play::EntityDataItem {
+                        index,
+                        value: wire_value(value)?,
+                    })
+                })
+                .collect(),
+        );
+    }
     // Boats and minecarts interpolate precisely (M10 capture: entity_position_sync).
     view.pairing.precise_position = true;
     // M11d MC/BT: the passenger diff (a mounted player or mob) is sent like a mob's.

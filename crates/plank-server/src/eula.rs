@@ -58,6 +58,9 @@ pub fn check(dir: &Path) -> bool {
 fn check_with(dir: &Path, agreed_by_property: bool) -> bool {
     let path = dir.join(EULA_FILE);
     let agreed = read(&path).unwrap_or_else(|| {
+        // The official `readFile` warns that loading failed, then `saveDefaults` warns
+        // again only if saving fails too.
+        warn!("Failed to load {}", path.display());
         save_defaults(&path);
         false
     });
@@ -146,32 +149,37 @@ fn date_comment() -> String {
 }
 
 /// Whether Java's `Properties.load` would reject `text`: a `\u` escape needs four hex
-/// digits. Logical lines are joined first, as `load` does, and comment lines are skipped
-/// (their escapes are not read).
+/// digits. Comments are decided per natural line first: a comment line is skipped whole
+/// and never continued by a trailing backslash, while other lines join on an odd number
+/// of trailing backslashes before their escapes are read.
 fn has_malformed_escape(text: &str) -> bool {
     let mut logical = String::new();
+    let mut continuing = false;
     for raw in text.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let line = if logical.is_empty() {
-            line
-        } else {
-            line.trim_start()
-        };
+        if !continuing {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            logical.clear();
+        }
+        let line = if continuing { line.trim_start() } else { line };
         // An odd number of trailing backslashes continues the line.
         let trailing = line.chars().rev().take_while(|&c| c == '\\').count();
         if trailing % 2 == 1 {
             logical.push_str(&line[..line.len() - 1]);
+            continuing = true;
             continue;
         }
         logical.push_str(line);
-        let trimmed = logical.trim_start();
-        let is_comment = trimmed.starts_with('#') || trimmed.starts_with('!');
-        if !trimmed.is_empty() && !is_comment && malformed_in(&logical) {
+        if malformed_in(&logical) {
             return true;
         }
         logical.clear();
+        continuing = false;
     }
-    !logical.is_empty() && malformed_in(&logical)
+    continuing && malformed_in(&logical)
 }
 
 /// Whether one logical line has a `\u` escape that is not four hex digits.
@@ -195,8 +203,47 @@ fn malformed_in(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for LogBuf {
+        type Writer = LogBuf;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Runs `body` with tracing captured, returning what was logged.
+    fn captured(body: impl FnOnce()) -> String {
+        let buf = LogBuf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_level(false)
+            .with_target(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, body);
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
 
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
@@ -273,6 +320,49 @@ mod tests {
         let path = dir.path().join(EULA_FILE);
         fs::write(&path, "#\\uZZZZ\neula=true\n").unwrap();
         assert!(check_with(dir.path(), false));
+    }
+
+    /// A file that cannot be read logs the load failure first, then the defaults are
+    /// written (the official `readFile` warns, then `saveDefaults`); a path that cannot
+    /// be written either logs the save failure after it.
+    #[test]
+    fn a_failed_load_warns_before_the_defaults() {
+        let dir1 = dir();
+        let path = dir1.path().join(EULA_FILE);
+        let text = captured(|| assert!(!check_with(dir1.path(), false)));
+        assert!(
+            text.contains(&format!("Failed to load {}", path.display())),
+            "{text}"
+        );
+        assert_defaults(&path);
+
+        let dir2 = dir();
+        let path = dir2.path().join(EULA_FILE);
+        fs::create_dir(&path).unwrap();
+        let text = captured(|| assert!(!check_with(dir2.path(), false)));
+        assert!(
+            text.contains(&format!("Failed to load {}", path.display())),
+            "load: {text}"
+        );
+        assert!(
+            text.contains(&format!("Failed to save {}", path.display())),
+            "save: {text}"
+        );
+        let load_at = text.find("Failed to load").unwrap();
+        let save_at = text.find("Failed to save").unwrap();
+        assert!(load_at < save_at, "{text}");
+    }
+
+    /// A comment line is never continued, even by a trailing backslash (`Properties.load`
+    /// natural lines): the malformed escape on the next line is a load failure, so the
+    /// file is replaced with the defaults like any other malformed file.
+    #[test]
+    fn a_comment_backslash_does_not_hide_a_malformed_property() {
+        let dir1 = dir();
+        let path = dir1.path().join(EULA_FILE);
+        fs::write(&path, "# note\\\neula=\\uZZZZ\n").unwrap();
+        assert!(!check_with(dir1.path(), false));
+        assert_defaults(&path);
     }
 
     #[test]

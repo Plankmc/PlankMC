@@ -269,6 +269,14 @@ max-fluid-ticks = 65536   # scheduled fluid ticks run per game tick at most (at 
 
 Ticks over a cap run first in the next game tick.
 
+The permission level stored command-block and minecart commands run with (Paper's
+per-world setting, one global value here):
+
+```toml
+[command-blocks]
+permissions-level = 2   # gamemaster; 0..4 like the operator levels
+```
+
 As on Paper, `allow-nether` in `server.properties` and `allow-end` in `plank.toml` decide whether
 the nether and the end are loaded at all (both on by default; Plank has no `bukkit.yml`):
 

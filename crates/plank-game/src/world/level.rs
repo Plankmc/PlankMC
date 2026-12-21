@@ -22,6 +22,30 @@ pub fn scheduled_ticks(world: &mut dyn BlockWorld) {
     runner::run(world, TickKind::Fluid);
 }
 
+/// The block-tick half of step 5a, driven one tick at a time by the application so that
+/// a command block's run happens inline, between the scheduled ticks around it (vanilla
+/// `CommandBlock.tick` executes in its tick). [`prepare_block_ticks`] collects the due
+/// block ticks, [`block_tick_step`] runs the next one, [`finish_block_ticks`] cleans up.
+pub fn prepare_block_ticks(world: &mut dyn BlockWorld) {
+    world.context().handling_tick = true;
+    runner::begin(world, TickKind::Block);
+}
+
+/// Runs the next due block tick; `false` when none is left.
+pub fn block_tick_step(world: &mut dyn BlockWorld) -> bool {
+    runner::step(world, TickKind::Block)
+}
+
+/// Forgets the block run list after the last [`block_tick_step`].
+pub fn finish_block_ticks(world: &mut dyn BlockWorld) {
+    runner::finish(world, TickKind::Block);
+}
+
+/// The fluid-tick half of step 5a (D4), at the world's game time.
+pub fn scheduled_fluid_ticks(world: &mut dyn BlockWorld) {
+    runner::run(world, TickKind::Fluid);
+}
+
 /// Step 5c: random ticks and the precipitation trigger over the entity-ticking chunks, in
 /// list order (D10, D11).
 pub fn random_ticks(world: &mut dyn BlockWorld, entity_ticking: &[ChunkPos]) {

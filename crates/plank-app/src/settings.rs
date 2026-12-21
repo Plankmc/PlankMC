@@ -107,6 +107,10 @@ pub struct ServerSettings {
     /// `plank.toml [ticks] max-fluid-ticks` (M9 D4, default 65 536): the same cap for
     /// scheduled fluid ticks.
     pub max_fluid_ticks: usize,
+    /// `plank.toml [command-blocks] permissions-level` (default 2, clamped to 0..=4):
+    /// the permission level command-block and command-cart sources run at (vanilla's
+    /// gamemaster set; Paper's world setting of the same name).
+    pub command_block_permissions_level: u8,
     /// Lockstep test mode (ADR 0029), off (`None`) by default: the folder the per-tick dumps
     /// of `/lockstep begin` are written to. With it set the server registers the test-only
     /// `/lockstep` command; nothing in normal play reads it.
@@ -207,6 +211,7 @@ impl Default for ServerSettings {
             light: LightSettings::default(),
             max_block_ticks: DEFAULT_MAX_TICKS,
             max_fluid_ticks: DEFAULT_MAX_TICKS,
+            command_block_permissions_level: 2,
             lockstep: None,
             game_version: GameVersion::default(),
             status_contact_details: None,

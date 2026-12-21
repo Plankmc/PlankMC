@@ -176,7 +176,7 @@ pub fn new_with_defaults(kind: u32, x: i32, y: i32, z: i32) -> Option<BlockEntit
 
 /// [`new_with_defaults`] for the block entity a block change to `state` creates at `pos`
 /// (`EntityBlock.newBlockEntity`): a crafter also takes the block's `triggered`, a
-/// command block its `auto` (the repeating block is automatic), and a structure block
+/// command block its `auto` (the chain block is automatic), and a structure block
 /// its `mode`.
 pub fn new_for_block(kind: u32, state: u16, pos: BlockPos) -> Option<BlockEntity> {
     let mut entity = new_with_defaults(kind, pos.x, pos.y, pos.z)?;

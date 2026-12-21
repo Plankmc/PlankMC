@@ -70,6 +70,8 @@ pub struct PlankConfig {
     pub light: LightConfig,
     /// Scheduled-tick settings (M9).
     pub ticks: TicksConfig,
+    /// Command-block settings.
+    pub command_blocks: CommandBlocksConfig,
     /// Which levels are loaded (M12).
     pub levels: LevelsConfig,
     /// Network settings (`[network]`).
@@ -209,6 +211,28 @@ impl Default for TicksConfig {
         Self {
             max_block_ticks: DEFAULT_MAX_TICKS,
             max_fluid_ticks: DEFAULT_MAX_TICKS,
+        }
+    }
+}
+
+/// Command-block settings: `[command-blocks]`.
+///
+/// `permissions-level` is the permission level stored commands run with: gamemaster (2)
+/// by default, as vanilla's `LevelBasedPermissionSet.GAMEMASTER` and Paper's default
+/// world setting of the same name. Paper reads it per world from its world defaults;
+/// Plank reads one global value here. Out-of-range values clamp to 0..=4 like vanilla's
+/// `PermissionLevel.byId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct CommandBlocksConfig {
+    /// `permissions-level` (default 2).
+    pub permissions_level: i32,
+}
+
+impl Default for CommandBlocksConfig {
+    fn default() -> Self {
+        Self {
+            permissions_level: 2,
         }
     }
 }
@@ -420,6 +444,7 @@ mod tests {
             auth: AuthConfig::default(),
             light: LightConfig::default(),
             ticks: TicksConfig::default(),
+            command_blocks: CommandBlocksConfig::default(),
             levels: LevelsConfig::default(),
             network: NetworkConfig::default(),
             world: WorldSettings::default(),
@@ -622,6 +647,20 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// `[command-blocks] permissions-level`: gamemaster (2) by default.
+    #[test]
+    fn command_block_level_from_plank_toml() {
+        assert_eq!(PlankConfig::default().command_blocks.permissions_level, 2);
+        assert_eq!(
+            load_text("").unwrap().command_blocks,
+            CommandBlocksConfig::default()
+        );
+        let config = load_text("[command-blocks]\npermissions-level = 1\n").unwrap();
+        assert_eq!(config.command_blocks.permissions_level, 1);
+        let config = load_text("[command-blocks]\npermissions-level = 0\n").unwrap();
+        assert_eq!(config.command_blocks.permissions_level, 0);
     }
 
     /// M9 D4: `[ticks] max-block-ticks` and `max-fluid-ticks`, Paper's 65 536 by default, at

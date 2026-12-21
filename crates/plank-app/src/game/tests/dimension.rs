@@ -752,3 +752,52 @@ fn a_death_syncs_max_health_only_when_it_creates_the_instance() {
     }
     assert_eq!(deaths, [1, 0]);
 }
+
+/// A command block in the nether runs with the nether as its source level, not the
+/// overworld the world spawn is in: `execute if dimension` reads the source level, so
+/// only a nether block passes the nether check (vanilla's `createCommandSourceStack`
+/// hands the block's own level to the source).
+#[test]
+fn a_nether_command_block_uses_the_nether_as_its_source_level() {
+    use plank_game::world::BlockWorld as _;
+    use plank_game::world::flags::UpdateFlags;
+    use plank_nbt::Tag;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 8);
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(8.5, 70.0, -3.5), 90.0, 10.0);
+    assert_eq!(state.change_level(1, transition), LevelChange::Moved);
+    run(&mut state, &storage, &rx, 8);
+
+    let block = BlockPos::new(8, 64, -3);
+    let marker = BlockPos::new(9, 64, -3);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    state.in_level(LevelId::NETHER, false, |state| {
+        let mut world = state.level_blocks();
+        let impulse = plank_data::blocks::block("minecraft:command_block")
+            .unwrap()
+            .state_with(&[("facing", "east"), ("conditional", "false")])
+            .unwrap();
+        assert!(world.set_block_default(block, impulse, UpdateFlags::ALL));
+        world.block_entity_mut(block).unwrap().nbt.insert(
+            "Command",
+            Tag::String(
+                "execute if dimension minecraft:the_nether run setblock 9 64 -3 minecraft:stone"
+                    .into(),
+            ),
+        );
+        let power = plank_data::blocks::default_state("minecraft:redstone_block").unwrap();
+        assert!(world.set_block_default(BlockPos::new(8, 65, -3), power, UpdateFlags::ALL));
+    });
+    run(&mut state, &storage, &rx, 4);
+    let seen = state.in_level(LevelId::NETHER, false, |state| {
+        state.level_blocks().state(marker)
+    });
+    assert_eq!(
+        seen,
+        Some(stone),
+        "the nether block's command ran in the nether"
+    );
+}
