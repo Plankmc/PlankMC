@@ -762,6 +762,12 @@ impl TeamRules {
         let rule = self
             .of(subject)
             .map_or(Visibility::Always, |m| m.death_message_visibility);
+        if viewer == subject {
+            // The victim always gets the death screen; its chat copy goes out under
+            // `ALWAYS` only (`ServerPlayer.die`; `broadcastSystemToTeam` skips the dying
+            // player and the all-except-team branch never reaches its own team).
+            return rule == Visibility::Always;
+        }
         rule.visible(
             self.of(viewer).map(|m| m.team.as_str()),
             self.of(subject).map(|m| m.team.as_str()),
@@ -1124,6 +1130,29 @@ mod tests {
         assert!(board.can_collide("Herobrine", "Alex"));
         board.team_mut("red").unwrap().collision_rule = CollisionRule::Never;
         assert!(!board.can_collide("Herobrine", "Alex"));
+    }
+
+    #[test]
+    fn a_death_message_chat_copy_skips_the_dying_player() {
+        // `ServerPlayer.die` sends the death screen to the victim and
+        // `PlayerList.broadcastSystemToTeam` copies the chat message only to the other team
+        // members; the other visibility rules never copy it to the victim either.
+        let mut board = Scoreboard::new();
+        board.add_team(Team::new("red"));
+        board.join_team("Alex", "red");
+        board.join_team("Steve", "red");
+        board.team_mut("red").unwrap().death_message_visibility = Visibility::HideForOtherTeams;
+        let rules = TeamRules::from_scoreboard(&board);
+        assert!(
+            !rules.death_message_visible("Alex", "Alex"),
+            "the victim reads the death screen, not the chat copy"
+        );
+        assert!(rules.death_message_visible("Steve", "Alex"));
+        assert!(!rules.death_message_visible("Herobrine", "Alex"));
+        // Under `always` the chat copy goes to everyone, the victim included.
+        board.team_mut("red").unwrap().death_message_visibility = Visibility::Always;
+        let rules = TeamRules::from_scoreboard(&board);
+        assert!(rules.death_message_visible("Alex", "Alex"));
     }
 
     #[test]
