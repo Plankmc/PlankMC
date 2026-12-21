@@ -719,7 +719,7 @@ impl WorldFacts {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|v| v.as_slice())
+                .map(<[i32; 4]>::as_slice)
                 .collect(),
             _ => Vec::new(),
         };
