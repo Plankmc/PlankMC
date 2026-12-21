@@ -27,7 +27,7 @@ use plank_game::environment::noise::SimplexNoise;
 
 use crate::noise::{Noise, NoiseStack};
 use crate::random::{Random, RandomSource};
-use crate::structure::beard::Beardifier;
+use crate::structure::beard::{Beardifier, PreparedColumn};
 
 /// The X axis bit of a domain (`DensityFunction.Axes`).
 const AXIS_X: u8 = 1;
@@ -1924,8 +1924,10 @@ fn naive_volume(
 
 /// The beardifier's volume: `Beardifier::sample` is exactly zero outside the affected box and
 /// with `EMPTY`, so the whole volume is zeroed once and only the blocks inside the box are
-/// sampled. Identical to [`naive_volume`] with a [`Sampler::Beardifier`] (whose outside-box and
-/// empty answers are the positive zero written here).
+/// sampled. Each (x, z) column is prepared once (the pieces that can reach it, with their
+/// horizontal distances folded in) and then sampled per y, which is bit-identical to the
+/// per-block `sample` loop. Identical to [`naive_volume`] with a [`Sampler::Beardifier`]
+/// (whose outside-box and empty answers are the positive zero written here).
 fn beardifier_volume(cx: &SamplerContext<'_>, out: &mut [f32], volume: &DensityVolume) {
     out.fill(0.0);
     let Some(beardifier) = cx.beardifier else {
@@ -1934,6 +1936,7 @@ fn beardifier_volume(cx: &SamplerContext<'_>, out: &mut [f32], volume: &DensityV
     let Some(affected) = beardifier.affected_box() else {
         return;
     };
+    let mut column = PreparedColumn::new();
     for z in 0..volume.size_z {
         let block_z = volume.block_z(z);
         if block_z < affected.min_z || block_z > affected.max_z {
@@ -1944,12 +1947,13 @@ fn beardifier_volume(cx: &SamplerContext<'_>, out: &mut [f32], volume: &DensityV
             if block_x < affected.min_x || block_x > affected.max_x {
                 continue;
             }
+            column.prepare(beardifier, block_x, block_z);
             for y in 0..volume.size_y {
                 let block_y = volume.block_y(y);
                 if block_y < affected.min_y || block_y > affected.max_y {
                     continue;
                 }
-                out[volume.index(x, y, z)] = beardifier.sample(block_x, block_y, block_z);
+                out[volume.index(x, y, z)] = column.sample(block_y);
             }
         }
     }
