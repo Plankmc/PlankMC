@@ -255,7 +255,7 @@ fn saved_players(tag: &Tag) -> Vec<u128> {
         // `UUIDUtil.CODEC_SET` is a list of UUID int streams.
         Tag::List(entries) => entries
             .iter()
-            .flat_map(|entry| match entry {
+            .filter_map(|entry| match entry {
                 Tag::IntArray(values) => uuid_from_ints(values),
                 Tag::String(name) => Some(plank_types::offline_uuid(name).as_u128()),
                 _ => None,
