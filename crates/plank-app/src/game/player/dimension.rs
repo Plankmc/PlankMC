@@ -307,7 +307,12 @@ impl ServerState {
 
     /// `triggerDimensionChangeTriggers`' nether part: returning from the nether fires
     /// the travel trigger from the entry position; leaving the nether clears it.
-    fn nether_travel_triggers(&mut self, connection: ConnectionId, from: &str, to: &str) {
+    pub(in crate::game) fn nether_travel_triggers(
+        &mut self,
+        connection: ConnectionId,
+        from: &str,
+        to: &str,
+    ) {
         let entered = self.players.get_mut(&connection).and_then(|player| {
             let entered = player.living_mut().entered_nether_position.take();
             if to == "minecraft:the_nether" {

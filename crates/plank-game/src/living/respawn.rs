@@ -466,7 +466,8 @@ pub fn possible_to_respawn_in(state: u16) -> bool {
     {
         return true;
     }
-    let liquid = matches!(block, "minecraft:water" | "minecraft:lava");
+    // `BlockState.liquid()`: water, lava and bubble columns (the `liquid` block property).
+    let liquid = plank_data::physics::block_of_state(state).is_some_and(|block| block.liquid);
     !state::is_solid(state) && !liquid
 }
 

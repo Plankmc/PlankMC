@@ -439,7 +439,11 @@ fn base_tick(
     report.steps.push(TickStep::Suffocation);
     let spectator = input.game_mode == GameMode::Spectator;
     if !state.is_dead_or_dying() && !spectator {
-        if is_in_wall(ctx.world().as_dyn(), input.eyes) {
+        if is_in_wall(
+            ctx.world().as_dyn(),
+            input.eyes,
+            input.bounding_box[3] - input.bounding_box[0],
+        ) {
             hurt(state, ctx, report, "minecraft:in_wall", 1.0);
         } else if let Some(amount) =
             border_damage(ctx.world().as_dyn(), input.feet, &input.bounding_box)
@@ -924,10 +928,10 @@ pub fn border_damage(border_world: &dyn BlockWorld, feet: Vec3, aabb: &Aabb) -> 
     Some(damage as f32)
 }
 
-/// `Entity.isInWall`: a box 0.8 × the width (0.48) wide and 1e-6 high around the eyes
-/// intersects the collision shape of a suffocating, non-air block.
-pub fn is_in_wall(world: &dyn BlockWorld, eyes: Vec3) -> bool {
-    let half = f64::from(0.6_f32 * 0.8) / 2.0;
+/// `Entity.isInWall`: a box 0.8 × `width` wide and 1e-6 high around the eyes intersects
+/// the collision shape of a suffocating, non-air block.
+pub fn is_in_wall(world: &dyn BlockWorld, eyes: Vec3, width: f64) -> bool {
+    let half = width * 0.8 / 2.0;
     let half_y = 1.0E-6 / 2.0;
     let aabb: Aabb = [
         eyes.x - half,

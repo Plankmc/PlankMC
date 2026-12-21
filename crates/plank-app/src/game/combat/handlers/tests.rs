@@ -315,6 +315,37 @@ fn attack_range_survival_creative() {
     assert!(!closed(&scene.alpha));
 }
 
+/// A player hit, then an environmental death (`/damage` with no entity) still credits the
+/// recent attacker: `ServerPlayer.die` reads `getKillCredit` for the victim's `killed_by`,
+/// the attacker's `player_kills` and the `entity_killed_player` trigger.
+#[test]
+fn an_environmental_death_credits_the_recent_player_attacker() {
+    use plank_game::stat::{StatKey, StatKind, custom};
+
+    let mut scene = Scene::new(1.0);
+    let bravo = scene.id(2);
+    scene.attack(bravo);
+    scene.ticks(12);
+    scene.console("damage Bravo 100 minecraft:generic");
+    scene.ticks(2);
+    assert!(scene.state.players[&2].is_dead());
+    assert_eq!(
+        scene.state.players[&1]
+            .stats()
+            .get(&StatKey::custom(custom::PLAYER_KILLS)),
+        1,
+        "the attacker's player_kills"
+    );
+    assert_eq!(
+        scene.state.players[&2].stats().get(&StatKey::new(
+            StatKind::KilledBy,
+            "minecraft:player".to_owned()
+        )),
+        1,
+        "the victim's killed_by"
+    );
+}
+
 #[test]
 fn interact_range_strict() {
     let target = [6.0, -60.0, 0.0, 7.0, -58.0, 1.0];

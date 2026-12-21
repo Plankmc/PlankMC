@@ -380,8 +380,7 @@ fn within_pick_range(eye: [f64; 3], pos: BlockPos, creative: bool) -> bool {
     distance_sqr < range * range
 }
 
-/// `handlePickItemFromBlock` with the probe's clone items (D25). Copying block entity data
-/// (`includeData`) is not done yet.
+/// `handlePickItemFromBlock` with the probe's clone items (D25).
 fn pick_item_from_block(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -409,7 +408,51 @@ fn pick_item_from_block(
     else {
         return;
     };
-    try_pick_item(state, connection, ItemStack::of(item, 1));
+    let mut stack = ItemStack::of(item, 1);
+    // `includeData = hasInfiniteMaterials() && packet.includeData()`.
+    if creative && packet.include_data {
+        add_block_data_to_item(state, packet.pos, &mut stack);
+    }
+    try_pick_item(state, connection, stack);
+}
+
+/// `addBlockDataToItem`: the block entity's custom saved data as `block_entity_data` (its
+/// metadata and `components`, which `saveCustomOnly` does not write, left out) and the
+/// components it collects (`BlockEntity.collectComponents`).
+fn add_block_data_to_item(state: &mut ServerState, pos: BlockPos, stack: &mut ItemStack) {
+    use std::sync::Arc;
+
+    use plank_items::components::nbt::TypedData;
+    use plank_items::registry::{BlockEntityTypes, Ref};
+    use plank_items::{ComponentType, ComponentValue};
+    use plank_world::LocalPos;
+
+    let Some(entity) = state.world.chunks.get(pos.chunk()).and_then(|chunk| {
+        chunk
+            .block_entities()
+            .get(LocalPos::from_block(pos.x, pos.y, pos.z))
+    }) else {
+        return;
+    };
+    let mut tag = plank_nbt::Compound::new();
+    for (key, value) in entity.nbt.iter() {
+        if matches!(
+            key as &str,
+            "id" | "x" | "y" | "z" | "keepPacked" | "components"
+        ) {
+            continue;
+        }
+        tag.insert(key, value.clone());
+    }
+    if let Some(kind) = Ref::<BlockEntityTypes>::from_id(entity.kind) {
+        stack.set(
+            ComponentType::BLOCK_ENTITY_DATA,
+            ComponentValue::BlockEntityData(Arc::new(TypedData::new(kind, tag))),
+        );
+    }
+    for (ty, value) in plank_game::loot::components::block_entity_components(entity) {
+        stack.set(ty, value);
+    }
 }
 
 /// `tryPickItem`: select the matching hotbar slot, swap a matching inventory slot into the

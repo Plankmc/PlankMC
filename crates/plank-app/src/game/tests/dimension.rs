@@ -637,6 +637,109 @@ fn anchors_in_the_nether_hold_the_respawn() {
     assert!(state.players[&1].living().respawn.config.is_none());
 }
 
+/// `restoreFrom` copies the nether entry position: a death and respawn (here at a forced
+/// point in the nether) keeps the overworld position where the nether was entered.
+#[test]
+fn a_respawn_keeps_the_nether_entry_position() {
+    use plank_game::living::respawn::RespawnConfig;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(NETHER_UUID));
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 6);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    let entered = Vec3::new(100.5, 64.0, 200.5);
+    {
+        let player = state.players.get_mut(&1).unwrap();
+        player.living_mut().entered_nether_position = Some(entered);
+        player.living_mut().respawn.set_config_in(
+            "minecraft:the_nether",
+            Some(RespawnConfig {
+                pos: BlockPos::new(0, 64, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+                forced: true,
+            }),
+        );
+    }
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    assert_eq!(
+        state.players[&1].living().entered_nether_position,
+        Some(entered)
+    );
+}
+
+/// Paper's `PlayerList.respawn` calls `triggerDimensionChangeTriggers(level)` when the
+/// respawn level differs from the death level. The argument is the destination level and
+/// the player is already in it, so the `changed_dimension` trigger fires with the
+/// destination on both sides, and a destination that is not the nether clears the nether
+/// entry position without firing the travel trigger.
+#[test]
+fn a_cross_dimension_respawn_fires_the_dimension_change_triggers() {
+    use plank_game::advancement::AdvancementManager;
+    use plank_game::living::respawn::RespawnConfig;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 6);
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    let manager = AdvancementManager::vanilla();
+    // Dying in the overworld with a forced point in the nether respawns there.
+    {
+        let player = state.players.get_mut(&1).unwrap();
+        player.living_mut().respawn.set_config_in(
+            "minecraft:the_nether",
+            Some(RespawnConfig {
+                pos: BlockPos::new(0, 64, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+                forced: true,
+            }),
+        );
+    }
+    state.console_command("kill Alex");
+    run(&mut state, &storage, &rx, 1);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let enter = manager.by_id("minecraft:story/enter_the_nether").unwrap();
+    assert!(
+        state.players[&1].advancements().is_done(enter),
+        "the respawn fired changed_dimension into the nether"
+    );
+
+    // Back to the overworld: the entry position is cleared, and with the destination as
+    // both keys no nether travel fires (the far entry would meet its distance).
+    let entered = Vec3::new(100_000.5, 64.0, 0.5);
+    {
+        let player = state.players.get_mut(&1).unwrap();
+        player.living_mut().entered_nether_position = Some(entered);
+        player.living_mut().respawn.set_config_in(
+            "minecraft:overworld",
+            Some(RespawnConfig {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+                forced: true,
+            }),
+        );
+    }
+    send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+    run(&mut state, &storage, &rx, 1);
+    kill_in_nether(&mut state);
+    run(&mut state, &storage, &rx, 1);
+    respawn(&mut state, 1);
+    run(&mut state, &storage, &rx, 12);
+    assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
+    assert_eq!(state.players[&1].living().entered_nether_position, None);
+    let fast = manager.by_id("minecraft:nether/fast_travel").unwrap();
+    assert!(!state.players[&1].advancements().is_done(fast));
+}
+
 /// Cross-level `/tp` (C2's seam): `execute in` the nether moves the player there, and back;
 /// `/spawnpoint` run in the nether stores a nether point.
 #[test]
