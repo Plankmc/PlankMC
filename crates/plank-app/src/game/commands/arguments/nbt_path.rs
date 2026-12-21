@@ -19,8 +19,9 @@
 //!
 //! The path also carries vanilla's operations: [`NbtPath::get`], [`NbtPath::count_matching`],
 //! [`NbtPath::set`], [`NbtPath::get_or_create`], [`NbtPath::insert`] and [`NbtPath::remove`].
-//! Like vanilla, `[]` and `[n]` work on lists only (array tags are not treated as collections);
-//! this is a documented difference for paths into `IntArray`/`ByteArray`/`LongArray`.
+//! Like vanilla, `[]` and `[n]` treat the typed arrays (`ByteArray`, `IntArray`, `LongArray`)
+//! as collections too: their elements read as `Byte`, `Int` and `Long` tags, and a write
+//! converts the tag it is given to the array's element type (a non-numeric tag is ignored).
 
 use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandSyntaxError, StringReader,
@@ -101,37 +102,163 @@ fn matches(pattern: &Tag, tag: &Tag) -> bool {
     }
 }
 
+/// Java's `CollectionTag` index lookup: a negative index counts from the end.
+fn element_index(index: i32, size: usize) -> Option<usize> {
+    let size = i32::try_from(size).unwrap_or(i32::MAX);
+    // Java's int arithmetic wraps here too.
+    let actual = if index < 0 {
+        size.wrapping_add(index)
+    } else {
+        index
+    };
+    if (0..size).contains(&actual) {
+        usize::try_from(actual).ok()
+    } else {
+        None
+    }
+}
+
+/// `CollectionTag.size`, for a typed array (a list has its own arms).
+fn array_len(tag: &Tag) -> Option<usize> {
+    match tag {
+        Tag::ByteArray(items) => Some(items.len()),
+        Tag::IntArray(items) => Some(items.len()),
+        Tag::LongArray(items) => Some(items.len()),
+        _ => None,
+    }
+}
+
+/// `CollectionTag.get(index)` of a typed array as the tag Java boxes (`ByteTag`,
+/// `IntTag`, `LongTag`); `None` outside it.
+fn array_get(tag: &Tag, index: usize) -> Option<Tag> {
+    match tag {
+        Tag::ByteArray(items) => items.get(index).map(|value| Tag::Byte(*value)),
+        Tag::IntArray(items) => items.get(index).map(|value| Tag::Int(*value)),
+        Tag::LongArray(items) => items.get(index).map(|value| Tag::Long(*value)),
+        _ => None,
+    }
+}
+
+/// `CollectionTag.get(index)` with Java's negative index, for a list or a typed array.
+fn collection_get(tag: &Tag, index: i32) -> Option<Tag> {
+    match tag {
+        Tag::List(items) => element_index(index, items.len()).map(|actual| items[actual].clone()),
+        _ => array_get(tag, element_index(index, array_len(tag)?)?),
+    }
+}
+
+/// `CollectionTag.setTag(index, tag)` of a typed array: the tag must be numeric and is
+/// converted to the element type; `false` otherwise or outside the array.
+fn array_set(tag: &mut Tag, index: usize, value: &Tag) -> bool {
+    match tag {
+        Tag::ByteArray(items) => match (items.get_mut(index), value.to_byte()) {
+            (Some(slot), Some(value)) => {
+                *slot = value;
+                true
+            }
+            _ => false,
+        },
+        Tag::IntArray(items) => match (items.get_mut(index), value.to_int()) {
+            (Some(slot), Some(value)) => {
+                *slot = value;
+                true
+            }
+            _ => false,
+        },
+        Tag::LongArray(items) => match (items.get_mut(index), value.to_long()) {
+            (Some(slot), Some(value)) => {
+                *slot = value;
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// `CollectionTag.addTag(index, tag)` of a typed array: a numeric tag is inserted (converted
+/// to the element type). `None` when the index is outside `0..=len` (Java throws),
+/// `Some(false)` when the tag is not numeric.
+fn array_add(tag: &mut Tag, index: usize, value: &Tag) -> Option<bool> {
+    match tag {
+        Tag::ByteArray(items) => match value.to_byte() {
+            Some(value) if index <= items.len() => {
+                items.insert(index, value);
+                Some(true)
+            }
+            Some(_) => None,
+            None => Some(false),
+        },
+        Tag::IntArray(items) => match value.to_int() {
+            Some(value) if index <= items.len() => {
+                items.insert(index, value);
+                Some(true)
+            }
+            Some(_) => None,
+            None => Some(false),
+        },
+        Tag::LongArray(items) => match value.to_long() {
+            Some(value) if index <= items.len() => {
+                items.insert(index, value);
+                Some(true)
+            }
+            Some(_) => None,
+            None => Some(false),
+        },
+        _ => Some(false),
+    }
+}
+
+/// `CollectionTag.clear` of a typed array; its previous size.
+fn array_clear(tag: &mut Tag) -> usize {
+    match tag {
+        Tag::ByteArray(items) => std::mem::take(items).len(),
+        Tag::IntArray(items) => std::mem::take(items).len(),
+        Tag::LongArray(items) => std::mem::take(items).len(),
+        _ => 0,
+    }
+}
+
+/// `CollectionTag.remove(index)` of a typed array, returning what was there.
+fn array_remove(tag: &mut Tag, index: usize) -> Option<Tag> {
+    match tag {
+        Tag::ByteArray(items) if index < items.len() => Some(Tag::Byte(items.remove(index))),
+        Tag::IntArray(items) if index < items.len() => Some(Tag::Int(items.remove(index))),
+        Tag::LongArray(items) if index < items.len() => Some(Tag::Long(items.remove(index))),
+        _ => None,
+    }
+}
+
 impl Node {
     /// `getTag`: appends what this node selects from `parent` to `out`.
-    fn get<'a>(&self, parent: &'a Tag, out: &mut Vec<&'a Tag>) {
+    ///
+    /// A typed array's elements are copies (`IntTag.valueOf` and the like in vanilla): later
+    /// nodes can read them but never write back into the array.
+    fn get(&self, parent: &Tag, out: &mut Vec<Tag>) {
         match self {
-            Self::AllElements => {
-                if let Tag::List(items) = parent {
-                    out.extend(items.iter());
-                }
-            }
+            Self::AllElements => match parent {
+                Tag::List(items) => out.extend(items.iter().cloned()),
+                Tag::ByteArray(items) => out.extend(items.iter().map(|value| Tag::Byte(*value))),
+                Tag::IntArray(items) => out.extend(items.iter().map(|value| Tag::Int(*value))),
+                Tag::LongArray(items) => out.extend(items.iter().map(|value| Tag::Long(*value))),
+                _ => {}
+            },
             Self::CompoundChild(name) => {
                 if let Tag::Compound(compound) = parent
                     && let Some(value) = compound.get(name)
                 {
-                    out.push(value);
+                    out.push(value.clone());
                 }
             }
             Self::IndexedElement(index) => {
-                if let Tag::List(items) = parent {
-                    let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
-                    let actual = if *index < 0 { size + index } else { *index };
-                    if (0..size).contains(&actual)
-                        && let Ok(actual) = usize::try_from(actual)
-                    {
-                        out.push(&items[actual]);
-                    }
+                if let Some(element) = collection_get(parent, *index) {
+                    out.push(element);
                 }
             }
             Self::MatchElement(pattern) => {
                 if let Tag::List(items) = parent {
                     let pattern = Tag::Compound(pattern.clone());
-                    out.extend(items.iter().filter(|item| matches(&pattern, item)));
+                    out.extend(items.iter().filter(|item| matches(&pattern, item)).cloned());
                 }
             }
             Self::MatchObject(name, pattern) => {
@@ -139,12 +266,12 @@ impl Node {
                     && let Some(value) = compound.get(name)
                     && matches(&Tag::Compound(pattern.clone()), value)
                 {
-                    out.push(value);
+                    out.push(value.clone());
                 }
             }
             Self::MatchRootObject(pattern) => {
                 if matches(&Tag::Compound(pattern.clone()), parent) {
-                    out.push(parent);
+                    out.push(parent.clone());
                 }
             }
         }
@@ -156,40 +283,50 @@ impl Node {
         &self,
         parent: &'a mut Tag,
         child: &dyn Fn() -> Tag,
-        out: &mut Vec<&'a mut Tag>,
+        out: &mut Vec<Selected<'a>>,
     ) {
         match self {
-            Self::AllElements => {
-                if let Tag::List(items) = parent {
+            Self::AllElements => match parent {
+                Tag::List(items) => {
                     if items.is_empty() {
                         items.push(child());
                         if let Some(last) = items.last_mut() {
-                            out.push(last);
+                            out.push(Selected::Live(last));
                         }
                     } else {
-                        out.extend(items.iter_mut());
+                        out.extend(items.iter_mut().map(Selected::Live));
                     }
                 }
-            }
+                // A typed array's elements are copies: a later node can change them, but the
+                // changes never reach the array (vanilla's boxed tags).
+                Tag::ByteArray(items) => {
+                    out.extend(items.iter().map(|value| Selected::Copy(Tag::Byte(*value))));
+                }
+                Tag::IntArray(items) => {
+                    out.extend(items.iter().map(|value| Selected::Copy(Tag::Int(*value))));
+                }
+                Tag::LongArray(items) => {
+                    out.extend(items.iter().map(|value| Selected::Copy(Tag::Long(*value))));
+                }
+                _ => {}
+            },
             Self::CompoundChild(name) => {
                 if let Tag::Compound(compound) = parent {
                     if !compound.contains_key(name) {
                         compound.insert(name.clone(), child());
                     }
                     if let Some(value) = compound.get_mut(name) {
-                        out.push(value);
+                        out.push(Selected::Live(value));
                     }
                 }
             }
             Self::IndexedElement(index) => {
                 if let Tag::List(items) = parent {
-                    let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
-                    let actual = if *index < 0 { size + index } else { *index };
-                    if (0..size).contains(&actual)
-                        && let Ok(actual) = usize::try_from(actual)
-                    {
-                        out.push(&mut items[actual]);
+                    if let Some(actual) = element_index(*index, items.len()) {
+                        out.push(Selected::Live(&mut items[actual]));
                     }
+                } else if let Some(element) = collection_get(parent, *index) {
+                    out.push(Selected::Copy(element));
                 }
             }
             Self::MatchElement(pattern) => {
@@ -202,12 +339,12 @@ impl Node {
                     if matched.iter().all(|matched| !matched) {
                         items.push(pattern_tag);
                         if let Some(last) = items.last_mut() {
-                            out.push(last);
+                            out.push(Selected::Live(last));
                         }
                     } else {
                         for (index, item) in items.iter_mut().enumerate() {
                             if matched[index] {
-                                out.push(item);
+                                out.push(Selected::Live(item));
                             }
                         }
                     }
@@ -222,13 +359,13 @@ impl Node {
                     if let Some(value) = compound.get_mut(name)
                         && matches(&Tag::Compound(pattern.clone()), value)
                     {
-                        out.push(value);
+                        out.push(Selected::Live(value));
                     }
                 }
             }
             Self::MatchRootObject(pattern) => {
                 if matches(&Tag::Compound(pattern.clone()), parent) {
-                    out.push(parent);
+                    out.push(Selected::Live(parent));
                 }
             }
         }
@@ -247,27 +384,50 @@ impl Node {
     }
 
     /// `setTag`: sets the selected values of `parent` to copies of `to_add`; the number set.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one explicit arm per node kind, each a collection or a single value"
+    )]
     fn set(&self, parent: &mut Tag, to_add: &Tag) -> i32 {
         match self {
             Self::AllElements => {
-                let Tag::List(items) = parent else {
-                    return 0;
-                };
-                if items.is_empty() {
+                if let Tag::List(items) = parent {
+                    if items.is_empty() {
+                        items.push(to_add.clone());
+                        return 1;
+                    }
+                    let changed = items.iter().filter(|item| *item != to_add).count();
+                    if changed == 0 {
+                        return 0;
+                    }
+                    let size = items.len();
+                    items.clear();
                     items.push(to_add.clone());
-                    return 1;
+                    for _ in 1..size {
+                        items.push(to_add.clone());
+                    }
+                    i32::try_from(changed).unwrap_or(i32::MAX)
+                } else if let Some(size) = array_len(parent) {
+                    if size == 0 {
+                        // Vanilla ignores whether the element type takes the tag.
+                        let _ = array_add(parent, 0, to_add);
+                        return 1;
+                    }
+                    let changed = (0..size)
+                        .filter(|&index| array_get(parent, index).as_ref() != Some(to_add))
+                        .count();
+                    if changed == 0 {
+                        return 0;
+                    }
+                    array_clear(parent);
+                    for index in 0..size {
+                        let len = array_len(parent).unwrap_or(0);
+                        let _ = array_add(parent, index.min(len), to_add);
+                    }
+                    i32::try_from(changed).unwrap_or(i32::MAX)
+                } else {
+                    0
                 }
-                let changed = items.iter().filter(|item| *item != to_add).count();
-                if changed == 0 {
-                    return 0;
-                }
-                let size = items.len();
-                items.clear();
-                items.push(to_add.clone());
-                for _ in 1..size {
-                    items.push(to_add.clone());
-                }
-                i32::try_from(changed).unwrap_or(i32::MAX)
             }
             Self::CompoundChild(name) => {
                 let Tag::Compound(compound) = parent else {
@@ -281,19 +441,28 @@ impl Node {
                 1
             }
             Self::IndexedElement(index) => {
-                let Tag::List(items) = parent else {
-                    return 0;
-                };
-                let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
-                let actual = if *index < 0 { size + index } else { *index };
-                if (0..size).contains(&actual)
-                    && let Ok(actual) = usize::try_from(actual)
-                    && items[actual] != *to_add
+                if let Tag::List(items) = parent {
+                    let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
+                    let actual = if *index < 0 { size + index } else { *index };
+                    if (0..size).contains(&actual)
+                        && let Ok(actual) = usize::try_from(actual)
+                        && items[actual] != *to_add
+                    {
+                        items[actual] = to_add.clone();
+                        return 1;
+                    }
+                    0
+                } else if let Some(size) = array_len(parent)
+                    && let Some(actual) = element_index(*index, size)
                 {
-                    items[actual] = to_add.clone();
-                    return 1;
+                    let previous = array_get(parent, actual);
+                    if previous.as_ref() != Some(to_add) && array_set(parent, actual, to_add) {
+                        return 1;
+                    }
+                    0
+                } else {
+                    0
                 }
-                0
             }
             Self::MatchElement(pattern) => {
                 let Tag::List(items) = parent else {
@@ -335,12 +504,13 @@ impl Node {
     fn remove(&self, parent: &mut Tag) -> i32 {
         match self {
             Self::AllElements => {
-                let Tag::List(items) = parent else {
-                    return 0;
-                };
-                let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
-                items.clear();
-                size
+                if let Tag::List(items) = parent {
+                    let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
+                    items.clear();
+                    size
+                } else {
+                    i32::try_from(array_clear(parent)).unwrap_or(i32::MAX)
+                }
             }
             Self::CompoundChild(name) => {
                 let Tag::Compound(compound) = parent else {
@@ -349,18 +519,24 @@ impl Node {
                 i32::from(compound.remove(name).is_some())
             }
             Self::IndexedElement(index) => {
-                let Tag::List(items) = parent else {
-                    return 0;
-                };
-                let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
-                let actual = if *index < 0 { size + index } else { *index };
-                if (0..size).contains(&actual)
-                    && let Ok(actual) = usize::try_from(actual)
+                if let Tag::List(items) = parent {
+                    let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
+                    let actual = if *index < 0 { size + index } else { *index };
+                    if (0..size).contains(&actual)
+                        && let Ok(actual) = usize::try_from(actual)
+                    {
+                        items.remove(actual);
+                        return 1;
+                    }
+                    0
+                } else if let Some(size) = array_len(parent)
+                    && let Some(actual) = element_index(*index, size)
+                    && array_remove(parent, actual).is_some()
                 {
-                    items.remove(actual);
-                    return 1;
+                    1
+                } else {
+                    0
                 }
-                0
             }
             Self::MatchElement(pattern) => {
                 let Tag::List(items) = parent else {
@@ -439,10 +615,10 @@ impl NbtPath {
 
     /// `get`: every value the path selects from `tag`.
     pub fn get(&self, tag: &Tag) -> Result<Vec<Tag>, CommandSyntaxError> {
-        let mut current: Vec<&Tag> = vec![tag];
+        let mut current: Vec<Tag> = vec![tag.clone()];
         for (index, node) in self.nodes.iter().enumerate() {
             let mut next = Vec::new();
-            for parent in current {
+            for parent in &current {
                 node.get(parent, &mut next);
             }
             if next.is_empty() {
@@ -450,16 +626,16 @@ impl NbtPath {
             }
             current = next;
         }
-        Ok(current.into_iter().cloned().collect())
+        Ok(current)
     }
 
     /// `countMatching`: how many values the path selects, 0 when none.
     #[allow(dead_code, reason = "vanilla API; no command needs it yet")]
     pub fn count_matching(&self, tag: &Tag) -> usize {
-        let mut current: Vec<&Tag> = vec![tag];
+        let mut current: Vec<Tag> = vec![tag.clone()];
         for node in &self.nodes {
             let mut next = Vec::new();
-            for parent in current {
+            for parent in &current {
                 node.get(parent, &mut next);
             }
             if next.is_empty() {
@@ -472,8 +648,8 @@ impl NbtPath {
 
     /// The mutable values before the last node, creating them when missing (each missing
     /// parent becomes the next node's preferred parent tag).
-    fn parents<'a>(&self, tag: &'a mut Tag) -> Result<Vec<&'a mut Tag>, CommandSyntaxError> {
-        let mut current: Vec<&mut Tag> = vec![tag];
+    fn parents<'a>(&self, tag: &'a mut Tag) -> Result<Vec<Selected<'a>>, CommandSyntaxError> {
+        let mut current: Vec<Selected<'a>> = vec![Selected::Live(tag)];
         for (index, node) in self
             .nodes
             .iter()
@@ -483,7 +659,14 @@ impl NbtPath {
             let child = self.nodes[index + 1].preferred_parent();
             let mut next = Vec::new();
             for parent in current {
-                node.get_or_create(parent, &|| child.clone(), &mut next);
+                match parent {
+                    Selected::Live(parent) => {
+                        node.get_or_create(parent, &|| child.clone(), &mut next);
+                    }
+                    // A copied primitive is no compound and no collection: every node
+                    // creates nothing under it.
+                    Selected::Copy(_) => {}
+                }
             }
             if next.is_empty() {
                 return Err(self.not_found(index));
@@ -494,17 +677,19 @@ impl NbtPath {
     }
 
     /// `getOrCreate`: the values the path selects, creating missing parents and the last node.
-    pub fn get_or_create<'a>(
+    pub(crate) fn get_or_create<'a>(
         &self,
         tag: &'a mut Tag,
         child: &dyn Fn() -> Tag,
-    ) -> Result<Vec<&'a mut Tag>, CommandSyntaxError> {
+    ) -> Result<Vec<Selected<'a>>, CommandSyntaxError> {
         let Some((last, _)) = self.nodes.split_last() else {
-            return Ok(vec![tag]);
+            return Ok(vec![Selected::Live(tag)]);
         };
         let mut out = Vec::new();
         for parent in self.parents(tag)? {
-            last.get_or_create(parent, child, &mut out);
+            if let Selected::Live(parent) = parent {
+                last.get_or_create(parent, child, &mut out);
+            }
         }
         Ok(out)
     }
@@ -519,13 +704,16 @@ impl NbtPath {
         };
         let mut changed = 0;
         for parent in self.parents(tag)? {
-            changed += last.set(parent, to_add);
+            // `setTag` on a boxed array element never writes back to the array.
+            if let Selected::Live(parent) = parent {
+                changed += last.set(parent, to_add);
+            }
         }
         Ok(changed)
     }
 
-    /// `insert`: inserts copies of `to_insert` at `index` into every list the path selects
-    /// (creating the list); the number of targets changed.
+    /// `insert`: inserts copies of `to_insert` at `index` into every list or array the path
+    /// selects (creating the list); the number of targets changed.
     pub fn insert(
         &self,
         index: i32,
@@ -543,26 +731,53 @@ impl NbtPath {
         };
         let mut targets = Vec::new();
         for parent in self.parents(target)? {
-            last.get_or_create(parent, &new_list, &mut targets);
+            if let Selected::Live(parent) = parent {
+                last.get_or_create(parent, &new_list, &mut targets);
+            }
         }
         let mut modified_count = 0;
         for target in targets {
-            let Tag::List(items) = target else {
-                return Err(expected_list(target));
+            let target = match target {
+                Selected::Copy(tag) => return Err(expected_list(&tag)),
+                Selected::Live(target) => target,
             };
-            let mut modified = false;
-            let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
-            let first = if index < 0 { size + index + 1 } else { index };
-            for (step, source) in to_insert.iter().enumerate() {
-                let actual = first.saturating_add(i32::try_from(step).unwrap_or(i32::MAX));
-                let at = usize::try_from(actual).map_err(|_| invalid_index(actual))?;
-                if at > items.len() {
-                    return Err(invalid_index(actual));
+            if let Tag::List(items) = target {
+                let mut modified = false;
+                let size = i32::try_from(items.len()).unwrap_or(i32::MAX);
+                let first = if index < 0 { size + index + 1 } else { index };
+                for (step, source) in to_insert.iter().enumerate() {
+                    let actual = first.saturating_add(i32::try_from(step).unwrap_or(i32::MAX));
+                    let at = usize::try_from(actual).map_err(|_| invalid_index(actual))?;
+                    if at > items.len() {
+                        return Err(invalid_index(actual));
+                    }
+                    items.insert(at, source.clone());
+                    modified = true;
                 }
-                items.insert(at, source.clone());
-                modified = true;
+                modified_count += i32::from(modified);
+            } else if array_len(target).is_some() {
+                let mut modified = false;
+                let size = i32::try_from(array_len(target).unwrap_or(0)).unwrap_or(i32::MAX);
+                let mut actual = if index < 0 {
+                    size.wrapping_add(index).wrapping_add(1)
+                } else {
+                    index
+                };
+                for source in to_insert {
+                    let at = usize::try_from(actual).map_err(|_| invalid_index(actual))?;
+                    match array_add(target, at, source) {
+                        Some(true) => {
+                            actual = actual.wrapping_add(1);
+                            modified = true;
+                        }
+                        Some(false) => {}
+                        None => return Err(invalid_index(actual)),
+                    }
+                }
+                modified_count += i32::from(modified);
+            } else {
+                return Err(expected_list(target));
             }
-            modified_count += i32::from(modified);
         }
         Ok(modified_count)
     }
@@ -582,6 +797,16 @@ impl NbtPath {
         }
         current.into_iter().map(|parent| last.remove(parent)).sum()
     }
+}
+
+/// A value selected while a path creates or walks its parents: a mutable value of the tree,
+/// or the copy of a typed array's element (vanilla's boxed `ByteTag`/`IntTag`/`LongTag`,
+/// which no later write reaches).
+pub(crate) enum Selected<'a> {
+    /// A value of the tree itself.
+    Live(&'a mut Tag),
+    /// A typed array's element, copied out.
+    Copy(Tag),
 }
 
 impl Node {
@@ -916,6 +1141,47 @@ mod tests {
         assert_eq!(path("list[]").remove(&mut tag), 3);
         assert_eq!(path("a.b").remove(&mut tag), 1);
         assert_eq!(path("a.b").remove(&mut tag), 0);
+    }
+
+    #[test]
+    fn typed_arrays_are_collections() {
+        let tag = compound("{a:[I;3,9],b:[B;1b,2b],c:[L;5L,7L]}");
+        assert_eq!(path("a[-1]").get(&tag).unwrap(), [Tag::Int(9)]);
+        assert_eq!(path("a[]").get(&tag).unwrap(), [Tag::Int(3), Tag::Int(9)]);
+        assert_eq!(path("b[0]").get(&tag).unwrap(), [Tag::Byte(1)]);
+        assert_eq!(path("c[]").get(&tag).unwrap(), [Tag::Long(5), Tag::Long(7)]);
+        // The other index forms still need a list.
+        assert_eq!(
+            path("a[{x:1}]")
+                .get(&tag)
+                .unwrap_err()
+                .error_type()
+                .translation_key(),
+            "arguments.nbtpath.nothing_found"
+        );
+        let mut tag = compound("{a:[I;3,9]}");
+        // Inserting into the array itself converts a numeric tag to the element type.
+        assert_eq!(path("a").insert(1, &mut tag, &[Tag::Long(4)]).unwrap(), 1);
+        assert_eq!(tag, compound("{a:[I;3,4,9]}"));
+        // `addTag` ignores a tag the element type cannot take: no error, nothing inserted.
+        assert_eq!(
+            path("a")
+                .insert(0, &mut tag, &[Tag::String("x".to_owned())])
+                .unwrap(),
+            0
+        );
+        assert_eq!(tag, compound("{a:[I;3,4,9]}"));
+        // Set and remove convert and count like a list.
+        assert_eq!(path("a[0]").set(&mut tag, &Tag::Byte(7)).unwrap(), 1);
+        assert_eq!(tag, compound("{a:[I;7,4,9]}"));
+        assert_eq!(path("a[1]").remove(&mut tag), 1);
+        assert_eq!(tag, compound("{a:[I;7,9]}"));
+        assert_eq!(path("a[]").remove(&mut tag), 2);
+        assert_eq!(tag, compound("{a:[I;]}"));
+        // `[]` on an empty array sets its one element, as vanilla does.
+        let mut empty = compound("{a:[I;]}");
+        assert_eq!(path("a[]").set(&mut empty, &Tag::Int(5)).unwrap(), 1);
+        assert_eq!(empty, compound("{a:[I;5]}"));
     }
 
     #[test]

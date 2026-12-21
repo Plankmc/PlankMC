@@ -1074,6 +1074,25 @@ mod tests {
         assert_eq!(server.only_key(), "commands.data.modify.expected_value");
     }
 
+    /// The typed arrays are NBT collections for paths: an element reads, and an insert into
+    /// the array converts the value to the element type.
+    #[test]
+    fn typed_arrays_are_path_collections() {
+        let mut server = server();
+        server.run("data merge storage test:arr {a:[I;3,9],b:[B;1b,2b],c:[L;5L,7L]}");
+        server.chats();
+        server.run("data get storage test:arr a[-1]");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "9");
+        server.run("data get storage test:arr b[0]");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "1b");
+        server.run("data get storage test:arr c[]");
+        assert_eq!(server.only_key(), "commands.data.get.multiple");
+        server.run("data modify storage test:arr a insert 1 value 4");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:arr a");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[I; 3, 4, 9]");
+    }
+
     #[test]
     fn block_data_reads_and_writes() {
         let mut server = server();

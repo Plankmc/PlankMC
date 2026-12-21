@@ -86,6 +86,7 @@ pub use item::{
     display_name, hover_name,
 };
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
+pub(crate) use nbt_path::Selected;
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
 pub use nbt_pretty::{to_component, to_pretty_component};
 pub use particle::ParticleArgument;
