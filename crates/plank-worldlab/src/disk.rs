@@ -65,7 +65,7 @@ use crate::anvil::{self, RegionFile, full_identifier};
 use crate::diff::{Category, DiffReport, Scope, diff_worlds};
 use crate::known::KnownDifferences;
 use crate::model::{
-    ChunkCoord, ChunkLight, ChunkTicks, HeightmapType, LIGHT_BYTES, LightState,
+    BiomeGrid, ChunkCoord, ChunkLight, ChunkTicks, HeightmapType, LIGHT_BYTES, LightState,
     NormalizedBlockEntity, NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted,
     SECTION_BIOMES, SECTION_BLOCKS, SavedTickEntry, SkippedChunk, SourceInfo, SourceKind,
     decode_heightmap, unpack, words_from_longs,
@@ -130,16 +130,19 @@ pub fn normalize_chunk_nbt(nbt: &Compound, dimension: &DimensionType) -> Result<
             }
         }
     }
+    let version = chunk_version(nbt)?;
     let mut sections = Vec::with_capacity(section_count);
     for y in (min_section_y..).take(section_count) {
         let section = match by_y.get(&y) {
             Some(compound) => {
-                normalize_section(compound, y).with_context(|| format!("section {y}"))?
+                normalize_section(compound, y, version).with_context(|| format!("section {y}"))?
             }
             None => NormalizedSection {
                 y,
                 blocks: Paletted::single(AIR),
                 biomes: Paletted::single(DEFAULT_BIOME),
+                biome_grid: grid_of(version),
+                noise_biomes: None,
                 non_air: Some(0),
                 fluids: Some(0),
             },
@@ -214,20 +217,41 @@ fn sections_by_y(nbt: &Compound) -> Result<BTreeMap<i32, &Compound>> {
     Ok(by_y)
 }
 
-fn normalize_section(section: &Compound, y: i32) -> Result<NormalizedSection> {
+fn normalize_section(
+    section: &Compound,
+    y: i32,
+    version: plank_data::GameVersion,
+) -> Result<NormalizedSection> {
     let (blocks, non_air, fluids) = match section.get("block_states") {
         None => (Paletted::single(AIR), 0, 0),
         Some(Tag::Compound(c)) => block_container(c).context("block_states")?,
         Some(other) => bail!("block_states is a {:?}", other.tag_type()),
     };
-    let biomes = section_biomes(section)?;
+    let (biomes, biome_grid, noise_biomes) = section_biomes(section, version)?;
     Ok(NormalizedSection {
         y,
         blocks,
         biomes,
+        biome_grid,
+        noise_biomes,
         non_air: Some(non_air),
         fluids: Some(fluids),
     })
+}
+
+/// The game version of a chunk's NBT: its `DataVersion`, or 26.3 when absent (the canonical
+/// version). A chunk of the other version then fails on its container lengths, never reads on
+/// the wrong grid.
+fn chunk_version(nbt: &Compound) -> Result<plank_data::GameVersion> {
+    let Some(tag) = nbt.get("DataVersion") else {
+        return Ok(plank_data::GameVersion::V26_3);
+    };
+    let version = tag.as_i64().context("DataVersion is not a number")?;
+    plank_data::game_version::ALL
+        .iter()
+        .copied()
+        .find(|known| i64::from(known.data_version()) == version)
+        .with_context(|| format!("DataVersion {version} is not a known version"))
 }
 
 /// The palette list of a container.
@@ -314,44 +338,43 @@ fn biome_container(container: &Compound, entries: usize) -> Result<Paletted> {
     Paletted::from_palette_indices(&names, &indices).context("palette index out of range")
 }
 
-/// The biome container of a section: 26.4 keeps the 4x4x4 cells in `noise_biomes`, and its
-/// `biomes` container is the full per-block 16x16x16 array, kept as it is so the comparison
-/// sees every block.
-fn section_biomes(section: &Compound) -> Result<Paletted> {
-    match section.get("noise_biomes") {
+/// The biome containers of a section: the main one and, for 26.4, the noise cells when the
+/// chunk still stores them.
+///
+/// 26.3 stores its 4x4x4 noise cells in `biomes`. 26.4 stores the per-block 16x16x16 array
+/// there: its `Strategy` has 4 bits per axis (4096 entries, index `y << 8 | z << 4 | x`) and
+/// `ceil_log2(palette size)` bits per stored entry, as `biome_container` reads it. Only while
+/// a chunk is a proto chunk does 26.4 also store the noise cells in `noise_biomes`: a full
+/// chunk (`LevelChunk`) writes none. The entry count comes from the section's version, never
+/// from trying a size and falling back: a `data` array of the wrong length is an error for 64
+/// and for 4096 entries alike.
+fn section_biomes(
+    section: &Compound,
+    version: plank_data::GameVersion,
+) -> Result<(Paletted, BiomeGrid, Option<Paletted>)> {
+    let entries = grid_of(version).size();
+    let biomes = match section.get("biomes") {
+        None => Paletted::single(DEFAULT_BIOME),
+        Some(Tag::Compound(container)) => biome_container(container, entries).context("biomes")?,
+        Some(other) => bail!("biomes is a {:?}", other.tag_type()),
+    };
+    let noise = match section.get("noise_biomes") {
+        None => None,
         Some(Tag::Compound(container)) => {
-            biome_container(container, SECTION_BIOMES).context("noise_biomes")
+            Some(biome_container(container, SECTION_BIOMES).context("noise_biomes")?)
         }
         Some(other) => bail!("noise_biomes is a {:?}", other.tag_type()),
-        None => match section.get("biomes") {
-            None => Ok(Paletted::single(DEFAULT_BIOME)),
-            Some(Tag::Compound(container)) => match biome_container(container, SECTION_BIOMES) {
-                Ok(cells) => Ok(cells),
-                Err(_) => per_block_biomes(container),
-            },
-            Some(other) => bail!("biomes is a {:?}", other.tag_type()),
-        },
-    }
+    };
+    Ok((biomes, grid_of(version), noise))
 }
 
-/// Reads a 26.4 per-block biome container (4096 entries) and keeps one value per 4x4x4 cell.
-fn per_block_biomes(container: &Compound) -> Result<Paletted> {
-    const BLOCKS: usize = 4096;
-    let palette = palette_list(container)?;
-    let names: Vec<String> = palette
-        .iter()
-        .map(|entry| match unwrap_element(entry) {
-            Tag::String(name) => full_identifier(name),
-            other => format!("?{}", canonical_nbt(other)),
-        })
-        .collect();
-    let n = names.len();
-    if n == 1 {
-        return Ok(Paletted::single(names[0].clone()));
+/// The biome grid a stored section of `version` has: 4x4x4 cells in 26.3, one per block in
+/// 26.4.
+fn grid_of(version: plank_data::GameVersion) -> BiomeGrid {
+    match version {
+        plank_data::GameVersion::V26_3 => BiomeGrid::Cells,
+        plank_data::GameVersion::V26_4 => BiomeGrid::Blocks,
     }
-    let bits = ceil_log2(u32::try_from(n)?);
-    let indices = container_indices(container, n, bits, BLOCKS)?;
-    Paletted::from_palette_indices(&names, &indices).context("palette index out of range")
 }
 
 /// The canonical name and state id of a block-state palette entry.
@@ -825,7 +848,31 @@ pub fn read_world(
     }
     world.skipped.sort_by_key(|s| s.pos);
     world.ticks = Some(ticks);
+    let (mut block_sections, mut cell_sections, mut uniform, mut noise_sections) =
+        (0usize, 0usize, 0usize, 0usize);
+    for chunk in world.chunks.values() {
+        for section in &chunk.sections {
+            if section.biomes.palette.len() == 1 {
+                uniform += 1;
+            } else if section.biome_grid == BiomeGrid::Blocks {
+                block_sections += 1;
+            } else {
+                cell_sections += 1;
+            }
+            if section.noise_biomes.is_some() {
+                noise_sections += 1;
+            }
+        }
+    }
+    println!(
+        "[disk] {label} {dimension}: {block_sections} sections of per-block biomes, \
+         {cell_sections} of 4x4x4 cells, {uniform} uniform, {noise_sections} with noise_biomes"
+    );
     let details = &mut world.source.details;
+    details.insert(
+        "biome_containers".to_owned(),
+        format!("{block_sections} block, {cell_sections} cell, {uniform} uniform, {noise_sections} noise"),
+    );
     details.insert("path".to_owned(), world_dir.display().to_string());
     details.insert("region_dir".to_owned(), dir.display().to_string());
     details.insert("dimension".to_owned(), dimension.to_owned());
@@ -1319,6 +1366,99 @@ mod tests {
         assert_eq!(chunk.sections[0].blocks, Paletted::single(AIR));
         assert_eq!(chunk.sections[0].biomes, Paletted::single(DEFAULT_BIOME));
         assert_eq!(chunk.sections[0].non_air, Some(0));
+    }
+
+    #[test]
+    fn a_26_3_section_never_reads_block_biomes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        // A 4096-value data array in a 26.3 chunk is an error, never a per-block read.
+        let values: Vec<u32> = (0..4096).map(|i| u32::from(i % 2 == 1)).collect();
+        let section = with_section(Compound::new().with(
+            "biomes",
+            container(
+                strings(&["minecraft:plains", "minecraft:desert"]),
+                Some(pack(&values, 1)),
+            ),
+        ));
+        let error = normalize_chunk_nbt(&section, overworld()).unwrap_err();
+        assert!(format!("{error:#}").contains("expected"), "{error:#}");
+    }
+
+    /// The same section with an explicit DataVersion (26.4 sections are 4096 entries).
+    fn section_of_version(section: Compound, version: plank_data::GameVersion) -> Compound {
+        with_section(section).with("DataVersion", version.data_version())
+    }
+
+    #[test]
+    fn a_26_4_section_never_reads_cell_biomes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        // A 64-value data array in a 26.4 chunk is an error, never a cell read.
+        let values: Vec<u32> = (0..64).map(|i| u32::from(i % 2 == 1)).collect();
+        let section = section_of_version(
+            Compound::new().with(
+                "biomes",
+                container(
+                    strings(&["minecraft:plains", "minecraft:desert"]),
+                    Some(pack(&values, 1)),
+                ),
+            ),
+            plank_data::GameVersion::V26_4,
+        );
+        let error = normalize_chunk_nbt(&section, overworld()).unwrap_err();
+        assert!(format!("{error:#}").contains("expected"), "{error:#}");
+    }
+
+    #[test]
+    fn a_26_4_section_reads_all_4096_block_biomes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let values: Vec<u32> = (0..4096).map(|i| u32::from(i % 2 == 1)).collect();
+        let section = section_of_version(
+            Compound::new().with(
+                "biomes",
+                container(
+                    strings(&["minecraft:plains", "minecraft:desert"]),
+                    Some(pack(&values, 1)),
+                ),
+            ),
+            plank_data::GameVersion::V26_4,
+        );
+        let s = section_of(&section, 0);
+        assert_eq!(s.biome_grid, BiomeGrid::Blocks);
+        assert_eq!(s.biomes.indices.len(), 4096);
+        assert_eq!(s.biomes.get(0), "minecraft:plains");
+        assert_eq!(s.biomes.get(4001), "minecraft:desert");
+    }
+
+    #[test]
+    fn noise_biomes_are_kept_next_to_the_block_biomes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        // A proto 26.4 section can still hold its 4x4x4 noise cells next to the block array.
+        let blocks: Vec<u32> = (0..4096).map(|i| u32::from(i % 2 == 1)).collect();
+        let noise: Vec<u32> = (0..64).map(|i| u32::from(i % 2 == 1)).collect();
+        let section = section_of_version(
+            Compound::new()
+                .with(
+                    "biomes",
+                    container(
+                        strings(&["minecraft:plains", "minecraft:desert"]),
+                        Some(pack(&blocks, 1)),
+                    ),
+                )
+                .with(
+                    "noise_biomes",
+                    container(
+                        strings(&["minecraft:plains", "minecraft:desert"]),
+                        Some(pack(&noise, 1)),
+                    ),
+                ),
+            plank_data::GameVersion::V26_4,
+        );
+        let s = section_of(&section, 0);
+        assert_eq!(s.biome_grid, BiomeGrid::Blocks);
+        assert_eq!(s.biomes.indices.len(), 4096);
+        let noise = s.noise_biomes.expect("noise_biomes");
+        assert_eq!(noise.indices.len(), 64);
+        assert_eq!(noise.get(3), "minecraft:desert");
     }
 
     #[test]

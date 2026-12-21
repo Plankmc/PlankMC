@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::known::{KnownDifference, KnownDifferences, RANDOM_DELAY, STALE_LAVA};
 use crate::model::{
-    COLUMNS, ChunkCoord, ChunkTicks, HeightmapType, LightState, NormalizedBlockEntity,
+    BiomeGrid, COLUMNS, ChunkCoord, ChunkTicks, HeightmapType, LightState, NormalizedBlockEntity,
     NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted, SECTION_BIOMES, SECTION_BLOCKS,
     SavedTickEntry,
 };
@@ -106,8 +106,14 @@ pub enum Category {
     Status,
     /// Block state at a position.
     BlockState,
-    /// Biome of a 4×4×4 cell.
+    /// Biome of a 4×4×4 cell (the main container of 26.3, or a stored noise container).
     Biome,
+    /// A stored 4×4×4 noise biome container (26.4 proto chunks), compared cell by cell next to
+    /// the per-block biomes.
+    NoiseBiome,
+    /// The two sides' biome containers cannot be compared: one holds 4×4×4 cells, the other
+    /// one biome per block.
+    BiomeGrid,
     /// Section non-air count.
     NonAirCount,
     /// Section fluid count.
@@ -173,7 +179,7 @@ pub enum Category {
 
 impl Category {
     /// Every category, in report order.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::OnlyLeft,
         Self::OnlyRight,
         Self::ChunkSkipped,
@@ -181,6 +187,8 @@ impl Category {
         Self::Status,
         Self::BlockState,
         Self::Biome,
+        Self::NoiseBiome,
+        Self::BiomeGrid,
         Self::NonAirCount,
         Self::FluidCount,
         Self::Heightmap(HeightmapType::WorldSurface),
@@ -269,6 +277,8 @@ impl Category {
             Self::Status => "chunk.status",
             Self::BlockState => "blocks.state",
             Self::Biome => "biomes.biome",
+            Self::NoiseBiome => "biomes.noise",
+            Self::BiomeGrid => "biomes.grid",
             Self::NonAirCount => "counts.non_air",
             Self::FluidCount => "counts.fluid",
             Self::Heightmap(HeightmapType::WorldSurface) => "heightmap.world_surface",
@@ -330,7 +340,8 @@ impl Category {
             Self::CraterRing | Self::CraterRingRandom => "ring",
             Self::LivingHealth | Self::LivingFood | Self::LivingTiming => "player",
             Self::MobsMean | Self::MobsDistribution | Self::MobsTps => "metric",
-            Self::Biome => "cell",
+            Self::Biome | Self::NoiseBiome => "cell",
+            Self::BiomeGrid => "section",
             Self::NonAirCount | Self::FluidCount => "section",
             Self::Heightmap(_) => "column",
             Self::SkyLightState | Self::BlockLightState => "light section",
@@ -1042,6 +1053,8 @@ impl DiffAccumulator {
                 y,
                 blocks: Paletted::single(MISSING),
                 biomes: Paletted::single(MISSING),
+                biome_grid: BiomeGrid::Cells,
+                noise_biomes: None,
                 non_air: None,
                 fluids: None,
             };
@@ -1086,30 +1099,38 @@ impl DiffAccumulator {
                 example(pos, Some(block_pos(i)), Some(y), a, b)
             });
         self.add(Category::BlockState, count, examples);
-        let room = self.room(Category::Biome);
-        // 26.3 chunks hold 4x4x4 cells, 26.4 chunks the per-block array of a section.
-        let biome_values =
-            if l.biomes.indices.len() > SECTION_BIOMES || r.biomes.indices.len() > SECTION_BIOMES {
-                SECTION_BLOCKS
-            } else {
-                SECTION_BIOMES
-            };
-        let cell_pos = |i: usize| {
-            if biome_values == SECTION_BIOMES {
-                cell_pos(i)
-            } else {
-                [
-                    pos.x * 16 + local(i & 15),
-                    y * 16 + local(i >> 8),
-                    pos.z * 16 + local((i >> 4) & 15),
-                ]
+        match biome_size(l, r) {
+            Some(size) => {
+                let room = self.room(Category::Biome);
+                let (count, examples) =
+                    diff_paletted(&l.biomes, &r.biomes, size, room, |i, a, b| {
+                        let at = if size == SECTION_BIOMES {
+                            cell_pos(i)
+                        } else {
+                            block_pos(i)
+                        };
+                        example(pos, Some(at), Some(y), a, b)
+                    });
+                self.add(Category::Biome, count, examples);
             }
-        };
-        let (count, examples) =
-            diff_paletted(&l.biomes, &r.biomes, biome_values, room, |i, a, b| {
-                example(pos, Some(cell_pos(i)), Some(y), a, b)
-            });
-        self.add(Category::Biome, count, examples);
+            None => {
+                let grid = |g: BiomeGrid| match g {
+                    BiomeGrid::Cells => "4x4x4 cells",
+                    BiomeGrid::Blocks => "16x16x16 blocks",
+                };
+                let e = example(pos, None, Some(y), grid(l.biome_grid), grid(r.biome_grid));
+                self.add(Category::BiomeGrid, 1, vec![e]);
+            }
+        }
+        // A noise container is only ever compared with another one, cell by cell.
+        if let (Some(l_noise), Some(r_noise)) = (&l.noise_biomes, &r.noise_biomes) {
+            let room = self.room(Category::NoiseBiome);
+            let (count, examples) =
+                diff_paletted(l_noise, r_noise, SECTION_BIOMES, room, |i, a, b| {
+                    example(pos, Some(cell_pos(i)), Some(y), a, b)
+                });
+            self.add(Category::NoiseBiome, count, examples);
+        }
         for (category, a, b) in [
             (Category::NonAirCount, l.non_air, r.non_air),
             (Category::FluidCount, l.fluids, r.fluids),
@@ -1555,6 +1576,21 @@ fn group_entities(chunk: &NormalizedChunk) -> BTreeMap<EntityKey<'_>, Vec<&Norma
     map
 }
 
+/// The entry count two biome containers are compared at: the grid of each side decides (64
+/// cells or 4096 blocks). Two different grids are never compared unless the side on one of
+/// them is uniform (a single palette entry fits either grid).
+fn biome_size(left: &NormalizedSection, right: &NormalizedSection) -> Option<usize> {
+    if left.biome_grid == right.biome_grid {
+        return Some(left.biome_grid.size());
+    }
+    // Different grids: a uniform side fits the other grid, otherwise never compare.
+    match (left.biomes.palette.len(), right.biomes.palette.len()) {
+        (1, _) => Some(right.biome_grid.size()),
+        (_, 1) => Some(left.biome_grid.size()),
+        _ => None,
+    }
+}
+
 /// Counts the differing values of two paletted containers of `size` values and builds up to
 /// `room` examples with `make(index, left, right)`.
 fn diff_paletted(
@@ -1697,6 +1733,8 @@ mod tests {
                     y,
                     blocks,
                     biomes: Paletted::single("minecraft:plains"),
+                    biome_grid: BiomeGrid::Cells,
+                    noise_biomes: None,
                     non_air: Some(if i == 0 { 1024 } else { 0 }),
                     fluids: Some(0),
                 }
@@ -2236,6 +2274,96 @@ mod tests {
             );
             assert_eq!(example.right, "minecraft:desert");
         }
+    }
+
+    /// The 26.4 per-block container is compared at every block, not only its first 64.
+    #[test]
+    fn every_block_biome_change_is_reported() {
+        let pos = ChunkCoord::new(0, 0);
+        let left = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+        for index in [0, 63, 64, 4000, SECTION_BLOCKS - 1] {
+            let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+            let mut values = vec!["minecraft:plains"; SECTION_BLOCKS];
+            values[index] = "minecraft:desert";
+            let section = &mut right.chunks.get_mut(&pos).unwrap().sections[0];
+            section.biomes = Paletted::from_values(values);
+            section.biome_grid = BiomeGrid::Blocks;
+            let report = diff(&left, &right);
+            let (category, count, example) = single_category(&report);
+            assert_eq!((category, count), (Category::Biome, 1), "index {index}");
+            assert_eq!(
+                example.block,
+                Some([
+                    local(index & 15),
+                    MIN_SECTION_Y * 16 + local(index >> 8),
+                    local((index >> 4) & 15)
+                ]),
+                "index {index}"
+            );
+        }
+    }
+
+    /// A uniform side fits either grid, but 64 cells and 4096 blocks are never compared.
+    #[test]
+    fn cells_are_never_compared_with_blocks() {
+        let pos = ChunkCoord::new(0, 0);
+        let alternating = |count: usize| -> Vec<&str> {
+            (0..count)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        "minecraft:plains"
+                    } else {
+                        "minecraft:desert"
+                    }
+                })
+                .collect()
+        };
+        let section = |values: Vec<&str>, grid: BiomeGrid| {
+            let mut world = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+            let section = &mut world.chunks.get_mut(&pos).unwrap().sections[0];
+            section.biomes = Paletted::from_values(values);
+            section.biome_grid = grid;
+            world
+        };
+
+        // The left side is uniform: it fits the 4096-block grid of the right side.
+        let left = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+        let right = section(alternating(SECTION_BLOCKS), BiomeGrid::Blocks);
+        assert_eq!(single_category(&diff(&left, &right)).0, Category::Biome);
+
+        // Both multi-entry, one grid each: nothing is compared.
+        let left = section(alternating(SECTION_BIOMES), BiomeGrid::Cells);
+        let right = section(alternating(SECTION_BLOCKS), BiomeGrid::Blocks);
+        let report = diff(&left, &right);
+        let (category, count, example) = single_category(&report);
+        assert_eq!((category, count), (Category::BiomeGrid, 1));
+        assert_eq!(example.left, "4x4x4 cells");
+        assert_eq!(example.right, "16x16x16 blocks");
+    }
+
+    /// Noise biome cells are compared with cells, separately from the block container.
+    #[test]
+    fn noise_biomes_are_compared_as_cells() {
+        let pos = ChunkCoord::new(0, 0);
+        let noise = |changed: Option<usize>| {
+            let mut values = vec!["minecraft:plains"; SECTION_BIOMES];
+            if let Some(cell) = changed {
+                values[cell] = "minecraft:desert";
+            }
+            Paletted::from_values(values)
+        };
+        let mut left = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+        let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+        left.chunks.get_mut(&pos).unwrap().sections[0].noise_biomes = Some(noise(None));
+        right.chunks.get_mut(&pos).unwrap().sections[0].noise_biomes = Some(noise(Some(5)));
+        let report = diff(&left, &right);
+        let (category, count, example) = single_category(&report);
+        assert_eq!((category, count), (Category::NoiseBiome, 1));
+        assert_eq!(example.block, Some([4, MIN_SECTION_Y * 16, 4]));
+
+        // Only one side stores noise biomes: nothing to compare, and no error.
+        right.chunks.get_mut(&pos).unwrap().sections[0].noise_biomes = None;
+        assert!(diff(&left, &right).categories.is_empty());
     }
 
     /// Each client heightmap type on its own, at corner and middle columns, up and down.

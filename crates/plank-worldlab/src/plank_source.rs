@@ -37,11 +37,9 @@ use plank_data::dimension::DimensionType;
 use plank_data::dimension::dimension_type;
 use plank_data::{blocks, registry};
 use plank_ports::{ChunkGenerator, FlatSettings, LevelId};
-use plank_types::{BlockPos, ChunkPos};
+use plank_types::ChunkPos;
 use plank_world::light::LightEngine;
-use plank_world::{
-    BitStorage, Chunk, ContainerKind, HeightmapKind, Heightmaps, LightNibble, Palette, Section,
-};
+use plank_world::{BitStorage, Chunk, HeightmapKind, Heightmaps, LightNibble, Palette, Section};
 use plank_worldgen::{FlatGenerator, FlatLayer};
 use serde_json::Value;
 
@@ -49,8 +47,8 @@ use crate::anvil::full_identifier;
 use crate::disk::{self, FULL};
 use crate::dump;
 use crate::model::{
-    COLUMNS, ChunkCoord, ChunkLight, HeightmapType, LightState, NormalizedChunk, NormalizedSection,
-    NormalizedWorld, Paletted, SECTION_BIOMES, SourceInfo, SourceKind, canonical_state_name,
+    BiomeGrid, COLUMNS, ChunkCoord, ChunkLight, HeightmapType, LightState, NormalizedChunk,
+    NormalizedSection, NormalizedWorld, Paletted, SourceInfo, SourceKind, canonical_state_name,
 };
 use crate::settings::{LevelType, PlankSource, WorldSpec};
 
@@ -323,21 +321,7 @@ pub fn generate_in_process(spec: &WorldSpec, dimension_id: &str) -> Result<Norma
         .map(|pos| ChunkPos::new(pos.x, pos.z))
         .filter(|pos| lit.contains_key(pos))
         .collect();
-    // 26.4 saves per-block biomes: zoom the noise biomes over the square and its ring
-    // exactly as BiomeManager does before comparing them block by block.
-    let biomes = NoiseBiomes {
-        chunks: &lit,
-        seed: spec.seed,
-    };
-    let per_block = spec.game_version().at_least(plank_data::GameVersion::V26_4);
-    let chunks = parallel_map(&square, |pos| {
-        let chunk = &lit[pos];
-        if per_block {
-            normalize_plank_chunk_with(chunk, Some(&biomes))
-        } else {
-            normalize_plank_chunk(chunk)
-        }
-    })?;
+    let chunks = parallel_map(&square, |pos| normalize_plank_chunk(&lit[pos]))?;
     let mut details = BTreeMap::new();
     details.insert(
         "generator".to_owned(),
@@ -451,57 +435,8 @@ pub fn flat_generator(settings: Option<&str>) -> Result<FlatGenerator> {
     Ok(FlatGenerator::new(parsed, biome))
 }
 
-/// The noise biomes of the generated square plus its ring, read at quart coordinates.
-///
-/// 26.4 saves per-block biomes that were zoomed from these; applying the same zoom makes the
-/// comparison see every block instead of one sample per 4x4x4 cell.
-pub struct NoiseBiomes<'a> {
-    chunks: &'a HashMap<ChunkPos, Chunk>,
-    seed: i64,
-}
-
-impl NoiseBiomes<'_> {
-    /// The noise biome at a quart cell (clamped to the chunk's sections like vanilla).
-    fn quart(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u32> {
-        let chunk = self
-            .chunks
-            .get(&ChunkPos::new(quart_x >> 2, quart_z >> 2))?;
-        let sections = chunk.sections();
-        let last = sections.len().checked_sub(1)?;
-        let min_quart = chunk.min_section_y() << 2;
-        let quart_y = quart_y.clamp(
-            min_quart,
-            min_quart + 4 * i32::try_from(last).unwrap_or(0) + 3,
-        );
-        let offset = usize::try_from(quart_y - min_quart).ok()?;
-        #[allow(clippy::cast_sign_loss, reason = "the parts are masked to 0..=3")]
-        let (x, z) = ((quart_x & 3) as usize, (quart_z & 3) as usize);
-        Some(
-            sections[(offset >> 2).min(last)]
-                .biomes()
-                .get(ContainerKind::Biomes.index(x, offset & 3, z)),
-        )
-    }
-
-    /// The zoomed biome at a block position (`BiomeManager.getBiome`).
-    fn block(&self, pos: BlockPos) -> Option<u32> {
-        let (x, y, z) = plank_game::environment::biome_zoom::zoomed_cell(
-            plank_game::environment::biome_zoom::hashed_seed(self.seed),
-            pos.x,
-            pos.y,
-            pos.z,
-        );
-        self.quart(x, y, z)
-    }
-}
-
 /// Normalizes a chunk of Plank's domain model.
 pub fn normalize_plank_chunk(chunk: &Chunk) -> NormalizedChunk {
-    normalize_plank_chunk_with(chunk, None)
-}
-
-/// Normalizes a chunk, optionally per block with the 26.4 biome zoom.
-fn normalize_plank_chunk_with(chunk: &Chunk, biomes: Option<&NoiseBiomes<'_>>) -> NormalizedChunk {
     let min_section_y = chunk.min_section_y();
     let sections = chunk
         .sections()
@@ -510,10 +445,15 @@ fn normalize_plank_chunk_with(chunk: &Chunk, biomes: Option<&NoiseBiomes<'_>>) -
         .map(|(section, y)| NormalizedSection {
             y,
             blocks: section_blocks(section),
-            biomes: match biomes {
-                Some(biomes) => section_biomes_per_block(section, y, chunk, biomes),
-                None => section_biomes(section),
+            biomes: section_biomes(section),
+            biome_grid: if section.has_block_biomes() {
+                BiomeGrid::Blocks
+            } else {
+                BiomeGrid::Cells
             },
+            // A finished chunk keeps no noise container: 26.3's one container is its noise
+            // grid (the main comparison), 26.4's is the per-block array.
+            noise_biomes: None,
             non_air: Some(section.non_air_count()),
             fluids: Some(section.fluid_count()),
         })
@@ -626,7 +566,9 @@ fn section_blocks(section: &Section) -> Paletted {
         .unwrap_or_else(|| Paletted::single("?invalid palette"))
 }
 
-/// Biomes (network ids of the synced registry) as identifiers, index `y << 4 | z << 2 | x`.
+/// Biomes (network ids of the synced registry) as identifiers, one per entry of the section's
+/// container: 4x4x4 cells (index `y << 4 | z << 2 | x`) or 26.4's 16x16x16 blocks (index
+/// `y << 8 | z << 4 | x`).
 fn section_biomes(section: &Section) -> Paletted {
     let registry = registry::synced_registry(BIOME_REGISTRY);
     let name = |id: u32| {
@@ -634,46 +576,11 @@ fn section_biomes(section: &Section) -> Paletted {
             .and_then(|r| r.entry(id))
             .map_or_else(|| format!("?{id}"), str::to_owned)
     };
-    if let Palette::Single(id) = section.biomes().palette() {
+    let container = section.biomes();
+    if let Palette::Single(id) = container.palette() {
         return Paletted::single(name(*id));
     }
-    Paletted::from_values((0..SECTION_BIOMES).map(|i| name(section.biomes().get(i))))
-}
-
-/// The per-block biomes of a section: the biome zoom applied to the noise biomes, index
-/// `y << 8 | z << 4 | x`.
-fn section_biomes_per_block(
-    section: &Section,
-    section_y: i32,
-    chunk: &Chunk,
-    biomes: &NoiseBiomes<'_>,
-) -> Paletted {
-    let registry = registry::synced_registry(BIOME_REGISTRY);
-    let name = |id: u32| {
-        registry
-            .and_then(|r| r.entry(id))
-            .map_or_else(|| format!("?{id}"), str::to_owned)
-    };
-    let mut values = Vec::with_capacity(crate::model::SECTION_BLOCKS);
-    for y in 0..16i32 {
-        for z in 0..16i32 {
-            for x in 0..16i32 {
-                let pos = BlockPos::new(
-                    chunk.pos().x * 16 + x,
-                    section_y * 16 + y,
-                    chunk.pos().z * 16 + z,
-                );
-                let cell = |value: i32| usize::try_from(value >> 2).unwrap_or(0);
-                let id = biomes.block(pos).unwrap_or_else(|| {
-                    section
-                        .biomes()
-                        .get(ContainerKind::Biomes.index(cell(x), cell(y), cell(z)))
-                });
-                values.push(name(id));
-            }
-        }
-    }
-    Paletted::from_values(values)
+    Paletted::from_values((0..container.kind().size()).map(|i| name(container.get(i))))
 }
 
 /// Decides what a `--plank DIR` argument is: a dump ([`crate::dump::is_dump`]) or an Anvil
@@ -775,6 +682,17 @@ mod tests {
         );
         assert_eq!(light.block[3], LightState::Null);
         assert!(chunk.block_entities.is_empty());
+    }
+
+    #[test]
+    fn a_finished_26_4_section_keeps_every_block_biome() {
+        let mut section = Section::filled_for(plank_data::GameVersion::V26_4, 0, 0);
+        let values: Vec<u32> = (0..4096).map(|i| if i % 2 == 0 { 1 } else { 5 }).collect();
+        section.set_block_biomes(&values);
+        let biomes = section_biomes(&section);
+        assert_eq!(biomes.indices.len(), 4096);
+        assert_eq!(biomes.get(4000), biomes.get(0));
+        assert_eq!(biomes.get(4001), biomes.get(1));
     }
 
     #[test]

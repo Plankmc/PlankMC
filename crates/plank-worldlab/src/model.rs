@@ -186,6 +186,27 @@ impl Paletted {
     }
 }
 
+/// The grid of a section's main biome container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BiomeGrid {
+    /// 4×4×4 cells (index `y << 4 | z << 2 | x`): a 26.3 section, or noise biomes.
+    #[default]
+    Cells,
+    /// One biome per block (index `y << 8 | z << 4 | x`): a 26.4 section.
+    Blocks,
+}
+
+impl BiomeGrid {
+    /// Entries of one section on this grid.
+    pub const fn size(self) -> usize {
+        match self {
+            Self::Cells => SECTION_BIOMES,
+            Self::Blocks => SECTION_BLOCKS,
+        }
+    }
+}
+
 /// One 16×16×16 section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NormalizedSection {
@@ -193,9 +214,17 @@ pub struct NormalizedSection {
     pub y: i32,
     /// [`SECTION_BLOCKS`] canonical block states; index `y << 8 | z << 4 | x`.
     pub blocks: Paletted,
-    /// Biome identifiers: [`SECTION_BIOMES`] 4×4×4 cells in 26.3 (index `y << 4 | z << 2 | x`)
-    /// or the 26.4 per-block 16×16×16 container (index `y << 8 | z << 4 | x`).
+    /// Biome identifiers, [`BiomeGrid::size`] of them: 4×4×4 cells in 26.3 (index
+    /// `y << 4 | z << 2 | x`) or the 26.4 per-block 16×16×16 container (index
+    /// `y << 8 | z << 4 | x`).
     pub biomes: Paletted,
+    /// The grid of `biomes`.
+    #[serde(default)]
+    pub biome_grid: BiomeGrid,
+    /// The 26.4 noise biome cells (4×4×4), when the source still stores them: only a proto
+    /// chunk keeps them on disk (`noise_biomes`), a full chunk has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_biomes: Option<Paletted>,
     /// Non-air block count, when the source states it (packets, Plank) or derives it (disk).
     pub non_air: Option<u16>,
     /// Fluid count, likewise.
