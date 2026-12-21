@@ -429,6 +429,20 @@ fn a_fork_without_targets_does_nothing() {
     );
 }
 
+/// `execute if entity` reads its selector from the `entities` argument (the official name;
+/// `as` and `facing entity` use `targets`): a stored entity passes the condition and the
+/// command runs.
+#[test]
+fn if_entity_finds_a_stored_entity() {
+    let mut levels = levels();
+    let answer = levels.rcon("summon minecraft:pig 0 -60 0 {Tags:[\"probe\"]}");
+    assert!(answer.contains("Summoned"), "{answer}");
+    let answer = levels.rcon("execute if entity @e[tag=probe] run time query gametime");
+    assert!(answer.contains("game time is"), "{answer}");
+    let answer = levels.rcon("execute unless entity @e[tag=missing] run time query gametime");
+    assert!(answer.contains("game time is"), "{answer}");
+}
+
 /// `max_command_forks` (`ExecutionContext.forkLimit`): a stage whose sources reach the
 /// limit aborts before any command runs, and a forked stage reports nothing to its source
 /// (`handleError` shows the message only when the stage is not forked).

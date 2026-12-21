@@ -4918,3 +4918,64 @@ fn scoreboard_dat_round_trip() {
     assert_eq!(slots3, slots2, "display slots after the second round trip");
     assert_eq!(scores3, scores2, "scores after the second round trip");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Test: a tagged pig saved with its chunk is still found by its tag after a reload
+// ---------------------------------------------------------------------------------------------
+
+/// Summons a tagged pig away from spawn, saves it, unloads and reloads its chunk (the player
+/// teleports away and back), then selects it by tag and kills it. Console commands, so the
+/// rows carry no operator packet order; the reload settles before the first query.
+async fn pig_reload_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"]);
+    s.join("Alpha").await;
+    // Far from spawn, so no spawn ticket keeps the chunk loaded.
+    s.quietly("tp Alpha 200 -60 200");
+    s.settle().await;
+    s.quietly("summon minecraft:pig 200 -60 200 {Tags:[\"saved_pig\"],NoAI:1b}");
+    s.settle().await;
+    s.quietly("save-all flush");
+    // The player leaves: the chunk unloads (Plank keeps it for its unload delay).
+    s.quietly("tp Alpha 0 -60 0");
+    s.settle().await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    // Back: the chunk loads from disk (the entity phase adopts it after the load).
+    s.quietly("tp Alpha 200 -60 200");
+    s.settle().await;
+    // The settle returns on a lull, which can come before the chunk packet: give the
+    // reload and its entity phase a generous margin.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    s.settle().await;
+    s.rcon("say plain-console-say").await;
+    s.rcon("data get entity @e[tag=saved_pig,limit=1] Tags")
+        .await;
+    s.rcon("execute if entity @e[tag=saved_pig] run say pig-from-disk")
+        .await;
+    s.rcon("kill @e[tag=saved_pig]").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    s.settle().await;
+    s.rcon("data get entity @e[tag=saved_pig,limit=1] Tags")
+        .await;
+    s.rcon("execute if entity @e[tag=saved_pig] run say pig-still-there")
+        .await;
+    s.report
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn commands_pig_reload_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(pig_reload_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("commands_pig_reload_differential", &all, &[]);
+}

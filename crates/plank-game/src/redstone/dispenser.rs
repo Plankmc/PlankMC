@@ -2421,6 +2421,29 @@ mod tests {
     }
 
     #[test]
+    fn m11b_dispenser_refuses_a_monster_egg_on_peaceful() {
+        // `EntityType.create`'s `canSpawn`: a monster is not made on peaceful, so nothing
+        // spawns and the egg is kept; a cow (allowed in peaceful) still spawns.
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 0;
+        dispenser(&mut world, "north", &[(0, stack("zombie_spawn_egg", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(world.context_ref().entities.iter().count(), 0);
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "zombie_spawn_egg".to_owned(), 1)]
+        );
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 0;
+        dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(world.context_ref().entities.iter().count(), 1);
+        assert!(summary(&mut world, P).is_empty());
+    }
+
+    #[test]
     fn dispenser_primes_tnt() {
         // M10 D18: a primed TNT at the bottom centre of the block in front, one item used.
         let mut world = MemoryWorld::new();

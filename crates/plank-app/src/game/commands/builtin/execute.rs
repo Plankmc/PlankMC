@@ -73,12 +73,15 @@ fn placement(target: &SelectorTarget) -> (LevelId, Vec3, (f32, f32)) {
     }
 }
 
-/// `EntityArgument.getOptionalEntities`: the targets of `targets`, possibly none.
+/// `EntityArgument.getOptionalEntities`: the targets of the selector in `argument` (the
+/// official node names it `entities` for `if|unless entity`, `targets` for `as` and
+/// `facing entity`), possibly none.
 fn optional_entities(
     context: &Context,
     exec: &mut Exec<'_>,
+    argument: &str,
 ) -> Result<Vec<SelectorTarget>, CommandSyntaxError> {
-    let selector = context.argument::<EntitySelector>("targets")?.clone();
+    let selector = context.argument::<EntitySelector>(argument)?.clone();
     let source = context.source().clone();
     let state = exec.state();
     let entities = state.command_entities();
@@ -140,7 +143,7 @@ fn fork_targets(
         registry,
         execute,
         move |context, exec| {
-            let targets = optional_entities(context, exec)?;
+            let targets = optional_entities(context, exec, "targets")?;
             Ok(targets
                 .iter()
                 .map(|target| modify(context.source(), target))
@@ -1338,7 +1341,10 @@ fn conditionals(
         argument("entities", EntityArgument::entities()),
         expected,
         Arc::new(|context, exec| {
-            Ok(i32::try_from(optional_entities(context, exec)?.len()).unwrap_or(i32::MAX))
+            Ok(
+                i32::try_from(optional_entities(context, exec, "entities")?.len())
+                    .unwrap_or(i32::MAX),
+            )
         }),
     ));
     let data = literal("data")
@@ -1716,7 +1722,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 registry,
                 execute,
                 |context, exec| {
-                    let targets = optional_entities(context, exec)?;
+                    let targets = optional_entities(context, exec, "targets")?;
                     let anchor = *context.argument::<Anchor>("anchor")?;
                     Ok(targets
                         .iter()
