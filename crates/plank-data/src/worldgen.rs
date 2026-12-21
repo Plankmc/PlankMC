@@ -140,6 +140,98 @@ pub fn tables(version: GameVersion) -> &'static Tables {
 pub fn current_tables() -> &'static Tables {
     tables(crate::game_data::current())
 }
+
+/// One release's worldgen tables as read from its official server jar, before
+/// installation: each registry's `(id, minified JSON)` entries, sorted by id (byte
+/// order). The biome generation settings are the derived carver and placed-feature
+/// lists of the biomes, in the same shape.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorldgenData {
+    /// `minecraft:worldgen/noise_settings` entries.
+    pub noise_settings: Vec<(String, String)>,
+    /// `minecraft:worldgen/density_function` entries.
+    pub density_functions: Vec<(String, String)>,
+    /// `minecraft:worldgen/noise` entries.
+    pub noises: Vec<(String, String)>,
+    /// `minecraft:worldgen/multi_noise_biome_source_parameter_list` entries.
+    pub multi_noise_biome_source_parameter_lists: Vec<(String, String)>,
+    /// `minecraft:worldgen/material_rule` entries.
+    pub material_rules: Vec<(String, String)>,
+    /// `minecraft:worldgen/material_condition` entries.
+    pub material_conditions: Vec<(String, String)>,
+    /// `minecraft:worldgen/carver` entries.
+    pub carvers: Vec<(String, String)>,
+    /// `minecraft:worldgen/feature` entries.
+    pub features: Vec<(String, String)>,
+    /// `minecraft:worldgen/placed_feature` entries.
+    pub placed_features: Vec<(String, String)>,
+    /// `minecraft:worldgen/processor_list` entries.
+    pub processor_lists: Vec<(String, String)>,
+    /// `minecraft:worldgen/structure` entries.
+    pub structures: Vec<(String, String)>,
+    /// `minecraft:worldgen/structure_set` entries.
+    pub structure_sets: Vec<(String, String)>,
+    /// `minecraft:worldgen/template_pool` entries.
+    pub template_pools: Vec<(String, String)>,
+    /// Bootstrap biome generation settings.
+    pub biome_generation_settings: Vec<(String, String)>,
+}
+
+/// The worldgen tables read from the official server jar, one slot per version.
+static INSTALLED: [OnceLock<Tables>; 2] = [OnceLock::new(), OnceLock::new()];
+
+fn installed_slot(version: GameVersion) -> &'static OnceLock<Tables> {
+    match version {
+        GameVersion::V26_3 => &INSTALLED[0],
+        GameVersion::V26_4 => &INSTALLED[1],
+    }
+}
+
+fn leak_entries(entries: Vec<(String, String)>) -> &'static [(&'static str, &'static str)] {
+    let mut entries: Vec<(&'static str, &'static str)> = entries
+        .into_iter()
+        .map(|(id, json)| {
+            (
+                Box::leak(id.into_boxed_str()) as &'static str,
+                Box::leak(json.into_boxed_str()) as &'static str,
+            )
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    Box::leak(entries.into_boxed_slice())
+}
+
+/// Installs the worldgen tables of `version` read from its official server jar: the
+/// thirteen worldgen registries and the biome generation settings, each `(id, JSON)`
+/// sorted by id. Idempotent: the first install wins. Returns whether this call
+/// installed them.
+pub fn install_worldgen(version: GameVersion, data: WorldgenData) -> bool {
+    let tables = Tables {
+        noise_settings: leak_entries(data.noise_settings),
+        density_functions: leak_entries(data.density_functions),
+        noises: leak_entries(data.noises),
+        multi_noise_biome_source_parameter_lists: leak_entries(
+            data.multi_noise_biome_source_parameter_lists,
+        ),
+        material_rules: leak_entries(data.material_rules),
+        material_conditions: leak_entries(data.material_conditions),
+        carvers: leak_entries(data.carvers),
+        features: leak_entries(data.features),
+        placed_features: leak_entries(data.placed_features),
+        processor_lists: leak_entries(data.processor_lists),
+        structures: leak_entries(data.structures),
+        structure_sets: leak_entries(data.structure_sets),
+        template_pools: leak_entries(data.template_pools),
+        biome_generation_settings: leak_entries(data.biome_generation_settings),
+    };
+    installed_slot(version).set(tables).is_ok()
+}
+
+/// The worldgen tables installed for `version`, if the jar data has been installed.
+pub fn installed_worldgen(version: GameVersion) -> Option<&'static Tables> {
+    installed_slot(version).get()
+}
+
 /// Finds the minified JSON of `id` in a `(id, json)` table sorted by id (byte order).
 pub fn find(table: &'static [(&'static str, &'static str)], id: &str) -> Option<&'static str> {
     table

@@ -86,9 +86,10 @@ fn install_lang_once() -> Result<()> {
     Ok(())
 }
 
-/// Installs the structure templates into `plank_data::worldgen`, once. The registry data
-/// is installed with them: the generation tests that place templates also read the
-/// synchronized biome registry and the dimension types.
+/// Installs the structure templates into `plank_data::worldgen`, once. The worldgen
+/// tables are installed first, because which templates to read is selected from them.
+/// The registry data is installed with them: the generation tests that place templates
+/// also read the synchronized biome registry and the dimension types.
 pub fn install_templates() -> Result<()> {
     static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
     match INSTALLED.get_or_init(|| install_templates_once().map_err(|error| format!("{error:#}"))) {
@@ -98,6 +99,7 @@ pub fn install_templates() -> Result<()> {
 }
 
 fn install_templates_once() -> Result<()> {
+    install_worldgen()?;
     for version in plank_data::game_version::ALL {
         let release = game_version(version.name())
             .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
@@ -144,6 +146,7 @@ fn install_registries_once() -> Result<()> {
             loaded.providers.enchantment_providers,
         );
         plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
+        plank_data::worldgen::install_worldgen(version, loaded.worldgen);
         if version == plank_data::translation::canonical_version() {
             plank_data::dimension::install_dimension_types(loaded.dimension_types);
         }
@@ -155,6 +158,12 @@ fn install_registries_once() -> Result<()> {
 /// release, once. They are read in the same pass over the jar as the registry data, so
 /// this installs that data with them.
 pub fn install_providers() -> Result<()> {
+    install_registries()
+}
+
+/// Installs the worldgen tables of every supported release, once. They are read in the
+/// same pass over the jar as the registry data, so this installs that data with them.
+pub fn install_worldgen() -> Result<()> {
     install_registries()
 }
 
