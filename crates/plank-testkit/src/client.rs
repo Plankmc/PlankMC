@@ -1577,6 +1577,12 @@ impl Responder {
                     client.send_named("minecraft:client_command", &[0]).await?;
                 }
             }
+            Some("minecraft:respawn") => {
+                // A new level (or a respawn): loaded again once it has started, as the
+                // real client answers with `player_loaded` again.
+                self.player_loaded = false;
+                self.load_start_seen = false;
+            }
             Some("minecraft:chunk_batch_finished") => {
                 client
                     .send(&ChunkBatchReceived {
