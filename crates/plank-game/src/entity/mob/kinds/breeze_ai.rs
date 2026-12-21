@@ -536,35 +536,46 @@ impl Slide {
 
     /// `start`: the walk target.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
-        let Some(target) = memories.entity(MemoryId::AttackTarget) else {
+        let Some(marked_target) = memories.entity(MemoryId::AttackTarget) else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(foe_facts) = cx.mob.living(marked_target) else {
             return;
         };
-        let enemy_pos = facts.pos;
-        let mut position = None;
-        if within_inner_circle_range(cx.mob, enemy_pos) {
-            let away = random_pos::default_pos_away(cx.mob, &*cx.nav, 5, 5, enemy_pos);
-            if let Some(away) = away
-                && has_line_of_sight(cx.mob, away)
-                && distance_sqr(enemy_pos, away) > distance_sqr(enemy_pos, cx.mob.base().pos)
-            {
-                position = Some(away);
+        let foe_position = foe_facts.pos;
+        // A retreat point is only considered from inside the inner ring, and is
+        // accepted only with a clear line of sight from a spot farther from the
+        // foe than the breeze itself. The searches and tests run in this order.
+        let mut retreat_point = || -> Option<Vec3> {
+            if !within_inner_circle_range(cx.mob, foe_position) {
+                return None;
             }
-        }
-        let head_yaw = target_head_yaw(cx, target);
-        let position = position.unwrap_or_else(|| {
-            if cx.mob.e().next_boolean() {
-                random_point_behind_target(&facts, head_yaw, cx.mob.e())
+            let candidate = random_pos::default_pos_away(cx.mob, &*cx.nav, 5, 5, foe_position)?;
+            if has_line_of_sight(cx.mob, candidate)
+                && distance_sqr(foe_position, candidate)
+                    > distance_sqr(foe_position, cx.mob.base().pos)
+            {
+                Some(candidate)
             } else {
-                random_point_in_middle_circle(cx, enemy_pos)
+                None
+            }
+        };
+        let accepted_retreat = retreat_point();
+        let foe_head_yaw = target_head_yaw(cx, marked_target);
+        // Draw order matters: the boolean draw happens only when no retreat
+        // point was accepted, and it picks behind the foe or the middle circle.
+        let slide_destination = accepted_retreat.unwrap_or_else(|| {
+            if cx.mob.e().next_boolean() {
+                random_point_behind_target(&foe_facts, foe_head_yaw, cx.mob.e())
+            } else {
+                random_point_in_middle_circle(cx, foe_position)
             }
         });
+        let destination_block = containing(slide_destination);
         memories.set(
             MemoryId::WalkTarget,
             MemoryValue::WalkTarget(WalkTarget {
-                target: PositionTracker::Block(containing(position)),
+                target: PositionTracker::Block(destination_block),
                 speed: SPEED_MULTIPLIER_WHEN_SLIDING,
                 close_enough: 1,
             }),
