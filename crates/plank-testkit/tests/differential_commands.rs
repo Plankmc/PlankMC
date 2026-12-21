@@ -2719,29 +2719,16 @@ const KNOWN_1: &[Known] = &[
               queue order, which differs",
     },
     Known {
-        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
-        paper: Expect::Has("set_passengers other [other]"),
-        plank: Expect::Has("waypoint Track"),
-        why: "both send the seat waypoint track in this row; Paper also \
-              sends the mount's set_passengers: its throwaway runs an \
-              effective view distance of 10 (the paper-config default the \
-              VIEW_DISTANCE env does not override in this Paper build), so \
-              its Moonrise send distance is 10 and Bravo, 41 blocks away in \
-              a sent chunk, is a viewer of the boat there. Plank's test \
-              launch sets view-distance 2, so the same formula gives send \
-              2 (32 blocks) and Bravo is not a viewer of the boat on Plank",
-    },
-    Known {
         label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
         paper: Expect::Has("waypoint Track"),
-        plank: Expect::Is("-"),
+        plank: Expect::Has("set_passengers other [other]"),
         why: "Paper relays the seat moves as waypoint tracks and nets the \
               passenger list within the tick: its RCON task and the interact \
               packet are both processed at the tick start, before its \
               tracker pass. Plank runs the RCON setup between ticks as it \
-              arrives, and at the boat 41 blocks away Bravo is also outside \
-              Plank's send cap on these settings (see the mount row above), \
-              so neither the passenger lists nor the seat steps reach it",
+              arrives, so a tracker pass sends the dismount list before the \
+              interact lands and the next sends the remount list (its \
+              waypoint relay likewise nets the seat move)",
     },
     Known {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",

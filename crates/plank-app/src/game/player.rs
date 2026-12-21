@@ -1048,13 +1048,18 @@ impl Player {
     /// `min(load - 1, client + 1)`; with the load distance from the server
     /// settings (`max(tick + 1, view + 1)` where the tick distance never
     /// exceeds the view distance) that is
-    /// `min(server view distance clamped to [2, 32], client + 1)`, and a
+    /// `min(server view distance clamped to [3, 32], client + 1)`, and a
     /// client that sent no distance (stored 255) gets the server distance.
-    /// Chunk sending keeps its own radius (`view_for`'s clamp of the asked
-    /// distance to the server's): one chunk narrower than this send
-    /// distance when the client asks below the server's, as measured.
+    /// The server clamp's floor is 3 because Paper's per-world view
+    /// distance is itself clamped to at least 3 (`SpigotWorldConfig`
+    /// `Math.max(Math.min(viewDistance, 32), 3)`) and the chunk source runs
+    /// at that value, so a server configured with 2 still caps visibility
+    /// at send 3 here. Chunk sending keeps its own radius (`view_for`'s
+    /// clamp of the asked distance to the configured server's): one chunk
+    /// narrower than this send distance when the client asks below the
+    /// server's, as measured.
     pub fn send_view_distance(&self, server_view_distance: i32) -> i32 {
-        let server = server_view_distance.clamp(2, 32);
+        let server = server_view_distance.clamp(3, 32);
         server.min(i32::from(self.client_view_distance) + 1)
     }
 
