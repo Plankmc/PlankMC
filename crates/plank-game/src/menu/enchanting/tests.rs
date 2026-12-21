@@ -44,6 +44,7 @@ fn bookshelf_offsets_are_the_ring_at_distance_two() {
 
 #[test]
 fn a_bookshelf_needs_a_clear_block_between() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let shelf = state::default_of("minecraft:bookshelf").unwrap();
     let air = state::default_of("minecraft:air").unwrap();
     let stone = state::default_of("minecraft:stone").unwrap();

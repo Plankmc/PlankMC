@@ -300,6 +300,7 @@ mod tests {
 
     #[test]
     fn prime_reads_a_chunk_solid_to_its_top() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
         let section = Arc::new(Section::filled(stone, 0));
         let sections = vec![section; 4];
@@ -342,6 +343,7 @@ mod tests {
             MotionBlocking, MotionBlockingNoLeaves, OceanFloor, OceanFloorWg, WorldSurface,
             WorldSurfaceWg,
         };
+        plank_mojang::testing::install_registries().expect("official server jar");
         let state = |name: &str, props: &[(&str, &str)]| {
             plank_data::blocks::block(name)
                 .unwrap()

@@ -500,6 +500,7 @@ fn mob_species(world: &MemoryWorld, id: i32) -> &Species {
 #[test]
 fn m11d_cg_transport_block_rules() {
     use crate::entity::ai::brain::behaviors::copper_golem::{is_destination, is_source};
+    plank_mojang::testing::install_registries().expect("official server jar");
     let state = |name: &str| plank_data::blocks::default_state(name).unwrap();
     for name in [
         "minecraft:copper_chest",

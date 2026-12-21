@@ -1510,6 +1510,7 @@ mod tests {
 
     #[test]
     fn set_block_updates_counts() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state("minecraft:stone");
         let mut section = Section::filled(0, 0);
         assert!(section.is_empty());
@@ -1560,6 +1561,7 @@ mod tests {
             x in 0usize..16,
             z in 0usize..16,
         ) {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let mut states: Vec<u16> =
                 TICK_STATES.iter().map(|(n, p, _)| state_with(n, p)).collect();
             states.extend(blocks::BLOCKS.iter().step_by(23).take(60).map(|b| b.first_state));
@@ -1586,6 +1588,7 @@ mod tests {
             start in 0usize..TICK_STATES.len(),
             writes in proptest::collection::vec((0u16..4096, 0u16..80), 1..800),
         ) {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let mut states: Vec<u16> =
                 TICK_STATES.iter().map(|(n, p, _)| state_with(n, p)).collect();
             states.extend(blocks::BLOCKS.iter().step_by(23).take(60).map(|b| b.first_state));
@@ -1600,6 +1603,7 @@ mod tests {
 
     #[test]
     fn batched_writes_match_structured_fills() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state("minecraft:stone");
         let water = state("minecraft:water");
         let lava = state("minecraft:lava");
@@ -1636,6 +1640,7 @@ mod tests {
 
     #[test]
     fn batched_writes_keep_loaded_palette_order_duplicates_and_padding() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // A loaded 5-bit palette (17 entries, 12 per word, 4 padding bits per word) with a
         // duplicate entry and an unused one.
         let mut palette: Vec<u32> = (0..17).map(|i| 100 + i).collect();
@@ -1742,6 +1747,7 @@ mod tests {
 
     #[test]
     fn waterlogged_blocks_count_as_fluids() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let water = state("minecraft:water");
         let mut section = Section::filled(0, 0);
         section.set_block(0, 0, 0, water);
@@ -1755,6 +1761,7 @@ mod tests {
 
     #[test]
     fn from_containers_recounts() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stone = state("minecraft:stone");
         let water = state("minecraft:water");
         let cave_air = state("minecraft:cave_air");
@@ -1815,6 +1822,7 @@ mod tests {
 
     #[test]
     fn tick_states_flags_match_the_table() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         for (name, properties, ticks) in TICK_STATES {
             let flags = block_flags(state_with(name, properties));
             assert_eq!(flags & RANDOM_TICKS != 0, ticks, "{name} {properties:?}");
@@ -1832,6 +1840,7 @@ mod tests {
                 1..300,
             ),
         ) {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let states: Vec<u16> = TICK_STATES.iter().map(|(n, p, _)| state_with(n, p)).collect();
             let mut section = Section::filled(states[start], 0);
             for (x, y, z, s) in edits {
@@ -1857,6 +1866,7 @@ mod tests {
 
     #[test]
     fn random_tick_list_rebuilt_from_containers() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let lava = state("minecraft:lava");
         let stone = state("minecraft:stone");
         let wheat = state_with("minecraft:wheat", &[("age", "0")]);
@@ -1933,6 +1943,7 @@ mod tests {
 
     #[test]
     fn section_equality_ignores_list() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let wheat = state_with("minecraft:wheat", &[("age", "0")]);
         let grass = state("minecraft:grass_block");
         let stone = state("minecraft:stone");
@@ -2939,6 +2950,7 @@ mod tests {
 
     #[test]
     fn a_26_4_section_holds_one_biome_per_block() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut section = Section::filled_for(GameVersion::V26_4, 0, 41);
         assert_eq!(section.biome_kind(), ContainerKind::BlockBiomes);
         assert!(section.has_block_biomes());
@@ -2963,6 +2975,7 @@ mod tests {
 
     #[test]
     fn a_26_3_section_keeps_the_noise_grid() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let section = Section::filled_for(GameVersion::V26_3, 0, 41);
         assert_eq!(section.biome_kind(), ContainerKind::Biomes);
         assert!(!section.has_block_biomes());
@@ -2973,6 +2986,7 @@ mod tests {
 
     #[test]
     fn block_biomes_are_stored_in_index_order() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut section = Section::filled_for(GameVersion::V26_4, 0, 0);
         let values: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 5).unwrap()).collect();
         section.set_block_biomes(&values);
@@ -2988,6 +3002,7 @@ mod tests {
 
     #[test]
     fn expanding_noise_biomes_repeats_each_cell() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut section = Section::filled_for(GameVersion::V26_3, 0, 5);
         section.set_biome(1, 0, 0, 9);
         section.expand_biomes();

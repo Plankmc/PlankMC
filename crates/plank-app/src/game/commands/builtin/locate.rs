@@ -476,6 +476,7 @@ mod tests {
     fn a_poi_tag_expands_to_its_members() {
         use plank_game::village::poi::PoiKind;
         use plank_types::Identifier;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let reference = super::ResourceOrTagRef {
             registry: Identifier::minecraft("point_of_interest_type").unwrap(),

@@ -918,6 +918,7 @@ fn the_freezing_effect_freezes_every_tick_up_to_the_cap() {
 
 #[test]
 fn the_freezing_effect_is_refused_for_immune_entities() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
         use super::behaviour;
         assert!(behaviour::immune_to_freezing("minecraft:zombie"));

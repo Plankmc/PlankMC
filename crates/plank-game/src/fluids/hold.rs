@@ -342,6 +342,7 @@ mod tests {
 
     #[test]
     fn barriers_take_only_water_and_only_from_creative_players() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // `BarrierBlock.canPlaceLiquid`: a creative player falls back to the waterloggable
         // rule (water only); anyone else is refused.
         let barrier = default_state("minecraft:barrier").unwrap();

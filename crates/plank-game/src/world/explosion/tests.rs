@@ -732,6 +732,7 @@ fn wind_explosion_no_damage_knockback_122() {
 /// fluid is crossed for free; the plain calculator keeps M10's resistances.
 #[test]
 fn wind_immune_blocks_tag() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let calculator = ExplosionDamage::WIND_CHARGE;
     assert_eq!(calculator.resistance(s("bedrock")), Some(IMMUNE_RESISTANCE));
     assert_eq!(calculator.resistance(s("barrier")), Some(IMMUNE_RESISTANCE));
