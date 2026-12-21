@@ -8,7 +8,9 @@
 //! with the biome entries reduced to the fields the network codec sends. The dimension
 //! types' kept fields are read from the same files. The same pass reads the context
 //! number providers, the enchantment providers and the predicates the context providers
-//! name by id. It also reads the tag files under `data/minecraft/tags/` and resolves them
+//! name by id. The same pass reads the villager trades and trade sets, whose pools name
+//! trades by the resolved `minecraft:villager_trade` tags. It also reads the tag files under
+//! `data/minecraft/tags/` and resolves them
 //! here, because resolution needs the entry lists collected in this pass: nested tags are
 //! expanded in file order, entries are de-duplicated, an unknown entry or tag that is not
 //! required is skipped, a required one fails, and a tag cycle fails. The resolved tags of
@@ -76,6 +78,19 @@ pub struct LoadedRegistries {
     /// The resolved tags of the release: network tags, structure tags and the remaining
     /// registries' resolved tags by entry name.
     pub tags: plank_data::tags::TagsData,
+    /// The villager trades and trade sets of the release, each `(id, minified JSON)`
+    /// sorted by id.
+    pub trades: LoadedTrades,
+}
+
+/// The villager trade registries read from one release's server jar in the same pass as
+/// the registry data.
+#[derive(Debug)]
+pub struct LoadedTrades {
+    /// `minecraft:villager_trade` entries.
+    pub trades: Vec<(String, String)>,
+    /// `minecraft:trade_set` entries.
+    pub trade_sets: Vec<(String, String)>,
 }
 
 /// The provider registries read from one release's server jar in the same pass as the
@@ -123,6 +138,7 @@ impl Assets {
         let mut enchantment_providers: Vec<(String, String)> = Vec::new();
         let mut all_predicates: Vec<(String, String)> = Vec::new();
         let mut tag_files: Vec<(String, Value)> = Vec::new();
+        let (mut trades, mut trade_sets) = (Vec::new(), Vec::new());
 
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).with_context(|| {
@@ -154,6 +170,12 @@ impl Assets {
                 "minecraft:enchantment_provider" => Some(ProviderRow::Enchantment),
                 _ => None,
             };
+            // Villager trades and trade sets keep their whole entry JSON here (the
+            // experimental packs never reach this branch: `classify` skips them).
+            if let Some(values) = trade_values_for(&registry, &mut trades, &mut trade_sets) {
+                read_trade_entry(&mut entry, &name, id, values)?;
+                continue;
+            }
             if !synced_set.contains(registry.as_str()) && provider_row.is_none() {
                 continue;
             }
@@ -184,6 +206,7 @@ impl Assets {
             enchantment_providers,
             all_predicates,
         )?;
+        let trades = finish_trades(trades, trade_sets, &dynamic)?;
 
         for entries in dynamic.values_mut() {
             entries.sort_by(|a, b| vanilla_order(&format!("{a}.json"), &format!("{b}.json")));
@@ -199,6 +222,7 @@ impl Assets {
             dimension_types,
             providers,
             tags,
+            trades,
         })
     }
 }
@@ -220,6 +244,31 @@ fn classify(entry_name: &str) -> Option<(String, String)> {
     };
     let id_path = path.strip_suffix(".json")?;
     Some((registry, format!("minecraft:{id_path}")))
+}
+
+/// The collected entries of one villager trade registry, when `registry` is one.
+fn trade_values_for<'a>(
+    registry: &str,
+    trades: &'a mut Vec<(String, String)>,
+    trade_sets: &'a mut Vec<(String, String)>,
+) -> Option<&'a mut Vec<(String, String)>> {
+    match registry {
+        "minecraft:villager_trade" => Some(trades),
+        "minecraft:trade_set" => Some(trade_sets),
+        _ => None,
+    }
+}
+
+/// Reads one villager trade entry and keeps its minified JSON.
+fn read_trade_entry(
+    entry: &mut impl Read,
+    name: &str,
+    id: String,
+    values: &mut Vec<(String, String)>,
+) -> Result<()> {
+    let value = read_value(entry, name)?;
+    values.push((id, minified(&value, name)?));
+    Ok(())
 }
 
 /// Vanilla's identifier order: path first, then namespace.
@@ -612,6 +661,40 @@ fn finish_providers(
         predicates,
         enchantment_providers,
     })
+}
+
+/// Sorts the villager trades and trade sets by id and fails loudly when a registry is
+/// empty or its read entries differ from the registry listing collected in the same
+/// pass: an empty table must never look like the jar's data. The entries keep the order
+/// of their own JSON (a trade set's pool order is offer order); the listing order of the
+/// files themselves is not visible to the game, which looks trades up by id.
+fn finish_trades(
+    mut trades: Vec<(String, String)>,
+    mut trade_sets: Vec<(String, String)>,
+    dynamic: &BTreeMap<String, Vec<String>>,
+) -> Result<LoadedTrades> {
+    ensure!(
+        !trades.is_empty(),
+        "villager_trade: no entries in the server jar"
+    );
+    ensure!(
+        !trade_sets.is_empty(),
+        "trade_set: no entries in the server jar"
+    );
+    for (name, entries) in [
+        ("minecraft:villager_trade", &trades),
+        ("minecraft:trade_set", &trade_sets),
+    ] {
+        ensure!(
+            dynamic
+                .get(name)
+                .is_some_and(|ids| ids.len() == entries.len()),
+            "{name}: the trade entries differ from the registry listing"
+        );
+    }
+    trades.sort_by(|a, b| a.0.cmp(&b.0));
+    trade_sets.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(LoadedTrades { trades, trade_sets })
 }
 
 /// Collects the predicate ids one context provider names in its conditions. A string
@@ -1156,6 +1239,86 @@ mod tests {
         }
     }
 
+    /// The loader reads both releases' villager trades and trade sets from their jars:
+    /// the counts, the ids against the registry listing of the same pass, spot values
+    /// (the farmer's cake, the weaponsmith's iron sword, one trade set whole, and the
+    /// 26.4-only icicle), and the installed slots hold the same tables.
+    #[test]
+    fn the_loader_reads_the_trades_from_the_jar() {
+        crate::testing::install_registries().expect("official server jars");
+        for version in plank_data::game_version::ALL {
+            let release = crate::version::game_version(version.name()).unwrap();
+            let loaded = crate::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            let trades = &loaded.trades;
+            let expected = match version {
+                plank_data::GameVersion::V26_3 => 391,
+                plank_data::GameVersion::V26_4 => 393,
+            };
+            assert_eq!(trades.trades.len(), expected, "{version} trades");
+            assert_eq!(trades.trade_sets.len(), 68, "{version} trade sets");
+            for (registry, table) in [
+                ("minecraft:villager_trade", &trades.trades),
+                ("minecraft:trade_set", &trades.trade_sets),
+            ] {
+                let mut listed: Vec<String> = loaded
+                    .dynamic
+                    .iter()
+                    .find(|(name, _)| name == registry)
+                    .map(|(_, ids)| ids.clone())
+                    .unwrap();
+                listed.sort();
+                let read: Vec<String> = table.iter().map(|(id, _)| id.clone()).collect();
+                assert_eq!(read, listed, "{version} {registry} ids");
+                assert!(
+                    table.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} {registry} sorted by id"
+                );
+            }
+            let cake = provider_entry(&trades.trades, "minecraft:farmer/4/emerald_cake").unwrap();
+            let sword = provider_entry(
+                &trades.trades,
+                "minecraft:weaponsmith/1/emerald_enchanted_iron_sword",
+            )
+            .unwrap();
+            match version {
+                plank_data::GameVersion::V26_3 => {
+                    assert!(cake.contains(r#""count":3"#), "{cake}");
+                    assert!(sword.contains(r#""max_uses":12"#), "{sword}");
+                    assert!(
+                        provider_entry(&trades.trades, "minecraft:wandering_trader/emerald_icicle")
+                            .is_none()
+                    );
+                }
+                plank_data::GameVersion::V26_4 => {
+                    assert!(!cake.contains(r#""count":3"#), "{cake}");
+                    assert!(sword.contains(r#""max_uses":3"#), "{sword}");
+                    assert_eq!(
+                        provider_entry(&trades.trades, "minecraft:wandering_trader/emerald_icicle"),
+                        Some(
+                            r#"{"gives":{"count":2,"id":"minecraft:icicle"},"max_uses":5,"reputation_discount":0.05,"wants":{"id":"minecraft:emerald"}}"#
+                        )
+                    );
+                }
+            }
+            assert_eq!(
+                provider_entry(&trades.trade_sets, "minecraft:farmer/level_4"),
+                Some(
+                    r##"{"amount":2,"random_sequence":"minecraft:trade_set/farmer/level_4","trades":"#minecraft:farmer/level_4"}"##
+                )
+            );
+            let installed = plank_data::trades::tables(version);
+            assert_eq!(owned(installed.trades), trades.trades, "{version} trades");
+            assert_eq!(
+                owned(installed.trade_sets),
+                trades.trade_sets,
+                "{version} trade sets"
+            );
+        }
+    }
+
     fn provider_entry<'a>(table: &'a [(String, String)], id: &str) -> Option<&'a str> {
         table
             .iter()
@@ -1367,6 +1530,22 @@ mod tests {
     /// SHA-1 and jar path, never with empty tag tables.
     #[test]
     fn installing_tags_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    /// The trades are read through the same cached jar as the registry data, in the
+    /// same pass: without a verified jar installing from an empty cache fails with the
+    /// expected SHA-1 and jar path, never with empty trade tables.
+    #[test]
+    fn installing_trades_from_an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
         let version = crate::version::game_version("26.3").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();

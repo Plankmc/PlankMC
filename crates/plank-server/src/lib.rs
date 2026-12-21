@@ -689,9 +689,9 @@ fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
     Ok(())
 }
 
-/// Reads one release's synchronized registry data, dimension types and providers from
-/// its jar and installs them (the dimension types only for the canonical release, whose
-/// tables the engine runs on).
+/// Reads one release's synchronized registry data, dimension types, providers and
+/// villager trades from its jar and installs them (the dimension types only for the
+/// canonical release, whose tables the engine runs on).
 fn install_registries(
     assets: &plank_mojang::Assets,
     version: plank_data::GameVersion,
@@ -709,6 +709,7 @@ fn install_registries(
         version,
         loaded.providers.enchantment_providers,
     );
+    plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
     if version == plank_data::translation::canonical_version() {
         plank_data::dimension::install_dimension_types(loaded.dimension_types);
     }

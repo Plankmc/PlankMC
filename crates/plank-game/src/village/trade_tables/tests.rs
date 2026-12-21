@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use sha2::{Digest, Sha256};
 
-use super::data::{TagRegistry, TagSet, decode as decode_data, trade_data};
+use super::data::{TagRegistry, TagSet, decode as decode_data, decode_installed, trade_data};
 use super::generate::{MerchantInfo, add_offers_from, create_offer};
 use crate::exploration::{ExplorationMapRequest, ExplorationMaps, NoExplorationMaps};
 use crate::hooks::recording::Call;
@@ -811,4 +811,122 @@ fn mv_b2_trades_26_4() {
     };
     check(GameVersion::V26_3, false);
     check(GameVersion::V26_4, true);
+}
+
+/// The ids the loader read from one release's jar: its trade and trade set entries and
+/// the same registries' listings from the same pass.
+fn jar_listing(
+    version: plank_data::GameVersion,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let release = plank_mojang::game_version(version.name()).expect("a listed release");
+    let loaded = plank_mojang::testing::assets_for(release)
+        .expect("official server jar")
+        .registry_data()
+        .expect("registry data");
+    let listed = |registry: &str| {
+        loaded
+            .dynamic
+            .iter()
+            .find(|(name, _)| name == registry)
+            .map_or_default(|(_, ids)| ids.clone())
+    };
+    (
+        loaded
+            .trades
+            .trades
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect(),
+        loaded
+            .trades
+            .trade_sets
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect(),
+        listed("minecraft:villager_trade"),
+        listed("minecraft:trade_set"),
+    )
+}
+
+/// Sorted for a set comparison (the listing is in registry order, the entries by id).
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids
+}
+
+/// Every 26.3 trade, trade set and `villager_trade` tag decoded from the jar equals what
+/// the embedded document decodes to, entry by entry and in tag order: the equality proof
+/// that lets the embedded document go.
+#[test]
+fn jar_26_3_trades_equal_the_embedded_document() {
+    use plank_data::GameVersion;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let embedded = plank_data::game_data::with_version(GameVersion::V26_3, || {
+        decode_data(include_str!("vanilla_trades.json")).expect("the embedded document decodes")
+    });
+    let jar = decode_installed(GameVersion::V26_3).expect("the jar trades decode");
+    assert_eq!(jar.trades(), 391);
+    assert_eq!(jar.sets(), 68);
+    assert_eq!(jar.trades(), embedded.trades());
+    assert_eq!(jar.sets(), embedded.sets());
+    let (trade_ids, set_ids, _, _) = jar_listing(GameVersion::V26_3);
+    for id in &trade_ids {
+        let expected = embedded
+            .trade(id)
+            .unwrap_or_else(|| panic!("the embedded document has no trade {id}"));
+        let found = jar
+            .trade(id)
+            .unwrap_or_else(|| panic!("the jar trades have no trade {id}"));
+        assert_eq!(format!("{found:?}"), format!("{expected:?}"), "trade {id}");
+    }
+    for id in &set_ids {
+        let expected = embedded
+            .trade_set(id)
+            .unwrap_or_else(|| panic!("the embedded document has no trade set {id}"));
+        let found = jar
+            .trade_set(id)
+            .unwrap_or_else(|| panic!("the jar trades have no trade set {id}"));
+        assert_eq!(
+            format!("{found:?}"),
+            format!("{expected:?}"),
+            "trade set {id}"
+        );
+    }
+    let registry = plank_data::tags::other_tags(GameVersion::V26_3)
+        .iter()
+        .find(|registry| registry.registry == "minecraft:villager_trade")
+        .expect("the villager_trade tags");
+    assert_eq!(registry.tags.len(), 73);
+    for tag in registry.tags {
+        assert_eq!(
+            jar.tag_contents(tag.name),
+            embedded.tag_contents(tag.name),
+            "tag {}",
+            tag.name
+        );
+    }
+}
+
+/// For 26.4 there is no embedded baseline: the decoded counts and ids are the jar
+/// listing's (393 trades, 68 trade sets).
+#[test]
+fn jar_26_4_trades_match_the_jar_listing() {
+    use plank_data::GameVersion;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (trade_ids, set_ids, listed_trades, listed_sets) = jar_listing(GameVersion::V26_4);
+    assert_eq!(listed_trades.len(), 393);
+    assert_eq!(listed_sets.len(), 68);
+    assert_eq!(sorted(trade_ids.clone()), sorted(listed_trades));
+    assert_eq!(sorted(set_ids.clone()), sorted(listed_sets));
+    let jar = decode_installed(GameVersion::V26_4).expect("the jar trades decode");
+    assert_eq!(jar.trades(), 393);
+    assert_eq!(jar.sets(), 68);
+    for id in &trade_ids {
+        assert!(jar.trade(id).is_some(), "trade {id}");
+    }
+    for id in &set_ids {
+        assert!(jar.trade_set(id).is_some(), "trade set {id}");
+    }
 }

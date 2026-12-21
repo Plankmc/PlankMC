@@ -539,6 +539,60 @@ pub fn decode(json: &str) -> Result<TradeData, String> {
     Ok(data)
 }
 
+/// Decodes one version's trades from the tables installed from its server jar: the
+/// installed trade and trade set entries, with the resolved `minecraft:villager_trade`
+/// tags of the same version, assembled into the document [`decode`] reads. The tags come
+/// already resolved from the tag store, so no tag is resolved a second way here. Fails
+/// when the tables or the tags are not installed, or an entry does not parse or decode.
+pub fn decode_installed(version: plank_data::GameVersion) -> Result<TradeData, String> {
+    let tables = plank_data::trades::installed_trades(version).ok_or_else(|| {
+        format!(
+            "the villager trade tables of {} are not installed",
+            version.name()
+        )
+    })?;
+    let registry = plank_data::tags::installed_tags(version)
+        .and_then(|tags| {
+            tags.other
+                .iter()
+                .find(|registry| registry.registry == "minecraft:villager_trade")
+        })
+        .ok_or_else(|| {
+            format!(
+                "the villager_trade tags of {} are not installed",
+                version.name()
+            )
+        })?;
+    plank_data::game_data::with_version(version, || {
+        let entries = |table: &'static [(&'static str, &'static str)], what: &str| {
+            let mut object = Map::new();
+            for (id, json) in table {
+                let value: Value =
+                    serde_json::from_str(json).map_err(|error| format!("{what} {id}: {error}"))?;
+                object.insert((*id).to_owned(), value);
+            }
+            Ok::<_, String>(Value::Object(object))
+        };
+        let mut tags = Map::new();
+        for tag in registry.tags {
+            let values = tag
+                .entries
+                .iter()
+                .map(|entry| Value::String((*entry).to_owned()))
+                .collect();
+            tags.insert(tag.name.to_owned(), Value::Array(values));
+        }
+        let mut document = Map::new();
+        document.insert("tags".to_owned(), Value::Object(tags));
+        document.insert(
+            "trade_sets".to_owned(),
+            entries(tables.trade_sets, "trade set")?,
+        );
+        document.insert("trades".to_owned(), entries(tables.trades, "trade")?);
+        decode(&Value::Object(document).to_string())
+    })
+}
+
 fn decode_trade_set(value: &Value) -> Result<TradeSet, String> {
     let object = as_object(value, "trade set")?;
     check_keys(
