@@ -111,8 +111,9 @@ pub(in crate::game) struct Vitals {
     pub health_sync: HealthSync,
     /// The moves accepted since the last living tick (`from`, `to`), for the contact pass.
     pub movements: Vec<(Vec3, Vec3)>,
-    /// The moves accepted since the last fall check: from, to, on ground before and after, and
-    /// whether the client's target was above the last good position (`movedUpwards`).
+    /// The moves accepted since the last fall check: from, to, whether the move was a jump
+    /// (leaving the ground upwards), the client's ground flag after it, and whether the
+    /// client's target was above the last good position (`movedUpwards`).
     pub(super) fall_moves: Vec<(Vec3, Vec3, bool, bool, bool)>,
     /// `getKnownMovement` (M10b B11, B46): the last accepted move's delta.
     pub known_movement: Vec3,
@@ -126,7 +127,7 @@ impl Vitals {
         &mut self,
         from: Vec3,
         to: Vec3,
-        was_on_ground: bool,
+        jumped: bool,
         on_ground: bool,
         moved_upwards: bool,
     ) {
@@ -135,7 +136,7 @@ impl Vitals {
         }
         self.movements.push((from, to));
         self.fall_moves
-            .push((from, to, was_on_ground, on_ground, moved_upwards));
+            .push((from, to, jumped, on_ground, moved_upwards));
         self.known_movement = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
     }
 }

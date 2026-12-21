@@ -607,8 +607,10 @@ impl Player {
             target.z - last_good.z,
         );
         let server_on_ground = self.movement.travel_on_ground.unwrap_or(self.on_ground);
-        // `jumpFromGround` when leaving the ground upwards.
-        if server_on_ground && !on_ground && delta.y > 0.0 {
+        // `jumpFromGround` when leaving the ground upwards. Its statistic and exhaustion
+        // (`ServerPlayer.jumpFromGround`) are applied with the move's record.
+        let jumped = server_on_ground && !on_ground && delta.y > 0.0;
+        if jumped {
             self.jump_from_ground(chunks);
         }
         let stands_on_something = self.movement.vertical_collision_below;
@@ -618,7 +620,6 @@ impl Player {
         if !version_26_4 && on_ground && !stands_on_something {
             self.force_send_player_support_blocks(chunks, start);
         }
-        let was_on_ground = self.on_ground;
         let world = ChunkBlocks::new(chunks, None);
         let old_box = self.pose_box(start);
         let context = self.collision_context(start);
@@ -700,13 +701,10 @@ impl Player {
             // `internalTeleport` back to the start, then `doCheckFallDamage` of no movement;
             // the move's contact record is dropped (`removeLatestMovementRecording`).
             self.teleport_to(start, target_yaw, target_pitch);
-            self.movement.vitals.fall_moves.push((
-                start,
-                self.pos,
-                was_on_ground,
-                on_ground,
-                false,
-            ));
+            self.movement
+                .vitals
+                .fall_moves
+                .push((start, self.pos, jumped, on_ground, false));
             return;
         }
 
@@ -732,7 +730,7 @@ impl Player {
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
         self.movement
             .vitals
-            .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
+            .record_move(start, self.pos, jumped, on_ground, delta.y > 0.0);
         self.movement.received_movement_this_tick = true;
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;
