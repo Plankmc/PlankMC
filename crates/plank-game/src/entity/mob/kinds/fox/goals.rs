@@ -24,7 +24,9 @@ use super::super::super::super::ai::goal::{
     Flags, JUMP, LOOK, MOVE, TARGET, adjusted_tick_delay, reduced_tick_delay,
 };
 use super::super::super::super::ai::{AiCx, Navigator};
-use super::{FoxData, MAX_CROUCH_AMOUNT};
+use super::{
+    FLAG_CROUCHING, FLAG_INTERESTED, FLAG_SITTING, FLAG_SLEEPING, FoxData, MAX_CROUCH_AMOUNT,
+};
 use crate::blocks::families::state;
 use crate::entity::EntityRef;
 use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, PanicGoal};
@@ -582,16 +584,20 @@ impl SleepGoal {
 
     /// `start`: sleeps, stops the navigation and the movement.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        set(cx.mob, |data| {
-            data.set_sitting(false);
-            data.set_crouching(false);
-            data.set_interested(false);
-            data.set_sleeping(true);
-        });
+        // Snapshot where the fox stands before its posture changes; holding that
+        // spot at zero speed is the wanted position set after the stop below.
+        let here = cx.mob.base().pos;
         cx.mob.mob_mut().mob.body.jumping = false;
+        set(cx.mob, |data| {
+            // The four posture bits are written directly here; the update
+            // wrapper syncs the flags byte once after this closure runs.
+            data.set_flag(FLAG_SITTING, false);
+            data.set_flag(FLAG_CROUCHING, false);
+            data.set_flag(FLAG_INTERESTED, false);
+            data.set_flag(FLAG_SLEEPING, true);
+        });
         cx.nav.stop();
-        let pos = cx.mob.base().pos;
-        cx.moves.set_wanted_position(pos.x, pos.y, pos.z, 0.0);
+        cx.moves.set_wanted_position(here.x, here.y, here.z, 0.0);
     }
 
     /// `tick`.
