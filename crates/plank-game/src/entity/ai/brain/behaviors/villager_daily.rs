@@ -1352,6 +1352,101 @@ mod tests {
         h.run(|cx| assert!(!wake_up(cx, &mut m), "awake: nothing to do"));
     }
 
+    /// A sleeping villager does not set out for a wanted item beside the bed (Paper's
+    /// not-sleeping predicate on `GoToWantedItem`); awake, the same item draws a walk target.
+    #[test]
+    fn a_sleeping_villager_does_not_go_for_a_wanted_item() {
+        let mut h = harness();
+        floor(&mut h);
+        let bed_pos = BlockPos::new(0, 64, 0);
+        h.world.put(bed_pos, bed(false));
+        // Rest time of day, settled while awake so the schedule is in Rest before bed.
+        h.world.set_game_time(13_000);
+        h.world.context().environment.day_time = 13_000;
+        h.world.step(21);
+        // The bed is the villager's home (as it is for a villager sleeping in it).
+        let Some(crate::entity::EntityKind::Mob(record)) = h
+            .world
+            .context()
+            .entities
+            .get_mut(h.id)
+            .map(|entity| &mut entity.kind)
+        else {
+            panic!("the villager");
+        };
+        let brain = record
+            .ai
+            .as_deref_mut()
+            .and_then(|ai| ai.brain.as_deref_mut())
+            .expect("the villager brain");
+        brain.memories.set(MemoryId::Home, home(bed_pos));
+        h.run(|cx| cx.mob.base_mut().pos = Vec3::new(0.9, 64.0, 0.2));
+        h.run(|cx| assert!(cx.mob.start_sleeping(bed_pos)));
+        // A bread item on the floor beside the bed: food a villager wants.
+        let item_id = h.world.context().entity_ids.next();
+        let stack = plank_items::ItemStack::of(
+            plank_items::ItemId::from_name("minecraft:bread").unwrap(),
+            1,
+        );
+        let spawn = crate::entity::item::SpawnSpec {
+            pos: [2.5, 64.0, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 10,
+            thrower: None,
+        };
+        let item = crate::entity::item::new_entity(
+            item_id,
+            0x6000 + u128::from(item_id.unsigned_abs()),
+            stack,
+            &spawn,
+            0.0,
+        );
+        crate::entity::add_fresh_entity(&mut h.world, item);
+        let has_walk_target = |h: &mut Harness| {
+            h.mob(|mob| {
+                mob.mob()
+                    .ai
+                    .as_deref()
+                    .and_then(|ai| ai.brain.as_deref())
+                    .is_some_and(|brain| brain.memories.has(MemoryId::WalkTarget))
+            })
+        };
+        h.world.step(25);
+        assert!(h.mob(|mob| mob.is_sleeping()), "still resting");
+        let pos = h.mob(|mob| mob.base().pos);
+        assert_eq!(
+            (pos.x, pos.z),
+            (0.5, 0.5),
+            "still lying in the bed: {pos:?}"
+        );
+        assert!(
+            pos.y > 64.4 && pos.y <= 64.6875,
+            "on the bed, not the floor: {pos:?}"
+        );
+        assert!(
+            !has_walk_target(&mut h),
+            "no walk to the wanted item while sleeping"
+        );
+        assert!(
+            h.world.context_ref().entities.get(item_id).is_some(),
+            "the bread was not picked up"
+        );
+        // Awake in the morning (the schedule leaves Rest within twenty ticks), the same
+        // item draws the walk (polled: the sink consumes the target once it is reached).
+        h.run(|cx| cx.mob.stop_sleeping());
+        h.world.set_game_time(25_000);
+        h.world.context().environment.day_time = 1_000;
+        let mut drawn = false;
+        for _ in 0..45 {
+            h.world.step(1);
+            if has_walk_target(&mut h) {
+                drawn = true;
+                break;
+            }
+        }
+        assert!(drawn, "the awake villager goes for the item");
+    }
+
     #[test]
     fn m11e_ba_sleep_in_bed_checks_starts_and_stops() {
         let mut h = harness();
