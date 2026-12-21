@@ -643,41 +643,43 @@ fn can_move_to_pos(origin: BlockPos, target: BlockPos, spreader: &SculkSpreader)
     dx * dx + dz * dz <= MAX_WORLDGEN_SPREAD * MAX_WORLDGEN_SPREAD
 }
 
-/// The straight step along `axis` a delta component asks for: the positive way when the
-/// component is zero or positive, the negative way otherwise.
-fn axis_step(axis: usize, step: i32) -> Direction {
-    match (axis, step >= 0) {
+/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
+/// the two straight ways free.
+fn is_movement_unobstructed(
+    world: &dyn BlockWorld,
+    origin_cell: BlockPos,
+    destination_cell: BlockPos,
+) -> bool {
+    if dist_manhattan(origin_cell, destination_cell) == 1 {
+        return true;
+    }
+    let sideways = destination_cell.x - origin_cell.x;
+    let up_down = destination_cell.y - origin_cell.y;
+    let north_south = destination_cell.z - origin_cell.z;
+    // The straight way along an axis follows the sign of its component: a tested
+    // axis with a zero component steps in its positive direction.
+    let straight_way = |axis: usize, amount: i32| match (axis, amount >= 0) {
         (0, true) => Direction::East,
         (0, false) => Direction::West,
         (1, true) => Direction::Up,
         (1, false) => Direction::Down,
         (2, true) => Direction::South,
         _ => Direction::North,
-    }
-}
-
-/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
-/// the two straight ways free.
-fn is_movement_unobstructed(world: &dyn BlockWorld, start: BlockPos, target: BlockPos) -> bool {
-    if dist_manhattan(start, target) == 1 {
-        return true;
-    }
-    let (along_x, along_y, along_z) = (target.x - start.x, target.y - start.y, target.z - start.z);
+    };
     // The first idle axis (x before y, otherwise z) is skipped; the other two straight
-    // ways are tried in axis order, and the first clear one frees the step. A tested
-    // axis with a zero component steps in its positive direction.
-    let idle_axis = if along_x == 0 {
+    // ways are tried in axis order, and the first clear one frees the step.
+    let skipped_axis = if sideways == 0 {
         0
-    } else if along_y == 0 {
+    } else if up_down == 0 {
         1
     } else {
         2
     };
-    for (axis, step) in [along_x, along_y, along_z].into_iter().enumerate() {
-        if axis == idle_axis {
+    for (axis, amount) in [(0, sideways), (1, up_down), (2, north_south)] {
+        if axis == skipped_axis {
             continue;
         }
-        if is_unobstructed(world, start, axis_step(axis, step)) {
+        if is_unobstructed(world, origin_cell, straight_way(axis, amount)) {
             return true;
         }
     }
