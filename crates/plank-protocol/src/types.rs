@@ -513,7 +513,12 @@ impl Encode for LpVec3 {
             | Self::pack(clean_x / scale_factor) << 3
             | Self::pack(clean_y / scale_factor) << 18
             | Self::pack(clean_z / scale_factor) << 33;
-        out.extend_from_slice(&packed.to_be_bytes()[2..]);
+        // Wire order: the low byte, the second byte, then the remaining
+        // bytes from most to least significant.
+        let wire_bytes = packed.to_be_bytes();
+        out.push(wire_bytes[7]);
+        out.push(wire_bytes[6]);
+        out.extend_from_slice(&wire_bytes[2..6]);
         if split_scale {
             VarInt((whole_scale >> 2) as i32).encode(out)?;
         }
