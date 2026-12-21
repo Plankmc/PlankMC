@@ -496,32 +496,39 @@ fn convert_support_to_sculk(
 
 /// `SculkVeinBlock.attemptPlaceSculk`: turns a support of one of the vein's faces into sculk.
 fn attempt_place_sculk(
-    spreader: &super::SculkSpreader,
+    growth_rules: &super::SculkSpreader,
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
+    vein_cell: BlockPos,
     random: &mut LegacyRandom,
 ) -> bool {
-    // The face order is shuffled up front; the first faced support that may be
-    // replaced is converted and the charge step is done.
-    let vein_state = world.state(pos);
+    // The vein's faces are read once; the face order is shuffled up front and
+    // the first faced support that may be replaced is converted, after which
+    // the charge step is done.
+    let vein_at_cell = world.state(vein_cell);
+    let reading_world = world.as_dyn();
+    let faced_support = |face: Direction| {
+        if !has_face(vein_at_cell, face) {
+            return None;
+        }
+        let cell_behind_face = relative(vein_cell, face);
+        let state_behind_face = reading_world.state(cell_behind_face);
+        if !super::spreader::is_replaceable(state_behind_face, growth_rules) {
+            return None;
+        }
+        Some((cell_behind_face, state_behind_face, face))
+    };
     for face in shuffled(&Direction::ALL, random) {
-        if !has_face(vein_state, face) {
-            continue;
+        if let Some((cell_behind_face, state_behind_face, toward_support)) = faced_support(face) {
+            convert_support_to_sculk(
+                world,
+                cell_behind_face,
+                state_behind_face,
+                toward_support,
+                growth_rules.is_world_generation,
+                random,
+            );
+            return true;
         }
-        let support_cell = relative(pos, face);
-        let support_state = world.state(support_cell);
-        if !super::spreader::is_replaceable(support_state, spreader) {
-            continue;
-        }
-        convert_support_to_sculk(
-            world,
-            support_cell,
-            support_state,
-            face,
-            spreader.is_world_generation,
-            random,
-        );
-        return true;
     }
     false
 }
