@@ -6,7 +6,9 @@
 //! like vanilla and, like Paper, the sign's data is resent to the sender within 32 blocks so
 //! the client's predicted text reverts.
 
-use plank_game::blocks::sign::{SignUpdateRefusal, strip_formatting, update_sign_text};
+use plank_game::blocks::sign::{
+    SignUpdateRefusal, limit_sign_line, strip_formatting, update_sign_text,
+};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{SignSide, SignUpdate};
 use tracing::warn;
@@ -39,7 +41,10 @@ impl ServerState {
         let uuid = player.uuid().as_u128();
         let name = player.name().to_owned();
         let feet = player.pos();
-        let lines = packet.lines.clone().map(|line| strip_formatting(&line));
+        let lines = packet
+            .lines
+            .clone()
+            .map(|line| strip_formatting(limit_sign_line(&line)));
         let front = packet.side == SignSide::Front;
         let pos = packet.pos;
         let game_time = self.game_time();

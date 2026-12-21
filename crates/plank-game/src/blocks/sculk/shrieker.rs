@@ -208,8 +208,9 @@ pub fn set_warning(world: &mut dyn BlockWorld, pos: BlockPos, level: i32) {
 }
 
 /// `SculkShriekerBlockEntity.tryGetPlayer`: the player of a source entity, through its
-/// projectile owner. 26.4 then resolves a block-attached entity or armor stand through its
-/// last damage source (`getLastDamagingEntity`), which survives the record's removal.
+/// projectile owner. A block-attached entity or armor stand is then resolved through its
+/// last damage source (`getLastDamagingEntity`), which survives the record's removal;
+/// Paper backports this to 26.3 as well.
 pub fn try_get_player(world: &dyn BlockWorld, source: Option<EntityRef>) -> Option<EntityRef> {
     let source = source?;
     if matches!(source, EntityRef::Player(_)) {
@@ -231,8 +232,7 @@ pub fn try_get_player(world: &dyn BlockWorld, source: Option<EntityRef>) -> Opti
             return Some(owner);
         }
     }
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
-        && let Some((last, _)) = world.context_ref().removed_last_damage.get(&id)
+    if let Some((last, _)) = world.context_ref().removed_last_damage.get(&id)
         && let Some(causing) = last.causing
         && matches!(causing, EntityRef::Player(_))
     {
@@ -360,5 +360,26 @@ mod tests {
         world.set_block_default(pos, 0, UpdateFlags::ALL);
         assert!(world.context_ref().events.events().is_empty());
         assert!(world.context_ref().darkness_pulses.is_empty());
+    }
+
+    #[test]
+    fn a_removed_hanging_entity_resolves_its_attacker_in_both_versions() {
+        use crate::living::damage::DamageSource;
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                let mut source = DamageSource::of("minecraft:player_attack");
+                source.causing = Some(EntityRef::Player(3));
+                crate::entity::static_entity::hanging::record_last_damage(&mut world, 11, &source);
+                assert_eq!(
+                    try_get_player(&world, Some(EntityRef::Stored(11))),
+                    Some(EntityRef::Player(3)),
+                    "{version:?}"
+                );
+            });
+        }
     }
 }

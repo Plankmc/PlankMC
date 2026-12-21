@@ -430,12 +430,10 @@ pub fn kill(world: &mut dyn BlockWorld, id: i32, by: Option<EntityRef>) {
     super::kill_entity(world, id, by);
 }
 
-/// 26.4's `lastDamageSource` of a block-attached entity (and of an armor stand): kept by
-/// entity id after the record leaves the store, pruned past 600 ticks on insert.
+/// `lastDamageSource` of a block-attached entity (and of an armor stand), kept by entity id
+/// after the record leaves the store, pruned past 600 ticks on insert. Paper's backport
+/// applies the rule to 26.3 as well as to 26.4.
 pub fn record_last_damage(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
-    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
-        return;
-    }
     let now = world.game_time();
     let map = &mut world.context().removed_last_damage;
     map.retain(|_, (_, at)| now - *at <= 600);

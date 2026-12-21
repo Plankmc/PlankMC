@@ -367,9 +367,10 @@ fn sign_editor_comes_first_then_text_is_broadcast() {
     );
     clear(&recorder);
 
-    // The text: formatting codes stripped, broadcast with the next tick (no ack: the packet
-    // has no sequence).
-    sign_update(&mut state, sign, ["§aHello", "Plank", "", "M7"]);
+    // The text: the application limit keeps 80 code points of the raw line, then formatting
+    // codes are stripped; broadcast with the next tick (no ack: the packet has no sequence).
+    let long = format!("{}§cX", "a".repeat(80));
+    sign_update(&mut state, sign, [long.as_str(), "Plank", "", "M7"]);
     assert!(block_ids(&recorder).is_empty());
     state.tick(Instant::now());
     assert_eq!(
@@ -387,7 +388,11 @@ fn sign_editor_comes_first_then_text_is_broadcast() {
         .iter()
         .map(|l| l.as_str().unwrap())
         .collect();
-    assert_eq!(lines, ["Hello", "Plank", "", "M7"]);
+    // The 80th code point cut off the `§cX`, so the stripped line is 80 `a`s (were the
+    // strip first, the `X` would survive the limit).
+    assert_eq!(lines[0].chars().count(), 80);
+    assert!(lines[0].chars().all(|c| c == 'a'), "{:?}", lines[0]);
+    assert_eq!(&lines[1..], ["Plank", "", "M7"]);
     clear(&recorder);
 
     // The right is used up: another update is refused and the sign is resent at once.

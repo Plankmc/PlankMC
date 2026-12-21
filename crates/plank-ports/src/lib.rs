@@ -376,14 +376,17 @@ pub trait ChunkGenerator: Send + Sync {
 
     /// `/locate structure`: the nearest valid start of one of `structures` (registry ids)
     /// within `radius` chunks of `origin`, as its reference position (the start chunk's
-    /// corner at y 0) and the structure found. The default knows no structures.
+    /// corner at y 0) and the structure found. `chunk_in_bounds` answers whether a candidate
+    /// chunk is inside the level's world border (Paper skips the others). The default knows
+    /// no structures.
     fn locate_structure(
         &self,
         structures: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        let _ = (structures, origin, radius);
+        let _ = (structures, origin, radius, chunk_in_bounds);
         None
     }
 

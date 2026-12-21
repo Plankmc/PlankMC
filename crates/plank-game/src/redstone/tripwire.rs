@@ -15,7 +15,9 @@
 //! hook is attached when every block before a facing hook (more than one block away) is a
 //! string (not disarmed at the source), and powered when attached and a string that is not
 //! disarmed is powered. The receiving hook is written (flags 3) and its neighbours told, then
-//! the sounds of both, then the hook itself (flags 3, its neighbours told when `canUpdate`);
+//! the sounds of both, then the hook itself (flags 3, its neighbours told when `canUpdate`,
+//! and only while the source position still holds a hook: Paper's placement validation,
+//! `skip-tripwire-hook-placement-validation` being off by default);
 //! when the attachment changed every string of the line gets `attached` (flags 3). A hook
 //! told by its source string re-checks in 10 ticks. Hooks are signal sources: 15 when
 //! powered, strongly into the wall. Game events are not sent (no listener in Plank).
@@ -277,9 +279,14 @@ pub fn calculate_state(
     }
     emit_state(world, pos, (attached, powered), (was_attached, was_powered));
     if !being_destroyed {
-        world.set_block_default(pos, with_dir(fresh, "facing", direction), UpdateFlags::ALL);
-        if can_update {
-            notify_neighbors(world, fresh, pos, direction);
+        // Paper - Validate tripwire hook placement before update: the block at the source
+        // may have changed during the update (`skip-tripwire-hook-placement-validation`
+        // is off by default).
+        if is_hook(world.state(pos)) {
+            world.set_block_default(pos, with_dir(fresh, "facing", direction), UpdateFlags::ALL);
+            if can_update {
+                notify_neighbors(world, fresh, pos, direction);
+            }
         }
     }
     if was_attached != attached {
@@ -552,6 +559,17 @@ mod tests {
             events,
             [GameEvent::BLOCK_DEACTIVATE, GameEvent::BLOCK_DEACTIVATE]
         );
+    }
+
+    /// Paper validates that the source position still holds a hook before writing the
+    /// updated hook state back: a hook replaced during the update is left alone.
+    #[test]
+    fn a_changed_source_hook_is_not_overwritten() {
+        let (mut world, west, _) = line(2);
+        let state = world.state(west);
+        world.put(west, s("stone"));
+        calculate_state(&mut world, west, state, false, true, -1, None);
+        assert_eq!(name(world.state(west)), "minecraft:stone");
     }
 
     /// A disarmed string does not power the hooks; a gap in the line leaves them detached.
