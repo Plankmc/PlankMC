@@ -43,82 +43,98 @@ pub fn update_state(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     }
 }
 
-/// `findPoweredRailSignal`: one step from the rail `state` at `pos` along its track
-/// (`forward`: south or west, the low end of a slope), then `isSameRailWithPower` there
-/// and, for a step that does not climb, one block below.
+/// `findPoweredRailSignal`: one step from the rail at `cell` along its track, then
+/// `isSameRailWithPower` there and, for a step that does not climb, one block below.
+/// The forward way runs south or west along the track (down an east or north slope,
+/// up a west or south one); a climbing step leaves nothing to read below its cell.
+/// The search's axis for the cell reached is the straight track under a slope.
 pub fn find_powered_rail_signal(
     world: &dyn BlockWorld,
-    pos: BlockPos,
-    state: u16,
-    forward: bool,
-    depth: i32,
+    cell: BlockPos,
+    rail_state: u16,
+    forward_step: bool,
+    steps_so_far: i32,
 ) -> bool {
-    if depth >= SEARCH_DEPTH {
+    if steps_so_far >= SEARCH_DEPTH {
         return false;
     }
-    let (mut x, mut y, mut z) = (pos.x, pos.y, pos.z);
-    let mut check_below = true;
-    let mut axis = shape(state);
-    match axis {
-        RailShape::NorthSouth => z += if forward { 1 } else { -1 },
-        RailShape::EastWest => x += if forward { -1 } else { 1 },
-        RailShape::AscendingEast => {
-            if forward {
-                x -= 1;
+    let current_shape = shape(rail_state);
+    // Each arm states the whole step (east, height, south, read below, axis) for the
+    // forward way first and the backward way second.
+    let (east_step, height_step, south_step, read_below, track_axis) = match current_shape {
+        RailShape::NorthSouth => {
+            if forward_step {
+                (0, 0, 1, true, RailShape::NorthSouth)
             } else {
-                x += 1;
-                y += 1;
-                check_below = false;
+                (0, 0, -1, true, RailShape::NorthSouth)
             }
-            axis = RailShape::EastWest;
+        }
+        RailShape::EastWest => {
+            if forward_step {
+                (-1, 0, 0, true, RailShape::EastWest)
+            } else {
+                (1, 0, 0, true, RailShape::EastWest)
+            }
+        }
+        RailShape::AscendingEast => {
+            if forward_step {
+                (-1, 0, 0, true, RailShape::EastWest)
+            } else {
+                (1, 1, 0, false, RailShape::EastWest)
+            }
         }
         RailShape::AscendingWest => {
-            if forward {
-                x -= 1;
-                y += 1;
-                check_below = false;
+            if forward_step {
+                (-1, 1, 0, false, RailShape::EastWest)
             } else {
-                x += 1;
+                (1, 0, 0, true, RailShape::EastWest)
             }
-            axis = RailShape::EastWest;
         }
         RailShape::AscendingNorth => {
-            if forward {
-                z += 1;
+            if forward_step {
+                (0, 0, 1, true, RailShape::NorthSouth)
             } else {
-                z -= 1;
-                y += 1;
-                check_below = false;
+                (0, 1, -1, false, RailShape::NorthSouth)
             }
-            axis = RailShape::NorthSouth;
         }
         RailShape::AscendingSouth => {
-            if forward {
-                z += 1;
-                y += 1;
-                check_below = false;
+            if forward_step {
+                (0, 1, 1, false, RailShape::NorthSouth)
             } else {
-                z -= 1;
+                (0, 0, -1, true, RailShape::NorthSouth)
             }
-            axis = RailShape::NorthSouth;
         }
-        // Straight rails have no curves; vanilla's switch leaves the position as it is.
+        // A curved shape steps nowhere and keeps its own axis for the crossing test.
         RailShape::SouthEast
         | RailShape::SouthWest
         | RailShape::NorthWest
-        | RailShape::NorthEast => {}
+        | RailShape::NorthEast => (0, 0, 0, true, current_shape),
+    };
+    let stepped_cell = BlockPos::new(
+        cell.x + east_step,
+        cell.y + height_step,
+        cell.z + south_step,
+    );
+    // Same level first; the cell below is read only when that step did not climb.
+    if is_same_rail_with_power(
+        world,
+        rail_state,
+        stepped_cell,
+        forward_step,
+        steps_so_far,
+        track_axis,
+    ) {
+        return true;
     }
-    let next = BlockPos::new(x, y, z);
-    is_same_rail_with_power(world, state, next, forward, depth, axis)
-        || (check_below
-            && is_same_rail_with_power(
-                world,
-                state,
-                BlockPos::new(x, y - 1, z),
-                forward,
-                depth,
-                axis,
-            ))
+    read_below
+        && is_same_rail_with_power(
+            world,
+            rail_state,
+            BlockPos::new(stepped_cell.x, stepped_cell.y - 1, stepped_cell.z),
+            forward_step,
+            steps_so_far,
+            track_axis,
+        )
 }
 
 /// `isSameRailWithPower`: the block at `pos` is the block of `origin` (powered and activator
