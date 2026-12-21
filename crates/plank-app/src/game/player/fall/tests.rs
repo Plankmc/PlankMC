@@ -376,12 +376,8 @@ fn lava_entered_by_the_landing_move_does_not_halve_the_fall() {
             fall_ten(&mut state, spawn, |_| {});
             assert_eq!(
                 state.players[&1].living().health,
-                if version == GameVersion::V26_4 {
-                    20.0
-                } else {
-                    13.0
-                },
-                "{version:?}: one-deep water on the landing move"
+                20.0,
+                "{version:?}: one-deep water on the landing move (26.3 re-updates the                  fluid interaction in checkFallDamage, LivingEntity lines 364-367)"
             );
         });
     }

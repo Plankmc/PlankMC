@@ -299,13 +299,18 @@ impl ServerState {
             if !world.is_loaded(tick::block_containing(own.feet)) {
                 return (None, Vec::new());
             }
-            // The fluid state of the last living tick's update, never a fresh scan at
-            // the move's end: 26.3's water test is `wasTouchingWater` and its lava
-            // halving runs in the living tick; 26.4's multiplier reads the trackers'
-            // heights from that update (water touched on the way already zeroed the
-            // passed multiplier).
+            // 26.4 reads the fluid trackers of the last base tick (water touched on the
+            // way already zeroed the passed multiplier). 26.3's `checkFallDamage`
+            // calls `updateFluidInteraction` again when the entity is not in water
+            // (LivingEntity 26.3 lines 364-367; Entity.updateFluidInteraction at line
+            // 1692 resets the fall distance when it now touches water), so a landing
+            // move that ends in water counts no fall there; its lava halving stays in
+            // the living tick either way.
             let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
-            let in_water = body.was_touching_water || body.fluid_heights.in_water;
+            let mut in_water = body.was_touching_water || body.fluid_heights.in_water;
+            if !version_26_4 && !in_water {
+                in_water = fluid::update_fluid_state(world, EntityRef::Player(entity_id)).in_water;
+            }
             let fall_multiplier = if version_26_4 && body.fluid_heights.lava > 0.0 {
                 fall_multiplier.min(0.5)
             } else {
