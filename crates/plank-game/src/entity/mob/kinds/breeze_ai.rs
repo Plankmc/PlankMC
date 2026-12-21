@@ -592,26 +592,28 @@ fn target_head_yaw(cx: &AiCx<'_, '_>, target: EntityRef) -> f32 {
 }
 
 /// `Slide.randomPointInMiddleCircle`.
-fn random_point_in_middle_circle(cx: &mut AiCx<'_, '_>, enemy_pos: Vec3) -> Vec3 {
-    let pos = cx.mob.base().pos;
+fn random_point_in_middle_circle(cx: &mut AiCx<'_, '_>, foe_position: Vec3) -> Vec3 {
+    let breeze_position = cx.mob.base().pos;
     let direction = Vec3::new(
-        enemy_pos.x - pos.x,
-        enemy_pos.y - pos.y,
-        enemy_pos.z - pos.z,
+        foe_position.x - breeze_position.x,
+        foe_position.y - breeze_position.y,
+        foe_position.z - breeze_position.z,
+    );
+    // The unit direction is worked out first; it draws nothing. Draw order
+    // matters after it: this single double draw feeds the radius interpolation.
+    let (unit_x, unit_y, unit_z) = normalize(direction);
+    let radius_step = lerp(
+        cx.mob.e().next_double(),
+        f64::from(JUMP_CIRCLE_MIDDLE_RADIUS),
+        f64::from(JUMP_CIRCLE_INNER_RADIUS),
     );
     let length =
         (direction.x * direction.x + direction.y * direction.y + direction.z * direction.z).sqrt();
-    let distance = length
-        - lerp(
-            cx.mob.e().next_double(),
-            f64::from(JUMP_CIRCLE_MIDDLE_RADIUS),
-            f64::from(JUMP_CIRCLE_INNER_RADIUS),
-        );
-    let (nx, ny, nz) = normalize(direction);
+    let distance = length - radius_step;
     Vec3::new(
-        pos.x + nx * distance,
-        pos.y + ny * distance,
-        pos.z + nz * distance,
+        breeze_position.x + unit_x * distance,
+        breeze_position.y + unit_y * distance,
+        breeze_position.z + unit_z * distance,
     )
 }
 
@@ -1042,4 +1044,50 @@ fn is_block_dangerous(mob: &mut crate::entity::mob::MobCtx<'_>, pos: BlockPos) -
     }
     let name = crate::blocks::families::state::name(state);
     name == "minecraft:wither_rose" || name == "minecraft:sweet_berry_bush"
+}
+
+#[cfg(test)]
+mod slide_middle_circle_tests {
+    use super::*;
+    use crate::entity::ai::test_support::Harness;
+
+    /// With the enemy outside the inner ring and the fallback draw choosing the
+    /// middle circle, the walk target is the containing block of the point reached
+    /// by scaling the normalised direction to the enemy by the drawn distance:
+    /// seed 4100 makes the boolean draw false, then the single double draw feeds
+    /// the interpolation between the outer and inner radii.
+    #[test]
+    fn slide_middle_circle_walk_target_block() {
+        let mut h = Harness::new("minecraft:breeze", Vec3::new(0.5, 64.0, 0.5));
+        let stone = crate::entity::nbt::parse_state("minecraft:stone").unwrap();
+        for x in -24..24 {
+            for z in -24..24 {
+                h.world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        let target = h
+            .world
+            .add_mob("minecraft:zombie", Vec3::new(10.5, 64.0, 0.5));
+        h.world.seed_randoms(4100, 22, 23);
+        let mut memories = Memories::default();
+        memories.register(MemoryId::AttackTarget);
+        memories.register(MemoryId::WalkTarget);
+        memories.set(
+            MemoryId::AttackTarget,
+            MemoryValue::Entity(EntityRef::Stored(target)),
+        );
+        let mut slide = Slide;
+        h.run(|cx| slide.start(cx, &mut memories, 0));
+        let Some(MemoryValue::WalkTarget(WalkTarget {
+            target: PositionTracker::Block(block),
+            speed,
+            close_enough,
+        })) = memories.get(MemoryId::WalkTarget)
+        else {
+            panic!("no walk target");
+        };
+        assert_eq!(*block, BlockPos::new(6, 64, 0));
+        assert_eq!(*speed, SPEED_MULTIPLIER_WHEN_SLIDING);
+        assert_eq!(*close_enough, 1);
+    }
 }
