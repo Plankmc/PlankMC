@@ -5556,6 +5556,30 @@ Arms BASE (base), BASE2 (base again, the noise band) and S (the change); seed 12
 server pinned to 4 CPUs, three blocks on separate fresh VMs of the same type rotating
 the arm order. Primary metric: server user+sys CPU per unique chunk.
 
+## 2026-12-20 - Ore placement inner loops: measured, not kept
+
+Base `8ba1edd5d`. Arms BASE (base), BASE2 (base again, the noise band) and S (the
+candidate); seed 1234567, server pinned to 4 CPUs, three blocks on separate fresh
+VMs of the same type rotating the arm order, on a 6-vCPU cloud VM. Primary metric:
+server user+sys CPU per unique chunk. The candidate combined, in order: the 26.4
+per-column range buffers reused from the ore scratch instead of allocated per
+placement; per-candidate state reads snapshotted per column (one chunk lookup per
+column, a whole single-valued section segment filled at once), the target block
+index resolved once per candidate instead of per rule leaf, squared Z offsets
+computed once per sphere, covered column spans skipped once a sphere cannot widen
+them, the first matching target reused within a column for a repeated state and
+height signature, and (only where the air-exposure chance is zero, so no draw and
+no neighbour read can observe the delay) a column's writes applied in one chunk
+lookup at the column's end. A further step replaced the f64 square root and
+floor/ceil span derivation with integer arithmetic (exact integer square root at
+a power-of-two scale, with fallbacks to the f64 form near integer boundaries and
+outside the proved ranges, pinned by a randomized comparison against the f64 form
+over the reachable centre and remainder ranges); it measured 1.4 % slower in bulk
+26.4 and was dropped first. Every configured ore feature of both versions was
+pinned against an unchanged copy of the old placement over several seeds and
+positions (including negative coordinates and chunk-border origins), comparing
+every block around the origin, the return value and the random state.
+
 CPU ms/chunk, paired ratios (median [min-max] over blocks):
 
 | cell | BASE | BASE2/BASE (noise) | S/BASE |
@@ -5742,3 +5766,23 @@ Probe counts per chunk (bulk r32 fill, seed 1234567): 68,955 gated substance
 calls, 9,355 searches, 2,952 second-pass rankings, 17,394 status calls, and
 only 40 computed cell statuses (31.7 outside the chunk footprint, 8.4
 inside) out of 315 grid cells.
+| bulk r32 w1 (26.4) | 13.94 | 1.002 [0.998-1.003], band 0.3 % | 1.000 [0.999-1.002] |
+| bulk r32 w4 (26.4) | 19.58 | 1.000 [0.997-1.002], band 0.3 % | 0.995 [0.994-1.005] |
+| view r32 default (26.4) | 17.00 | 1.002 [0.999-1.002], band 0.2 % | 0.998 [0.998-1.000] |
+| bulk r32 w1 (26.3) | 14.13 | 1.002 [1.000-1.003], band 0.3 % | 1.006 [1.001-1.010] |
+| bulk r16 w1 nether (26.4) | 7.11 | 0.998 [0.958-1.000], band 4.2 % | 0.990 [0.962-1.004] |
+
+No 26.4 cell beats its band in every block (bulk w4's median is beyond its band
+but one block regresses), and the 26.3 bulk cell is 0.6 % slower in every block,
+beyond its band, so the candidate is dropped and the code is the base code again.
+Single-block smokes of each step said the same within their bands (buffer reuse:
+bulk w1 0.998, w4 0.991; candidate work: 1.002; covered spans and match reuse:
+1.000; deferred writes: 0.995 - all on bulk r32 w1 26.4 in their own blocks).
+Decompressed chunk payloads (chunk region tree, by position) were identical to
+BASE in the single-worker cells in every block (4,225 chunks per mode, 1,089
+nether), as they were for BASE2; the four-worker and view cells differ run to run
+for the base binary itself. Peak RSS medians stayed within their bands
+(S/BASE 0.999-1.001). The profiling ceiling for ore placement (about 1.06 ms per
+chunk inclusive in the profiling build) is mostly per-write section and palette
+work and shared feature plumbing in the release build, which these forms do not
+reach.
