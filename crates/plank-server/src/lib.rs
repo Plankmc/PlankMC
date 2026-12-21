@@ -320,53 +320,6 @@ impl LaunchConfig {
     }
 }
 
-/// Loads the status icon, as vanilla's `loadStatusIcon`: `server-icon.png` when present,
-/// else the world's `icon.png`. Only a 64×64 PNG is used; anything else logs an error and
-/// leaves the status without an icon (a bad `server-icon.png` does not fall back).
-fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
-    let server_icon = dir.join("server-icon.png");
-    let world_icon = dir.join(level_name).join("icon.png");
-    let path = if server_icon.is_file() {
-        server_icon
-    } else if world_icon.is_file() {
-        world_icon
-    } else {
-        return None;
-    };
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            error!("Couldn't load server icon: {error}");
-            return None;
-        }
-    };
-    match png_dimensions(&bytes) {
-        Some((64, 64)) => Some(bytes),
-        Some((width, height)) => {
-            error!(
-                "Couldn't load server icon: Invalid world icon size [{width}, {height}], \
-                 but expected [64, 64]"
-            );
-            None
-        }
-        None => {
-            error!("Couldn't load server icon: file is not a PNG");
-            None
-        }
-    }
-}
-
-/// The width and height from a PNG's IHDR chunk, when the bytes carry one.
-fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
-        return None;
-    }
-    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-    Some((width, height))
-}
-
 /// Resolves a `server-ip`/`rcon.ip` value to the address to bind, as vanilla's host-name
 /// lookup does: empty is every interface, an IP literal is itself, and any other text is a
 /// host name resolved through the system resolver. Java's `InetAddress.getByName` prefers
@@ -475,6 +428,90 @@ fn validated_bug_link(raw: &str) -> Option<String> {
         warn!("Failed to parse bug link {raw}");
         None
     }
+}
+
+/// Loads the status icon like vanilla's `MinecraftServer.loadStatusIcon`: `server-icon.png`
+/// when it is a regular file, else the world's `icon.png`. Only a 64×64 PNG is used; any
+/// other file logs an error and leaves the status without an icon (a bad `server-icon.png`
+/// does not fall back to the world icon).
+fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
+    let server_icon = dir.join("server-icon.png");
+    let world_icon = dir.join(level_name).join("icon.png");
+    let path = if server_icon.is_file() {
+        server_icon
+    } else if world_icon.is_file() {
+        world_icon
+    } else {
+        return None;
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            error!("Couldn't load server icon: {error}");
+            return None;
+        }
+    };
+    match png_info(&bytes) {
+        Ok((64, 64)) => Some(bytes),
+        Ok((width, height)) => {
+            error!(
+                "Couldn't load server icon: Invalid world icon size [{width}, {height}], \
+                 but expected [64, 64]"
+            );
+            None
+        }
+        Err(reason) => {
+            error!("Couldn't load server icon: {reason}");
+            None
+        }
+    }
+}
+
+/// The dimensions of a PNG, validated like `PngInfo.fromStream` (both versions and Paper):
+/// the 8-byte signature, an IHDR chunk of exactly 13 bytes with the IHDR type, a bit depth
+/// and colour type from the allowed sets, and the 16-bit buffer bound.
+fn png_info(bytes: &[u8]) -> Result<(i32, i32), String> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let at = |offset: usize, length: usize| -> Result<&[u8], String> {
+        bytes
+            .get(offset..offset + length)
+            .ok_or_else(|| "PNG header is truncated".to_owned())
+    };
+    let be_i32 = |offset: usize| -> Result<i32, String> {
+        let field = at(offset, 4)?;
+        Ok(i32::from_be_bytes([field[0], field[1], field[2], field[3]]))
+    };
+    if at(0, 8)? != SIGNATURE.as_slice() {
+        return Err("bad PNG signature".to_owned());
+    }
+    let ihdr_length = be_i32(8)?;
+    if ihdr_length != 13 {
+        return Err(format!("bad length for IHDR chunk: {ihdr_length}"));
+    }
+    if at(12, 4)? != b"IHDR".as_slice() {
+        return Err("bad type for IHDR chunk".to_owned());
+    }
+    let width = be_i32(16)?;
+    let height = be_i32(20)?;
+    let bit_depth = at(24, 1)?[0];
+    if !matches!(bit_depth, 1 | 2 | 4 | 8 | 16) {
+        return Err(format!("invalid bit depth: {bit_depth}"));
+    }
+    let color_type = at(25, 1)?[0];
+    if !matches!(color_type, 0 | 2 | 3 | 4 | 6) {
+        return Err(format!("invalid color type: {color_type}"));
+    }
+    if bit_depth == 16 {
+        let estimate = 4i64 * i64::from(width) * i64::from(height) * 2;
+        // Java compares the long estimate with its int cast: a value outside the int range
+        // never equals its cast, so failing the conversion is the same check.
+        if i32::try_from(estimate).is_err() {
+            return Err(format!(
+                "bounds check failed, {width}x{height}@{bit_depth}, type: {color_type}"
+            ));
+        }
+    }
+    Ok((width, height))
 }
 
 /// Whether `level-type` names the flat preset. Vanilla lower-cases the value and parses it
@@ -2338,13 +2375,16 @@ max-fluid-ticks = 2
         assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
     }
 
-    /// A minimal PNG: signature plus an IHDR chunk with the given dimensions.
-    fn png(width: u32, height: u32) -> Vec<u8> {
+    /// A PNG header: the signature, an IHDR chunk whose length field is `length` (13 in a
+    /// real PNG), the type, the dimensions and the five remaining IHDR bytes (bit depth 8,
+    /// truecolour with alpha, no compression, filter or interlace).
+    fn png_header(length: u32, width: u32, height: u32) -> Vec<u8> {
         let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-        bytes.extend_from_slice(&[0, 0, 0, 13]);
+        bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(b"IHDR");
         bytes.extend_from_slice(&width.to_be_bytes());
         bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
         bytes
     }
 
@@ -2356,17 +2396,17 @@ max-fluid-ticks = 2
         assert!(config.settings.favicon.is_none());
         // The world's icon.png is the fallback; a wrong size is refused.
         std::fs::create_dir_all(dir.path().join("world")).unwrap();
-        std::fs::write(dir.path().join("world/icon.png"), png(32, 32)).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png_header(13, 32, 32)).unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(
             config.settings.favicon.is_none(),
             "32x32 is not a server icon"
         );
-        std::fs::write(dir.path().join("world/icon.png"), png(64, 64)).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(config.settings.favicon.is_some(), "the world icon is used");
         // server-icon.png wins over the world icon.
-        std::fs::write(dir.path().join("server-icon.png"), png(64, 64)).unwrap();
+        std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(config.settings.favicon.is_some());
         // A malformed server icon is refused, with no fallback to the world icon.
@@ -2374,8 +2414,47 @@ max-fluid-ticks = 2
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
         // The dimension reader itself.
-        assert_eq!(png_dimensions(&png(64, 64)), Some((64, 64)));
-        assert_eq!(png_dimensions(b"short"), None);
+        assert_eq!(png_info(&png_header(13, 64, 64)), Ok((64, 64)));
+        assert!(png_info(b"short").is_err());
+    }
+
+    #[test]
+    fn a_malformed_png_header_is_not_advertised() {
+        let dir = tempfile::tempdir().unwrap();
+        // 64x64, but the IHDR chunk declares 12 payload bytes instead of the required 13.
+        std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(
+            config.settings.favicon.is_none(),
+            "the official parser refuses a 12-byte IHDR"
+        );
+    }
+
+    #[test]
+    fn only_a_64x64_png_is_advertised() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some());
+        std::fs::write(dir.path().join("server-icon.png"), png_header(13, 32, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none(), "32x64 is not an icon");
+        std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+    }
+
+    #[test]
+    fn the_world_icon_is_the_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("world")).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some(), "the world icon is used");
+        // A bad server-icon.png is refused; it does not fall back to the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
     }
 
     #[test]

@@ -101,10 +101,22 @@ impl StructureEnv<'_> {
                 // the stored rows with the heightmap predicate, as it always has.
                 let version_26_4 =
                     plank_data::game_data::current() == plank_data::GameVersion::V26_4;
-                let source = if version_26_4 { layers } else { rows };
-                let max_y = self.level.min_y + self.level.height - 1;
-                let top = i32::try_from(source.len()).unwrap_or(i32::MAX) - 1;
-                (0..=top.min(max_y))
+                let (source, top) = if version_26_4 {
+                    // The 26.4 column holds every configured layer, unclipped by the level
+                    // height (`FlatLevelSource.getBaseColumn`), so the search is not bounded
+                    // by the level's maximum Y either.
+                    (layers, i32::try_from(layers.len()).unwrap_or(i32::MAX) - 1)
+                } else {
+                    // 26.3 `FlatLevelSource.getBaseHeight` clips the zero-based layer index
+                    // to the level's maximum Y, an absolute Y: with a negative minimum Y
+                    // that cuts layers that are inside the level.
+                    let max_y = self.level.min_y + self.level.height - 1;
+                    (
+                        rows,
+                        (i32::try_from(rows.len()).unwrap_or(i32::MAX) - 1).min(max_y),
+                    )
+                };
+                (0..=top)
                     .rev()
                     .find(|&row| {
                         usize::try_from(row)
@@ -357,6 +369,57 @@ mod tests {
                 env.base_height(0, 0, HeightmapKind::OceanFloorWg),
                 at(4),
                 "ocean floor counts the short grass as solid, 26.4"
+            );
+        });
+    }
+
+    /// A flat world taller than the level's maximum Y. 26.4 builds the whole column from
+    /// every configured layer (`FlatLevelSource.getBaseColumn`) and searches it
+    /// (`ChunkGenerator.getFirstFreeHeight`), so the first free height is above the level
+    /// top; 26.3 clips the zero-based layer index to the level's maximum Y
+    /// (`FlatLevelSource.getBaseHeight`), an official quirk that keeps the old height.
+    #[test]
+    fn a_tall_flat_world_searches_every_layer_in_26_4() {
+        use plank_data::game_data;
+        use plank_ports::{FlatLayerSpec, FlatSettings};
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let settings = FlatSettings {
+            layers: [("minecraft:stone", 330)]
+                .iter()
+                .map(|(block, height)| FlatLayerSpec::new(*block, *height))
+                .collect(),
+            biome: "minecraft:plains".to_owned(),
+            features: false,
+            lakes: false,
+            structure_overrides: None,
+            generate_structures: true,
+        };
+        let (generator, _) = crate::FlatGenerator::from_settings(&settings, dimension, 7).unwrap();
+        let world = generator.world().expect("decorated flat world");
+        let env = world.structure_env();
+        assert_eq!(env.level.min_y, -64);
+        assert_eq!(env.level.height, 384);
+
+        // 330 stone layers from Y -64 end at Y 265; the level stops at Y 319.
+        game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::WorldSurfaceWg),
+                256,
+                "26.3 clips the layer index to the level's maximum Y"
+            );
+        });
+        game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::WorldSurfaceWg),
+                266,
+                "26.4 searches every configured layer"
+            );
+            assert_eq!(
+                env.base_height(0, 0, HeightmapKind::MotionBlocking),
+                266,
+                "every stone layer is solid"
             );
         });
     }
