@@ -1224,7 +1224,11 @@ pub(crate) fn close_previous_menu(
     super::village::merchant::menu_removed(state, connection);
     state.containers.stations.remove(&connection);
     if let Some(previous) = state.containers.viewers.remove(&connection) {
-        stop_open(state, &previous);
+        let opener = state
+            .players
+            .get(&connection)
+            .map(|player| plank_game::entity::EntityRef::Player(player.entity_id()));
+        stop_open(state, opener, &previous);
     }
 }
 
@@ -1412,10 +1416,14 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let menu_type = menu.logic.menu_type().unwrap_or_default();
     if counted {
         let mark = state.outbox_len();
+        let opener = state
+            .players
+            .get(&connection)
+            .map(|player| plank_game::entity::EntityRef::Player(player.entity_id()));
         {
             let mut world = state.level_blocks();
             for pos in request.target.positions() {
-                openers::start_open(&mut world, pos, range);
+                openers::start_open(&mut world, pos, range, opener);
             }
         }
         // `playSound` sends at once: the open sound reaches the opener before `open_screen`.
@@ -1690,7 +1698,11 @@ fn data_menu(
 /// `stopOpen` of every block of `viewing` (nothing for a block entity that is gone, was
 /// replaced or decoded again, like vanilla's `remove` check, nor for a player who was not
 /// counted). What it plays (a shulker box's close sound) is sent at once.
-fn stop_open(state: &mut ServerState, viewing: &Viewing) {
+fn stop_open(
+    state: &mut ServerState,
+    opener: Option<plank_game::entity::EntityRef>,
+    viewing: &Viewing,
+) {
     if !viewing.counted {
         return;
     }
@@ -1699,7 +1711,7 @@ fn stop_open(state: &mut ServerState, viewing: &Viewing) {
         let mut world = state.level_blocks();
         for (pos, generation) in viewing.blocks() {
             if world.context_ref().block_entities.generation(pos) == Some(generation) {
-                openers::stop_open(&mut world, pos);
+                openers::stop_open(&mut world, pos, opener);
             }
         }
     }
@@ -1756,7 +1768,11 @@ fn reconcile(state: &mut ServerState, connection: ConnectionId) {
     }
     state.containers.viewers.remove(&connection);
     forget_crafter(state, connection, &viewing);
-    stop_open(state, &viewing);
+    let opener = state
+        .players
+        .get(&connection)
+        .map(|player| plank_game::entity::EntityRef::Player(player.entity_id()));
+    stop_open(state, opener, &viewing);
 }
 
 /// Forgets the crafter and data views of `viewing` (a menu that closed).
@@ -1831,7 +1847,11 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
         deliver_to(player, &mut state.block_changes.context.events, out);
         commit(state, &positions);
     }
-    stop_open(state, &viewing);
+    stop_open(
+        state,
+        Some(plank_game::entity::EntityRef::Player(player.entity_id())),
+        &viewing,
+    );
 }
 
 /// The players with a container menu open, as the opener rechecks of the block world see them

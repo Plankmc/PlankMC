@@ -36,6 +36,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::{ContainerKind, connected_direction, facing_step, with_open};
 use crate::block_entity::{self, Live};
+use crate::entity::EntityRef;
 use crate::interaction::rules::STANDING_EYE_HEIGHT;
 use crate::loot::random::RandomSource;
 use crate::world::block_events::block_event;
@@ -81,6 +82,10 @@ pub struct OpenerChange {
 pub struct OpenersCounter {
     open_count: i32,
     max_interaction_range: f64,
+    /// The last player whose close is waiting for its recheck (`decrementOpeners`' entity):
+    /// the recheck that then finds the container closed posts its `container_close` with
+    /// this source, as the decrement itself would have.
+    pending_closer: Option<EntityRef>,
 }
 
 impl OpenersCounter {
@@ -92,6 +97,7 @@ impl OpenersCounter {
     /// `incrementOpeners`: a player with block interaction range `range` opened it. The caller
     /// schedules a recheck when [`OpenerChange::opened`].
     pub fn increment(&mut self, range: f64) -> OpenerChange {
+        self.pending_closer = None;
         let previous = self.open_count;
         self.open_count += 1;
         self.max_interaction_range = self.max_interaction_range.max(range);
@@ -101,6 +107,17 @@ impl OpenersCounter {
             opened: previous == 0,
             closed: false,
         }
+    }
+
+    /// Records the player whose menu just closed (`decrementOpeners`' entity), for the
+    /// close its recheck may post.
+    pub fn note_closer(&mut self, closer: Option<EntityRef>) {
+        self.pending_closer = closer;
+    }
+
+    /// The recorded closer, cleared (read by the recheck that may post the close).
+    pub fn take_pending_closer(&mut self) -> Option<EntityRef> {
+        self.pending_closer.take()
     }
 
     /// The half-size of the box searched by a recheck (`maxInteractionRange + 4`).
@@ -379,16 +396,25 @@ fn openers_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut Openers
         .and_then(Live::openers_mut)
 }
 
-/// `level.gameEvent(entity, CONTAINER_OPEN/CLOSE, pos)` of the container at `pos`: the opener
-/// entity is not carried into this layer (the entry points take its range only), so the event
-/// has no source.
-fn container_event(world: &mut dyn BlockWorld, pos: BlockPos, open: bool) {
+/// `level.gameEvent(entity, CONTAINER_OPEN/CLOSE, pos)` of the container at `pos`: the
+/// opener (or the player whose close the recheck notices) is the event's source, at the
+/// block centre; a recheck's own transition has none (`recheckOpeners` passes no entity).
+fn container_event(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    open: bool,
+    source: Option<EntityRef>,
+) {
     let event = if open {
         GameEvent::CONTAINER_OPEN
     } else {
         GameEvent::CONTAINER_CLOSE
     };
-    world.post_game_event(event, block_center(pos), &GameEventContext::default());
+    let context = match source {
+        Some(source) => GameEventContext::of(source),
+        None => GameEventContext::default(),
+    };
+    world.post_game_event(event, block_center(pos), &context);
 }
 
 fn lid_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut ShulkerLid> {
@@ -400,9 +426,15 @@ fn lid_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut ShulkerLid>
 }
 
 /// `startOpen` of the container at `pos` by a player who is not a spectator, with block
-/// interaction range `range` (see the module documentation). Nothing for a block that is not
-/// a counted container with its block entity.
-pub fn start_open(world: &mut dyn BlockWorld, pos: BlockPos, range: f64) {
+/// interaction range `range` (see the module documentation). `opener` is the entity the
+/// open event names when this opener opens it (`incrementOpeners`' entity). Nothing for a
+/// block that is not a counted container with its block entity.
+pub fn start_open(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    range: f64,
+    opener: Option<EntityRef>,
+) {
     let state = world.state(pos);
     let Some(kind) = ContainerKind::of_state(state) else {
         return;
@@ -424,7 +456,7 @@ pub fn start_open(world: &mut dyn BlockWorld, pos: BlockPos, range: f64) {
         );
         if change.opened {
             play_sound(world, kind, pos, state, true);
-            container_event(world, pos, true);
+            container_event(world, pos, true, opener);
         }
         return;
     }
@@ -437,7 +469,7 @@ pub fn start_open(world: &mut dyn BlockWorld, pos: BlockPos, range: f64) {
     let change = counter.increment(range);
     if change.opened {
         on_open_or_close(world, kind, pos, state, true);
-        container_event(world, pos, true);
+        container_event(world, pos, true, opener);
         let state = world.state(pos);
         schedule_block_tick(world, pos, state, RECHECK_DELAY);
     }
@@ -447,7 +479,7 @@ pub fn start_open(world: &mut dyn BlockWorld, pos: BlockPos, range: f64) {
 /// `stopOpen` of the container at `pos` by a counted player: Paper's delayed close for the
 /// counted containers; the lid count, its event and the last close's sound for shulker boxes
 /// (see the module documentation).
-pub fn stop_open(world: &mut dyn BlockWorld, pos: BlockPos) {
+pub fn stop_open(world: &mut dyn BlockWorld, pos: BlockPos, opener: Option<EntityRef>) {
     let state = world.state(pos);
     let Some(kind) = ContainerKind::of_state(state) else {
         return;
@@ -470,9 +502,14 @@ pub fn stop_open(world: &mut dyn BlockWorld, pos: BlockPos) {
         );
         if change.closed {
             play_sound(world, kind, pos, state, false);
-            container_event(world, pos, false);
+            container_event(world, pos, false, opener);
         }
     } else if kind.counts_openers() && world.block_entity(pos).is_some() {
+        // The close itself is noticed by the recheck (see the module documentation); it
+        // carries this closer as its source, as `decrementOpeners` would.
+        if let Some(counter) = openers_mut(world, pos) {
+            counter.note_closer(opener);
+        }
         schedule_block_tick(world, pos, state, CLOSE_DELAY);
     }
 }
@@ -529,10 +566,14 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let Some(counter) = openers_mut(world, pos) else {
         return;
     };
+    let closer = counter.take_pending_closer();
     let change = counter.recheck(&ranges);
     if change.opened || change.closed {
         on_open_or_close(world, kind, pos, state, change.opened);
-        container_event(world, pos, change.opened);
+        // A close the recheck notices names the player who closed it; an open found only
+        // by the recheck has no actor (`recheckOpeners`' null entity in both versions).
+        let source = if change.closed { closer } else { None };
+        container_event(world, pos, change.opened, source);
     }
     opener_count_changed(world, kind, pos, change);
     if change.current > 0 {
@@ -690,12 +731,69 @@ mod tests {
                 .map(|post| post.event)
                 .collect()
         };
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         assert_eq!(events(&mut world), [GameEvent::CONTAINER_OPEN]);
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         assert!(events(&mut world).is_empty());
         run_due(&mut world, pos, 105);
         assert_eq!(events(&mut world), [GameEvent::CONTAINER_CLOSE]);
+    }
+
+    /// The opener rides along: the first opener's `container_open` and the close that the
+    /// recheck then notices both name the player who opened and closed (`incrementOpeners` /
+    /// `decrementOpeners` pass the entity; a recheck's own open has no source). A shulker
+    /// box's open and close name their container user at once.
+    #[test]
+    fn container_events_keep_the_opener() {
+        use crate::entity::EntityRef;
+
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let pos = BlockPos::new(1, 64, 2);
+        let chest = state("minecraft:chest", &[]);
+        place(&mut world, pos, chest, "minecraft:chest");
+        world.listen(pos, 16);
+        start_open(&mut world, pos, 4.5, Some(EntityRef::Player(7)));
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::CONTAINER_OPEN]
+        );
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
+        assert_eq!(posts[0].origin, block_center(pos));
+        // A second opener posts nothing (the count was already positive).
+        start_open(&mut world, pos, 4.5, Some(EntityRef::Player(8)));
+        assert!(world.take_game_events().is_empty());
+        // The close is noticed at the recheck, still naming the player who closed.
+        world.set_container_viewers(Vec::new());
+        stop_open(&mut world, pos, Some(EntityRef::Player(7)));
+        run_due(&mut world, pos, 105);
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::CONTAINER_CLOSE]
+        );
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
+
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let shulker = state("minecraft:shulker_box", &[]);
+        place(&mut world, pos, shulker, "minecraft:shulker_box");
+        world.listen(pos, 16);
+        start_open(&mut world, pos, 4.5, Some(EntityRef::Player(9)));
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::CONTAINER_OPEN]
+        );
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(9)));
+        stop_open(&mut world, pos, Some(EntityRef::Player(9)));
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::CONTAINER_CLOSE]
+        );
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(9)));
     }
 
     #[test]
@@ -782,7 +880,7 @@ mod tests {
         let pos = BlockPos::new(1, 64, 2);
         let chest = state("minecraft:chest", &[("type", "single")]);
         place(&mut world, pos, chest, "minecraft:chest");
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         // The open sound from the centre, the lid event on the block-event queue.
         assert!(world.context().events.events().iter().any(|e| matches!(
             e,
@@ -806,7 +904,7 @@ mod tests {
         assert_eq!(saved(&world, pos), [(5, block_id(chest))]);
         assert_eq!(world.context().block_entities.opener_count(pos), 1);
         // A second opener neither sounds nor schedules again.
-        start_open(&mut world, pos, 5.0);
+        start_open(&mut world, pos, 5.0, None);
         assert!(take_sounds(&mut world).is_empty());
         assert_eq!(take_lids(&mut world), [(pos, 1), (pos, 2)]);
         assert_eq!(saved(&world, pos).len(), 1);
@@ -820,7 +918,7 @@ mod tests {
         let chest = state("minecraft:chest", &[]);
         place(&mut world, pos, chest, "minecraft:chest");
         world.set_container_viewers(vec![viewer(pos)]);
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         take_sounds(&mut world);
         take_lids(&mut world);
         // G+5: unchanged count: no sound, the lid event again, the next recheck at G+10.
@@ -848,14 +946,14 @@ mod tests {
         let chest = state("minecraft:chest", &[]);
         place(&mut world, pos, chest, "minecraft:chest");
         world.set_container_viewers(vec![viewer(pos)]);
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         take_sounds(&mut world);
         take_lids(&mut world);
         // Closed at G+3: Paper's delayed close schedules a 1-tick recheck, which the chunk
         // drops while the 5-tick one is pending; nothing else happens.
         world.set_game_time(103);
         world.set_container_viewers(Vec::new());
-        stop_open(&mut world, pos);
+        stop_open(&mut world, pos, None);
         assert!(take_sounds(&mut world).is_empty());
         assert!(take_lids(&mut world).is_empty());
         assert_eq!(saved(&world, pos), [(2, block_id(chest))]);
@@ -869,11 +967,11 @@ mod tests {
         assert_eq!(world.context().block_entities.opener_count(pos), 0);
         // Without a pending recheck, a close is noticed one tick later (a counter whose
         // recheck was lost, e.g. a block tick removed by a command).
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         world.ticks_mut(pos).unwrap().blocks.poll();
         take_sounds(&mut world);
         take_lids(&mut world);
-        stop_open(&mut world, pos);
+        stop_open(&mut world, pos, None);
         assert_eq!(saved(&world, pos), [(1, block_id(chest))]);
         run_due(&mut world, pos, 106);
         assert_eq!(take_sounds(&mut world), ["minecraft:block.chest.close"]);
@@ -886,7 +984,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         let barrel = state("minecraft:barrel", &[("facing", "up"), ("open", "false")]);
         place(&mut world, pos, barrel, "minecraft:barrel");
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         assert!(world.context().events.events().iter().any(|e| matches!(
             e,
             WorldEvent::Sound {
@@ -921,8 +1019,8 @@ mod tests {
         let left_state = state("minecraft:chest", &[("facing", "north"), ("type", "left")]);
         place(&mut world, right, right_state, "minecraft:chest");
         place(&mut world, left, left_state, "minecraft:chest");
-        start_open(&mut world, right, 4.5);
-        start_open(&mut world, left, 4.5);
+        start_open(&mut world, right, 4.5, None);
+        start_open(&mut world, left, 4.5, None);
         // Only the right half sounds, between both halves.
         assert!(world.context().events.events().iter().any(|e| matches!(
             e,
@@ -949,7 +1047,7 @@ mod tests {
         let pos = BlockPos::new(0, 64, 0);
         let shulker = state("minecraft:shulker_box", &[("facing", "up")]);
         place(&mut world, pos, shulker, "minecraft:shulker_box");
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         assert_eq!(
             take_sounds(&mut world),
             ["minecraft:block.shulker_box.open"]
@@ -962,7 +1060,7 @@ mod tests {
         assert!(trigger_event(&mut world, shulker, pos, 1, 1));
         let lid = world.context().block_entities.shulker_lid(pos).copied();
         assert_eq!(lid.map(|lid| lid.status()), Some(AnimationStatus::Opening));
-        stop_open(&mut world, pos);
+        stop_open(&mut world, pos, None);
         assert_eq!(
             take_sounds(&mut world),
             ["minecraft:block.shulker_box.close"]
@@ -1028,7 +1126,7 @@ mod tests {
             at(0, -1, 1),
         ];
         world.set_container_viewers(vec![viewer(pos)]);
-        start_open(&mut world, pos, 4.5);
+        start_open(&mut world, pos, 4.5, None);
         assert_eq!(std::mem::take(&mut *heard.0.lock().unwrap()), expected);
         // The recheck that finds the count unchanged updates nobody but sends the lid event.
         take_lids(&mut world);
@@ -1037,7 +1135,7 @@ mod tests {
         assert_eq!(take_lids(&mut world), [(pos, 1)]);
         // The close is noticed by the recheck, which sends the updates.
         world.set_container_viewers(Vec::new());
-        stop_open(&mut world, pos);
+        stop_open(&mut world, pos, None);
         assert!(heard.0.lock().unwrap().is_empty());
         run_due(&mut world, pos, 60);
         assert_eq!(std::mem::take(&mut *heard.0.lock().unwrap()), expected);

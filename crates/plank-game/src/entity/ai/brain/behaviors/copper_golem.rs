@@ -510,7 +510,12 @@ impl TransportItemsBetweenContainers {
             ),
         };
         if ticks == 1 {
-            openers::start_open(cx.mob.world, target.pos, CONTAINER_INTERACTION_RANGE);
+            openers::start_open(
+                cx.mob.world,
+                target.pos,
+                CONTAINER_INTERACTION_RANGE,
+                Some(crate::entity::EntityRef::Stored(cx.mob.id)),
+            );
             copper_golem::set_opened_chest_pos(cx.mob, target.pos);
             copper_golem::set_state(cx.mob, golem_state);
         }
@@ -520,7 +525,11 @@ impl TransportItemsBetweenContainers {
             cx.mob.sound(sound, 1.0, 1.0);
         }
         if ticks == TARGET_INTERACTION_TIME {
-            openers::stop_open(cx.mob.world, target.pos);
+            openers::stop_open(
+                cx.mob.world,
+                target.pos,
+                Some(crate::entity::EntityRef::Stored(cx.mob.id)),
+            );
             copper_golem::clear_opened_chest_pos(cx.mob);
         }
     }
