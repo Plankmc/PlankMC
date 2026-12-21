@@ -281,40 +281,35 @@ impl GameLoop {
         );
         loop {
             watchdog.publish(next_tick, self.state.tick_rate.period());
-            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
-            // the tick is already due, only the messages waiting now.
+            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`).
+            // Past the deadline the messages already waiting are still handled, up to what
+            // the network may have queued: vanilla drains its packet queue before every tick
+            // (`processQueuedPackets`), so a backlog left by a long tick or command (a
+            // keep-alive answer behind a slow save) is not starved until the server catches
+            // up; the bound keeps a never-empty inbox from starving the tick. A sprinting
+            // tick takes no time budget and only handles the messages already waiting, which
+            // the deadline below (already due) produces as an immediate timeout when the
+            // inbox is empty.
+            let mut overdue = 0;
             loop {
-                // Stop at the tick deadline even when messages keep arriving: a queued
-                // message is returned at once past the deadline, so without this check a
-                // never-empty inbox would starve every tick. A sprinting tick takes no
-                // time budget and only handles the messages already waiting, which the
-                // deadline below (already due) produces as an immediate timeout when the
-                // inbox is empty. When the loop is behind by a full period (ticks keep
-                // overrunning), the waiting messages are drained without waiting:
-                // breaking before any receive would starve the inbox outright, leaving
-                // queued packets, credits and leaves unprocessed while ticks keep
-                // overrunning. A single overrun keeps the pacing above.
-                let due = !self.state.tick_rate.is_sprinting()
-                    && next_tick
-                        .checked_add(self.state.tick_rate.period())
-                        .is_some_and(|deadline| Instant::now() >= deadline);
-                let received = if due {
-                    self.inbox.try_recv()
+                let behind = !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick;
+                if behind {
+                    if overdue >= crate::inbox::NETWORK_CREDITS {
+                        break;
+                    }
+                    overdue += 1;
                 } else {
-                    self.inbox
-                        .recv_deadline(next_tick)
-                        .map_err(|error| match error {
-                            flume::RecvTimeoutError::Timeout => flume::TryRecvError::Empty,
-                            flume::RecvTimeoutError::Disconnected => {
-                                flume::TryRecvError::Disconnected
-                            }
-                        })
-                };
+                    overdue = 0;
+                }
+                let received = self
+                    .inbox
+                    .recv_deadline(next_tick)
+                    .map_err(|error| match error {
+                        flume::RecvTimeoutError::Timeout => flume::TryRecvError::Empty,
+                        flume::RecvTimeoutError::Disconnected => flume::TryRecvError::Disconnected,
+                    });
                 match received {
                     Ok(Inbound::Shutdown) | Err(flume::TryRecvError::Disconnected) => {
-                        if let Some(handle) = &watchdog_handle {
-                            handle.stop();
-                        }
                         self.state.shutdown();
                         return;
                     }
