@@ -73,6 +73,7 @@ pub fn use_item_on(
         return Some(UseOutcome::of(InteractionResult::Pass));
     }
     let mut replies = Vec::new();
+    let used = stack.item().name();
     let owner = Owner {
         entity: EntityRef::Player(placer.entity_id),
         uuid: Some(placer.uuid),
@@ -110,6 +111,11 @@ pub fn use_item_on(
         } else {
             stack.shrink(1);
         }
+        // `player.awardStat(Stats.ITEM_USED.get(item))` after the damage or consume.
+        world
+            .context()
+            .award
+            .award(placer.entity_id, crate::stat::StatKind::Used, used, 1);
     }
     Some(UseOutcome {
         result: InteractionResult::Success(SwingSource::Client),

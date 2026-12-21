@@ -86,6 +86,11 @@ pub fn use_item_on(
     if !emptied {
         return None;
     }
+    // `player.awardStat(Stats.ITEM_USED.get(item))` with the item taken before the harvest.
+    world
+        .context()
+        .award
+        .award(placer.entity_id, crate::stat::StatKind::Used, name, 1);
     harvest(world, pos, state, placer);
     // `BeehiveBlock.useItemOn` returns `InteractionResult.SUCCESS` (client-predicted): the
     // server does not send the actor its own swing.

@@ -218,6 +218,13 @@ fn state_name(state: &mut ServerState, pos: BlockPos) -> &'static str {
     plank_data::blocks::block_of_state(s).unwrap().name
 }
 
+/// One statistic counter of the joined player.
+fn stat(state: &ServerState, kind: plank_game::stat::StatKind, value: &str) -> i32 {
+    state.players[&1]
+        .stats()
+        .get(&plank_game::stat::StatKey::new(kind, value))
+}
+
 #[test]
 fn stone_resyncs_in_the_handler_then_broadcasts_and_acks() {
     let Setup {
@@ -1806,6 +1813,16 @@ fn flint_and_steel_on_tnt_sends_the_spawn_and_sound_before_the_resyncs() {
     } = setup;
     place_on_top(&mut state, tnt, 1);
     assert_eq!(state_name(&mut state, tnt), "minecraft:air");
+    // `TntBlock.useItemOn` counts the igniter's use once the TNT primed.
+    state.flush_awards();
+    assert_eq!(
+        stat(
+            &state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:flint_and_steel"
+        ),
+        1
+    );
     let kinds: Vec<i32> = packets(&recorder).iter().map(|(id, _)| *id).collect();
     let add = kinds.iter().position(|id| *id == ids::ADD_ENTITY);
     let sound = kinds.iter().position(|id| *id == ids::SOUND);
@@ -1824,6 +1841,138 @@ fn flint_and_steel_on_tnt_sends_the_spawn_and_sound_before_the_resyncs() {
     assert!(
         removal.iter().any(|u| u.pos == tnt && u.state.0 == 0),
         "{removal:?}"
+    );
+}
+
+/// Replaces the block at `pos` with `name`'s state carrying `properties`, then ticks.
+fn put_state(setup: &mut Setup, pos: BlockPos, name: &str, properties: &[(&str, &str)]) {
+    let state = plank_data::blocks::block(name)
+        .unwrap()
+        .state_with(properties)
+        .unwrap();
+    // The same state written again is no change; the level below is replaced either way.
+    let _ = setup
+        .state
+        .level_blocks()
+        .set_block_default(pos, state, UpdateFlags::ALL);
+    setup.state.tick(Instant::now());
+    pump(&mut setup.state, &setup.storage, &setup.channel);
+    clear(&setup.recorder);
+}
+
+/// `ComposterBlock.useItemOn` counts the item's use below level 7 (also for a creative
+/// player and when the layer roll adds nothing), and level 7 takes the click without a use
+/// or a consumed item.
+#[test]
+fn composter_feeding_counts_the_item_use() {
+    let mut setup = setup("wheat_seeds");
+    let pos = setup.target;
+    put_state(&mut setup, pos, "minecraft:composter", &[("level", "0")]);
+    place_on_top(&mut setup.state, pos, 1);
+    setup.state.flush_awards();
+    assert_eq!(
+        stat(
+            &setup.state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:wheat_seeds"
+        ),
+        1,
+        "level 0, creative"
+    );
+    setup
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+    hold(&mut setup.state, 1, "wheat_seeds", 10);
+    // From level 1 a low item may add no layer: the use counts anyway.
+    put_state(&mut setup, pos, "minecraft:composter", &[("level", "1")]);
+    place_on_top(&mut setup.state, pos, 2);
+    setup.state.flush_awards();
+    assert_eq!(
+        stat(
+            &setup.state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:wheat_seeds"
+        ),
+        2,
+        "level 1"
+    );
+    assert_eq!(setup.state.players[&1].main_hand_stack().count(), 9);
+    // Level 7: success, but no use and nothing consumed.
+    put_state(&mut setup, pos, "minecraft:composter", &[("level", "7")]);
+    place_on_top(&mut setup.state, pos, 3);
+    setup.state.flush_awards();
+    assert_eq!(
+        stat(
+            &setup.state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:wheat_seeds"
+        ),
+        2,
+        "level 7"
+    );
+    assert_eq!(setup.state.players[&1].main_hand_stack().count(), 9);
+}
+
+/// `BeehiveBlock.useItemOn` counts the held item's use when a full hive is harvested with a
+/// bottle or shears; a hive below level 5 is not its click.
+#[test]
+fn harvesting_a_beehive_counts_the_item_use() {
+    let mut setup = setup("glass_bottle");
+    let pos = setup.target;
+    put_state(
+        &mut setup,
+        pos,
+        "minecraft:beehive",
+        &[("honey_level", "5")],
+    );
+    place_on_top(&mut setup.state, pos, 1);
+    setup.state.flush_awards();
+    assert_eq!(
+        stat(
+            &setup.state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:glass_bottle"
+        ),
+        1,
+        "a bottled hive"
+    );
+    hold(&mut setup.state, 1, "minecraft:shears", 1);
+    put_state(
+        &mut setup,
+        pos,
+        "minecraft:beehive",
+        &[("honey_level", "5")],
+    );
+    place_on_top(&mut setup.state, pos, 2);
+    setup.state.flush_awards();
+    assert_eq!(
+        stat(
+            &setup.state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:shears"
+        ),
+        1,
+        "a sheared hive"
+    );
+    put_state(
+        &mut setup,
+        pos,
+        "minecraft:beehive",
+        &[("honey_level", "4")],
+    );
+    place_on_top(&mut setup.state, pos, 3);
+    setup.state.flush_awards();
+    assert_eq!(
+        stat(
+            &setup.state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:shears"
+        ),
+        1,
+        "a hive that is not full"
     );
 }
 

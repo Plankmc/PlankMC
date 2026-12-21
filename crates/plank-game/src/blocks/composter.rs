@@ -22,8 +22,7 @@
 //!   access ([`container_slot`]); [`crate::container::insert`] puts items in through the top
 //!   below level 7 and takes the bone meal out of the bottom at level 8 ([`empty`]).
 //!
-//! Paper's compost events and `EntityChangeBlockEvent` are not modelled (no plugins); the
-//! item-used statistic is not kept.
+//! Paper's compost events and `EntityChangeBlockEvent` are not modelled (no plugins).
 
 use plank_items::{ComponentType, ItemId, ItemSlot, ItemStack};
 use plank_types::BlockPos;
@@ -89,6 +88,13 @@ pub fn use_item_on(
             global: false,
             except: None,
         });
+        // `player.awardStat(Stats.ITEM_USED.get(itemStack.getItem()))`, before the consume.
+        world.context().award.award(
+            context.placer.entity_id,
+            crate::stat::StatKind::Used,
+            stack.item().name(),
+            1,
+        );
         if !context.placer.infinite_materials() {
             stack.shrink(1);
         }
