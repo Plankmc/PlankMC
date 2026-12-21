@@ -381,17 +381,28 @@ fn show_trades_tick(
     cx: &mut AiCx<'_, '_>,
     memories: &mut Memories,
 ) {
-    let Some(target) = look_at_target(memories) else {
+    let Some(trading_partner) = look_at_target(memories) else {
         return;
     };
-    find_items_to_display(state, cx, target);
+    find_items_to_display(state, cx, trading_partner);
     if state.display_items.is_empty() {
         clear_held_item(cx);
         state.look_time = state
             .look_time
             .min(ShowTradesToPlayerState::STARTING_LOOK_TIME);
-    } else {
-        display_cycling_items(state, cx);
+    } else if state.display_items.len() >= 2 {
+        // Advance the showcase every forty ticks; the look-time decrement
+        // below still runs on ticks that keep the current item.
+        state.cycle_counter += 1;
+        if state.cycle_counter >= 40 {
+            state.display_index += 1;
+            state.cycle_counter = 0;
+            if state.display_index >= state.display_items.len() {
+                state.display_index = 0;
+            }
+            let shown = state.display_items[state.display_index].clone();
+            display_as_held_item(cx, shown);
+        }
     }
     state.look_time -= 1;
 }
@@ -447,24 +458,6 @@ fn display_first_item(state: &ShowTradesToPlayerState, cx: &mut AiCx<'_, '_>) {
     if let Some(stack) = state.display_items.first() {
         display_as_held_item(cx, stack.clone());
     }
-}
-
-/// `displayCyclingItems`: with at least two items, every 40 ticks the display advances.
-fn display_cycling_items(state: &mut ShowTradesToPlayerState, cx: &mut AiCx<'_, '_>) {
-    if state.display_items.len() < 2 {
-        return;
-    }
-    state.cycle_counter += 1;
-    if state.cycle_counter < 40 {
-        return;
-    }
-    state.display_index += 1;
-    state.cycle_counter = 0;
-    if state.display_index >= state.display_items.len() {
-        state.display_index = 0;
-    }
-    let stack = state.display_items[state.display_index].clone();
-    display_as_held_item(cx, stack);
 }
 
 /// `clearHeldItem`: an empty main hand with the default drop chance.
