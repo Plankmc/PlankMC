@@ -130,6 +130,27 @@ fn falling_mob_lands_with_a_fall() {
     assert_eq!(base.fall_distance, 0.0);
 }
 
+/// `LivingEntity.travelInAir` with `discardFriction` set: no horizontal or vertical
+/// air drag (gravity still applies), so a long jump keeps its aimed velocity.
+#[test]
+fn discard_friction_keeps_the_air_motion() {
+    let (mut world, id) = zombie_on_floor();
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.pos = Vec3::new(67.5, 70.0, 67.5);
+        entity.base.motion = Vec3::new(0.5, 0.0, 0.25);
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        mob.living.discard_friction = true;
+    }
+    let _ = tick(&mut world, id);
+    let base = &world.context_ref().entities.get(id).unwrap().base;
+    assert_eq!(base.motion.x, 0.5, "{:?}", base.motion);
+    assert_eq!(base.motion.z, 0.25, "{:?}", base.motion);
+    assert!((base.motion.y + 0.08).abs() < 1e-12, "{:?}", base.motion);
+}
+
 #[test]
 fn walking_drive_moves_the_mob_forward() {
     let (mut world, id) = zombie_on_floor();

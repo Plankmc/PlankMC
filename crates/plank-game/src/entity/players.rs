@@ -214,6 +214,11 @@ pub trait PlayerPort {
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
     /// Applies `change` to the player now (the outbox drained first by the application).
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+    /// `setLastHurtMob(target)` on `player` now (an arrow's or wind charge's owner):
+    /// a living target is remembered, anything else clears the memory. Does nothing by
+    /// default; a port that tracks the memory overrides it.
+    fn set_last_hurt_mob(&mut self, _world: &mut dyn BlockWorld, _player: i32, _target: EntityRef) {
+    }
     /// The player's `extinguishSoundCooldown` (26.4): ticks until the fire-extinguished
     /// sound may play again. Zero by default.
     fn extinguish_cooldown(&self, player: i32) -> i32 {
@@ -256,6 +261,18 @@ pub trait PlayerPort {
     fn set_ride_input(&mut self, player: i32, input: super::riding::RideInput) {
         let _ = (player, input);
     }
+    /// The player's `boardingCooldown` (ticks until it may board a vehicle
+    /// without force again; `Entity.removePassenger` sets 60 on every
+    /// passenger, players included). 0 by default.
+    fn boarding_cooldown(&self, player: i32) -> i32 {
+        let _ = player;
+        0
+    }
+    /// Sets the player's `boardingCooldown`. Does nothing by default; a port
+    /// through which players ride must override both methods.
+    fn set_boarding_cooldown(&mut self, player: i32, ticks: i32) {
+        let _ = (player, ticks);
+    }
     /// The jump charge (0 to 100) the last riding-jump command gave for `player` (M11d
     /// SK-R's jump bar). 0 by default.
     fn jump_power(&self, player: i32) -> f32 {
@@ -270,6 +287,12 @@ pub trait PlayerPort {
     /// point with no packet (the client predicts it). Does nothing by default.
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         let _ = (player, pos);
+    }
+    /// The position of the player `player`, before [`Self::move_rider`] moves it (the riding
+    /// statistics' start). `None` by default.
+    fn position(&self, player: i32) -> Option<Vec3> {
+        let _ = player;
+        None
     }
     /// `ServerPlayer.startRiding`'s `connection.teleport(position, ZERO, 0, 0)` with the
     /// rotation relative: the rider's current position goes to its client (M11d). Does

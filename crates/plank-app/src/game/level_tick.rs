@@ -281,7 +281,7 @@ impl ServerState {
 }
 
 /// The tick distance `T = min(simulation-distance, view-distance)` of D5.
-fn tick_distance(settings: &ServerSettings) -> i32 {
+pub(super) fn tick_distance(settings: &ServerSettings) -> i32 {
     i32::from(settings.simulation_distance.min(settings.view_distance))
 }
 

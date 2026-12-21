@@ -11,6 +11,7 @@
 )]
 use super::*;
 use crate::game::chunks::ChunkManager;
+use plank_protocol::packets::play::SetPassengers;
 
 // =============================================================================================
 // Synched data and attributes
@@ -266,6 +267,9 @@ pub(super) struct Tracked {
     /// `yHeadRot`: set to the yaw by every entity tick (`Player.aiStep`), so it lags one tick.
     pub(super) head_yaw: f32,
     pub(super) was_on_ground: bool,
+    /// `wasRiding`: the last update ran as a passenger, so the first update after
+    /// dismounting is a full position sync (tracking review 6).
+    pub(super) was_riding: bool,
     pub(super) tick_count: u32,
     pub(super) teleport_delay: u32,
     /// `SteppedInterpolationTracker.ticksSinceLastStep` (starts at -1).
@@ -310,6 +314,7 @@ impl Tracked {
             last_head_yaw: pack_degrees(player.yaw()),
             head_yaw: player.yaw(),
             was_on_ground: player.on_ground(),
+            was_riding: false,
             tick_count: 0,
             teleport_delay: 0,
             ticks_since_last_step: -1,
@@ -385,6 +390,17 @@ impl Tracked {
         if let Some(equipment) = crate::game::inventory::equipment::pairing_packet(player) {
             packets.extend(encode(&equipment));
         }
+        // Tracking review 2: a riding player's pairing names its vehicle, so a viewer that
+        // learns of the rider and the vehicle in the same tick still sees him seated (the
+        // vehicle's own `set_passengers` may have arrived before the rider existed).
+        if let Some(vehicle) = player.vehicle()
+            && let Some(bytes) = encode(&SetPassengers {
+                vehicle: VarInt(vehicle),
+                passengers: vec![VarInt(self.entity_id)],
+            })
+        {
+            packets.push(bytes);
+        }
         packets.extend(encode(&BundleDelimiter));
         packets
     }
@@ -442,7 +458,7 @@ impl Tracking {
             let Some(viewer_player) = players.get(&viewer) else {
                 continue;
             };
-            let visible = can_see(viewer_player, entity);
+            let visible = can_see(viewer_player, entity, self.broadcast_range_percentage);
             let seen = tracked.seen_by.contains(&viewer);
             if visible && !seen {
                 added.push(viewer);
@@ -516,126 +532,149 @@ impl Tracking {
                 >= TOLERANCE_LEVEL_ROTATION
                 || (i32::from(pitch_packed) - i32::from(tracked.last_pitch)).abs()
                     >= TOLERANCE_LEVEL_ROTATION;
-            tracked.teleport_delay += 1;
-            // `getPositionPath` then `clear`.
-            let ticks = tracked.ticks_since_last_step;
-            tracked.ticks_since_last_step = 0;
-            let path = if ticks > 0 {
-                // `SteppedInterpolationTracker.getPositionPath`: `entity.needsSync` is the
-                // start-immediately flag (26.4's wire; 26.3 has no flag).
-                PositionPath::Stepped {
-                    steps: vec![PositionStep {
-                        position: current,
-                        tick_offset: VarInt(ticks),
-                    }],
-                    start_immediately: modern && needs_sync,
-                }
-            } else {
-                PositionPath::Linear(current)
-            };
-            let delta = Vec3::new(
-                current.x - tracked.base.x,
-                current.y - tracked.base.y,
-                current.z - tracked.base.z,
-            );
-            let position_changed = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z
-                >= TOLERANCE_LEVEL_POSITION;
-            let should_send_position =
-                position_changed || tracked.tick_count.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
-
-            // `createMovePacket`: (packet, has position, has rotation).
-            let head_yaw = tracked.head_yaw;
-            let sync = |path: PositionPath| EntityPositionSync {
-                entity_id: VarInt(tracked.entity_id),
-                position: path,
-                yaw,
-                pitch,
-                head_yaw,
-                on_ground,
-            };
-            let mut sent_sync = false;
-            let packet: Option<(Option<Bytes>, bool, bool)> = if tracked.force_resync
-                || tracked.teleport_delay > FORCED_TELEPORT_PERIOD
-                || tracked.was_on_ground != on_ground
-            {
-                tracked.was_on_ground = on_ground;
-                tracked.teleport_delay = 0;
-                sent_sync = true;
-                Some((encode(&sync(path)), true, true))
-            } else if should_send_position {
-                match encode_delta(tracked.base, &path) {
-                    None => {
-                        sent_sync = true;
-                        Some((encode(&sync(path)), true, true))
-                    }
-                    Some(delta) if should_send_rotation => Some((
-                        encode(&MoveEntityPosRot {
-                            entity_id: VarInt(tracked.entity_id),
-                            delta,
-                            yaw: yaw_packed,
-                            pitch: pitch_packed,
-                            on_ground,
-                        }),
-                        true,
-                        true,
-                    )),
-                    Some(delta) => Some((
-                        encode(&MoveEntityPos {
-                            entity_id: VarInt(tracked.entity_id),
-                            delta,
-                            on_ground,
-                        }),
-                        true,
-                        false,
-                    )),
-                }
-            } else if should_send_rotation {
-                Some((
-                    encode(&MoveEntityRot {
+            if entity.vehicle().is_some() {
+                // `sendChanges`' passenger branch (tracking review 6): only the rotation
+                // goes out; the codec base follows the rider silently, and `wasRiding`
+                // forces a full sync on the first update after dismounting. The dirty
+                // data below still goes out, as vanilla's branch sends it.
+                if should_send_rotation {
+                    outgoing.extend(encode(&MoveEntityRot {
                         entity_id: VarInt(tracked.entity_id),
                         on_ground,
                         yaw: yaw_packed,
                         pitch: pitch_packed,
-                    }),
-                    false,
-                    true,
-                ))
-            } else {
-                None
-            };
-
-            if let Some((bytes, has_position, has_rotation)) = packet {
-                outgoing.extend(bytes);
-                if has_position {
-                    tracked.base = current;
-                }
-                if sent_sync
-                    && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
-                {
-                    // Only 26.4's sync carries the head yaw: no `rotate_head` follows there.
-                    tracked.last_head_yaw = pack_degrees(head_yaw);
-                }
-                if has_rotation {
+                    }));
                     tracked.last_yaw = yaw_packed;
                     tracked.last_pitch = pitch_packed;
                 }
-            }
-            // `hasImpulse` (a knockback, M10 D37 amendment) or `needsSync` (a bed's zero
-            // motion, a load): the motion to the viewers only, when it moved away from the
-            // last one sent this way (or stopped).
-            if impulse || needs_sync {
-                let last = tracked.last_motion;
-                let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
-                let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
-                if dx * dx + dy * dy + dz * dz > 1.0e-7
-                    || (length(motion) <= 0.0 && length(last) > 0.0)
+                tracked.base = current;
+                tracked.was_riding = true;
+            } else {
+                tracked.teleport_delay += 1;
+                // `getPositionPath` then `clear`.
+                let ticks = tracked.ticks_since_last_step;
+                tracked.ticks_since_last_step = 0;
+                let path = if ticks > 0 {
+                    // `SteppedInterpolationTracker.getPositionPath`: `entity.needsSync` is the
+                    // start-immediately flag (26.4's wire; 26.3 has no flag).
+                    PositionPath::Stepped {
+                        steps: vec![PositionStep {
+                            position: current,
+                            tick_offset: VarInt(ticks),
+                        }],
+                        start_immediately: modern && needs_sync,
+                    }
+                } else {
+                    PositionPath::Linear(current)
+                };
+                let delta = Vec3::new(
+                    current.x - tracked.base.x,
+                    current.y - tracked.base.y,
+                    current.z - tracked.base.z,
+                );
+                let position_changed = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z
+                    >= TOLERANCE_LEVEL_POSITION;
+                let should_send_position =
+                    position_changed || tracked.tick_count.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
+
+                // `createMovePacket`: (packet, has position, has rotation).
+                let head_yaw = tracked.head_yaw;
+                let sync = |path: PositionPath| EntityPositionSync {
+                    entity_id: VarInt(tracked.entity_id),
+                    position: path,
+                    yaw,
+                    pitch,
+                    head_yaw,
+                    on_ground,
+                };
+                let mut sent_sync = false;
+                let packet: Option<(Option<Bytes>, bool, bool)> = if tracked.force_resync
+                    || tracked.was_riding
+                    || tracked.teleport_delay > FORCED_TELEPORT_PERIOD
+                    || tracked.was_on_ground != on_ground
                 {
-                    tracked.last_motion = motion;
-                    outgoing.extend(encode(&SetEntityMotion {
-                        entity_id: VarInt(tracked.entity_id),
-                        velocity: LpVec3(motion),
-                    }));
+                    tracked.was_on_ground = on_ground;
+                    tracked.teleport_delay = 0;
+                    sent_sync = true;
+                    Some((encode(&sync(path)), true, true))
+                } else if should_send_position {
+                    match encode_delta(tracked.base, &path) {
+                        None => {
+                            sent_sync = true;
+                            Some((encode(&sync(path)), true, true))
+                        }
+                        Some(delta) if should_send_rotation => Some((
+                            encode(&MoveEntityPosRot {
+                                entity_id: VarInt(tracked.entity_id),
+                                delta,
+                                yaw: yaw_packed,
+                                pitch: pitch_packed,
+                                on_ground,
+                            }),
+                            true,
+                            true,
+                        )),
+                        Some(delta) => Some((
+                            encode(&MoveEntityPos {
+                                entity_id: VarInt(tracked.entity_id),
+                                delta,
+                                on_ground,
+                            }),
+                            true,
+                            false,
+                        )),
+                    }
+                } else if should_send_rotation {
+                    Some((
+                        encode(&MoveEntityRot {
+                            entity_id: VarInt(tracked.entity_id),
+                            on_ground,
+                            yaw: yaw_packed,
+                            pitch: pitch_packed,
+                        }),
+                        false,
+                        true,
+                    ))
+                } else {
+                    None
+                };
+
+                if let Some((bytes, has_position, has_rotation)) = packet {
+                    outgoing.extend(bytes);
+                    if has_position {
+                        tracked.base = current;
+                    }
+                    if sent_sync
+                        && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+                    {
+                        // Only 26.4's sync carries the head yaw: no `rotate_head` follows there.
+                        tracked.last_head_yaw = pack_degrees(head_yaw);
+                    }
+                    if has_rotation {
+                        tracked.last_yaw = yaw_packed;
+                        tracked.last_pitch = pitch_packed;
+                    }
                 }
+                // `hasImpulse` (a knockback, M10 D37 amendment), `needsSync` (a bed's zero
+                // motion, a load) or a gliding player (tracking review 5: vanilla sends the
+                // motion of a fall-flying living entity with every update, and the client's
+                // roll and banking read it): the motion to the viewers only, when it moved away
+                // from the last one sent this way (or stopped).
+                if impulse || needs_sync || entity.is_fall_flying() {
+                    let last = tracked.last_motion;
+                    let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
+                    let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
+                    if dx * dx + dy * dy + dz * dz > 1.0e-7
+                        || (length(motion) <= 0.0 && length(last) > 0.0)
+                    {
+                        tracked.last_motion = motion;
+                        outgoing.extend(encode(&SetEntityMotion {
+                            entity_id: VarInt(tracked.entity_id),
+                            velocity: LpVec3(motion),
+                        }));
+                    }
+                }
+                tracked.was_riding = false;
             }
             // `sendDirtyEntityData`: viewers and self. Before the player's first tick only
             // the instances loaded from its saved file are dirty (a fresh player has none):

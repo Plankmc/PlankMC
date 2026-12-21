@@ -825,6 +825,19 @@ impl NoiseChunkGenerator {
         self.structures
     }
 
+    /// Uses ring positions prefetched in the background from this generator's seed,
+    /// settings and biome source ([`crate::structure::rings::prefetch_rings`]) instead
+    /// of computing them on first use; the joins read the same positions either way.
+    /// Call it before generating anything.
+    #[must_use]
+    pub fn with_prefetched_rings(
+        mut self,
+        prefetched: crate::structure::rings::PrefetchedRings,
+    ) -> Self {
+        self.starts.install_prefetched_rings(prefetched);
+        self
+    }
+
     /// The structure and structure set registries.
     pub const fn structure_registry(&self) -> &StructureRegistry {
         &self.structure_registry
@@ -833,6 +846,43 @@ impl NoiseChunkGenerator {
     /// The structure starts computed so far.
     pub const fn structure_starts(&self) -> &StartCache {
         &self.starts
+    }
+
+    /// Starts the ring positions of every concentric-ring set this generator may place
+    /// on a background thread, like the official server does when a level is created
+    /// (its structure state starts one search per ring candidate and only joins the
+    /// result when a placement needs it). The computation is the same one
+    /// [`crate::structure::rings::RingCache::positions`] runs on first use, with the
+    /// same forked randoms in the same order, so the positions are identical whichever
+    /// thread computes them and whenever they are joined; a caller that needs them
+    /// while the background thread is still running waits for the same cached result.
+    /// Call it as soon as the generator exists (with structures enabled), so the
+    /// searches overlap the rest of start-up instead of blocking the first terrain
+    /// chunk that needs structure references. This is start-up work only: chunk
+    /// generation itself keeps its usual threading. When structures are off, or the
+    /// thread cannot be started, nothing changes (the first use computes them).
+    pub fn start_rings_in_background(self: &Arc<Self>) {
+        if !self.structures {
+            return;
+        }
+        let version = plank_data::game_data::current();
+        let generator = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("Plank structure rings".into())
+            .spawn(move || {
+                plank_data::game_data::with_version(version, || {
+                    let env = generator.structure_env();
+                    for &index in generator.starts.possible_sets(&env) {
+                        let Some(set) = generator.structure_registry.sets().get(index) else {
+                            continue;
+                        };
+                        if matches!(set.placement, StructurePlacement::ConcentricRings { .. }) {
+                            let _ = generator.starts.rings().positions(&env, set);
+                        }
+                    }
+                });
+            });
+        let _ = spawned;
     }
 
     /// What structure code reads from this generator.
@@ -2040,6 +2090,74 @@ pub(crate) fn place_template_in(
     }
 }
 
+/// A structure block's load (`StructureBlockEntity.placeStructure`) on any live level: the
+/// template decoded from its file NBT, placed at `pos` with the block's mirror, rotation,
+/// entity switch, strictness, integrity and seed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeStructure"
+)]
+pub(crate) fn place_template_nbt_in(
+    level: &mut dyn PlaceLevel,
+    template_nbt: &plank_nbt::Compound,
+    pos: BlockPos,
+    rotation: Rotation,
+    mirror: Mirror,
+    ignore_entities: bool,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::template::{
+        PlaceSettings, Processor, SettingsRandom, from_nbt, place_in_world,
+    };
+
+    let template = from_nbt(template_nbt);
+    let mut settings = PlaceSettings {
+        rotation,
+        mirror,
+        ignore_entities,
+        known_shape: strict,
+        ..PlaceSettings::default()
+    };
+    if integrity < 1.0 {
+        settings.random = SettingsRandom::Placement;
+        settings.processors.push(Processor::BlockRot {
+            rottable: None,
+            integrity: integrity.clamp(0.0, 1.0),
+        });
+    }
+    // Vanilla checks every chunk from the position to the template's far corner is loaded.
+    let size = template.raw_size();
+    let min_chunk = pos.chunk();
+    let max_chunk = BlockPos::new(pos.x + size.0, pos.y + size.1, pos.z + size.2).chunk();
+    for chunk_x in min_chunk.x..=max_chunk.x {
+        for chunk_z in min_chunk.z..=max_chunk.z {
+            if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
+                return PlaceOutcome::NotLoaded;
+            }
+        }
+    }
+    let flags = 2 | if strict { 816 } else { 0 };
+    let mut random = crate::random::Random::legacy(seed);
+    let chunk = pos.chunk();
+    let world_seed = level.seed();
+    let placed = crate::live::run_place(
+        level,
+        chunk,
+        world_seed,
+        &mut random,
+        |feature_level, random| {
+            place_in_world(feature_level, &template, pos, pos, &settings, random, flags).placed
+        },
+    );
+    if placed {
+        PlaceOutcome::Placed
+    } else {
+        PlaceOutcome::Failed
+    }
+}
+
 impl ChunkGenerator for NoiseChunkGenerator {
     fn offload(&self) -> bool {
         true
@@ -2219,6 +2337,46 @@ impl ChunkGenerator for NoiseChunkGenerator {
         self.place_template_at(
             template, pos, rotation, mirror, integrity, seed, strict, level,
         )
+    }
+
+    fn place_structure_template(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let rotation = match rotation {
+            1 => Rotation::Clockwise90,
+            2 => Rotation::Clockwise180,
+            3 => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        };
+        let mirror = match mirror {
+            1 => Mirror::LeftRight,
+            2 => Mirror::FrontBack,
+            _ => Mirror::None,
+        };
+        place_template_nbt_in(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
+        crate::jar_template_size(id)
     }
 }
 
@@ -2405,6 +2563,35 @@ impl ChunkGenerator for OverworldGenerator {
         self.0.place_template(
             template, pos, rotation, mirror, integrity, seed, strict, level,
         )
+    }
+
+    fn place_structure_template(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.0.place_structure_template(
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+            level,
+        )
+    }
+
+    fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
+        self.0.jar_template_size(id)
     }
 }
 

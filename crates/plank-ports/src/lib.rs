@@ -154,6 +154,13 @@ pub struct ConfigurationPlan {
     /// Registry data with every entry's data, followed by Update Tags. Vanilla sends this when
     /// the client's known-packs answer differs from the offer (modded or non-vanilla clients).
     pub registries_with_data: Vec<Bytes>,
+    /// The server resource pack push, sent after the registries when a pack is configured
+    /// (`resource-pack`); configuration then waits for a terminal answer before the spawn
+    /// preparation, as vanilla's resource pack task does.
+    pub resource_pack_push: Option<Bytes>,
+    /// Whether declining the configured pack disconnects the client
+    /// (`require-resource-pack`); meaningless without a push.
+    pub resource_pack_required: bool,
     /// Finish configuration.
     pub finish: Bytes,
 }
@@ -497,6 +504,34 @@ pub trait ChunkGenerator: Send + Sync {
             template, pos, rotation, mirror, integrity, seed, strict, level,
         );
         PlaceOutcome::Failed
+    }
+
+    /// A structure block's load: places the template decoded from its file NBT
+    /// (`placeStructure`), with the codes of [`Self::place_template`] and the entity
+    /// switch. The default places nothing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's placeStructure"
+    )]
+    fn place_structure_template(
+        &self,
+        _template_nbt: &plank_nbt::Compound,
+        _pos: BlockPos,
+        _rotation: u8,
+        _mirror: u8,
+        _ignore_entities: bool,
+        _integrity: f32,
+        _seed: i64,
+        _strict: bool,
+        _level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        PlaceOutcome::Failed
+    }
+
+    /// The size of the game's own template `id`, or `None` when the jar has no such
+    /// template. The default knows none.
+    fn jar_template_size(&self, _id: &str) -> Option<(i32, i32, i32)> {
+        None
     }
 }
 

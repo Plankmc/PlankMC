@@ -28,6 +28,7 @@ plank-mojang.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 anyhow.workspace = true
 clap.workspace = true
+flate2.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true

@@ -42,7 +42,7 @@ use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, TextComponent, Vec3};
 
 use crate::game::ServerState;
-use crate::game::commands::arguments::world::{CommandWorld, PLAYER_EYE_HEIGHT};
+use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{
     BlockPosArgument, Coordinates, EntityAnchorArgument, EntityArgument, EntitySelector,
     RotationArgument, Vec3Argument, wrap_degrees,
@@ -469,25 +469,13 @@ fn anchor_id(anchor: Anchor) -> VarInt {
     })
 }
 
-/// The anchor's height above the feet of a standing player.
-fn anchor_height(anchor: Anchor) -> f64 {
+/// The anchor's height above the feet of an entity whose eyes are `eye_height` up
+/// (`getEyeHeight` for its pose, baby state and scale).
+fn anchor_height(anchor: Anchor, eye_height: f64) -> f64 {
     match anchor {
         Anchor::Feet => 0.0,
-        Anchor::Eyes => PLAYER_EYE_HEIGHT,
+        Anchor::Eyes => eye_height,
     }
-}
-
-/// The anchor's height above the feet of an entity whose eyes are `eye_height` up.
-fn entity_anchor_height(anchor: Anchor, eye_height: f32) -> f64 {
-    match anchor {
-        Anchor::Feet => 0.0,
-        Anchor::Eyes => f64::from(eye_height),
-    }
-}
-
-/// The eye height of the type with registry id `type_id`.
-fn eye_height(type_id: i32) -> f32 {
-    plank_game::entity::types::info(type_id).map_or(0.0, |info| info.eye_height)
 }
 
 impl ServerState {
@@ -527,6 +515,9 @@ impl ServerState {
             Some(before),
             &mut self.players,
         );
+        // `ChunkMap.move(player)`: the teleport re-tests every tracked entity's viewers
+        // at once, not at the next tracker pass.
+        self.refresh_store_viewers_after_move();
     }
 
     /// Teleports the store's entity `id` for a command (`Entity.teleportTo` in the same
@@ -613,12 +604,18 @@ impl ServerState {
         let Some(target) = self.look_target(look_at) else {
             return;
         };
+        let eye_height = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map_or(0.0, plank_game::entity::mob::eye_height_of);
         let Some(Entity { base, kind }) = self.block_changes.context.entities.get_mut(id) else {
             return;
         };
         let eye = Vec3::new(
             base.pos.x,
-            base.pos.y + entity_anchor_height(from, eye_height(base.type_id)),
+            base.pos.y + anchor_height(from, f64::from(eye_height)),
             base.pos.z,
         );
         let (yaw, pitch) = look_angles(eye, target);
@@ -643,15 +640,21 @@ impl ServerState {
                 facing: Facing::Player(other),
                 anchor,
             } => {
-                let pos = self.players.get(&other)?.pos();
-                Some(Vec3::new(pos.x, pos.y + anchor_height(anchor), pos.z))
+                let player = self.players.get(&other)?;
+                let pos = player.pos();
+                let height = anchor_height(anchor, player.eye_height());
+                Some(Vec3::new(pos.x, pos.y + height, pos.z))
             }
             LookAt::Entity {
                 facing: Facing::Entity(other),
                 anchor,
             } => {
-                let base = &self.block_changes.context.entities.get(other)?.base;
-                let height = entity_anchor_height(anchor, eye_height(base.type_id));
+                let entity = self.block_changes.context.entities.get(other)?;
+                let base = &entity.base;
+                let height = anchor_height(
+                    anchor,
+                    f64::from(plank_game::entity::mob::eye_height_of(entity)),
+                );
                 Some(Vec3::new(base.pos.x, base.pos.y + height, base.pos.z))
             }
         }
@@ -679,10 +682,14 @@ impl ServerState {
                 })
             }
         };
+        let eye_height = self
+            .players
+            .get(&connection)
+            .map_or(0.0, crate::game::player::Player::eye_height);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        player.turn_towards(anchor_height(from), target);
+        player.turn_towards(anchor_height(from, eye_height), target);
         player.send(&PlayerLookAt {
             from_anchor: anchor_id(from),
             x: target.x,

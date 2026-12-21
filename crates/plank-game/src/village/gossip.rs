@@ -210,8 +210,10 @@ impl EntityGossips {
         self.values[kind.index()] = Some(value);
     }
 
-    fn remove(&mut self, kind: GossipType) {
+    /// Drops one kind from the record; true when the record holds nothing afterwards.
+    fn remove(&mut self, kind: GossipType) -> bool {
         self.values[kind.index()] = None;
+        self.is_empty()
     }
 
     fn is_empty(&self) -> bool {
@@ -254,8 +256,10 @@ impl EntityGossips {
     }
 
     /// `Map.merge` with `GossipContainer.mergeValuesForAddition` followed by
-    /// `makeSureValueIsntTooLowOrTooHigh`.
-    fn merge_add(&mut self, kind: GossipType, amount: i32) {
+    /// `makeSureValueIsntTooLowOrTooHigh`. True when the record holds nothing
+    /// afterwards: the merged value fell below the discard threshold and no other
+    /// kind is stored.
+    fn merge_add(&mut self, kind: GossipType, amount: i32) -> bool {
         let value = match self.get(kind) {
             Some(old) => {
                 let sum = old.wrapping_add(amount);
@@ -272,7 +276,9 @@ impl EntityGossips {
             self.put(kind, kind.maximum());
         }
         if self.get_or_zero(kind) < GossipContainer::DISCARD_THRESHOLD {
-            self.remove(kind);
+            self.remove(kind)
+        } else {
+            false
         }
     }
 
@@ -493,18 +499,18 @@ impl GossipContainer {
         Self::default()
     }
 
-    /// `add`: adds a signed amount with the type's cap, then discards values below the
-    /// threshold. The subject is created even when the result is discarded, as vanilla does.
-    pub fn add(&mut self, target: u128, kind: GossipType, amount: i32) {
-        let empty = {
-            let gossips = self
+    /// `GossipContainer.add`: adds `change` under the type's cap, then discards a result
+    /// below the threshold. The subject's record is fetched or created before the merge,
+    /// even when the merged result is discarded.
+    pub fn add(&mut self, subject: u128, gossip_type: GossipType, change: i32) {
+        let drained = {
+            let record = self
                 .subjects
-                .get_or_insert_with(target, EntityGossips::default);
-            gossips.merge_add(kind, amount);
-            gossips.is_empty()
+                .get_or_insert_with(subject, EntityGossips::default);
+            record.merge_add(gossip_type, change)
         };
-        if empty {
-            self.subjects.remove(&target);
+        if drained {
+            self.subjects.remove(&subject);
         }
     }
 
@@ -513,26 +519,21 @@ impl GossipContainer {
         self.add(target, kind, amount.wrapping_neg());
     }
 
-    /// `remove(target, type)`: drops one entry and the subject when it becomes empty.
-    pub fn remove_type(&mut self, target: u128, kind: GossipType) {
-        let empty = match self.subjects.get_mut(&target) {
-            Some(gossips) => {
-                gossips.remove(kind);
-                gossips.is_empty()
-            }
+    /// `GossipContainer.remove(target, type)`: drops one entry from the subject's
+    /// record, and the subject itself when that was its last entry.
+    pub fn remove_type(&mut self, subject: u128, kind: GossipType) {
+        let emptied = match self.subjects.get_mut(&subject) {
+            Some(record) => record.remove(kind),
             None => false,
         };
-        if empty {
-            self.subjects.remove(&target);
+        if emptied {
+            self.subjects.remove(&subject);
         }
     }
 
     /// `remove(type)`: drops that type from every subject.
     pub fn remove_all(&mut self, kind: GossipType) {
-        self.subjects.retain_mut(|_, gossips| {
-            gossips.remove(kind);
-            !gossips.is_empty()
-        });
+        self.subjects.retain_mut(|_, gossips| !gossips.remove(kind));
     }
 
     /// `clear`: drops every subject's gossip, keeping the table length as Java's `clear`
@@ -657,26 +658,29 @@ impl GossipContainer {
         results
     }
 
-    /// `transferFrom`: samples from `source`, reduces each selected value by its transfer
-    /// decay and merges it by maximum. Returns the number of selected entries, including the
-    /// ones whose decayed value is discarded (vanilla's `newGossips.size()`).
+    /// `GossipContainer.transferFrom`: samples from `source`, reduces each selected value
+    /// by its transfer decay and merges it by maximum. Returns the number of selected
+    /// entries, including the ones whose decayed value is discarded.
     pub fn transfer_from(
         &mut self,
         source: &Self,
         random: &mut JavaRandom,
-        max_count: i32,
+        topic_limit: i32,
     ) -> usize {
-        let selected = source.select_gossips_for_transfer(random, max_count);
-        for entry in &selected {
-            let value = entry.value.wrapping_sub(entry.kind.transfer_decay());
-            if value >= Self::DISCARD_THRESHOLD {
-                let gossips = self
+        // Selection, with all of its draws, finishes before anything is merged, and
+        // entries are then merged in selection order.
+        let chosen = source.select_gossips_for_transfer(random, topic_limit);
+        let selected_count = chosen.len();
+        for incoming in &chosen {
+            let decayed = incoming.value.wrapping_sub(incoming.kind.transfer_decay());
+            if decayed >= Self::DISCARD_THRESHOLD {
+                let record = self
                     .subjects
-                    .get_or_insert_with(entry.target, EntityGossips::default);
-                gossips.merge_max(entry.kind, value);
+                    .get_or_insert_with(incoming.target, EntityGossips::default);
+                record.merge_max(incoming.kind, decayed);
             }
         }
-        selected.len()
+        selected_count
     }
 
     /// `Villager#gossip`'s container part: exchanges gossip with `target` when both parties

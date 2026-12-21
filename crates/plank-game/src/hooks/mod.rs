@@ -599,6 +599,151 @@ pub enum SpawnReason {
     Triggered,
     /// `STRUCTURE` (a nether portal's zombified piglin).
     Structure,
+    /// `NETHER_PORTAL` (a nether portal's zombified piglin; Paper's spawn-event name for the
+    /// portal's `STRUCTURE` finalize reason).
+    NetherPortal,
+    /// `ENCHANTMENT` (the `summon_entity` enchantment effect).
+    Enchantment,
+    /// `CURED` (a villager cured of zombification).
+    Cured,
+    /// `OCELOT_BABY` (an ocelot's baby).
+    OcelotBaby,
+    /// `TRAP` (a skeleton-horse trap).
+    Trap,
+    /// `SHOULDER_ENTITY` (a parrot climbing on a shoulder).
+    ShoulderEntity,
+    /// `SHEARED` (a mooshroom's red cow).
+    Sheared,
+    /// `BEEHIVE` (a bee leaving a hive).
+    Beehive,
+    /// `METAMORPHOSIS` (a tadpole becoming a frog).
+    Metamorphosis,
+    /// `DUPLICATION` (an allay duplicating itself).
+    Duplication,
+    /// `OMINOUS_ITEM_SPAWNER` (an ominous item spawner's projectile mob).
+    OminousItemSpawner,
+    /// `REANIMATE` (a copper golem statue turning back).
+    Reanimate,
+    /// `REHYDRATION` (a husk rehydrated out of water).
+    Rehydration,
+    /// `CUSTOM` (spawned by a plugin).
+    Custom,
+}
+
+impl SpawnReason {
+    /// The name Paper writes for this reason (`Paper.SpawnReason`, the Bukkit enum name).
+    /// A village-summoned golem's finalize reason is `MOB_SUMMONED`, whose spawn-event name
+    /// is `VILLAGE_DEFENSE`.
+    pub const fn paper_name(self) -> &'static str {
+        match self {
+            Self::Natural => "NATURAL",
+            Self::ChunkGen => "CHUNK_GEN",
+            Self::Spawner => "SPAWNER",
+            Self::SpawnerEgg => "SPAWNER_EGG",
+            Self::DispenseEgg => "DISPENSE_EGG",
+            Self::Egg => "EGG",
+            Self::Breeding => "BREEDING",
+            Self::Reinforcements => "REINFORCEMENTS",
+            Self::Mount => "MOUNT",
+            Self::Drowned => "DROWNED",
+            Self::Frozen => "FROZEN",
+            Self::Command => "COMMAND",
+            Self::Default => "DEFAULT",
+            Self::TrialSpawner => "TRIAL_SPAWNER",
+            Self::SlimeSplit => "SLIME_SPLIT",
+            Self::Explosion => "EXPLOSION",
+            Self::Bucket => "BUCKET",
+            Self::Lightning => "LIGHTNING",
+            Self::Patrol => "PATROL",
+            Self::Jockey => "JOCKEY",
+            Self::SilverfishBlock => "SILVERFISH_BLOCK",
+            Self::EnderPearl => "ENDER_PEARL",
+            Self::Spell => "SPELL",
+            Self::PotionEffect => "POTION_EFFECT",
+            Self::PiglinZombified => "PIGLIN_ZOMBIFIED",
+            Self::Infection => "INFECTION",
+            Self::Raid => "RAID",
+            Self::VillageInvasion => "VILLAGE_INVASION",
+            Self::MobSummoned => "VILLAGE_DEFENSE",
+            Self::BuildIronGolem => "BUILD_IRONGOLEM",
+            Self::BuildSnowman => "BUILD_SNOWMAN",
+            Self::BuildCopperGolem => "BUILD_COPPERGOLEM",
+            Self::BuildWither => "BUILD_WITHER",
+            Self::Triggered => "TRIGGERED",
+            Self::Structure => "STRUCTURE",
+            Self::NetherPortal => "NETHER_PORTAL",
+            Self::Enchantment => "ENCHANTMENT",
+            Self::Cured => "CURED",
+            Self::OcelotBaby => "OCELOT_BABY",
+            Self::Trap => "TRAP",
+            Self::ShoulderEntity => "SHOULDER_ENTITY",
+            Self::Sheared => "SHEARED",
+            Self::Beehive => "BEEHIVE",
+            Self::Metamorphosis => "METAMORPHOSIS",
+            Self::Duplication => "DUPLICATION",
+            Self::OminousItemSpawner => "OMINOUS_ITEM_SPAWNER",
+            Self::Reanimate => "REANIMATE",
+            Self::Rehydration => "REHYDRATION",
+            Self::Custom => "CUSTOM",
+        }
+    }
+
+    /// The reason named `name` in a saved `Paper.SpawnReason`, `None` for a name Paper's
+    /// enum does not have (its load logs the bad name and falls back to the load default).
+    pub fn from_paper_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "NATURAL" => Self::Natural,
+            "CHUNK_GEN" => Self::ChunkGen,
+            "SPAWNER" => Self::Spawner,
+            "SPAWNER_EGG" => Self::SpawnerEgg,
+            "DISPENSE_EGG" => Self::DispenseEgg,
+            "EGG" => Self::Egg,
+            "BREEDING" => Self::Breeding,
+            "REINFORCEMENTS" => Self::Reinforcements,
+            "MOUNT" => Self::Mount,
+            "DROWNED" => Self::Drowned,
+            "FROZEN" => Self::Frozen,
+            "COMMAND" => Self::Command,
+            "DEFAULT" => Self::Default,
+            "TRIAL_SPAWNER" => Self::TrialSpawner,
+            "SLIME_SPLIT" => Self::SlimeSplit,
+            "EXPLOSION" => Self::Explosion,
+            "BUCKET" => Self::Bucket,
+            "LIGHTNING" => Self::Lightning,
+            "PATROL" => Self::Patrol,
+            "JOCKEY" => Self::Jockey,
+            "SILVERFISH_BLOCK" => Self::SilverfishBlock,
+            "ENDER_PEARL" => Self::EnderPearl,
+            "SPELL" => Self::Spell,
+            "POTION_EFFECT" => Self::PotionEffect,
+            "PIGLIN_ZOMBIFIED" => Self::PiglinZombified,
+            "INFECTION" => Self::Infection,
+            "RAID" => Self::Raid,
+            "VILLAGE_INVASION" => Self::VillageInvasion,
+            "VILLAGE_DEFENSE" => Self::MobSummoned,
+            "BUILD_IRONGOLEM" => Self::BuildIronGolem,
+            "BUILD_SNOWMAN" => Self::BuildSnowman,
+            "BUILD_COPPERGOLEM" => Self::BuildCopperGolem,
+            "BUILD_WITHER" => Self::BuildWither,
+            "TRIGGERED" => Self::Triggered,
+            "STRUCTURE" => Self::Structure,
+            "NETHER_PORTAL" => Self::NetherPortal,
+            "ENCHANTMENT" => Self::Enchantment,
+            "CURED" => Self::Cured,
+            "OCELOT_BABY" => Self::OcelotBaby,
+            "TRAP" => Self::Trap,
+            "SHOULDER_ENTITY" => Self::ShoulderEntity,
+            "SHEARED" => Self::Sheared,
+            "BEEHIVE" => Self::Beehive,
+            "METAMORPHOSIS" => Self::Metamorphosis,
+            "DUPLICATION" => Self::Duplication,
+            "OMINOUS_ITEM_SPAWNER" => Self::OminousItemSpawner,
+            "REANIMATE" => Self::Reanimate,
+            "REHYDRATION" => Self::Rehydration,
+            "CUSTOM" => Self::Custom,
+            _ => return None,
+        })
+    }
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.

@@ -224,15 +224,26 @@ pub(crate) fn java_socket_address(address: SocketAddr) -> String {
 
 /// Paper's spawn line: `Steve[/127.0.0.1:54321] logged in with entity id 1 at
 /// ([minecraft:overworld]0.5, -60.0, 0.5)`. A client without a socket address (in-memory
-/// tests) is shown as `local`.
+/// tests) is shown as `local`; with `log-ips` off a present address shows as `IP hidden`,
+/// as vanilla's loggable address does.
 pub(crate) fn spawn_log_line(
     name: &str,
     address: Option<SocketAddr>,
     entity_id: i32,
     dimension: &str,
     pos: Vec3,
+    log_ips: bool,
 ) -> String {
-    let address = address.map_or_else(|| "local".to_owned(), java_socket_address);
+    let address = address.map_or_else(
+        || "local".to_owned(),
+        |address| {
+            if log_ips {
+                java_socket_address(address)
+            } else {
+                "IP hidden".to_owned()
+            }
+        },
+    );
     format!(
         "{name}[{address}] logged in with entity id {entity_id} at ([{dimension}]{}, {}, {})",
         java_double(pos.x),
@@ -424,8 +435,14 @@ pub(crate) fn broadcast_latency(players: &mut FxHashMap<ConnectionId, Player>) {
 }
 
 /// `UPDATE_HAT` (action byte 0x80) to everyone after a client information packet toggled the
-/// player's hat layer (vanilla `handleClientInformation`).
-pub(crate) fn broadcast_hat(players: &mut FxHashMap<ConnectionId, Player>, changed: ConnectionId) {
+/// player's hat layer (vanilla `handleClientInformation`'s `broadcastAll`): every player of
+/// every level, the ones set aside while the sender's level is worked on included
+/// (tracking review 7).
+pub(crate) fn broadcast_hat(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    away: &mut FxHashMap<ConnectionId, Player>,
+    changed: ConnectionId,
+) {
     let Some(entry) = players.get(&changed).map(Player::info_entry) else {
         return;
     };
@@ -435,7 +452,7 @@ pub(crate) fn broadcast_hat(players: &mut FxHashMap<ConnectionId, Player>, chang
     }) else {
         return;
     };
-    for player in players.values_mut() {
+    for player in players.values_mut().chain(away.values_mut()) {
         player.send_bytes(&packet);
     }
 }
@@ -908,10 +925,29 @@ mod tests {
                 Some(address),
                 123,
                 "minecraft:overworld",
-                Vec3::new(0.5, 64.0, 0.5)
+                Vec3::new(0.5, 64.0, 0.5),
+                true
             ),
             "Steve[/127.0.0.1:54321] logged in with entity id 123 at \
              ([minecraft:overworld]0.5, 64.0, 0.5)"
+        );
+        // `log-ips=false`: vanilla's loggable address is "IP hidden" (a missing address
+        // still prints "local").
+        assert_eq!(
+            spawn_log_line(
+                "Steve",
+                Some(address),
+                123,
+                "minecraft:overworld",
+                Vec3::new(0.5, 64.0, 0.5),
+                false
+            ),
+            "Steve[IP hidden] logged in with entity id 123 at \
+             ([minecraft:overworld]0.5, 64.0, 0.5)"
+        );
+        assert_eq!(
+            spawn_log_line("Steve", None, 123, "minecraft:overworld", Vec3::ZERO, false),
+            "Steve[local] logged in with entity id 123 at ([minecraft:overworld]0.0, 0.0, 0.0)"
         );
     }
 

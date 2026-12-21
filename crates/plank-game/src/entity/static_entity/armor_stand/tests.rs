@@ -4,7 +4,7 @@
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
-use super::apply_dimensions;
+use super::{apply_dimensions, eye_height};
 use crate::entity::EntityBase;
 use crate::entity::static_entity::{StaticEntity, decode};
 
@@ -71,4 +71,26 @@ fn the_box_is_the_default_dimensions_times_the_scale_attribute() {
     let (width, height) = scaled(&[scale(0.0)]);
     assert_eq!(width, 0.5 * 0.0625);
     assert_eq!(height, 1.975 * 0.0625);
+}
+
+/// The stand's eye height follows the same dimensions: the type's 1.7775, a small
+/// stand's 0.9875, a marker's fixed 0, each (but the marker's) times the scale.
+#[test]
+fn the_eye_height_is_the_default_dimensions_eye_times_the_scale() {
+    let type_id = type_of("minecraft:armor_stand");
+    assert_eq!(eye_height(&stand(&[]), type_id), 1.7775);
+    assert_eq!(eye_height(&stand(&[scale(2.0)]), type_id), 1.7775 * 2.0);
+    assert_eq!(
+        eye_height(&stand(&[("Small", Tag::Byte(1))]), type_id),
+        0.9875
+    );
+    assert_eq!(
+        eye_height(&stand(&[("Small", Tag::Byte(1)), scale(2.0)]), type_id),
+        0.9875 * 2.0
+    );
+    assert_eq!(
+        eye_height(&stand(&[("Marker", Tag::Byte(1)), scale(2.0)]), type_id),
+        0.0,
+        "a marker's fixed dimensions ignore the scale"
+    );
 }

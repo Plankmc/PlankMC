@@ -24,6 +24,7 @@ struct Ctx<'a> {
     abilities: Abilities,
     events: LivingEvents,
     spectator: bool,
+    known_movement: Vec3,
 }
 
 impl LivingCtx for Ctx<'_> {
@@ -51,6 +52,10 @@ impl LivingCtx for Ctx<'_> {
     fn events(&mut self) -> &mut LivingEvents {
         &mut self.events
     }
+
+    fn known_movement(&self) -> Vec3 {
+        self.known_movement
+    }
 }
 
 struct Rig {
@@ -60,6 +65,7 @@ struct Rig {
     equipment: Vec<ItemStack>,
     abilities: Abilities,
     input: TickInput,
+    known_movement: Vec3,
 }
 
 impl Rig {
@@ -73,6 +79,7 @@ impl Rig {
             equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
             abilities: Abilities::default(),
             input: TickInput::standing(feet),
+            known_movement: Vec3::ZERO,
         }
     }
 
@@ -86,6 +93,7 @@ impl Rig {
             abilities: self.abilities,
             events: LivingEvents::new(),
             spectator: self.input.game_mode == GameMode::Spectator,
+            known_movement: self.known_movement,
         };
         let report = player_tick(&mut self.state, &mut self.body, &mut ctx, &self.input);
         (report, ctx.events.take())
@@ -123,6 +131,23 @@ fn stack(name: &str) -> ItemStack {
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 
+/// `LivingEntity.baseTick`: `lastHurtByMob` is forgotten 100 ticks after its stamp
+/// (still there at exactly 100).
+#[test]
+fn last_hurt_by_mob_expires_after_100_ticks() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    rig.state.last_hurt_by_mob = Some((EntityRef::Player(ID), 0));
+    rig.world.set_game_time(100);
+    rig.tick();
+    assert!(
+        rig.state.last_hurt_by_mob.is_some(),
+        "100 ticks: still remembered"
+    );
+    rig.world.set_game_time(101);
+    rig.tick();
+    assert_eq!(rig.state.last_hurt_by_mob, None);
+}
+
 #[test]
 fn living_tick_order() {
     let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
@@ -146,6 +171,7 @@ fn living_tick_order() {
             TickStep::HurtTime,
             TickStep::Effects,
             TickStep::UseItem,
+            TickStep::EquipmentChanges,
             TickStep::CombatRecheck,
             TickStep::PeacefulRegeneration,
             TickStep::FallResets,
@@ -479,12 +505,40 @@ fn fall_damage_per_s13() {
     assert_eq!(fall_sound(5), "minecraft:entity.player.big_fall");
 }
 
+/// The fall distance accumulates each downward delta as a float in 26.3 but as the double
+/// itself in 26.4: twenty 0.1-block steps sum to slightly more than 2.0 through the float
+/// cast and to 2.0 (within double addition error) without it.
+#[test]
+fn fall_distance_accumulation_precision_by_version() {
+    use plank_data::GameVersion;
+
+    for (version, over_two) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+        plank_data::game_data::with_version(version, || {
+            let mut distance = 0.0;
+            for _ in 0..20 {
+                let FallCheck::Falling(next) = check_fall(distance, -0.1, false, false, false, 1.0)
+                else {
+                    panic!("no landing in the air");
+                };
+                distance = next;
+            }
+            assert_eq!(
+                distance > 2.000_000_02,
+                over_two,
+                "{version:?}: distance {distance}"
+            );
+            assert!(distance < 2.000_000_1, "{version:?}: distance {distance}");
+        });
+    }
+}
+
 #[test]
 fn fall_on_multipliers() {
     let at = |distance: f64, multiplier: f32| FallDamage {
         distance,
         multiplier,
         kind: "minecraft:fall",
+        called: true,
     };
     // Hay and honey: × 0.2 damage (10 → 1, 23.5 → 4).
     assert_eq!(fall_damage(&at(10.0, 0.2), 3.0, 1.0), 1);
@@ -536,6 +590,12 @@ fn movement_exhaustion_per_move() {
         ..sprint
     };
     assert_eq!(super::movement_exhaustion(delta, flying), 0.0);
+    // On a climbable the ground branch never runs: no sprint exhaustion.
+    let climbable = MoveKind {
+        climbable: true,
+        ..sprint
+    };
+    assert_eq!(super::movement_exhaustion(delta, climbable), 0.0);
     assert_eq!(jump_exhaustion(false), 0.05);
     assert_eq!(jump_exhaustion(true), 0.2);
 }
@@ -722,6 +782,7 @@ fn mv_b2_a_player_fall_with_may_fly_does_nothing() {
         },
         events: LivingEvents::new(),
         spectator: false,
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(
@@ -749,6 +810,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         abilities: Abilities::default(),
         events: LivingEvents::new(),
         spectator: false,
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(9.0);
     assert_eq!(cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0).0, 6);
@@ -770,6 +832,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
         abilities: Abilities::default(),
         events: LivingEvents::new(),
         spectator: false,
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(1.9);
     let _ = cause_player_fall(&mut state, &mut ctx, &mut fall, 0.0);
@@ -797,6 +860,7 @@ fn mv_b2_a_refused_player_fall_hurt_plays_no_fall_sounds() {
             abilities: Abilities::default(),
             events: LivingEvents::new(),
             spectator: false,
+            known_movement: Vec3::ZERO,
         };
         let mut fall = FallDamage::plain(10.0);
         assert_eq!(
@@ -832,6 +896,7 @@ fn mv_b2_player_fall_sounds_come_after_the_hurt() {
         abilities: Abilities::default(),
         events: LivingEvents::new(),
         spectator: false,
+        known_movement: Vec3::ZERO,
     };
     let mut fall = FallDamage::plain(10.0);
     assert_eq!(
@@ -905,6 +970,7 @@ fn fire_melts_frozen_players_only_in_26_4() {
                 abilities: rig.abilities,
                 events: LivingEvents::new(),
                 spectator: rig.input.game_mode == GameMode::Spectator,
+                known_movement: Vec3::ZERO,
             };
             super::tick_freezing(
                 &mut rig.state,
@@ -922,4 +988,263 @@ fn fire_melts_frozen_players_only_in_26_4() {
             assert_eq!(rig.state.ticks_frozen, expected, "{version:?}");
         });
     }
+}
+
+/// The movement statistic of an accepted move follows `checkMovementStatistics`'s order and
+/// its centimetre rounding.
+#[test]
+fn movement_statistics_follow_the_official_order() {
+    use crate::award::stat;
+
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    let kind = MoveKind {
+        swimming: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(3.0, 4.0, 0.0), kind),
+        Some((stat::SWIM_ONE_CM, 500))
+    );
+    // Nothing for a still player or a passenger.
+    assert_eq!(movement_stat(Vec3::ZERO, kind), None);
+    assert_eq!(
+        movement_stat(
+            at(3.0, 4.0, 0.0),
+            MoveKind {
+                passenger: true,
+                ..kind
+            }
+        ),
+        None
+    );
+    // Under water counts the whole move, on water only the lateral part.
+    let under = MoveKind {
+        eyes_in_water: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(3.0, 4.0, 0.0), under),
+        Some((stat::WALK_UNDER_WATER_ONE_CM, 500))
+    );
+    let on_water = MoveKind {
+        in_water: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(3.0, 4.0, 0.0), on_water),
+        Some((stat::WALK_ON_WATER_ONE_CM, 300))
+    );
+    // Climbing counts only upwards, in the vertical distance.
+    let climb = MoveKind {
+        on_climbable: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(0.0, 0.5, 0.0), climb),
+        Some((stat::CLIMB_ONE_CM, 50))
+    );
+    assert_eq!(movement_stat(at(0.0, -0.5, 0.0), climb), None);
+    // On the ground: sprinting, crouching, walking; nothing under a centimetre.
+    let ground = MoveKind {
+        on_ground: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        movement_stat(at(0.5, 0.0, 0.0), ground),
+        Some((stat::WALK_ONE_CM, 50))
+    );
+    assert_eq!(
+        movement_stat(
+            at(0.5, 0.0, 0.0),
+            MoveKind {
+                sprinting: true,
+                ..ground
+            }
+        ),
+        Some((stat::SPRINT_ONE_CM, 50))
+    );
+    assert_eq!(
+        movement_stat(
+            at(0.5, 0.0, 0.0),
+            MoveKind {
+                crouching: true,
+                ..ground
+            }
+        ),
+        Some((stat::CROUCH_ONE_CM, 50))
+    );
+    assert_eq!(movement_stat(at(0.004, 0.0, 0.0), ground), None);
+    // Gliding counts the whole move; airborne otherwise only above 25 cm.
+    let air = MoveKind::default();
+    assert_eq!(
+        movement_stat(
+            at(3.0, 4.0, 0.0),
+            MoveKind {
+                fall_flying: true,
+                ..air
+            }
+        ),
+        Some((stat::AVIATE_ONE_CM, 500))
+    );
+    assert_eq!(
+        movement_stat(at(0.26, 0.0, 0.0), air),
+        Some((stat::FLY_ONE_CM, 26))
+    );
+    assert_eq!(movement_stat(at(0.25, 0.0, 0.0), air), None);
+}
+
+/// The riding statistic names the vehicle kind.
+#[test]
+fn riding_statistics_name_the_vehicle() {
+    use crate::award::stat;
+
+    let at = Vec3::new(1.0, 0.0, 0.0);
+    assert_eq!(
+        riding_stat("minecraft:oak_chest_boat", at),
+        Some((stat::BOAT_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:bamboo_raft", at),
+        Some((stat::BOAT_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:chest_minecart", at),
+        Some((stat::MINECART_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:pig", at),
+        Some((stat::PIG_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:donkey", at),
+        Some((stat::HORSE_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:strider", at),
+        Some((stat::STRIDER_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:happy_ghast", at),
+        Some((stat::HAPPY_GHAST_ONE_CM, 100))
+    );
+    assert_eq!(
+        riding_stat("minecraft:nautilus", at),
+        Some((stat::NAUTILUS_ONE_CM, 100))
+    );
+    assert_eq!(riding_stat("minecraft:armor_stand", at), None);
+    assert_eq!(riding_stat("minecraft:pig", Vec3::ZERO), None);
+}
+
+/// Soul Speed's location modifiers follow the boots, not the block: equipping the boots
+/// while standing still on soul sand activates them at once (`collectEquipmentChanges`
+/// runs the new slot's location effects), and taking them off removes them even though
+/// the player never leaves the block.
+#[test]
+fn soul_speed_modifier_follows_equipping_and_removing_the_boots() {
+    let feet = Vec3::new(0.5, 1.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:soul_sand"));
+    let has = |rig: &Rig| {
+        rig.state.attributes.has_modifier(
+            "minecraft:movement_speed",
+            "minecraft:enchantment.soul_speed/feet",
+        )
+    };
+    // Bare feet: a tick to settle in the block.
+    rig.tick();
+    assert!(!has(&rig));
+    // Boots on, same block: the modifier is active after the tick.
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let feet_index = EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == EquipmentSlot::Feet)
+        .unwrap();
+    rig.equipment[feet_index] = boots;
+    rig.tick();
+    assert!(has(&rig), "equipping activates Soul Speed at once");
+    assert!(rig.state.attributes.has_modifier(
+        "minecraft:movement_efficiency",
+        "minecraft:enchantment.soul_speed/feet"
+    ));
+    // Boots off, same block: both modifiers leave with the item.
+    rig.equipment[feet_index] = ItemStack::EMPTY;
+    rig.tick();
+    assert!(!has(&rig), "removing the boots deactivates Soul Speed");
+    assert!(!rig.state.attributes.has_modifier(
+        "minecraft:movement_efficiency",
+        "minecraft:enchantment.soul_speed/feet"
+    ));
+}
+
+/// Soul Speed's tick particles for a player: the facts carry the player's known
+/// movement (the last accepted move's delta), so a moving player in Soul Speed boots
+/// on soul sand sheds a soul particle every fifth tick, as a mob does.
+#[test]
+fn soul_speed_player_sheds_particles_while_moving() {
+    let feet = Vec3::new(0.5, 1.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:soul_sand"));
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let feet_index = EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == EquipmentSlot::Feet)
+        .unwrap();
+    rig.equipment[feet_index] = boots;
+    rig.known_movement = Vec3::new(0.2, 0.0, 0.0);
+    rig.world.context().events.drain().for_each(drop);
+    for _ in 0..10 {
+        rig.tick();
+    }
+    let soul = crate::world::events::Particle::Simple(
+        plank_items::registry::id_of("minecraft:particle_type", "minecraft:soul").unwrap(),
+    );
+    let bursts = rig
+        .world
+        .context()
+        .events
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::world::events::WorldEvent::Particles {
+                    particle,
+                    count: 0,
+                    ..
+                } if *particle == soul
+            )
+        })
+        .count();
+    assert_eq!(bursts, 2, "one soul burst every fifth tick while moving");
+
+    // Standing still (no known movement): no particles.
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:soul_sand"));
+    rig.equipment[feet_index] =
+        crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    rig.world.context().events.drain().for_each(drop);
+    for _ in 0..10 {
+        rig.tick();
+    }
+    let bursts = rig
+        .world
+        .context()
+        .events
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::world::events::WorldEvent::Particles {
+                    particle,
+                    count: 0,
+                    ..
+                } if *particle == soul
+            )
+        })
+        .count();
+    assert_eq!(bursts, 0, "a standing player sheds no soul particles");
 }

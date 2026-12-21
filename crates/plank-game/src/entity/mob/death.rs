@@ -160,7 +160,9 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     {
         let volume = super::living::mob_sound_volume(cx.mob(), facts.type_id);
         cx.sound(sound, volume, pitch);
-        // The second sound belongs to the death sound (Paper's `playDeathSound`).
+        // The second sound belongs to the death sound (Paper's `playDeathSound`): both
+        // sit inside the not-silent death-sound block (on 26.4 the death sound's own
+        // silent check and the secondary's silent check give the same pair).
         if !cx.base().silent
             && let Some(sound) = secondary_hurt_sound(source)
         {
@@ -208,12 +210,18 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
         let source_entity_type = source
             .causing
             .and_then(|entity| entity_type_name(world.as_dyn(), entity));
+        let victim_uuid = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or(0, |entity| entity.base.uuid);
         world
             .context()
             .events
             .entities
             .push(EntityEvent::PlayerKilledEntity {
                 player,
+                victim_uuid,
                 entity_type: entity_type.to_owned(),
                 victim_pos: pos,
                 source: source.clone(),

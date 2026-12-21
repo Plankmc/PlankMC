@@ -397,19 +397,20 @@ fn no_such_element(id: String, registry: &str) -> CommandSyntaxError {
 // The live level
 // =============================================================================================
 
-/// The live level a `/place` writes through: the loaded chunks of the current level, the
-/// level random, and the entities the world-generation code spawns.
-struct CommandLevel<'a> {
+/// The live level a `/place` (and a structure block load) writes through: the loaded
+/// chunks of the current level, the level random, and the entities the world-generation
+/// code spawns.
+pub(crate) struct CommandLevel<'a> {
     world: LevelBlocks<'a>,
-    random: plank_game::loot::random::LegacyRandom,
-    entities: Vec<Compound>,
+    pub(crate) random: plank_game::loot::random::LegacyRandom,
+    pub(crate) entities: Vec<Compound>,
     seed: i64,
     zoom_seed: i64,
     sea_level: i32,
 }
 
 impl<'a> CommandLevel<'a> {
-    fn new(state: &'a mut ServerState) -> Self {
+    pub(crate) fn new(state: &'a mut ServerState) -> Self {
         let random = state.block_changes.context.random.clone();
         let zoom_seed = state.block_changes.context.environment.biome_zoom_seed;
         let sea_level = state.block_changes.context.environment.sea_level;
@@ -494,7 +495,7 @@ impl PlaceLevel for CommandLevel<'_> {
 }
 
 /// Spawns the entities world generation asked for (after the level borrow ended).
-fn spawn_entities(state: &mut ServerState, entities: Vec<Compound>) {
+pub(crate) fn spawn_entities(state: &mut ServerState, entities: Vec<Compound>) {
     for nbt in entities {
         let Some(type_name) = nbt.string("id").map(str::to_owned) else {
             continue;

@@ -250,6 +250,7 @@ fn breaking_a_full_bee_nest_awards_its_trigger() {
                 entity_data: plank_nbt::Compound::new(),
                 ticks_in_hive: 0,
                 min_ticks_in_hive: 0,
+                exit_tick_counter: 0,
             })
             .collect();
     }
@@ -779,6 +780,18 @@ fn game_master_blocks_need_creative_op_level_2() {
     d.op_level = 2;
     let out = s.act(&d, DigAction::Start);
     assert!(out.broke);
+    // Paper's extra command-block right (creative with its OP-default permission) breaks
+    // command blocks at level 1, but the other game-master blocks still need level 2.
+    let mut s = Session::new("minecraft:command_block");
+    let mut d = digger(GameMode::Creative, &hand);
+    d.op_level = 1;
+    assert!(s.act(&d, DigAction::Start).broke);
+    let mut s = Session::new("minecraft:structure_block");
+    let mut d = digger(GameMode::Creative, &hand);
+    d.op_level = 1;
+    let out = s.act(&d, DigAction::Start);
+    assert!(!out.broke);
+    assert_eq!(out.replies, [DigReply::BlockUpdate(POS)]);
 }
 
 #[test]
@@ -1015,5 +1028,78 @@ mod hooks {
         let events = events(&mut s.world);
         assert_eq!(level_events(&events), [(2001, Some(ID))]);
         assert!(spawned(&events).is_empty());
+    }
+}
+
+/// `Block.playerDestroy` awards `mined` only outside creative and with the correct tool;
+/// `ItemStack.mineBlock` counts a tool's use (never in creative, where drops are prevented).
+#[test]
+fn mined_statistic_needs_the_correct_tool_and_no_creative() {
+    use crate::award::RecordingAwards;
+
+    let cases = [
+        // (mode, tool, block, mined, used)
+        (
+            GameMode::Survival,
+            Some("minecraft:diamond_pickaxe"),
+            "minecraft:stone",
+            1,
+            1,
+        ),
+        (
+            GameMode::Survival,
+            Some("minecraft:diamond_shovel"),
+            "minecraft:stone",
+            0,
+            1,
+        ),
+        (GameMode::Survival, None, "minecraft:dirt", 1, 0),
+        (
+            GameMode::Creative,
+            Some("minecraft:diamond_pickaxe"),
+            "minecraft:stone",
+            0,
+            0,
+        ),
+    ];
+    for (mode, tool, block, mined, used) in cases {
+        let mut world = world_with(block);
+        let recording = RecordingAwards::default();
+        world.context().award = Box::new(recording.clone());
+        let hand = tool.map_or(ItemStack::EMPTY, stack);
+        let d = digger(mode, &hand);
+        let mut random = DropRandom::new(1, 1);
+        let mut out = DigOutcome::default();
+        assert!(destroy_block(&mut world, &mut random, &d, POS, &mut out));
+        assert_eq!(world.state(POS), 0, "{block} removed");
+        let log: Vec<String> = recording.log.lock().unwrap().clone();
+        let mined_lines: Vec<&String> = log.iter().filter(|l| l.contains(":Mined:")).collect();
+        assert_eq!(
+            mined_lines.len(),
+            mined,
+            "{block} mined ({mode:?}, {tool:?}): {log:?}"
+        );
+        if mined > 0 {
+            assert_eq!(
+                mined_lines[0],
+                &format!("award:{ID}:Mined:{block}:1"),
+                "{block} ({mode:?})"
+            );
+        }
+        let used_lines: Vec<&String> = log.iter().filter(|l| l.contains(":Used:")).collect();
+        assert_eq!(
+            used_lines.len(),
+            used,
+            "{block} used ({mode:?}, {tool:?}): {log:?}"
+        );
+        if let Some(tool) = tool {
+            assert_eq!(
+                used_lines.first().copied(),
+                (used > 0)
+                    .then(|| format!("award:{ID}:Used:{tool}:1"))
+                    .as_ref(),
+                "{tool} ({mode:?})"
+            );
+        }
     }
 }

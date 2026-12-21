@@ -1144,7 +1144,6 @@ impl Finalize<'_, '_> {
     /// a hit, the spawn equipment provider enchants it (`enchantItemFromProvider`), whose
     /// selection draws from the same entity random right there.
     pub(crate) fn enchantment_rolls(&mut self) {
-        let multiplier = self.difficulty.special_multiplier();
         let rolls = [
             (EquipmentSlot::Mainhand, 0.25),
             (EquipmentSlot::Feet, 0.5),
@@ -1153,19 +1152,27 @@ impl Finalize<'_, '_> {
             (EquipmentSlot::Head, 0.5),
         ];
         for (slot, chance) in rolls {
-            if self.mob.mob.equipment.get(slot).is_empty() {
-                continue;
-            }
-            if self.l().next_float() < chance * multiplier {
-                let mut stack = self.mob.mob.equipment.get(slot).clone();
-                crate::enchant::provider::apply_with_difficulty(
-                    &mut stack,
-                    "minecraft:mob_spawn_equipment",
-                    self.l(),
-                    multiplier,
-                );
-                self.mob.mob.equipment.set(slot, stack);
-            }
+            self.enchant_spawned_equipment(slot, chance);
+        }
+    }
+
+    /// `Mob.enchantSpawnedEquipment(slot, chance, …)`: a non-empty stack rolls
+    /// `nextFloat < chance × multiplier` and, on a hit, the spawn equipment provider
+    /// enchants it, drawing from the same level random right there.
+    pub(crate) fn enchant_spawned_equipment(&mut self, slot: EquipmentSlot, chance: f32) {
+        if self.mob.mob.equipment.get(slot).is_empty() {
+            return;
+        }
+        let multiplier = self.difficulty.special_multiplier();
+        if self.l().next_float() < chance * multiplier {
+            let mut stack = self.mob.mob.equipment.get(slot).clone();
+            crate::enchant::provider::apply_with_difficulty(
+                &mut stack,
+                "minecraft:mob_spawn_equipment",
+                self.l(),
+                multiplier,
+            );
+            self.mob.mob.equipment.set(slot, stack);
         }
     }
 
@@ -1400,10 +1407,13 @@ pub enum SoundKind {
 /// M11b (design D11): a mob already discarded (its jockey chicken was cancelled) is not added
 /// and asks nothing; a cancel also discards its stored vehicle and passengers (Paper), so no
 /// half of a jockey stays.
-pub fn add_mob(world: &mut dyn BlockWorld, entity: Entity, reason: SpawnReason) -> Option<i32> {
+pub fn add_mob(world: &mut dyn BlockWorld, mut entity: Entity, reason: SpawnReason) -> Option<i32> {
     if entity.base.removal.is_some() {
         return None;
     }
+    // Paper's `addFreshEntityWithPassengers(entity, reason)` stamps the spawn reason on
+    // the entity (saved as `Paper.SpawnReason`); the caps read it back.
+    entity.base.spawn_reason = Some(reason);
     let context = world.context_ref();
     let type_name = crate::entity::types::type_name(entity.base.type_id).unwrap_or("");
     let decision = context.hooks.ask(|hooks| {

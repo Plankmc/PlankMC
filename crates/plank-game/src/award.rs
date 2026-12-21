@@ -307,6 +307,94 @@ pub mod stat {
     pub const TARGET_HIT: &str = "minecraft:target_hit";
     /// `Stats.ENCHANT_ITEM`.
     pub const ENCHANT_ITEM: &str = "minecraft:enchant_item";
+    /// `Stats.WALK_ONE_CM`.
+    pub const WALK_ONE_CM: &str = "minecraft:walk_one_cm";
+    /// `Stats.SPRINT_ONE_CM`.
+    pub const SPRINT_ONE_CM: &str = "minecraft:sprint_one_cm";
+    /// `Stats.CROUCH_ONE_CM`.
+    pub const CROUCH_ONE_CM: &str = "minecraft:crouch_one_cm";
+    /// `Stats.SWIM_ONE_CM`.
+    pub const SWIM_ONE_CM: &str = "minecraft:swim_one_cm";
+    /// `Stats.CLIMB_ONE_CM`.
+    pub const CLIMB_ONE_CM: &str = "minecraft:climb_one_cm";
+    /// `Stats.FLY_ONE_CM`.
+    pub const FLY_ONE_CM: &str = "minecraft:fly_one_cm";
+    /// `Stats.WALK_ON_WATER_ONE_CM`.
+    pub const WALK_ON_WATER_ONE_CM: &str = "minecraft:walk_on_water_one_cm";
+    /// `Stats.WALK_UNDER_WATER_ONE_CM`.
+    pub const WALK_UNDER_WATER_ONE_CM: &str = "minecraft:walk_under_water_one_cm";
+    /// `Stats.AVIATE_ONE_CM`.
+    pub const AVIATE_ONE_CM: &str = "minecraft:aviate_one_cm";
+    /// `Stats.MINECART_ONE_CM`.
+    pub const MINECART_ONE_CM: &str = "minecraft:minecart_one_cm";
+    /// `Stats.BOAT_ONE_CM`.
+    pub const BOAT_ONE_CM: &str = "minecraft:boat_one_cm";
+    /// `Stats.PIG_ONE_CM`.
+    pub const PIG_ONE_CM: &str = "minecraft:pig_one_cm";
+    /// `Stats.HORSE_ONE_CM`.
+    pub const HORSE_ONE_CM: &str = "minecraft:horse_one_cm";
+    /// `Stats.STRIDER_ONE_CM`.
+    pub const STRIDER_ONE_CM: &str = "minecraft:strider_one_cm";
+    /// `Stats.HAPPY_GHAST_ONE_CM`.
+    pub const HAPPY_GHAST_ONE_CM: &str = "minecraft:happy_ghast_one_cm";
+    /// `Stats.NAUTILUS_ONE_CM`.
+    pub const NAUTILUS_ONE_CM: &str = "minecraft:nautilus_one_cm";
+    /// `Stats.SNEAK_TIME` (`Stats.CROUCH_TIME`).
+    pub const SNEAK_TIME: &str = "minecraft:sneak_time";
+    /// `Stats.OPEN_CHEST`.
+    pub const OPEN_CHEST: &str = "minecraft:open_chest";
+    /// `Stats.OPEN_BARREL`.
+    pub const OPEN_BARREL: &str = "minecraft:open_barrel";
+    /// `Stats.OPEN_SHULKER_BOX`.
+    pub const OPEN_SHULKER_BOX: &str = "minecraft:open_shulker_box";
+    /// `Stats.OPEN_ENDERCHEST`.
+    pub const OPEN_ENDERCHEST: &str = "minecraft:open_enderchest";
+    /// `Stats.INSPECT_DISPENSER`.
+    pub const INSPECT_DISPENSER: &str = "minecraft:inspect_dispenser";
+    /// `Stats.INSPECT_DROPPER`.
+    pub const INSPECT_DROPPER: &str = "minecraft:inspect_dropper";
+    /// `Stats.INSPECT_HOPPER`.
+    pub const INSPECT_HOPPER: &str = "minecraft:inspect_hopper";
+    /// `Stats.INTERACT_WITH_ANVIL`.
+    pub const INTERACT_WITH_ANVIL: &str = "minecraft:interact_with_anvil";
+    /// `Stats.INTERACT_WITH_BEACON`.
+    pub const INTERACT_WITH_BEACON: &str = "minecraft:interact_with_beacon";
+    /// `Stats.INTERACT_WITH_BLAST_FURNACE`.
+    pub const INTERACT_WITH_BLAST_FURNACE: &str = "minecraft:interact_with_blast_furnace";
+    /// `Stats.INTERACT_WITH_BREWINGSTAND`.
+    pub const INTERACT_WITH_BREWINGSTAND: &str = "minecraft:interact_with_brewingstand";
+    /// `Stats.INTERACT_WITH_CAMPFIRE`.
+    pub const INTERACT_WITH_CAMPFIRE: &str = "minecraft:interact_with_campfire";
+    /// `Stats.INTERACT_WITH_CARTOGRAPHY_TABLE`.
+    pub const INTERACT_WITH_CARTOGRAPHY_TABLE: &str = "minecraft:interact_with_cartography_table";
+    /// `Stats.INTERACT_WITH_CRAFTING_TABLE`.
+    pub const INTERACT_WITH_CRAFTING_TABLE: &str = "minecraft:interact_with_crafting_table";
+    /// `Stats.INTERACT_WITH_FURNACE`.
+    pub const INTERACT_WITH_FURNACE: &str = "minecraft:interact_with_furnace";
+    /// `Stats.INTERACT_WITH_GRINDSTONE`.
+    pub const INTERACT_WITH_GRINDSTONE: &str = "minecraft:interact_with_grindstone";
+    /// `Stats.INTERACT_WITH_LECTERN`.
+    pub const INTERACT_WITH_LECTERN: &str = "minecraft:interact_with_lectern";
+    /// `Stats.INTERACT_WITH_LOOM`.
+    pub const INTERACT_WITH_LOOM: &str = "minecraft:interact_with_loom";
+    /// `Stats.INTERACT_WITH_SMITHING_TABLE`.
+    pub const INTERACT_WITH_SMITHING_TABLE: &str = "minecraft:interact_with_smithing_table";
+    /// `Stats.INTERACT_WITH_SMOKER`.
+    pub const INTERACT_WITH_SMOKER: &str = "minecraft:interact_with_smoker";
+    /// `Stats.INTERACT_WITH_STONECUTTER`.
+    pub const INTERACT_WITH_STONECUTTER: &str = "minecraft:interact_with_stonecutter";
+    /// `Stats.PLAY_NOTEBLOCK`.
+    pub const PLAY_NOTEBLOCK: &str = "minecraft:play_noteblock";
+    /// `Stats.TUNE_NOTEBLOCK`.
+    pub const TUNE_NOTEBLOCK: &str = "minecraft:tune_noteblock";
+    /// `Stats.POT_FLOWER`.
+    pub const POT_FLOWER: &str = "minecraft:pot_flower";
+    /// `Stats.TRIGGER_TRAPPED_CHEST`.
+    pub const TRIGGER_TRAPPED_CHEST: &str = "minecraft:trigger_trapped_chest";
+    /// `Stats.PLAY_RECORD`.
+    pub const PLAY_RECORD: &str = "minecraft:play_record";
+    /// `Stats.BELL_RING`.
+    pub const BELL_RING: &str = "minecraft:bell_ring";
 }
 
 /// Advancement criteria trigger ids (`CriteriaTriggers.*`) the rules fire.

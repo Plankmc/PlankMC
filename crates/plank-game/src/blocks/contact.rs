@@ -399,9 +399,11 @@ pub fn fall_on(
     };
     match name(state) {
         "minecraft:hay_block" => scaled(0.2),
+        // `SlimeBlock.fallOn` (26.3 and 26.4 alike): only a non-sneaking entity is
+        // asked for `causeFallDamage(distance, 0)`; sneaking calls nothing at all.
         "minecraft:slime_block" => {
             if body_of(world, entity).is_some_and(|b| b.sneaking) {
-                base_fall(state, fall_distance)
+                FallDamage::not_called(fall_distance)
             } else {
                 scaled(0.0)
             }
@@ -425,7 +427,8 @@ pub fn fall_on(
                 };
                 play_sound(world, &body, sound, 1.0, 1.0);
             }
-            scaled(0.0)
+            // `PowderSnowBlock.fallOn` plays its landing sound and calls nothing.
+            FallDamage::not_called(fall_distance)
         }
         // RS (M10 D40): trampling, then the base fall.
         "minecraft:farmland" => {
@@ -444,6 +447,7 @@ pub fn fall_on(
                 distance: fall_distance + 2.5,
                 multiplier: 2.0,
                 kind: "minecraft:stalagmite",
+                called: true,
             }
         }
         _ => base_fall(state, fall_distance),

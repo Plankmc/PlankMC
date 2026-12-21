@@ -395,6 +395,24 @@ impl super::d1::Hooks for Hooks {
         ai_step(cx);
     }
 
+    fn post_tick(&self, cx: &mut MobCtx<'_>) {
+        post_tick(cx);
+    }
+
+    fn after_hurt(
+        &self,
+        cx: &mut MobCtx<'_>,
+        _source: &crate::living::damage::DamageSource,
+        outcome: &crate::living::damage::HurtOutcome,
+    ) {
+        // `Bee.hurtServer`: `beePollinateGoal.stopPollinating()` — Paper's form
+        // stops only when the hurt landed, so the goal's `stop` (nectar past 400
+        // successful ticks, the 200-tick locate wait) runs next tick.
+        if outcome.hurt {
+            set_bee_fields(cx, |data| data.pollinating = false);
+        }
+    }
+
     fn sounds(&self, mob: &Mob, _type_id: i32) -> MobSoundSet {
         sounds(mob)
     }
@@ -810,6 +828,45 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     ease_bee_countdowns(cx, &state);
     refresh_rolling_flag(cx, &state);
     drop_hive_when_due(cx, &state);
+}
+
+/// `Bee.tick`'s falling-nectar particles, after the living tick: a nectar bee that
+/// grew fewer than ten crops draws one of its own floats; under 0.05 it sheds one
+/// or two drips, each placed by two level-random doubles around the bee's middle.
+pub fn post_tick(cx: &mut MobCtx<'_>) {
+    use crate::loot::random::RandomSource;
+    use crate::world::events::{Particle, WorldEvent};
+
+    let Some(state) = bee_data(cx) else {
+        return;
+    };
+    if !state.has_nectar || state.crops_grown_since_pollination >= MAX_CROPS_GROWABLE {
+        return;
+    }
+    if cx.e().next_float() >= 0.05 {
+        return;
+    }
+    let particle = Particle::Simple(
+        plank_data::registry::static_registry("minecraft:particle_type")
+            .and_then(|registry| registry.id_of("minecraft:falling_nectar"))
+            .unwrap_or(0),
+    );
+    let pos = cx.base().pos;
+    let y = pos.y + f64::from(cx.base().height) * 0.5;
+    for _ in 0..=cx.e().next_int(2) {
+        let dx = cx.world.context().random.next_double();
+        let dz = cx.world.context().random.next_double();
+        let at = [(pos.x - 0.3) + dx * 0.6, y, (pos.z - 0.3) + dz * 0.6];
+        cx.world.context().events.push(WorldEvent::Particles {
+            particle,
+            override_limiter: false,
+            always_show: false,
+            pos: at,
+            dist: [0.0; 3],
+            max_speed: [0.0; 3],
+            count: 1,
+        });
+    }
 }
 
 /// Ease the stay-out and both locate countdowns by one tick, never below zero,

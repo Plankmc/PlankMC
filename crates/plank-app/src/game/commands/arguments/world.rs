@@ -2,10 +2,22 @@
 //! random source), so that selectors, coordinates and selector parts of messages and
 //! components can be resolved without borrowing the whole game state.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::text::TextComponent;
 use plank_types::{GameMode, Identifier, Vec3};
 use uuid::Uuid;
+
+/// One advancement's progress as a selector sees it: whether it is done, and its done
+/// criteria.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvancementProgressView {
+    /// Whether the whole advancement is done.
+    pub done: bool,
+    /// The criteria that are done.
+    pub done_criteria: BTreeSet<String>,
+}
 
 use super::selector::Aabb;
 
@@ -46,6 +58,14 @@ pub struct PlayerView {
     pub eye_height: f64,
     /// Bounding box height (1.8 standing); the box is 0.6 wide.
     pub height: f64,
+    /// The scoreboard team name (`""` when teamless), for the `team=` selector option.
+    pub team_name: String,
+    /// The player's scores by objective (only the objectives holding one), for `scores=`.
+    pub scores: BTreeMap<String, i32>,
+    /// Advancement progress by id (only advancements with progress), for `advancements=`.
+    pub advancements: BTreeMap<Identifier, AdvancementProgressView>,
+    /// The player's saved NBT without the id (with `SelectedItem`), for `nbt=`.
+    pub nbt: Option<plank_nbt::Compound>,
 }
 
 impl PlayerView {
@@ -66,6 +86,10 @@ impl PlayerView {
             tags: Vec::new(),
             eye_height: PLAYER_EYE_HEIGHT,
             height: PLAYER_HEIGHT,
+            team_name: String::new(),
+            scores: BTreeMap::new(),
+            advancements: BTreeMap::new(),
+            nbt: None,
         }
     }
 
@@ -113,6 +137,41 @@ pub trait CommandWorld {
     /// The online players in join order (vanilla's player list order).
     fn players(&self) -> Vec<PlayerView>;
 
+    /// The non-player entities of the level being worked on, in entity id order (the stored
+    /// entities selectors and score holders resolve against; empty where a command world has
+    /// none). `StateWorld` reads the current level only; callers that need every level pass
+    /// `ServerState::command_entities` instead.
+    fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {
+        Vec::new()
+    }
+
+    /// Every tracked score holder (`Scoreboard.getTrackedPlayers`): the names with a score
+    /// somewhere, for the `*` wildcard of `score_holder`.
+    fn tracked_holders(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The formatted score of `holder` in `objective` (`ReadOnlyScoreInfo.formatValue` with
+    /// the objective's number format as the default), for `score` text components; `None`
+    /// when the objective or the score is missing.
+    fn formatted_score(&self, objective: &str, holder: &str) -> Option<TextComponent> {
+        let _ = (objective, holder);
+        None
+    }
+
+    /// A command storage's compound by id, for `nbt` text components (`None` reads empty).
+    fn storage_data(&self, id: &Identifier) -> Option<plank_nbt::Compound> {
+        let _ = id;
+        None
+    }
+
+    /// A block entity's saved compound at `pos`, for `nbt` text components with a block
+    /// source (`None` reads empty).
+    fn block_data(&self, pos: plank_types::BlockPos) -> Option<plank_nbt::Compound> {
+        let _ = pos;
+        None
+    }
+
     /// A uniformly random index below `bound` (`bound > 0`), for `@r` and `sort=random`
     /// (implementations may keep their generator in a `Cell`).
     fn random_below(&self, bound: usize) -> usize;
@@ -158,6 +217,17 @@ pub trait CommandWorld {
 pub struct TestWorld {
     /// The online players in join order.
     pub players: Vec<PlayerView>,
+    /// The non-player entities.
+    pub entities: Vec<crate::game::entities::EntityTargetView>,
+    /// The tracked score holders.
+    pub tracked: Vec<String>,
+    /// Formatted scores by (objective, holder), for `score` text components.
+    pub formatted_scores: BTreeMap<(String, String), TextComponent>,
+    /// Command storage compounds by id, for `nbt` text components.
+    pub storage_data: BTreeMap<String, plank_nbt::Compound>,
+    /// Block entity compounds by absolute position, for `nbt` text components with a
+    /// block source.
+    pub block_data: BTreeMap<(i32, i32, i32), plank_nbt::Compound>,
     /// Extra levels besides the overworld.
     pub extra_levels: Vec<(Identifier, LevelId)>,
     /// State of the random source (a linear congruential generator).
@@ -179,6 +249,28 @@ impl TestWorld {
 impl CommandWorld for TestWorld {
     fn players(&self) -> Vec<PlayerView> {
         self.players.clone()
+    }
+
+    fn entities(&self) -> Vec<crate::game::entities::EntityTargetView> {
+        self.entities.clone()
+    }
+
+    fn tracked_holders(&self) -> Vec<String> {
+        self.tracked.clone()
+    }
+
+    fn formatted_score(&self, objective: &str, holder: &str) -> Option<TextComponent> {
+        self.formatted_scores
+            .get(&(objective.to_owned(), holder.to_owned()))
+            .cloned()
+    }
+
+    fn storage_data(&self, id: &Identifier) -> Option<plank_nbt::Compound> {
+        self.storage_data.get(&id.to_string()).cloned()
+    }
+
+    fn block_data(&self, pos: plank_types::BlockPos) -> Option<plank_nbt::Compound> {
+        self.block_data.get(&(pos.x, pos.y, pos.z)).cloned()
     }
 
     fn random_below(&self, bound: usize) -> usize {

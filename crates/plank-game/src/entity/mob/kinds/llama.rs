@@ -482,7 +482,8 @@ pub fn interact_with(
     hand: Hand,
     can_ride: bool,
 ) -> InteractionResult {
-    if cx.base().vehicle.is_some() {
+    // `AbstractChestedHorse.mobInteract` tests `isVehicle` (carrying a rider).
+    if !cx.base().passenger_ids.is_empty() {
         return InteractionResult::Pass;
     }
     let baby = cx.mob().is_baby();
@@ -498,8 +499,20 @@ pub fn interact_with(
         && let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
     {
-        // A foal holding a golden dandelion passes to the `Animal` super (the age lock).
-        if baby && item.name() == "minecraft:golden_dandelion" {
+        // A foal whose player holds a golden dandelion in either hand passes to the
+        // `Animal` super (`player.isHolding`, not just the used hand).
+        let holding_golden = cx
+            .world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player)
+            .is_some_and(|facts| {
+                facts
+                    .hands
+                    .iter()
+                    .any(|held| held.name() == "minecraft:golden_dandelion")
+            });
+        if baby && holding_golden {
             return InteractionResult::Pass;
         }
         if is_food(item) {
@@ -667,12 +680,13 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
         used = true;
     }
     let current = abstract_horse::with_horse(cx.mob(), |horse| horse.temper).unwrap_or(0);
+    let max_temper = abstract_horse::max_temper(cx.mob());
     if temper > 0
         && (used || !tamed)
-        && current < abstract_horse::MAX_TEMPER
+        && current < max_temper
         && let Some(horse) = horse_of_mut(cx.mob_mut())
     {
-        horse.modify_temper(temper);
+        horse.modify_temper_capped(temper, max_temper);
         used = true;
     }
     if used {
@@ -854,8 +868,9 @@ fn spawn_spit(cx: &mut MobCtx<'_>, start: Vec3, owner: u128, direction: Vec3) ->
     ))
 }
 
-/// `Llama.getBreedOffspring`: a plain llama child, the mixed attributes, the
-/// strength `nextInt(max(parents)) + 1` (a 3 % bonus point) and one parent's variant.
+/// `Llama.getBreedOffspring`: the initiating parent's kind of child (a trader llama
+/// for a trader parent), the mixed attributes, the strength
+/// `nextInt(max(parents)) + 1` (a 3 % bonus point) and one parent's variant.
 pub fn get_breed_offspring(
     cx: &mut MobCtx<'_>,
     partner: i32,
@@ -877,8 +892,14 @@ pub fn get_breed_offspring(
         return BreedOffspring::Generic;
     };
     let pos = cx.base().pos;
-    // `makeNewLlama` always creates a plain llama, trader parents included.
-    let child_type = crate::entity::types::type_id("minecraft:llama");
+    // `makeNewLlama` of the initiating parent: a trader llama makes a trader llama
+    // (marked persistent below), a plain llama a plain llama.
+    let trader_parent = matches!(cx.mob().species, Species::TraderLlama(_));
+    let child_type = crate::entity::types::type_id(if trader_parent {
+        "minecraft:trader_llama"
+    } else {
+        "minecraft:llama"
+    });
     let Some(child_type) = child_type else {
         return BreedOffspring::Generic;
     };
@@ -935,6 +956,9 @@ pub fn get_breed_offspring(
     // `makeNewLlama`: the child, after every parent draw.
     let mut child = super::super::spawn::create(cx.world, child_type, pos);
     if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
+        if trader_parent {
+            child_mob.mob.persistence_required = true;
+        }
         for (name, value) in mixed {
             child_mob.living.attributes.set_base(name, value);
         }

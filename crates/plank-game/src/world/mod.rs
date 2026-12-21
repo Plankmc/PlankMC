@@ -189,9 +189,17 @@ pub struct WorldContext {
     /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
     /// by the application for one use, `None` otherwise.
     pub eater: Option<crate::blocks::cake::Eater>,
+    /// The plain-text name of the player placing a block in progress, as a structure block
+    /// reads it for its `author` (`StructureBlock.setPlacedBy`'s `createdBy`): lent by the
+    /// application for one use, `None` otherwise.
+    pub placer_name: Option<String>,
     /// The crossbow's charging sound flags (M10b B34, X1 S10): fields of vanilla's shared
     /// `CrossbowItem` instance, so one pair per server, not per player.
     pub crossbow_sounds: CrossbowSoundFlags,
+    /// The 26.3 optional dispense behaviours' success flags (the brush's and the TNT
+    /// behaviour's shared instances): a failed brush or refused TNT turns its flag off
+    /// and nothing in those behaviours turns the brush's back on.
+    pub optional_success: OptionalSuccessFlags,
     /// The world-generation features gameplay places (M12: trees, huge mushrooms and fungi,
     /// bone meal vegetation): [`features::NoFeatures`] until the application installs the
     /// adapter.
@@ -334,6 +342,26 @@ pub enum EndFightEvent {
     },
 }
 
+/// The 26.3 `OptionalDispenseItemBehavior.success` fields of the two behaviours that
+/// never set it back to true on their quiet paths (the brush, and TNT eaten by a sulfur
+/// cube): both start true (the field's initial value) and live for the whole server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionalSuccessFlags {
+    /// The brush behaviour's flag: cleared by every failed brush, never restored.
+    pub brush: bool,
+    /// The TNT behaviour's flag: cleared by a refused priming, restored by a spawn.
+    pub tnt: bool,
+}
+
+impl Default for OptionalSuccessFlags {
+    fn default() -> Self {
+        Self {
+            brush: true,
+            tnt: true,
+        }
+    }
+}
+
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
 /// server (X1 S10: two players charging at once hear one start and one middle sound in total).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -391,7 +419,9 @@ impl WorldContext {
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,
+            placer_name: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
+            optional_success: OptionalSuccessFlags::default(),
             features: std::sync::Arc::new(features::NoFeatures),
             gateway_cooldowns: std::collections::HashMap::new(),
             beacon_beams: std::collections::HashMap::new(),
@@ -522,6 +552,14 @@ pub struct Rules {
     pub spawn_wardens: bool,
     /// `show_advancement_messages` (default on): completing an advancement is announced in chat.
     pub show_advancement_messages: bool,
+    /// Paper's `entities.behavior.cooldown-failed-beehive-releases` (default on): a hive
+    /// occupant whose release failed waits half its minimum again before trying to
+    /// leave. Not a game rule (the official game-rule table has no such entry); the
+    /// level setting carries Paper's default until a configuration surface exposes it.
+    pub cooldown_failed_beehive_releases: bool,
+    /// `send_command_feedback` (default on): a command block placed without block-entity
+    /// data takes it as its `TrackOutput` (`CommandBlock.setPlacedBy`).
+    pub send_command_feedback: bool,
     /// `global_sound_events` (default on): a global level event reaches every player
     /// (`ServerLevel.globalLevelEvent`).
     pub global_sound_events: bool,
@@ -568,6 +606,8 @@ impl Default for Rules {
             raids: true,
             spawn_wardens: true,
             show_advancement_messages: true,
+            cooldown_failed_beehive_releases: true,
+            send_command_feedback: true,
             global_sound_events: true,
         }
     }
@@ -769,6 +809,8 @@ pub struct PlayerFacts {
     /// `minecraft:explosion_knockback_resistance` (Blast Protection; an explosion's
     /// push scales by `1 −` it).
     pub explosion_knockback_resistance: f64,
+    /// `minecraft:block_interaction_range` (the brush's view ray reads it).
+    pub block_interaction_range: f64,
 }
 
 impl PlayerFacts {
@@ -810,6 +852,7 @@ impl PlayerFacts {
             spawn_protection: None,
             knockback_resistance: 0.0,
             explosion_knockback_resistance: 0.0,
+            block_interaction_range: 4.5,
         }
     }
 }

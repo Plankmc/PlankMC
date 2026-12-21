@@ -1,12 +1,14 @@
 //! `component` and `style` (vanilla's `ComponentArgument`, `StyleArgument`): SNBT (JSON is a
-//! subset of it) decoded with the text component codec, and resolution of `selector` contents
-//! against the source (`ComponentUtils.resolve`).
+//! subset of it) decoded with the text component codec, and resolution against the source
+//! (`ComponentUtils.resolve`): `selector`, `score` and `nbt` contents read the world view
+//! (entities, formatted scores, entity/storage NBT); `keybind` and `object` contents pass
+//! through for the client.
 //!
 //! Differences from vanilla, until Plank's text model grows:
 //!
-//! * `keybind` and `object` contents are rejected (`argument.component.invalid`).
-//! * `score` and `nbt` contents parse and resolve to empty text (no scoreboard or data
-//!   sources yet).
+//! * `nbt` contents with a `block` source resolve to empty text (the command world cannot
+//!   read block entities without the mutable level view).
+//! * `object` player contents are not validated against a profile service.
 //! * `selector` contents inside a `show_text` hover are rejected.
 //! * Codec failure messages (the argument of `argument.component.invalid`) are Plank's own
 //!   wording.
@@ -16,16 +18,48 @@ use plank_brigadier::{
     Suggestions, SuggestionsBuilder,
 };
 use plank_nbt::{Compound, Tag};
-use plank_types::text::{Content, NamedColor, Style, TextColor, TextComponent};
+use plank_types::text::{
+    Content, DataSource, NamedColor, NbtContent, ObjectContent, ObjectInfo, Style, TextColor,
+    TextComponent,
+};
+use plank_types::{Identifier, Vec3};
 
+use super::coordinates::Coordinates;
+use super::nbt_path::NbtPath;
 use super::selector::{EntitySelector, EntitySelectorParser, join_components, snbt_error};
 use super::suggest::suggest_strings;
 use super::world::CommandWorld;
 use super::{command_error, text_arg};
 use crate::game::commands::CommandSource;
+use crate::game::entities::SelectorTarget;
 
 /// Vanilla's default resolution depth limit; deeper parts are copied unresolved.
 const RESOLVE_DEPTH_LIMIT: usize = 100;
+
+/// The name of `score` contents: a plain holder name, or a selector (`@s` and friends).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScoreName {
+    /// A plain holder name.
+    Plain(String),
+    /// A selector as written.
+    Selector {
+        /// The selector as written.
+        pattern: String,
+        /// The parsed selector.
+        selector: Box<EntitySelector>,
+    },
+}
+
+/// The data source of `nbt` contents.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NbtSource {
+    /// `entity`: the entities a selector finds (pattern as written, and parsed).
+    Entity(String, EntitySelector),
+    /// `block`: block coordinates as written, and parsed.
+    Block(String, Coordinates),
+    /// `storage`: a command storage id.
+    Storage(Identifier),
+}
 
 /// The content of a [`ParsedComponent`].
 #[derive(Debug, Clone, PartialEq)]
@@ -50,8 +84,35 @@ pub enum ParsedContent {
         /// The separator between names (grey `, ` by default).
         separator: Option<Box<ParsedComponent>>,
     },
-    /// A content Plank cannot resolve yet (`score`, `nbt`): resolves to empty text.
-    Unresolved(&'static str),
+    /// A keybind name (the client translates it).
+    Keybind(String),
+    /// A score lookup (`ScoreContents`).
+    Score {
+        /// The holder name or selector.
+        name: ScoreName,
+        /// The objective name.
+        objective: String,
+    },
+    /// An NBT lookup (`NbtContents`).
+    Nbt {
+        /// The parsed path.
+        path: NbtPath,
+        /// Whether each value is parsed as a component.
+        interpret: bool,
+        /// Whether values render without styling.
+        plain: bool,
+        /// The separator between values (`, ` unstyled by default).
+        separator: Option<Box<ParsedComponent>>,
+        /// Where the data comes from.
+        source: NbtSource,
+    },
+    /// An object (sprite or player head) for the client to draw.
+    Object {
+        /// What is drawn.
+        info: ObjectInfo,
+        /// Text shown by clients that cannot draw it.
+        fallback: Option<Box<ParsedComponent>>,
+    },
 }
 
 /// A text component as parsed from a `component` argument, before resolution.
@@ -98,7 +159,37 @@ impl ParsedComponent {
                 fallback: fallback.clone(),
             },
             ParsedContent::Selector { pattern, .. } => Content::Text(pattern.clone()),
-            ParsedContent::Unresolved(_) => Content::Text(String::new()),
+            ParsedContent::Keybind(key) => Content::Keybind(key.clone()),
+            ParsedContent::Score { name, objective } => Content::Score {
+                name: match name {
+                    ScoreName::Plain(name) => name.clone(),
+                    ScoreName::Selector { pattern, .. } => pattern.clone(),
+                },
+                objective: objective.clone(),
+            },
+            ParsedContent::Nbt {
+                path,
+                interpret,
+                plain,
+                separator,
+                source,
+            } => Content::Nbt(Box::new(NbtContent {
+                path: path.as_str().to_owned(),
+                interpret: *interpret,
+                plain: *plain,
+                separator: separator
+                    .as_ref()
+                    .map(|separator| Box::new(separator.raw())),
+                source: match source {
+                    NbtSource::Entity(pattern, _) => DataSource::Entity(pattern.clone()),
+                    NbtSource::Block(text, _) => DataSource::Block(text.clone()),
+                    NbtSource::Storage(id) => DataSource::Storage(id.clone()),
+                },
+            })),
+            ParsedContent::Object { info, fallback } => Content::Object(Box::new(ObjectContent {
+                info: info.clone(),
+                fallback: fallback.as_ref().map(|fallback| Box::new(fallback.raw())),
+            })),
         };
         TextComponent {
             content,
@@ -155,13 +246,53 @@ impl ParsedComponent {
                     None => TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)),
                 };
                 let names = selector
-                    .find_entities(source, world)?
-                    .into_iter()
-                    .map(|player| player.display_name)
+                    .find_targets(source, world, &world.entities())?
+                    .iter()
+                    .map(|target| match target {
+                        SelectorTarget::Player(player) => player.display_name.clone(),
+                        SelectorTarget::Entity(entity) => entity.display_name.clone(),
+                    })
                     .collect();
                 join_components(names, &separator)
             }
-            ParsedContent::Unresolved(_) => TextComponent::text(""),
+            ParsedContent::Keybind(key) => TextComponent {
+                content: Content::Keybind(key.clone()),
+                ..TextComponent::default()
+            },
+            ParsedContent::Score { name, objective } => {
+                resolve_score(name, objective, source, world)?
+            }
+            ParsedContent::Nbt {
+                path,
+                interpret,
+                plain,
+                separator,
+                source: data_source,
+            } => resolve_nbt(
+                path,
+                *interpret,
+                *plain,
+                separator.as_deref(),
+                data_source,
+                source,
+                world,
+                depth,
+            )?,
+            ParsedContent::Object { info, fallback } => {
+                let fallback = match fallback {
+                    Some(fallback) => {
+                        Some(Box::new(fallback.resolve_at(source, world, depth + 1)?))
+                    }
+                    None => None,
+                };
+                TextComponent {
+                    content: Content::Object(Box::new(ObjectContent {
+                        info: info.clone(),
+                        fallback,
+                    })),
+                    ..TextComponent::default()
+                }
+            }
         };
         for child in &self.extra {
             result
@@ -176,6 +307,94 @@ impl ParsedComponent {
     pub fn decode(tag: &Tag) -> Result<Self, String> {
         decode(tag, 0)
     }
+}
+
+/// The scoreboard name of a selector target (a profile name, or an entity's UUID string).
+fn holder_name(target: &SelectorTarget) -> String {
+    match target {
+        SelectorTarget::Player(player) => player.name.clone(),
+        SelectorTarget::Entity(entity) => entity.uuid.to_string(),
+    }
+}
+
+/// Resolves `score` contents (`ScoreContents.resolve`): a selector matching more than one
+/// entity is `argument.entity.toomany`; matching none reads the pattern as a plain holder
+/// name; a missing objective or score is empty text.
+fn resolve_score(
+    name: &ScoreName,
+    objective: &str,
+    source: &CommandSource,
+    world: &dyn CommandWorld,
+) -> Result<TextComponent, CommandSyntaxError> {
+    let holder = match name {
+        ScoreName::Plain(name) => name.clone(),
+        ScoreName::Selector { pattern, selector } => {
+            let found = selector.find_targets(source, world, &world.entities())?;
+            match found.as_slice() {
+                [] => pattern.clone(),
+                [one] => holder_name(one),
+                _ => return Err(command_error("argument.entity.toomany", Vec::new())),
+            }
+        }
+    };
+    Ok(world
+        .formatted_score(objective, &holder)
+        .unwrap_or_default())
+}
+
+/// Resolves `nbt` contents (`NbtContents.resolve`): every entity the source selector finds
+/// (or the block/storage), the path's values in order joined by the separator, each parsed
+/// as a component when `interpret`, else shown with the tag visitor (plain when `plain`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per NbtContents field"
+)]
+fn resolve_nbt(
+    path: &NbtPath,
+    interpret: bool,
+    plain: bool,
+    separator: Option<&ParsedComponent>,
+    data_source: &NbtSource,
+    source: &CommandSource,
+    world: &dyn CommandWorld,
+    depth: usize,
+) -> Result<TextComponent, CommandSyntaxError> {
+    let separator = match separator {
+        Some(separator) => separator.resolve_at(source, world, depth + 1)?,
+        None => TextComponent::text(", "),
+    };
+    let datas: Vec<Compound> = match data_source {
+        NbtSource::Entity(_, selector) => selector
+            .find_targets(source, world, &world.entities())?
+            .iter()
+            .filter_map(|target| match target {
+                SelectorTarget::Player(player) => player.nbt.clone(),
+                SelectorTarget::Entity(entity) => entity.nbt.clone(),
+            })
+            .collect(),
+        NbtSource::Block(_, coordinates) => world
+            .block_data(coordinates.block_pos(source, world))
+            .into_iter()
+            .collect(),
+        NbtSource::Storage(id) => world.storage_data(id).into_iter().collect(),
+    };
+    let mut parts = Vec::new();
+    for data in &datas {
+        let Ok(tags) = path.get(&Tag::Compound(data.clone())) else {
+            continue;
+        };
+        for tag in &tags {
+            if interpret {
+                // An unparsable component value contributes nothing, as vanilla's catch.
+                if let Ok(parsed) = ParsedComponent::decode(tag) {
+                    parts.push(parsed.resolve_at(source, world, depth + 1)?);
+                }
+            } else {
+                parts.push(super::nbt_pretty::to_component(tag, plain));
+            }
+        }
+    }
+    Ok(join_components(parts, &separator))
 }
 
 fn decode(tag: &Tag, depth: usize) -> Result<ParsedComponent, String> {
@@ -271,16 +490,10 @@ fn decode_compound(compound: &Compound, depth: usize) -> Result<ParsedComponent,
                 separator,
             }
         }
-        "score" => {
-            if !matches!(compound.get("score"), Some(Tag::Compound(_))) {
-                return Err("Field 'score' is not an object".to_owned());
-            }
-            ParsedContent::Unresolved("score")
-        }
-        "nbt" => {
-            string_field(compound, "nbt")?;
-            ParsedContent::Unresolved("nbt")
-        }
+        "keybind" => ParsedContent::Keybind(string_field(compound, "keybind")?),
+        "score" => decode_score(compound)?,
+        "nbt" => decode_nbt(compound, depth)?,
+        "object" => decode_object(compound, depth)?,
         other => return Err(format!("Unsupported component content: {other}")),
     };
     let mut component = ParsedComponent {
@@ -301,6 +514,130 @@ fn decode_compound(compound: &Compound, depth: usize) -> Result<ParsedComponent,
         Some(_) => return Err("Field 'extra' is not a list".to_owned()),
     }
     Ok(component)
+}
+
+/// `score` contents: a holder name or selector and an objective.
+fn decode_score(compound: &Compound) -> Result<ParsedContent, String> {
+    let Some(Tag::Compound(score)) = compound.get("score") else {
+        return Err("Field 'score' is not an object".to_owned());
+    };
+    let objective = string_field(score, "objective")?;
+    let raw_name = string_field(score, "name")?;
+    // The either codec: a selector when the name parses as one, else the plain name.
+    let name = match parse_selector_pattern(&raw_name) {
+        Ok(selector) => ScoreName::Selector {
+            pattern: raw_name,
+            selector: Box::new(selector),
+        },
+        Err(_) => ScoreName::Plain(raw_name),
+    };
+    Ok(ParsedContent::Score { name, objective })
+}
+
+/// `nbt` contents: the path, flags, optional separator and data source.
+fn decode_nbt(compound: &Compound, depth: usize) -> Result<ParsedContent, String> {
+    let path_text = string_field(compound, "nbt")?;
+    let mut reader = StringReader::new(&path_text);
+    let path = NbtPath::parse(&mut reader)
+        .map_err(|error| format!("Invalid NBT path: {path_text}: {}", error.message()))?;
+    let flag = |key: &str| compound.get(key).and_then(Tag::to_bool).unwrap_or(false);
+    let interpret = flag("interpret");
+    let plain = flag("plain");
+    if interpret && plain {
+        return Err("'interpret' and 'plain' flags can't be both on".to_owned());
+    }
+    let separator = match compound.get("separator") {
+        Some(separator) => Some(Box::new(decode(separator, depth + 1)?)),
+        None => None,
+    };
+    let source = match compound.string("source").map(str::to_owned) {
+        Some(kind) => decode_nbt_source(compound, &kind)?,
+        None => ["entity", "block", "storage"]
+            .iter()
+            .find_map(|kind| decode_nbt_source(compound, kind).ok())
+            .ok_or_else(|| "Field 'nbt' has no data source".to_owned())?,
+    };
+    Ok(ParsedContent::Nbt {
+        path,
+        interpret,
+        plain,
+        separator,
+        source,
+    })
+}
+
+/// One `nbt` data source by its field name.
+fn decode_nbt_source(compound: &Compound, kind: &str) -> Result<NbtSource, String> {
+    Ok(match kind {
+        "entity" => {
+            let pattern = string_field(compound, "entity")?;
+            let selector = parse_selector_pattern(&pattern)
+                .map_err(|_| format!("Invalid entity selector: {pattern}"))?;
+            NbtSource::Entity(pattern, selector)
+        }
+        "block" => {
+            let text = string_field(compound, "block")?;
+            let mut reader = StringReader::new(&text);
+            let value = ArgumentType::<CommandSource>::parse(
+                &super::coordinates::BlockPosArgument,
+                &mut reader,
+            )
+            .map_err(|error| format!("Invalid coordinates path: {text}: {}", error.message()))?;
+            let coordinates = value
+                .downcast_ref::<Coordinates>()
+                .copied()
+                .ok_or_else(|| format!("Invalid coordinates path: {text}"))?;
+            NbtSource::Block(text, coordinates)
+        }
+        "storage" => {
+            let text = string_field(compound, "storage")?;
+            let id = Identifier::parse(&text).map_err(|_| format!("Invalid storage id: {text}"))?;
+            NbtSource::Storage(id)
+        }
+        _ => return Err(format!("Unknown nbt data source: {kind}")),
+    })
+}
+
+/// `object` contents: an atlas sprite or a player head, with an optional fallback.
+fn decode_object(compound: &Compound, depth: usize) -> Result<ParsedContent, String> {
+    let identifier = |fields: &Compound, key: &str| -> Result<Identifier, String> {
+        let text = string_field(fields, key)?;
+        Identifier::parse(&text).map_err(|_| format!("Invalid identifier: {text}"))
+    };
+    let (kind, fields): (String, &Compound) = match compound.get("object") {
+        Some(Tag::String(kind)) => (kind.clone(), compound),
+        Some(Tag::Compound(inner)) => (inner.string("type").unwrap_or_default().to_owned(), inner),
+        _ if compound.contains_key("sprite") || compound.contains_key("atlas") => {
+            ("atlas".to_owned(), compound)
+        }
+        _ if compound.contains_key("player") => ("player".to_owned(), compound),
+        _ => return Err("No object contents".to_owned()),
+    };
+    let info = match kind.as_str() {
+        "atlas" => ObjectInfo::Atlas {
+            atlas: if fields.contains_key("atlas") {
+                identifier(fields, "atlas")?
+            } else {
+                ObjectInfo::default_atlas()
+            },
+            sprite: identifier(fields, "sprite")?,
+        },
+        "player" => ObjectInfo::Player {
+            player: plank_types::ResolvableProfile::from_nbt_value(
+                &plank_protocol::text::tag_to_nbt_value(
+                    fields.get("player").ok_or("No key player in MapLike")?,
+                ),
+            )
+            .ok_or_else(|| "Invalid player profile".to_owned())?,
+            hat: fields.get("hat").and_then(Tag::to_bool).unwrap_or(true),
+        },
+        other => return Err(format!("Unknown object type: {other}")),
+    };
+    let fallback = match compound.get("fallback") {
+        Some(tag) => Some(Box::new(decode(tag, depth + 1)?)),
+        None => None,
+    };
+    Ok(ParsedContent::Object { info, fallback })
 }
 
 /// The content type when there is no `type` field: the first content codec that decodes, in

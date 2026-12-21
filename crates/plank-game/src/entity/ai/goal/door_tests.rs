@@ -5,11 +5,15 @@ use std::sync::Arc;
 use plank_types::{BlockPos, Vec3};
 
 use super::*;
+use crate::entity::ai::goal::raider::RaiderGoal;
 use crate::entity::ai::goal::target::gl_test_support::*;
 use crate::entity::ai::path::path::{Path, PathNode};
 use crate::entity::ai::test_support::Harness;
 use crate::hooks::HookId;
 use crate::hooks::recording::{Answer, RecordingHooks};
+use crate::village::raid::RaidData;
+use crate::village::raid_raider::join_raid;
+use crate::village::raid_store::RaidsStore;
 use crate::world::BlockWorld;
 
 const LOWER: BlockPos = BlockPos::new(1, 64, 0);
@@ -138,6 +142,47 @@ fn breaks_the_door_after_240_ticks() {
             .events
             .drain()
             .any(|e| matches!(e, WorldEvent::BlockDestruction { progress: -1, .. }))
+    );
+}
+
+/// `AbstractIllager.RaiderOpenDoorGoal`: `OpenDoorGoal(false)` gated on an active raid --
+/// with a door ahead it starts only in a raid, `start` opens the door and `stop` closes it.
+#[test]
+fn raider_open_door_needs_an_active_raid_and_a_door_ahead() {
+    let mut h = setup("oak_door");
+    let mut goal = RaiderGoal::RaiderOpenDoor(OpenDoorGoal::new(false));
+    assert!(
+        !h.run(|cx| goal.can_use(cx)),
+        "no raid: the goal refuses despite the door ahead"
+    );
+    // Join an active raid as wave 1.
+    let uuid = h.mob(|mob| mob.base().uuid);
+    let mut store = RaidsStore::new();
+    store.put(RaidData::create(2, BlockPos::new(0, 64, 0), 2));
+    h.world.set_raids(store);
+    assert!(
+        join_raid(&mut h.world, 2, 1, uuid, false),
+        "the mob joins the raid"
+    );
+    assert!(
+        h.run(|cx| goal.can_use(cx)),
+        "active raid and a door ahead: the goal starts"
+    );
+    assert!(
+        !h.run(|cx| goal.can_continue(cx)),
+        "closeDoor=false never continues"
+    );
+    h.run(|cx| goal.start(cx));
+    assert_eq!(
+        plank_data::blocks::property_of(h.world.state(UPPER), "open"),
+        Some("true"),
+        "start opens the door"
+    );
+    h.run(|cx| goal.stop(cx));
+    assert_eq!(
+        plank_data::blocks::property_of(h.world.state(UPPER), "open"),
+        Some("false"),
+        "stop closes the door"
     );
 }
 

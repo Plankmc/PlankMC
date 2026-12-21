@@ -90,30 +90,35 @@ fn merge_enchants_from(target: &mut ItemStack, source: &ItemStack) {
 }
 
 /// `mergeItems`.
-fn merge_items(input: &ItemStack, additional: &ItemStack) -> ItemStack {
-    if input.item() != additional.item() {
+fn merge_items(first: &ItemStack, second: &ItemStack) -> ItemStack {
+    if first.item() != second.item() {
         return ItemStack::EMPTY;
     }
-    let max_input = input.max_damage().unwrap_or(0);
-    let max_additional = additional.max_damage().unwrap_or(0);
-    let durability = max_input.max(max_additional);
-    let remaining = (max_input - input.damage())
-        + (max_additional - additional.damage())
-        + durability * 5 / 100;
-    let mut count = 1;
-    if !crate::inventory::durability::is_damageable(input) {
-        if input.max_stack_size() < 2 || !stacks_match(input, additional) {
-            return ItemStack::EMPTY;
-        }
-        count = 2;
+    let first_limit = first.max_damage().unwrap_or(0);
+    let second_limit = second.max_damage().unwrap_or(0);
+    let shared_limit = first_limit.max(second_limit);
+    // The bonus term shared_limit * 5 / 100 stays part of the combined remaining use,
+    // which is computed before the merged damage below.
+    let combined_remaining =
+        (first_limit - first.damage()) + (second_limit - second.damage()) + shared_limit * 5 / 100;
+    // Count case precedence: a damageable pair counts once, a stackable matching pair
+    // counts twice, and any other non-damageable pair gives nothing.
+    let merged_pair_count = match (
+        crate::inventory::durability::is_damageable(first),
+        first.max_stack_size() >= 2 && stacks_match(first, second),
+    ) {
+        (true, _) => 1,
+        (false, true) => 2,
+        (false, false) => return ItemStack::EMPTY,
+    };
+    let mut combined = first.copy_with_count(merged_pair_count);
+    if crate::inventory::durability::is_damageable(&combined) {
+        combined.set(ComponentType::MAX_DAMAGE, ComponentValue::Int(shared_limit));
+        super::workstation::set_damage(&mut combined, (shared_limit - combined_remaining).max(0));
     }
-    let mut new_item = input.copy_with_count(count);
-    if crate::inventory::durability::is_damageable(&new_item) {
-        new_item.set(ComponentType::MAX_DAMAGE, ComponentValue::Int(durability));
-        super::workstation::set_damage(&mut new_item, (durability - remaining).max(0));
-    }
-    merge_enchants_from(&mut new_item, additional);
-    remove_non_curses(new_item)
+    // Enchantments merge first; the curse stripping runs on the merged stack afterwards.
+    merge_enchants_from(&mut combined, second);
+    remove_non_curses(combined)
 }
 
 /// `computeResult`.
@@ -180,6 +185,30 @@ impl GrindstoneMenu {
     }
 }
 
+/// Destination for a shift-click from `clicked_index`; none reports a move without trying.
+fn destination_for_shift_click(
+    clicked_index: usize,
+    both_inputs_filled: bool,
+) -> Option<(usize, usize, bool)> {
+    if clicked_index == SLOT_RESULT {
+        Some((3, SLOT_COUNT, true))
+    } else if clicked_index != SLOT_INPUT && clicked_index != SLOT_ADDITIONAL {
+        if both_inputs_filled {
+            if (3..30).contains(&clicked_index) {
+                Some((30, SLOT_COUNT, false))
+            } else if (30..SLOT_COUNT).contains(&clicked_index) {
+                Some((3, 30, false))
+            } else {
+                None
+            }
+        } else {
+            Some((0, 2, false))
+        }
+    } else {
+        Some((3, SLOT_COUNT, false))
+    }
+}
+
 impl MenuLogic for GrindstoneMenu {
     fn menu_type(&self) -> Option<i32> {
         grindstone_menu_type()
@@ -187,55 +216,50 @@ impl MenuLogic for GrindstoneMenu {
 
     fn quick_move_stack(
         &mut self,
-        core: &mut MenuCore,
-        access: &mut Access<'_>,
+        menu_core: &mut MenuCore,
+        slot_access: &mut Access<'_>,
         _player: &PlayerState,
-        index: usize,
-        out: &mut MenuOutput,
+        clicked_index: usize,
+        output: &mut MenuOutput,
     ) -> ItemStack {
-        let Some(slot) = core.slots.get(index).copied() else {
+        let Some(clicked_slot) = menu_core.slots.get(clicked_index).copied() else {
             return ItemStack::EMPTY;
         };
-        let Some(mut item) = access.stack(&slot) else {
-            out.refused_locked = true;
+        let Some(mut held) = slot_access.stack(&clicked_slot) else {
+            output.refused_locked = true;
             return ItemStack::EMPTY;
         };
-        if item.is_empty() {
+        if held.is_empty() {
             return ItemStack::EMPTY;
         }
-        let clicked = item.clone();
-        let both = !local_stack(access, SLOT_INPUT).is_empty()
-            && !local_stack(access, SLOT_ADDITIONAL).is_empty();
-        let moved = if index == SLOT_RESULT {
-            move_item_stack_to(core, access, out, &mut item, 3, 39, true)
-        } else if index != SLOT_INPUT && index != SLOT_ADDITIONAL {
-            if both {
-                if (3..30).contains(&index) {
-                    move_item_stack_to(core, access, out, &mut item, 30, 39, false)
-                } else if (30..39).contains(&index) {
-                    move_item_stack_to(core, access, out, &mut item, 3, 30, false)
-                } else {
-                    true
-                }
-            } else {
-                move_item_stack_to(core, access, out, &mut item, 0, 2, false)
-            }
-        } else {
-            move_item_stack_to(core, access, out, &mut item, 3, 39, false)
+        let original_held = held.clone();
+        let both_inputs_filled = !local_stack(slot_access, SLOT_INPUT).is_empty()
+            && !local_stack(slot_access, SLOT_ADDITIONAL).is_empty();
+        let moved = match destination_for_shift_click(clicked_index, both_inputs_filled) {
+            Some((target_first, target_past_last, target_backwards)) => move_item_stack_to(
+                menu_core,
+                slot_access,
+                output,
+                &mut held,
+                target_first,
+                target_past_last,
+                target_backwards,
+            ),
+            None => true,
         };
         if !moved {
             return ItemStack::EMPTY;
         }
-        if item.is_empty() {
-            access.put_by_player(&slot, ItemStack::EMPTY, out);
+        if held.is_empty() {
+            slot_access.put_by_player(&clicked_slot, ItemStack::EMPTY, output);
         } else {
-            access.put_in_place(&slot, item.clone());
+            slot_access.put_in_place(&clicked_slot, held.clone());
         }
-        if item.count() == clicked.count() {
+        if held.count() == original_held.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(core, access, index, &item, out);
-        clicked
+        self.on_take(menu_core, slot_access, clicked_index, &held, output);
+        original_held
     }
 
     fn on_take(

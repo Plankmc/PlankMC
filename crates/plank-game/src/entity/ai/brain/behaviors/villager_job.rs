@@ -19,8 +19,7 @@
 //! and special-price update).
 //!
 //! **State.** The behaviors with per-instance fields carry them in their `VillagerBehavior`
-//! variant ([`AcquirePoi`], [`WorkAtPoi`], [`StrollToPoiList`]); the structs are `Copy` so the
-//! shared enum stays `Copy` for the neutral stubs of the other packages.
+//! variant ([`AcquirePoi`], [`WorkAtPoi`], [`StrollToPoiList`]).
 
 use plank_types::{BlockPos, Vec3};
 
@@ -73,12 +72,6 @@ const RETRY_RANDOM_BOUND: i32 = 40;
 const RETRY_MAX_DELAY: i32 = 400;
 /// `JitteredLinearRetry` validity: markers older than this are dropped.
 const RETRY_VALIDITY: i64 = 400;
-/// How many retry markers a [`PoiRetryCache`] keeps. The source map is unbounded; this bound
-/// exists so the shared behavior enum stays `Copy` (the parallel packages' neutral stubs take
-/// it by value). Markers live 400 ticks and mostly repeat the same nearby points, so a full
-/// cache only evicts in a village with many unreachable POIs, where the retry timing can
-/// differ from the source.
-const RETRY_CAPACITY: usize = 6;
 
 /// The Paper default of `stuck-entity-poi-retry-delay` (enabled, 200 ticks).
 const STUCK_RETRY_DELAY: i64 = 200;
@@ -140,13 +133,31 @@ fn profession_of_name(name: &str) -> Option<u32> {
 /// Whether a villager of `profession` may hold a POI of `kind` as its job site
 /// (`heldJobSite().test`).
 fn is_held_job_site(profession: u32, kind: PoiKind) -> bool {
-    data::profession_metadata(profession).held_job_site == Some(kind)
+    data::profession_metadata(profession).held_matches(kind)
 }
 
-/// The POI type predicate of a memory (`Villager.POI_MEMORIES`): the held job site for
-/// `JOB_SITE`, every acquirable job site for `POTENTIAL_JOB_SITE`, beds for `HOME` and bells
-/// for `MEETING_POINT`.
+/// The POI type predicate `VillagerGoalPackages` builds the acquire and validate behaviors
+/// from: the held job site for `JOB_SITE`, the profession's acquirable job sites for
+/// `POTENTIAL_JOB_SITE` (every acquirable site when unemployed, only its own when employed,
+/// and none for a nitwit, whose `acquirableJobSite` is `PoiType.NONE`), beds for `HOME` and
+/// bells for `MEETING_POINT`.
 pub(crate) fn poi_matches(memory: MemoryId, kind: PoiKind, profession: u32) -> bool {
+    match memory {
+        MemoryId::JobSite => is_held_job_site(profession, kind),
+        MemoryId::PotentialJobSite => {
+            data::profession_metadata(profession).acquirable_matches(kind)
+        }
+        MemoryId::Home => kind == PoiKind::Home,
+        MemoryId::MeetingPoint => kind == PoiKind::Meeting,
+        _ => false,
+    }
+}
+
+/// The POI type predicate of a memory in `Villager.POI_MEMORIES`, which `releasePoi` (death,
+/// conversion and the walk-target release) tests before freeing a ticket: the held job site
+/// for `JOB_SITE`, every acquirable job site for `POTENTIAL_JOB_SITE` whatever the
+/// profession, beds for `HOME` and bells for `MEETING_POINT`.
+pub(crate) fn poi_releasable(memory: MemoryId, kind: PoiKind, profession: u32) -> bool {
     match memory {
         MemoryId::JobSite => is_held_job_site(profession, kind),
         MemoryId::PotentialJobSite => kind.is_job_site(),
@@ -350,33 +361,32 @@ impl PoiRetry {
     }
 }
 
-/// `AcquirePoi`'s `Long2ObjectMap<JitteredLinearRetry>`, as a bounded copyable array (see
-/// `RETRY_CAPACITY`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `AcquirePoi`'s `Long2ObjectMap<JitteredLinearRetry>`: the source map is unbounded (no
+/// capacity in the official server or Paper), so the entries grow without limit and are
+/// kept in insertion order. The source's only iteration over the map drops the markers
+/// older than the validity window (`removeIf(!isStillValid)`), whose result does not depend
+/// on the order; lookups and insertions are by key.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoiRetryCache {
-    entries: [Option<PoiRetry>; RETRY_CAPACITY],
+    entries: Vec<PoiRetry>,
 }
 
 impl PoiRetryCache {
     /// No marker.
     const EMPTY: Self = Self {
-        entries: [None; RETRY_CAPACITY],
+        entries: Vec::new(),
     };
 
     /// The index of the marker at `pos`.
     fn find(&self, pos: BlockPos) -> Option<usize> {
         self.entries
             .iter()
-            .position(|entry| entry.is_some_and(|marker| marker.pos == pos.pack()))
+            .position(|marker| marker.pos == pos.pack())
     }
 
     /// Drops the markers older than the validity window (`removeIf(!isStillValid)`).
     fn remove_invalid(&mut self, now: i64) {
-        for entry in &mut self.entries {
-            if entry.is_some_and(|marker| !marker.is_still_valid(now)) {
-                *entry = None;
-            }
-        }
+        self.entries.retain(|marker| marker.is_still_valid(now));
     }
 
     /// `cacheTest`: a position without a marker passes; a marker past its delay is marked
@@ -385,19 +395,15 @@ impl PoiRetryCache {
         let Some(index) = self.find(pos) else {
             return true;
         };
-        let Some(mut marker) = self.entries[index] else {
-            return true;
-        };
+        let marker = &mut self.entries[index];
         if !marker.should_retry(now) {
             return false;
         }
         marker.mark_attempt(now, l);
-        self.entries[index] = Some(marker);
         true
     }
 
-    /// `computeIfAbsent`: a new marker for a failed batch position (drawing `L.nextInt(40)`);
-    /// when full, the marker closest to its retry is dropped.
+    /// `computeIfAbsent`: a new marker for a failed batch position (drawing `L.nextInt(40)`).
     fn insert(&mut self, pos: BlockPos, now: i64, l: &mut LegacyRandom) {
         if self.find(pos).is_some() {
             return;
@@ -408,22 +414,12 @@ impl PoiRetryCache {
             current_delay: 0,
         };
         marker.mark_attempt(now, l);
-        if let Some(slot) = self.entries.iter_mut().find(|entry| entry.is_none()) {
-            *slot = Some(marker);
-            return;
-        }
-        let victim = self
-            .entries
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, entry)| entry.map_or(i64::MAX, PoiRetry::next_attempt))
-            .map_or(0, |(index, _)| index);
-        self.entries[victim] = Some(marker);
+        self.entries.push(marker);
     }
 
     /// `batchCache.clear()`.
     fn clear(&mut self) {
-        *self = Self::EMPTY;
+        self.entries.clear();
     }
 
     /// Whether a marker is stored at `pos` (tests).
@@ -433,12 +429,12 @@ impl PoiRetryCache {
 
     /// The number of markers (tests).
     pub fn len(&self) -> usize {
-        self.entries.iter().filter(|entry| entry.is_some()).count()
+        self.entries.len()
     }
 
     /// Whether no marker is stored (tests).
     pub fn is_empty(&self) -> bool {
-        self.entries.iter().all(Option::is_none)
+        self.entries.is_empty()
     }
 }
 
@@ -454,7 +450,7 @@ impl Default for PoiRetryCache {
 ///
 /// The retry cache backs off the points that had no reachable path (40 to 400 ticks), and is
 /// cleared on success.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcquirePoi {
     /// The memory acquired (`POTENTIAL_JOB_SITE`, `HOME` or `MEETING_POINT` in the spec).
     memory: MemoryId,
@@ -475,13 +471,13 @@ impl AcquirePoi {
     }
 
     /// The memory it acquires.
-    pub const fn memory(self) -> MemoryId {
+    pub const fn memory(&self) -> MemoryId {
         self.memory
     }
 
     /// The retry cache (tests).
-    pub const fn cache(self) -> PoiRetryCache {
-        self.cache
+    pub fn cache(&self) -> &PoiRetryCache {
+        &self.cache
     }
 
     /// Registers the memories its accessors read, in the source's order (the validated one

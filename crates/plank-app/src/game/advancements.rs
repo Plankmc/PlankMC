@@ -28,7 +28,7 @@ use plank_items::wire::Wire;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{
     AdvancementProgress, AdvancementUpdate, CriterionProgress, DisplayInfo, PositionedAdvancement,
-    ProgressEntry, UpdateAdvancements,
+    ProgressEntry, SeenAdvancementsAction, SelectAdvancementsTab, UpdateAdvancements,
 };
 use plank_protocol::types::EncodedStackTemplate;
 use plank_types::text::{HoverEvent, NamedColor, TextColor};
@@ -37,6 +37,7 @@ use serde_json::{Map, Value};
 
 use super::ServerState;
 use super::player::Player;
+use super::scoreboard::StatScoreChange;
 use super::stats::data_version;
 
 /// A criterion's obtained time, in milliseconds since the epoch (`Instant`).
@@ -62,6 +63,8 @@ pub struct PlayerAdvancements {
     roots_to_update: BTreeSet<AdvancementIdx>,
     progress_changed: BTreeSet<AdvancementIdx>,
     first_packet: bool,
+    /// The tab the client was last told to show (`PlayerAdvancements.lastSelectedTab`).
+    last_selected_tab: Option<AdvancementIdx>,
     /// Vanilla's per-trigger listener maps, reduced to what their iteration order needs: the
     /// table (capacity and size) of each trigger that has listeners
     /// (see [`plank_game::advancement::listeners`]).
@@ -92,6 +95,7 @@ impl PlayerAdvancements {
             roots_to_update: BTreeSet::new(),
             progress_changed: BTreeSet::new(),
             first_packet: true,
+            last_selected_tab: None,
             listeners: HashMap::new(),
             reinserted: HashMap::new(),
             next_rank: 0,
@@ -296,6 +300,54 @@ impl PlayerAdvancements {
         text
     }
 
+    /// Starts (empty) progress for `a` if it has none, like `getOrStartProgress`; returns
+    /// whether `a` is a real advancement.
+    fn start_progress(&mut self, a: AdvancementIdx) -> bool {
+        let Some(advancement) = AdvancementManager::vanilla().get(a) else {
+            return false;
+        };
+        if self.progress.get(a).is_some_and(Option::is_none)
+            && let Some(slot) = self.progress.get_mut(a)
+        {
+            *slot = Some(Progress {
+                criteria: vec![None; advancement.criteria.len()],
+            });
+        }
+        true
+    }
+
+    /// `getOrStartProgress(a).isDone()`: the visibility evaluator's predicate.
+    fn is_done_or_start(&mut self, a: AdvancementIdx) -> bool {
+        self.start_progress(a);
+        self.is_done(a)
+    }
+
+    /// The selector view of the progress (`advancements={...}`): for every advancement with
+    /// progress, its id, whether it is done, and its done criterion names.
+    pub fn selector_progress(&self) -> Vec<(String, bool, Vec<String>)> {
+        let manager = AdvancementManager::vanilla();
+        let mut out = Vec::new();
+        for (index, progress) in self.progress.iter().enumerate() {
+            let (Some(progress), Some(advancement)) = (progress, manager.get(index)) else {
+                continue;
+            };
+            let done_criteria = progress
+                .criteria
+                .iter()
+                .enumerate()
+                .filter(|&(_, obtained)| obtained.is_some())
+                .filter_map(|(slot, _)| advancement.criteria.get(slot))
+                .map(|criterion| criterion.name.clone())
+                .collect();
+            out.push((
+                advancement.id.clone(),
+                advancement.is_done(&done_flags(progress)),
+                done_criteria,
+            ));
+        }
+        out
+    }
+
     /// Whether advancement `a` is done.
     pub fn is_done(&self, a: AdvancementIdx) -> bool {
         let Some(advancement) = AdvancementManager::vanilla().get(a) else {
@@ -388,6 +440,27 @@ impl PlayerAdvancements {
         if let Some(advancement) = AdvancementManager::vanilla().get(a) {
             self.roots_to_update.insert(advancement.root);
         }
+    }
+
+    /// `setSelectedTab`: a root with a display becomes the selected tab, anything else
+    /// clears it. Returns the packet to send when the selection changed.
+    fn set_selected_tab(&mut self, a: AdvancementIdx) -> Option<SelectAdvancementsTab> {
+        let manager = AdvancementManager::vanilla();
+        let advancement = manager.get(a)?;
+        let selected = if advancement.parent.is_none() && advancement.display.is_some() {
+            Some(a)
+        } else {
+            None
+        };
+        if selected == self.last_selected_tab {
+            return None;
+        }
+        self.last_selected_tab = selected;
+        Some(SelectAdvancementsTab {
+            tab: selected
+                .and_then(|a| manager.get(a))
+                .map(|advancement| identifier(&advancement.id)),
+        })
     }
 
     /// The update packet of the pending changes, if any (`PlayerAdvancements.flushDirty`).
@@ -516,7 +589,9 @@ fn evaluate(
     let Some(advancement) = manager.get(node) else {
         return false;
     };
-    let self_done = state.is_done(node);
+    // `updateTreeVisibility` asks `getOrStartProgress(node).isDone()`, which starts empty
+    // progress for every node it visits.
+    let self_done = state.is_done_or_start(node);
     let rule = visibility_rule(advancement, self_done);
     let mut self_or_descendant_done = self_done;
     stack.push(rule);
@@ -528,9 +603,10 @@ fn evaluate(
     if visibility {
         if state.visible.insert(node) {
             added.insert(node);
-            if state.progress.get(node).is_some_and(Option::is_some) {
-                state.progress_changed.insert(node);
-            }
+            // The evaluation above started progress for every visited node, so vanilla's
+            // `progress.containsKey` is always true here: a newly visible advancement also
+            // gets its (possibly empty) progress entry in the same packet.
+            state.progress_changed.insert(node);
         }
     } else if state.visible.remove(&node) {
         removed.insert(node);
@@ -860,26 +936,40 @@ impl ServerState {
             let Some(pos) = self.players.get(&connection).map(Player::pos) else {
                 continue;
             };
-            let block = BlockPos::new(
+            // `Entity.checkInsideBlocks` for this tick's movement: every block the
+            // bounding box (deflated by 1e-5) intersects is visited in
+            // `BlockPos.betweenClosed` order (x fastest, then y, then z), air skipped,
+            // and each non-air one fires `ENTER_BLOCK` from `onInsideBlock`.
+            if let Some(bbox) = self.players.get(&connection).map(|p| p.pose_box(pos)) {
+                const DEFLATE: f64 = 1.0e-5;
                 #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.x.floor() as i32
-                },
+                let (min_x, min_y, min_z) = (
+                    (bbox[0] + DEFLATE).floor() as i32,
+                    (bbox[1] + DEFLATE).floor() as i32,
+                    (bbox[2] + DEFLATE).floor() as i32,
+                );
                 #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.y.floor() as i32
-                },
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    pos.z.floor() as i32
-                },
-            );
-            let state = self.world.chunks.get(block.chunk()).map_or(0, |chunk| {
-                let x = usize::try_from(block.x.rem_euclid(16)).unwrap_or(0);
-                let z = usize::try_from(block.z.rem_euclid(16)).unwrap_or(0);
-                chunk.block(x, block.y, z)
-            });
-            self.trigger(connection, TriggerEvent::EnterBlock(state));
+                let (max_x, max_y, max_z) = (
+                    (bbox[3] - DEFLATE).floor() as i32,
+                    (bbox[4] - DEFLATE).floor() as i32,
+                    (bbox[5] - DEFLATE).floor() as i32,
+                );
+                for z in min_z..=max_z {
+                    for y in min_y..=max_y {
+                        for x in min_x..=max_x {
+                            let block = BlockPos::new(x, y, z);
+                            let state = self.world.chunks.get(block.chunk()).map_or(0, |chunk| {
+                                let x = usize::try_from(block.x.rem_euclid(16)).unwrap_or(0);
+                                let z = usize::try_from(block.z.rem_euclid(16)).unwrap_or(0);
+                                chunk.block(x, block.y, z)
+                            });
+                            if !plank_data::blocks::is_air(state) {
+                                self.trigger(connection, TriggerEvent::EnterBlock(state));
+                            }
+                        }
+                    }
+                }
+            }
             if location {
                 self.trigger(connection, TriggerEvent::Location);
             }
@@ -1008,6 +1098,68 @@ impl ServerState {
         self.flush_awards();
     }
 
+    /// `ServerPlayer.awardStat`: the player's counter and every objective on the
+    /// statistic. The only place a statistic is awarded.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the key is used twice: for the counter and for the objectives"
+    )]
+    pub(in crate::game) fn award_stat(
+        &mut self,
+        connection: ConnectionId,
+        key: plank_game::stat::StatKey,
+        amount: i32,
+    ) {
+        let holder = self.players.get_mut(&connection).map(|player| {
+            player.stats_mut().award(key.clone(), amount);
+            player.name().to_owned()
+        });
+        if let Some(holder) = holder {
+            self.mirror_stat_score(&key, &holder, StatScoreChange::Add(amount));
+        }
+    }
+
+    /// `ServerPlayer.resetStat`: the counter set to zero and every objective on the
+    /// statistic set to zero.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the key is used twice: for the counter and for the objectives"
+    )]
+    pub(in crate::game) fn reset_stat(
+        &mut self,
+        connection: ConnectionId,
+        key: plank_game::stat::StatKey,
+    ) {
+        let holder = self.players.get_mut(&connection).map(|player| {
+            player.stats_mut().reset(key.clone());
+            player.name().to_owned()
+        });
+        if let Some(holder) = holder {
+            self.mirror_stat_score(&key, &holder, StatScoreChange::Set(0));
+        }
+    }
+
+    /// `StatsCounter.setValue`: the counter and every objective on the statistic set to
+    /// `value`.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the key is used twice: for the counter and for the objectives"
+    )]
+    pub(in crate::game) fn set_stat(
+        &mut self,
+        connection: ConnectionId,
+        key: plank_game::stat::StatKey,
+        value: i32,
+    ) {
+        let holder = self.players.get_mut(&connection).map(|player| {
+            player.stats_mut().set(key.clone(), value);
+            player.name().to_owned()
+        });
+        if let Some(holder) = holder {
+            self.mirror_stat_score(&key, &holder, StatScoreChange::Set(value));
+        }
+    }
+
     /// Applies the awards queued so far and sends the advancement updates and their
     /// announcements: the tail of [`Self::tick_advancements`], also run at once where a
     /// rule's own point precedes the packets around it (a hurt a shield blocked in
@@ -1021,16 +1173,8 @@ impl ServerState {
                     key,
                     amount,
                 } => {
-                    let holder = self
-                        .players
-                        .values_mut()
-                        .find(|p| p.entity_id() == player)
-                        .map(|p| {
-                            p.stats_mut().award(key.clone(), amount);
-                            p.name().to_owned()
-                        });
-                    if let Some(holder) = holder {
-                        self.mirror_stat_score(&key, &holder, amount);
+                    if let Some(connection) = self.connection_of(player) {
+                        self.award_stat(connection, key, amount);
                     }
                 }
                 AwardRecord::Trigger { player, trigger } => {
@@ -1275,11 +1419,11 @@ impl ServerState {
         pitch: f32,
         entity_id: i32,
     ) -> Option<String> {
-        let eye_height = if self.tracking.is_crouching(connection) {
-            1.269_999_980_926_513_7
-        } else {
-            1.620_000_004_768_371_6
-        };
+        // The player's eye position for its pose and scale (`getEyePosition`).
+        let eye_height = self
+            .players
+            .get(&connection)
+            .map_or(1.620_000_004_768_371_6, super::player::Player::eye_height);
         let eye = Vec3::new(feet.x, feet.y + eye_height, feet.z);
         let view = plank_game::interaction::clip::view_vector(pitch, yaw);
         let to = Vec3::new(
@@ -1361,6 +1505,32 @@ impl ServerState {
         }
     }
 
+    /// `ServerGamePacketListenerImpl.handleSeenAdvancements`: opening a tab tells the
+    /// advancement screen which root to show (`PlayerAdvancements.setSelectedTab`); closing
+    /// the screen sends nothing.
+    pub(in crate::game) fn seen_advancements(
+        &mut self,
+        connection: ConnectionId,
+        action: SeenAdvancementsAction,
+        tab: Option<&Identifier>,
+    ) {
+        if action != SeenAdvancementsAction::OpenedTab {
+            return;
+        }
+        let Some(id) = tab else {
+            return;
+        };
+        let Some(a) = AdvancementManager::vanilla().by_id(id.as_str()) else {
+            return;
+        };
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if let Some(packet) = player.advancements_mut().set_selected_tab(a) {
+            player.send(&packet);
+        }
+    }
+
     /// A player killed a mob: its `killed` statistic and its `player_killed_entity`
     /// advancement trigger (`ServerPlayer.awardKillScore`).
     #[allow(
@@ -1370,6 +1540,7 @@ impl ServerState {
     pub(in crate::game) fn player_killed_mob(
         &mut self,
         player: i32,
+        victim_uuid: u128,
         entity_type: &str,
         victim_pos: Vec3,
         source: &plank_game::living::damage::DamageSource,
@@ -1393,14 +1564,31 @@ impl ServerState {
                 ..plank_game::award::EntityFact::default()
             }
         });
-        if let Some(p) = self.players.get_mut(&connection) {
-            p.stats_mut().award(
-                StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
-                1,
-            );
-            // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
-            p.stats_mut()
-                .award(StatKey::custom(plank_game::stat::custom::MOB_KILLS), 1);
+        self.award_stat(
+            connection,
+            StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
+            1,
+        );
+        // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
+        self.award_stat(
+            connection,
+            StatKey::custom(plank_game::stat::custom::MOB_KILLS),
+            1,
+        );
+        // The kill-count criteria (`ServerPlayer.awardKillScore`): total kills, and a
+        // team-kill when the victim's team has a color.
+        let killer_name = self.players.get(&connection).map(|p| p.name().to_owned());
+        if let Some(killer_name) = killer_name {
+            self.increment_criteria_score("totalKillCount", &killer_name);
+            let victim_holder = uuid::Uuid::from_u128(victim_uuid).to_string();
+            if let Some(color) = self
+                .scoreboard
+                .board
+                .player_team(&victim_holder)
+                .and_then(|team| team.color)
+            {
+                self.increment_criteria_score(&format!("teamkill.{}", color.name()), &killer_name);
+            }
         }
         self.trigger_now(
             connection,
@@ -2013,7 +2201,7 @@ fn apply_rewards(player: &mut Player, announce: bool, a: AdvancementIdx) {
         if let Some(recipe) = plank_game::recipe::manager().by_id(recipe) {
             // `ServerPlayer.awardRecipesByKey` adds the recipe to the book and fires the
             // `recipe_unlocked` trigger of every listener.
-            super::recipes::award(player, &[recipe]);
+            super::recipes::award(player, &[recipe], announce);
         }
     }
     if let Some(display) = &advancement.display
@@ -2092,6 +2280,7 @@ pub(crate) fn set_criterion(
     a: AdvancementIdx,
     name: &str,
     grant: bool,
+    announce: bool,
 ) -> bool {
     let Some(advancement) = AdvancementManager::vanilla().get(a) else {
         return false;
@@ -2102,7 +2291,7 @@ pub(crate) fn set_criterion(
     if grant {
         let (changed, became_done) = player.advancements_mut().grant(a, c, now_ms());
         if became_done {
-            apply_rewards(player, true, a);
+            apply_rewards(player, announce, a);
         }
         changed
     } else {
@@ -2112,7 +2301,12 @@ pub(crate) fn set_criterion(
 
 /// Grants or revokes advancement `a` (the `/advancement` command), one criterion at a time.
 /// Returns how many criteria changed.
-pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: bool) -> i32 {
+pub(crate) fn set_advancement(
+    player: &mut Player,
+    a: AdvancementIdx,
+    grant: bool,
+    announce: bool,
+) -> i32 {
     let manager = AdvancementManager::vanilla();
     let Some(advancement) = manager.get(a) else {
         return 0;
@@ -2120,12 +2314,16 @@ pub(crate) fn set_advancement(player: &mut Player, a: AdvancementIdx, grant: boo
     let count = advancement.criteria.len();
     let mut changed = 0;
     if grant {
+        // `Action.GRANT.perform`: an advancement already done grants nothing at all.
+        if player.advancements().is_done(a) {
+            return 0;
+        }
         for c in 0..count {
             let (did, became_done) = player.advancements_mut().grant(a, c, now_ms());
             if did {
                 changed += 1;
                 if became_done {
-                    apply_rewards(player, true, a);
+                    apply_rewards(player, announce, a);
                 }
             }
         }
@@ -2369,6 +2567,60 @@ mod tests {
         assert!(packet.added.iter().any(|a| a.id.as_str()
             == "minecraft:recipes/decorations/crafting_table"
             && a.advancement.display.is_none()));
+    }
+
+    /// `updateTreeVisibility` starts progress for every node it visits, so every newly
+    /// visible advancement is also in `progressChanged` and gets its (empty) progress entry
+    /// in the same packet.
+    #[test]
+    fn newly_visible_advancements_get_an_empty_progress_entry() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let manager = AdvancementManager::vanilla();
+        let root = manager.by_id("minecraft:story/root").unwrap();
+        let criterion = manager
+            .get(root)
+            .unwrap()
+            .criterion("crafting_table")
+            .unwrap();
+        let mut state = PlayerAdvancements::load(None);
+        state.grant(root, criterion, 0);
+        let packet = state.flush(true).unwrap();
+        assert!(packet.added.len() > 1, "children became visible");
+        for added in &packet.added {
+            let entry = packet
+                .progress
+                .iter()
+                .find(|p| p.id == added.id)
+                .unwrap_or_else(|| panic!("no progress entry for {}", added.id));
+            let advancement = manager.by_id(added.id.as_str()).unwrap();
+            let advancement = manager.get(advancement).unwrap();
+            assert_eq!(entry.progress.criteria.len(), advancement.criteria.len());
+            assert_eq!(
+                entry
+                    .progress
+                    .criteria
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>(),
+                advancement
+                    .criteria
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>()
+            );
+            if added.id.as_str() != "minecraft:story/root" {
+                // Untouched: every criterion is un-obtained.
+                assert!(
+                    entry
+                        .progress
+                        .criteria
+                        .iter()
+                        .all(|c| c.progress.0.is_none()),
+                    "{} has no obtained criterion",
+                    added.id
+                );
+            }
+        }
     }
 
     // ----- The order of simultaneous completions (the listener maps) -----
@@ -2673,6 +2925,42 @@ mod tests {
             .get_mut(ChunkPos::new(0, 0))
             .unwrap()
             .set_block(0, -60, 0, water);
+        fx.state.tick_advancements();
+        assert!(criterion_done(
+            &fx.state,
+            conn,
+            "minecraft:recipes/transportation/oak_boat",
+            "in_water"
+        ));
+    }
+
+    /// `ServerPlayer.onInsideBlock` comes from `Entity.checkInsideBlocks`, which visits every
+    /// block the player's bounding box intersects: water at head height counts with the feet
+    /// in air.
+    #[test]
+    fn enter_block_fires_for_the_whole_box() {
+        let (mut fx, conn) = adv_fixture();
+        let water = block_state("minecraft:water");
+        fx.state
+            .world
+            .chunks
+            .get_mut(ChunkPos::new(0, 0))
+            .unwrap()
+            .set_block(0, -59, 0, water);
+        let feet = fx.state.players[&conn].pos().y;
+        assert_eq!(
+            plank_data::blocks::block_of_state(
+                fx.state
+                    .world
+                    .chunks
+                    .get(ChunkPos::new(0, 0))
+                    .unwrap()
+                    .block(0, -60, 0)
+            )
+            .map(|b| b.name),
+            Some("minecraft:air"),
+            "the feet are in air (feet y {feet})"
+        );
         fx.state.tick_advancements();
         assert!(criterion_done(
             &fx.state,
@@ -4044,7 +4332,7 @@ mod tests {
             position: None,
         };
         fx.state
-            .player_killed_mob(player, "minecraft:zombie", at, &source, None, None, None);
+            .player_killed_mob(player, 0, "minecraft:zombie", at, &source, None, None, None);
         let stats = fx.state.players[&conn].stats();
         assert_eq!(
             stats.get(&plank_game::stat::StatKey::custom(

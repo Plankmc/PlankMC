@@ -34,12 +34,11 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
         remove_mob(world, id, RemovalReason::Despawn);
         return;
     }
-    // `requiresCustomPersistence`: a passenger (M11b design D11) or a converting mob. A custom
-    // name alone does not make a mob persistent: the name tag item sets `PersistenceRequired`,
-    // and only fish and axolotls read the name (in `removeWhenFarAway`).
-    let persistent = mob.mob.persistence_required
-        || entity.base.vehicle.is_some()
-        || requires_custom_persistence(&mob.species);
+    // `requiresCustomPersistence`: a passenger, a leashed mob, or a species rule (a bucket
+    // fish, a block-carrying enderman, a raider in a raid, ...). A custom name alone does not
+    // make a mob persistent: the name tag item sets `PersistenceRequired`, and only fish and
+    // axolotls read the name (in `removeWhenFarAway`).
+    let persistent = mob.mob.persistence_required || mob_requires_custom_persistence(entity);
     let idle = mob.mob.body.no_action_time;
     let species = mob.species.clone();
     let named = entity.base.custom_name.is_some();
@@ -92,10 +91,84 @@ pub fn check_despawn(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
+/// The entity's spawn reason as Paper's load reads it (`Entity.load`): the saved
+/// `Paper.SpawnReason` when present, else `SPAWNER` for a mob-spawner mob
+/// (`Paper.FromMobSpawner`), else `NATURAL` for a non-persistent `Animal` or fish that
+/// would not despawn at distance zero, else `DEFAULT`. An entity whose reason was never
+/// set (added without one, or not yet materialised by the mob codec) resolves the same
+/// way, which is also Paper's generic-add default for the kinds it leaves unset.
+pub(super) fn paper_spawn_reason(entity: &crate::entity::Entity) -> crate::hooks::SpawnReason {
+    use crate::hooks::SpawnReason;
+    if let Some(reason) = entity.base.spawn_reason {
+        return reason;
+    }
+    let from_spawner = entity
+        .base
+        .unknown
+        .boolean("Paper.FromMobSpawner")
+        .unwrap_or(false);
+    if from_spawner {
+        return SpawnReason::Spawner;
+    }
+    if let EntityKind::Mob(mob) = &entity.kind
+        && !mob.mob.persistence_required
+        && (is_animal(&mob.species) || super::kinds::fish::is_fish(&mob.species))
+        && !remove_when_far_away(
+            &mob.species,
+            entity.base.custom_name.is_some(),
+            entity.base.tick_count,
+        )
+    {
+        return SpawnReason::Natural;
+    }
+    SpawnReason::Default
+}
+
+/// Whether the species is vanilla's `Animal` (an `AgeableMob` that is not one of the cube
+/// mobs or the dolphin, which are ageable without being animals).
+fn is_animal(species: &Species) -> bool {
+    species.is_ageable()
+        && !matches!(
+            species,
+            Species::Slime(_) | Species::SulfurCube(_) | Species::Dolphin(_)
+        )
+}
+
+/// The raider state of a raider species (`Raider`'s fields from its saved data), for the
+/// raid-aware despawn rules.
+fn raider_state(species: &Species) -> Option<crate::village::raid_raider::RaiderState> {
+    species
+        .raider()
+        .map(|data| crate::village::raid_raider::RaiderState {
+            raid: data.raid,
+            wave: data.wave,
+            can_join_raid: data.can_join_raid,
+            patrol_leader: data.patrol_leader,
+            ticks_outside_raid: 0,
+            celebrating: false,
+        })
+}
+
+/// `Mob.requiresCustomPersistence` of a stored mob: a passenger or a leashed mob
+/// (`Mob`'s own rule), or its species' rule. The spawn-cap pass skips mobs this holds
+/// for, exactly as `NaturalSpawner.createState` does.
+pub(super) fn mob_requires_custom_persistence(entity: &crate::entity::Entity) -> bool {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return false;
+    };
+    entity.base.vehicle.is_some()
+        || mob.mob.leash.is_some()
+        || requires_custom_persistence(&mob.species)
+}
+
 fn requires_custom_persistence(species: &Species) -> bool {
+    // `Raider.requiresCustomPersistence`: `super`'s rule (a passenger or leash, handled by
+    // the caller) or being in a raid. A mob converting to a drowned or a stray has no such
+    // override in the official code and despawns like any other mob.
+    if let Some(state) = raider_state(species) {
+        return state.requires_custom_persistence(false);
+    }
     match species {
-        Species::Zombie(data) | Species::Husk(data) => data.drowning.converting,
-        Species::Skeleton(data) => data.freezing.converting,
         // ES: an enderman carrying a block.
         Species::Enderman(data) => data.carried.is_some(),
         // CU: a sulfur cube with a body item or from a bucket.
@@ -117,6 +190,11 @@ fn requires_custom_persistence(species: &Species) -> bool {
 pub(super) fn remove_when_far_away(species: &Species, named: bool, tick_count: i32) -> bool {
     if let Some(remove) = super::kinds::fish::remove_when_far_away(species, named) {
         return remove;
+    }
+    // `Raider.removeWhenFarAway`: never while in a raid (the patrol rule for a raidless
+    // raider is the `patrolling_stays` gate in `check_despawn`).
+    if let Some(state) = raider_state(species) {
+        return state.remove_when_far_away(true);
     }
     if let Some(remove) = super::kinds::remove_when_far_away(species, named, tick_count) {
         return remove;

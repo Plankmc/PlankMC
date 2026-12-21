@@ -24,6 +24,7 @@ pub const JAR_ENTRY: &str = "assets/minecraft/lang/en_us.json";
 /// `/clear` fails with `clear.failed.*`. `translation.test.` pins the formatter against the
 /// vanilla test strings.
 pub const LANG_PREFIXES: &[&str] = &[
+    "advMode.",
     "argument.",
     "arguments.",
     "block.minecraft.",

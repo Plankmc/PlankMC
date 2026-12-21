@@ -524,6 +524,7 @@ pub fn handle_placement(
         local_changed: false,
         local_notifications: 0,
         take_craft: crate::menu::TakeCraft::Removed,
+        random: None,
     };
     logic.slots_changed(core, &mut access, out);
     Some(action)

@@ -372,14 +372,29 @@ impl CollisionRule {
 }
 
 /// A score and its optional per-score display name and number format.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Score {
     /// The value.
     pub value: i32,
+    /// Whether the score is locked (a trigger objective's score starts locked, and only an
+    /// unlock by `/scoreboard players enable` lets the holder `/trigger` it).
+    pub locked: bool,
     /// The display name shown instead of the holder's.
     pub display_name: Option<TextComponent>,
     /// The number format of this score.
     pub number_format: Option<NumberFormat>,
+}
+
+impl Default for Score {
+    /// A fresh score: 0, locked, no display name or number format (vanilla's `Score`).
+    fn default() -> Self {
+        Self {
+            value: 0,
+            locked: true,
+            display_name: None,
+            number_format: None,
+        }
+    }
 }
 
 /// A scoreboard objective.
@@ -424,31 +439,14 @@ pub struct Criteria {
 }
 
 impl Criteria {
-    /// The vanilla criteria Plank knows without statistics: `dummy` and `trigger` are
-    /// writable; the rest are read-only and wait for their reader.
+    /// The vanilla criteria Plank knows without statistics: `dummy`, `trigger`, the death
+    /// and kill counts and the per-team kill criteria are writable; `health`, `food`, `air`,
+    /// `armor`, `xp` and `level` are read-only (the server updates them from the player).
     pub fn vanilla() -> Self {
         let mut criteria = Self::default();
-        criteria.register(
-            "dummy",
-            Criterion {
-                read_only: false,
-                reader: None,
-            },
-        );
-        criteria.register(
-            "trigger",
-            Criterion {
-                read_only: false,
-                reader: None,
-            },
-        );
         for name in [
-            "health",
-            "food",
-            "air",
-            "armor",
-            "xp",
-            "level",
+            "dummy",
+            "trigger",
             "deathCount",
             "playerKillCount",
             "totalKillCount",
@@ -456,10 +454,30 @@ impl Criteria {
             criteria.register(
                 name,
                 Criterion {
+                    read_only: false,
+                    reader: None,
+                },
+            );
+        }
+        for name in ["health", "food", "air", "armor", "xp", "level"] {
+            criteria.register(
+                name,
+                Criterion {
                     read_only: true,
                     reader: None,
                 },
             );
+        }
+        for color in TeamColor::ALL {
+            for prefix in ["teamkill.", "killedByTeam."] {
+                criteria.register(
+                    &format!("{prefix}{}", color.name()),
+                    Criterion {
+                        read_only: false,
+                        reader: None,
+                    },
+                );
+            }
         }
         criteria
     }
@@ -527,7 +545,7 @@ pub struct Team {
 
 impl Team {
     /// A team with vanilla's defaults: white, no prefix or suffix, friendly fire allowed,
-    /// invisible allies hidden, always visible and colliding.
+    /// invisible allies visible, always visible and colliding.
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
@@ -536,7 +554,7 @@ impl Team {
             prefix: TextComponent::default(),
             suffix: TextComponent::default(),
             friendly_fire: true,
-            see_friendly_invisibles: false,
+            see_friendly_invisibles: true,
             nametag_visibility: Visibility::Always,
             death_message_visibility: Visibility::Always,
             collision_rule: CollisionRule::Always,
@@ -798,6 +816,11 @@ impl Scoreboard {
         Some(removed)
     }
 
+    /// How many objectives there are.
+    pub fn objectives_count(&self) -> usize {
+        self.objectives.len()
+    }
+
     /// Every objective name, sorted.
     pub fn objective_names(&self) -> impl Iterator<Item = &str> {
         self.objectives.keys().map(String::as_str)
@@ -860,6 +883,27 @@ impl Scoreboard {
         }
         self.scores.retain(|_, scores| !scores.is_empty());
         reset
+    }
+
+    /// The scores of `holder` by objective (only the objectives holding one).
+    pub fn scores_of(&self, holder: &str) -> BTreeMap<String, i32> {
+        let mut scores = BTreeMap::new();
+        for (objective, holders) in &self.scores {
+            if let Some(score) = holders.get(holder) {
+                scores.insert(objective.clone(), score.value);
+            }
+        }
+        scores
+    }
+
+    /// Every tracked holder (`Scoreboard.getTrackedPlayers`): any name with a score in some
+    /// objective, sorted.
+    pub fn tracked_holders(&self) -> Vec<String> {
+        let mut holders = BTreeSet::new();
+        for scores in self.scores.values() {
+            holders.extend(scores.keys().cloned());
+        }
+        holders.into_iter().collect()
     }
 
     /// Every holder with a score in `objective`.
@@ -1081,7 +1125,10 @@ mod tests {
         let criterion = criteria.get("stat.jumps").unwrap();
         assert!(criterion.read_only);
         assert!(criterion.reader.is_some());
-        assert_eq!(criteria.names().count(), 12);
+        assert!(!criteria.get("deathCount").unwrap().read_only);
+        assert!(criteria.contains("teamkill.red"));
+        assert!(criteria.contains("killedByTeam.dark_blue"));
+        assert_eq!(criteria.names().count(), 44);
     }
 
     #[test]

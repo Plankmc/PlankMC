@@ -17,9 +17,12 @@
 //! the dispenser's facing), else a campfire, candle or candle cake in front is lit (flags 3),
 //! else TNT in front primes (M10 design D18: no owner, the block removed with flags 3) or,
 //! when `tnt_explodes` is false, the behaviour fails (level event 1001, no durability).
-//! Anything else still counts as a success, as in vanilla (the behaviour starts successful and
-//! only a refused priming fails it): the dispenser clicks (1000) and the item takes its
-//! durability point. Sulfur cubes in front (mobs) are M11.
+//! Anything else still counts as a success in 26.3, as in vanilla (the behaviour starts
+//! successful and only a refused priming fails it): the dispenser clicks (1000) and the
+//! item takes its durability point. In 26.4 the same nothing-to-ignite case is a failure
+//! (no durability point, the failed click). Before the fire check, an exploding sulfur cube
+//! in front is primed instead: 26.3 counts any such cube, 26.4 only a cube whose priming
+//! took (`tnt_explodes` off falls through to the fire).
 
 use plank_items::ItemStack;
 use plank_types::BlockPos;
@@ -28,7 +31,9 @@ use super::place;
 use crate::blocks::families::state::{get_bool, has, in_tag, name, with_bool};
 use crate::blocks::families::tier2_tools::hurt_held_item;
 use crate::blocks::sign::sound_id;
+use crate::entity::EntityKind;
 use crate::entity::EntityRef;
+use crate::entity::mob::species::Species;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::loot::random::RandomSource;
@@ -181,6 +186,38 @@ pub fn use_on(
     })
 }
 
+/// `tryIgniteExplosiveEntities`: the priming result of the first sulfur cube in `target`
+/// that can explode (`canExplode`), `None` when there is none.
+fn try_ignite_explosive(world: &mut dyn BlockWorld, target: BlockPos) -> Option<bool> {
+    let aabb = [
+        f64::from(target.x),
+        f64::from(target.y),
+        f64::from(target.z),
+        f64::from(target.x) + 1.0,
+        f64::from(target.y) + 1.0,
+        f64::from(target.z) + 1.0,
+    ];
+    let candidates = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                entity.base.is_alive()
+                    && mob.living.health > 0.0
+                    && matches!(mob.species, Species::SulfurCube(_))
+            }
+            _ => false,
+        });
+    for id in candidates {
+        if crate::entity::mob::kinds::sulfur_cube::can_explode_at(world, id) {
+            return Some(crate::entity::mob::kinds::sulfur_cube::prime_time_at(
+                world, id,
+            ));
+        }
+    }
+    None
+}
+
 /// `FlintAndSteelDispenseItemBehavior.execute` for a dispenser at the block behind `target`
 /// facing `facing`: whether it succeeded (the caller then damages the item and clicks 1000,
 /// else 1001); see the module documentation. The portal axis draw of a vertical facing comes
@@ -190,6 +227,16 @@ pub fn dispense_flint_and_steel(
     target: BlockPos,
     facing: Direction,
 ) -> bool {
+    // `tryIgniteExplosiveEntities` runs before the fire check in both versions: the first
+    // sulfur cube in the target cell that can explode is primed. 26.3 counts any such cube
+    // as ignited (its `primeTime` result is ignored); 26.4 only when the priming took.
+    match try_ignite_explosive(world, target) {
+        Some(true) => return true,
+        Some(false) if plank_data::game_data::current() != plank_data::GameVersion::V26_4 => {
+            return true;
+        }
+        _ => {}
+    }
     let target_state = world.state(target);
     let mut random = world.context_ref().random.clone();
     let placeable = place::can_be_placed_at(world.as_dyn(), target, facing, &mut random);
@@ -223,8 +270,11 @@ pub fn dispense_flint_and_steel(
         } else {
             false
         }
+    } else if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        // 26.4's `IgniteDispenseBehavior` fails when nothing ignited.
+        false
     } else {
-        // Anything else leaves the behaviour's initial success.
+        // 26.3: anything else leaves the behaviour's initial success.
         true
     }
 }

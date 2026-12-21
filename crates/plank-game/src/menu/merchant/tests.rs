@@ -103,6 +103,7 @@ impl Harness {
             None,
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         out
@@ -230,6 +231,7 @@ fn m11e_me_selection_hint_prefers_its_offer() {
             local_changed: false,
             local_notifications: 0,
             take_craft: crate::menu::TakeCraft::Removed,
+            random: None,
         };
         menu.logic
             .as_merchant()
@@ -284,6 +286,7 @@ fn m11e_me_take_records_a_pending_trade_and_completion_pays() {
             local_changed: false,
             local_notifications: 0,
             take_craft: crate::menu::TakeCraft::Removed,
+            random: None,
         };
         menu.logic
             .as_merchant()
@@ -335,6 +338,7 @@ fn m11e_me_quick_move_result_checks_capacity_then_defers() {
             local_changed: false,
             local_notifications: 0,
             take_craft: crate::menu::TakeCraft::Removed,
+            random: None,
         };
         menu.logic
             .as_merchant()
@@ -415,6 +419,7 @@ fn m11e_me_dry_run_move_sees_the_capacity() {
         local_changed: false,
         local_notifications: 0,
         take_craft: crate::menu::TakeCraft::Removed,
+        random: None,
     };
     assert!(can_move_item_stack_to(
         &menu.core,

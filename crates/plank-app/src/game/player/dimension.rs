@@ -120,6 +120,10 @@ pub(crate) struct LevelTransition {
     pub missing_respawn_block: bool,
     /// What runs on arrival.
     pub after: AfterTransition,
+    /// `TeleportTransition.asPassenger`: the traveller rides a vehicle that crosses with it
+    /// (tracking review 4), so the level change keeps the riding link instead of leaving
+    /// the vehicle first.
+    pub as_passenger: bool,
 }
 
 #[allow(
@@ -139,6 +143,7 @@ impl LevelTransition {
             relatives: 0,
             missing_respawn_block: false,
             after: AfterTransition::Nothing,
+            as_passenger: false,
         }
     }
 
@@ -202,8 +207,11 @@ impl ServerState {
             self.queue_level_work(QueuedLevelWork::Change(connection, transition));
             return LevelChange::Queued;
         }
-        // M11d SK-R3: a player changing level leaves its vehicle first.
-        super::super::riding::dismount_now(self, connection);
+        // M11d SK-R3: a player changing level leaves its vehicle first, unless it travels
+        // as the vehicle's passenger (`asPassenger` keeps the vehicle).
+        if !transition.as_passenger {
+            super::super::riding::dismount_now(self, connection);
+        }
         let Some(old_level) = self.player_level(connection) else {
             return LevelChange::Refused;
         };

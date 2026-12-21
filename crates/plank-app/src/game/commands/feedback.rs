@@ -26,7 +26,7 @@ use plank_types::TextComponent;
 use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
 use tracing::{info, warn};
 
-use super::{CommandSource, Feedback, Sender};
+use super::{CommandBlockTarget, CommandSource, Feedback, Sender};
 use crate::game::ServerState;
 
 /// The settings and game rules feedback delivery depends on.
@@ -37,6 +37,9 @@ pub struct FeedbackRules {
     pub send_command_feedback: bool,
     /// Game rule `log_admin_commands` of the source's level.
     pub log_admin_commands: bool,
+    /// Game rule `command_block_output` of the source's level: a command block source
+    /// informs the admins.
+    pub command_block_output: bool,
     /// `broadcast-console-to-ops`.
     pub broadcast_console_to_ops: bool,
     /// `broadcast-rcon-to-ops`.
@@ -49,6 +52,7 @@ impl Default for FeedbackRules {
         Self {
             send_command_feedback: true,
             log_admin_commands: true,
+            command_block_output: true,
             broadcast_console_to_ops: true,
             broadcast_rcon_to_ops: true,
         }
@@ -64,6 +68,14 @@ pub enum Delivery {
     Console(TextComponent),
     /// Appended to an RCON response.
     Rcon(TextComponent),
+    /// Captured into a command block's `LastOutput` (with the `[HH:mm:ss] ` stamp the
+    /// delivery applies).
+    CommandBlockOutput {
+        /// The block or cart.
+        target: CommandBlockTarget,
+        /// The message.
+        message: TextComponent,
+    },
 }
 
 /// Where a sender's own messages go (`CommandSource.sendSystemMessage`).
@@ -73,13 +85,18 @@ fn to_sender(sender: Sender, message: TextComponent) -> Option<Delivery> {
         Sender::Console => Some(Delivery::Console(message)),
         Sender::Rcon(_) => Some(Delivery::Rcon(message)),
         Sender::Null => None,
+        // Paper's source drops the message unless the output is tracked.
+        Sender::CommandBlock {
+            target,
+            track_output,
+        } => track_output.then_some(Delivery::CommandBlockOutput { target, message }),
     }
 }
 
 /// `CommandSource.acceptsSuccess()`.
 fn accepts_success(sender: Sender, rules: FeedbackRules) -> bool {
     match sender {
-        Sender::Player(_) => rules.send_command_feedback,
+        Sender::Player(_) | Sender::CommandBlock { .. } => rules.send_command_feedback,
         Sender::Console | Sender::Rcon(_) => true,
         Sender::Null => false,
     }
@@ -87,7 +104,12 @@ fn accepts_success(sender: Sender, rules: FeedbackRules) -> bool {
 
 /// `CommandSource.acceptsFailure()`.
 fn accepts_failure(sender: Sender) -> bool {
-    !matches!(sender, Sender::Null)
+    match sender {
+        Sender::Null => false,
+        // Paper accepts failures only while the output is tracked.
+        Sender::CommandBlock { track_output, .. } => track_output,
+        _ => true,
+    }
 }
 
 /// `CommandSource.shouldInformAdmins()`.
@@ -96,6 +118,7 @@ fn informs_admins(sender: Sender, rules: FeedbackRules) -> bool {
         Sender::Player(_) => true,
         Sender::Console => rules.broadcast_console_to_ops,
         Sender::Rcon(_) => rules.broadcast_rcon_to_ops,
+        Sender::CommandBlock { .. } => rules.command_block_output,
         Sender::Null => false,
     }
 }
@@ -217,6 +240,7 @@ impl ServerState {
         FeedbackRules {
             send_command_feedback: self.game_rule_send_command_feedback(),
             log_admin_commands: self.game_rule_log_admin_commands(),
+            command_block_output: self.game_rule_bool("command_block_output"),
             broadcast_console_to_ops: self.settings.broadcast_console_to_ops,
             broadcast_rcon_to_ops: self.settings.broadcast_rcon_to_ops,
         }
@@ -288,8 +312,46 @@ impl ServerState {
             }
             Delivery::Console(message) => info!("System chat: {}", render_english(&message)),
             Delivery::Rcon(message) => rcon.push_str(&render_english(&message)),
+            Delivery::CommandBlockOutput { target, message } => {
+                self.capture_command_block_output(target, message);
+            }
         }
     }
+
+    /// `CloseableCommandBlockSource.sendSystemMessage`: the message, stamped with the
+    /// local time as `[HH:mm:ss] `, becomes the block's (or cart's) `LastOutput`, and the
+    /// block is sent again (`onUpdated`).
+    fn capture_command_block_output(&mut self, target: CommandBlockTarget, message: TextComponent) {
+        use plank_game::world::BlockWorld as _;
+
+        let stamped = TextComponent::text(format!("[{}] ", command_block_time())).append(message);
+        let Ok(tag) =
+            plank_items::components::text::encode_component(&plank_items::ops::NbtOps, &stamped)
+        else {
+            return;
+        };
+        let mut world = self.level_blocks();
+        match target {
+            CommandBlockTarget::Block(pos) => {
+                plank_game::blocks::command_block::with_fields(&mut world, pos, |fields| {
+                    fields.last_output = Some(tag);
+                });
+                world.block_changed(pos);
+            }
+            CommandBlockTarget::Entity(id) => {
+                plank_game::entity::vehicle::command_minecart::set_last_output(
+                    &mut world,
+                    id,
+                    Some(tag),
+                );
+            }
+        }
+    }
+}
+
+/// The local time as `HH:mm:ss` (the stamp of a command block's output).
+fn command_block_time() -> String {
+    jiff::Zoned::now().strftime("%H:%M:%S").to_string()
 }
 
 #[cfg(test)]
@@ -440,6 +502,86 @@ mod tests {
         let mut null = console();
         null.sender = Sender::Null;
         assert!(plan_feedback(&null, success("x", true), rules, &[2]).is_empty());
+    }
+
+    fn command_block(track_output: bool) -> CommandSource {
+        let pos = plank_types::BlockPos::new(1, 64, 2);
+        CommandSource {
+            sender: Sender::CommandBlock {
+                target: CommandBlockTarget::Block(pos),
+                track_output,
+            },
+            ..console()
+        }
+    }
+
+    #[test]
+    fn command_block_captures_and_broadcasts_like_paper() {
+        let rules = FeedbackRules::default();
+        let capture = |text: &str| Delivery::CommandBlockOutput {
+            target: CommandBlockTarget::Block(plank_types::BlockPos::new(1, 64, 2)),
+            message: TextComponent::text(text),
+        };
+        // Tracked: success is captured and (broadcast) also reaches the ops and the log.
+        let plan = plan_feedback(&command_block(true), success("done", true), rules, &[2]);
+        assert_eq!(
+            plan,
+            vec![
+                capture("done"),
+                Delivery::Player(2, admin("Server", "done")),
+                Delivery::Console(admin("Server", "done")),
+            ]
+        );
+        // Untracked: nothing is captured, but Paper still informs the admins.
+        let plan = plan_feedback(&command_block(false), success("done", true), rules, &[2]);
+        assert_eq!(
+            plan,
+            vec![
+                Delivery::Player(2, admin("Server", "done")),
+                Delivery::Console(admin("Server", "done")),
+            ]
+        );
+        // `command_block_output` off: captured, but the admins hear nothing.
+        let quiet = FeedbackRules {
+            command_block_output: false,
+            ..rules
+        };
+        let plan = plan_feedback(&command_block(true), success("done", true), quiet, &[2]);
+        assert_eq!(plan, vec![capture("done")]);
+        // Failures are red and captured only while tracked.
+        let plan = plan_feedback(
+            &command_block(true),
+            Feedback::Failure(TextComponent::text("bad")),
+            rules,
+            &[],
+        );
+        assert_eq!(
+            plan,
+            vec![Delivery::CommandBlockOutput {
+                target: CommandBlockTarget::Block(plank_types::BlockPos::new(1, 64, 2)),
+                message: red_failure(TextComponent::text("bad")),
+            }]
+        );
+        let plan = plan_feedback(
+            &command_block(false),
+            Feedback::Failure(TextComponent::text("bad")),
+            rules,
+            &[],
+        );
+        assert!(plan.is_empty());
+        // `send_command_feedback` off: success is not captured (and no op hears it), the
+        // log still does; failures still are.
+        let no_feedback = FeedbackRules {
+            send_command_feedback: false,
+            ..rules
+        };
+        let plan = plan_feedback(
+            &command_block(true),
+            success("done", true),
+            no_feedback,
+            &[2],
+        );
+        assert_eq!(plan, vec![Delivery::Console(admin("Server", "done"))]);
     }
 
     #[test]

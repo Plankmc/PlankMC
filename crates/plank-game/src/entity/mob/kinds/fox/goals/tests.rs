@@ -87,6 +87,43 @@ fn m11d_fo_pounce_goal_leaps_at_the_target() {
 }
 
 #[test]
+fn structure_ai14_pounce_continue_needs_rise_pitch_or_air_and_no_faceplant() {
+    let mut h = harness();
+    let target = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(5.5, 64.0, 0.5));
+    let mut goal = PounceGoal::default();
+    // Grounded, still and level: no continue, with or without a target.
+    h.run(|cx| {
+        cx.mob.base_mut().on_ground = true;
+        cx.mob.base_mut().motion.y = 0.0;
+        cx.mob.base_mut().pitch = 0.0;
+        assert!(!goal.can_continue(cx), "no target yet");
+        cx.mob
+            .set_target(Some(EntityRef::Stored(target)), TargetReason::Unknown);
+        assert!(!goal.can_continue(cx), "grounded, still and level");
+        // A pitch of exactly 15 degrees continues the pounce.
+        cx.mob.base_mut().pitch = 15.0;
+        assert!(goal.can_continue(cx), "pitched at the threshold");
+        cx.mob.base_mut().pitch = 0.0;
+        // Vertical speed squared at or over 0.05 continues; under it does not.
+        cx.mob.base_mut().motion.y = 0.25;
+        assert!(goal.can_continue(cx), "rising fast");
+        cx.mob.base_mut().motion.y = 0.2;
+        assert!(!goal.can_continue(cx), "the square is under the threshold");
+        // Airborne continues even with no rise or pitch.
+        cx.mob.base_mut().motion.y = 0.0;
+        cx.mob.base_mut().on_ground = false;
+        assert!(goal.can_continue(cx), "airborne");
+    });
+    // A faceplant vetoes the continue even while airborne.
+    edit(&mut h, |data| data.set_faceplanted(true));
+    h.run(|cx| {
+        assert!(!goal.can_continue(cx), "faceplanted");
+    });
+}
+
+#[test]
 fn m11d_fo_pounce_goal_needs_a_full_crouch() {
     let mut h = harness();
     let target = h

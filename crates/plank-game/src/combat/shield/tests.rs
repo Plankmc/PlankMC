@@ -673,6 +673,12 @@ fn full_block_no_damage_event_no_knockback() {
     );
     assert_eq!(state.health, 20.0);
     assert!(state.last_damage.is_none());
+    // `resolveMobResponsibleForDamage` runs before the success check: the blocked
+    // attacker is still remembered (the owner's wolves defend a blocking owner).
+    assert_eq!(
+        state.last_hurt_by_mob.map(|(target, _)| target),
+        Some(EntityRef::Player(ATTACKER))
+    );
     assert_eq!(ctx.motion, STANDING);
     no_hurt_signs(&events);
     assert!(!has(&events, |e| matches!(e, LivingEvent::HealthChanged)));
@@ -704,6 +710,23 @@ fn full_block_no_damage_event_no_knockback() {
     assert_eq!(*hurt_sound, sound("minecraft:entity.player.hurt"));
     // The use goes on.
     assert!(is_blocking(&state));
+}
+
+/// `BlocksAttacks.hurtBlockingItem`: a block awards the used statistic for the blocking
+/// item (before its durability), once per blocked hit.
+#[test]
+fn blocking_awards_the_shield_used_statistic() {
+    let mut ctx = TestCtx::new();
+    let awards = crate::award::RecordingAwards::default();
+    ctx.world.context().award = Box::new(awards.clone());
+    let mut state = blocking_player(&mut ctx);
+    hurt(&mut state, &mut ctx, &melee(), 7.0);
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|line| line == &format!("award:{VICTIM}:Used:minecraft:shield:1")),
+        "{log:?}"
+    );
 }
 
 /// X2 S5: Paper's "not hurt" leaves nothing that stops the next hit: 700 ms later (14

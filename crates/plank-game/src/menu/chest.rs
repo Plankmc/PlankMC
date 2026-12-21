@@ -174,6 +174,7 @@ pub(crate) mod tests {
             Some(&mut chest),
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert!(chest.get(0).is_empty());
@@ -200,6 +201,7 @@ pub(crate) mod tests {
             Some(&mut chest),
             &player(),
             true,
+            &mut crate::loot::random::LegacyRandom::new(0),
             &mut out,
         );
         assert_eq!(chest.get(0).stack().unwrap(), &stack("minecraft:dirt", 10));
@@ -231,6 +233,7 @@ pub(crate) mod tests {
                 Some(&mut double),
                 &player(),
                 true,
+                &mut crate::loot::random::LegacyRandom::new(0),
                 &mut out,
             );
         }

@@ -369,6 +369,36 @@ fn m11e_br_start_draws_the_birth_delay_from_the_entity_random() {
     }
 }
 
+/// `Villager.canBreed` needs both partners awake: a sleeping partner (or a sleeping body)
+/// makes `VillagerMakeLove` refuse, in `checkExtraStartConditions` and `canStillUse` alike.
+#[test]
+fn a_sleeping_partner_blocks_breeding() {
+    fn set_sleeping(h: &mut Harness, id: i32, bed: Option<BlockPos>) {
+        let entity = h.world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        mob.mob.sleeping_pos = bed;
+    }
+
+    let mut case = love(1, false);
+    let bed = at(8, 0, 12);
+    let willing = |case: &mut Love| {
+        case.h
+            .run(|cx| super::love_check_extra(&mut case.state, cx, &mut case.memories))
+    };
+    assert!(willing(&mut case), "an awake pair breeds");
+    set_sleeping(&mut case.h, case.partner, Some(bed));
+    assert!(!willing(&mut case), "a sleeping partner blocks breeding");
+    set_sleeping(&mut case.h, case.partner, None);
+    assert!(willing(&mut case), "awake again");
+    let me = case.main();
+    set_sleeping(&mut case.h, me, Some(bed));
+    assert!(!willing(&mut case), "a sleeping body blocks breeding");
+    set_sleeping(&mut case.h, me, None);
+    assert!(willing(&mut case), "awake again");
+}
+
 #[test]
 fn m11e_br_birth_with_a_reachable_bed_breeds_and_gives_the_bed() {
     let mut case = love(1, false);

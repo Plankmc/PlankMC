@@ -138,6 +138,94 @@ impl StructureRegistry {
     }
 }
 
+/// One `concentric_rings` set's ring-relevant fields: its registry index, the
+/// placement's ring parameters and preferred biomes, and each of its structures'
+/// biome sets (for the placeability check). What a background ring computation
+/// ([`super::rings::prefetch_rings`]) reads before a generator's full registry —
+/// whose structure generators are built from the downloaded templates — exists.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConcentricRingSpec {
+    /// The set's registry index.
+    pub set_index: usize,
+    /// `distance`.
+    pub distance: i32,
+    /// `spread`.
+    pub spread: i32,
+    /// `count`.
+    pub count: i32,
+    /// The placement's preferred biomes.
+    pub preferred_biomes: BiomeSet,
+    /// Each listed structure's biomes, in set order.
+    pub structure_biomes: Vec<BiomeSet>,
+}
+
+/// Every `concentric_rings` set of the current version's tables, in registry order,
+/// decoded with the same placement and biome-set codecs as [`StructureRegistry::builtin`]
+/// (but without building any structure generator).
+pub fn concentric_ring_specs() -> Result<Vec<ConcentricRingSpec>, StructureError> {
+    let tables = plank_data::worldgen::current_tables();
+    let structure_sources: HashMap<&str, &str> = tables
+        .structures
+        .iter()
+        .map(|(id, source)| (*id, *source))
+        .collect();
+    let set_ids: HashMap<&str, usize> = tables
+        .structure_sets
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _))| (*id, index))
+        .collect();
+    let mut specs = Vec::new();
+    for (index, (_id, source)) in tables.structure_sets.iter().enumerate() {
+        let value: Value =
+            serde_json::from_str(source).map_err(|error| structure_error(error.to_string()))?;
+        let placement_value = value
+            .get("placement")
+            .ok_or_else(|| structure_error("set without placement"))?;
+        if str_field(placement_value, "type")? != "minecraft:concentric_rings" {
+            continue;
+        }
+        let StructurePlacement::ConcentricRings {
+            distance,
+            spread,
+            count,
+            preferred_biomes,
+            ..
+        } = decode_placement(placement_value, &set_ids)?
+        else {
+            continue;
+        };
+        let entries = value
+            .get("structures")
+            .and_then(Value::as_array)
+            .ok_or_else(|| structure_error("set without structures"))?;
+        let mut structure_biomes = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let name = str_field(entry, "structure")?;
+            let structure_source = structure_sources
+                .get(name)
+                .ok_or_else(|| structure_error(format!("unknown structure '{name}'")))?;
+            let config: Value = serde_json::from_str(structure_source)
+                .map_err(|error| structure_error(error.to_string()))?;
+            let biomes = biome_set(
+                config
+                    .get("biomes")
+                    .ok_or_else(|| structure_error("structure without biomes"))?,
+            )?;
+            structure_biomes.push(biomes);
+        }
+        specs.push(ConcentricRingSpec {
+            set_index: index,
+            distance,
+            spread,
+            count,
+            preferred_biomes,
+            structure_biomes,
+        });
+    }
+    Ok(specs)
+}
+
 fn decode_structure(index: usize, id: &str, source: &str) -> Result<Structure, StructureError> {
     let config: Value =
         serde_json::from_str(source).map_err(|error| structure_error(error.to_string()))?;

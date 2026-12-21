@@ -98,21 +98,11 @@ fn spectate(
             vec![TranslationArg::Component(target.display_name().clone())],
         ));
     }
-    // `ServerPlayer.setCamera`: the spectator is teleported to the camera entity
-    // first (itself when stopping), then the set_camera packet goes out.
-    let (camera_level, camera_pos) = match target {
-        None => (player.level, player.pos),
-        Some(SelectorTarget::Player(other)) => (other.level, other.pos),
-        Some(SelectorTarget::Entity(entity)) => (entity.level, entity.pos),
-    };
-    let _ = crate::game::commands::level_change::change_level(
-        exec,
-        player.connection,
-        camera_level,
-        camera_pos,
-        (player.rot.1, player.rot.0),
-        0,
-    );
+    // `ServerPlayer.setCamera`: when the new camera is the one already
+    // watched, nothing happens at all — no teleport, no packet (the success
+    // message below still goes out). Otherwise the spectator is teleported
+    // to the camera entity first (itself when stopping), then the
+    // set_camera packet goes out.
     let camera_id = match target {
         None => exec
             .state()
@@ -126,13 +116,39 @@ fn spectate(
             .map(crate::game::player::Player::entity_id),
         Some(SelectorTarget::Entity(entity)) => Some(entity.id),
     };
-    if let (Some(player_state), Some(camera_id)) =
-        (exec.state().players.get_mut(&player.connection), camera_id)
-    {
-        player_state.set_camera_entity(target.map(|_| camera_id));
-        player_state.send(&SetCamera {
-            camera_id: VarInt(camera_id),
-        });
+    let unchanged = camera_id.is_some_and(|new_id| {
+        exec.state()
+            .players
+            .get(&player.connection)
+            .is_some_and(|self_state| {
+                let current = self_state
+                    .camera()
+                    .unwrap_or_else(|| self_state.entity_id());
+                current == new_id
+            })
+    });
+    if !unchanged {
+        let (camera_level, camera_pos) = match target {
+            None => (player.level, player.pos),
+            Some(SelectorTarget::Player(other)) => (other.level, other.pos),
+            Some(SelectorTarget::Entity(entity)) => (entity.level, entity.pos),
+        };
+        let _ = crate::game::commands::level_change::change_level(
+            exec,
+            player.connection,
+            camera_level,
+            camera_pos,
+            (player.rot.1, player.rot.0),
+            0,
+        );
+        if let (Some(player_state), Some(camera_id)) =
+            (exec.state().players.get_mut(&player.connection), camera_id)
+        {
+            player_state.set_camera_entity(target.map(|_| camera_id));
+            player_state.send(&SetCamera {
+                camera_id: VarInt(camera_id),
+            });
+        }
     }
     let message = match target {
         Some(target) => TextComponent::translatable(
@@ -201,6 +217,20 @@ mod tests {
                 );
                 assert_eq!(args(&chats[0]), ["Cow"], "{version}");
 
+                // Spectating the same cow again changes nothing: no second
+                // camera packet (and no teleport), only the success message.
+                clear(&server.alex);
+                server.run("spectate @e[type=minecraft:cow,limit=1]");
+                assert!(
+                    decoded::<SetCamera>(&server.alex).is_empty(),
+                    "{version}: an unchanged camera is not resent"
+                );
+                assert_eq!(
+                    server.only_key(),
+                    "commands.spectate.success.started",
+                    "{version}"
+                );
+
                 // Stop: the camera returns to Alex's own id.
                 clear(&server.alex);
                 server.run("spectate");
@@ -210,6 +240,20 @@ mod tests {
                     cameras[0].camera_id.0,
                     server.state.players[&1].entity_id(),
                     "{version}"
+                );
+                assert_eq!(
+                    server.only_key(),
+                    "commands.spectate.success.stopped",
+                    "{version}"
+                );
+
+                // Stopping again while already on one's own camera is a
+                // no-op too: success message, no packet.
+                clear(&server.alex);
+                server.run("spectate");
+                assert!(
+                    decoded::<SetCamera>(&server.alex).is_empty(),
+                    "{version}: an unchanged camera is not resent"
                 );
                 assert_eq!(
                     server.only_key(),
@@ -254,6 +298,10 @@ mod tests {
             level: plank_ports::LevelId::OVERWORLD,
             tags: Vec::new(),
             alive: true,
+            team_name: String::new(),
+            scores: std::collections::BTreeMap::new(),
+            nbt: None,
+            eye_height: 0.0,
         };
         assert_eq!(
             super::tracking_range(&crate::game::entities::SelectorTarget::Entity(marker)),

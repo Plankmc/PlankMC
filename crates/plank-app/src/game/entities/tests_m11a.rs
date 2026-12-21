@@ -271,6 +271,72 @@ fn hit_on_a_cow() {
     assert!(matches!(mob.mob.last_hurt_by_player, Some((u, 1.., _)) if u == uuid));
 }
 
+/// `Player.attack`'s `setLastHurtMob`: a player who hits a zombie remembers it, and the
+/// owner's tamed wolf takes that zombie as its target (`OwnerHurtTargetGoal`).
+#[allow(clippy::cast_possible_truncation, reason = "a UUID's four ints")]
+#[test]
+fn owner_attacked_target_is_remembered_and_the_wolf_engages() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    let uuid = state.players[&1].uuid().as_u128();
+    let mut owner_nbt = plank_nbt::Compound::new();
+    owner_nbt.insert(
+        "Owner",
+        plank_nbt::Tag::IntArray(vec![
+            (uuid >> 96) as i32,
+            (uuid >> 64) as i32,
+            (uuid >> 32) as i32,
+            uuid as i32,
+        ]),
+    );
+    owner_nbt.insert("Tame", plank_nbt::Tag::Byte(1));
+    owner_nbt.insert("PersistenceRequired", plank_nbt::Tag::Byte(1));
+    // A floor under the three of them (the test level has no ground).
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    #[allow(clippy::cast_possible_truncation, reason = "a test position")]
+    for dx in -2..=2 {
+        state.level_blocks().set_block_default(
+            BlockPos::new(
+                (at.x + f64::from(dx)).floor() as i32,
+                at.y.floor() as i32 - 1,
+                at.z.floor() as i32,
+            ),
+            stone,
+            UpdateFlags::CLIENTS,
+        );
+    }
+    let wolf = state
+        .summon_entity(
+            "minecraft:wolf",
+            Vec3::new(at.x - 1.5, at.y, at.z),
+            Some(&owner_nbt),
+        )
+        .unwrap();
+    let zombie = summon(
+        &mut state,
+        "minecraft:zombie",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    // Attack at once, while the zombie stands where it was summoned (it would
+    // otherwise walk out of the attack's reach during the settle ticks).
+    state.handle_attack(1, zombie);
+    assert_eq!(
+        state.players[&1]
+            .living()
+            .last_hurt_mob
+            .map(|(target, _)| target),
+        Some(EntityRef::Stored(zombie))
+    );
+    for _ in 0..20 {
+        state.tick(Instant::now());
+    }
+    let entity = state.block_changes.context.entities.get(wolf).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(mob.mob.target, Some(EntityRef::Stored(zombie)));
+}
+
 #[test]
 fn hurt_credit_retries_without_dirtying_records() {
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});
@@ -454,6 +520,213 @@ fn mob_use_changes_the_hand_item() {
     hold(&mut state, "minecraft:wheat", 3);
     state.handle_interact(1, cow, 0, Vec3::new(0.0, 0.5, 0.0), false);
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+}
+
+/// The sitting toggle of an owned, full-health wolf on its breeding cooldown does not
+/// use up the beef in hand (`SUCCESS.withoutItem`); the wolf sits.
+#[test]
+fn sitting_toggle_with_food_keeps_the_hand_item() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let wolf = summon(
+        &mut state,
+        "minecraft:wolf",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    let owner = state.players[&1].uuid().as_u128();
+    {
+        let entity = state.block_changes.context.entities.get_mut(wolf).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        if let mob::species::Species::Wolf(data) = &mut mob.species {
+            data.tame.set_owner(Some(owner));
+            data.tame.tame = true;
+        }
+        if let Some(ageable) = &mut mob.mob.ageable {
+            ageable.age = 6000;
+        }
+    }
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::of(
+                ItemId::from_name("minecraft:beef").unwrap(),
+                3
+            ))
+    );
+    state.handle_interact(1, wolf, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        3,
+        "the toggle kept the beef"
+    );
+    let entity = state.block_changes.context.entities.get(wolf).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert!(
+        matches!(&mob.species, mob::species::Species::Wolf(data) if data.tame.sitting),
+        "the wolf sat"
+    );
+}
+
+/// A survival player's bucket on a goat becomes a milk bucket, as on a cow.
+#[test]
+fn goat_milking_fills_the_bucket() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let goat = summon(
+        &mut state,
+        "minecraft:goat",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::of(
+                ItemId::from_name("minecraft:bucket").unwrap(),
+                1
+            ))
+    );
+    state.handle_interact(1, goat, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().item().name(),
+        "minecraft:milk_bucket",
+        "the goat filled the bucket"
+    );
+}
+
+/// A survival player's hand items on a mooshroom: a bowl becomes mushroom stew
+/// (suspicious stew with the stored effect for a brown mooshroom fed a flower,
+/// the flower used up), a bucket becomes a milk bucket, and shears take a point
+/// of damage when they shear it.
+#[test]
+fn mooshroom_hand_items_stew_milk_shears_flower() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    let hand = |state: &ServerState| state.players[&1].main_hand_stack();
+
+    // Bowl -> mushroom stew; bucket -> milk bucket; shears take damage.
+    let mooshroom = summon(
+        &mut state,
+        "minecraft:mooshroom",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:bowl", 1);
+    state.handle_interact(1, mooshroom, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).item().name(), "minecraft:mushroom_stew");
+    hold(&mut state, "minecraft:bucket", 1);
+    state.handle_interact(1, mooshroom, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).item().name(), "minecraft:milk_bucket");
+    hold(&mut state, "minecraft:shears", 1);
+    state.handle_interact(1, mooshroom, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).damage(), 1, "the shears took one damage");
+
+    // Brown: the flower is used up storing its effect; the next bowl gives the
+    // suspicious stew carrying it; the one after is plain again.
+    let brown = summon(
+        &mut state,
+        "minecraft:mooshroom",
+        Vec3::new(at.x + 2.5, at.y, at.z),
+    );
+    {
+        let entity = state.block_changes.context.entities.get_mut(brown).unwrap();
+        if let EntityKind::Mob(mob) = &mut entity.kind
+            && let mob::species::Species::Mooshroom(data) = &mut mob.species
+        {
+            data.variant = mob::kinds::mooshroom::MooshroomVariant::Brown;
+        }
+    }
+    hold(&mut state, "minecraft:dandelion", 2);
+    state.handle_interact(1, brown, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(hand(&state).count(), 1, "the flower was used up");
+    hold(&mut state, "minecraft:bowl", 1);
+    state.handle_interact(1, brown, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    let stew = hand(&state);
+    assert_eq!(stew.item().name(), "minecraft:suspicious_stew");
+    assert!(
+        stew.get(plank_items::ComponentType::SUSPICIOUS_STEW_EFFECTS)
+            .is_some(),
+        "the suspicious stew carries the flower's effect"
+    );
+    hold(&mut state, "minecraft:bowl", 1);
+    state.handle_interact(1, brown, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        hand(&state).item().name(),
+        "minecraft:mushroom_stew",
+        "the stored effects were taken by the first bowl"
+    );
+}
+
+/// A survival player's parrot seeds and cookie are used up by the parrot's interaction
+/// (`usePlayerItem` on both paths); a tame parrot's sitting toggle keeps its seeds.
+#[test]
+fn parrot_seeds_and_cookie_are_used_up() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Survival);
+    let hold = |state: &mut ServerState, item: &str, count: i32| {
+        let stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        let player = state.players.get_mut(&1).unwrap();
+        assert!(player.inventory_mut().items.set_main_hand(stack));
+    };
+    let parrot = summon(
+        &mut state,
+        "minecraft:parrot",
+        Vec3::new(at.x + 1.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:wheat_seeds", 3);
+    state.handle_interact(1, parrot, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        2,
+        "a taming try uses one seed stack item"
+    );
+    let cookie_parrot = summon(
+        &mut state,
+        "minecraft:parrot",
+        Vec3::new(at.x + 2.5, at.y, at.z),
+    );
+    hold(&mut state, "minecraft:cookie", 2);
+    state.handle_interact(1, cookie_parrot, 0, Vec3::new(0.0, 0.5, 0.0), false);
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        1,
+        "the poisonous cookie is used up"
+    );
 }
 
 /// A survival player's flower is used up when a bee takes its effect

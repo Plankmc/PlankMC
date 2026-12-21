@@ -464,6 +464,26 @@ pub trait WorldStorage: Send + Sync {
     /// [`IoCompletion::ChunkLoaded`].
     fn load_chunk(&self, key: ChunkKey);
 
+    /// Loads a chunk, its entities and its POI record on the calling thread, the
+    /// synchronous counterpart of [`WorldStorage::load_chunk`] (vanilla's
+    /// `ServerChunkCache.getChunk` blocking read, used where a command must read
+    /// the terrain of a chunk that is not loaded yet). The answer is the same one
+    /// the asynchronous load would complete with, including every queued save
+    /// ahead of it (read-your-writes). The default answers `Missing` for all
+    /// three parts: a storage that cannot answer synchronously is read as
+    /// holding nothing, so the caller generates the chunk instead.
+    fn load_chunk_blocking(
+        &self,
+        key: ChunkKey,
+    ) -> (ChunkLoadResult, EntityLoadResult, PoiLoadResult) {
+        let _ = key;
+        (
+            ChunkLoadResult::Missing,
+            EntityLoadResult::Missing,
+            PoiLoadResult::Missing,
+        )
+    }
+
     /// Saves a chunk and returns the request's number; completes only on failure
     /// ([`IoCompletion::ChunkSaveFailed`]), which carries that number.
     fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64;
@@ -496,6 +516,17 @@ pub trait WorldStorage: Send + Sync {
     /// Saves changed map documents (and the map id counter) of a level. Storage without
     /// persistent maps ignores it.
     fn save_maps(&self, _save: MapsSave) {}
+
+    /// Saves a structure template's file NBT under `id` (the world's `generated` folder),
+    /// synchronously, as vanilla's template manager does. Whether it was written.
+    fn save_structure_template(&self, _id: &str, _template: &plank_nbt::Compound) -> bool {
+        false
+    }
+
+    /// Loads a structure template's file NBT from the world's `generated` folder.
+    fn load_structure_template(&self, _id: &str) -> Option<plank_nbt::Compound> {
+        None
+    }
 
     /// Completes with [`IoCompletion::Flushed`] once every write pending at submission is
     /// written (or failed) and synced to disk.

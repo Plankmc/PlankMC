@@ -171,11 +171,23 @@ pub(crate) fn available_rule(name: &str) -> Option<&'static GameRule> {
 }
 
 /// The game rules of the world.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct GameRules {
     /// Every available rule with its value, in registry order.
     values: Vec<(&'static GameRule, RuleValue)>,
+    /// Bumped by every successful [`GameRules::set`]: the version of the values, so a
+    /// snapshot taken from them knows when it went stale. Cache metadata only: equality
+    /// compares the values.
+    version: u64,
 }
+
+impl PartialEq for GameRules {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl Eq for GameRules {}
 
 impl Default for GameRules {
     fn default() -> Self {
@@ -203,7 +215,13 @@ impl GameRules {
                 (rule, stored.unwrap_or_else(|| RuleValue::default_of(rule)))
             })
             .collect();
-        Self { values }
+        Self { values, version: 0 }
+    }
+
+    /// The version of the values: bumped by every successful [`GameRules::set`], so a
+    /// snapshot built from the values can tell whether it is still fresh.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// Every available rule with its value, in registry order (the order of the
@@ -288,6 +306,7 @@ impl GameRules {
             });
         }
         *current = value;
+        self.version = self.version.wrapping_add(1);
         Ok(rule)
     }
 

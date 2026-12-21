@@ -3,16 +3,16 @@
 //! Channeling has two effect lists, both `summon_entity` of `minecraft:lightning_bolt` then
 //! `play_sound` of `item.trident.thunder` (volume 5, pitch 1):
 //!
-//! * **`post_attack`** ([`post_attack`], `doPostAttackEffectsWithItemSource` with the weapon,
-//!   enchanted by the attacker, affecting the victim): a trident that hurt its victim during a
-//!   thunderstorm while the victim sees the sky;
+//! * **`post_attack`** ([`apply_summon`] and [`apply_sound`], applied by the streaming
+//!   post-attack loop at their place in the effect list: `doPostAttackEffectsWithItemSource`
+//!   with the weapon, enchanted by the attacker, affecting the victim): a trident that hurt
+//!   its victim during a thunderstorm while the victim sees the sky;
 //! * **`hit_block`** ([`hit_block`], `AbstractArrow.hitBlockEnchantmentEffects`): a trident that
 //!   hit a lightning rod that sees the sky during a thunderstorm, at the hit position clamped
 //!   inside the block.
 //!
-//! The requirements are evaluated with the level (the weather and the sky checks). Only effect
-//! lists that summon something are run here (the other post-attack effects keep their own
-//! evaluations). `summon_entity`: inside the spawnable bounds, the type is drawn
+//! The requirements are evaluated with the level (the weather and the sky checks) by the
+//! caller's effect loop. `summon_entity`: inside the spawnable bounds, the type is drawn
 //! from the level random (`L.nextInt(size)`, even for one type; a `#tag` entry draws over
 //! the tag's members) and spawned through the entity factory at the block's bottom centre
 //! (`EntityType.spawn` with reason `TRIGGERED`: a mob is finalized and plays its ambient
@@ -23,16 +23,14 @@
 //! Teams are not modelled (`join_team`).
 
 use plank_items::ItemStack;
-use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, Vec3};
 
 use super::condition::{EffectContext, EntityFacts, block_containing, requirements_met};
-use super::effects::{EntityEffect, PostAttackTarget, SoundEffect, SummonEntity};
+use super::effects::{EntityEffect, SoundEffect, SummonEntity};
 use super::item_enchantments;
 use super::location::facts_from_world;
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::LightningCause;
-use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
@@ -55,73 +53,43 @@ struct Use<'a> {
     position: Vec3,
 }
 
-/// `EnchantmentHelper.doPostAttackEffectsWithItemSource`'s weapon part for the summoning
-/// effects (see the module documentation): `victim` was hurt by `source` with `weapon`.
-pub fn post_attack(
+/// `SummonEntityEffect.apply` for a post-attack `summon_entity` on `entity` at `position`
+/// (the weapon decides the bolt's cause, its owner the bolt's cause player).
+pub fn apply_summon(
     world: &mut dyn BlockWorld,
     weapon: &ItemStack,
-    victim: EntityRef,
-    source: &DamageSource,
+    effect: &SummonEntity,
+    entity: EntityRef,
+    position: Vec3,
+    level: i32,
+    owner: Option<EntityRef>,
 ) {
-    let Some(attacker) = source.causing else {
-        return;
+    let item = Use {
+        weapon,
+        owner,
+        entity,
+        level,
+        position,
     };
-    if weapon.is_empty() {
-        return;
-    }
-    for (enchantment, level) in item_enchantments(weapon) {
-        if !enchantment.matching_slot(EquipmentSlot::Mainhand) {
-            continue;
-        }
-        for effect in &enchantment.post_attack {
-            if effect.enchanted != PostAttackTarget::Attacker || !summons(&effect.effect) {
-                continue;
-            }
-            let world_ref = world.as_dyn();
-            let facts = |entity: EntityRef| {
-                facts_from_world(world_ref, entity).unwrap_or_else(|| EntityFacts::of_ref(entity))
-            };
-            let victim_facts = facts(victim);
-            let attacker_facts = facts(attacker);
-            let direct_facts = source.direct.map(facts);
-            let ctx = EffectContext {
-                world: Some(world_ref),
-                ..EffectContext::damage(
-                    level,
-                    Some(&victim_facts),
-                    source,
-                    Some(&attacker_facts),
-                    direct_facts.as_ref(),
-                )
-            };
-            // The requirements draw from the level random.
-            let mut level_random = world_ref.context_ref().random.clone();
-            let met = requirements_met(
-                effect.requirements.as_ref(),
-                &ctx,
-                &mut super::value::SourceRandom(&mut level_random),
-            );
-            let target = match effect.affected {
-                PostAttackTarget::Attacker => Some((attacker, attacker_facts.pos)),
-                PostAttackTarget::DamagingEntity => {
-                    direct_facts.as_ref().map(|f| (f.entity, f.pos))
-                }
-                PostAttackTarget::Victim => Some((victim, victim_facts.pos)),
-            };
-            world.context().random = level_random;
-            let (true, Some((entity, position))) = (met, target) else {
-                continue;
-            };
-            let item = Use {
-                weapon,
-                owner: Some(attacker),
-                entity,
-                level,
-                position,
-            };
-            apply(world, &effect.effect, &item);
-        }
-    }
+    summon(world, effect, &item);
+}
+
+/// `PlaySoundEffect.apply` for a post-attack `play_sound` on `entity` at `position`.
+pub fn apply_sound(
+    world: &mut dyn BlockWorld,
+    sound: &SoundEffect,
+    entity: EntityRef,
+    position: Vec3,
+    level: i32,
+) {
+    let item = Use {
+        weapon: &ItemStack::EMPTY,
+        owner: None,
+        entity,
+        level,
+        position,
+    };
+    play_sound(world, sound, &item);
 }
 
 /// `AbstractArrow.hitBlockEnchantmentEffects` for the summoning effects: the projectile
@@ -284,7 +252,7 @@ fn summon(world: &mut dyn BlockWorld, effect: &SummonEntity, item: &Use<'_>) {
             at,
             false,
             false,
-            crate::hooks::SpawnReason::Triggered,
+            crate::hooks::SpawnReason::Enchantment,
         ) {
             snap(world, id, item.position);
         }

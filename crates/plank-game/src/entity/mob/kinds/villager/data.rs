@@ -185,19 +185,46 @@ impl VillagerData {
 // Professions
 // =============================================================================================
 
+/// `VillagerProfession.acquirableJobSite`: which job sites a villager of the profession may
+/// acquire as a potential job site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcquirableJobSite {
+    /// `ALL_ACQUIRABLE_JOBS` (`#minecraft:acquirable_job_site`): the unemployed villager.
+    Any,
+    /// Only the profession's own held job site: every working profession.
+    Own,
+    /// `PoiType.NONE`, which no POI has: the nitwit.
+    None,
+}
+
 /// `VillagerProfession`'s metadata of one profession: the held job site, the acquirable
-/// job site (every job site for a working profession, none for the unemployed and the
-/// nitwit), the requested items and the secondary points of interest.
+/// job site, the requested items and the secondary points of interest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VillagerProfession {
     /// `heldJobSite`: the job-site POI type the villager holds, `None` for none.
     pub held_job_site: Option<PoiKind>,
-    /// `acquirableJobSite`: whether any acquirable job site may be taken.
-    pub acquirable_job_site: bool,
+    /// `acquirableJobSite`: the sites the villager may acquire (see [`AcquirableJobSite`]).
+    pub acquirable_job_site: AcquirableJobSite,
     /// `requestedItems`: the items the villager wants to pick up.
     pub requested_items: &'static [&'static str],
     /// `secondaryPoi`: the secondary POI block types.
     pub secondary_poi: &'static [&'static str],
+}
+
+impl VillagerProfession {
+    /// `heldJobSite().test(kind)`.
+    pub const fn held_matches(&self, kind: PoiKind) -> bool {
+        matches!(self.held_job_site, Some(held) if held as u32 == kind as u32)
+    }
+
+    /// `acquirableJobSite().test(kind)`.
+    pub const fn acquirable_matches(&self, kind: PoiKind) -> bool {
+        match self.acquirable_job_site {
+            AcquirableJobSite::Any => kind.is_job_site(),
+            AcquirableJobSite::Own => self.held_matches(kind),
+            AcquirableJobSite::None => false,
+        }
+    }
 }
 
 /// The metadata of every profession, in `minecraft:villager_profession` registry order
@@ -208,38 +235,38 @@ pub const PROFESSION_METADATA: [VillagerProfession; 15] = [
     // none: `PoiType.NONE` held, all acquirable.
     VillagerProfession {
         held_job_site: None,
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Any,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Armorer),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Butcher),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Cartographer),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Cleric),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     // farmer: wants the crops and bone meal, and uses farmland.
     VillagerProfession {
         held_job_site: Some(PoiKind::Farmer),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[
             "minecraft:wheat",
             "minecraft:wheat_seeds",
@@ -250,56 +277,56 @@ pub const PROFESSION_METADATA: [VillagerProfession; 15] = [
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Fisherman),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Fletcher),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Leatherworker),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Librarian),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Mason),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     // nitwit: no held and no acquirable job site.
     VillagerProfession {
         held_job_site: None,
-        acquirable_job_site: false,
+        acquirable_job_site: AcquirableJobSite::None,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Shepherd),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Toolsmith),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },
     VillagerProfession {
         held_job_site: Some(PoiKind::Weaponsmith),
-        acquirable_job_site: true,
+        acquirable_job_site: AcquirableJobSite::Own,
         requested_items: &[],
         secondary_poi: &[],
     },

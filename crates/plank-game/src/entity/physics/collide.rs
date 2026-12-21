@@ -670,6 +670,18 @@ pub fn find_free_position(
     best.map(|(_, p)| Vec3::new(p[0], p[1], p[2]))
 }
 
+/// Paper's `COLLISION_FLAG_CHECK_BORDER` part of `hasNewCollision`: whether `new_box`
+/// meets the world border's collision shape (everything outside the border column, for a
+/// box inside and close to the border) and `old_box` did not meet it.
+pub fn has_new_border_collision(world: &dyn BlockWorld, old_box: &Aabb, new_box: &Aabb) -> bool {
+    let border = world.world_border();
+    let border_voxels = Voxels::world_border(&border);
+    let hits = |aabb: &Aabb| {
+        border_collides(&border, aabb, bottom_centre(aabb)) && border_voxels.intersects(aabb)
+    };
+    hits(new_box) && !hits(old_box)
+}
+
 /// Moonrise's border test: `area` reaches past the border (by more than 1e-7) and the entity
 /// at `position` is inside and close to it (`WorldBorder.isInsideCloseToBorder`).
 fn border_collides(border: &WorldBorder, area: &Aabb, position: Vec3) -> bool {

@@ -427,7 +427,8 @@ mod tests {
             &plank_config::ServerProperties::from_properties(&Properties::default()).unwrap(),
             None,
             dir,
-        );
+        )
+        .unwrap();
         config.world.dir = dir.join("world");
         config.world.level_name = "world".to_owned();
         config.admin_dir = Some(dir.to_path_buf());

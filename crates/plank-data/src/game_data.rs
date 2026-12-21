@@ -53,6 +53,54 @@ impl IntoIterator for &RegistryData {
     }
 }
 
+/// The version's context number provider tables, read from the official server jar at
+/// startup. Resolved on read like [`RegistryData`]; dereferences to the installed tables.
+#[derive(Debug, Clone, Copy)]
+pub struct ContextProviders {
+    version: GameVersion,
+}
+
+impl std::ops::Deref for ContextProviders {
+    type Target = providers::Tables;
+
+    fn deref(&self) -> &Self::Target {
+        providers::tables(self.version)
+    }
+}
+
+/// The version's enchantment providers, read from the official server jar at startup.
+/// Resolved on read like [`RegistryData`]; dereferences to the installed entries.
+#[derive(Debug, Clone, Copy)]
+pub struct EnchantmentProviders {
+    version: GameVersion,
+}
+
+impl std::ops::Deref for EnchantmentProviders {
+    type Target = [(&'static str, &'static str)];
+
+    fn deref(&self) -> &Self::Target {
+        enchantment_providers::providers(self.version)
+    }
+}
+
+impl IntoIterator for EnchantmentProviders {
+    type Item = &'static (&'static str, &'static str);
+    type IntoIter = std::slice::Iter<'static, (&'static str, &'static str)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        enchantment_providers::providers(self.version).iter()
+    }
+}
+
+impl IntoIterator for &EnchantmentProviders {
+    type Item = &'static (&'static str, &'static str);
+    type IntoIter = std::slice::Iter<'static, (&'static str, &'static str)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        enchantment_providers::providers(self.version).iter()
+    }
+}
+
 /// Every version-selected data set of one [`GameVersion`].
 #[derive(Debug)]
 pub struct GameData {
@@ -63,10 +111,12 @@ pub struct GameData {
     /// The version's synchronized registry entries, in network id order. Resolved on
     /// read; panics when read before the registry data was installed.
     pub registry_data: RegistryData,
-    /// The version's context number providers.
-    pub context_providers: &'static providers::Tables,
-    /// The version's enchantment providers.
-    pub enchantment_providers: &'static [(&'static str, &'static str)],
+    /// The version's context number providers. Resolved on read; panics when read
+    /// before the provider data was installed.
+    pub context_providers: ContextProviders,
+    /// The version's enchantment providers. Resolved on read; panics when read before
+    /// the provider data was installed.
+    pub enchantment_providers: EnchantmentProviders,
 }
 
 static DATA_26_3: OnceLock<GameData> = OnceLock::new();
@@ -74,9 +124,10 @@ static DATA_26_4: OnceLock<GameData> = OnceLock::new();
 
 impl GameData {
     /// The data of `version`, built on first use. The fields that do not depend on the
-    /// registry data read from the official server jar are ready at once; the
-    /// [`registry_data`](GameData::registry_data) part is resolved on read and panics
-    /// when read before `version`'s registry data was installed.
+    /// data read from the official server jar are ready at once; the
+    /// [`registry_data`](GameData::registry_data), [`context_providers`] and
+    /// [`enchantment_providers`] parts are resolved on read and panic when read before
+    /// `version`'s jar data was installed.
     pub fn get(version: GameVersion) -> &'static GameData {
         let slot = match version {
             GameVersion::V26_3 => &DATA_26_3,
@@ -90,8 +141,8 @@ impl GameData {
             version,
             worldgen: worldgen::tables(version),
             registry_data: RegistryData { version },
-            context_providers: providers::tables(version),
-            enchantment_providers: enchantment_providers::providers(version),
+            context_providers: ContextProviders { version },
+            enchantment_providers: EnchantmentProviders { version },
         }
     }
 
@@ -166,18 +217,35 @@ impl<T> Default for PerVersion<T> {
     }
 }
 
+/// A thread's version selection, restored when it drops (see [`select_version`]).
+#[derive(Debug)]
+#[must_use = "the selection ends when the guard drops"]
+pub struct VersionSelection(Option<GameVersion>);
+
+impl Drop for VersionSelection {
+    fn drop(&mut self) {
+        THREAD_VERSION.with(|cell| cell.set(self.0));
+    }
+}
+
+/// Selects `version` on this thread until the returned guard drops: [`with_version`] for a
+/// scope that outlives one call (a server start pins its own threads this way).
+pub fn select_version(version: GameVersion) -> VersionSelection {
+    let previous = THREAD_VERSION.with(|cell| cell.replace(Some(version)));
+    VersionSelection(previous)
+}
+
+/// Selects `version` on this thread for the rest of its life: a worker thread inherits the
+/// version of the server that started it.
+pub fn keep_version(version: GameVersion) {
+    THREAD_VERSION.with(|cell| cell.set(Some(version)));
+}
+
 /// Runs `f` with `version`'s data selected on this thread, restoring the previous selection
 /// afterwards. Parallel tests are independent; a cached table built inside `f` keeps its
 /// version because each version has its own cache.
 pub fn with_version<R>(version: GameVersion, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<GameVersion>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            THREAD_VERSION.with(|cell| cell.set(self.0));
-        }
-    }
-    let previous = THREAD_VERSION.with(|cell| cell.replace(Some(version)));
-    let _restore = Restore(previous);
+    let _selection = select_version(version);
     f()
 }
 

@@ -250,7 +250,9 @@ pub const fn gravity_and_drag(kind: MotionKind) -> (f64, f32) {
 
 /// The `causeFallDamage(distance, multiplier, source)` a block's `fall_on` asks for (D10,
 /// D25): hay 0.2, slime 0 unless sneaking, beds and shelf mushrooms half the distance,
-/// pointed dripstone +2.5 and twice with `stalagmite`.
+/// pointed dripstone +2.5 and twice with `stalagmite`. A `fall_on` that calls nothing
+/// (slime while sneaking, powder snow) is [`FallDamage::not_called`]: no statistic, no
+/// impulse cap and no passenger propagation, exactly as if `causeFallDamage` never ran.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FallDamage {
     /// The fall distance counted.
@@ -259,6 +261,8 @@ pub struct FallDamage {
     pub multiplier: f32,
     /// The `minecraft:damage_type` key.
     pub kind: &'static str,
+    /// Whether the block's `fallOn` called `causeFallDamage` at all.
+    pub called: bool,
 }
 
 impl FallDamage {
@@ -268,6 +272,18 @@ impl FallDamage {
             distance,
             multiplier: 1.0,
             kind: "minecraft:fall",
+            called: true,
+        }
+    }
+
+    /// A `fallOn` that asks for no `causeFallDamage` (the distance is kept for callers
+    /// that read it, the multiplier is 0).
+    pub const fn not_called(distance: f64) -> Self {
+        Self {
+            distance,
+            multiplier: 0.0,
+            kind: "minecraft:fall",
+            called: false,
         }
     }
 }
@@ -960,6 +976,18 @@ pub fn fall_step(
     } else {
         before_move_fall
     };
+    // `LivingEntity.checkFallDamage`'s first step: on the ground with a fall, the
+    // location-based enchantment effects rerun (`onChangedBlock`), before the dust
+    // and the block's `fallOn`. A no-op `checkFallDamage` class and a strider in lava
+    // (its own override) skip it.
+    if context.kind != FallKind::None
+        && !strider_in_lava
+        && context.on_ground
+        && dust_distance > 0.0
+        && let EntityRef::Stored(id) = entity
+    {
+        crate::entity::mob::tick::location_changed_on_landing(world, id);
+    }
     if context.kind != FallKind::None
         && !strider_in_lava
         && context.on_ground

@@ -88,6 +88,7 @@ sed -e 's/player-max-chunk-load-rate: .*/player-max-chunk-load-rate: -1.0/' \
 grep -A3 "chunk-loading-basic" paper-global.base.yml
 printf 'settings:\n  allow-end: false\n' > srv/paper/bukkit.yml
 printf '[levels]\nallow-end = false\n' > srv/plank/plank.toml
+echo "eula=true" > srv/plank/eula.txt
 
 properties() { # $1 = extra lines
   cat <<EOF

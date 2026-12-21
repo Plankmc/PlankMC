@@ -86,6 +86,8 @@ pub(super) struct MobHit {
     pub(super) id: i32,
     /// Its health before the hurt.
     pub(super) health_before: f32,
+    /// Its motion before the hurt (`oldMovement` of `causeExtraKnockback`).
+    pub(super) motion_before: Vec3,
 }
 
 /// Where an effect list stands with its main hurt.
@@ -150,6 +152,11 @@ impl ServerState {
                         None => Hurt::Refused,
                     },
                 };
+                // `Player.attack`: a hurt that went through sets the attacker's
+                // `lastHurtMob` (sweep victims do not).
+                if matches!(run.hit, Hurt::Through(_) | Hurt::ThroughMob(_)) {
+                    self.remember_last_hurt(connection, target);
+                }
             }
             AttackEffect::Sound { sound } => self.attack_sound(connection, sound),
             AttackEffect::Animate { target, action } => self.animate(connection, target, action),
@@ -160,11 +167,15 @@ impl ServerState {
                 z,
             } => self.knock_back(target, strength, x, z),
             AttackEffect::AttackerSlowdown => self.slow_attacker(connection),
-            AttackEffect::SyncVictimMotion { .. } => {
-                if let Hurt::Through(hit) = hit {
-                    self.sync_victim_motion(hit);
+            AttackEffect::SyncVictimMotion { .. } => match hit {
+                Hurt::Through(hit) => self.sync_victim_motion(hit),
+                // 26.4 `Player.causeExtraKnockback`: a mount its rider controls syncs
+                // its knocked motion to the rider instead (see `sync_ridden_mount_motion`).
+                Hurt::ThroughMob(mhit) => {
+                    self.sync_ridden_mount_motion(mhit.id, mhit.motion_before);
                 }
-            }
+                Hurt::Before | Hurt::Refused => {}
+            },
             AttackEffect::Sweep {
                 target,
                 target_box,
@@ -186,6 +197,23 @@ impl ServerState {
                 self.post_attack(connection, target, &source);
             }
             AttackEffect::WeaponDamage { amount } => {
+                // `ItemStack.hurtEnemy`: the weapon's use, then its durability.
+                let used = self.players.get(&connection).map(|player| {
+                    player
+                        .inventory()
+                        .items
+                        .main_hand_stack()
+                        .item()
+                        .name()
+                        .to_owned()
+                });
+                if let Some(item) = used {
+                    self.award_stat(
+                        connection,
+                        plank_game::stat::StatKey::new(plank_game::stat::StatKind::Used, item),
+                        1,
+                    );
+                }
                 self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
             }
             AttackEffect::DamageIndicators { pos, .. } => match hit {
@@ -210,7 +238,14 @@ impl ServerState {
                         .connection_of(id)
                         .and_then(|victim| self.players.get(&victim))
                         .is_some_and(super::super::player::Player::on_ground),
-                    EntityRef::Stored(_) => false,
+                    // `MaceItem.hurtEnemy`: the sound reads the victim's own `onGround`,
+                    // a mob's as a player's.
+                    EntityRef::Stored(id) => self
+                        .block_changes
+                        .context
+                        .entities
+                        .get(id)
+                        .is_some_and(|entity| entity.base.on_ground),
                 };
                 let facts = self.player_facts();
                 let effects = {
@@ -251,6 +286,11 @@ impl ServerState {
             }
             AttackEffect::StabHit(stab) => {
                 let affected = self.apply_stab_hit(connection, &stab);
+                // `Player.stabAttack`: an affected target becomes the attacker's
+                // `lastHurtMob` (a non-living target clears it).
+                if affected {
+                    self.remember_last_hurt(connection, stab.target);
+                }
                 run.stabbed |= affected;
             }
             AttackEffect::StabHitSound { sound } => {
@@ -476,8 +516,18 @@ impl ServerState {
         let Some(health_before) = self.mob_health(id) else {
             return Hurt::Refused;
         };
+        let motion_before = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map_or(Vec3::ZERO, |entity| entity.base.motion);
         if self.hurt_mob(id, source, amount).hurt {
-            Hurt::ThroughMob(MobHit { id, health_before })
+            Hurt::ThroughMob(MobHit {
+                id,
+                health_before,
+                motion_before,
+            })
         } else {
             Hurt::Refused
         }
@@ -608,6 +658,21 @@ impl ServerState {
         }
     }
 
+    /// `setLastHurtMob(target)` on the attacker: a living target is remembered, anything
+    /// else clears the memory.
+    pub(super) fn remember_last_hurt(&mut self, connection: ConnectionId, target: EntityRef) {
+        let living = match target {
+            EntityRef::Player(id) => self.connection_of(id).is_some(),
+            EntityRef::Stored(id) => self.mob_health(id).is_some(),
+        };
+        let stamp = self.game_time();
+        if let Some(player) = self.players.get_mut(&connection) {
+            player
+                .living_mut()
+                .set_last_hurt_mob(living.then_some(target), stamp);
+        }
+    }
+
     /// The victim's direct `set_entity_motion` when it is marked hurt; the mark is cleared and
     /// the motion before the attack comes back.
     pub(super) fn sync_victim_motion(&mut self, hit: Hit) {
@@ -626,6 +691,45 @@ impl ServerState {
             entity_id: VarInt(entity_id),
             velocity: LpVec3(motion),
         });
+    }
+
+    /// 26.4 `Player.causeExtraKnockback`'s tail for a stored victim: when the victim's
+    /// controlling passenger is a player and the victim is marked hurt, that player gets
+    /// the victim's (the mount's) current motion at once, the mark clears and the motion
+    /// from before the attack is restored on the mount. Does nothing on 26.3 (only a
+    /// player victim syncs there) or without a controlling rider.
+    pub(super) fn sync_ridden_mount_motion(&mut self, horse: i32, motion_before: Vec3) {
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return;
+        }
+        let facts = self.player_facts();
+        let (rider, motion) = {
+            let world = self.level_blocks().with_players(facts);
+            let rider =
+                plank_game::entity::riding::controlling_player_of_level(world.as_dyn(), horse);
+            let motion = world
+                .context_ref()
+                .entities
+                .get(horse)
+                .filter(|entity| entity.base.sync_velocity)
+                .map(|entity| entity.base.motion);
+            (rider, motion)
+        };
+        let (Some(rider), Some(motion)) = (rider, motion) else {
+            return;
+        };
+        if let Some(entity) = self.block_changes.context.entities.get_mut(horse) {
+            entity.base.sync_velocity = false;
+            entity.base.motion = motion_before;
+        }
+        if let Some(connection) = self.connection_of(rider)
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.send(&SetEntityMotion {
+                entity_id: VarInt(horse),
+                velocity: LpVec3(motion),
+            });
+        }
     }
 
     /// `doSweepAttack`'s victims: each player of [`sweep::victims`] is hurt for the enchanted
@@ -797,8 +901,8 @@ impl ServerState {
     /// level random (a mob has no infinite materials; Unbreaking applies), the changed stack
     /// written back to its slot (the equipment update follows in the entity phase). A stack
     /// that breaks runs `onEquippedItemBroken` (`LivingEntity` 3898-3911): the slot's break
-    /// entity event goes out and the item's effects leave (its attribute modifiers at once;
-    /// a mob keeps no location-based enchantment state to stop).
+    /// entity event goes out and the item's effects leave (its attribute modifiers and its
+    /// active location-based effects at once).
     fn damage_mob_equipment(&mut self, id: i32, slot: EquipmentSlot, amount: i32) {
         if amount == 0 {
             return;
@@ -926,115 +1030,132 @@ impl ServerState {
         attacker_facts.fall_flying = self.is_fall_flying(connection);
         let attacker_pos = attacker_facts.pos;
         // The requirements draw from the level random, the effects (Bane's roll included)
-        // from the entity random.
-        let mut entity_random = self.block_changes.context.entity_random.clone();
-        let effects = {
-            let mut level_random = SourceRandom(self.interaction.level_random());
-            plank_game::enchant::post_attack_with(
-                &weapon,
-                &equipment,
-                Some(&facts),
-                Some(&attacker_facts),
-                source,
-                &mut level_random,
-                &mut entity_random,
-            )
-        };
-        self.block_changes.context.entity_random = entity_random;
-        let entity_of = |who: PostAttackTarget| match who {
-            PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
-                EntityRef::Player(attacker_id)
-            }
-            PostAttackTarget::Victim => target,
-        };
-        for effect in effects {
-            match effect {
-                PostAttackEffect::Ignite { target, seconds } => {
-                    // `igniteForSeconds`: `Mth.floor(seconds × 20)` ticks.
-                    #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor")]
-                    let ticks = (seconds * 20.0).floor() as i32;
-                    match entity_of(target) {
-                        EntityRef::Player(id) => self.ignite_player(id, ticks),
-                        EntityRef::Stored(id) => self.ignite_mob(id, ticks),
+        // from the entity random, applied as they are drawn: the stream goes back
+        // into the world around each application, so a hurt's own draws land
+        // between this effect's draws and the next one's.
+        let mut entity_random = std::mem::replace(
+            &mut self.block_changes.context.entity_random,
+            plank_game::util::java_random::JavaRandom::new(0),
+        );
+        let mut level_random = self.interaction.level_random().clone();
+        let mut apply_effect =
+            |effect: PostAttackEffect,
+             random: &mut plank_game::util::java_random::JavaRandom,
+             _world: &mut Option<&mut dyn plank_game::world::BlockWorld>| {
+                self.block_changes.context.entity_random =
+                    std::mem::replace(random, plank_game::util::java_random::JavaRandom::new(0));
+                let entity_of = |who: PostAttackTarget| match who {
+                    PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
+                        EntityRef::Player(attacker_id)
                     }
-                }
-                PostAttackEffect::DamageEntity {
-                    target,
-                    kind,
-                    amount,
-                    owner,
-                } => {
-                    let owner = entity_of(owner);
-                    let source = DamageSource {
+                    PostAttackTarget::Victim => target,
+                };
+                match effect {
+                    PostAttackEffect::Ignite { target, seconds } => {
+                        // `igniteForSeconds`: `Mth.floor(seconds × 20)` ticks.
+                        #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor")]
+                        let ticks = (seconds * 20.0).floor() as i32;
+                        match entity_of(target) {
+                            EntityRef::Player(id) => self.ignite_player(id, ticks),
+                            EntityRef::Stored(id) => self.ignite_mob(id, ticks),
+                        }
+                    }
+                    PostAttackEffect::DamageEntity {
+                        target,
                         kind,
-                        direct: Some(owner),
-                        causing: Some(owner),
-                        position: None,
-                    };
-                    match entity_of(target) {
-                        EntityRef::Player(id) => self.hurt_player(id, &source, amount),
-                        EntityRef::Stored(id) => {
-                            self.hurt_mob(id, &source, amount);
-                        }
-                    }
-                }
-                PostAttackEffect::ChangeItemDamage {
-                    amount,
-                    owner,
-                    slot,
-                } => match entity_of(owner) {
-                    EntityRef::Player(id) => {
-                        if let Some(owner) = self.connection_of(id) {
-                            self.damage_equipment(owner, slot, amount);
-                        }
-                    }
-                    // A mob's own armour wears too (M11a: the victim's Thorns).
-                    EntityRef::Stored(id) => self.damage_mob_equipment(id, slot, amount),
-                },
-                PostAttackEffect::MobEffect {
-                    target,
-                    effect,
-                    duration,
-                    amplifier,
-                } => {
-                    let instance = plank_game::living::effects::MobEffectInstance::new(
-                        effect, duration, amplifier,
-                    );
-                    match entity_of(target) {
-                        EntityRef::Player(id) => {
-                            if let Some(victim) = self.connection_of(id) {
-                                let _ = self.with_living(victim, |state, ctx| {
-                                    plank_game::living::effects::add_effect(state, ctx, instance);
-                                });
+                        amount,
+                        owner,
+                    } => {
+                        let owner = entity_of(owner);
+                        let source = DamageSource {
+                            kind,
+                            direct: Some(owner),
+                            causing: Some(owner),
+                            position: None,
+                        };
+                        match entity_of(target) {
+                            EntityRef::Player(id) => self.hurt_player(id, &source, amount),
+                            EntityRef::Stored(id) => {
+                                self.hurt_mob(id, &source, amount);
                             }
                         }
-                        EntityRef::Stored(id) => {
-                            plank_game::entity::mob::living::give_effect(
-                                &mut self.level_blocks(),
-                                id,
-                                instance,
-                            );
-                            self.drain_entity_events();
+                    }
+                    PostAttackEffect::ChangeItemDamage {
+                        amount,
+                        owner,
+                        slot,
+                    } => match entity_of(owner) {
+                        EntityRef::Player(id) => {
+                            if let Some(owner) = self.connection_of(id) {
+                                self.damage_equipment(owner, slot, amount);
+                            }
+                        }
+                        // A mob's own armour wears too (M11a: the victim's Thorns).
+                        EntityRef::Stored(id) => self.damage_mob_equipment(id, slot, amount),
+                    },
+                    PostAttackEffect::MobEffect {
+                        target,
+                        effect,
+                        duration,
+                        amplifier,
+                    } => {
+                        let instance = plank_game::living::effects::MobEffectInstance::new(
+                            effect, duration, amplifier,
+                        );
+                        match entity_of(target) {
+                            EntityRef::Player(id) => {
+                                if let Some(victim) = self.connection_of(id) {
+                                    let _ = self.with_living(victim, |state, ctx| {
+                                        plank_game::living::effects::add_effect(
+                                            state, ctx, instance,
+                                        );
+                                    });
+                                }
+                            }
+                            EntityRef::Stored(id) => {
+                                plank_game::entity::mob::living::give_effect(
+                                    &mut self.level_blocks(),
+                                    id,
+                                    instance,
+                                );
+                                self.drain_entity_events();
+                            }
+                        }
+                    }
+                    // B44: Wind Burst's burst, run from the attacker's next living tick.
+                    PostAttackEffect::Explode {
+                        target: affected,
+                        effect,
+                        level,
+                    } => {
+                        let (entity, pos) = match affected {
+                            PostAttackTarget::Victim => (target, victim_pos),
+                            _ => (EntityRef::Player(attacker_id), attacker_pos),
+                        };
+                        let params = effect.params(level, entity, pos);
+                        if let Some(player) = self.players.get_mut(&connection) {
+                            mace::queue_explosion(player.living_mut(), params);
                         }
                     }
                 }
-                // B44: Wind Burst's burst, run from the attacker's next living tick.
-                PostAttackEffect::Explode {
-                    target: affected,
-                    effect,
-                    level,
-                } => {
-                    let (entity, pos) = match affected {
-                        PostAttackTarget::Victim => (target, victim_pos),
-                        _ => (EntityRef::Player(attacker_id), attacker_pos),
-                    };
-                    let params = effect.params(level, entity, pos);
-                    if let Some(player) = self.players.get_mut(&connection) {
-                        mace::queue_explosion(player.living_mut(), params);
-                    }
-                }
-            }
-        }
+                *random = std::mem::replace(
+                    &mut self.block_changes.context.entity_random,
+                    plank_game::util::java_random::JavaRandom::new(0),
+                );
+            };
+        plank_game::enchant::post_attack_streaming(
+            &weapon,
+            &equipment,
+            Some(&facts),
+            Some(&attacker_facts),
+            source,
+            &mut SourceRandom(&mut level_random),
+            None,
+            &mut entity_random,
+            &mut apply_effect,
+        );
+        *self.interaction.level_random() = level_random;
+        self.block_changes.context.entity_random = entity_random;
     }
 
     /// M11a: the enchantment facts of the mob `id` (its type, position, flags, non-empty
@@ -1101,12 +1222,11 @@ impl ServerState {
             reason = "vanilla narrows the rounded damage to int"
         )]
         let amount = (dealt * 10.0).round() as i32;
-        if let Some(player) = self.players.get_mut(&connection) {
-            player.stats_mut().award(
-                plank_game::stat::StatKey::custom(plank_game::stat::custom::DAMAGE_DEALT),
-                amount,
-            );
-        }
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::DAMAGE_DEALT),
+            amount,
+        );
     }
 
     /// `damage_indicator` particles for the health the victim lost: `⌊dealt × 0.5⌋` above 2.

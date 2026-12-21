@@ -44,7 +44,9 @@ use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::entity::ai::brain::Brain;
-use crate::entity::ai::brain::behaviors::villager_job::{poi_matches, update_special_prices_mob};
+use crate::entity::ai::brain::behaviors::villager_job::{
+    poi_releasable, update_special_prices_mob,
+};
 use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
@@ -704,17 +706,18 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         set_unhappy(cx);
         return InteractionResult::Success(SwingSource::Client);
     }
-    let no_offers = state(cx.mob())
-        .and_then(|state| state.offers.as_ref())
-        .is_none_or(crate::village::offers::MerchantOffers::is_empty);
+    // `mobInteract` counts the talk on the main hand, offers or not.
     if hand == Hand::Main {
-        if no_offers {
-            set_unhappy(cx);
-        }
         cx.world
             .context()
             .award
-            .award_stat(player, crate::stat::custom::TALKED_TO_VILLAGER, 1);
+            .award_stat(player, crate::award::stat::TALKED_TO_VILLAGER, 1);
+    }
+    let no_offers = state(cx.mob())
+        .and_then(|state| state.offers.as_ref())
+        .is_none_or(crate::village::offers::MerchantOffers::is_empty);
+    if hand == Hand::Main && no_offers {
+        set_unhappy(cx);
     }
     if no_offers {
         return InteractionResult::Consume;
@@ -806,7 +809,7 @@ impl PoiClaim {
         }
         if pois
             .get_type(self.pos)
-            .is_some_and(|kind| poi_matches(self.memory, kind, self.profession))
+            .is_some_and(|kind| poi_releasable(self.memory, kind, self.profession))
         {
             let _ = pois.release(self.pos, self.villager);
         }

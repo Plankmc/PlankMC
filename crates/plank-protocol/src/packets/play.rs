@@ -44,13 +44,15 @@ pub mod waypoint;
 
 pub use advancement::{
     AdvancementProgress, AdvancementUpdate, AwardStats, CriterionEntry, CriterionProgress,
-    DisplayInfo, PositionedAdvancement, ProgressEntry, StatValue, UpdateAdvancements,
+    DisplayInfo, PositionedAdvancement, ProgressEntry, SeenAdvancements, SeenAdvancementsAction,
+    SelectAdvancementsTab, StatValue, UpdateAdvancements,
 };
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ChunkBiomeData,
-    ChunksBiomes, InteractionHand, LevelEvent, OpenBook, OpenSignEditor, PlayerAction,
-    PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SignSide, SignUpdate, Sound,
-    SoundEventRef, StopSound, UseItem, UseItemOn,
+    ChunksBiomes, CommandBlockMode, InteractionHand, LevelEvent, OpenBook, OpenSignEditor,
+    PlayerAction, PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SetCommandBlock,
+    SetCommandMinecart, SetStructureBlock, SignSide, SignUpdate, Sound, SoundEventRef, StopSound,
+    StructureMirror, StructureModeKind, StructureRotation, StructureUpdateType, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -1016,6 +1018,71 @@ pub struct MoveVehicle {
     pub on_ground: bool,
 }
 
+/// `minecraft:paddle_boat` (serverbound): the paddles of the boat the sender controls
+/// (`ServerboundPaddleBoatPacket`: the left and right paddle states).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PADDLE_BOAT)]
+pub struct PaddleBoat {
+    /// Whether the left paddle is rowing.
+    pub left: bool,
+    /// Whether the right paddle is rowing.
+    pub right: bool,
+}
+
+/// `minecraft:change_game_mode` (serverbound): the F3+F4 gamemode switcher
+/// (`ServerboundChangeGameModePacket`: the game mode id).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CHANGE_GAME_MODE)]
+pub struct ChangeGameMode {
+    /// The game mode id (0 survival, 1 creative, 2 adventure, 3 spectator).
+    pub mode: VarInt,
+}
+
+/// `minecraft:change_difficulty` (serverbound): the difficulty the client asks for
+/// (`ServerboundChangeDifficultyPacket`: the difficulty id).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CHANGE_DIFFICULTY)]
+pub struct ServerboundChangeDifficulty {
+    /// The difficulty id (0 peaceful, 1 easy, 2 normal, 3 hard).
+    pub difficulty: VarInt,
+}
+
+/// `minecraft:lock_difficulty` (serverbound): whether the difficulty is locked
+/// (`ServerboundLockDifficultyPacket`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::LOCK_DIFFICULTY)]
+pub struct LockDifficulty {
+    /// Whether the difficulty is locked.
+    pub locked: bool,
+}
+
+/// `minecraft:teleport_to_entity` (serverbound): the spectator menu's teleport to an
+/// entity (`ServerboundTeleportToEntityPacket`: the entity's UUID).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::TELEPORT_TO_ENTITY)]
+pub struct TeleportToEntity {
+    /// The entity UUID.
+    pub entity: Uuid,
+}
+
+/// `minecraft:ping_request` (serverbound, play): the client's ping
+/// (`ServerboundPingRequestPacket`); the server echoes it in `pong_response`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PING_REQUEST)]
+pub struct PingRequest {
+    /// The ping time echoed back.
+    pub time: i64,
+}
+
+/// `minecraft:pong_response` (clientbound, play): the answer to a play
+/// `ping_request` (`ClientboundPongResponsePacket`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::PONG_RESPONSE)]
+pub struct PongResponse {
+    /// The ping time of the request.
+    pub time: i64,
+}
+
 /// `minecraft:player_loaded` (empty): the client finished loading the world.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::PLAYER_LOADED)]
@@ -1172,6 +1239,18 @@ pub struct CookieResponse {
     pub payload: Option<BoundedByteArray<5120>>,
 }
 
+/// `minecraft:resource_pack` (serverbound): resource pack status, answered in play to a pack
+/// pushed outside the configuration phase. The action ordinals are
+/// [`crate::packets::configuration::resource_pack_action`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::RESOURCE_PACK)]
+pub struct ResourcePackResponse {
+    /// Pack id.
+    pub id: Uuid,
+    /// Status action ordinal.
+    pub action: VarInt,
+}
+
 serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
@@ -1183,6 +1262,8 @@ serverbound_enum! {
         ChatAck(ChatAck),
         ChatCommand(ChatCommand),
         ChatCommandSigned(ChatCommandSigned),
+        ChangeDifficulty(ServerboundChangeDifficulty),
+        ChangeGameMode(ChangeGameMode),
         ChatSessionUpdate(ChatSessionUpdate),
         ChunkBatchReceived(ChunkBatchReceived),
         ClientCommand(ClientCommand),
@@ -1202,13 +1283,16 @@ serverbound_enum! {
         EntityTagQuery(EntityTagQuery),
         Interact(Interact),
         KeepAlive(KeepAliveResponse),
+        LockDifficulty(LockDifficulty),
         MovePlayerPos(MovePlayerPos),
         MovePlayerPosRot(MovePlayerPosRot),
         MovePlayerRot(MovePlayerRot),
         MovePlayerStatusOnly(MovePlayerStatusOnly),
         MoveVehicle(MoveVehicle),
+        PaddleBoat(PaddleBoat),
         PickItemFromBlock(PickItemFromBlock),
         PickItemFromEntity(PickItemFromEntity),
+        PingRequest(PingRequest),
         PlaceRecipe(PlaceRecipe),
         PlayerAbilities(ServerboundPlayerAbilities),
         PlayerAction(PlayerAction),
@@ -1219,13 +1303,19 @@ serverbound_enum! {
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
         RenameItem(RenameItem),
+        ResourcePack(ResourcePackResponse),
+        SeenAdvancements(SeenAdvancements),
         SelectTrade(SelectTrade),
         SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),
+        SetCommandBlock(SetCommandBlock),
+        SetCommandMinecart(SetCommandMinecart),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SetGameRule(SetGameRule),
+        SetStructureBlock(SetStructureBlock),
         SignUpdate(SignUpdate),
         SpectatorAction(SpectatorAction),
+        TeleportToEntity(TeleportToEntity),
         UseItem(UseItem),
         UseItemOn(UseItemOn),
     }
@@ -1337,6 +1427,90 @@ mod tests {
         let bytes = encode_packet(&packet).unwrap();
         assert_eq!(bytes[0], u8::try_from(sb::MOVE_VEHICLE).unwrap());
         assert_eq!(decode_exact::<MoveVehicle>(&bytes[1..]).unwrap(), packet);
+    }
+
+    #[test]
+    fn paddle_boat_round_trips() {
+        let packet = PaddleBoat {
+            left: true,
+            right: false,
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::PADDLE_BOAT).unwrap());
+        assert_eq!(decode_exact::<PaddleBoat>(&bytes[1..]).unwrap(), packet);
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::PaddleBoat(packet)
+        );
+    }
+
+    #[test]
+    fn play_gaps_serverbound_packets_round_trip() {
+        let cases = [
+            Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(3) }),
+            Serverbound::ChangeDifficulty(ServerboundChangeDifficulty {
+                difficulty: VarInt(2),
+            }),
+            Serverbound::LockDifficulty(LockDifficulty { locked: true }),
+            Serverbound::SeenAdvancements(SeenAdvancements {
+                action: SeenAdvancementsAction::OpenedTab,
+                tab: Some(Identifier::minecraft("story/root").unwrap()),
+            }),
+            Serverbound::SeenAdvancements(SeenAdvancements {
+                action: SeenAdvancementsAction::ClosedScreen,
+                tab: None,
+            }),
+            Serverbound::TeleportToEntity(TeleportToEntity {
+                entity: Uuid::from_u128(7),
+            }),
+        ];
+        for case in cases {
+            let bytes = match &case {
+                Serverbound::ChangeGameMode(p) => encode_packet(p),
+                Serverbound::ChangeDifficulty(p) => encode_packet(p),
+                Serverbound::LockDifficulty(p) => encode_packet(p),
+                Serverbound::SeenAdvancements(p) => encode_packet(p),
+                Serverbound::TeleportToEntity(p) => encode_packet(p),
+                _ => unreachable!(),
+            }
+            .unwrap();
+            assert_eq!(Serverbound::decode_packet(&bytes).unwrap(), case);
+        }
+        // The closed screen carries no tab bytes; an unknown action is refused.
+        let closed = encode_packet(&SeenAdvancements {
+            action: SeenAdvancementsAction::ClosedScreen,
+            tab: None,
+        })
+        .unwrap();
+        assert_eq!(closed, [u8::try_from(sb::SEEN_ADVANCEMENTS).unwrap(), 1]);
+        assert!(decode_exact::<SeenAdvancements>(&[2]).is_err());
+    }
+
+    #[test]
+    fn play_ping_pong_round_trip() {
+        let request = PingRequest {
+            time: 0x1234_5678_i64,
+        };
+        let bytes = encode_packet(&request).unwrap();
+        assert_eq!(bytes[0], u8::try_from(sb::PING_REQUEST).unwrap());
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::PingRequest(request.clone())
+        );
+        // A 26.3 session uses 26.3's ids (request 38, response 63).
+        let old = crate::version::VersionAdapter::new(plank_data::GameVersion::V26_3);
+        assert_eq!(
+            old.clientbound(
+                crate::State::Play,
+                &encode_packet(&PongResponse { time: 5 }).unwrap()
+            )
+            .unwrap()[0],
+            63
+        );
+        let response = PongResponse { time: request.time };
+        let bytes = encode_packet(&response).unwrap();
+        assert_eq!(bytes[0], u8::try_from(cb::PONG_RESPONSE).unwrap());
+        assert_eq!(decode_exact::<PongResponse>(&bytes[1..]).unwrap(), response);
     }
 
     #[test]

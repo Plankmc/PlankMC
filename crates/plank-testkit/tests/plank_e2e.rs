@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use plank_protocol::State;
 use plank_protocol::ids_26_3::{configuration::clientbound as cfg, play::clientbound as play};
-use plank_protocol::packets::play::{Login, PlayerPosition};
-use plank_testkit::client::{Kicked, KnownPacks, LoginOptions, TestClient, decode, decode_in};
+use plank_protocol::packets::play::{Login, PlayerPosition, UpdateRecipes};
+use plank_testkit::client::{
+    JoinTrace, Kicked, KnownPacks, LoginOptions, TestClient, decode, decode_in,
+};
 use plank_testkit::harness::{start_plank, start_plank_for_version};
 use plank_testkit::session::{PlaySession, chunk_pos};
 use plank_testkit::trace::packet_names;
@@ -78,6 +80,61 @@ fn client_26_4_joins_plank() {
     let login = decode_in::<Login>(trace.version, login_packet).unwrap();
     assert_eq!(login.spawn.dimension.as_str(), "minecraft:overworld");
     server.shutdown();
+}
+
+/// A 26.3 server started after a 26.4 one in the same process still serves 26.3, and the
+/// 26.4 one keeps serving 26.4: the process-wide version install is first-call-wins and the
+/// recipe packet was cached once, so without a per-server version the second server runs
+/// with the first one's data and drops a play packet per join.
+#[test]
+fn a_26_3_server_started_after_a_26_4_one_keeps_its_version() {
+    let first = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
+    let second = start_plank_for_version(Some(256), plank_data::GameVersion::V26_3).unwrap();
+    let trace_26_3 = runtime()
+        .block_on(TestClient::join(second.local_addr(), "Plank263", 1))
+        .unwrap();
+    assert_eq!(trace_26_3.version, plank_data::GameVersion::V26_3);
+    let trace_26_4 = runtime()
+        .block_on(TestClient::join_26_4(first.local_addr(), "Plank264", 1))
+        .unwrap();
+    assert_eq!(trace_26_4.version, plank_data::GameVersion::V26_4);
+
+    // Each session got the recipe property sets of its own version: every item of the 26.3
+    // packet exists in 26.3, and the 26.4 packet names at least one item 26.3 lacks.
+    let item_ids = |trace: &JoinTrace| -> Vec<u32> {
+        let packet = trace
+            .in_state(State::Play)
+            .find(|p| p.name_for(trace.version) == "minecraft:update_recipes")
+            .expect("update_recipes");
+        decode_in::<UpdateRecipes>(trace.version, packet)
+            .unwrap()
+            .property_sets
+            .iter()
+            .flat_map(|set| set.items.iter().map(|id| u32::try_from(id.0).unwrap()))
+            .collect()
+    };
+    let in_version = |version, id| {
+        plank_data::game_data::with_version(version, || {
+            plank_data::registry::entry_in_version("minecraft:item", id)
+        })
+    };
+    let ids_26_3 = item_ids(&trace_26_3);
+    let ids_26_4 = item_ids(&trace_26_4);
+    assert!(!ids_26_3.is_empty() && !ids_26_4.is_empty());
+    for id in ids_26_3 {
+        assert!(
+            in_version(plank_data::GameVersion::V26_3, id),
+            "the 26.3 recipe packet names item {id}, which 26.3 lacks"
+        );
+    }
+    assert!(
+        ids_26_4
+            .into_iter()
+            .any(|id| !in_version(plank_data::GameVersion::V26_3, id)),
+        "the 26.4 recipe packet names no item 26.3 lacks: it is the 26.3 packet"
+    );
+    second.shutdown();
+    first.shutdown();
 }
 
 /// A client of the other version is refused right after the handshake with Paper's login

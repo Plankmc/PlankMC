@@ -71,6 +71,9 @@ pub struct AnvilStorage {
     shut_down: AtomicBool,
     next_save_request: AtomicU64,
     running: Mutex<Option<Running>>,
+    /// The world folder (the structure template files live in its `generated` folder and
+    /// are read and written synchronously, as vanilla's template manager does).
+    paths: WorldPaths,
 }
 
 impl fmt::Debug for AnvilStorage {
@@ -106,6 +109,7 @@ impl AnvilStorage {
     /// start: its requests complete synchronously, so the server still runs (and reports it
     /// through [`StorageBacklog::dead_workers`]).
     pub(crate) fn start(config: EngineConfig, sink: Arc<dyn IoCompletionSink>) -> Self {
+        let paths = config.paths.clone();
         let workers = config.io_threads.max(1);
         let counters = Arc::new(Counters::new(workers + 1));
         let mut handles = Vec::with_capacity(workers + 1);
@@ -148,6 +152,7 @@ impl AnvilStorage {
             sink,
             shut_down: AtomicBool::new(false),
             next_save_request: AtomicU64::new(0),
+            paths,
             running: Mutex::new(Some(Running {
                 handles,
                 lock: config.lock,
@@ -206,6 +211,38 @@ impl AnvilStorage {
     }
 }
 
+/// Writes a structure template file (`NbtIo.writeCompressed`: the file NBT gzipped, its
+/// parent folders created). Whether it was written.
+fn write_structure_file(path: &std::path::Path, template: &plank_nbt::Compound) -> bool {
+    let Ok(raw) = plank_nbt::to_file_bytes("", template) else {
+        return false;
+    };
+    let Ok(bytes) = RegionCompression::Gzip.compress(&raw) else {
+        return false;
+    };
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        error!("Failed to save structure file {}: {error}", path.display());
+        return false;
+    }
+    match std::fs::write(path, bytes) {
+        Ok(()) => true,
+        Err(error) => {
+            error!("Failed to save structure file {}: {error}", path.display());
+            false
+        }
+    }
+}
+
+/// Reads a structure template file back (`NbtIo.readCompressed` with an unlimited
+/// accounter).
+fn read_structure_file(path: &std::path::Path) -> Option<plank_nbt::Compound> {
+    let bytes = std::fs::read(path).ok()?;
+    let (raw, _) = RegionCompression::Gzip.decompress_prefix(&bytes, usize::MAX);
+    plank_nbt::from_file_bytes(&raw).ok().map(|(_, tag)| tag)
+}
+
 impl WorldStorage for AnvilStorage {
     fn load_chunk(&self, key: ChunkKey) {
         if self.is_shut_down() {
@@ -224,6 +261,46 @@ impl WorldStorage for AnvilStorage {
         if !sent {
             self.sink.complete(stopped_load(key));
         }
+    }
+
+    fn load_chunk_blocking(
+        &self,
+        key: ChunkKey,
+    ) -> (ChunkLoadResult, EntityLoadResult, PoiLoadResult) {
+        let stopped = || {
+            (
+                ChunkLoadResult::Corrupt {
+                    reason: WORKER_STOPPED.to_owned(),
+                },
+                EntityLoadResult::Corrupt {
+                    reason: WORKER_STOPPED.to_owned(),
+                },
+                PoiLoadResult::Corrupt {
+                    reason: WORKER_STOPPED.to_owned(),
+                },
+            )
+        };
+        if self.is_shut_down() {
+            return stopped();
+        }
+        let (reply, answer) = mpsc::channel();
+        let index = route::worker_for(key, self.chunk_senders.len());
+        let worker = &self.counters.workers[index];
+        let sent = self.counters.submit(index, || {
+            worker.reads.fetch_add(1, Ordering::SeqCst);
+            if self.chunk_senders[index]
+                .send(ChunkJob::LoadBlocking(key, reply))
+                .is_ok()
+            {
+                return true;
+            }
+            saturating_dec(&worker.reads);
+            false
+        });
+        if !sent {
+            return stopped();
+        }
+        answer.recv().unwrap_or_else(|_| stopped())
     }
 
     fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
@@ -355,6 +432,21 @@ impl WorldStorage for AnvilStorage {
         );
     }
 
+    fn save_structure_template(&self, id: &str, template: &plank_nbt::Compound) -> bool {
+        if self.is_shut_down() {
+            return false;
+        }
+        let Some(path) = self.paths.structure_file(id) else {
+            return false;
+        };
+        write_structure_file(&path, template)
+    }
+
+    fn load_structure_template(&self, id: &str) -> Option<plank_nbt::Compound> {
+        let path = self.paths.structure_file(id)?;
+        read_structure_file(&path)
+    }
+
     fn flush(&self, token: u64) {
         if self.is_shut_down() {
             return;
@@ -431,10 +523,14 @@ fn spawn(
     env: &WorkerEnv,
     body: impl FnOnce() + Send + 'static,
 ) -> Option<JoinHandle<()>> {
+    // The worker keeps the version of the server that opened the storage: one process may
+    // host several in-process servers of different versions (tests), and the codec here
+    // reads version-selected data.
+    let version = plank_data::game_data::current();
     match thread::Builder::new()
         .name(name.to_owned())
         .stack_size(WORKER_STACK_BYTES)
-        .spawn(body)
+        .spawn(move || plank_data::game_data::with_version(version, body))
     {
         Ok(handle) => Some(handle),
         Err(e) => {
@@ -448,6 +544,10 @@ fn spawn(
 /// A job for a chunk worker.
 pub(crate) enum ChunkJob {
     Load(ChunkKey),
+    /// A load answered on the caller's channel instead of the completion sink
+    /// (the synchronous read of `/spreadplayers`' chunk, through the same queue,
+    /// so queued saves stay ahead of it).
+    LoadBlocking(ChunkKey, chunk_worker::BlockingReply),
     Save(ChunkKey, ChunkSave, u64),
     SaveEntities(ChunkKey, EntitySave, u64),
     InvalidatePoi(ChunkKey, PoiInvalidation, u64),
@@ -707,6 +807,19 @@ pub(crate) fn drain_dead<J>(rx: &Receiver<J>, mut answer: impl FnMut(J)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structure_files_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("generated/test/structure/build.nbt");
+        let template = plank_nbt::Compound::new()
+            .with("size", plank_nbt::Tag::Int(3))
+            .with("DataVersion", 5023);
+        assert!(write_structure_file(&path, &template));
+        assert!(path.is_file());
+        assert_eq!(read_structure_file(&path), Some(template));
+        assert_eq!(read_structure_file(&dir.path().join("missing.nbt")), None);
+    }
 
     #[test]
     fn panic_messages() {

@@ -270,10 +270,13 @@ impl VillageStroll {
 // One-shot behaviors
 // =============================================================================================
 
-/// `WakeUp`: stops sleeping when the brain is not in the rest activity.
+/// `WakeUp`: stops sleeping when the brain is not in the rest activity. The wake stamps
+/// `LAST_WOKEN` (`Villager.stopSleeping`), which makes `SleepInBed` wait 100 ticks.
 pub fn wake_up(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
     if !memories.is_active(Activity::Rest) && cx.mob.is_sleeping() {
         cx.mob.stop_sleeping();
+        let now = cx.mob.game_time();
+        memories.set(MemoryId::LastWoken, MemoryValue::Long(now));
         true
     } else {
         false
@@ -756,15 +759,17 @@ pub fn sleep_in_bed_tick(
 ) {
 }
 
-/// `SleepInBed.stop`: wakes up, with a forty-tick cooldown before sleeping again.
+/// `SleepInBed.stop`: wakes up (stamping `LAST_WOKEN`, `Villager.stopSleeping`), with a
+/// forty-tick cooldown before sleeping again.
 pub fn sleep_in_bed_stop(
     state: &mut SleepInBed,
     cx: &mut AiCx<'_, '_>,
-    _memories: &mut Memories,
+    memories: &mut Memories,
     time: i64,
 ) {
     if cx.mob.is_sleeping() {
         cx.mob.stop_sleeping();
+        memories.set(MemoryId::LastWoken, MemoryValue::Long(time));
         state.next_ok_start_time = time + 40;
     }
 }
@@ -1445,6 +1450,59 @@ mod tests {
             }
         }
         assert!(drawn, "the awake villager goes for the item");
+    }
+
+    /// `Villager.stopSleeping`: waking stamps `LAST_WOKEN` with the game time, and
+    /// `SleepInBed.checkExtraStartConditions` then refuses a new sleep for 100 ticks.
+    #[test]
+    fn waking_stamps_last_woken_and_blocks_sleep_for_100_ticks() {
+        let mut h = harness();
+        let bed_pos = BlockPos::new(0, 64, 0);
+        h.world.put(bed_pos, bed(false));
+        let mut m = memories(&[
+            MemoryId::Home,
+            MemoryId::LastWoken,
+            MemoryId::LastSlept,
+            MemoryId::WalkTarget,
+            MemoryId::CantReachWalkTargetSince,
+        ]);
+        m.set(MemoryId::Home, home(bed_pos));
+        m.set_active_activities(Activity::Rest.bit());
+        h.world.set_game_time(1000);
+        h.run(|cx| assert!(cx.mob.start_sleeping(bed_pos)));
+        // `WakeUp` outside REST stamps the wake time.
+        m.set_active_activities(Activity::Idle.bit());
+        h.run(|cx| assert!(wake_up(cx, &mut m)));
+        assert_eq!(
+            m.long(MemoryId::LastWoken),
+            Some(1000),
+            "WakeUp stamps LAST_WOKEN"
+        );
+        // `SleepInBed.stop` stamps it too (its timestamp is the game time).
+        h.run(|cx| assert!(cx.mob.start_sleeping(bed_pos)));
+        let mut state = SleepInBed::INITIAL;
+        h.run(|cx| sleep_in_bed_stop(&mut state, cx, &mut m, 2000));
+        assert_eq!(
+            m.long(MemoryId::LastWoken),
+            Some(2000),
+            "the stop stamps LAST_WOKEN"
+        );
+        // The 100-tick refusal reads the stamp: still refused at +99, allowed at +100.
+        h.world.context().entities.get_mut(h.id).unwrap().base.pos = Vec3::new(0.5, 64.6, 0.5);
+        h.world.set_game_time(2099);
+        h.run(|cx| {
+            assert!(
+                !sleep_in_bed_check(&mut state, cx, &mut m),
+                "99 ticks after waking"
+            );
+        });
+        h.world.set_game_time(2100);
+        h.run(|cx| {
+            assert!(
+                sleep_in_bed_check(&mut state, cx, &mut m),
+                "100 ticks after waking"
+            );
+        });
     }
 
     #[test]

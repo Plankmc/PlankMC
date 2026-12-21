@@ -33,7 +33,9 @@ pub(super) fn guard_far_source(x: f64, z: f64, random: &mut JavaRandom) -> (f64,
 /// `LivingEntity.knockback(strength, x, z)`: the new motion of an entity with `motion`.
 ///
 /// The strength is scaled by `1 − knockback_resistance`; nothing changes when it is not
-/// positive. A direction shorter than `1e-5` squared is replaced by small random ones (two
+/// positive — except on Paper 26.3, whose guard is always entered ("call event even when
+/// force is 0"): the motion still halves and a degenerate direction still draws. A
+/// direction shorter than `1e-5` squared is replaced by small random ones (two
 /// `nextDouble` differences per try, x then z, from the entity random) until it is not. The
 /// lateral motion halves and moves away from `(x, z)` by the strength; on the ground the
 /// vertical motion becomes `min(0.4, y / 2 + strength)`, in the air it stays.
@@ -47,7 +49,8 @@ pub fn knockback(
     random: &mut JavaRandom,
 ) -> Vec3 {
     let strength = strength * (1.0 - knockback_resistance);
-    if strength <= 0.0 {
+    let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    if strength <= 0.0 && !paper {
         return motion;
     }
     let (mut x, mut z) = (x, z);
@@ -70,7 +73,8 @@ pub fn knockback(
 
 /// [`knockback`] applied to the entity behind `ctx` with its `knockback_resistance`, its
 /// motion and the level's entity random; raises [`LivingEvent::MotionChanged`] when the motion
-/// changed (vanilla's `needsSync`). Melee's extra and sweep knockback call it too (D37).
+/// changed (vanilla's `needsSync`); on Paper 26.3 the event (and the sync) happens even at
+/// zero scaled strength. Melee's extra and sweep knockback call it too (D37).
 pub fn apply_knockback(
     state: &LivingState,
     ctx: &mut dyn LivingCtx,
@@ -83,7 +87,8 @@ pub fn apply_knockback(
     let on_ground = ctx.on_ground();
     let random = &mut ctx.world().context().entity_random;
     let new = knockback(motion, on_ground, strength, x, z, resistance, random);
-    if new == motion {
+    let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    if new == motion && !paper {
         return false;
     }
     ctx.set_motion(new);
@@ -113,13 +118,15 @@ mod tests {
         // In the air the vertical motion stays.
         let air = knockback(RESTING, false, 0.4, -1.0, 0.0, 0.0, &mut random);
         assert!((air.y - RESTING.y).abs() < 1e-12);
-        // Full resistance: nothing, and no draw.
-        let mut before = random.clone();
-        assert_eq!(
-            knockback(RESTING, true, 0.4, 0.0, 0.0, 1.0, &mut random),
-            RESTING
-        );
-        assert_eq!(random.next_long(), before.next_long());
+        // Full resistance: nothing, and no draw (vanilla 26.4; Paper still enters).
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let mut before = random.clone();
+            assert_eq!(
+                knockback(RESTING, true, 0.4, 0.0, 0.0, 1.0, &mut random),
+                RESTING
+            );
+            assert_eq!(random.next_long(), before.next_long());
+        });
 
         // A zero direction draws x then z until the square length reaches 1e-5.
         let mut random = JavaRandom::new(7);
@@ -165,5 +172,27 @@ mod tests {
         let (x, z) = guard_far_source(-201.0, 3.0, &mut random);
         assert!((x - ex).abs() < 1e-12 && (z - 3.0).abs() < 1e-12, "{x} {z}");
         assert_eq!(random.next_long(), expected.next_long());
+    }
+
+    /// Paper 26.3: the knockback guard is always entered, so at zero scaled strength the
+    /// motion still halves (the vertical cap applies) and a degenerate direction still
+    /// draws from the entity random.
+    #[test]
+    fn paper_zero_strength_knockback_still_halves_and_draws() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let motion = Vec3::new(0.4, 0.2, -0.2);
+            let mut random = JavaRandom::new(7);
+            let mut expected = JavaRandom::new(7);
+            let (mut x, mut z) = (0.0_f64, 0.0_f64);
+            while x * x + z * z < MIN_DIRECTION_SQR {
+                x = (expected.next_double() - expected.next_double()) * 0.01;
+                z = (expected.next_double() - expected.next_double()) * 0.01;
+            }
+            let pushed = knockback(motion, true, 0.4, 0.0, 0.0, 1.0, &mut random);
+            assert!((pushed.x - 0.2).abs() < 1e-12, "{pushed:?}");
+            assert!((pushed.y - 0.1).abs() < 1e-12, "{pushed:?}");
+            assert!((pushed.z + 0.1).abs() < 1e-12, "{pushed:?}");
+            assert_eq!(random.next_long(), expected.next_long());
+        });
     }
 }

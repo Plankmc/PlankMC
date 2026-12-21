@@ -292,7 +292,10 @@ fn m11d_wf_an_owned_wolf_toggles_sitting_with_an_empty_hand() {
         wolf.tame.tame = true;
     });
     let result = interact(&mut world, id, Hand::Main);
-    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
+    assert_eq!(
+        result,
+        InteractionResult::SuccessWithoutItem(SwingSource::Client)
+    );
     assert!(wolf_of(&world, id).tame.sitting);
     interact(&mut world, id, Hand::Main);
     assert!(!wolf_of(&world, id).tame.sitting);
@@ -309,6 +312,32 @@ fn m11d_wf_an_owned_wolf_toggles_sitting_with_an_empty_hand() {
         Some(&DataValue::Byte(4)),
         "not sitting, still tamed: only the tame bit is set"
     );
+}
+
+/// A full-health owned wolf on its breeding cooldown, clicked with beef: the sitting
+/// toggle answers without using the item (`SUCCESS.withoutItem`), so the hand keeps it.
+#[test]
+fn m11d_wf_sitting_toggle_with_food_keeps_the_item() {
+    let (mut world, id) = world_with(item("minecraft:beef"));
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob")
+    };
+    if let Some(ageable) = &mut mob.mob.ageable {
+        ageable.age = 6000;
+    }
+    let result = interact(&mut world, id, Hand::Main);
+    assert_eq!(
+        result,
+        InteractionResult::SuccessWithoutItem(SwingSource::Client),
+        "the toggle does not use the beef"
+    );
+    assert!(wolf_of(&world, id).tame.sitting, "the sit toggle ran");
 }
 
 /// The `except` of every dye-use sound event queued in `world`.
@@ -1187,7 +1216,8 @@ fn set_wolf(world: &mut MemoryWorld, id: i32, tame: bool, sitting: bool) {
     data.tame.sitting = sitting;
 }
 
-/// `Wolf.canMate`: a tamed wolf only, and never with a sitting partner.
+/// `Wolf.canMate`: a tamed wolf only, a tamed partner only, and never with a
+/// sitting partner.
 #[test]
 fn m11d_wf_can_mate_needs_a_tamed_wolf_and_a_standing_partner() {
     let mut world = MemoryWorld::new();
@@ -1223,6 +1253,16 @@ fn m11d_wf_can_mate_needs_a_tamed_wolf_and_a_standing_partner() {
             id: me,
         };
         assert!(!mate_allowed(&cx, partner), "an untamed wolf");
+    }
+    set_wolf(&mut world, me, true, false);
+    set_wolf(&mut world, partner, false, false);
+    {
+        let cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: me,
+        };
+        assert!(!mate_allowed(&cx, partner), "a wild partner");
     }
 }
 

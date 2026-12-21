@@ -482,7 +482,7 @@ impl ServerState {
 
     /// `LivingEntity.onClimbable` of a player: the block at its feet is `#climbable`, or an
     /// open trapdoor above a ladder facing the same way; never for a spectator.
-    fn on_climbable(&mut self, connection: ConnectionId) -> bool {
+    pub(in crate::game) fn on_climbable(&mut self, connection: ConnectionId) -> bool {
         let Some(player) = self.players.get(&connection) else {
             return false;
         };
@@ -526,6 +526,11 @@ impl ServerState {
             return;
         }
         self.tracking.set_shift_key(connection, sneaking);
+        // The same shared flag, on the rider input the dismount check reads
+        // (`Player.rideTick`'s sneak is `isShiftKeyDown`).
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.set_ride_sneak(sneaking);
+        }
         self.interact_target(connection, target, hand, location, sneaking);
         self.detect_equipment_updates(connection);
     }
@@ -839,15 +844,16 @@ impl ServerState {
                 super::super::containers::open_entity_container(self, connection, id);
                 self.swing_for_server(connection, hand);
             }
-            // The command block cart opens its editor for game masters; the editor is not
-            // implemented (like command block blocks), so the click is only consumed.
+            // The command block cart's editor is the client's, opened from the cart's
+            // synched command and last output; the server only consumes the click for a
+            // player with the command-block right.
             Use::CommandBlock => {
                 let facts = self
                     .players
                     .get(&connection)
                     .map(|player| (player.game_mode(), player.uuid()));
                 if let Some((mode, uuid)) = facts
-                    && plank_game::interaction::rules::can_use_game_master_blocks(
+                    && plank_game::interaction::rules::can_use_command_blocks(
                         mode,
                         self.op_level(uuid),
                     )
@@ -913,6 +919,7 @@ impl ServerState {
             uuid: player.uuid().as_u128(),
         };
         let player_id = player.entity_id();
+        let creative = player.game_mode() == GameMode::Creative;
         let scope = self.hook_scope();
         let cancelled = self
             .block_changes
@@ -980,9 +987,10 @@ impl ServerState {
                         EntityKind::Mob(mob) => plank_game::entity::mob::saddle::is_saddled(mob),
                         _ => false,
                     });
-            // The first shearable worn slot before the interaction: after it, an empty slot
-            // there with shears in hand means the generic path sheared the item off (the
-            // shears take one damage, `hurtAndBreak`).
+            // The slot a shear would take before the interaction (a binding-cursed
+            // stack only for a creative player): after it, an empty slot there with
+            // shears in hand means the generic path sheared the item off (the shears
+            // take one damage, `hurtAndBreak`).
             let shearable_before = self
                 .block_changes
                 .context
@@ -990,7 +998,9 @@ impl ServerState {
                 .get(id)
                 .and_then(|entity| match &entity.kind {
                     EntityKind::Mob(mob) => {
-                        plank_game::entity::mob::equipment_shear::first_shearable_slot(mob)
+                        plank_game::entity::mob::equipment_shear::first_shearable_slot(
+                            mob, creative,
+                        )
                     }
                     _ => None,
                 });
@@ -1016,6 +1026,17 @@ impl ServerState {
                     .get(id)
                     .and_then(kinds::sulfur_cube::bucket_stack),
                 _ => None,
+            };
+            // The stew a bowl takes from a mooshroom, taken before the interaction
+            // clears its stored effects.
+            let stew = if before.item().name() == "minecraft:bowl" {
+                self.block_changes
+                    .context
+                    .entities
+                    .get(id)
+                    .and_then(plank_game::entity::mob::kinds::mooshroom::stew_stack)
+            } else {
+                None
             };
             let result = {
                 let (mut world, mut players) = self.entity_phase_parts();
@@ -1064,6 +1085,7 @@ impl ServerState {
                         before: &before,
                         age_lock_toggled: toggled,
                         caught,
+                        stew,
                         saddle_equipped,
                         sheared_equipment,
                         result,
@@ -1095,7 +1117,11 @@ impl ServerState {
         if super::super::village::merchant::trading_started(self, id, player_id) {
             super::super::village::merchant::open_merchant_screen(self, connection, id);
         }
-        if let InteractionResult::Success(SwingSource::Server) = result {
+        if matches!(
+            result,
+            InteractionResult::Success(SwingSource::Server)
+                | InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        ) {
             // `SUCCESS_SERVER`: the client did not predict the swing, so the server sends it
             // to the actor too (vanilla's `sendToSelf`).
             self.swing_for_server_and_self(connection, hand);
@@ -1336,7 +1362,11 @@ impl ServerState {
             self.tracking
                 .strength_event(connection, StrengthEvent::MainHandItemChanged);
         }
-        equipment::detect_changes(&mut self.players, connection);
+        equipment::detect_changes(
+            &mut self.players,
+            connection,
+            self.settings.broadcast_range_percentage(),
+        );
     }
 
     /// The entity `id` as a combat target: an online player whose body is still there, or a

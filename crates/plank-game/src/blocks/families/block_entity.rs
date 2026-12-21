@@ -7,8 +7,9 @@
 //! `world::ensure_block_entity`), whatever placed the block (an item, `/setblock`, `/fill`).
 //! [`default_fields`] lists them for the types a builder places; types not listed save no
 //! custom field when fresh (beds, bells, banners and skulls without data, ...) or are
-//! game-master/ticking blocks whose fields are not modelled yet (spawners, command blocks,
-//! vaults, sculk sensors). A crafter also takes the block's `triggered` ([`new_for_block`]).
+//! game-master/ticking blocks whose fields are not modelled yet (spawners, vaults, sculk
+//! sensors). A crafter also takes the block's `triggered`, and a command block its `auto`
+//! ([`new_for_block`]).
 //! Furnaces, smokers, blast furnaces, brewing stands, campfires and hoppers save what Paper
 //! saves (M9b design D23, spikes S1–S4): Int timers and counts, Float speed multipliers and
 //! Paper's own keys, through the live store's codecs. Every block entity also saves its
@@ -135,6 +136,18 @@ pub fn default_fields(kind: u32) -> Compound {
         "minecraft:crafter" => {
             c = crate::redstone::crafter::fresh_fields(false);
         }
+        "minecraft:command_block" => {
+            // `newBlockEntity` sets `auto` from the block; [`new_for_block`] puts the
+            // block's own value back (here: not automatic).
+            c = crate::blocks::command_block::Fields::fresh_fields(false);
+        }
+        "minecraft:structure_block" => {
+            // `newBlockEntity` sets the mode from the block; [`new_for_block`] puts the
+            // block's own mode back (here: the default state's LOAD).
+            c = crate::blocks::structure_block::Fields::fresh_fields(
+                crate::blocks::structure_block::Mode::Load,
+            );
+        }
         "minecraft:sculk_sensor"
         | "minecraft:calibrated_sculk_sensor"
         | "minecraft:sculk_shrieker"
@@ -159,7 +172,9 @@ pub fn new_with_defaults(kind: u32, x: i32, y: i32, z: i32) -> Option<BlockEntit
 }
 
 /// [`new_with_defaults`] for the block entity a block change to `state` creates at `pos`
-/// (`EntityBlock.newBlockEntity`): a crafter also takes the block's `triggered`.
+/// (`EntityBlock.newBlockEntity`): a crafter also takes the block's `triggered`, a
+/// command block its `auto` (the repeating block is automatic), and a structure block
+/// its `mode`.
 pub fn new_for_block(kind: u32, state: u16, pos: BlockPos) -> Option<BlockEntity> {
     let mut entity = new_with_defaults(kind, pos.x, pos.y, pos.z)?;
     if kind_name(kind) == "minecraft:crafter" {
@@ -167,6 +182,17 @@ pub fn new_for_block(kind: u32, state: u16, pos: BlockPos) -> Option<BlockEntity
         for (key, value) in crate::redstone::crafter::fresh_fields(triggered).iter() {
             entity.nbt.insert(key, value.clone());
         }
+    }
+    if kind_name(kind) == "minecraft:command_block"
+        && crate::blocks::command_block::automatic_of(state)
+    {
+        entity.nbt.insert("auto", Tag::Byte(1));
+    }
+    if kind_name(kind) == "minecraft:structure_block" {
+        let mode = crate::blocks::structure_block::mode_of(state);
+        entity
+            .nbt
+            .insert("mode", Tag::String(mode.legacy_name().to_owned()));
     }
     Some(entity)
 }

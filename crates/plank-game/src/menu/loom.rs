@@ -171,6 +171,25 @@ impl LoomMenu {
     }
 }
 
+/// Destination for a shift-click from `clicked_index` holding `held`.
+fn destination_for_shift_click(clicked_index: usize, held: &ItemStack) -> (usize, usize, bool) {
+    if clicked_index == SLOT_RESULT {
+        (4, SLOT_COUNT, true)
+    } else if clicked_index < SLOT_RESULT {
+        (4, SLOT_COUNT, false)
+    } else if may_place(WsRule::Banner, held) {
+        (SLOT_BANNER, SLOT_BANNER + 1, false)
+    } else if may_place(WsRule::Dye, held) {
+        (SLOT_DYE, SLOT_DYE + 1, false)
+    } else if may_place(WsRule::BannerPattern, held) {
+        (SLOT_PATTERN, SLOT_PATTERN + 1, false)
+    } else if (4..31).contains(&clicked_index) {
+        (31, SLOT_COUNT, false)
+    } else {
+        (4, 31, false)
+    }
+}
+
 impl MenuLogic for LoomMenu {
     fn menu_type(&self) -> Option<i32> {
         loom_menu_type()
@@ -178,67 +197,47 @@ impl MenuLogic for LoomMenu {
 
     fn quick_move_stack(
         &mut self,
-        core: &mut MenuCore,
-        access: &mut Access<'_>,
+        menu_core: &mut MenuCore,
+        slot_access: &mut Access<'_>,
         _player: &PlayerState,
-        index: usize,
-        out: &mut MenuOutput,
+        clicked_index: usize,
+        output: &mut MenuOutput,
     ) -> ItemStack {
-        let Some(slot) = core.slots.get(index).copied() else {
+        let Some(clicked_slot) = menu_core.slots.get(clicked_index).copied() else {
             return ItemStack::EMPTY;
         };
-        let Some(mut stack) = access.stack(&slot) else {
-            out.refused_locked = true;
+        let Some(mut held) = slot_access.stack(&clicked_slot) else {
+            output.refused_locked = true;
             return ItemStack::EMPTY;
         };
-        if stack.is_empty() {
+        if held.is_empty() {
             return ItemStack::EMPTY;
         }
-        let clicked = stack.clone();
-        let moved = if index == SLOT_RESULT {
-            move_item_stack_to(core, access, out, &mut stack, 4, 40, true)
-        } else if index < SLOT_RESULT {
-            move_item_stack_to(core, access, out, &mut stack, 4, 40, false)
-        } else if may_place(WsRule::Banner, &stack) {
-            move_item_stack_to(
-                core,
-                access,
-                out,
-                &mut stack,
-                SLOT_BANNER,
-                SLOT_BANNER + 1,
-                false,
-            )
-        } else if may_place(WsRule::Dye, &stack) {
-            move_item_stack_to(core, access, out, &mut stack, SLOT_DYE, SLOT_DYE + 1, false)
-        } else if may_place(WsRule::BannerPattern, &stack) {
-            move_item_stack_to(
-                core,
-                access,
-                out,
-                &mut stack,
-                SLOT_PATTERN,
-                SLOT_PATTERN + 1,
-                false,
-            )
-        } else if (4..31).contains(&index) {
-            move_item_stack_to(core, access, out, &mut stack, 31, 40, false)
-        } else {
-            move_item_stack_to(core, access, out, &mut stack, 4, 31, false)
-        };
+        let original_held = held.clone();
+        let (target_first, target_past_last, target_backwards) =
+            destination_for_shift_click(clicked_index, &held);
+        let moved = move_item_stack_to(
+            menu_core,
+            slot_access,
+            output,
+            &mut held,
+            target_first,
+            target_past_last,
+            target_backwards,
+        );
         if !moved {
             return ItemStack::EMPTY;
         }
-        if stack.is_empty() {
-            access.put_by_player(&slot, ItemStack::EMPTY, out);
+        if held.is_empty() {
+            slot_access.put_by_player(&clicked_slot, ItemStack::EMPTY, output);
         } else {
-            access.put_in_place(&slot, stack.clone());
+            slot_access.put_in_place(&clicked_slot, held.clone());
         }
-        if stack.count() == clicked.count() {
+        if held.count() == original_held.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(core, access, index, &stack, out);
-        clicked
+        self.on_take(menu_core, slot_access, clicked_index, &held, output);
+        original_held
     }
 
     fn on_take(

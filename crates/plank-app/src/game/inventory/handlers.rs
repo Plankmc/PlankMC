@@ -213,32 +213,43 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     let mut out = MenuOutput::default();
     let mark = state.outbox_len();
     // A container menu lends its storage and validity (M7 W4-M).
-    containers::with_menus(state, connection, |menus, items, external, still_valid| {
-        menus.handle_click(
-            &click,
-            items,
-            external,
-            &player_state,
-            still_valid,
-            &mut out,
-        );
-    });
+    containers::with_menus_random(
+        state,
+        connection,
+        |menus, items, external, still_valid, random| {
+            menus.handle_click(
+                &click,
+                items,
+                external,
+                &player_state,
+                still_valid,
+                random,
+                &mut out,
+            );
+        },
+    );
     // The block entity's `setChanged` calls reach the comparators inside the click, so their
     // neighbour updates go out before the click's slot updates.
     state.drain_phase_outbox(mark);
     if out.refused_locked {
         debug!("{name}: a click touched a locked stack and was refused");
     }
-    if let Some(player) = state.players.get_mut(&connection) {
+    let awards = if let Some(player) = state.players.get_mut(&connection) {
         // The craft's award, then the inventory trigger of the broadcast (both before the
         // click's slot updates, like vanilla).
-        recipes::flush_crafted(player);
+        let awards = recipes::flush_crafted(player);
         let announce = state
             .world
             .level_state
             .rules()
             .get_bool("show_advancement_messages");
         recipes::inventory_changed(player, announce);
+        awards
+    } else {
+        Vec::new()
+    };
+    for (key, amount) in awards {
+        state.award_stat(connection, key, amount);
     }
     // A mount menu's saddle and armour are its own copies: write them back before the
     // equipment update.

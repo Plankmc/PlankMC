@@ -92,9 +92,23 @@ impl SpawnState {
                 if matches!(info.category, MobCategory::Misc | MobCategory::Unset) {
                     return None;
                 }
+                // `NaturalSpawner.createState` skips persistent mobs and mobs requiring
+                // custom persistence (passengers, leashed mobs, bucket fish, raiders in a
+                // raid, ...): none of them count toward the caps.
                 if matches!(
                     &entity.kind,
-                    crate::entity::EntityKind::Mob(mob) if mob.mob.persistence_required
+                    crate::entity::EntityKind::Mob(mob)
+                        if mob.mob.persistence_required
+                            || super::despawn::mob_requires_custom_persistence(entity)
+                ) {
+                    return None;
+                }
+                // Paper's `count-all-mobs-for-spawning` defaults to false: only natural and
+                // chunk-generation spawns count (toward the caps and the spawn-cost
+                // potential alike).
+                if !matches!(
+                    super::despawn::paper_spawn_reason(entity),
+                    SpawnReason::Natural | SpawnReason::ChunkGen
                 ) {
                     return None;
                 }
@@ -153,7 +167,7 @@ pub fn spawn_category_for_chunk(
     category: MobCategory,
     state: &mut SpawnState,
     nearby: &mut dyn NearbyPlayerAccess,
-    level_spawn: BlockPos,
+    level_spawn: Option<BlockPos>,
 ) -> SpawnOutcome {
     let max_spawns = nearby.allowance(chunk, category);
     if max_spawns <= 0 {
@@ -194,7 +208,9 @@ pub fn spawn_category_for_chunk(
 /// (alive, not a spectator): without one, within 24 blocks of it, in an unloaded block or
 /// within 24 blocks of the level spawn it is skipped (it still used its budget). The first
 /// attempt that passes picks the pack's entry and replaces the budget by the entry's sampled
-/// count, the attempts already made included. Paper's pre-spawn event comes next: a cancel
+/// count, the attempts already made included. A candidate in an unloaded or out-of-border
+/// block, or in a chunk that is neither the start chunk nor entity-ticking inside the
+/// border, is skipped before any of that. Paper's pre-spawn event comes next: a cancel
 /// skips the attempt and an abort ends the position, both charging the owners' backoff. Then
 /// the type checks (the category, the far-from-player rule, `canSummon`, the spawn list at the
 /// candidate, the placement position, the type's rule and a free spawn box), the spawn-cost
@@ -217,7 +233,7 @@ pub(crate) fn spawn_category_for_position(
     entries: Option<&[SpawnEntry]>,
     state: &mut SpawnState,
     nearby: &mut dyn NearbyPlayerAccess,
-    level_spawn: BlockPos,
+    level_spawn: Option<BlockPos>,
     max_spawns: i32,
     random: &mut LegacyRandom,
 ) -> SpawnOutcome {
@@ -249,7 +265,7 @@ pub(crate) fn spawn_category_for_position(
             let Some(distance) = nearest_player_distance_sqr(world, at) else {
                 continue;
             };
-            if !world.is_loaded(candidate)
+            if !candidate_in_spawnable_chunk(world, start, candidate)
                 || distance <= 24.0 * 24.0
                 || !far_from_level_spawn(candidate, level_spawn)
             {
@@ -364,6 +380,24 @@ pub(crate) fn spawn_category_for_position(
         }
     }
     outcome
+}
+
+/// Paper's candidate gate before `isRightDistanceToPlayerAndSpawnPoint`: the candidate must
+/// be loaded and inside the world border (`isLoadedAndInBounds`), and its chunk must be the
+/// pack's start chunk or an entity-ticking chunk inside the border
+/// (`canSpawnEntitiesInChunk`).
+fn candidate_in_spawnable_chunk(
+    world: &dyn BlockWorld,
+    start: BlockPos,
+    candidate: BlockPos,
+) -> bool {
+    if !world.is_loaded(candidate) || !world.world_border().is_within_bounds_block(candidate) {
+        return false;
+    }
+    let candidate_chunk = candidate.chunk();
+    candidate_chunk == start.chunk()
+        || (world.is_entity_ticking(candidate_chunk)
+            && world.world_border().is_within_bounds_chunk(candidate_chunk))
 }
 
 /// `isValidSpawnPostitionForType` after Paper's pre-spawn event: the category, the
@@ -608,8 +642,13 @@ fn nearest_player_distance_sqr(world: &dyn BlockWorld, at: Vec3) -> Option<f64> 
 }
 
 /// Whether `candidate` (its column centre, at its bottom) is at least 24 blocks from the centre
-/// of the level's respawn block (`closerToCenterThan`).
-fn far_from_level_spawn(candidate: BlockPos, level_spawn: BlockPos) -> bool {
+/// of the level's respawn block (`closerToCenterThan`), or always true when the respawn point
+/// is in another dimension (`level_spawn` is `None`: vanilla applies the check only when
+/// `respawnData.dimension() == level.dimension()`).
+fn far_from_level_spawn(candidate: BlockPos, level_spawn: Option<BlockPos>) -> bool {
+    let Some(level_spawn) = level_spawn else {
+        return true;
+    };
     let dx = f64::from(candidate.x) - f64::from(level_spawn.x);
     let dy = f64::from(candidate.y) - (f64::from(level_spawn.y) + 0.5);
     let dz = f64::from(candidate.z) - f64::from(level_spawn.z);

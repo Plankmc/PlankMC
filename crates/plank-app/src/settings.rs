@@ -109,6 +109,53 @@ pub struct ServerSettings {
     /// `hide-online-players` (vanilla `server.properties`, default false): the server-list
     /// sample lists nobody.
     pub hide_online_players: bool,
+    /// The server resource pack (`resource-pack` and friends), pushed during configuration;
+    /// `None` when no pack is configured.
+    pub resource_pack: Option<ServerResourcePack>,
+    /// `max-world-size` (default 29 999 984, clamped 1..=29 999 984 by the reader): the
+    /// overworld border's absolute maximum. Paper applies it to the overworld only.
+    pub max_world_size: i32,
+    /// `log-ips` (default true): player addresses in log lines; false hides them.
+    pub log_ips: bool,
+    /// `max-tick-time` in millis (default 60 000): past this overdue, the watchdog halts
+    /// the server; zero or negative disables it.
+    pub max_tick_time_ms: i64,
+    /// `pause-when-empty-seconds` (Paper's default -1, off): after this many seconds
+    /// without a player the world stops ticking (connections still run).
+    pub pause_when_empty_seconds: i32,
+    /// `command-spam-threshold-seconds` (default 10): the command throttler's threshold
+    /// is 20 times this many ticks.
+    pub command_spam_threshold_seconds: i32,
+    /// `chat-spam-threshold-seconds` (default 10): the chat throttler's threshold is
+    /// 20 times this many ticks.
+    pub chat_spam_threshold_seconds: i32,
+    /// `bug-report-link`, validated: the bug report server link offered in configuration.
+    pub bug_report_link: Option<String>,
+}
+
+/// The server resource pack to offer in the configuration phase. The prompt is the raw
+/// component JSON from `resource-pack-prompt` (empty when unset), parsed where the
+/// configuration plan is built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerResourcePack {
+    /// Pack id.
+    pub id: uuid::Uuid,
+    /// Pack URL.
+    pub url: String,
+    /// Pack SHA-1 as configured (empty when none).
+    pub hash: String,
+    /// `require-resource-pack`: declining disconnects, in configuration and in play.
+    pub required: bool,
+    /// `resource-pack-prompt` as raw JSON text.
+    pub prompt: String,
+}
+
+impl ServerSettings {
+    /// `entity-broadcast-range-percentage` as the tracking arithmetic's `i32` (the reader
+    /// already clamps it to 10..=1000; 100 when a hand-built settings value overflows).
+    pub fn broadcast_range_percentage(&self) -> i32 {
+        i32::try_from(self.entity_broadcast_range_percentage).unwrap_or(100)
+    }
 }
 
 impl Default for ServerSettings {
@@ -151,6 +198,14 @@ impl Default for ServerSettings {
             game_version: GameVersion::default(),
             status_contact_details: None,
             hide_online_players: false,
+            resource_pack: None,
+            max_world_size: 29_999_984,
+            log_ips: true,
+            max_tick_time_ms: 60_000,
+            pause_when_empty_seconds: -1,
+            command_spam_threshold_seconds: 10,
+            chat_spam_threshold_seconds: 10,
+            bug_report_link: None,
         }
     }
 }

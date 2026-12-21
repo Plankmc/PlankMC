@@ -206,6 +206,54 @@ mod tests {
         }
     }
 
+    /// An inline dialog runs the full dialog codec validation at parse time:
+    /// a missing title, a missing `no` button and an out-of-range width are
+    /// refused with the codec's message and nothing is sent — in both
+    /// versions (the dialog types are the same in each).
+    #[test]
+    fn inline_dialogs_are_validated() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                for (command, message) in [
+                    (
+                        "dialog show @s {type:\"minecraft:notice\"}",
+                        "No key title in MapLike[{type:\"minecraft:notice\"}]",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:confirmation\",title:\"T\",yes:{label:\"Y\"}}",
+                        "No key no in MapLike[{title:\"T\",type:\"minecraft:confirmation\",yes:{label:\"Y\"}}]",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",action:{label:\"OK\",width:5000}}",
+                        "Value must be within range [1;1024]: 5000",
+                    ),
+                ] {
+                    server.run(command);
+                    let shown = decoded::<ShowDialog>(&server.alex);
+                    assert!(shown.is_empty(), "{version}: {command}: {shown:?}");
+                    let chats = server.chats();
+                    assert_eq!(chats.len(), 1, "{version}: {command}: {chats:?}");
+                    assert_eq!(
+                        key(&chats[0]),
+                        "argument.resource_or_id.failed_to_parse",
+                        "{version}: {command}"
+                    );
+                    assert_eq!(args(&chats[0]), [message], "{version}: {command}");
+                }
+                // A complete inline dialog still goes out.
+                server.run(
+                    "dialog show @s {type:\"minecraft:notice\",title:\"T\",action:{label:\"OK\"}}",
+                );
+                let shown = decoded::<ShowDialog>(&server.alex);
+                assert_eq!(shown.len(), 1, "{version}: {shown:?}");
+            });
+        }
+    }
+
     /// Several targets use the multiple forms and count them.
     #[test]
     fn several_targets() {

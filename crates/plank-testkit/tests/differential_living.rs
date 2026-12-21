@@ -1309,6 +1309,56 @@ async fn walks_script(server: &TickServer) -> Result<Report> {
     Ok(l.finish())
 }
 
+/// See the module documentation.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn soul_speed_boots() {
+    differential("soul_speed_boots", |server| {
+        Box::pin(soul_speed_boots_script(server))
+    });
+}
+
+/// Soul Speed's location modifiers follow the boots: equipping them while standing
+/// on soul sand activates `movement_speed` and `movement_efficiency` at once, and
+/// removing the boots (server-side, the slot emptied) drops both again, without any
+/// block change in between.
+async fn soul_speed_boots_script(server: &TickServer) -> Result<Report> {
+    let mut l = Living::start(server, &["Alpha"]).await?;
+    l.crew
+        .build(&["fill 38 -61 -12 42 -61 -8 minecraft:soul_sand"])
+        .await?;
+    l.crew.teleport("Alpha", 40.5, -60.0, -10.5).await?;
+    l.pump(1.0).await?;
+    let a = "Alpha";
+    // Boots on by shift-click while standing still on the soul sand.
+    let m = l.marks();
+    l.rcon(
+        "give Alpha minecraft:diamond_boots[minecraft:enchantments={\"minecraft:soul_speed\":3}]",
+    )
+    .await?;
+    l.pump(0.5).await?;
+    l.crew.player(a)?.quick_move(36).await?;
+    l.pump(1.0).await?;
+    l.record(
+        "soul_speed_equipped",
+        &m,
+        a,
+        View::only(&["update_attributes"]),
+    )?;
+    // Boots off server-side: the slot empties and the modifiers leave with them.
+    let m = l.marks();
+    l.rcon("item replace entity Alpha armor.feet with minecraft:air")
+        .await?;
+    l.pump(1.0).await?;
+    l.record(
+        "soul_speed_removed",
+        &m,
+        a,
+        View::only(&["update_attributes"]),
+    )?;
+    Ok(l.finish())
+}
+
 // =============================================================================================
 // Contact damage, air, suffocation, the void
 // =============================================================================================

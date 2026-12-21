@@ -159,12 +159,11 @@ impl ServerState {
                         effects::add_effect(state, ctx, instance)
                     });
                 }
-                if let Some(player) = self.players.get_mut(&connection) {
-                    player.stats_mut().award(
-                        plank_game::stat::StatKey::custom(plank_game::stat::custom::RAID_WIN),
-                        1,
-                    );
-                }
+                self.award_stat(
+                    connection,
+                    plank_game::stat::StatKey::custom(plank_game::stat::custom::RAID_WIN),
+                    1,
+                );
                 self.trigger(
                     connection,
                     crate::game::advancements::TriggerEvent::Simple(

@@ -13,7 +13,9 @@
 //!   is `StrengthEvent`'s: a punch resets both whether or not it swings, an interaction swing
 //!   only when it starts.
 
-use plank_game::combat::strength::{AttackStrength, StrengthEvent, Swing, SwingUse, swing_of};
+use plank_game::combat::strength::{
+    AttackStrength, StrengthEvent, Swing, SwingUse, swing_duration, swing_of,
+};
 use plank_game::living::effects::effect_id;
 
 #[allow(
@@ -105,8 +107,10 @@ impl Tracking {
     }
 
     /// `LivingEntity.swing(hand, animation, sendToSelf = true)` of `/swing`: the swing
-    /// restarts (no strength reset) and every viewer, the player included, gets the
-    /// `swing_animation` packet.
+    /// starts when `SwingState.startIfAble` allows (no strength reset), with
+    /// the effect-modified duration in the state, and every viewer, the
+    /// player included, gets the `swing_animation` packet only then. The
+    /// packet itself carries the command's kind and duration unmodified.
     pub(in crate::game) fn command_swing(
         &mut self,
         connection: ConnectionId,
@@ -115,12 +119,24 @@ impl Tracking {
         duration: i32,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
+        let modified = players.get(&connection).map_or(duration, |player| {
+            let effects = &player.living().effects;
+            swing_duration(
+                duration,
+                effects.amplifier(effect_id("minecraft:haste")),
+                effects.amplifier(effect_id("minecraft:conduit_power")),
+                effects.amplifier(effect_id("minecraft:mining_fatigue")),
+            )
+        });
         let Some(tracked) = self.tracked.get_mut(&connection) else {
             return;
         };
-        // Vanilla restarts the swing even inside another swing's first half.
-        tracked.swing.current = Some(u32::try_from(duration).unwrap_or(0));
-        tracked.swing.ticks = 0;
+        if !tracked
+            .swing
+            .start_if_able(u32::try_from(modified).unwrap_or(0))
+        {
+            return;
+        }
         let packet = SwingAnimation {
             entity_id: VarInt(tracked.entity_id),
             hand: VarInt(hand_id),

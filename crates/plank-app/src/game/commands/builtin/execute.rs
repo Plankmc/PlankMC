@@ -18,7 +18,7 @@
 //!   <targets>` takes it from each entity;
 //! * `rotated <rot>` sets the rotation, `rotated as <targets>` takes it from each entity;
 //! * `in <dimension>` sets the level (`argument.dimension.invalid` for one that is not
-//!   loaded); the position stays as it is.
+//!   loaded) and scales x/z by the dimension coordinate-scale ratio.
 //!
 //! A command at the end of the chain runs in its source's level.
 
@@ -29,14 +29,12 @@ use plank_brigadier::{
     ArgumentBuilder, CommandSyntaxError, MessageArg, NodeId, Requirement, argument, literal,
 };
 use plank_game::enchant::condition::{EntityFacts, player_type};
-use plank_game::entity::nbt as entity_nbt;
 use plank_game::entity::{EntityKind, EntityRef, mount};
 use plank_game::loot::eval::{EntityRoll, LootContext, test_with_entity};
 use plank_game::world::BlockWorld;
 use plank_nbt::Tag;
 use plank_ports::LevelId;
-use plank_protocol::packets::play::SetScore;
-use plank_protocol::types::VarInt;
+
 use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, ChunkPos, Identifier, TextComponent, Vec3};
 
@@ -270,14 +268,6 @@ impl StoreKind {
     }
 }
 
-/// The names a `store score` writes to: the holders a selector found, or every holder the
-/// objective has at write time (`*`, resolved when the command result arrives).
-#[derive(Clone)]
-enum ScoreNames {
-    Wildcard,
-    Names(Vec<String>),
-}
-
 /// Where an `execute store` stage writes the nested command's outcome.
 #[derive(Clone)]
 #[allow(
@@ -286,7 +276,9 @@ enum ScoreNames {
 )]
 enum StoreTarget {
     Score {
-        names: ScoreNames,
+        /// The holders resolved when the store stage ran (`*` is the tracked holders at
+        /// that moment, like vanilla's captured collection).
+        names: Vec<ScoreHolderName>,
         objective: String,
     },
     Bossbar {
@@ -319,24 +311,48 @@ impl StoreTarget {
         };
         match self {
             Self::Score { names, objective } => {
-                let names: Vec<String> = match names {
-                    ScoreNames::Names(names) => names.clone(),
-                    ScoreNames::Wildcard => state
-                        .scoreboard
-                        .board
-                        .score_holders(objective)
-                        .map(str::to_owned)
-                        .collect(),
-                };
-                for name in names {
-                    state.scoreboard_change().set_score(objective, &name, value);
-                    state.broadcast_scoreboard(&SetScore {
-                        owner: name,
-                        objective: objective.clone(),
-                        value: VarInt(value),
-                        display_name: None,
-                        number_format: None,
-                    });
+                // `getOrCreatePlayerScore` creates the entry (0, locked) even when the
+                // objective is read-only; `ScoreAccess.set` then refuses by throwing, and
+                // the dispatcher reports it after the command (see `run_chain`).
+                let read_only = state
+                    .scoreboard
+                    .board
+                    .objective(objective)
+                    .is_some_and(|o| state.scoreboard.criteria_read_only(&o.criteria));
+                let auto_update = state
+                    .scoreboard
+                    .board
+                    .objective(objective)
+                    .is_some_and(|o| o.display_auto_update);
+                if read_only {
+                    if let Some(first) = names.first() {
+                        let _ = state.scoreboard_change().score_mut(objective, &first.name);
+                    }
+                    state.store_readonly_error = true;
+                    return;
+                }
+                for holder in names.clone() {
+                    let name = &holder.name;
+                    let packet = {
+                        let board = state.scoreboard_change();
+                        match board.score_mut(objective, name) {
+                            Some(score) => {
+                                crate::game::scoreboard::auto_update_score_display(
+                                    score,
+                                    auto_update,
+                                    holder.display_name.as_ref(),
+                                );
+                                score.value = value;
+                                Some(crate::game::scoreboard::score_packet(
+                                    name, objective, score,
+                                ))
+                            }
+                            None => None,
+                        }
+                    };
+                    if let Some(packet) = packet {
+                        state.broadcast_score(&packet);
+                    }
                 }
             }
             Self::Bossbar {
@@ -430,16 +446,15 @@ fn store_node(
                     let source = exec.source().clone();
                     let names = {
                         let state = exec.state();
+                        let entities = state.command_entities();
                         score_holder_names(
                             context,
                             &source,
                             &StateWorld::new(state),
+                            &entities,
                             "targets",
                             true,
                         )?
-                        .into_iter()
-                        .map(|holder| holder.name)
-                        .collect()
                     };
                     let objective = context.argument::<String>("objective")?.clone();
                     if exec
@@ -452,10 +467,7 @@ fn store_node(
                         return Err(objective_not_found(&objective));
                     }
                     let store = Store {
-                        target: StoreTarget::Score {
-                            names: ScoreNames::Names(names),
-                            objective,
-                        },
+                        target: StoreTarget::Score { names, objective },
                         store_result,
                     };
                     Ok(store.source(context.source()))
@@ -672,19 +684,6 @@ fn source_entity_id(source: &CommandSource, state: &crate::game::ServerState) ->
     }
 }
 
-/// The UUID of an `Owner`-style tag: the four-int array of the vanilla UUID codec.
-fn tag_uuid(tag: &Tag) -> Option<u128> {
-    let Tag::IntArray(words) = tag else {
-        return None;
-    };
-    if words.len() != 4 {
-        return None;
-    }
-    Some(words.iter().fold(0_u128, |acc, word| {
-        (acc << 32) | u128::from(word.cast_unsigned())
-    }))
-}
-
 /// The entity id of UUID `uuid`: a player or a stored entity.
 fn id_of_uuid(state: &crate::game::ServerState, uuid: u128) -> Option<i32> {
     state
@@ -704,22 +703,59 @@ fn id_of_uuid(state: &crate::game::ServerState, uuid: u128) -> Option<i32> {
 }
 
 /// The entity ids related to `id` by `relation`, in vanilla's order (empty when the source
-/// entity has no such relation). A player source only has a vehicle; everything else is read
-/// from the stored entity.
+/// entity has no such relation, or the related entity is gone). A player source has a
+/// vehicle, passengers and a last attacker (from its last damage source); the other
+/// relations read the stored entity: `owner` only for the ownable kinds, `origin` only for
+/// projectiles and evoker fangs, `attacker` the last mob (or player) that hurt it
+/// (`getLastAttacker` is `getLastHurtByMob`), `target` and `leasher` for mobs.
 fn related_entity_ids(
     state: &mut crate::game::ServerState,
     id: i32,
     relation: Relation,
     player: Option<plank_ports::ConnectionId>,
 ) -> Vec<i32> {
-    if relation == Relation::Vehicle
-        && let Some(connection) = player
-        && let Some(vehicle) = state
+    // A player source: its vehicle, who rides it, and who last hurt it.
+    if let Some(connection) = player
+        && state
             .players
             .get(&connection)
-            .and_then(crate::game::player::Player::vehicle)
+            .is_some_and(|p| p.entity_id() == id)
     {
-        return vec![vehicle];
+        return match relation {
+            Relation::Vehicle => state
+                .players
+                .get(&connection)
+                .and_then(crate::game::player::Player::vehicle)
+                .into_iter()
+                .collect(),
+            Relation::Passengers => state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| entity.base.vehicle == Some(id))
+                .map(|entity| entity.base.id)
+                .collect(),
+            Relation::Attacker => {
+                // `getLastHurtByMob` expires 100 ticks after the hurt (the living tick
+                // clears it), so an older attacker is no relation at all.
+                let game_time = state.game_time();
+                state
+                    .players
+                    .get(&connection)
+                    .and_then(|p| {
+                        p.living().last_damage.as_ref().and_then(|(source, stamp)| {
+                            (game_time - *stamp <= 100)
+                                .then(|| source.causing.or(source.direct))
+                                .flatten()
+                        })
+                    })
+                    .map(EntityRef::id)
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
     }
     let (mut ids, uuid) = {
         let world = state.level_blocks();
@@ -738,18 +774,16 @@ fn related_entity_ids(
                 EntityKind::Mob(mob) => mob.mob.target.map(EntityRef::id).into_iter().collect(),
                 _ => Vec::new(),
             },
-            Relation::Attacker => {
-                let mut ids = Vec::new();
-                if let EntityKind::Mob(mob) = &entity.kind {
-                    if let Some((target, _)) = &mob.mob.last_hurt_by_mob {
-                        ids.push(target.id());
-                    }
-                    if let Some((_, attacker, _)) = mob.mob.last_hurt_by_player {
-                        ids.push(attacker);
-                    }
-                }
-                ids
-            }
+            Relation::Attacker => match &entity.kind {
+                EntityKind::Mob(mob) => mob
+                    .mob
+                    .last_hurt_by_mob
+                    .filter(|_| entity.base.tick_count - mob.mob.last_hurt_by_mob_stamp <= 100)
+                    .map(|(target, _)| target.id())
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            },
             Relation::Leasher => {
                 if let EntityKind::Mob(mob) = &entity.kind {
                     uuid = mob
@@ -760,10 +794,18 @@ fn related_entity_ids(
                 }
                 Vec::new()
             }
-            Relation::Owner | Relation::Origin => {
-                if let Some(data) = entity_nbt::encode(entity) {
-                    uuid = data.get("Owner").and_then(tag_uuid);
+            Relation::Owner => {
+                if let EntityKind::Mob(mob) = &entity.kind {
+                    uuid = mob.owner_uuid();
                 }
+                Vec::new()
+            }
+            Relation::Origin => {
+                uuid = match &entity.kind {
+                    EntityKind::Projectile(projectile) => projectile.common.owner,
+                    EntityKind::Fangs(fangs) => fangs.owner,
+                    _ => None,
+                };
                 Vec::new()
             }
         };
@@ -789,10 +831,26 @@ fn relation_node(
             return Ok(Vec::new());
         };
         let ids = related_entity_ids(exec.state(), id, relation, source.entity);
-        Ok(ids
+        let targets: Vec<SelectorTarget> = ids
             .into_iter()
             .filter_map(|id| target_by_entity_id(exec.state(), id))
-            .map(|target| with_entity(&source, &target))
+            .collect();
+        // Vanilla's unpackers drop removed entities (and the dead are cleared from the
+        // last-attacker memory by the tick): only living related entities continue.
+        let targets: Vec<SelectorTarget> = targets
+            .into_iter()
+            .filter(|target| match target {
+                SelectorTarget::Player(player) => exec
+                    .state()
+                    .players
+                    .get(&player.connection)
+                    .is_some_and(|p| !p.is_dead()),
+                SelectorTarget::Entity(entity) => entity.alive,
+            })
+            .collect();
+        Ok(targets
+            .iter()
+            .map(|target| with_entity(&source, target))
             .collect())
     })
 }
@@ -1347,7 +1405,7 @@ fn conditionals(
                             ))],
                         ));
                     };
-                    Ok(range.matches(stopwatch.elapsed_seconds(crate::game::now_ms())))
+                    Ok(range.matches(stopwatch.elapsed_seconds(crate::game::monotonic_ms())))
                 }),
             )),
     );
@@ -1419,7 +1477,15 @@ fn holder_of(
     let source = exec.source().clone();
     let names: Vec<ScoreHolderName> = {
         let state = exec.state();
-        score_holder_names(context, &source, &StateWorld::new(state), name, false)?
+        let entities = state.command_entities();
+        score_holder_names(
+            context,
+            &source,
+            &StateWorld::new(state),
+            &entities,
+            name,
+            false,
+        )?
     };
     names
         .into_iter()
@@ -1508,18 +1574,38 @@ fn score_matches(
     Ok(range.matches(score.value) != negate)
 }
 
-/// The source's anchor position (feet, or eyes at 1.62 above for a player).
-fn anchor_position(source: &CommandSource) -> Vec3 {
+/// The eye height of the source's entity (a player's pose height, a stored entity's type
+/// height), or 0 without an entity (`EntityAnchorArgument.Anchor.apply`).
+fn source_eye_height(source: &CommandSource, world: &dyn CommandWorld) -> f64 {
+    match (source.entity, source.store_entity) {
+        (Some(connection), _) => world
+            .player(connection)
+            .map_or(0.0, |player| player.eye_height),
+        (None, Some(id)) => world
+            .entities()
+            .iter()
+            .find(|entity| entity.id == id)
+            .map_or(0.0, |entity| entity.eye_height),
+        _ => 0.0,
+    }
+}
+
+/// The source's anchor position (feet, or eyes at the source entity's eye height above).
+fn anchor_position(source: &CommandSource, world: &dyn CommandWorld) -> Vec3 {
     match source.anchor {
         Anchor::Feet => source.pos,
-        Anchor::Eyes => Vec3::new(source.pos.x, source.pos.y + 1.62, source.pos.z),
+        Anchor::Eyes => Vec3::new(
+            source.pos.x,
+            source.pos.y + source_eye_height(source, world),
+            source.pos.z,
+        ),
     }
 }
 
 /// The source looking at `target`: vanilla's yaw `atan2(dz, dx) - 90` and pitch
-/// `-atan2(dy, horizontal)` in degrees.
-fn facing(source: &CommandSource, target: Vec3) -> CommandSource {
-    let from = anchor_position(source);
+/// `-atan2(dy, horizontal)` in degrees, both wrapped (`CommandSourceStack.facing`).
+fn facing(source: &CommandSource, target: Vec3, world: &dyn CommandWorld) -> CommandSource {
+    let from = anchor_position(source, world);
     let delta = Vec3::new(target.x - from.x, target.y - from.y, target.z - from.z);
     let horizontal = delta.x.hypot(delta.z);
     #[allow(
@@ -1533,7 +1619,10 @@ fn facing(source: &CommandSource, target: Vec3) -> CommandSource {
     )]
     let pitch = -delta.y.atan2(horizontal).to_degrees() as f32;
     let mut source = source.clone();
-    source.rot = (pitch, yaw);
+    source.rot = (
+        crate::game::commands::arguments::wrap_degrees(pitch),
+        crate::game::commands::arguments::wrap_degrees(yaw),
+    );
     source
 }
 
@@ -1615,7 +1704,11 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         argument("pos", Vec3Argument::vec3()).redirect_game(registry, execute, |context, exec| {
             let coordinates = *context.argument::<Coordinates>("pos")?;
             let target = coordinates.position(context.source(), &StateWorld::new(exec.state()));
-            Ok(facing(context.source(), target))
+            Ok(facing(
+                context.source(),
+                target,
+                &StateWorld::new(exec.state()),
+            ))
         });
     let facing_entity =
         literal("entity").then(argument("targets", EntityArgument::entities()).then(
@@ -1629,12 +1722,16 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                         .iter()
                         .map(|target| {
                             let (_, pos, _) = placement(target);
+                            let eye_height = match target {
+                                SelectorTarget::Player(player) => player.eye_height,
+                                SelectorTarget::Entity(entity) => entity.eye_height,
+                            };
                             let target = if anchor == Anchor::Eyes {
-                                Vec3::new(pos.x, pos.y + 1.62, pos.z)
+                                Vec3::new(pos.x, pos.y + eye_height, pos.z)
                             } else {
                                 pos
                             };
-                            facing(context.source(), target)
+                            facing(context.source(), target, &StateWorld::new(exec.state()))
                         })
                         .collect())
                 },
@@ -1678,6 +1775,18 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             let world = StateWorld::new(exec.state());
             let level = dimension.resolve(&world as &dyn CommandWorld)?;
             let mut source = context.source().clone();
+            // `CommandSourceStack.withLevel`: x and z scale by the ratio of the two
+            // dimensions' coordinate scales (8 into the nether, 1/8 back out).
+            if source.level != level {
+                let scale_of = |state: &crate::game::ServerState, id: LevelId| {
+                    state
+                        .level_world(id)
+                        .map_or(1.0, |world| world.chunks.dimension().coordinate_scale)
+                };
+                let state = exec.state();
+                let scale = scale_of(state, source.level) / scale_of(state, level);
+                source.pos = Vec3::new(source.pos.x * scale, source.pos.y, source.pos.z * scale);
+            }
             source.level = level;
             Ok(source)
         },

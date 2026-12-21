@@ -1,6 +1,8 @@
-//! Mob leash behaviour (M11d LD): attaching and dropping a lead, the fence knot, the elastic
+//! Leash behaviour (M11d LD): attaching and dropping a lead, the fence knot, the elastic
 //! pull and the close-range follow, following the behaviour of the official 26.3 `Leashable`
-//! and `PathfinderMob` with Paper's unleash reasons.
+//! with Paper's unleash reasons. The tick runs for every leashable entity: mobs from their
+//! tick and vehicles (boats, minecarts) from theirs, with only the entity's own overrides
+//! differing (a mob sets its home, follows and drops goal flags; a vehicle does none of it).
 //!
 //! # The holder
 //!
@@ -328,13 +330,21 @@ fn queue_link(world: &mut dyn BlockWorld, id: i32, holder: Option<i32>) {
         });
 }
 
-/// The stored leash data of `id` (a clone): a mob's or a vehicle's, `None` when it has
-/// none or is neither.
+/// The stored leashable `id`'s leash data (a clone): a mob's or a vehicle's, `None` when it
+/// has none or is not leashable.
 fn leash_of(world: &dyn BlockWorld, id: i32) -> Option<LeashData> {
-    let entity = world.context_ref().entities.get(id)?;
-    match &entity.kind {
+    match &world.context_ref().entities.get(id)?.kind {
         EntityKind::Mob(mob) => mob.mob.leash.clone(),
         EntityKind::Vehicle(vehicle) => vehicle.leash.clone(),
+        _ => None,
+    }
+}
+
+/// The saved holder of a stored leashable entity, if any.
+fn saved_holder_of(entity: &entity::Entity) -> Option<Holder> {
+    match &entity.kind {
+        EntityKind::Mob(mob) => mob.mob.leash.as_ref().and_then(LeashData::holder),
+        EntityKind::Vehicle(vehicle) => vehicle.leash.as_ref().and_then(LeashData::holder),
         _ => None,
     }
 }
@@ -344,20 +354,29 @@ fn holder_resolved(world: &dyn BlockWorld, id: i32) -> bool {
     leash_of(world, id).is_some_and(|data| data.is_resolved())
 }
 
-/// Marks the mob `id`'s leash holder resolved (a live attachment).
+/// Marks the leashable `id`'s leash holder resolved (a live attachment).
 fn mark_resolved(world: &mut dyn BlockWorld, id: i32) {
     if holder_resolved(world.as_dyn(), id) {
         return;
     }
-    if let Some(entity) = world.context().entities.get_mut(id)
-        && let EntityKind::Mob(mob) = &mut entity.kind
-        && let Some(data) = mob.mob.leash.as_mut()
-    {
-        data.mark_resolved();
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        match &mut entity.kind {
+            EntityKind::Mob(mob) => {
+                if let Some(data) = mob.mob.leash.as_mut() {
+                    data.mark_resolved();
+                }
+            }
+            EntityKind::Vehicle(vehicle) => {
+                if let Some(data) = vehicle.leash.as_mut() {
+                    data.mark_resolved();
+                }
+            }
+            _ => {}
+        }
     }
 }
 
-/// Stores the leash data of `id` (`None` clears it): a mob's or a vehicle's.
+/// Stores the leashable `id`'s leash data (`None` clears it): a mob's or a vehicle's.
 fn store_leash(world: &mut dyn BlockWorld, id: i32, data: Option<LeashData>) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
@@ -442,11 +461,16 @@ fn is_aggravated(mob: &entity::mob::Mob) -> bool {
 }
 
 /// `supportQuadLeash`: the mobs with four leash attachment points (the horses, the llamas,
-/// the sniffer and, outside the mobs, the boat).
+/// the sniffer) and the boat.
 pub fn supports_quad_leash(world: &dyn BlockWorld, id: i32) -> bool {
+    use crate::entity::vehicle::record::VehicleKind;
     use entity::mob::species::Species;
-    entity_mob(world, id).is_some_and(|mob| {
-        matches!(
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    match &entity.kind {
+        EntityKind::Vehicle(vehicle) => matches!(vehicle.kind, VehicleKind::Boat { .. }),
+        EntityKind::Mob(mob) => matches!(
             mob.species,
             Species::Horse(_)
                 | Species::Donkey(_)
@@ -456,8 +480,9 @@ pub fn supports_quad_leash(world: &dyn BlockWorld, id: i32) -> bool {
                 | Species::Llama(_)
                 | Species::TraderLlama(_)
                 | Species::Sniffer(_)
-        )
-    })
+        ),
+        _ => false,
+    }
 }
 
 /// `supportQuadLeashAsHolder`: the ghast and happy ghast hold leashes at four points.
@@ -759,7 +784,7 @@ pub fn leashables_held_by(world: &dyn BlockWorld, holder: Holder) -> Vec<i32> {
     leashables_in_area(world, centre, holder)
 }
 
-/// The leashable mob ids within 32 blocks of `centre` whose saved holder is `holder`.
+/// The leashable entity ids within 32 blocks of `centre` whose saved holder is `holder`.
 fn leashables_in_area(world: &dyn BlockWorld, centre: Vec3, holder: Holder) -> Vec<i32> {
     let around = [
         centre.x - 32.0,
@@ -770,14 +795,7 @@ fn leashables_in_area(world: &dyn BlockWorld, centre: Vec3, holder: Holder) -> V
         centre.z + 32.0,
     ];
     world.context_ref().entities.entities_in(&around, |entity| {
-        let EntityKind::Mob(mob) = &entity.kind else {
-            return false;
-        };
-        mob.mob
-            .leash
-            .as_ref()
-            .and_then(LeashData::holder)
-            .is_some_and(|saved| same_holder(saved, holder))
+        saved_holder_of(entity).is_some_and(|saved| same_holder(saved, holder))
     })
 }
 
@@ -794,7 +812,8 @@ fn same_holder(a: Holder, b: Holder) -> bool {
 // The tick
 // =============================================================================================
 
-/// The leash part of the mob `id`'s base tick (see the module documentation).
+/// The leash part of the leashable entity `id`'s base tick (see the module documentation);
+/// `ai` is a mob's, `None` for a vehicle.
 pub fn tick(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -802,13 +821,7 @@ pub fn tick(
     mut ai: Option<&mut MobAi>,
 ) {
     let holder = {
-        let Some(entity) = world.context_ref().entities.get(id) else {
-            return;
-        };
-        let EntityKind::Mob(mob) = &entity.kind else {
-            return;
-        };
-        let Some(holder) = mob.mob.leash.as_ref().and_then(LeashData::holder) else {
+        let Some(holder) = leash_of(world.as_dyn(), id).and_then(|data| data.holder()) else {
             return;
         };
         holder
@@ -870,7 +883,7 @@ pub fn tick(
     }
     mark_resolved(world, id);
     if !view.alive {
-        let reason = if mob_alive(world.as_dyn(), id) {
+        let reason = if leashee_alive(world.as_dyn(), id) {
             UnleashReason::HolderGone
         } else {
             UnleashReason::LeashedGone
@@ -933,6 +946,21 @@ fn entity_mob(world: &dyn BlockWorld, id: i32) -> Option<&entity::mob::Mob> {
 /// Whether the stored mob `id` is alive (in the store, not removed, health above 0).
 fn mob_alive(world: &dyn BlockWorld, id: i32) -> bool {
     entity_mob(world, id).is_some_and(|mob| mob.living.health > 0.0)
+}
+
+/// Whether the leashed entity `id` is alive: a mob needs health above 0, a vehicle only its
+/// record (`canInteractWithLevel`).
+fn leashee_alive(world: &dyn BlockWorld, id: i32) -> bool {
+    match world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|entity| &entity.kind)
+    {
+        Some(EntityKind::Mob(mob)) => mob.living.health > 0.0,
+        Some(EntityKind::Vehicle(_)) => true,
+        _ => false,
+    }
 }
 
 /// `whenLeashedTo` (PathfinderMob): the home becomes the holder's block with radius 5.
@@ -1119,18 +1147,16 @@ fn check_fall_distance_accumulation(world: &mut dyn BlockWorld, id: i32) {
 /// `angularMomentum *= angularFriction`.
 fn apply_angular_turn(world: &mut dyn BlockWorld, id: i32, data: &mut LeashData) {
     let friction = angular_friction(world.as_dyn(), id);
-    let Some(entity) = world.context().entities.get_mut(id) else {
-        return;
-    };
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
-    let turned = (f64::from(entity.base.yaw) - data.angular_momentum()) as f32;
-    entity.base.yaw = turned;
-    data.dampen_angular_momentum(friction);
-    if let EntityKind::Mob(mob) = &mut entity.kind
-        && let Some(saved) = mob.mob.leash.as_mut()
     {
-        *saved = data.clone();
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
+        let turned = (f64::from(entity.base.yaw) - data.angular_momentum()) as f32;
+        entity.base.yaw = turned;
     }
+    data.dampen_angular_momentum(friction);
+    store_leash(world, id, Some(data.clone()));
 }
 
 /// `angularFriction`: the block friction below × 0.91 on the ground, 0.8 in liquid, 0.91 in

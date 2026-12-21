@@ -282,7 +282,7 @@ impl ContactBody {
             old_pos: base.old_pos,
             width: base.width,
             height: base.height,
-            eye_height: facts.map_or(0.0, |t| t.eye_height),
+            eye_height: crate::entity::mob::eye_height_of(entity),
             motion: base.motion,
             on_ground: base.on_ground,
             support: base.physics.support.block,

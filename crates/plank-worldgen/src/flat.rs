@@ -38,7 +38,9 @@ use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::pipeline::{ChunkStructures, Decorations, structures_tag, writable_area};
 use crate::structure::starts::{ChunkReferences, REFERENCE_RANGE, set_has_biomes};
-use crate::structure::{BaseTerrain, StartCache, StructureEnv, StructureRegistry};
+use crate::structure::{
+    BaseTerrain, StartCache, StructureEnv, StructurePlacement, StructureRegistry,
+};
 use rustc_hash::FxHashMap;
 
 /// Sea level of every vanilla flat world (`FlatLevelSource#getSeaLevel`).
@@ -272,6 +274,36 @@ impl FlatWorld {
     /// The structure starts computed so far.
     pub const fn structure_starts(&self) -> &StartCache {
         &self.starts
+    }
+
+    /// Starts the ring positions of every concentric-ring set this generator may place
+    /// on a background thread (see [`crate::pipeline::NoiseChunkGenerator`]'s method of
+    /// the same name): the same computation, joined where a placement needs it. A flat
+    /// world's fixed biome answers each search at once, so this only overlaps the
+    /// trivial work with start-up; structures off, or a thread that cannot be started,
+    /// leaves the usual first-use computation.
+    pub(crate) fn start_rings_in_background(self: &Arc<Self>) {
+        if !self.structures_enabled() {
+            return;
+        }
+        let version = plank_data::game_data::current();
+        let generator = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("Plank structure rings".into())
+            .spawn(move || {
+                plank_data::game_data::with_version(version, || {
+                    let env = generator.structure_env();
+                    for &index in generator.starts.possible_sets(&env) {
+                        let Some(set) = generator.registry.sets().get(index) else {
+                            continue;
+                        };
+                        if matches!(set.placement, StructurePlacement::ConcentricRings { .. }) {
+                            let _ = generator.starts.rings().positions(&env, set);
+                        }
+                    }
+                });
+            });
+        let _ = spawned;
     }
 
     /// The level's dimension type.

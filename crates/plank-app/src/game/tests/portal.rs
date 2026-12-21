@@ -628,9 +628,11 @@ fn a_pearl_crosses_a_gateway_and_brings_its_owner() {
     );
 }
 
-/// A boat loaded with a rider crossing a nether portal: the copy in the nether carries no
-/// rider list, so no extra entity appears there and its saved form names no passengers (the
-/// stored list of the source record must not be copied with the vehicle).
+/// A boat loaded with a rider crossing a nether portal: the copy itself carries no rider
+/// list (vanilla ejects the riders before copying, so the stored list of the source record
+/// must not be copied with the vehicle and materialize as an extra entity there), and the
+/// ejected rider then crosses as its own arrival and rides the new boat again (vanilla's
+/// `teleportCrossDimension`), exactly once.
 #[test]
 fn a_vehicle_crossing_a_portal_carries_no_rider_list() {
     use plank_game::entity::nbt::{Decoded, encode_root};
@@ -663,37 +665,65 @@ fn a_vehicle_crossing_a_portal_carries_no_rider_list() {
         .expect("the boat is added");
     assert_eq!(added.len(), 2, "the loaded boat and its rider");
     state.entity_portal(boat_id, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    let boat_type = i32::from(plank_data::entities::entity_type_id("minecraft:oak_boat").unwrap());
+    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
     let mut arrived = false;
     for _ in 0..40 {
         run(&mut state, &storage, &rx, 1);
-        let count = state
+        let both = state
             .in_level(LevelId::NETHER, false, |state| {
-                state.block_changes.context.entities.len()
+                let store = &state.block_changes.context.entities;
+                store.iter().any(|e| e.base.type_id == boat_type)
+                    && store.iter().any(|e| e.base.type_id == pig_type)
             })
-            .unwrap_or(0);
-        if count == 1 {
+            .unwrap_or(false);
+        if both {
             arrived = true;
             break;
         }
     }
-    assert!(arrived, "the boat copy arrived in the nether");
-    let (count, stored_riders, saved_passengers) = state
+    assert!(arrived, "the boat and its rider arrived in the nether");
+    let (count, boat_id, pig_id) = state
         .in_level(LevelId::NETHER, false, |state| {
             let store = &state.block_changes.context.entities;
-            let boat = store.iter().next().unwrap();
+            let boat = store.iter().find(|e| e.base.type_id == boat_type).unwrap();
+            let pig = store.iter().find(|e| e.base.type_id == pig_type).unwrap();
+            (store.len(), boat.base.id, pig.base.id)
+        })
+        .unwrap();
+    assert_eq!(
+        count, 2,
+        "boat and rider only: no duplicate materialized from a copied rider list"
+    );
+    let (riders, pig_vehicle, saved_passengers) = state
+        .in_level(LevelId::NETHER, false, |state| {
+            let store = &state.block_changes.context.entities;
+            let boat = store.get(boat_id).unwrap();
             (
-                store.len(),
-                boat.base.passengers.len(),
+                boat.base.passenger_ids.clone(),
+                store.get(pig_id).unwrap().base.vehicle,
                 encode_root(boat, &|id| store.get(id))
                     .and_then(|saved| saved.get("Passengers").cloned()),
             )
         })
         .unwrap();
-    assert_eq!(count, 1, "no extra entity in the destination");
-    assert_eq!(stored_riders, 0, "the copy carries no stored rider list");
-    assert!(
-        saved_passengers.is_none(),
-        "the saved copy has no Passengers: {saved_passengers:?}"
+    assert_eq!(pig_vehicle, Some(boat_id), "the rider rides the new boat");
+    assert_eq!(
+        riders,
+        vec![pig_id],
+        "the new boat lists the crossed rider exactly once"
+    );
+    let Some(Tag::List(saved_riders)) = saved_passengers else {
+        panic!("the saved boat names its rider: {saved_passengers:?}");
+    };
+    assert_eq!(saved_riders.len(), 1, "saved Passengers: {saved_riders:?}");
+    let Tag::Compound(saved_rider) = &saved_riders[0] else {
+        panic!("a saved rider: {saved_riders:?}");
+    };
+    assert_eq!(
+        saved_rider.get("id"),
+        Some(&Tag::String("minecraft:pig".into())),
+        "the saved rider is the crossed pig, not a copied list entry"
     );
 }
 
@@ -833,4 +863,74 @@ fn a_forwarded_gateway_resets_the_owner_fall_distance() {
         assert_eq!(forward(state, false), 5.0, "26.3: no reset");
         assert_eq!(forward(state, true), 0.0, "26.4: the gateway resets it");
     });
+}
+
+/// Tracking review 4: a vehicle that crosses a portal carries its passengers with it
+/// (vanilla's `teleportCrossDimension` teleports each passenger as a passenger and mounts
+/// it on the new vehicle), a mob rider and a player rider alike. A passenger also does not
+/// start a portal journey of its own (`canUsePortal` is false for passengers), so Alex
+/// arrives through the cart's journey, still riding it.
+#[test]
+fn a_boat_carries_its_riders_through_a_nether_portal() {
+    let (mut state, storage, rx, _alex) = alex_recorded(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    let at = state.players[&1].pos();
+    let passengers = plank_nbt::Compound::new().with(
+        "Passengers",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(
+            plank_nbt::Compound::new().with("id", plank_nbt::Tag::String("minecraft:pig".into())),
+        )]),
+    );
+    let cart = state
+        .summon_entity("minecraft:oak_boat", at, Some(&passengers))
+        .unwrap();
+    let alex_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            alex_id,
+            cart
+        ));
+    }
+    let cart_type = i32::from(plank_data::entities::entity_type_id("minecraft:oak_boat").unwrap());
+    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
+    let in_nether = |state: &mut ServerState| {
+        state
+            .in_level(LevelId::NETHER, false, |state| {
+                let store = &state.block_changes.context.entities;
+                let cart = store.iter().find(|e| e.base.type_id == cart_type)?;
+                let pig = store.iter().find(|e| e.base.type_id == pig_type)?;
+                Some((
+                    cart.base.id,
+                    cart.base.passenger_ids.clone(),
+                    pig.base.id,
+                    pig.base.vehicle,
+                ))
+            })
+            .flatten()
+    };
+    for _ in 0..80 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) && in_nether(&mut state).is_some() {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER), "Alex crossed");
+    let (new_cart, riders, pig, pig_vehicle) = in_nether(&mut state).expect("the cart crossed");
+    assert_eq!(
+        state.players[&1].vehicle(),
+        Some(new_cart),
+        "Alex still rides the cart that crossed"
+    );
+    assert!(
+        riders.contains(&alex_id),
+        "the new cart lists Alex as a passenger: {riders:?}"
+    );
+    assert_eq!(pig_vehicle, Some(new_cart), "the pig rides the new cart");
+    assert!(
+        riders.contains(&pig),
+        "the new cart lists the pig: {riders:?}"
+    );
 }

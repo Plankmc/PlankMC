@@ -9,6 +9,7 @@ use plank_game::entity::RemovalReason;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::riding::RideInput;
 use plank_game::entity::store::EntityStore;
+use plank_game::world::BlockWorld as _;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
@@ -84,13 +85,42 @@ pub(crate) fn on_move_vehicle(
     connection: ConnectionId,
     packet: &play::MoveVehicle,
 ) {
+    let settings = state.settings.clone();
     let (mut world, players) = state.entity_phase_parts();
     let Some(player) = players.players.get_mut(&connection) else {
         return;
     };
-    player.handle_move_vehicle(packet, &mut world);
+    player.handle_move_vehicle(packet, &mut world, &settings);
     // The vehicle moved: the chunk manager's disk form of the records follows.
     state.refresh_store_records();
+}
+
+/// `handlePaddleBoat`: the client reports the paddles of the boat it controls; only
+/// the controlling rider's packet sets them (`getControlledVehicle() instanceof
+/// AbstractBoat`).
+pub(crate) fn on_paddle_boat(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    packet: &play::PaddleBoat,
+) {
+    let Some(vehicle) = state.players.get(&connection).and_then(Player::vehicle) else {
+        return;
+    };
+    let Some(player_id) = state.players.get(&connection).map(Player::entity_id) else {
+        return;
+    };
+    let (mut world, players) = state.entity_phase_parts();
+    if plank_game::entity::riding::controlling_player(world.as_dyn(), &players, vehicle)
+        != Some(player_id)
+    {
+        return;
+    }
+    plank_game::entity::vehicle::boat::set_paddle_state(
+        &mut world,
+        vehicle,
+        packet.left,
+        packet.right,
+    );
 }
 
 /// `ServerPlayer.causeFallDamage` of a vehicle's landing propagated to the player

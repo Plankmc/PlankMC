@@ -403,6 +403,7 @@ mod tests {
                 Some(&mut self.contents),
                 &PLAYER,
                 true,
+                &mut crate::loot::random::LegacyRandom::new(0),
                 &mut out,
             );
             out

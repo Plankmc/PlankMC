@@ -15,7 +15,13 @@ const LEVEL: u8 = 3;
 pub(super) fn register(registry: &mut CommandRegistry) {
     let minutes = argument("minutes", integer_min(0)).runs(registry, |context, exec| {
         let minutes = *context.argument::<i32>("minutes")?;
+        // `DedicatedServer.setPlayerIdleTimeout` also rewrites
+        // `player-idle-timeout` in `server.properties`, so the value
+        // survives a restart (Paper does not patch this).
         exec.state().set_player_idle_timeout(minutes);
+        exec.state()
+            .admin
+            .set_property("player-idle-timeout", &minutes.to_string());
         let message = if minutes > 0 {
             TextComponent::translatable_with(
                 "commands.setidletimeout.success",
@@ -145,6 +151,61 @@ mod tests {
             .set_last_action_ms(crate::game::now_ms() - 120_000);
         tick(&mut server);
         assert!(!server.state.players[&1].is_disconnected());
+    }
+
+    /// Records `server.properties` updates.
+    #[derive(Default)]
+    struct PropertiesRecorder(std::sync::Mutex<Vec<(String, String)>>);
+
+    impl plank_ports::ServerPropertiesStore for PropertiesRecorder {
+        fn set(&self, key: &str, value: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((key.to_owned(), value.to_owned()));
+        }
+    }
+
+    /// Official `DedicatedServer.setPlayerIdleTimeout` rewrites
+    /// `player-idle-timeout` in `server.properties`, so the value survives a
+    /// restart instead of reverting to the file's 0.
+    #[test]
+    fn writes_player_idle_timeout_to_properties() {
+        let mut server = server();
+        let properties = std::sync::Arc::new(PropertiesRecorder::default());
+        let store: std::sync::Arc<dyn plank_ports::ServerPropertiesStore> = properties.clone();
+        server.state.admin = crate::admin::AdminState::new(
+            &server.state.settings,
+            std::sync::Arc::clone(&server.state.shared),
+            crate::admin::AdminSetup {
+                properties: store,
+                ..crate::admin::AdminSetup::default()
+            },
+        );
+        // The fresh lists carry no op for Alex yet.
+        server.state.admin.op(plank_ports::NameAndId::of(
+            &plank_types::GameProfile::offline("Alex"),
+        ));
+        server.run("setidletimeout 5");
+        let chats = server.chats();
+        assert_eq!(
+            key(&chats[0]),
+            "commands.setidletimeout.success",
+            "{chats:?}"
+        );
+        assert_eq!(
+            properties.0.lock().unwrap().as_slice(),
+            [("player-idle-timeout".to_owned(), "5".to_owned())]
+        );
+        server.run("setidletimeout 0");
+        server.chats();
+        assert_eq!(
+            properties.0.lock().unwrap().as_slice(),
+            [
+                ("player-idle-timeout".to_owned(), "5".to_owned()),
+                ("player-idle-timeout".to_owned(), "0".to_owned()),
+            ]
+        );
     }
 
     /// Level 2 is not enough (admins only).

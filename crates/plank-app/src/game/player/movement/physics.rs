@@ -36,14 +36,15 @@ use plank_game::blocks::families::state::in_tag;
 use plank_game::blocks::{self, BlockBehaviour};
 use plank_game::entity::EntityRef;
 use plank_game::entity::physics::collide::{
-    collide_entity, for_each_block_shape, moved, no_collision, strict_intersects, voxel_intersect,
+    collide_entity, for_each_block_shape, has_new_border_collision, moved, no_collision,
+    strict_intersects, voxel_intersect,
 };
 use plank_game::entity::physics::fluid::{self, FluidHeights};
 use plank_game::entity::physics::movement::{MoveFacts, block_speed_factor};
 use plank_game::entity::physics::shapes::{CollisionContext, FULL_BLOCK};
 use plank_game::entity::physics::support;
 use plank_game::living::travel::{self, TravelBody, TravelMoveFacts, below_probe};
-use plank_game::world::{BlockWorld, ContainerViewer, PlayerFacts, WorldContext};
+use plank_game::world::{BlockWorld, ContainerViewer, PlayerFacts, WorldBorder, WorldContext};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
 
@@ -101,8 +102,12 @@ impl Pose {
         }
     }
 
-    /// The eye height, scaled by `scale`.
+    /// The eye height, scaled by `scale` (`getDimensions(pose).eyeHeight`): the
+    /// sleeping pose's dimensions are fixed, so its eye height never scales.
     pub(in crate::game) fn eye_height(self, scale: f64) -> f64 {
+        if self == Self::Sleeping {
+            return f64::from(SLEEPING_EYES);
+        }
         #[allow(clippy::cast_possible_truncation, reason = "vanilla scales as a float")]
         let scale = scale as f32;
         let eyes = match self {
@@ -257,6 +262,13 @@ impl BlockWorld for ChunkBlocks<'_> {
         self.chunks.get(pos)
     }
 
+    /// The level's real world border: the replay and the clip checks collide with it
+    /// exactly like the level's own view does (vanilla's border shape in `Entity.collide`,
+    /// Paper's `COLLISION_FLAG_CHECK_BORDER`).
+    fn world_border(&self) -> WorldBorder {
+        self.chunks.world_border
+    }
+
     fn is_block_ticking(&self, pos: ChunkPos) -> bool {
         self.chunks.is_block_ticking(pos)
     }
@@ -338,14 +350,17 @@ fn bottom_centre(aabb: &Aabb) -> Vec3 {
 /// `isEntityCollidingWithAnythingNew`): whether a block collision shape touching `new_box`
 /// (by more than 1e-7; a full block strictly) does not touch `old_box`. A chunk that is not
 /// loaded collides like a solid box over the part of the searched range inside it
-/// (Moonrise's `COLLIDE_WITH_UNLOADED_CHUNKS`). The world border is not checked: no player
-/// reaches it.
+/// (Moonrise's `COLLIDE_WITH_UNLOADED_CHUNKS`), and the world border counts when the new
+/// box crosses it and the old one did not (`COLLISION_FLAG_CHECK_BORDER`).
 pub(super) fn has_new_collision(
     world: &dyn BlockWorld,
     context: &CollisionContext,
     old_box: &Aabb,
     new_box: &Aabb,
 ) -> bool {
+    if has_new_border_collision(world, old_box, new_box) {
+        return true;
+    }
     if unloaded_collision(world, old_box, new_box) {
         return true;
     }
@@ -751,6 +766,8 @@ pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut Tr
         fluids: input.fluids,
         fluid_jump_threshold: travel::FLUID_JUMP_THRESHOLD,
         fall_flying: input.fall_flying,
+        // Players never set discard-friction (only the breeze's long jump does).
+        discard_friction: false,
         yaw: input.yaw,
         pitch: input.pitch,
         drive: None,

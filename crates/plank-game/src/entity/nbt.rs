@@ -40,6 +40,7 @@ use super::orb::ExperienceOrb;
 use super::tnt::{DEFAULT_EXPLOSION_POWER, DEFAULT_FUSE, PrimedTnt};
 use super::{Entity, EntityBase, EntityKind, static_entity, types};
 use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
 
 /// What a stored entity compound decodes into.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +138,196 @@ pub fn load_document(stored: &Compound, name: &str) -> LoadOutcome {
         DecodedRecord::Record(record) => LoadOutcome::Record(record),
         DecodedRecord::Discarded => LoadOutcome::Discarded,
         DecodedRecord::Failed => LoadOutcome::Invalid,
+    }
+}
+
+/// What applying a `/data` document to a live entity did (`Entity.load` on the same
+/// entity, the `/data` command path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppliedLoad {
+    /// The entity read the document.
+    Kept,
+    /// The entity discarded itself while loading (`ItemEntity` with the empty stack).
+    Discarded,
+    /// `Entity.load` refused the document.
+    Invalid,
+}
+
+/// Applies `stored` to the live entity `id` as `EntityDataAccessor.setData` does: `load`
+/// runs on the same entity. The common fields are read onto the live base of every kind,
+/// keeping the runtime state no key writes (the id, the counters, the physics memory, the
+/// passenger links, the synched values); a mob's own record is read in place too (the
+/// dragon's nearest crystal, a mob's target or aggressive flag stay), while another kind's
+/// record is rebuilt from the document.
+pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> AppliedLoad {
+    let Some(type_id) = world
+        .context()
+        .entities
+        .get(id)
+        .map(|entity| entity.base.type_id)
+    else {
+        return AppliedLoad::Invalid;
+    };
+    let Some(name) = types::type_name(type_id) else {
+        return AppliedLoad::Invalid;
+    };
+    let mut document = stored.clone();
+    document.insert("id", name);
+    if prepare_load_document(&mut document).is_err() {
+        return AppliedLoad::Invalid;
+    }
+    let decoded = match decode_record_mode(&document, &mut JavaRandom::new(0), true) {
+        DecodedRecord::Record(record) => record,
+        DecodedRecord::Discarded => {
+            let _ = world
+                .context()
+                .entities
+                .remove(id, super::RemovalReason::Discarded);
+            return AppliedLoad::Discarded;
+        }
+        DecodedRecord::Failed => return AppliedLoad::Invalid,
+    };
+    // `readAdditionalSaveData`'s `setPhase` ends the old phase (the flaming phase discards
+    // its breath cloud) before the remaining keys are read.
+    let old_phase = world.context().entities.get(id).and_then(dragon_phase);
+    let new_phase = dragon_phase(&decoded);
+    if let (Some(old), Some(new)) = (old_phase, new_phase)
+        && old != new
+    {
+        super::mob::kinds::ender_dragon::record::set_phase(world, id, new);
+    }
+    let Entity {
+        base: loaded_base,
+        kind: loaded_kind,
+    } = *decoded;
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return AppliedLoad::Invalid;
+    };
+    entity.base.apply_load(&loaded_base);
+    match &mut entity.kind {
+        EntityKind::Mob(mob) => {
+            super::mob::nbt::load_live(
+                &mut entity.base,
+                mob,
+                &document,
+                type_id,
+                &mut JavaRandom::new(0),
+            );
+            super::mob::spawn::sync_data(entity);
+            if let EntityKind::Mob(mob) = &entity.kind
+                && mob.mob.sleeping_pos.is_some()
+            {
+                super::mob::sync_sleep_data(type_id, &mut entity.base.data, mob.mob.sleeping_pos);
+            }
+        }
+        kind => *kind = loaded_kind,
+    }
+    if matches!(&entity.kind, EntityKind::Mob(_)) {
+        // The dimensions follow the loaded species state (`getDimensions`).
+        let EntityKind::Mob(mob) = &entity.kind else {
+            unreachable!();
+        };
+        let (width, height, _) = super::mob::scaled_dimensions(
+            type_id,
+            &mob.species,
+            mob.is_baby(),
+            super::mob::scale_of(mob),
+        );
+        entity.base.width = width;
+        entity.base.height = height;
+        entity.base.needs_sync = true;
+    }
+    world.context().entities.moved(id);
+    AppliedLoad::Kept
+}
+
+/// The ender dragon's current phase, `None` for another entity.
+fn dragon_phase(entity: &Entity) -> Option<super::mob::kinds::ender_dragon::phases::DragonPhase> {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    match &mob.species {
+        super::mob::species::Species::EnderDragon(dragon) => Some(dragon.phase()),
+        _ => None,
+    }
+}
+
+impl EntityBase {
+    /// The common fields `Entity.load` reads, from a decoded base. The runtime-only fields
+    /// stay: the id, UUID and type, the counters and flags no key writes, the synched
+    /// values, the passenger links, the unknown keys and the movement memory.
+    fn apply_load(&mut self, loaded: &Self) {
+        self.width = loaded.width;
+        self.height = loaded.height;
+        self.pos = loaded.pos;
+        self.old_pos = loaded.old_pos;
+        self.motion = loaded.motion;
+        self.yaw = loaded.yaw;
+        self.pitch = loaded.pitch;
+        self.old_yaw = loaded.old_yaw;
+        self.old_pitch = loaded.old_pitch;
+        self.fall_distance = loaded.fall_distance;
+        self.remaining_fire_ticks = loaded.remaining_fire_ticks;
+        self.air = loaded.air;
+        self.on_ground = loaded.on_ground;
+        self.invulnerable = loaded.invulnerable;
+        self.invulnerable_time = loaded.invulnerable_time;
+        self.portal_cooldown = loaded.portal_cooldown;
+        self.custom_name.clone_from(&loaded.custom_name);
+        self.custom_name_visible = loaded.custom_name_visible;
+        self.silent = loaded.silent;
+        self.no_gravity = loaded.no_gravity;
+        self.glowing = loaded.glowing;
+        self.ticks_frozen = loaded.ticks_frozen;
+        self.has_visual_fire = loaded.has_visual_fire;
+        self.tags.clone_from(&loaded.tags);
+        self.custom_data.clone_from(&loaded.custom_data);
+        self.needs_sync = true;
+        apply_synched_flags(self);
+    }
+}
+
+/// The synched values `Entity.load` sets from the common keys, set or reset like vanilla's
+/// setters (a loaded `false` clears what a previous document set).
+fn apply_synched_flags(base: &mut EntityBase) {
+    use super::data::{DataValue, index};
+    let type_id = base.type_id;
+    let flags = [
+        ("DATA_SILENT", base.silent),
+        ("DATA_NO_GRAVITY", base.no_gravity),
+        ("DATA_CUSTOM_NAME_VISIBLE", base.custom_name_visible),
+    ];
+    for (name, value) in flags {
+        if let Some(slot) = index(type_id, name) {
+            if value {
+                base.data.set(slot, DataValue::Boolean(true));
+            } else {
+                base.data.reset(slot);
+            }
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_SHARED_FLAGS_ID") {
+        let current = match base.data.get(slot) {
+            Some(DataValue::Byte(flags)) => *flags,
+            _ => 0,
+        };
+        let flags = if base.glowing {
+            current | 1 << 6
+        } else {
+            current & !(1 << 6)
+        };
+        if flags == 0 {
+            base.data.reset(slot);
+        } else {
+            base.data.set(slot, DataValue::Byte(flags));
+        }
+    }
+    if let Some(slot) = index(type_id, "DATA_TICKS_FROZEN") {
+        if base.ticks_frozen > 0 {
+            base.data.set(slot, DataValue::Int(base.ticks_frozen));
+        } else {
+            base.data.reset(slot);
+        }
     }
 }
 
@@ -1005,6 +1196,70 @@ mod tests {
                 "yaw {stored_yaw} saved and reloaded as {loaded_yaw}"
             );
         }
+    }
+
+    /// Paper's spawn reason (`Paper.SpawnReason`, the Bukkit enum name): a saved reason is
+    /// owned by the mob (not kept as an unknown key) and written back; without one, the load
+    /// default applies (mob-spawner mobs are `SPAWNER`, a non-persistent animal or fish that
+    /// would not despawn is `NATURAL`, everything else `DEFAULT`).
+    #[test]
+    fn mob_spawn_reason_loads_saves_and_defaults_as_paper() {
+        fn mob(id: &str, extra: &Compound) -> Compound {
+            let mut stored = Compound::new().with("id", id).with(
+                "Pos",
+                Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+            );
+            for (key, value) in extra.iter() {
+                stored.insert(key, value.clone());
+            }
+            stored
+        }
+        fn reason_of(stored: &Compound) -> (Option<String>, bool) {
+            let Decoded::Record(record) = decode(stored) else {
+                panic!("expected a mob record for {stored:?}");
+            };
+            let unknown_keeps = record.base.unknown.contains_key("Paper.SpawnReason");
+            let saved = encode(&record).expect("the mob encodes");
+            (
+                saved.string("Paper.SpawnReason").map(str::to_owned),
+                unknown_keeps,
+            )
+        }
+
+        let breeding = mob(
+            "minecraft:cow",
+            &Compound::new().with("Paper.SpawnReason", "BREEDING"),
+        );
+        assert_eq!(reason_of(&breeding), (Some("BREEDING".to_owned()), false));
+        assert_eq!(
+            reason_of(&mob("minecraft:cow", &Compound::new())),
+            (Some("NATURAL".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob(
+                "minecraft:cow",
+                &Compound::new().with("PersistenceRequired", true)
+            )),
+            (Some("DEFAULT".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob("minecraft:zombie", &Compound::new())),
+            (Some("DEFAULT".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob(
+                "minecraft:zombie",
+                &Compound::new().with("Paper.FromMobSpawner", true)
+            )),
+            (Some("SPAWNER".to_owned()), false)
+        );
+        assert_eq!(
+            reason_of(&mob(
+                "minecraft:zombie",
+                &Compound::new().with("Paper.SpawnReason", "NOPE")
+            )),
+            (Some("DEFAULT".to_owned()), false)
+        );
     }
 
     /// A state's name follows the running version: 26.4's extra jukebox property is read

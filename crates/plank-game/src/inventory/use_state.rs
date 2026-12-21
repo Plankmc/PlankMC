@@ -201,6 +201,7 @@ pub fn complete_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
         state.use_state.release();
         return;
     }
+    item_use::finish_using(ctx, &held);
     let result = consume::finish_consuming(state, ctx, held.clone());
     if result != held {
         ctx.set_equipment(slot, result);

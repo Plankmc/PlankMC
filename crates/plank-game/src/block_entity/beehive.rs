@@ -103,6 +103,10 @@ pub struct Occupant {
     pub ticks_in_hive: i32,
     /// `min_ticks_in_hive`.
     pub min_ticks_in_hive: i32,
+    /// Paper's `BeeData.exitTickCounter` (not saved): the attempt counter the release
+    /// test reads. It starts at `ticks_in_hive` and is put back to half the minimum
+    /// after a failed release when the back-off setting is on.
+    pub exit_tick_counter: i32,
 }
 
 impl Occupant {
@@ -129,10 +133,14 @@ impl Occupant {
     fn from_tag(entry: &Compound) -> Option<Self> {
         let entity_data = entry.compound("entity_data")?;
         entity_data.string("id")?;
+        let ticks_in_hive = entry.int("ticks_in_hive")?;
         Some(Self {
             entity_data: entity_data.clone(),
-            ticks_in_hive: entry.int("ticks_in_hive")?,
+            ticks_in_hive,
             min_ticks_in_hive: entry.int("min_ticks_in_hive")?,
+            // The exit counter is saved nowhere: a loaded occupant starts it at its
+            // real ticks in the hive.
+            exit_tick_counter: ticks_in_hive,
         })
     }
 
@@ -399,36 +407,57 @@ fn create_entity(
         && let Species::Bee(bee) = &mut mob.species
     {
         bee.hive_pos = Some(hive_pos);
-        set_release_data(occupant.ticks_in_hive, &mut *mob);
     }
+    set_release_data(occupant.ticks_in_hive, &mut entity);
     Some(entity)
 }
 
 /// `setBeeReleaseData`: the age moves toward zero by `ticks` (unless age locked) and the
-/// love time drops by `ticks`, floored at zero.
-fn set_release_data(ticks: i32, mob: &mut crate::entity::mob::Mob) {
-    if let Some(ageable) = &mut mob.mob.ageable {
-        if !ageable.age_locked {
-            if ageable.age < 0 {
-                ageable.age = ageable.age.saturating_add(ticks).min(0);
-            } else if ageable.age > 0 {
-                ageable.age = (ageable.age - ticks).max(0);
-            }
-        }
-        ageable.in_love = (ageable.in_love - ticks).max(0);
+/// love time drops by `ticks`, floored at zero. The age goes through
+/// [`crate::entity::mob::breeding::set_age_of`], so a bee that comes of age inside
+/// the hive crosses with its adult box and baby flag, as `setAge` does officially.
+fn set_release_data(ticks: i32, entity: &mut crate::entity::Entity) {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let Some(ageable) = mob.mob.ageable else {
+        return;
+    };
+    let new_age = if ageable.age_locked {
+        None
+    } else if ageable.age < 0 {
+        Some(ageable.age.saturating_add(ticks).min(0))
+    } else if ageable.age > 0 {
+        Some((ageable.age - ticks).max(0))
+    } else {
+        None
+    };
+    let in_love = (ageable.in_love - ticks).max(0);
+    if let Some(age) = new_age {
+        crate::entity::mob::breeding::set_age_of(entity, age);
+    }
+    if let EntityKind::Mob(mob) = &mut entity.kind
+        && let Some(ageable) = &mut mob.mob.ageable
+    {
+        ageable.in_love = in_love;
     }
 }
 
 /// `tickOccupants`: every stored occupant grows and, past its minimum, tries to leave.
+/// Paper's `BeeData.tick` advances both counters and reads the exit counter for the
+/// attempt; a failed attempt puts that counter back to half the minimum when the
+/// back-off setting is on (the real ticks keep counting, so the bee still ages).
 fn tick_occupants(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, hive: &mut BeehiveLive) {
+    let backoff = world.context_ref().rules.cooldown_failed_beehive_releases;
     let mut changed = false;
     let mut index = 0;
     while index < hive.stored.len() {
         let release = {
             let occupant = &mut hive.stored[index];
-            let old = occupant.ticks_in_hive;
             occupant.ticks_in_hive = occupant.ticks_in_hive.wrapping_add(1);
-            old > occupant.min_ticks_in_hive
+            let old_exit = occupant.exit_tick_counter;
+            occupant.exit_tick_counter = occupant.exit_tick_counter.wrapping_add(1);
+            old_exit > occupant.min_ticks_in_hive
         };
         if release {
             let occupant = hive.stored[index].clone();
@@ -449,6 +478,8 @@ fn tick_occupants(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, hive: &
                 changed = true;
                 hive.stored.remove(index);
                 continue;
+            } else if backoff {
+                hive.stored[index].exit_tick_counter = hive.stored[index].min_ticks_in_hive / 2;
             }
         }
         index += 1;
@@ -612,6 +643,7 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
     let occupant = Occupant {
         entity_data: data,
         ticks_in_hive: 0,
+        exit_tick_counter: 0,
         min_ticks_in_hive: if nectar {
             MIN_OCCUPATION_TICKS_NECTAR
         } else {
@@ -638,6 +670,14 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
         return;
     }
     play_block_sound(world, pos, "minecraft:block.beehive.enter");
+    // `addOccupant`: `dropLeash` before the discard (the removal itself stops the
+    // bee riding and ejects its passengers, as `stopRiding`/`ejectPassengers` do).
+    crate::entity::mob::leash::drop_leash(
+        world,
+        bee_id,
+        true,
+        crate::hooks::UnleashReason::Unknown,
+    );
     crate::entity::remove_entity(world, bee_id, crate::entity::RemovalReason::Discarded);
     world.context().block_entities.set_changed(pos);
 }

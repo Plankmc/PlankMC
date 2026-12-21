@@ -13,7 +13,7 @@
 //!   shrinks it; every move counts one `setChanged` before the push's own.
 //!
 //! The item lives in the block entity's `item` (no live entry); a pending
-//! `LootTable` is unpacked on every access (with the player as the looter by hand).
+//! `LootTable` is unpacked on every access with no player (`getTheItem`).
 
 use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::Tag;
@@ -106,15 +106,9 @@ pub fn use_item_on(
     if !has_pot(world.as_dyn(), pos) {
         return Some(UseOutcome::of(InteractionResult::Pass));
     }
-    // `getTheItem` unpacks a pending loot table, with the player as the looter.
-    crate::loot::container::unpack_block_entity(
-        world,
-        pos,
-        Some(crate::loot::container::Looter {
-            entity: context.placer.entity_id,
-            luck: 0.0,
-        }),
-    );
+    // `getTheItem` unpacks a pending loot table with no player (`unpackLootTable(null)`):
+    // no loot trigger and no entity in the loot context.
+    crate::loot::container::unpack_block_entity(world, pos, None);
     let current = item(world.as_dyn(), pos);
     let current_stack = current.stack().cloned().unwrap_or(ItemStack::EMPTY);
     let fits = !stack.is_empty()
@@ -125,6 +119,13 @@ pub fn use_item_on(
         return Some(UseOutcome::of(InteractionResult::TryWithEmptyHand));
     }
     wobble(world, pos, state, WOBBLE_POSITIVE);
+    // `DecoratedPotBlock.useItemOn`: the used statistic for the inserted item.
+    world.context().award.award(
+        context.placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
     let infinite = context.placer.infinite_materials();
     #[allow(
         clippy::cast_precision_loss,
@@ -367,6 +368,8 @@ mod tests {
     #[test]
     fn hand_insert_grows_and_wobbles() {
         let mut world = world_with_pot(None);
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
         world.listen(POS, 16);
         world.take_game_events();
         world.context().events.drain().for_each(drop);
@@ -387,6 +390,13 @@ mod tests {
                 "minecraft:block.decorated_pot.insert".to_owned(),
                 0.7 + 0.5 * (1.0 / 64.0)
             )]
+        );
+        // The insert awards the used statistic for the item.
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == "award:7:Used:minecraft:stone:1"),
+            "used statistic for the inserted stone: {log:?}"
         );
         assert_eq!(
             world.context_ref().block_events.records(),
@@ -425,6 +435,29 @@ mod tests {
             .filter(|post| post.event == GameEvent::BLOCK_CHANGE)
             .collect();
         assert_eq!(posts.len(), 2, "each insert posts block_change");
+    }
+
+    /// Hand use unpacks a pending loot table with no player (`getTheItem` calls
+    /// `unpackLootTable(null)`): the table is forgotten and filled, but no
+    /// `player_generates_container_loot` trigger fires for the clicker.
+    #[test]
+    fn hand_insert_unpacks_loot_without_the_player() {
+        let mut world = world_with_pot(None);
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        world.block_entity_mut(POS).unwrap().nbt.insert(
+            "LootTable",
+            Tag::String("minecraft:archaeology/desert_pyramid".to_owned()),
+        );
+        let mut held = stack("minecraft:stick", 1);
+        let _ = use_main(&mut world, &mut held);
+        let nbt = &world.block_entity(POS).unwrap().nbt;
+        assert!(nbt.string("LootTable").is_none(), "the table was unpacked");
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            !log.iter().any(|line| line.starts_with("trigger_loot:")),
+            "no loot trigger for the player: {log:?}"
+        );
     }
 
     /// The refusals: another item, a full pot and an empty hand all take the
