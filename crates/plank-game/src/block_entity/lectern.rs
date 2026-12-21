@@ -4,8 +4,9 @@
 //! * **Book by use** (`LecternBlock.useItemOn` → `placeBook`): a `#lectern_books` item on a
 //!   lectern without a book goes on it (one item; a player with infinite materials keeps it):
 //!   [`set_book`] (page 0, the page count, one `setChanged`), then `resetBookState`
-//!   (`powered` false and `has_book` true with flags 3, a six-neighbour update around the
-//!   block below), then `item.book.put` for everyone (`SUCCESS`). Every other click is decided
+//!   (`powered` false and `has_book` true with flags 3, the `block_change` post with the
+//!   player and the new state, a six-neighbour update around the block below), then
+//!   `item.book.put` for everyone (`SUCCESS`). Every other click is decided
 //!   by M7's [`crate::blocks::families::tier2_lectern::use_item_on`]. Vanilla resolves a
 //!   written book's text components when it goes on; Plank keeps the book as it is.
 //! * **Menu**: the empty-hand use with a book opens the `lectern` menu; the application's
@@ -178,10 +179,29 @@ fn update_below(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
     updater::update_neighbors_at(world, relative(pos, Direction::Down), block_id(state), None);
 }
 
-/// `resetBookState`: `powered` false and `has_book` as given (flags 3), then the update below.
-fn reset_book_state(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, has_book: bool) {
+/// `resetBookState`: `powered` false and `has_book` as given (flags 3), the `block_change`
+/// post with the actor (the placer, or none when a book is taken) and the new state, then
+/// the update below.
+fn reset_book_state(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    has_book: bool,
+    source: Option<crate::entity::EntityRef>,
+) {
     let new_state = with_bool(with_bool(state, "powered", false), "has_book", has_book);
     set_block(world, pos, new_state, UpdateFlags::ALL, UPDATE_LIMIT);
+    let context = match source {
+        Some(source) => {
+            crate::world::game_event::GameEventContext::of_entity_and_state(source, new_state)
+        }
+        None => crate::world::game_event::GameEventContext::of_state(new_state),
+    };
+    world.post_game_event(
+        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+        crate::world::game_event::block_center(pos),
+        &context,
+    );
     update_below(world, pos, state);
 }
 
@@ -258,7 +278,7 @@ pub fn take_book(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<ItemStack>
     lectern.page = 0;
     lectern.page_count = 0;
     let state = world.state(pos);
-    reset_book_state(world, pos, state, false);
+    reset_book_state(world, pos, state, false, None);
     set_changed(world, pos);
     book.stack().cloned()
 }
@@ -293,7 +313,13 @@ pub fn use_item_on(
             stack.shrink(1);
         }
         set_book(world, pos, book);
-        reset_book_state(world, pos, state, true);
+        reset_book_state(
+            world,
+            pos,
+            state,
+            true,
+            Some(crate::entity::EntityRef::Player(context.placer.entity_id)),
+        );
         play_block_sound(world, pos, BOOK_PUT_SOUND);
     }
     Some(UseOutcome::of(InteractionResult::Success(
@@ -592,6 +618,39 @@ mod tests {
         assert_eq!(book.count(), 1);
         assert_eq!(live(&world).page_count, 1);
         assert_eq!(output(&mut world), 15);
+    }
+
+    /// `resetBookState` posts `block_change` at the lectern with the actor and the new
+    /// state: the placer when a book goes on, no actor when the book is taken.
+    #[test]
+    fn book_changes_post_block_change() {
+        use crate::entity::EntityRef;
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = MemoryWorld::new();
+        let lectern = plank_data::blocks::default_state("minecraft:lectern").unwrap();
+        world.set_block_default(POS, lectern, UpdateFlags::ALL);
+        world.listen(POS, 16);
+
+        let mut book = writable_book(2);
+        use_book(&mut world, GameMode::Survival, &mut book).unwrap();
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE]
+        );
+        assert_eq!(posts[0].origin, block_center(POS));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
+        assert_eq!(posts[0].context.affected_state, Some(world.state(POS)));
+
+        take_book(&mut world, POS).unwrap();
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE]
+        );
+        assert_eq!(posts[0].context.source, None, "the take passes no actor");
+        assert_eq!(posts[0].context.affected_state, Some(world.state(POS)));
     }
 
     /// `loadAdditional` clamps the page to the book; `saveAdditional` writes `Book` and
