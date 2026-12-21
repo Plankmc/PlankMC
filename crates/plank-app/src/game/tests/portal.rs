@@ -697,6 +697,46 @@ fn a_vehicle_crossing_a_portal_carries_no_rider_list() {
     );
 }
 
+/// While a non-player traveller's journey waits for its destination chunks, the traveller
+/// does not tick in the source level: a falling item keeps its place until the copy lands,
+/// instead of falling on (and possibly landing or being picked up) meanwhile.
+#[test]
+fn a_waiting_traveller_does_not_tick_in_the_source() {
+    use plank_game::fire::portal::process::PortalKind;
+
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 3);
+    let spec = plank_game::entity::item::SpawnSpec {
+        pos: [5.0, -59.5, 4.5],
+        motion: [0.0, -0.3, 0.0],
+        pickup_delay: 40,
+        thrower: None,
+    };
+    let id = state.spawn_item(stack, &spec).unwrap();
+    state.entity_portal(id, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    let spawn_pos = Vec3::new(5.0, -59.5, 4.5);
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        match state.block_changes.context.entities.get(id) {
+            Some(entity) => seen.push(entity.base.pos),
+            None => break,
+        }
+    }
+    assert!(seen.len() >= 2, "the journey waited: {seen:?}");
+    assert!(
+        seen.iter().all(|pos| *pos == spawn_pos),
+        "the traveller held its place while waiting: {seen:?}"
+    );
+    let arrived = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state.block_changes.context.entities.len()
+        })
+        .unwrap_or(0);
+    assert_eq!(arrived, 1, "the item still crossed");
+}
+
 /// A leashed cow crossing a nether portal: when its holder is loaded in the source level
 /// (Alex), the lead drops there and the cow arrives unleashed; when the holder cannot be
 /// resolved, no lead drops and the copy keeps the link.

@@ -11,7 +11,9 @@
 //! chunks it needs on the spot. Plank never blocks the tick: the source half (the destination
 //! level, the scaled position, the entry rectangle and the entity's place in it) is taken when
 //! the portal fires, then the journey waits for its destination chunks and resumes once per
-//! tick after every level ticked ([`ServerState::tick_portal_journeys`]):
+//! tick after every level ticked ([`ServerState::tick_portal_journeys`]); while it waits, a
+//! stored-entity traveller does not tick in the source level (it stands unticked where the
+//! portal fired, instead of falling on or being picked up meanwhile):
 //!
 //! * nether portal: the chunks within `floorDiv(radius, 16)` of the scaled position are read
 //!   into the level's [`PortalIndex`] (vanilla's `ensureLoadedAndValid`: probes that never
@@ -80,6 +82,23 @@ use super::player::{AfterTransition, LevelTransition, Player};
 #[derive(Debug, Default)]
 pub(crate) struct Journeys {
     pending: Vec<Journey>,
+}
+
+impl Journeys {
+    /// The stored-entity travellers waiting in `from`: their tick is held in the source
+    /// level until the journey lands or ends, so a waiting traveller does not fall, land
+    /// or get picked up meanwhile (vanilla moves it in the tick the portal fires; Plank
+    /// cannot block on the destination loads, so it stands unticked instead).
+    pub(crate) fn held_travellers(&self, from: LevelId) -> Vec<i32> {
+        self.pending
+            .iter()
+            .filter(|journey| journey.from == from)
+            .filter_map(|journey| match journey.traveller {
+                Traveller::Entity(id) => Some(id),
+                Traveller::Player(_) => None,
+            })
+            .collect()
+    }
 }
 
 /// Who travels.

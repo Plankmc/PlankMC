@@ -505,7 +505,10 @@ pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
     // (d) The tick list.
     let list = world.context_ref().entities.tick_list().to_vec();
     for id in list {
-        if world.context_ref().entities.is_ticking(id) {
+        // A held entity (a portal traveller waiting in this level) does not tick.
+        if world.context_ref().entities.is_ticking(id)
+            && !world.context_ref().entities.is_frozen(id)
+        {
             tick_entity(world, players, id);
         }
     }

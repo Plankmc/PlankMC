@@ -912,12 +912,21 @@ impl ServerState {
         // (b)–(d) The domain entity phase over the store, while the game runs normally.
         let mut held = Vec::new();
         if self.tick_rate.runs_normally() {
+            // Portal journeys waiting in this level hold their traveller unticked in the
+            // source (see `portal::Journeys::held_travellers`).
+            let held_travellers = self.levels.journeys.held_travellers(self.world.level);
+            self.block_changes
+                .context
+                .entities
+                .set_frozen(held_travellers);
             // M10b (B9): the players' port beside the level's blocks.
             let (mut world, mut players) = self.entity_phase_parts();
             level::entities(&mut world, &mut players);
             // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
             // the player port is held.
             plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
+            // The frozen set is replaced at the next phase's start (a frozen game tick
+            // runs no entity phase, so a stale set is inert meanwhile).
             held = std::mem::take(&mut players.held);
         }
         // The port held the events behind a shield-blocked hurt's flush marker: the
