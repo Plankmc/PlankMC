@@ -1073,7 +1073,8 @@ fn html_chunk_map(out: &mut String, diff: &DiffReport) {
 // Terminal
 // ---------------------------------------------------------------------------------------------
 
-/// A few lines for the terminal: verdict per comparison and the report location.
+/// A few lines for the terminal: verdict per comparison, the first examples of every
+/// difference, and the report location.
 pub fn render_summary(report: &RunReport) -> String {
     let mut lines = Vec::new();
     for (name, diff) in report.comparisons() {
@@ -1089,6 +1090,20 @@ pub fn render_summary(report: &RunReport) -> String {
             }
         }
         lines.push(line);
+        for category in &diff.categories {
+            if category.examples.is_empty() {
+                continue;
+            }
+            lines.push(format!(
+                "  {}: {} differences, first {}:",
+                category.category.token(),
+                category.count,
+                category.examples.len()
+            ));
+            for example in &category.examples {
+                lines.push(format!("    {}", example_line(example)));
+            }
+        }
     }
     if let Some(stats) = &report.stats {
         lines.push(format!("stats: {}", stats.summary_line()));
@@ -1104,6 +1119,26 @@ pub fn render_summary(report: &RunReport) -> String {
         lines.push("no comparison ran".to_owned());
     }
     lines.join("\n")
+}
+
+/// One example in the terminal: position, Paper value, Plank value (and the note).
+fn example_line(example: &Example) -> String {
+    let mut at = format!("chunk {}", example.chunk);
+    match example.block {
+        Some([x, y, z]) => {
+            let _ = write!(at, " at {x}, {y}, {z}");
+        }
+        None => {
+            if let Some(section) = example.section {
+                let _ = write!(at, " section {section}");
+            }
+        }
+    }
+    let mut line = format!("{at}: Paper {} / Plank {}", example.left, example.right);
+    if let Some(note) = &example.note {
+        let _ = write!(line, " ({note})");
+    }
+    line
 }
 
 #[cfg(test)]
@@ -1261,12 +1296,48 @@ mod tests {
             lines[1],
             "net: DIFFERENT  3 chunks; chunk.only_left 1 (known); chunk.only_right 1; blocks.state 2"
         );
-        assert_eq!(lines[2], "errors: 1 (first: compare-net: <boom>)");
+        // The first examples of every kind follow their summary line: position, Paper, Plank.
+        assert_eq!(lines[2], "  chunk.only_left: 1 differences, first 1:");
+        assert_eq!(lines[3], "    chunk (-1, 0): Paper full / Plank -");
+        assert_eq!(lines[4], "  chunk.only_right: 1 differences, first 1:");
+        assert_eq!(lines[5], "    chunk (2, 1): Paper - / Plank full");
+        assert_eq!(lines[6], "  blocks.state: 2 differences, first 1:");
+        assert_eq!(
+            lines[7],
+            "    chunk (1, 0) at 17, -61, 3: Paper minecraft:grass_block[snowy=false] / \
+             Plank minecraft:stone|odd (<b>note</b>)"
+        );
+        assert_eq!(lines[8], "errors: 1 (first: compare-net: <boom>)");
         assert_eq!(
             render_summary(&RunReport::new("empty")),
             "no comparison ran"
         );
         assert!(render_markdown(&RunReport::new("empty")).contains("No comparison ran."));
+    }
+
+    #[test]
+    fn summary_examples_without_a_block_show_the_section() {
+        let mut report = RunReport::new("test");
+        report.disk = Some(DiffReport {
+            categories: vec![CategoryDiff {
+                category: Category::SkyLightState,
+                count: 3,
+                chunks_affected: 1,
+                known: None,
+                examples: vec![Example {
+                    chunk: ChunkCoord::new(0, 0),
+                    block: None,
+                    section: Some(4),
+                    left: "data".to_owned(),
+                    right: "null".to_owned(),
+                    note: None,
+                }],
+            }],
+            ..diff_report(Scope::Disk)
+        });
+        assert!(render_summary(&report).contains(
+            "\n  light.sky.state: 3 differences, first 1:\n    chunk (0, 0) section 4: Paper data / Plank null"
+        ));
     }
 
     #[test]
