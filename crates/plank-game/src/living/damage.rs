@@ -1649,6 +1649,7 @@ fn hurt_equipment(
             continue;
         }
         let mut stack = stack.clone();
+        let before = stack.clone();
         let random = &mut ctx.world().context().random;
         let outcome = hurt_and_break(&mut stack, points, infinite, random);
         if outcome == Durability::Unchanged {
@@ -1658,6 +1659,17 @@ fn hurt_equipment(
         if outcome == Durability::Broke {
             ctx.events()
                 .push(LivingEvent::EntityEvent(break_event(*slot)));
+            // `ServerPlayer.onEquippedItemBroken` after the entity event: the broken item's
+            // statistic (the armour paths had only the event).
+            if ctx.is_player() {
+                let player = ctx.entity_id();
+                ctx.world().context().award.award(
+                    player,
+                    crate::stat::StatKind::Broken,
+                    before.item().name(),
+                    1,
+                );
+            }
         }
     }
 }

@@ -1050,14 +1050,27 @@ impl ServerState {
             }
         }
         write_equipment(player, slot, stack);
-        if result == plank_game::inventory::durability::Durability::Broke
-            && let Some(bytes) = encode(&EntityEvent {
+        if result == plank_game::inventory::durability::Durability::Broke {
+            if let Some(bytes) = encode(&EntityEvent {
                 entity_id: player.entity_id(),
                 event: break_event(slot),
-            })
-        {
-            self.tracking
-                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
+            }) {
+                self.tracking.send_to_player_viewers_and_self(
+                    connection,
+                    &bytes,
+                    &mut self.players,
+                );
+            }
+            // `ServerPlayer.onEquippedItemBroken`: the broken item's statistic after the
+            // entity event.
+            self.award_stat(
+                connection,
+                plank_game::stat::StatKey::new(
+                    plank_game::stat::StatKind::Broken,
+                    before.item().name().to_owned(),
+                ),
+                1,
+            );
         }
     }
 
