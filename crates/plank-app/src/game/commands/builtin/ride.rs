@@ -97,27 +97,33 @@ fn mount_command(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                     ],
                 ));
             }
+            exec.success(
+                TextComponent::translatable(
+                    "commands.ride.mount.success",
+                    vec![
+                        target.display_name().clone(),
+                        vehicle.display_name().clone(),
+                    ],
+                ),
+                true,
+            );
+            // The trackers' `set_passengers` follows the feedback, as the
+            // tracker pass after the command sends it in vanilla (the rider's
+            // own already went out with the mount).
+            if let SelectorTarget::Entity(vehicle) = &vehicle {
+                crate::game::riding::announce_passengers(exec.state(), vehicle.id);
+            }
             Ok(())
         },
     );
     outcome?;
-    exec.success(
-        TextComponent::translatable(
-            "commands.ride.mount.success",
-            vec![
-                target.display_name().clone(),
-                vehicle.display_name().clone(),
-            ],
-        ),
-        true,
-    );
     Ok(1.into())
 }
 
 /// `RideCommand.dismount`.
 fn dismount_command(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let target = one(context, exec, "target")?;
-    let vehicle_name = with_level(exec, target_level(&target), |exec| {
+    let outcome = with_level(exec, target_level(&target), |exec| {
         let state = exec.state();
         let Some(current) = current_vehicle(state, &target) else {
             return Err(command_error_key_with(
@@ -127,15 +133,18 @@ fn dismount_command(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         };
         let name = display_of(state, current);
         stop_riding(state, &target);
-        Ok::<TextComponent, plank_brigadier::CommandSyntaxError>(name)
-    })?;
-    exec.success(
-        TextComponent::translatable(
-            "commands.ride.dismount.success",
-            vec![target.display_name().clone(), vehicle_name],
-        ),
-        true,
-    );
+        exec.success(
+            TextComponent::translatable(
+                "commands.ride.dismount.success",
+                vec![target.display_name().clone(), name],
+            ),
+            true,
+        );
+        // The trackers' `set_passengers` follows the feedback (see `mount_command`).
+        crate::game::riding::announce_passengers(exec.state(), current);
+        Ok::<(), plank_brigadier::CommandSyntaxError>(())
+    });
+    outcome?;
     Ok(1.into())
 }
 
@@ -436,6 +445,87 @@ mod tests {
         assert!(passengers_of(&server, horse).contains(&cow));
         server.run("ride @e[type=minecraft:cow,limit=1] dismount");
         assert_eq!(server.only_key(), "commands.ride.dismount.success");
+    }
+
+    /// A player mounting by `/ride`: the rider and a viewer both get
+    /// `set_passengers` with the mount, before any tick.
+    #[test]
+    fn player_mount_announces_passengers_at_once() {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode;
+        use plank_protocol::packets::play::SetPassengers;
+        use plank_protocol::types::VarInt;
+
+        use super::super::kill::tests::tick;
+        use super::super::setblock::test_support::join;
+
+        fn passengers_of(recorder: &crate::game::tests::Recorder) -> Vec<SetPassengers> {
+            recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|m| match m {
+                    Outbound::Packet(bytes) => {
+                        let mut body: &[u8] = bytes;
+                        let id = VarInt::decode(&mut body).ok()?;
+                        (id.0 == plank_protocol::ids::play::clientbound::SET_PASSENGERS)
+                            .then(|| plank_protocol::decode_exact::<SetPassengers>(body).ok())
+                            .flatten()
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mut server = server();
+        let bravo = join(
+            &mut server.state,
+            &server.storage,
+            &server.channel,
+            2,
+            "Bravo",
+        );
+        server.run("summon minecraft:oak_boat 0 -60 0");
+        server.chats();
+        for _ in 0..3 {
+            tick(&mut server);
+        }
+        // The boat far from both players (the commands suite's ride scene):
+        // Bravo is still its viewer and gets the mount's packet at once.
+        server.run("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
+        server.chats();
+        for _ in 0..3 {
+            tick(&mut server);
+        }
+        server.alex.0.lock().unwrap().clear();
+        bravo.0.lock().unwrap().clear();
+        let boat_id = server
+            .state
+            .command_entities()
+            .into_iter()
+            .find(|e| e.type_id.to_string() == "minecraft:oak_boat")
+            .map(|e| e.id)
+            .unwrap();
+        let alex_id = server.state.players[&1].entity_id();
+        assert!(
+            server.state.tracking.entity_viewers(boat_id).contains(&2),
+            "Bravo views the far boat: {:?}",
+            server.state.tracking.entity_viewers(boat_id)
+        );
+        server.run("ride @s mount @e[type=minecraft:oak_boat,limit=1]");
+        let sent = passengers_of(&bravo);
+        assert!(
+            sent.iter()
+                .any(|p| p.vehicle.0 == boat_id && p.passengers.iter().map(|v| v.0).eq([alex_id])),
+            "the viewer at the mount, before any tick: {sent:?}"
+        );
+        let sent = passengers_of(&server.alex);
+        assert!(
+            sent.iter()
+                .any(|p| p.vehicle.0 == boat_id && p.passengers.iter().map(|v| v.0).eq([alex_id])),
+            "the rider at the mount, before any tick: {sent:?}"
+        );
     }
 
     /// Another dimension is its own refusal (checked before the mount attempt).

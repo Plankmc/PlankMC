@@ -164,6 +164,23 @@ pub enum PlayerChange {
         /// Keep the yaw and pitch.
         keep_rotation: bool,
     },
+    /// `ServerPlayer.startRiding`'s packet to the rider, after its teleport:
+    /// `set_passengers` of the vehicle with the rider aboard (all of them, in
+    /// riding order).
+    Mounted {
+        /// The vehicle's entity id.
+        vehicle: i32,
+        /// The vehicle's passengers now.
+        passengers: Vec<i32>,
+    },
+    /// `ServerPlayer.removeVehicle`'s packet to the rider, after the dismount
+    /// placement: `set_passengers` of the old vehicle without the rider.
+    Dismounted {
+        /// The old vehicle's entity id.
+        vehicle: i32,
+        /// The old vehicle's passengers now.
+        passengers: Vec<i32>,
+    },
     /// `clearFire` / `extinguishFire` (a water splash, B24).
     Extinguish,
     /// The impulse context (B29): impact at `impact`, grace 40.

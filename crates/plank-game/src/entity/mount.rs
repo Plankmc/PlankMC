@@ -252,6 +252,21 @@ fn mount_player_impl(
         .context()
         .award
         .trigger(player, crate::award::trigger::STARTED_RIDING);
+    // `ServerPlayer.startRiding`: after the teleport, the rider's
+    // `set_passengers` (the vehicle's passengers now, the rider among them).
+    let passengers = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
+    players.apply(
+        world,
+        player,
+        PlayerChange::Mounted {
+            vehicle,
+            passengers,
+        },
+    );
     true
 }
 
@@ -300,6 +315,21 @@ fn dismount_player_with(
         return false;
     }
     place_after_dismount(world, players, player, vehicle);
+    // `ServerPlayer.removeVehicle`: after the placement, the rider's
+    // `set_passengers` of the old vehicle without it.
+    let passengers = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
+    players.apply(
+        world,
+        player,
+        PlayerChange::Dismounted {
+            vehicle,
+            passengers,
+        },
+    );
     true
 }
 

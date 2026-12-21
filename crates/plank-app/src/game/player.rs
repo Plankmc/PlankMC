@@ -1041,6 +1041,15 @@ impl Player {
         self.chunks.view()
     }
 
+    /// The send view distance its entity visibility is capped by: the
+    /// client's requested view distance in `[2, 32]` (Moonrise's send
+    /// distance for `getPlayerViewDistance`), not the server-clamped chunk
+    /// radius: an entity in a sent chunk past the server radius in blocks
+    /// (a diagonal corner) is still visible to it on the reference server.
+    pub fn send_view_distance(&self) -> i32 {
+        i32::from(self.client_view_distance.clamp(2, 32))
+    }
+
     /// Whether the chunk was sent to this player (entity tracking's chunk condition).
     pub fn is_chunk_sent(&self, pos: ChunkPos) -> bool {
         self.chunks.is_sent(pos)

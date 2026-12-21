@@ -216,7 +216,8 @@ pub(super) fn can_see(viewer: &Player, entity: &Player, percentage: i32) -> bool
     if viewer.connection_id() == entity.connection_id() || viewer.level() != entity.level() {
         return false;
     }
-    let range = scaled_range(PLAYER_TRACKING_RANGE, percentage).min(viewer.view().radius * 16);
+    let range =
+        scaled_range(PLAYER_TRACKING_RANGE, percentage).min(viewer.send_view_distance() * 16);
     let dx = viewer.pos().x - entity.pos().x;
     let dz = viewer.pos().z - entity.pos().z;
     let range = f64::from(range);

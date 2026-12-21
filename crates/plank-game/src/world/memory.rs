@@ -1008,8 +1008,11 @@ impl PlayerPort for MemoryPlayers {
                     );
                 }
             }
-            // The memory world's players have no portal cooldown.
-            PlayerChange::SetPortalCooldown => {}
+            // The memory world's players have no portal cooldown, and the
+            // mount changes are packet-only (the rider's `set_passengers`).
+            PlayerChange::SetPortalCooldown
+            | PlayerChange::Mounted { .. }
+            | PlayerChange::Dismounted { .. } => {}
         }
     }
 

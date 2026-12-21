@@ -780,7 +780,7 @@ impl EntityTracker {
 /// player sees non-player entities (`Entity.broadcastToPlayer`), except a dead player whose
 /// body was removed (out of the level until it respawns, M10 D31).
 pub(super) fn can_see_entity(viewer: &Player, view: &EntityView, percentage: i32) -> bool {
-    let range = super::scaled_range(view.range, percentage).min(viewer.view().radius * 16);
+    let range = super::scaled_range(view.range, percentage).min(viewer.send_view_distance() * 16);
     let range = f64::from(range);
     let dx = viewer.pos().x - view.pos.x;
     let dz = viewer.pos().z - view.pos.z;
@@ -962,6 +962,15 @@ impl Tracking {
             for viewer in &tracked.seen_by {
                 send_to(players, *viewer, packet);
             }
+        }
+    }
+
+    /// Marks `passengers` as the last `set_passengers` sent for `vehicle`, so
+    /// the tracker diff does not send it again (a mount announced at once,
+    /// as with the mount itself).
+    pub(in crate::game) fn note_passengers_sent(&mut self, vehicle: i32, passengers: &[i32]) {
+        if let Some(tracker) = self.entities.get_mut(&vehicle) {
+            tracker.last_passengers = passengers.to_vec();
         }
     }
 

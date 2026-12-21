@@ -52,8 +52,8 @@ use plank_protocol::packets::play::command::EntityEvent as EntityEventPacket;
 use plank_protocol::packets::play::entity::SetEntityMotion;
 use plank_protocol::packets::play::{
     Cooldown, EntityDataItem, EntityDataValue, HurtAnimation, LevelEvent, PlayerCombatEnd,
-    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, Sound, SoundEventRef,
-    TakeItemEntity, UpdateMobEffect, relative,
+    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, SetPassengers, Sound,
+    SoundEventRef, TakeItemEntity, UpdateMobEffect, relative,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_types::{GameMode, Identifier, Vec3};
@@ -426,6 +426,10 @@ impl PlayerPort for GamePlayers<'_> {
             .unwrap_or_default()
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per PlayerChange, in vanilla order"
+    )]
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         self.drain(world);
         let Some(connection) = self.connection_of(player) else {
@@ -520,6 +524,19 @@ impl PlayerPort for GamePlayers<'_> {
                     }
                 }
             }
+            PlayerChange::Mounted {
+                vehicle,
+                passengers,
+            }
+            | PlayerChange::Dismounted {
+                vehicle,
+                passengers,
+            } => {
+                // The rider's own `set_passengers`, now (see `send_passengers`).
+                if let Some(p) = self.players.get_mut(&connection) {
+                    send_passengers(p, vehicle, &passengers);
+                }
+            }
             change => {
                 if let Some(p) = self.players.get_mut(&connection) {
                     apply_simple(p, &change);
@@ -527,6 +544,16 @@ impl PlayerPort for GamePlayers<'_> {
             }
         }
     }
+}
+
+/// `ServerPlayer.startRiding` / `removeVehicle`: the rider's own
+/// `set_passengers`, at once (the trackers get theirs from the pairing and
+/// the tracker diff, as vanilla sends both).
+fn send_passengers(p: &mut Player, vehicle: i32, passengers: &[i32]) {
+    p.send(&SetPassengers {
+        vehicle: VarInt(vehicle),
+        passengers: passengers.iter().copied().map(VarInt).collect(),
+    });
 }
 
 /// The changes that touch only the player's own state.
@@ -576,7 +603,9 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
         | PlayerChange::InstantEffect { .. }
         | PlayerChange::Knockback { .. }
         | PlayerChange::DamageEquipment { .. }
-        | PlayerChange::Teleport { .. } => {}
+        | PlayerChange::Teleport { .. }
+        | PlayerChange::Mounted { .. }
+        | PlayerChange::Dismounted { .. } => {}
     }
 }
 
