@@ -361,14 +361,14 @@ pub fn move_collided_entities(
 fn fix_entity_within_piston_base(
     world: &mut dyn BlockWorld,
     base_pos: BlockPos,
-    caught: IndexEntry,
-    push_direction: Direction,
-    progress_step: f64,
+    trapped_entry: IndexEntry,
+    piston_direction: Direction,
+    progress_delta: f64,
 ) {
-    let Some(caught_box) = box_of(world.as_dyn(), caught) else {
+    let Some(trapped_box) = box_of(world.as_dyn(), trapped_entry) else {
         return;
     };
-    let base_cell: Aabb = [
+    let base_block_box: Aabb = [
         f64::from(base_pos.x),
         f64::from(base_pos.y),
         f64::from(base_pos.z),
@@ -376,20 +376,27 @@ fn fix_entity_within_piston_base(
         f64::from(base_pos.y) + 1.0,
         f64::from(base_pos.z) + 1.0,
     ];
-    if !strict_intersects(&caught_box, &base_cell) {
+    if !strict_intersects(&trapped_box, &base_block_box) {
         return;
     }
-    let backwards = push_direction.opposite();
+    let against_push = piston_direction.opposite();
+    // The shared part of the trapped box matters next to the whole box below.
+    let shared_box = intersection(&trapped_box, &base_block_box);
     // The nudge: every distance below is measured a hair past the contact it came from.
     let nudge = 0.01;
-    let escape_distance_of =
-        |box_from: &Aabb| get_movement(&base_cell, backwards, box_from) + nudge;
-    let mut escape_distance = escape_distance_of(&caught_box);
-    let overlap = intersection(&caught_box, &base_cell);
-    let overlap_escape = escape_distance_of(&overlap);
-    if (escape_distance - overlap_escape).abs() < nudge {
-        escape_distance = escape_distance.min(progress_step) + nudge;
-        move_entity_by_piston(world, push_direction, caught, escape_distance, backwards);
+    let escape_for =
+        |box_from: &Aabb| get_movement(&base_block_box, against_push, box_from) + nudge;
+    let mut trapped_escape = escape_for(&trapped_box);
+    let shared_escape = escape_for(&shared_box);
+    if (trapped_escape - shared_escape).abs() < nudge {
+        trapped_escape = trapped_escape.min(progress_delta) + nudge;
+        move_entity_by_piston(
+            world,
+            piston_direction,
+            trapped_entry,
+            trapped_escape,
+            against_push,
+        );
     }
 }
 
