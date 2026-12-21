@@ -423,28 +423,34 @@ fn structure_ai14_turtle_move_control_pins_its_float_order() {
 fn m11d_tt_scute_drops_when_a_baby_grows() {
     let mut h = harness();
     let id = h.id;
-    breeding::set_age_of(
-        h.world.context().entities.get_mut(id).unwrap(),
-        breeding::BABY_START_AGE,
-    );
-    // The first tick only notes the baby.
-    h.mob(post_tick);
+    breeding::set_age(&mut h.world, id, breeding::BABY_START_AGE);
     assert_eq!(scutes(&h.world), 0);
-    breeding::set_age_of(h.world.context().entities.get_mut(id).unwrap(), 0);
-    h.mob(post_tick);
+    breeding::set_age(&mut h.world, id, 0);
+    assert_eq!(scutes(&h.world), 1);
+
+    // A turtle loaded at Age:-1 was never observed as a baby: the boundary itself drops.
+    let mut h = harness();
+    if let Some(ageable) =
+        h.world
+            .context()
+            .entities
+            .get_mut(h.id)
+            .and_then(|entity| match &mut entity.kind {
+                crate::entity::EntityKind::Mob(mob) => mob.mob.ageable.as_mut(),
+                _ => None,
+            })
+    {
+        ageable.age = -1;
+    }
+    h.mob(breeding::age_step);
     assert_eq!(scutes(&h.world), 1);
 
     // No mob drops, no scute.
     let mut h = harness();
     let id = h.id;
     h.world.context().rules.mob_drops = false;
-    breeding::set_age_of(
-        h.world.context().entities.get_mut(id).unwrap(),
-        breeding::BABY_START_AGE,
-    );
-    h.mob(post_tick);
-    breeding::set_age_of(h.world.context().entities.get_mut(id).unwrap(), 0);
-    h.mob(post_tick);
+    breeding::set_age(&mut h.world, id, breeding::BABY_START_AGE);
+    breeding::set_age(&mut h.world, id, 0);
     assert_eq!(scutes(&h.world), 0);
 }
 

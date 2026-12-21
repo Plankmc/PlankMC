@@ -23,7 +23,7 @@
 
 use plank_data::game_data::PerVersion;
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 use serde_json::Value as Json;
 
 use super::biome_zoom;
@@ -451,6 +451,10 @@ pub struct Dimension {
     pub timelines: Vec<&'static Timeline>,
     /// Its constant map's entries for the attributes M9b reads.
     constants: MapEntries,
+    /// `visual/cloud_height` (default 192.33).
+    pub cloud_height: f32,
+    /// `visual/cloud_color` as ARGB (default 0, fully transparent: no clouds).
+    pub cloud_color: u32,
 }
 
 impl Dimension {
@@ -494,6 +498,17 @@ fn parse_dimension(name: &str, json: &Json) -> Dimension {
         .get("infiniburn")
         .and_then(Json::as_str)
         .map_or_else(String::new, |tag| tag.trim_start_matches('#').to_owned());
+    let attributes = json.get("attributes");
+    #[allow(clippy::cast_possible_truncation, reason = "a float in the codec")]
+    let cloud_height = attributes
+        .and_then(|attributes| attributes.get("minecraft:visual/cloud_height"))
+        .and_then(Json::as_f64)
+        .unwrap_or(192.33) as f32;
+    let cloud_color = attributes
+        .and_then(|attributes| attributes.get("minecraft:visual/cloud_color"))
+        .and_then(Json::as_str)
+        .and_then(parse_argb)
+        .unwrap_or(0);
     Dimension {
         name: name.to_owned(),
         has_skylight: flag("has_skylight"),
@@ -506,6 +521,29 @@ fn parse_dimension(name: &str, json: &Json) -> Dimension {
         infiniburn,
         timelines: resolve_timelines(json.get("timelines")),
         constants: parse_map(json.get("attributes")),
+        cloud_height,
+        cloud_color,
+    }
+}
+
+/// A `#aarrggbb` colour string as ARGB.
+fn parse_argb(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.strip_prefix('#')?, 16).ok()
+}
+
+impl Dimension {
+    /// `Entity.isInClouds` at `pos` with the entity's box height: the dimension's cloud
+    /// colour must be visible (alpha not 0), the box top must reach the cloud bottom and the
+    /// entity's feet must be no higher than the cloud layer's top (bottom plus four).
+    pub fn is_in_clouds(&self, pos: Vec3, bb_height: f32) -> bool {
+        if self.cloud_color >> 24 == 0 {
+            return false;
+        }
+        let bottom = f64::from(self.cloud_height);
+        if pos.y + f64::from(bb_height) < bottom {
+            return false;
+        }
+        pos.y <= bottom + 4.0
     }
 }
 

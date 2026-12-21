@@ -229,6 +229,16 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         let empty = crate::blocks::families::state::is_air(cx.world.state(at));
         if empty && crate::blocks::families::can_survive(cx.world.as_dyn(), snow, at) {
             cx.set_block(at, snow, UpdateFlags::ALL);
+            // `level.gameEvent(GameEvent.BLOCK_PLACE, snowPos, Context.of(this, snow))`.
+            let id = cx.id;
+            cx.world.post_game_event(
+                crate::world::game_event::events::GameEvent::BLOCK_PLACE,
+                crate::world::game_event::events::block_center(at),
+                &crate::world::game_event::events::GameEventContext::of_entity_and_state(
+                    EntityRef::Stored(id),
+                    snow,
+                ),
+            );
         }
     }
 }
@@ -411,6 +421,37 @@ mod tests {
     use plank_data::{GameVersion, game_data, registry};
 
     use super::*;
+
+    /// `SnowGolem.aiStep` posts `block_place` for each placed snow layer (a sculk sensor of
+    /// frequency 13 can hear it).
+    #[test]
+    fn m11d_ig_snow_trail_posts_block_place() {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        world.put(plank_types::BlockPos::new(0, 63, 0), stone);
+        let id = world.add_mob("minecraft:snow_golem", Vec3::new(0.5, 64.0, 0.5));
+        world.listen(plank_types::BlockPos::new(0, 64, 0), 8);
+        {
+            let mut players = crate::entity::players::NoPlayers;
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            ai_step(&mut cx);
+        }
+        let posted = world.take_game_events();
+        assert_eq!(
+            posted
+                .iter()
+                .filter(
+                    |post| post.event == crate::world::game_event::events::GameEvent::BLOCK_PLACE
+                )
+                .count(),
+            1,
+            "one snow layer placed, one block_place event"
+        );
+    }
 
     /// The biome attribute is read from the running version's data: 26.4 inserts `ice_caves` at
     /// registry index 27, so a cached 26.3 array would misread every later biome.

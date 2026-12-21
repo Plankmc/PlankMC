@@ -20,6 +20,7 @@ use plank_types::{BlockPos, Vec3};
 
 use super::species::Species;
 use super::{Mob, MobCtx};
+use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
 use crate::entity::{Entity, EntityBase, EntityKind, RemovalReason};
 use crate::hooks::{BucketEntity, Decision, ItemRef};
 use crate::interaction::place_context::Hand;
@@ -184,6 +185,18 @@ pub fn mob_bucket_stack(entity: &Entity) -> Option<ItemStack> {
     if let Species::Tadpole(tadpole) = &mob.species {
         tag.insert("Age", tadpole.age);
     }
+    // `Axolotl.saveToBucketTag`: the age, the age lock and the hunting cooldown left.
+    if matches!(&mob.species, Species::Axolotl(_)) {
+        if let Some(ageable) = &mob.mob.ageable {
+            tag.insert("Age", ageable.age);
+            tag.insert("AgeLocked", ageable.age_locked);
+        }
+        if let Some(ttl) =
+            brain_memories(mob).and_then(|memories| memories.ttl(MemoryId::HasHuntingCooldown))
+        {
+            tag.insert("HuntingCooldown", ttl);
+        }
+    }
     stack.set(
         ComponentType::BUCKET_ENTITY_DATA,
         ComponentValue::Nbt(Arc::new(CustomData(tag))),
@@ -232,7 +245,42 @@ pub fn load_mob_from_bucket(entity: &mut Entity, stack: &ItemStack) {
         {
             tadpole.age = age;
         }
+        // `Axolotl.loadFromBucketTag`: the age and lock, then the hunting cooldown memory.
+        if matches!(&mob.species, Species::Axolotl(_)) {
+            if let Some(ageable) = mob.mob.ageable.as_mut() {
+                ageable.age = data.0.int("Age").unwrap_or(0);
+                ageable.age_locked = data.0.boolean("AgeLocked").unwrap_or(false);
+            }
+            if let Some(memories) = brain_memories_mut(mob) {
+                match data.0.long("HuntingCooldown") {
+                    Some(ttl) => memories.set_with_expiry(
+                        MemoryId::HasHuntingCooldown,
+                        MemoryValue::Bool(true),
+                        ttl,
+                    ),
+                    None => memories.erase(MemoryId::HasHuntingCooldown),
+                }
+            }
+        }
     }
+}
+
+/// The brain memories of `mob`, when it has a brain.
+fn brain_memories(mob: &Mob) -> Option<&Memories> {
+    mob.ai
+        .as_deref()?
+        .brain
+        .as_deref()
+        .map(|brain| &brain.memories)
+}
+
+/// The brain memories of `mob`, mutable, when it has a brain.
+fn brain_memories_mut(mob: &mut Mob) -> Option<&mut Memories> {
+    mob.ai
+        .as_deref_mut()?
+        .brain
+        .as_deref_mut()
+        .map(|brain| &mut brain.memories)
 }
 
 /// `MobBucketItem.spawn` of the axolotl or tadpole bucket `stack` at `pos`: the constructor,

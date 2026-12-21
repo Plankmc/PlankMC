@@ -1675,6 +1675,7 @@ impl Player {
             vehicle: self.vehicle(),
             // M11a: TK fills the real values.
             sprinting: false,
+            swimming: self.movement.swimming,
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,

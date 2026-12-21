@@ -1029,6 +1029,20 @@ impl PlayerPort for MemoryPlayers {
                     );
                 }
             }
+            PlayerChange::RemoveEffect { effect } => {
+                let mut ctx = MemoryLivingCtx {
+                    world,
+                    id: player,
+                    uuid: target.uuid,
+                    facts: target.facts,
+                    yaw: target.yaw,
+                    pitch: target.pitch,
+                    motion: &mut target.motion,
+                    knockback: HitKnockback::FromSource,
+                    events: &mut target.events,
+                };
+                crate::living::effects::remove_effect(&mut target.state, &mut ctx, effect);
+            }
             // The memory world's players have no portal cooldown.
             PlayerChange::SetPortalCooldown => {}
         }

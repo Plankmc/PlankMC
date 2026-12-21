@@ -811,6 +811,9 @@ pub struct PlayerFacts {
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
+    /// `isSwimming()`: the swimming pose (sprinting with the eyes under water, kept while in
+    /// water), not merely sprinting in water.
+    pub swimming: bool,
     /// Invisible (the invisibility effect).
     pub invisible: bool,
     /// The item ids in the main hand and the off hand.
@@ -870,6 +873,7 @@ impl PlayerFacts {
             in_powder_snow: false,
             vehicle: None,
             sprinting: false,
+            swimming: false,
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,

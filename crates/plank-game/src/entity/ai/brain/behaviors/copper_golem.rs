@@ -18,11 +18,10 @@
 //! guaranteed drop); placing puts the hand stack into the first empty slot or merges it into a
 //! same-item slot below its max size.
 //!
-//! **Visited positions** live in this behavior (with their tick stamps, 6000 ticks) instead
-//! of the `visited_block_positions` / `unreachable_transport_block_positions` brain
-//! memories: Plank's memory model has no position-set value and drops those memories on
-//! save. When more than 10 positions are visited or 50 unreachable, the transport cooldown
-//! (140 ticks) is set instead.
+//! **Visited positions** live in the `visited_block_positions` /
+//! `unreachable_transport_block_positions` brain memories with a 6000-tick expiry, so they
+//! survive a save and reload as they do in vanilla. When more than 10 positions are visited
+//! or 50 unreachable, the transport cooldown (140 ticks) is set instead.
 //!
 //! Known differences: another mob's open chest does not make the golem queue (the opener
 //! counter tracks no entity); the below-surface path flag and the chest's blocked test are
@@ -95,9 +94,6 @@ pub struct TransportTarget {
     pub pos: BlockPos,
 }
 
-/// A visited position with the tick it was set at (the memory's time to live).
-type Stamped = (BlockPos, i64);
-
 /// `TransportItemsBetweenContainers`: the golem's sorting behavior and its trip state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransportItemsBetweenContainers {
@@ -115,10 +111,6 @@ pub struct TransportItemsBetweenContainers {
     pub interaction_state: Option<ContainerInteractionState>,
     /// `ticksSinceReachingTarget`.
     pub ticks_since_reaching_target: i32,
-    /// `visited_block_positions`, with their tick stamps.
-    pub visited: Vec<Stamped>,
-    /// `unreachable_transport_block_positions`, with their tick stamps.
-    pub unreachable: Vec<Stamped>,
 }
 
 impl Default for TransportItemsBetweenContainers {
@@ -131,8 +123,6 @@ impl Default for TransportItemsBetweenContainers {
             target: None,
             interaction_state: None,
             ticks_since_reaching_target: 0,
-            visited: Vec::new(),
-            unreachable: Vec::new(),
         }
     }
 }
@@ -200,14 +190,14 @@ impl TransportItemsBetweenContainers {
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) {
         if !self.has_valid_target(cx) {
             self.stop_targeting_current_target(cx, memories);
-            match self.find_target(cx) {
+            match self.find_target(cx, memories) {
                 Some(pos) => {
                     self.target = Some(TransportTarget { pos });
-                    self.set_visited(cx, pos, time);
+                    self.set_visited(cx, memories, pos);
                     self.on_start_travelling(cx);
                     self.state = TransportItemState::Travelling;
                 }
-                None => self.enter_cooldown(cx, memories, time),
+                None => self.enter_cooldown(cx, memories),
             }
             return;
         }
@@ -249,7 +239,7 @@ impl TransportItemsBetweenContainers {
 
     /// `getTransportTarget`: the closest wanted chest in the search box, skipping visited,
     /// unreachable and locked ones.
-    fn find_target(&mut self, cx: &mut AiCx<'_, '_>) -> Option<BlockPos> {
+    fn find_target(&mut self, cx: &mut AiCx<'_, '_>, memories: &Memories) -> Option<BlockPos> {
         let center = cx.mob.base().block_pos();
         let picking = Self::is_picking_up(cx);
         let (h, v) = (
@@ -272,7 +262,7 @@ impl TransportItemsBetweenContainers {
         let pos = cx.mob.base().pos;
         let mut best: Option<(f64, BlockPos)> = None;
         for candidate in candidates {
-            if self.is_position_visited(candidate) {
+            if Self::is_position_visited(memories, candidate) {
                 continue;
             }
             if !Self::is_position_reachable(cx, candidate) {
@@ -305,28 +295,39 @@ impl TransportItemsBetweenContainers {
         cx.nav.create_path_to_pos(cx.mob, pos, 0).is_some()
     }
 
-    /// Whether the container at `pos` is locked (a `lock` key).
-    fn is_position_visited(&self, pos: BlockPos) -> bool {
-        self.visited.iter().any(|(p, _)| *p == pos)
-            || self.unreachable.iter().any(|(p, _)| *p == pos)
+    /// `isPositionAlreadyVisited`: in the visited or the unreachable positions memory.
+    fn is_position_visited(memories: &Memories, pos: BlockPos) -> bool {
+        [
+            MemoryId::VisitedBlockPositions,
+            MemoryId::UnreachableTransportBlockPositions,
+        ]
+        .into_iter()
+        .any(|memory| match memories.get(memory) {
+            Some(MemoryValue::GlobalPositions(list)) => list.iter().any(|(_, p)| *p == pos),
+            _ => false,
+        })
     }
 
-    /// `setVisitedBlockPos`: adds the position (stamped) and enters the cooldown when the
-    /// list overflows.
-    fn set_visited(&mut self, cx: &mut AiCx<'_, '_>, pos: BlockPos, time: i64) {
-        self.forget_stale(time);
-        self.visited.push((pos, time));
-        if self.visited.len() > MAX_VISITED_POSITIONS {
-            self.enter_cooldown_without_memories(cx);
+    /// `setVisitedBlockPos` (`setMemoryWithExpiry`, 6000 ticks): adds the position to the
+    /// visited memory and enters the cooldown when the set overflows.
+    fn set_visited(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, pos: BlockPos) {
+        let mut list = match memories.get(MemoryId::VisitedBlockPositions) {
+            Some(MemoryValue::GlobalPositions(list)) => list.clone(),
+            _ => Vec::new(),
+        };
+        let dimension = dimension_key(cx);
+        if !list.iter().any(|(_, p)| *p == pos) {
+            list.push((dimension, pos));
         }
-    }
-
-    /// Drops the entries older than the memory time.
-    fn forget_stale(&mut self, time: i64) {
-        self.visited
-            .retain(|(_, at)| time - at < VISITED_POSITIONS_MEMORY_TIME);
-        self.unreachable
-            .retain(|(_, at)| time - at < VISITED_POSITIONS_MEMORY_TIME);
+        if list.len() > MAX_VISITED_POSITIONS {
+            self.enter_cooldown(cx, memories);
+        } else {
+            memories.set_with_expiry(
+                MemoryId::VisitedBlockPositions,
+                MemoryValue::GlobalPositions(list),
+                VISITED_POSITIONS_MEMORY_TIME,
+            );
+        }
     }
 
     // ---- travelling ----
@@ -555,6 +556,18 @@ impl TransportItemsBetweenContainers {
             }
         } else {
             let hand = copper_golem::main_hand(cx.mob.mob());
+            // `matchesLeavingItemsRequirement` is checked again at the transfer: a chest that
+            // changed while the golem walked to it (another item, no matching slot) is
+            // refused, as `putDownItem` is not called.
+            let accepted = block_entity::with_live(cx.mob.world, pos, |_world, live| {
+                live.storage()
+                    .is_some_and(|storage| container_accepts(&storage, &hand))
+            })
+            .unwrap_or(false);
+            if !accepted {
+                self.stop_targeting_current_target(cx, memories);
+                return;
+            }
             let leftover = block_entity::with_live(cx.mob.world, pos, |_world, live| {
                 let Some(mut storage) = live.storage() else {
                     return hand.clone();
@@ -595,33 +608,20 @@ impl TransportItemsBetweenContainers {
         memories: &mut Memories,
     ) {
         self.stop_targeting_current_target(cx, memories);
-        self.visited.clear();
-        self.unreachable.clear();
+        memories.erase(MemoryId::VisitedBlockPositions);
+        memories.erase(MemoryId::UnreachableTransportBlockPositions);
     }
 
-    /// `enterCooldownAfterNoMatchingTargetFound`: the 140-tick cooldown.
-    fn enter_cooldown(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _time: i64) {
+    /// `enterCooldownAfterNoMatchingTargetFound`: the 140-tick cooldown, and both position
+    /// memories erased.
+    fn enter_cooldown(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         self.stop_targeting_current_target(cx, memories);
         memories.set(
             MemoryId::TransportItemsCooldownTicks,
             MemoryValue::Int(IDLE_COOLDOWN),
         );
-        self.visited.clear();
-        self.unreachable.clear();
-    }
-
-    /// The cooldown after a list overflow.
-    fn enter_cooldown_without_memories(&mut self, cx: &mut AiCx<'_, '_>) {
-        if let Some(ai) = cx.mob.mob_mut().ai.as_deref_mut()
-            && let Some(brain) = ai.brain.as_deref_mut()
-        {
-            brain.memories.set(
-                MemoryId::TransportItemsCooldownTicks,
-                MemoryValue::Int(IDLE_COOLDOWN),
-            );
-        }
-        self.visited.clear();
-        self.unreachable.clear();
+        memories.erase(MemoryId::VisitedBlockPositions);
+        memories.erase(MemoryId::UnreachableTransportBlockPositions);
     }
 
     /// `stopInPlace`: no navigation, no input, no speed, no horizontal motion.
@@ -656,6 +656,11 @@ fn is_locked(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     world
         .block_entity(pos)
         .is_some_and(|entity| entity.nbt.contains_key("lock"))
+}
+
+/// The dimension key stored in the golem's position memories.
+fn dimension_key(cx: &AiCx<'_, '_>) -> String {
+    cx.mob.world.context_ref().environment.dimension.to_owned()
 }
 
 /// `pickupItemFromContainer`: the first non-empty stack, at most 16, removed.

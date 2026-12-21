@@ -461,11 +461,13 @@ fn feeding_a_frog_plays_the_eat_sound() {
     frog_feeding_case(false, true);
 }
 
-#[test]
-fn m11d_fr_frog_tongue_eats_and_drops_the_variant_froglight() {
+/// The tongue eats one small magma cube; returns the dropped froglight names (and the
+/// attack damage and cube health for the failure message).
+fn frog_eats_a_magma_cube(mob_drops: bool) -> (Vec<String>, f64, String) {
     use crate::entity::ai::brain::behaviors::frog::{ShootTongue, TongueState};
 
     let mut h = Harness::new("minecraft:frog", AT);
+    h.world.context().rules.mob_drops = mob_drops;
     let cube = h
         .world
         .add_mob("minecraft:magma_cube", Vec3::new(9.0, 64.0, 8.5));
@@ -513,19 +515,29 @@ fn m11d_fr_frog_tongue_eats_and_drops_the_variant_froglight() {
         .filter(|name| name.ends_with("_froglight"))
         .collect();
     let attack = h.mob(|cx| cx.attribute("minecraft:attack_damage"));
-    let cube_state = h
-        .world
-        .context_ref()
-        .entities
-        .get(cube)
-        .map(|entity| match &entity.kind {
+    let cube_state = h.world.context_ref().entities.get(cube).map_or_else(
+        || "gone".to_owned(),
+        |entity| match &entity.kind {
             crate::entity::EntityKind::Mob(mob) => format!("hp {}", mob.living.health),
             kind => format!("{kind:?}"),
-        });
+        },
+    );
+    (froglights, attack, cube_state)
+}
+
+#[test]
+fn m11d_fr_frog_tongue_eats_and_drops_the_variant_froglight() {
+    let (froglights, attack, cube_state) = frog_eats_a_magma_cube(true);
     assert_eq!(
         froglights,
         ["minecraft:ochre_froglight"],
-        "attack={attack} cube={cube_state:?}"
+        "attack={attack} cube={cube_state}"
+    );
+    // The froglight is the magma cube's death loot: with mob drops off there is none.
+    let (froglights, attack, cube_state) = frog_eats_a_magma_cube(false);
+    assert!(
+        froglights.is_empty(),
+        "attack={attack} cube={cube_state} {froglights:?}"
     );
 }
 

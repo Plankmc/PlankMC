@@ -237,6 +237,33 @@ fn m11d_dm_dolphin_grace_is_given_to_the_player() {
     assert_eq!(facts.entity_id, PLAYER);
 }
 
+/// `DolphinSwimWithPlayerGoal.canUse`: the nearest player must be swimming; a sprinting
+/// player on dry land does not start it.
+#[test]
+fn m11d_dm_swim_with_player_needs_a_swimming_player() {
+    let mut h = harness();
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(2.5, 64.0, 0.5));
+    facts.sprinting = true;
+    facts.swimming = false;
+    h.world.set_players(vec![facts]);
+    // Sprinting in water is not the swimming pose.
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    h.world.put(BlockPos::new(2, 64, 0), water);
+    let mut goal = DolphinGoal::SwimWithPlayer {
+        speed: 1.0,
+        player: None,
+    };
+    h.run(|cx| {
+        assert!(
+            !goal.can_use(cx),
+            "a sprinting player in water who is not swimming gets no goal"
+        );
+    });
+    facts.swimming = true;
+    h.world.set_players(vec![facts]);
+    h.run(|cx| assert!(goal.can_use(cx)));
+}
+
 #[test]
 fn m11d_dm_dolphin_goals_are_registered_in_order() {
     let mut h = harness();

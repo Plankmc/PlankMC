@@ -134,6 +134,7 @@ fn m11d_fr_tadpole_finalize_keeps_age_zero_then_mob_part() {
 }
 
 #[test]
+#[allow(clippy::float_cmp, reason = "exact constants compared in tests")]
 fn m11d_fr_tadpole_grows_into_a_biome_frog() {
     let mut world = MemoryWorld::new();
     world.fill_biome(crate::environment::climate::biome_id("minecraft:desert").unwrap());
@@ -179,6 +180,23 @@ fn m11d_fr_tadpole_grows_into_a_biome_frog() {
         panic!("not a frog")
     };
     assert_eq!(data.variant, "minecraft:warm");
+    // `frog.setPersistenceRequired()` and `playSound(TADPOLE_GROW_UP, 0.15, 1.0)`.
+    assert!(mob.mob.persistence_required);
+    let grow_up = crate::blocks::sign::sound_id("minecraft:entity.tadpole.grow_up").unwrap();
+    assert!(
+        world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| matches!(
+                event,
+                crate::entity::events::EntityEvent::Sound { sound, volume, pitch, .. }
+                    if *sound == grow_up && *volume == 0.15 && *pitch == 1.0
+            )),
+        "the grow-up sound plays"
+    );
 
     // An age-locked tadpole never grows.
     let id = world.add_mob("minecraft:tadpole", AT);

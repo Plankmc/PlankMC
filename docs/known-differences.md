@@ -437,6 +437,24 @@ differently.
 | Camel mount details | The camel's yaw follows the rider at mounting and its dash-ready sound plays | A 3 to 6 degree yaw difference at mounting; the dash-ready sound plays | Later |
 | Bee hurt and pollination | Paper's `Bee.hurtServer` patch stops pollination only when living damage accepted the hit | 26.4 mode follows Paper's later damage gate, as 26.3 mode does; the official 26.4 server stops pollination earlier, once the initial immunity check passed | Intentional (Paper in both versions) |
 
+### Newer mobs audit (allay, axolotl, copper golem, frog, turtle, tadpole, happy ghast, snow golem, sniffer, dolphin)
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Allay jukebox dancing | An allay dances on every `jukebox_play` pulse and stops on `jukebox_stop_play` | The jukebox hands both events to the allay listener at its play pulses, natural end, ejection and removal | Equivalent |
+| Allay pickup | A partial merge into a stack of the same item and components is accepted; different components never merge; the excess stays on the ground | `SimpleContainer.canAddItem` and the component-aware merge; the item entity's remainder goes through the take event | Equivalent |
+| Copper golem chest deposit | The destination's contents are checked again at the transfer | The deposit rechecks the leaving-items requirement and gives up on a mismatch | Equivalent |
+| Copper golem position memories | The visited and unreachable chest positions are saved brain memories with a 6000-tick expiry | Both are saved with their expiry (a global-position list codec) | Equivalent |
+| Axolotl support | The damaging player inside the axolotl's box grown by 20 gets regeneration extended below 2400 ticks and loses Mining Fatigue | Same, including the box intersection and the effect cap | Equivalent |
+| Axolotl play dead | The first one-in-three roll gates the damage and low-health tests; a no-AI axolotl never plays dead | Same | Equivalent |
+| Axolotl bucket | The bucket keeps the age, the age lock and the hunting cooldown | Same keys in the bucket entity data | Equivalent |
+| Frog and magma cube | The variant froglight is a magma cube death-loot entry conditioned on the frog's variant, so `doMobLoot` off drops none | The entity predicate reads `minecraft:frog/variant`, so the table drops it; the frog spawns nothing itself | Equivalent |
+| Turtle growth | Crossing the age boundary runs `ageBoundaryReached`, whose gift table `gameplay/turtle_grow` drops a scute with mob drops on | The age setter runs the gift drop; a turtle loaded at `Age: -1` sheds on its first aging tick | Equivalent |
+| Tadpole growth | The new frog is persistent and the tadpole plays its grow-up sound | Same | Equivalent |
+| Happy ghast healing | The fast rate in precipitation or while in the dimension's cloud layer (visible cloud color, box top above the cloud bottom, feet no higher than its top plus four) | Cloud height and color come from the dimension type's constant map only; the environment-attribute system's biome and timeline layers, which vanilla resolves at the position, are not applied to them | Equivalent for the shipped dimensions |
+| Snow golem and sniffer vibrations | Snow placement posts `block_place`; a digging sniffer posts `entity_action` every ten ticks | Same | Equivalent |
+| Dolphin's Grace | The nearest non-combat player must be swimming before the goal starts | Same; the real swimming flag the application tracks is read, so a sprinting player in water who is not swimming gets nothing | Equivalent |
+
 ## Villagers, trades and raids (M11e)
 
 The following are open differences in the village systems ([ADR 0028](adr/0028-villagers-trades-and-raids.md)).

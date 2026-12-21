@@ -1021,6 +1021,7 @@ fn player_snapshot(
                     vehicle: player.vehicle(),
                     // M11a: what the mobs' AI reads of a player.
                     sprinting: tracking.is_sprinting(connection),
+                    swimming: player.is_swimming(),
                     invisible: player.living().effects.has(invisibility),
                     hands: [equipment[0], equipment[1]],
                     head: equipment[5],
@@ -1107,6 +1108,7 @@ pub(crate) fn player_snapshot_full(
                 vehicle: player.vehicle(),
                 // M11a: what the mobs' AI reads of a player.
                 sprinting: tracking.is_sprinting(connection),
+                swimming: player.is_swimming(),
                 invisible: player
                     .living()
                     .effects

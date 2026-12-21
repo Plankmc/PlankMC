@@ -418,12 +418,14 @@ pub fn allay_considers_item_equal(a: &ItemStack, b: &ItemStack) -> bool {
             == b.get(plank_items::components::ComponentType::POTION_CONTENTS)
 }
 
-/// `SimpleContainer.canAddItem` of the one-slot allay inventory.
+/// `SimpleContainer.canAddItem` of the one-slot allay inventory: the slot is empty, or it
+/// holds the same item with equal components and is not full. A partial merge is accepted;
+/// the excess stays on the ground.
 fn inventory_can_add(cx: &MobCtx<'_>, stack: &ItemStack) -> bool {
     match &data(cx).inventory {
         None => true,
         Some(held) => {
-            held.is_same_item(stack) && held.count() + stack.count() <= held.max_stack_size()
+            held.is_same_item_same_components(stack) && held.count() < held.max_stack_size()
         }
     }
 }

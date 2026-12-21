@@ -737,6 +737,125 @@ fn m11d_cg_transport_takes_from_a_copper_chest() {
     assert_eq!(hand.count(), 16);
 }
 
+/// `matchesLeavingItemsRequirement` is checked again at the transfer: a destination chest
+/// holding only another item refuses the deposit, so the golem keeps its stack.
+#[test]
+fn m11d_cg_refuses_a_chest_with_another_item_at_the_transfer() {
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let chest_pos = BlockPos::new(1, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    h.world.put(chest_pos, chest_state);
+    let iron = ItemId::from_name("minecraft:iron_ingot").unwrap();
+    let mut slots = vec![plank_items::ItemSlot::Empty; 27];
+    slots[0] = plank_items::ItemSlot::from_stack(plank_items::ItemStack::of(iron, 1));
+    let mut chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest_pos.x,
+        chest_pos.y,
+        chest_pos.z,
+    )
+    .unwrap();
+    chest.nbt.insert(
+        "Items",
+        crate::container::block_entity::items_tag(&slots, false)
+            .unwrap()
+            .unwrap(),
+    );
+    h.world.put_block_entity(chest_pos, chest);
+    let cobble = plank_items::ItemStack::of(ItemId::from_name("minecraft:cobblestone").unwrap(), 5);
+    h.run(|cx| {
+        set_main_hand(cx.mob, cobble.clone());
+    });
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| {
+        for tick in 0..63 {
+            behavior.tick(cx, &mut memories, i64::from(tick));
+        }
+    });
+    let hand = main_hand(mob_in(&mut h.world, h.id));
+    assert_eq!(hand.item(), cobble.item());
+    assert_eq!(
+        hand.count(),
+        5,
+        "nothing was deposited in the other-item chest"
+    );
+}
+
+/// The visited transport positions are a saved brain memory (with its expiry), so a reloaded
+/// golem does not choose the same chest again.
+#[test]
+fn m11d_cg_visited_positions_survive_a_reload() {
+    use crate::entity::ai::brain::Brain;
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
+    use crate::entity::ai::brain::nbt;
+    let mut h = harness();
+    let chest_pos = BlockPos::new(1, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:copper_chest").unwrap();
+    h.world.put(chest_pos, chest_state);
+    let chest = plank_world::BlockEntity::new_at(
+        plank_world::expected_block_entity(chest_state).unwrap(),
+        chest_pos.x,
+        chest_pos.y,
+        chest_pos.z,
+    )
+    .unwrap();
+    h.world.put_block_entity(chest_pos, chest);
+    let register = |memories: &mut Memories| {
+        for memory in [
+            MemoryId::WalkTarget,
+            MemoryId::LookTarget,
+            MemoryId::TransportItemsCooldownTicks,
+            MemoryId::IsPanicking,
+            MemoryId::VisitedBlockPositions,
+            MemoryId::UnreachableTransportBlockPositions,
+        ] {
+            memories.register(memory);
+        }
+    };
+    let mut memories = Memories::default();
+    register(&mut memories);
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| behavior.tick(cx, &mut memories, 0));
+    let visited = |memories: &Memories| {
+        matches!(
+            memories.get(MemoryId::VisitedBlockPositions),
+            Some(MemoryValue::GlobalPositions(list)) if list.iter().any(|(_, p)| *p == chest_pos)
+        )
+    };
+    assert!(visited(&memories), "the targeted chest is visited");
+    // Save the brain and load it again.
+    let mut brain = Brain::default();
+    std::mem::swap(&mut brain.memories, &mut memories);
+    let saved = nbt::encode(Some(&brain));
+    let mut loaded = Brain::default();
+    register(&mut loaded.memories);
+    assert!(nbt::decode(&saved, &mut loaded));
+    assert!(visited(&loaded.memories), "the set survived the reload");
+    assert_eq!(
+        loaded.memories.ttl(MemoryId::VisitedBlockPositions),
+        Some(6000)
+    );
+    // The reloaded golem skips the chest and gives up with the cooldown.
+    let mut memories = loaded.memories;
+    let mut behavior = TransportItemsBetweenContainers::copper_golem();
+    h.run(|cx| behavior.tick(cx, &mut memories, 0));
+    assert!(memories.has(MemoryId::TransportItemsCooldownTicks));
+}
+
 /// The copper golem's `R` placement lines in the `ds_` fixtures hash to `spawn_d.digest`.
 #[test]
 fn m11d_cg_spawn_lines_match_the_oracle() {
