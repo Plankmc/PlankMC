@@ -453,12 +453,12 @@ fn chat_is_relayed_unsigned_to_everyone_with_per_receiver_indexes() {
     assert_eq!(chats(&late)[0].chat_type.name, TextComponent::text("Alpha"));
 }
 
-/// Ordinary chat's bound sender name is `Player.getDisplayName`: the team's prefix, the
-/// name and the suffix, coloured by the team (`PlayerTeam.formatNameForTeam`).
+/// Ordinary chat's bound sender name is Paper's default display name: the plain
+/// scoreboard name, without the team's prefix, suffix or colour
+/// (`ServerPlayer.java.patch`: `adventure$displayName = Component.text(getScoreboardName())`).
 #[test]
-fn a_team_member_chats_with_the_team_decoration() {
+fn a_team_member_chats_with_the_plain_name() {
     use plank_game::scoreboard::{Team, TeamColor};
-    use plank_types::text::{NamedColor, TextColor};
 
     let (mut state, storage, rx) = state(2);
     let _alpha = join_full(&mut state, &storage, &rx, 1, "Alpha");
@@ -475,13 +475,7 @@ fn a_team_member_chats_with_the_team_decoration() {
     say(&mut state, 1, "hello", 0);
     let received = chats(&bravo);
     assert_eq!(received.len(), 1);
-    let name = &received[0].chat_type.name;
-    assert_eq!(name.to_plain_string(), "[P] Alpha [S]");
-    assert_eq!(
-        name.style.color,
-        Some(TextColor::Named(NamedColor::Red)),
-        "the team colour is on the root: {name:?}"
-    );
+    assert_eq!(received[0].chat_type.name, TextComponent::text("Alpha"));
 }
 
 #[test]

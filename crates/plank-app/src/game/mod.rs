@@ -900,15 +900,6 @@ impl ServerState {
                 let scope = self.hook_scope();
                 let uuid = self.players.get(&connection).map(Player::uuid);
                 let is_op = uuid.is_some_and(|uuid| self.is_op(uuid));
-                // `Player.getDisplayName` for the bound chat type, before the players are
-                // borrowed mutably.
-                let sender_name = self.players.get(&connection).map(|player| {
-                    let base = TextComponent::text(player.name());
-                    match self.scoreboard.board.player_team(player.name()) {
-                        Some(team) => scoreboard::apply_team_format(&base, base.clone(), team),
-                        None => base,
-                    }
-                });
                 chat::handle_chat(
                     &mut self.players,
                     connection,
@@ -918,7 +909,6 @@ impl ServerState {
                     is_op,
                     self.ports.hooks.as_ref(),
                     scope,
-                    sender_name,
                 );
             }
             S::ChatAck(ack) => chat::handle_ack(&mut self.players, connection, &ack),
