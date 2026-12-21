@@ -586,22 +586,28 @@ impl PandaSitGoal {
 
     /// `stop`: drops the hand item and sets a cooldown (lazy pandas wait less).
     pub fn stop(&mut self, cx: &mut crate::entity::ai::AiCx<'_, '_>) {
-        let stack = cx
+        let held_snack = cx
             .mob
             .mob_mut()
             .mob
             .equipment
             .set(EquipmentSlot::Mainhand, plank_items::ItemStack::EMPTY);
-        if !stack.is_empty() {
-            super::super::chicken::spawn_at_location(cx.mob, stack);
-            let wait = if super::panda_data(cx.mob).is_some_and(|data| data.is_lazy()) {
-                cx.mob.e().next_int(50) + 10
-            } else {
-                cx.mob.e().next_int(150) + 10
-            };
-            self.cooldown = cx.mob.base().tick_count + wait * 20;
+        if held_snack.is_empty() {
+            // Nothing dropped and no wait drawn, but the panda still stands.
+            super::update(cx.mob, |fields| fields.sit(false));
+            return;
         }
-        super::update(cx.mob, |data| data.sit(false));
+        // The drop happens first, so its draws precede the wait draw.
+        super::super::chicken::spawn_at_location(cx.mob, held_snack);
+        let shortest_wait = 10;
+        let ticks_in_a_second = 20;
+        let wait_ticks = if super::panda_data(cx.mob).is_some_and(|fields| fields.is_lazy()) {
+            cx.mob.e().next_int(50) + shortest_wait
+        } else {
+            cx.mob.e().next_int(150) + shortest_wait
+        };
+        self.cooldown = cx.mob.base().tick_count + wait_ticks * ticks_in_a_second;
+        super::update(cx.mob, |fields| fields.sit(false));
     }
 
     /// `tick`: sits once it holds an item.
