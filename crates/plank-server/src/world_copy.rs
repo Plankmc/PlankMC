@@ -303,7 +303,11 @@ fn guard_game_version(
 /// (the copy's marker then finds it instead of copying the original again).
 fn adopt_copy(config: &mut LaunchConfig, target: PathBuf, new_level_name: String) -> Result<()> {
     record_copy(&target, &config.world.dir)?;
-    if let Some(server_dir) = server_dir(config) {
+    // A level name from the command line is not server.properties' world: writing the copy
+    // there would silently change the default world of later starts without the argument.
+    if !config.level_name_from_cli
+        && let Some(server_dir) = server_dir(config)
+    {
         let properties = server_dir.join("server.properties");
         set_property(&properties, "level-name", &new_level_name)
             .with_context(|| format!("updating {}", properties.display()))?;
@@ -820,6 +824,37 @@ mod tests {
         assert!(text.contains("world_v2"), "{text}");
         assert!(text.contains("cannot be read"), "{text}");
         assert!(!dir.path().join("world_v3").exists(), "no silent new copy");
+    }
+
+    /// `--world` selects the world for this start only: the copy's name must not become the
+    /// default world of every later start without the argument.
+    #[test]
+    fn a_world_argument_leaves_server_properties_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        write_world(dir.path());
+        let mut first = config(dir.path());
+        first.set_world_location(None, Some("world".to_owned()));
+        let mut prompt = FakePrompt::new(vec![]);
+        guard_before_start(&mut first, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        assert_eq!(first.world.dir, dir.path().join("world_v2"));
+        let props =
+            Properties::parse(&fs::read_to_string(dir.path().join("server.properties")).unwrap());
+        assert_eq!(
+            props.get("level-name"),
+            Some("world"),
+            "the argument chose the world, not the default"
+        );
+        assert_eq!(props.get("motd"), Some("Hello"));
+
+        // A world container alone does not change that: the name still came from
+        // server.properties, so the copy is recorded as before.
+        let mut third = config(dir.path());
+        third.set_world_location(Some(dir.path().to_path_buf()), None);
+        guard_before_start(&mut third, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        assert_eq!(third.world.dir, dir.path().join("world_v3"));
+        let props =
+            Properties::parse(&fs::read_to_string(dir.path().join("server.properties")).unwrap());
+        assert_eq!(props.get("level-name"), Some("world_v3"));
     }
 
     #[test]
