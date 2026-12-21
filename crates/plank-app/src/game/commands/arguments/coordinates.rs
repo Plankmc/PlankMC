@@ -117,22 +117,16 @@ impl WorldCoordinate {
 
     /// `WorldCoordinate.parseInt`.
     pub fn parse_int(reader: &mut StringReader) -> Result<Self, CommandSyntaxError> {
-        if reader.can_read() && reader.peek() == CARET {
-            return Err(error("argument.pos.mixed", reader));
-        }
-        if !reader.can_read() {
-            return Err(error("argument.pos.missing.int", reader));
-        }
+        guard_start(reader, "argument.pos.missing.int")?;
         let relative = Self::is_relative(reader);
-        let value = if reader.can_read() && reader.peek() != SPACE {
-            if relative {
+        let mut value = 0.0;
+        if reader.can_read() && reader.peek() != SPACE {
+            value = if relative {
                 reader.read_double()?
             } else {
                 f64::from(reader.read_int()?)
-            }
-        } else {
-            0.0
-        };
+            };
+        }
         Ok(Self { relative, value })
     }
 }
