@@ -91,6 +91,10 @@ pub struct LaunchConfig {
     pub plank: PlankConfig,
     /// Where the world lives and how it is stored.
     pub world: WorldConfig,
+    /// The server folder: the working directory of a Paper start. It holds
+    /// `server.properties`, `eula.txt`, `logs/` and, unless a world container is given,
+    /// `usercache.json`; `level-name` is relative to it (or to the world container).
+    pub server_dir: PathBuf,
     /// The server folder holding `ops.json`, `whitelist.json`, `banned-players.json` and
     /// `banned-ips.json`; `None` keeps the admin lists in memory only (empty at start, never
     /// written).
@@ -296,6 +300,7 @@ impl LaunchConfig {
             net,
             plank,
             world,
+            server_dir: server_dir.to_path_buf(),
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
             mojang_cache: None,
@@ -618,13 +623,12 @@ impl Drop for RunningServer {
     }
 }
 
-/// The world folder's parent is the server directory that holds `server.properties`,
-/// `plank.toml` and `usercache.json`.
+/// The server folder holding `server.properties`, `eula.txt` and `usercache.json`. It is
+/// fixed when the configuration is loaded: a `level-name` with a folder prefix moves only
+/// the world folder, never these files (the official server and Paper anchor them at the
+/// working directory).
 fn server_dir(config: &LaunchConfig) -> &Path {
-    match config.world.dir.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    }
+    &config.server_dir
 }
 
 /// Reads the game assets Plank reads from the official server jar (English translations,
@@ -1684,6 +1688,7 @@ mod tests {
                 pregen_radius: 0,
                 ..WorldConfig::new(dir.join("world"))
             },
+            server_dir: dir.to_path_buf(),
             admin_dir: Some(dir.to_path_buf()),
             rcon: None,
             mojang_cache: Some(plank_mojang::testing::cache_dir()),
@@ -2871,9 +2876,33 @@ max-fluid-ticks = 2
         );
 
         let bare = LaunchConfig {
+            server_dir: PathBuf::from("."),
             world: WorldConfig::new(PathBuf::from("world")),
             ..config
         };
         assert_eq!(server_dir(&bare), Path::new("."));
+    }
+
+    /// A `level-name` with a folder prefix (`maps/world`) puts the world in
+    /// `server-dir/maps/world`, but `eula.txt` and `usercache.json` stay next to
+    /// `server.properties`: both the official server and Paper anchor them at the working
+    /// directory, never at the level folder's parent.
+    #[test]
+    fn a_nested_level_name_does_not_move_the_server_files() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut props = Properties::default();
+        props.set("level-name", "maps/world");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
+
+        assert_eq!(
+            config.world.dir,
+            Path::new("srv").join("maps").join("world")
+        );
+        assert_eq!(
+            server_dir(&config),
+            Path::new("srv"),
+            "eula.txt and usercache.json stay in the server directory"
+        );
     }
 }

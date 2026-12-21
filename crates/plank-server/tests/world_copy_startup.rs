@@ -127,6 +127,35 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out
 }
 
+/// A `level-name` with a folder prefix keeps `eula.txt` (and the user cache) in the server
+/// directory: the world lives in `maps/world`, the agreement next to `server.properties`,
+/// as for the official server and Paper.
+#[test]
+fn a_nested_level_name_reads_the_eula_from_the_server_directory() {
+    let dir = server_dir();
+    fs::write(
+        dir.path().join("server.properties"),
+        "level-name=maps/world\nonline-mode=false\n",
+    )
+    .unwrap();
+    create_world(dir.path());
+    fs::create_dir_all(dir.path().join("maps")).unwrap();
+    fs::rename(dir.path().join("world"), dir.path().join("maps/world")).unwrap();
+
+    let output = run(dir.path(), &["--port", "0"], true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("Preparing level \"maps/world\""),
+        "the server must open the nested world: {text}"
+    );
+    assert!(
+        !dir.path().join("maps/eula.txt").exists(),
+        "the EULA was read from the level folder's parent: {text}"
+    );
+    assert!(dir.path().join("eula.txt").is_file());
+}
+
 #[test]
 fn a_world_with_data_packs_is_refused_untouched() {
     let dir = server_dir();

@@ -149,6 +149,7 @@ pub fn plank_server_gen(
             pregen_radius: 0,
             ..plank_server::WorldConfig::new(world.clone())
         },
+        server_dir: out.to_path_buf(),
         admin_dir: None,
         rcon: None,
         mojang_cache: Some(plank_mojang::testing::cache_dir()),

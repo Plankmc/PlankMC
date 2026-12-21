@@ -212,13 +212,8 @@ fn an_empty_folder_gets_a_new_world_and_its_lock() {
 #[test]
 fn a_second_server_on_the_same_world_reports_already_locked() {
     let plank = start(TempWorld::empty().unwrap(), 0);
-    let mut second = launch_config(
-        &TempWorld::empty().unwrap(),
-        reference_settings(),
-        config(0),
-        None,
-    )
-    .unwrap();
+    let second_world = TempWorld::empty().unwrap();
+    let mut second = launch_config(&second_world, reference_settings(), config(0), None).unwrap();
     second.world.dir = plank.world_path().to_path_buf();
     let error = launch(second)
         .err()
