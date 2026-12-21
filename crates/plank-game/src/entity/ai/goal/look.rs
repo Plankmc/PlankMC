@@ -74,23 +74,21 @@ impl LookAtPlayerGoal {
         if cx.mob.e().next_float() >= self.probability {
             return false;
         }
-        if let Some(current_target) = cx.mob.target() {
-            self.look_at = Some(current_target);
-        }
+        // The current target seeds the field; the search below then
+        // overwrites it with whatever it finds.
+        self.look_at = cx.mob.target().or(self.look_at);
         let sight_range = f64::from(self.look_distance);
         let viewer_conditions = TargetingConditions::non_combat().range(sight_range);
         let mob_pos = cx.mob.base().pos;
         let viewpoint = Vec3::new(mob_pos.x, cx.mob.eye_pos().y, mob_pos.z);
-        let possible_subjects = match self.class {
-            EntityClass::Player => players(cx.mob),
-            _ => {
-                let search_area =
-                    inflate(cx.mob.base().bounding_box(), sight_range, 3.0, sight_range);
-                let wanted_class = self.class;
-                cx.mob.living_in(&search_area, &mut |facts| {
-                    wanted_class.matches(facts.type_id)
-                })
-            }
+        let possible_subjects = if self.class == EntityClass::Player {
+            players(cx.mob)
+        } else {
+            let search_area = inflate(cx.mob.base().bounding_box(), sight_range, 3.0, sight_range);
+            let wanted_class = self.class;
+            cx.mob.living_in(&search_area, &mut |facts| {
+                wanted_class.matches(facts.type_id)
+            })
         };
         let viewed = super::target::nearest(cx, &possible_subjects, &viewer_conditions, viewpoint)
             .map(|found| found.entity);
