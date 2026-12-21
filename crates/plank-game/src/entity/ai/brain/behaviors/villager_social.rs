@@ -94,6 +94,8 @@ impl GiveGiftToHeroState {
     pub const TIME_BETWEEN_GIFTS_BOUND: i32 = 6001;
     /// `TIME_TO_DELAY_FOR_HEAD_TO_FINISH_TURNING`.
     pub const HEAD_TURN_DELAY: i64 = 20;
+    /// How close the walk to a far hero needs to get, in blocks.
+    pub const WALK_TO_HERO_RANGE: i32 = 5;
     /// `THROW_GIFT_AT_DISTANCE`.
     pub const THROW_GIFT_AT_DISTANCE: f64 = 5.0;
     /// `SPEED_MODIFIER`.
@@ -569,23 +571,24 @@ fn give_gift_tick(
     memories: &mut Memories,
     time: i64,
 ) {
-    let Some(player) = nearest_targetable_hero(cx, memories) else {
+    let Some(hero) = nearest_targetable_hero(cx, memories) else {
         return;
     };
-    look_at_entity(memories, player);
-    if within_throwing_distance(cx, player) {
-        if time - state.time_since_start > GiveGiftToHeroState::HEAD_TURN_DELAY {
-            throw_gift(cx, player);
-            state.gift_given_during_this_run = true;
-        }
-    } else {
+    look_at_entity(memories, hero);
+    if !within_throwing_distance(cx, hero) {
         set_walk_and_look(
             memories,
-            PositionTracker::Entity(player, true),
+            PositionTracker::Entity(hero, true),
             GiveGiftToHeroState::SPEED_MODIFIER,
-            5,
+            GiveGiftToHeroState::WALK_TO_HERO_RANGE,
         );
+        return;
     }
+    if time - state.time_since_start <= GiveGiftToHeroState::HEAD_TURN_DELAY {
+        return;
+    }
+    throw_gift(cx, hero);
+    state.gift_given_during_this_run = true;
 }
 
 /// `BehaviorUtils.lookAtEntity`: the look target is the entity's eyes.
