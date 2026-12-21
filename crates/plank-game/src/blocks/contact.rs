@@ -252,6 +252,11 @@ fn bubble_column(world: &dyn BlockWorld, state: u16, pos: BlockPos, body: &mut C
     let above = world.state(BlockPos::new(pos.x, pos.y + 1, pos.z));
     let open = crate::entity::physics::shapes::default_collision_shape(above).is_empty()
         && fluid_state(above).is_empty();
+    // `AbstractBoat.onAboveBubbleColumn` only starts its countdown (the boat tick applies
+    // the timed boost); the generic push is not run for it.
+    if open && crate::entity::vehicle::boat::is_boat(world, body.entity.id()) {
+        return;
+    }
     let v = body.motion;
     let y = if open {
         if drag {

@@ -173,6 +173,9 @@ pub struct TravelInput {
     pub fluids: FluidHeights,
     /// `getFluidJumpThreshold` (0.4, or 0 for eyes lower than 0.4).
     pub fluid_jump_threshold: f64,
+    /// `isVehicle()` and the entity type is in `minecraft:can_float_while_ridden`
+    /// (`floatInLiquidWhileRidden`).
+    pub float_while_ridden: bool,
     /// Gliding (`isFallFlying`).
     pub fall_flying: bool,
     /// `discardFriction`: `travelInAir` applies no air drag while set.
@@ -235,6 +238,11 @@ impl TravelInput {
         let EntityKind::Mob(mob) = &entity.kind else {
             return input;
         };
+        input.float_while_ridden = !base.passenger_ids.is_empty()
+            && crate::entity::mob::tick::type_tagged(
+                base.type_id,
+                "minecraft:can_float_while_ridden",
+            );
         input.climbable = crate::entity::mob::kinds::spider::climbable_override(mob);
         input.omnidirectional_air_mover = mob.species.is_omnidirectional_air_mover();
         let attributes = &mob.living.attributes;
@@ -359,6 +367,7 @@ pub fn travel(body: &mut dyn TravelBody, input: &TravelInput, state: &mut Travel
     let in_liquid = input.fluids.in_water || input.fluids.in_lava;
     if in_liquid && !input.flying {
         travel_in_fluid(body, input, state);
+        float_in_liquid_while_ridden(input, state);
     } else if input.fall_flying {
         travel_fall_flying(body, input, state);
     } else {
@@ -732,6 +741,15 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         if no_collision(world, &probe, &body.context()) && !contains_any_liquid(world, &probe) {
             state.motion.y = f64::from(0.3_f32);
         }
+    }
+}
+
+/// `floatInLiquidWhileRidden`: a mount carrying a passenger, of a type in
+/// `minecraft:can_float_while_ridden`, gains 0.04 of upward motion while the
+/// `minecraft:entity_floatable` fluid (water) is deeper than its fluid jump threshold.
+fn float_in_liquid_while_ridden(input: &TravelInput, state: &mut TravelState) {
+    if input.float_while_ridden && input.fluids.water > input.fluid_jump_threshold {
+        state.motion.y += f64::from(0.04_f32);
     }
 }
 

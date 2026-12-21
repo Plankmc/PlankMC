@@ -393,6 +393,51 @@ fn honey_slide() {
     }
 }
 
+/// Adds a stored boat at `pos` and returns its contact body.
+fn boat_at(host: &mut Host, pos: Vec3) -> ContactBody {
+    use crate::entity::vehicle::{BoatData, BoatWood, Vehicle, VehicleData, VehicleKind};
+    let world = &mut host.world;
+    let id = world.context().entity_ids.next();
+    let base =
+        crate::entity::EntityBase::new(id, 0, type_id("minecraft:oak_boat"), pos, 1.375, 0.5625);
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::Vehicle(Vehicle {
+            kind: VehicleKind::Boat {
+                wood: BoatWood::Oak,
+                chest: false,
+            },
+            damage: 0.0,
+            hurt_time: 0,
+            hurt_dir: 1,
+            data: VehicleData::Boat(BoatData::default()),
+            leash: None,
+            raw: plank_nbt::Compound::new(),
+        }),
+    });
+    ContactBody::of_stored(world, id).unwrap()
+}
+
+#[test]
+fn a_boat_above_a_bubble_column_gets_no_immediate_push() {
+    let column = state_with("minecraft:bubble_column", &[("drag", "false")]);
+    // Above the exposed top: the boat's own handler starts the countdown, no push.
+    let mut host = world_with(column);
+    let mut boat = boat_at(&mut host, Vec3::new(0.5, 0.2, 0.5));
+    tick(&mut host, &mut boat);
+    assert_eq!(boat.motion, Vec3::ZERO);
+    // An item in the same spot still gets the generic top push.
+    let mut item = item_at(&mut host, Vec3::new(0.5, 0.2, 0.5));
+    tick(&mut host, &mut item);
+    assert_eq!(item.motion.y, 0.1);
+    // Inside the column (water above) the boat keeps the generic push.
+    host.world
+        .put(BlockPos::new(0, 1, 0), st("minecraft:water"));
+    let mut boat = boat_at(&mut host, Vec3::new(0.5, 0.2, 0.5));
+    tick(&mut host, &mut boat);
+    assert_eq!(boat.motion.y, 0.06);
+}
+
 #[test]
 fn bubble_column_numbers() {
     let column = |drag: bool| state_with("minecraft:bubble_column", &[("drag", &drag.to_string())]);

@@ -1,6 +1,7 @@
 //! Game-mode, adventure, spawn-protection and range rules (D12, BI §2.2–2.3, §7).
 
-use plank_data::shapes::Aabb;
+use plank_data::physics::SupportType;
+use plank_data::shapes::{Aabb, Face};
 use plank_items::components::predicate::{AdventurePredicate, BlockPredicate, ValueMatcher};
 use plank_items::{ComponentType, ComponentValue, ItemStack};
 use plank_nbt::Tag;
@@ -238,31 +239,43 @@ pub fn distance_to_corner_squared(feet: Vec3, pos: BlockPos) -> f64 {
 /// Eye height of a standing player: the float 1.62 widened (`getEyeY` adds a float).
 pub const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 
-/// `Entity.isEyeInFluid(WATER)` from the block states around the eyes (`state_at`): the fluid
-/// at `eyes.y − 1/9` is water and the eyes are below its surface (`updateFluidOnEyes`).
+/// `Entity.isEyeInFluid(WATER)` of the fluid pass ([`crate::entity::physics::fluid`]): the eyes
+/// are inside the water surface of the block containing them.
 pub fn eyes_in_water(state_at: &dyn Fn(BlockPos) -> u16, eyes: Vec3) -> bool {
-    let y = eyes.y - 0.111_111_11;
-    // `BlockPos.containing`: floors of in-world coordinates.
+    // `BlockPos.containing`: floors of in-world coordinates. The cell below the eye's is
+    // scanned too, as the official box walk does: it can only reach the eye when the eye sits
+    // exactly on its full surface.
     #[allow(clippy::cast_possible_truncation)]
-    let pos = BlockPos::new(
+    let (x, z, eye_y) = (
         eyes.x.floor() as i32,
-        y.floor() as i32,
         eyes.z.floor() as i32,
+        eyes.y.floor() as i32,
     );
-    let Some(physics) = plank_data::physics::state(state_at(pos)) else {
-        return false;
-    };
-    if !physics.fluid.is_water() {
-        return false;
+    for y in [eye_y - 1, eye_y] {
+        let pos = BlockPos::new(x, y, z);
+        let Some(physics) = plank_data::physics::state(state_at(pos)) else {
+            continue;
+        };
+        if !physics.fluid.is_water() {
+            continue;
+        }
+        let above = plank_data::physics::state(state_at(BlockPos::new(x, y + 1, z)));
+        // `FluidState.getHeightForCamera`: a source under a sturdy ceiling is a full block;
+        // otherwise `getHeight`, a full block under the same fluid, else amount / 9.
+        let full_above = above.is_some_and(|a| a.fluid.is_water());
+        let ceiling = physics.fluid_source
+            && above.is_some_and(|a| a.is_face_sturdy(Face::Down, SupportType::Full));
+        let height = if ceiling || full_above {
+            1.0
+        } else {
+            f64::from(physics.fluid_amount) / 9.0
+        };
+        // `eyeY >= fluidBottom` and the inclusive surface test.
+        if eyes.y >= f64::from(y) && eyes.y <= f64::from(y) + height {
+            return true;
+        }
     }
-    // `FluidState.getHeight`: a full block under the same fluid, else amount / 9.
-    let above = plank_data::physics::state(state_at(BlockPos::new(pos.x, pos.y + 1, pos.z)));
-    let height = if above.is_some_and(|a| a.fluid.is_water()) {
-        1.0
-    } else {
-        f64::from(physics.fluid_amount) / 9.0
-    };
-    y < f64::from(pos.y) + height
+    false
 }
 
 #[cfg(test)]
@@ -434,14 +447,22 @@ mod tests {
     fn eyes_in_water_needs_the_surface_above_the_eyes() {
         let mut world = MemoryWorld::new();
         let water = default_state("minecraft:water").unwrap();
+        let stone = default_state("minecraft:stone").unwrap();
         world.put(BlockPos::new(0, 1, 0), water);
         let in_water = |world: &MemoryWorld, eyes| eyes_in_water(&|pos| world.state(pos), eyes);
-        // Source water is 8/9 high: eyes at 1.5 (checked at 1.39) are under it.
+        // Source water is 8/9 high: eyes at 1.5 are under it.
         assert!(in_water(&world, Vec3::new(0.5, 1.5, 0.5)));
-        // Eyes at 2.05 (checked at 1.94) are above 1 + 8/9.
+        // Eyes at 1.95 are above 1 + 8/9 = 1.888...: not submerged.
+        assert!(!in_water(&world, Vec3::new(0.5, 1.95, 0.5)));
+        // Eyes at 2.05 are above it too.
         assert!(!in_water(&world, Vec3::new(0.5, 2.05, 0.5)));
         // With water above, the block counts as full.
         world.put(BlockPos::new(0, 2, 0), water);
         assert!(in_water(&world, Vec3::new(0.5, 2.05, 0.5)));
+        // A source under a sturdy ceiling is a full block for the eye test
+        // (`getHeightForCamera`).
+        world.put(BlockPos::new(0, 2, 0), stone);
+        assert!(in_water(&world, Vec3::new(0.5, 2.0, 0.5)));
+        assert!(!in_water(&world, Vec3::new(0.5, 2.05, 0.5)));
     }
 }

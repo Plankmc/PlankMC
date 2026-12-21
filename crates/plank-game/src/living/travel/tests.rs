@@ -342,6 +342,58 @@ fn gates_only_a_jumping_mob_climbs_out_of_water_in_26_4() {
     );
 }
 
+/// The official `floatInLiquidWhileRidden`: a mount carrying a passenger, of a type in
+/// `minecraft:can_float_while_ridden`, gains exactly 0.04 up when the `entity_floatable`
+/// (water) is deeper than its fluid jump threshold.
+#[test]
+fn a_ridden_floatable_mount_gains_the_upward_push() {
+    let travel_y = |kind: &str, rider: bool, water: f64| {
+        let type_id = i32::from(plank_data::entities::entity_type_id(kind).unwrap());
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in 64..=70 {
+            for z in 64..=70 {
+                world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        let mut entity =
+            crate::entity::mob::spawn::create(&mut world, type_id, Vec3::new(67.5, 64.0, 67.5));
+        entity.base.yaw = 0.0;
+        if rider {
+            entity.base.passenger_ids.push(999);
+        }
+        let id = entity.base.id;
+        world.context().entities.add(entity);
+        let fluids = FluidHeights {
+            in_water: true,
+            water,
+            ..FluidHeights::default()
+        };
+        let entity = world.context_ref().entities.get(id).unwrap();
+        let input = TravelInput::for_mob(entity, fluids, Drive::default());
+        travel_stored(&mut world, id, &input)
+            .unwrap()
+            .state
+            .motion
+            .y
+    };
+    // Deep enough: the rider adds exactly the 0.04 push to the same water travel.
+    assert_eq!(
+        travel_y("minecraft:horse", true, 0.5) - travel_y("minecraft:horse", false, 0.5),
+        f64::from(0.04_f32)
+    );
+    // At the threshold (not deeper): no push.
+    assert_eq!(
+        travel_y("minecraft:horse", true, 0.4),
+        travel_y("minecraft:horse", false, 0.4)
+    );
+    // A ridden type outside the tag gets none either.
+    assert_eq!(
+        travel_y("minecraft:zombie", true, 0.5),
+        travel_y("minecraft:zombie", false, 0.5)
+    );
+}
+
 /// The production source of `Drive::mob_ridden`: a controlling mob passenger, and none for a
 /// `NoAI` mount.
 #[test]

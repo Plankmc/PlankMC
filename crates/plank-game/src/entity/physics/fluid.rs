@@ -3,7 +3,7 @@
 //!
 //! Water first, then lava, each a scan of the blocks in the box (deflated by 0.001) holding
 //! that fluid whose top (block Y + fluid height) is not below the box bottom: the height over
-//! the box bottom (the largest), and, for an entity pushed by fluids, the flow vectors
+//! the entity's own box bottom (the largest), and, for an entity pushed by fluids, the flow vectors
 //! ([`crate::fluids::flow::flow_vector`]) summed (each scaled by the height found so far while
 //! it is under 0.4) and counted. A non-zero sum is averaged, normalised for non-players,
 //! scaled (water 0.014; lava 0.0023333333333333335, or 0.007 where the dimension has
@@ -40,9 +40,9 @@ pub const MIN_PUSH: f64 = 0.004_500_000_000_000_000_5;
 /// `Entity.fluidHeight` for water and lava after an update.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FluidHeights {
-    /// Height of water over the box bottom (0 when not in water).
+    /// Height of water over the entity box bottom (0 when not in water).
     pub water: f64,
-    /// Height of lava over the box bottom (0 when not in lava).
+    /// Height of lava over the entity box bottom (0 when not in lava).
     pub lava: f64,
     /// Touching water (`isInWater`).
     pub in_water: bool,
@@ -257,7 +257,7 @@ fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64)
     Some(height)
 }
 
-/// The scan of one fluid (water or lava): the height over the box bottom, the summed flow
+/// The scan of one fluid (water or lava): the height over the entity box bottom, the summed flow
 /// and its count; `None` when not touching it.
 fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64, Vec3, i32)> {
     let b = body.bounding_box();
@@ -265,7 +265,14 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
         return None;
     }
     let e = 0.001;
-    let area = [b[0] + e, b[1] + e, b[2] + e, b[3] - e, b[4] - e, b[5] - e];
+    let mut area = [b[0] + e, b[1] + e, b[2] + e, b[3] - e, b[4] - e, b[5] - e];
+    // `Entity.getFluidInteractionBox`: a boat the entity rides may cut the box at its hull
+    // (or drop it entirely while it floats above the passenger's top).
+    if let Some(vehicle) = vehicle_of(world, body.entity)
+        && crate::entity::vehicle::boat::is_boat(world, vehicle)
+    {
+        area = crate::entity::vehicle::boat::modify_passenger_fluid_box(world, vehicle, area)?;
+    }
     let (x0, x1) = (floor(area[0]), ceil(area[3]));
     let (y0, y1) = (floor(area[1]), ceil(area[4]));
     let (z0, z1) = (floor(area[2]), ceil(area[5]));
@@ -317,7 +324,9 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
                     continue;
                 }
                 touching = true;
-                height = height.max(top - area[1]);
+                // The official height is over the entity's own box bottom, not the
+                // 0.001-deflated interaction box used for the contact test.
+                height = height.max(top - b[1]);
                 if body.pushed_by_fluid {
                     let mut current = flow_vector(world, pos, state);
                     if height < 0.4 {
@@ -330,6 +339,18 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
         }
     }
     touching.then_some((height, flow, count))
+}
+
+/// The entity id of the vehicle `entity` rides (`Entity.getVehicle`).
+fn vehicle_of(world: &dyn BlockWorld, entity: EntityRef) -> Option<i32> {
+    match entity {
+        EntityRef::Stored(id) => world.context_ref().entities.get(id)?.base.vehicle,
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|p| p.entity_id == id)
+            .and_then(|p| p.vehicle),
+    }
 }
 
 /// `touchingUnloadedChunk`: some chunk under the box grown by one is not loaded.
@@ -384,8 +405,8 @@ pub fn particle_rounds(width: f32) -> u32 {
     i
 }
 
-/// `updateFluidOnEyes` for `entity`: whether its eyes are in water (`eyeY − 1/9` in a water
-/// block, below the water's surface).
+/// `updateFluidOnEyes` for `entity`: whether its eyes are in water (inside the surface of the
+/// water block that contains them, [`crate::interaction::rules::eyes_in_water`]).
 pub fn eyes_in_water(world: &dyn BlockWorld, entity: EntityRef) -> bool {
     let eyes = match entity {
         EntityRef::Stored(id) => match ContactBody::of_stored(world, id) {
@@ -588,13 +609,13 @@ mod tests {
 
     #[test]
     fn water_push_normalised_minimum() {
-        // An item still in the flowing cell (flow (1, 0, 0), height 7/9 − 0.001 ≥ 0.4): the
+        // An item still in the flowing cell (flow (1, 0, 0), height 7/9 ≥ 0.4): the
         // normalised flow × 0.014 is shorter than 0.0045? No: 0.014 is kept as is.
         let mut world = stream();
         let id = spawn(&mut world, Vec3::new(1.5, 1.0, 0.5), Vec3::ZERO);
         let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
         assert!(heights.in_water && !heights.in_lava);
-        assert!((heights.water - (7.0_f64 / 9.0 - 0.001)).abs() < 1e-6);
+        assert!((heights.water - 7.0_f64 / 9.0).abs() < 1e-6);
         assert_eq!(motion(&world, id), Vec3::new(WATER_PUSH, 0.0, 0.0));
         // Shallow contact (the box bottom 0.02 under the surface): the flow is scaled by the
         // height, then normalised for a non-player, so the push is 0.014 again.
@@ -798,6 +819,125 @@ mod tests {
             crate::blocks::sign::sound_id("minecraft:entity.player.splash.high_speed").unwrap()
         );
         assert!((volume - 0.4).abs() < 1e-6);
+    }
+
+    /// A stored boat of type `name` at `pos` with the `status` the tick would compute.
+    fn spawn_boat(
+        world: &mut MemoryWorld,
+        pos: Vec3,
+        status: crate::entity::vehicle::BoatStatus,
+    ) -> i32 {
+        use crate::entity::vehicle::{BoatData, BoatWood, Vehicle, VehicleData, VehicleKind};
+        let id = world.context().entity_ids.next();
+        let type_id =
+            i32::from(plank_data::entities::entity_type_id("minecraft:oak_boat").unwrap());
+        let data = BoatData {
+            status: Some(status),
+            ..BoatData::default()
+        };
+        world.context().entities.add(Entity {
+            base: EntityBase::new(id, 0, type_id, pos, 1.375, 0.5625),
+            kind: EntityKind::Vehicle(Vehicle {
+                kind: VehicleKind::Boat {
+                    wood: BoatWood::Oak,
+                    chest: false,
+                },
+                damage: 0.0,
+                hurt_time: 0,
+                hurt_dir: 1,
+                data: VehicleData::Boat(data),
+                leash: None,
+                raw: plank_nbt::Compound::new(),
+            }),
+        });
+        id
+    }
+
+    /// Makes `rider` ride `vehicle`.
+    fn ride(world: &mut MemoryWorld, rider: i32, vehicle: i32) {
+        world
+            .context()
+            .entities
+            .get_mut(rider)
+            .unwrap()
+            .base
+            .vehicle = Some(vehicle);
+        world
+            .context()
+            .entities
+            .get_mut(vehicle)
+            .unwrap()
+            .base
+            .passenger_ids
+            .push(rider);
+    }
+
+    #[test]
+    fn a_floating_boat_shields_its_passenger_from_the_fluid() {
+        use crate::entity::vehicle::BoatStatus;
+
+        let mut world = MemoryWorld::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                world.put(BlockPos::new(x, 0, z), water(0));
+            }
+        }
+        let boat = spawn_boat(&mut world, Vec3::new(0.5, 0.1, 0.5), BoatStatus::InWater);
+        let rider = spawn(&mut world, Vec3::new(0.5, 0.2, 0.5), Vec3::ZERO);
+        ride(&mut world, rider, boat);
+        // The hull top (0.6625) is above the rider's box top: no fluid interaction.
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(rider));
+        assert!(!heights.in_water, "{heights:?}");
+        // The boat itself still feels the water.
+        let boat_heights = update_fluid_state(&mut world, EntityRef::Stored(boat));
+        assert!(boat_heights.in_water, "{boat_heights:?}");
+        // A rider taller than the hull keeps a box that starts at the hull top.
+        let box_at = |min_y: f64, max_y: f64| [0.0, min_y, 0.0, 1.0, max_y, 1.0];
+        assert!(
+            crate::entity::vehicle::boat::modify_passenger_fluid_box(
+                &world,
+                boat,
+                box_at(0.2, 0.45)
+            )
+            .is_none()
+        );
+        let raised = crate::entity::vehicle::boat::modify_passenger_fluid_box(
+            &world,
+            boat,
+            box_at(0.2, 2.15),
+        )
+        .unwrap();
+        assert!((raised[1] - 0.6625).abs() < 1e-12, "{raised:?}");
+        // Under water the boat shields nothing.
+        let EntityKind::Vehicle(vehicle) =
+            &mut world.context().entities.get_mut(boat).unwrap().kind
+        else {
+            panic!("a boat");
+        };
+        let crate::entity::vehicle::VehicleData::Boat(data) = &mut vehicle.data else {
+            panic!("boat data");
+        };
+        data.status = Some(BoatStatus::UnderWater);
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(rider));
+        assert!(heights.in_water, "{heights:?}");
+    }
+
+    #[test]
+    fn item_buoyancy_measures_depth_from_the_unshrunk_bottom() {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), water(0));
+        let surface = f64::from(8.0_f32 / 9.0);
+        // The box bottom 0.1005 under the surface: the official depth is 0.1005, over the
+        // item's 0.1 float cutoff; the deflated bottom would measure 0.0995.
+        let id = spawn(
+            &mut world,
+            Vec3::new(0.5, surface - 0.1005, 0.5),
+            Vec3::ZERO,
+        );
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
+        assert!(heights.in_water);
+        assert!(heights.water > 0.1, "{}", heights.water);
+        assert!((heights.water - 0.1005).abs() < 1e-6, "{}", heights.water);
     }
 
     #[test]

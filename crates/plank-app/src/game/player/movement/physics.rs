@@ -765,6 +765,8 @@ pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut Tr
         water_slow_down: 0.0,
         fluids: input.fluids,
         fluid_jump_threshold: travel::FLUID_JUMP_THRESHOLD,
+        // A player's type is never in `can_float_while_ridden`.
+        float_while_ridden: false,
         fall_flying: input.fall_flying,
         // Players never set discard-friction (only the breeze's long jump does).
         discard_friction: false,
