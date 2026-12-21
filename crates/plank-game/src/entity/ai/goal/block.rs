@@ -190,13 +190,18 @@ impl RemoveBlockGoal {
             self.next_start_tick -= 1;
             return false;
         }
-        if self.find_nearest_block(cx.mob) {
-            self.next_start_tick = reduced_tick_delay(20);
-            true
-        } else {
-            self.next_start_tick = reduced_tick_delay(200 + cx.mob.e().next_int(200));
-            false
-        }
+        // The search and its delay are one outcome: a found block waits the
+        // short delay, and only a failed search draws for the long delay.
+        let mut search_outcome = || {
+            if self.find_nearest_block(cx.mob) {
+                self.next_start_tick = reduced_tick_delay(20);
+                true
+            } else {
+                self.next_start_tick = reduced_tick_delay(200 + cx.mob.e().next_int(200));
+                false
+            }
+        };
+        search_outcome()
     }
 
     /// `canContinueToUse`: within the give-up and stay times, the block still there.
