@@ -3,11 +3,12 @@
 //! bookshelf / decorated pot (hand use, hoppers, comparators).
 //!
 //! * [`archaeology_brushing`]: a seeded suspicious sand is brushed from the
-//!   `use_item_on` on: the first attempt (elapsed tick 5) rolls the loot table and
-//!   shows the item, stages advance, the tenth attempt drops the item (pickup delay
-//!   0), fires level event 3008 and turns the block to sand, and later attempts sound
-//!   generic; a pig on the view ray and a range attribute of 1 both keep the brush
-//!   from starting, and no dust particle packets are sent.
+//!   `use_item_on` on, each held use inside one stepped run: the first attempt
+//!   (elapsed tick 5) rolls the loot table and shows the item, stages advance, the
+//!   tenth attempt drops the item (pickup delay 0), fires level event 3008 and
+//!   turns the block to sand, and later attempts sound generic; a pig on the view
+//!   ray and a range attribute of 1 both keep the brush from starting, and no dust
+//!   particle packets are sent.
 //! * [`bookshelf_and_pot`]: a book goes into the hit slot by hand and comes back
 //!   out, a hopper below pulls it to a chest, a comparator reads the bookshelf's
 //!   last slot, stones go into the pot by hand (positive wobble, fill pitch) and by
@@ -177,9 +178,25 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     .await?;
     s.steps("settle", 5).await?;
 
-    // The use starts; the first attempt lands at elapsed tick 5.
-    s.use_on_step("brush start", ALPHA, SAND, SOUTH).await?;
-    s.steps("brush first", 5).await?;
+    // The use and the ticks it lives through stay in ONE stepped run: inside
+    // `tick step n` the player ticks exactly once per game tick, while between
+    // steps the frozen server keeps ticking it and the brush would advance by
+    // wall time (see `TickScript::use_run`). The first attempt lands at elapsed
+    // tick 5; the use is then released for the saved check below, and a fresh
+    // use brushes the remaining nine attempts to completion (the tenth accepted
+    // brush drops the item, fires level event 3008 and turns the block to sand;
+    // later attempts in the same run brush plain sand, the generic sound).
+    s.use_run("brush first", ALPHA, SAND, SOUTH, 10).await?;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: SAND,
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    s.end("release first", &marks).await?;
     // The saved block entity now holds the rolled item and no loot table.
     {
         let records = s.saved(&chunks_of(&[SAND])).await?;
@@ -197,10 +214,7 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
             block_entity_text(entity),
         );
     }
-    // Attempts at elapsed 15..95 complete the block at the tenth.
-    s.steps("brush complete", 95).await?;
-    // Later attempts brush plain sand (the generic sound).
-    s.steps("brush after", 10).await?;
+    s.use_run("brush complete", ALPHA, SAND, SOUTH, 120).await?;
     // Release the use.
     let marks = s.begin();
     s.session(ALPHA)?
