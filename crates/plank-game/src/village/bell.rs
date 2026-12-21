@@ -104,45 +104,45 @@ pub fn trigger(world: &mut dyn BlockWorld, pos: BlockPos, direction: Direction) 
 /// The order is the source's: the shake counter, its end (clearing the cached list when no
 /// resonance is running, Paper's memory-leak fix), the raider test that starts the resonance
 /// with its sound, and the resonance's own countdown to the reveal.
-pub fn tick(world: &mut dyn BlockWorld, pos: BlockPos, bell: &mut BellResonance) -> bool {
-    if bell.shaking {
-        bell.ticks += 1;
+pub fn tick(world: &mut dyn BlockWorld, bell_pos: BlockPos, state: &mut BellResonance) -> bool {
+    if state.shaking {
+        state.ticks += 1;
     }
-    if bell.ticks >= DURATION {
-        bell.shaking = false;
-        if !bell.resonating {
-            bell.nearby_mut().clear();
+    if state.ticks >= DURATION {
+        state.shaking = false;
+        if !state.resonating {
+            state.nearby_mut().clear();
         }
-        bell.ticks = 0;
+        state.ticks = 0;
     }
-    if bell.ticks >= TICKS_BEFORE_RESONATION
-        && bell.resonation_ticks == 0
-        && are_raiders_nearby(world.as_dyn(), pos, bell.nearby())
-    {
-        bell.resonating = true;
-        play_sound(
-            world,
-            pos,
-            "minecraft:block.bell.resonate",
-            SoundSource::Blocks,
-            1.0,
-            1.0,
-            None,
-        );
-    }
-    let mut ended = false;
-    if bell.resonating {
-        if bell.resonation_ticks < MAX_RESONATION_TICKS {
-            bell.resonation_ticks += 1;
-        } else {
-            make_nearby_raiders_glow(world, pos, bell.nearby());
-            // Paper: fix bell block entity memory leak.
-            bell.nearby_mut().clear();
-            bell.resonating = false;
-            ended = true;
+    // The raider test (and its sound) runs only once the shake is old enough and no
+    // resonance has counted yet.
+    if state.ticks >= TICKS_BEFORE_RESONATION && state.resonation_ticks == 0 {
+        let cached = state.nearby();
+        if are_raiders_nearby(world.as_dyn(), bell_pos, cached) {
+            state.resonating = true;
+            play_sound(
+                world,
+                bell_pos,
+                "minecraft:block.bell.resonate",
+                SoundSource::Blocks,
+                1.0,
+                1.0,
+                None,
+            );
         }
     }
-    ended
+    let mut just_finished = false;
+    if state.resonating && state.resonation_ticks >= MAX_RESONATION_TICKS {
+        make_nearby_raiders_glow(world, bell_pos, state.nearby());
+        // Paper: fix bell block entity memory leak.
+        state.nearby_mut().clear();
+        state.resonating = false;
+        just_finished = true;
+    } else if state.resonating {
+        state.resonation_ticks += 1;
+    }
+    just_finished
 }
 
 /// The bell's block-entity ticker: one [`tick`] of the live bell at `pos`.
