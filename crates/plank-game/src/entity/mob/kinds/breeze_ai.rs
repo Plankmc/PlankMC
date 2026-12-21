@@ -546,25 +546,24 @@ impl Slide {
         // A retreat point is only considered from inside the inner ring, and is
         // accepted only with a clear line of sight from a spot farther from the
         // foe than the breeze itself. The searches and tests run in this order.
-        let mut retreat_point = || -> Option<Vec3> {
-            if !within_inner_circle_range(cx.mob, foe_position) {
-                return None;
-            }
-            let candidate = random_pos::default_pos_away(cx.mob, &*cx.nav, 5, 5, foe_position)?;
-            if has_line_of_sight(cx.mob, candidate)
-                && distance_sqr(foe_position, candidate)
-                    > distance_sqr(foe_position, cx.mob.base().pos)
-            {
+        let retreat_point = if within_inner_circle_range(cx.mob, foe_position) {
+            match random_pos::default_pos_away(cx.mob, &*cx.nav, 5, 5, foe_position) {
                 Some(candidate)
-            } else {
-                None
+                    if has_line_of_sight(cx.mob, candidate)
+                        && distance_sqr(foe_position, candidate)
+                            > distance_sqr(foe_position, cx.mob.base().pos) =>
+                {
+                    Some(candidate)
+                }
+                _ => None,
             }
+        } else {
+            None
         };
-        let accepted_retreat = retreat_point();
         let foe_head_yaw = target_head_yaw(cx, marked_target);
         // Draw order matters: the boolean draw happens only when no retreat
         // point was accepted, and it picks behind the foe or the middle circle.
-        let slide_destination = accepted_retreat.unwrap_or_else(|| {
+        let slide_destination = retreat_point.unwrap_or_else(|| {
             if cx.mob.e().next_boolean() {
                 random_point_behind_target(&foe_facts, foe_head_yaw, cx.mob.e())
             } else {
