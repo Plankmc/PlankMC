@@ -721,30 +721,37 @@ fn minecart_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
     if same_vehicle(world, id, pushed_by) {
         return;
     }
-    let (this_pos, other_pos) = (position(world, id), position(world, pushed_by));
-    let mut xa = other_pos.x - this_pos.x;
-    let mut za = other_pos.z - this_pos.z;
-    let mut dd = xa * xa + za * za;
-    if dd >= f64::from(1.0e-4_f32) {
-        dd = dd.sqrt();
-        xa /= dd;
-        za /= dd;
-        let mut pow = 1.0 / dd;
-        if pow > 1.0 {
-            pow = 1.0;
-        }
-        xa *= pow;
-        za *= pow;
-        xa *= f64::from(0.1_f32);
-        za *= f64::from(0.1_f32);
-        xa *= 0.5;
-        za *= 0.5;
-        if is_minecart(world, pushed_by) {
-            push_other_minecart(world, id, pushed_by, xa, za);
-        } else {
-            push_motion(world, id, -xa, 0.0, -za);
-            push_motion(world, pushed_by, xa / 4.0, 0.0, za / 4.0);
-        }
+    // The shove runs along the horizontal gap to the other entity. Each component is
+    // divided by the gap length, scaled by the capped reciprocal of that length, then
+    // by the two fixed factors, one multiplication at a time so the rounding of each
+    // step is the one the original arithmetic produces.
+    let cart_pos = position(world, id);
+    let other_pos = position(world, pushed_by);
+    let mut shove_x = other_pos.x - cart_pos.x;
+    let mut shove_z = other_pos.z - cart_pos.z;
+    let squared_gap = shove_x * shove_x + shove_z * shove_z;
+    // A gap below the threshold does nothing, and so does a NaN gap.
+    if squared_gap < f64::from(1.0e-4_f32) || squared_gap.is_nan() {
+        return;
+    }
+    let gap_length = squared_gap.sqrt();
+    shove_x /= gap_length;
+    shove_z /= gap_length;
+    let mut reach = 1.0 / gap_length;
+    if reach > 1.0 {
+        reach = 1.0;
+    }
+    shove_x *= reach;
+    shove_z *= reach;
+    shove_x *= f64::from(0.1_f32);
+    shove_z *= f64::from(0.1_f32);
+    shove_x *= 0.5;
+    shove_z *= 0.5;
+    if is_minecart(world, pushed_by) {
+        push_other_minecart(world, id, pushed_by, shove_x, shove_z);
+    } else {
+        push_motion(world, id, -shove_x, 0.0, -shove_z);
+        push_motion(world, pushed_by, shove_x / 4.0, 0.0, shove_z / 4.0);
     }
 }
 
