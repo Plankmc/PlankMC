@@ -156,19 +156,23 @@ pub fn required_levels(effect: Option<u32>) -> i32 {
 }
 
 /// `BeaconBlockEntity.validateEffects`.
-pub fn validate_effects(primary: Option<u32>, secondary: Option<u32>, levels: i32) -> bool {
-    if secondary.is_some() && levels < 4 {
+pub fn validate_effects(
+    first_power: Option<u32>,
+    second_power: Option<u32>,
+    pyramid_level: i32,
+) -> bool {
+    if second_power.is_some() && pyramid_level < 4 {
         return false;
     }
-    let primary_level = required_levels(primary);
-    let secondary_level = required_levels(secondary);
-    if primary_level > levels || secondary_level > levels {
+    let (first_requirement, second_requirement) =
+        (required_levels(first_power), required_levels(second_power));
+    if first_requirement > pyramid_level || second_requirement > pyramid_level {
         return false;
     }
-    if primary_level >= 4 {
+    if first_requirement >= 4 {
         return false;
     }
-    secondary_level == 0 || secondary_level >= 4 || primary == secondary
+    second_requirement == 0 || second_requirement >= 4 || first_power == second_power
 }
 
 /// The menu's effect selection (`ContainerData.set` 1 and 2 and the payment it consumed):
