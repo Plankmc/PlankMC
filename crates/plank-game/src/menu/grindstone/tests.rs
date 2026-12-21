@@ -183,6 +183,17 @@ fn two_plain_books_merge_into_a_stack_of_two() {
 }
 
 #[test]
+fn oversized_single_item_gives_no_result() {
+    // Case precedence: an oversized stack is refused before a lone item would be
+    // disenchanted, and a lone unenchanted item gives nothing either.
+    let lone = enchanted("minecraft:diamond_sword", &[("minecraft:sharpness", 1)]);
+    assert!(compute_result(&lone.copy_with_count(2), &ItemStack::EMPTY).is_empty());
+    assert!(compute_result(&ItemStack::EMPTY, &lone.copy_with_count(2)).is_empty());
+    assert!(compute_result(&stack("minecraft:diamond_sword", 1), &ItemStack::EMPTY).is_empty());
+    assert!(compute_result(&ItemStack::EMPTY, &ItemStack::EMPTY).is_empty());
+}
+
+#[test]
 fn merging_two_intact_tools_clamps_the_damage_at_zero() {
     // The bonus can push the combined remaining use past the cap: damage clamps to 0.
     let result = compute_result(
