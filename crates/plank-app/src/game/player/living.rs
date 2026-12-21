@@ -630,8 +630,8 @@ impl ServerState {
         self.tracking
             .sync_players_before_phase(&mut self.players, &self.world.chunks);
         // `ServerPlayer.doTick`: the time statistics, applied after the loop through the
-        // award path (the players are borrowed by it). TIME_SINCE_REST stays the value the
-        // phantom spawner reads (`PlayerRest`), kept in the statistics too.
+        // award path (the players are borrowed by it). TIME_SINCE_REST is awarded one per
+        // awake tick; the phantom spawner reads the same timer (`PlayerRest`).
         let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
         for (connection, player) in &mut self.players {
             tick::common_tick(&mut player.living);
@@ -658,7 +658,7 @@ impl ServerState {
                 changes.push((
                     *connection,
                     StatKey::custom(custom::TIME_SINCE_REST),
-                    StatScoreChange::Set(player.rest.ticks()),
+                    StatScoreChange::Add(1),
                 ));
             }
             // `doTick`: `if (isDiscrete()) awardStat(CROUCH_TIME)`.

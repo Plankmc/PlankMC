@@ -233,6 +233,27 @@ fn every_statistic_award_reaches_its_objective() {
     );
 }
 
+/// `ServerPlayer.doTick` awards `TIME_SINCE_REST`, one per awake tick: an objective made
+/// after the rest timer already counted starts at 0 and sees 1 on the next tick, not the
+/// timer's total (which stays the phantom spawner's value).
+#[test]
+fn time_since_rest_objectives_count_ticks_not_the_rest_timer() {
+    let (mut state, storage, channel, connection) = fixture();
+    for _ in 0..5 {
+        tick(&mut state, &storage, &channel);
+    }
+    let rest = state.players[&connection].time_since_rest();
+    assert!(rest >= 5, "the rest timer ran: {rest}");
+    objective(
+        &mut state,
+        "tsr",
+        "minecraft.custom:minecraft.time_since_rest",
+    );
+    tick(&mut state, &storage, &channel);
+    assert_eq!(score(&state, "tsr", "Alex"), 1, "one tick, not the total");
+    assert_eq!(state.players[&connection].time_since_rest(), rest + 1);
+}
+
 /// `ServerPlayer.awardStat` with no objective watching the statistic changes no
 /// score, so the board stays clean and no `scoreboard.dat` is written for a
 /// plain visit (vanilla's `forAllObjectives` touches only the objectives with
