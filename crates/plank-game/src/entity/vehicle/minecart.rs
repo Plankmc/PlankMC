@@ -429,24 +429,21 @@ fn activate_minecart(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, powered
 }
 
 /// `Minecart.activateMinecart`: a powered activator ejects the riders and hurts the cart.
-fn activate_rideable(world: &mut dyn BlockWorld, id: i32, activator_live: bool) {
-    if !activator_live {
+fn activate_rideable(world: &mut dyn BlockWorld, id: i32, powered: bool) {
+    if !powered {
         return;
     }
-    // The riders leave before the hurt wobble is looked at. Only a cart whose wobble
-    // is not already running is hurt: the sign flips, the wobble time and the damage
-    // are set, and only then is the cart marked so the tracker sends the new values.
     eject_passengers(world, id);
-    if let Some(entity) = world.context().entities.get_mut(id)
-        && let EntityKind::Vehicle(vehicle) = &mut entity.kind
-        && vehicle.hurt_time == 0
-    {
-        let sign_before_flip = vehicle.hurt_dir;
-        vehicle.hurt_dir = -sign_before_flip;
-        vehicle.hurt_time = 10;
-        vehicle.damage = 50.0;
-        entity.base.sync_velocity = true;
-        entity.base.needs_sync = true;
+    if hurt_time(world, id) == 0 {
+        let dir = hurt_dir(world, id);
+        set_hurt_dir(world, id, -dir);
+        set_hurt_time(world, id, 10);
+        set_damage(world, id, 50.0);
+        // `markHurt`: the tracker sends the motion and the synched hurt values.
+        if let Some(entity) = world.context().entities.get_mut(id) {
+            entity.base.sync_velocity = true;
+            entity.base.needs_sync = true;
+        }
     }
 }
 
@@ -1101,6 +1098,44 @@ fn is_rideable(world: &dyn BlockWorld, id: i32) -> bool {
 
 fn is_furnace(world: &dyn BlockWorld, id: i32) -> bool {
     matches!(kind_of(world, id), Some(MinecartKind::Furnace))
+}
+
+fn hurt_time(world: &dyn BlockWorld, id: i32) -> i32 {
+    match &world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Vehicle(vehicle)) => vehicle.hurt_time,
+        _ => 0,
+    }
+}
+
+fn set_hurt_time(world: &mut dyn BlockWorld, id: i32, time: i32) {
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Vehicle(vehicle) = &mut entity.kind
+    {
+        vehicle.hurt_time = time;
+    }
+}
+
+fn hurt_dir(world: &dyn BlockWorld, id: i32) -> i32 {
+    match &world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Vehicle(vehicle)) => vehicle.hurt_dir,
+        _ => 1,
+    }
+}
+
+fn set_hurt_dir(world: &mut dyn BlockWorld, id: i32, dir: i32) {
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Vehicle(vehicle) = &mut entity.kind
+    {
+        vehicle.hurt_dir = dir;
+    }
+}
+
+fn set_damage(world: &mut dyn BlockWorld, id: i32, damage: f32) {
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Vehicle(vehicle) = &mut entity.kind
+    {
+        vehicle.damage = damage;
+    }
 }
 
 fn is_minecart(world: &dyn BlockWorld, id: i32) -> bool {
