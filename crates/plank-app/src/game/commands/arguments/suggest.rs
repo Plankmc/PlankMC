@@ -5,14 +5,16 @@ use plank_brigadier::{StringReader, SuggestionsBuilder};
 
 /// Whether `pattern` matches `input` at its start or right after one of `.`, `_`, `/`
 /// (`SharedSuggestionProvider.matchesSubStr`).
-pub fn matches_sub_str(pattern: &str, input: &str) -> bool {
-    let mut index = 0;
+pub fn matches_sub_str(fragment: &str, text: &str) -> bool {
+    // Check the fragment against the rest of the text at each segment start
+    // (the beginning, and just after each separator) before moving on.
+    let mut rest = text;
     loop {
-        if input[index..].starts_with(pattern) {
+        if rest.starts_with(fragment) {
             return true;
         }
-        match input[index..].find(['.', '_', '/']) {
-            Some(offset) => index += offset + 1,
+        match rest.find(['.', '_', '/']) {
+            Some(separator) => rest = &rest[separator + 1..],
             None => return false,
         }
     }
