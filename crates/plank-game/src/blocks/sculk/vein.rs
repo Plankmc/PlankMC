@@ -321,28 +321,32 @@ fn default_state_can_be_replaced(
 /// `SculkVeinBlock.regrow`: the faces of `faces` that can attach, as a new vein state.
 pub fn regrow(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    replaced_state: u16,
-    faces: super::FaceSet,
+    growth_cell: BlockPos,
+    state_being_replaced: u16,
+    requested_faces: super::FaceSet,
 ) -> bool {
     // Which faces attach is settled first, in the given face order; only then is the
     // regrown state built from them (building it is pure, so settling the tests up
     // front changes nothing observable). When none attach, nothing is placed.
-    let attachable: Vec<Direction> = faces
-        .iter()
-        .filter(|face| tier2_multiface::can_attach_to(world.state(relative(pos, *face)), *face))
-        .collect();
-    if attachable.is_empty() {
+    let mut faces_that_attach: Vec<Direction> = Vec::new();
+    for requested_face in requested_faces.iter() {
+        let neighbour_state = world.state(relative(growth_cell, requested_face));
+        if tier2_multiface::can_attach_to(neighbour_state, requested_face) {
+            faces_that_attach.push(requested_face);
+        }
+    }
+    let at_least_one_attaches = !faces_that_attach.is_empty();
+    if !at_least_one_attaches {
         return false;
     }
-    let mut grown_state = default_vein_state();
-    for face in attachable {
-        grown_state = state::with_bool(grown_state, state::dir_name(face), true);
+    let mut new_vein_state = default_vein_state();
+    for attachable_face in faces_that_attach {
+        new_vein_state = state::with_bool(new_vein_state, state::dir_name(attachable_face), true);
     }
-    if !state::fluid_empty(replaced_state) {
-        grown_state = state::with_bool(grown_state, "waterlogged", true);
+    if !state::fluid_empty(state_being_replaced) {
+        new_vein_state = state::with_bool(new_vein_state, "waterlogged", true);
     }
-    world.set_block_default(pos, grown_state, UpdateFlags::ALL)
+    world.set_block_default(growth_cell, new_vein_state, UpdateFlags::ALL)
 }
 
 /// `SculkVeinBlock.hasSubstrateAccess`: a vein with a face towards a replaceable block.
