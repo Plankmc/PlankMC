@@ -320,6 +320,9 @@ impl GameLoop {
                     });
                 match received {
                     Ok(Inbound::Shutdown) | Err(flume::TryRecvError::Disconnected) => {
+                        if let Some(handle) = &watchdog_handle {
+                            handle.stop();
+                        }
                         self.state.shutdown();
                         return;
                     }
