@@ -519,6 +519,21 @@ mod tests {
     }
 
     #[test]
+    fn children_keep_their_order_when_filled() {
+        let mut registry = CommandRegistry::new();
+        registry.register(literal("one").then(literal("b")).then(literal("a")));
+        registry.register(literal("two"));
+        let packet = commands_packet(registry.dispatcher(), 0);
+        // The fill visits children in tree order, depth first.
+        assert_eq!(root_children(&packet), ["one", "two"]);
+        let (one_id, _) = child(&packet, 0, "one");
+        assert_eq!(
+            names(&packet, &packet.nodes[one_id as usize].children),
+            ["b", "a"]
+        );
+    }
+
+    #[test]
     fn structurally_equal_nodes_share_an_id() {
         let mut registry = CommandRegistry::new();
         // Two command-less subtrees with the same shape under different parents.

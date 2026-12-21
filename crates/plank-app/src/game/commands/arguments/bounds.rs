@@ -332,6 +332,63 @@ mod tests {
         }
     }
 
+    fn panicking_convert(_text: &str) -> Option<i32> {
+        panic!("the converter must not run on empty text")
+    }
+
+    #[test]
+    fn read_number_scans_and_stops() {
+        use plank_brigadier::built_in;
+        // Empty scanned text yields no value and never calls the converter.
+        let mut reader = StringReader::new("..5");
+        assert_eq!(
+            read_number(&mut reader, panicking_convert, built_in::reader_invalid_int).unwrap(),
+            None
+        );
+        assert_eq!(reader.cursor(), 0);
+        let mut reader = StringReader::new(" 5");
+        assert_eq!(
+            read_number(&mut reader, panicking_convert, built_in::reader_invalid_int).unwrap(),
+            None
+        );
+        assert_eq!(reader.cursor(), 0);
+        // The scan stops at the first disallowed character.
+        let mut reader = StringReader::new("12x");
+        assert_eq!(
+            read_number(
+                &mut reader,
+                |text| text.parse::<i32>().ok(),
+                built_in::reader_invalid_int
+            )
+            .unwrap(),
+            Some(12)
+        );
+        assert_eq!(reader.cursor(), 2);
+        // A dot followed by a dot is the range separator, not a number part.
+        let mut reader = StringReader::new("1..5");
+        assert_eq!(
+            read_number(
+                &mut reader,
+                |text| text.parse::<i32>().ok(),
+                built_in::reader_invalid_int
+            )
+            .unwrap(),
+            Some(1)
+        );
+        assert_eq!(reader.cursor(), 1);
+        // The invalid error carries the reader context after the scan.
+        let mut reader = StringReader::new("-x");
+        let error = read_number(
+            &mut reader,
+            |text| text.parse::<i32>().ok(),
+            built_in::reader_invalid_int,
+        )
+        .unwrap_err();
+        assert_eq!(error.error_type().translation_key(), "parsing.int.invalid");
+        assert_eq!(error.cursor(), Some(1));
+        assert_eq!(reader.cursor(), 1);
+    }
+
     #[test]
     fn wire_names() {
         let wire = ArgumentType::<CommandSource>::wire(&IntRangeArgument).unwrap();

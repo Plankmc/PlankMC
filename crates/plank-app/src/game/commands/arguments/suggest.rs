@@ -175,6 +175,14 @@ mod tests {
         assert!(matches_sub_str("st", "mossy_stone"));
         assert!(matches_sub_str("b", "a.b"));
         assert!(!matches_sub_str("c", "abc"));
+        // Segment starts are visited in order: after every separator kind, and
+        // the pattern may itself span a separator when checked at a start.
+        assert!(matches_sub_str("c", "a/b_c"));
+        assert!(matches_sub_str("a", ".a"));
+        assert!(matches_sub_str("b.c", "a.b.c"));
+        assert!(!matches_sub_str("a.", "ba."));
+        assert!(matches_sub_str("", ""));
+        assert!(!matches_sub_str("x", ""));
     }
 
     #[test]
