@@ -26,6 +26,8 @@ mod dimension;
 mod end;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
+/// The `set_jigsaw_block` packet (jigsaw blocks).
+mod jigsaw_blocks;
 /// The nether and the end beside the overworld (M12).
 pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).
@@ -150,6 +152,30 @@ impl ChunkGenerator for TestGenerator {
 
     fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
         plank_worldgen::jar_template_size(id)
+    }
+
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut plank_ports::LevelRandomState,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        // A noise generator (its environment carries the dimension's height bounds,
+        // unlike a flat level's command environment).
+        static GENERATOR: std::sync::OnceLock<plank_worldgen::pipeline::NoiseChunkGenerator> =
+            std::sync::OnceLock::new();
+        let generator = GENERATOR.get_or_init(|| {
+            plank_worldgen::pipeline::NoiseChunkGenerator::new(
+                0,
+                plank_worldgen::pipeline::GeneratorSpec::overworld().expect("overworld spec"),
+            )
+            .expect("the overworld generator")
+        });
+        generator.generate_jigsaw_block(pool, target, levels, pos, keep_jigsaws, random, level)
     }
 }
 

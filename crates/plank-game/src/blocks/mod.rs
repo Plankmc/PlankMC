@@ -41,6 +41,7 @@ pub mod flower_pot;
 pub mod golem_pattern;
 pub mod golem_statue;
 pub mod infested;
+pub mod jigsaw_block;
 pub mod lightning_rod;
 pub mod projectile_hit;
 pub mod reactor;

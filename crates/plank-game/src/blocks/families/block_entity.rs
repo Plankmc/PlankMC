@@ -148,6 +148,9 @@ pub fn default_fields(kind: u32) -> Compound {
                 crate::blocks::structure_block::Mode::Load,
             );
         }
+        "minecraft:jigsaw" => {
+            c = crate::blocks::jigsaw_block::Fields::fresh_fields();
+        }
         "minecraft:sculk_sensor"
         | "minecraft:calibrated_sculk_sensor"
         | "minecraft:sculk_shrieker"

@@ -121,7 +121,10 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   and comparator signal, gated by the `command_blocks_work` rule at gamemaster level;
   opening one sends its saved fields for the client editor, the editor packets save its
   mode, conditional, automatic, command and track switch, and the command block
-  minecart runs on activator rails and takes the same editor packet); structure blocks save, load, scan and trigger by redstone behind their screen packet; data packs are not
+  minecart runs on activator rails and takes the same editor packet); structure blocks save, load, scan
+  and trigger by redstone behind their screen packet; jigsaw blocks save every field,
+  take their screen's edit and generate packets, and grow a structure from the block
+  like vanilla; data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
   arguments are relayed unsigned.
 - Ignored serverbound play packets: the gamemaster block editors (jigsaw,

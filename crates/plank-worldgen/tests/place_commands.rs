@@ -3,14 +3,14 @@
 //! [`MemoryWorld`] with empty chunk snapshots).
 
 #![allow(missing_docs)]
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 use plank_data::dimension::dimension_type;
 use plank_game::loot::random::{LegacyRandom, RandomSource};
 use plank_game::world::BlockWorld;
 use plank_game::world::memory::MemoryWorld;
 use plank_nbt::Compound;
-use plank_ports::{ChunkGenerator, PlaceLevel, PlaceOutcome};
+use plank_ports::{ChunkGenerator, LevelRandomState, PlaceLevel, PlaceOutcome};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::Chunk;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
@@ -22,6 +22,7 @@ struct TestPlace {
     entities: Vec<Compound>,
     random: LegacyRandom,
     writes: usize,
+    flat_chunks: bool,
 }
 
 impl TestPlace {
@@ -31,6 +32,7 @@ impl TestPlace {
             entities: Vec::new(),
             random: LegacyRandom::new(0),
             writes: 0,
+            flat_chunks: false,
         }
     }
 
@@ -55,6 +57,11 @@ impl TestPlace {
 impl PlaceLevel for TestPlace {
     fn chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
         let dimension = dimension_type("minecraft:overworld")?;
+        if self.flat_chunks {
+            use plank_ports::ChunkGenerator as _;
+            let flat = plank_worldgen::FlatGenerator::classic();
+            return Some(flat.generate(pos, dimension));
+        }
         Some(Chunk::empty(pos, dimension, 0))
     }
 
@@ -101,6 +108,22 @@ impl PlaceLevel for TestPlace {
     fn next_random(&mut self) -> i64 {
         self.random.next_long()
     }
+
+    fn level_random_state(&mut self) -> LevelRandomState {
+        LevelRandomState {
+            state: self.random.state(),
+            float_double: self.random.float_double(),
+        }
+    }
+
+    fn set_level_random_state(&mut self, state: LevelRandomState) {
+        let random = LegacyRandom::from_state(state.state);
+        self.random = if state.float_double {
+            random.with_float_double()
+        } else {
+            random
+        };
+    }
 }
 
 fn generator() -> NoiseChunkGenerator {
@@ -141,6 +164,296 @@ fn places_a_jigsaw_structure() {
     );
     assert_eq!(placed, PlaceOutcome::Placed);
     assert!(level.writes > 100, "{} writes", level.writes);
+}
+
+/// A level random state as the application hands it over (the live stream, seeded).
+fn random_state(seed: i64) -> LevelRandomState {
+    LevelRandomState {
+        state: LegacyRandom::new(seed).state(),
+        float_double: false,
+    }
+}
+
+/// The number of jigsaw blocks around `center` within `radius`.
+fn jigsaw_count(level: &TestPlace, center: BlockPos, radius: i32) -> usize {
+    let mut found = 0;
+    for x in -radius..=radius {
+        for y in -radius..=radius {
+            for z in -radius..=radius {
+                let pos = BlockPos::new(center.x + x, center.y + y, center.z + z);
+                let state = level.world.state(pos);
+                if plank_data::blocks::block_of_state(state)
+                    .is_some_and(|b| b.name == "minecraft:jigsaw")
+                {
+                    found += 1;
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn jigsaw_block_generation_anchors_and_keeps() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let generator = generator();
+    let pos = BlockPos::new(0, 64, 0);
+
+    // The pool is missing: nothing is generated (Paper returns without placing).
+    let mut level = TestPlace::new();
+    let mut random = random_state(7);
+    let outcome = generator.generate_jigsaw_block(
+        "minecraft:no_such_pool",
+        "minecraft:bottom",
+        3,
+        pos,
+        false,
+        &mut random,
+        &mut level,
+    );
+    assert_eq!(outcome, PlaceOutcome::Failed);
+    assert_eq!(level.writes, 0);
+
+    // The anchor jigsaw is not in the centre element: nothing is generated.
+    let mut level = TestPlace::new();
+    let mut random = random_state(7);
+    let outcome = generator.generate_jigsaw_block(
+        "minecraft:village/plains/town_centers",
+        "minecraft:no_such_jigsaw",
+        3,
+        pos,
+        false,
+        &mut random,
+        &mut level,
+    );
+    assert_eq!(outcome, PlaceOutcome::Failed);
+    assert_eq!(level.writes, 0);
+
+    // Levels 0 and below place nothing (vanilla's stub adds its pieces only inside the
+    // depth guard) but still succeed: the layout draws come from the positional random,
+    // so the handed-over live stream is untouched.
+    let mut level_a = TestPlace::new();
+    let mut random_a = random_state(7);
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            0,
+            pos,
+            false,
+            &mut random_a,
+            &mut level_a,
+        ),
+        PlaceOutcome::Placed
+    );
+    let mut level_b = TestPlace::new();
+    let mut random_b = random_state(7);
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            -3,
+            pos,
+            false,
+            &mut random_b,
+            &mut level_b,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert_eq!(level_a.writes, 0);
+    assert_eq!(level_b.writes, 0);
+    assert_eq!(random_a, random_state(7));
+    assert_eq!(random_b, random_state(7));
+
+    // Keep-jigsaws off: every template jigsaw became its final state.
+    let mut level = TestPlace::new();
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut random_state(7),
+            &mut level,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert_eq!(jigsaw_count(&level, pos, 24), 0);
+    assert!(level.filled(pos, 24) > 100);
+
+    // Keep-jigsaws on: the same stream places the same pieces with their jigsaw
+    // blocks standing (the writes differ only where a replaced jigsaw's final state
+    // is a structure void, which places nothing).
+    let mut kept = TestPlace::new();
+    let mut kept_random = random_state(7);
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            true,
+            &mut kept_random,
+            &mut kept,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert!(
+        jigsaw_count(&kept, pos, 24) > 0,
+        "kept jigsaws {}",
+        jigsaw_count(&kept, pos, 24)
+    );
+    let mut dropped_random = random_state(7);
+    let mut dropped = TestPlace::new();
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut dropped_random,
+            &mut dropped,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert_eq!(kept_random, dropped_random);
+}
+
+#[test]
+fn generate_reaches_the_bottom_layer() {
+    // A generated piece reaching the world bottom stands whole there (vanilla places
+    // generateJigsaw pieces with an infinite box, not the generation writable area,
+    // which starts a block above the bottom).
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let pos = BlockPos::new(0, -60, -1);
+    let count_bottom = |level: &TestPlace| {
+        let mut found = 0;
+        for x in -70..=70 {
+            for z in -70..=70 {
+                let state = level.world.state(BlockPos::new(x, -64, z));
+                if plank_data::blocks::block_of_state(state)
+                    .is_some_and(|b| b.name == "minecraft:cobblestone")
+                {
+                    found += 1;
+                }
+            }
+        }
+        found
+    };
+    let noise = plank_worldgen::FlatGenerator::from_settings(
+        &plank_ports::FlatSettings::classic(),
+        dimension_type("minecraft:overworld").expect("the overworld dimension"),
+        1_234_567_890,
+    )
+    .expect("the flat generator")
+    .0;
+    let mut level = TestPlace::new();
+    level.flat_chunks = true;
+    assert_eq!(
+        noise.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut random_state(424_242),
+            &mut level,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert!(
+        count_bottom(&level) > 0,
+        "the generation dropped the bottom layer"
+    );
+}
+
+#[test]
+fn place_jigsaw_draws_from_the_live_stream() {
+    // `/place jigsaw` is vanilla's `generateJigsaw` with keep-jigsaws off: its
+    // placement draws come from the level random as it stands (no reseeded stream),
+    // so from the same stream state it ends in the same state with the same blocks
+    // as a jigsaw block's generate button.
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let generator = generator();
+    let pos = BlockPos::new(0, 64, 0);
+
+    let mut via_command = TestPlace::new();
+    via_command.random = LegacyRandom::new(424_242);
+    assert_eq!(
+        generator.place_jigsaw_at(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            &mut via_command,
+        ),
+        PlaceOutcome::Placed
+    );
+
+    let mut via_block = TestPlace::new();
+    let mut state = random_state(424_242);
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut state,
+            &mut via_block,
+        ),
+        PlaceOutcome::Placed
+    );
+
+    assert_eq!(via_command.random.state(), state.state);
+    assert!(!state.float_double);
+    for x in -40..=40 {
+        for y in 40..=90 {
+            for z in -40..=40 {
+                let at = BlockPos::new(x, y, z);
+                assert_eq!(
+                    via_command.world.state(at),
+                    via_block.world.state(at),
+                    "block differs at {at}"
+                );
+            }
+        }
+    }
+
+    // A second command generation continues the same stream (no reseed): it ends
+    // where the block path ends from the first run's state.
+    let after_first = via_command.random.state();
+    assert_ne!(after_first, random_state(424_242).state);
+    assert_eq!(
+        generator.place_jigsaw_at(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            &mut via_command,
+        ),
+        PlaceOutcome::Placed
+    );
+    let mut via_block = TestPlace::new();
+    let mut state2 = LevelRandomState {
+        state: after_first,
+        float_double: false,
+    };
+    assert_eq!(
+        generator.generate_jigsaw_block(
+            "minecraft:village/plains/town_centers",
+            "minecraft:bottom",
+            3,
+            pos,
+            false,
+            &mut state2,
+            &mut via_block,
+        ),
+        PlaceOutcome::Placed
+    );
+    assert_eq!(via_command.random.state(), state2.state);
 }
 
 #[test]
@@ -219,6 +532,14 @@ impl PlaceLevel for Flooded {
 
     fn next_random(&mut self) -> i64 {
         self.inner.next_random()
+    }
+
+    fn level_random_state(&mut self) -> LevelRandomState {
+        self.inner.level_random_state()
+    }
+
+    fn set_level_random_state(&mut self, state: LevelRandomState) {
+        self.inner.set_level_random_state(state);
     }
 }
 

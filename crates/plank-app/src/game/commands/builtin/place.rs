@@ -28,7 +28,7 @@ use plank_game::world::features::FeatureRandom;
 use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
 use plank_nbt::{Compound, Tag};
-use plank_ports::{PlaceLevel, PlaceOutcome};
+use plank_ports::{LevelRandomState, PlaceLevel, PlaceOutcome};
 use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, ChunkPos, Identifier, TextComponent, Vec3};
 use plank_world::Chunk;
@@ -491,6 +491,22 @@ impl PlaceLevel for CommandLevel<'_> {
 
     fn next_random(&mut self) -> i64 {
         self.random.next_long()
+    }
+
+    fn level_random_state(&mut self) -> LevelRandomState {
+        LevelRandomState {
+            state: self.random.state(),
+            float_double: self.random.float_double(),
+        }
+    }
+
+    fn set_level_random_state(&mut self, state: LevelRandomState) {
+        let random = plank_game::loot::random::LegacyRandom::from_state(state.state);
+        self.random = if state.float_double {
+            random.with_float_double()
+        } else {
+            random
+        };
     }
 }
 

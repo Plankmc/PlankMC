@@ -481,6 +481,29 @@ pub trait ChunkGenerator: Send + Sync {
         PlaceOutcome::Failed
     }
 
+    /// A jigsaw block's generate button (`JigsawBlockEntity.generate`): generates from
+    /// `pool` toward `target` at `pos` (the block in front of the jigsaw), drawing from
+    /// the live level random handed over in `random` (and handed back advanced), with
+    /// `keep_jigsaws` as the packet asked. False when nothing was generated (an unknown
+    /// pool, an empty centre, or no anchor jigsaw). The default knows no template pools.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's JigsawBlockEntity.generate"
+    )]
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let _ = (pool, target, levels, pos, keep_jigsaws, random, level);
+        PlaceOutcome::Failed
+    }
+
     /// `/place template`: places the structure template `template` at `pos`, with
     /// `rotation` (0 none, 1 clockwise 90, 2 180, 3 counterclockwise 90), `mirror` (0 none,
     /// 1 left-right, 2 front-back), `integrity`, `seed` and `strict` shape updates. False
@@ -573,6 +596,22 @@ pub trait PlaceLevel {
     fn seed(&self) -> i64;
     /// The level random's next long (the decoration draws).
     fn next_random(&mut self) -> i64;
+    /// The live level random's state, for a generation that draws from it as it stands
+    /// (a jigsaw generation's placement, like vanilla's `generateJigsaw`).
+    fn level_random_state(&mut self) -> LevelRandomState;
+    /// Stores the level random back advanced (see [`PlaceLevel::level_random_state`]).
+    fn set_level_random_state(&mut self, state: LevelRandomState);
+}
+
+/// The live level random's state (the legacy generator's 48-bit state and its
+/// float-double switch), handed to a generation that draws from it as it stands and
+/// taken back advanced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelRandomState {
+    /// The generator's 48-bit state.
+    pub state: u64,
+    /// Whether `nextDouble` uses the float product.
+    pub float_double: bool,
 }
 
 /// A seeded generation-region random: the algorithm the noise settings select and its state.

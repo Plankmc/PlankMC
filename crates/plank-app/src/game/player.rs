@@ -1431,6 +1431,8 @@ impl Player {
             | S::BlockEntityTagQuery(_)
             | S::EntityTagQuery(_)
             | S::SetGameRule(_)
+            | S::JigsawGenerate(_)
+            | S::SetJigsawBlock(_)
             | S::SetStructureBlock(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
