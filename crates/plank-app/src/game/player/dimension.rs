@@ -266,8 +266,9 @@ impl ServerState {
                     });
                 }
                 // `isChangingDimension` until the client confirms the teleport (M12 Q3).
+                // The load timer is not restarted here: officially it restarts only on
+                // respawn, so a travelling player keeps the loaded state it had.
                 player.movement.changing_level = true;
-                player.movement.restart_load_timer_after_respawn();
                 player.send(&Respawn {
                     spawn,
                     data_to_keep: KEEP_ALL_DATA,
