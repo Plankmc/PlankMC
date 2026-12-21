@@ -84,14 +84,18 @@ impl NodeEvaluator for AmphibiousNodeEvaluator {
         mob: &mut PathMob,
         arena: &mut NodeArena,
     ) {
-        self.walk.flags = self.flags;
+        self.walk.flags = self.flags();
         self.walk.prepare(cx, mob, arena);
-        let m = &mut mob.malus.0;
-        m[PathType::Water as usize] = 0.0;
-        self.old_walkable = m[PathType::Walkable as usize];
-        m[PathType::Walkable as usize] = 6.0;
-        self.old_water_border = m[PathType::WaterBorder as usize];
-        m[PathType::WaterBorder as usize] = 4.0;
+        // Water is zeroed for good; the other two costs are saved and
+        // replaced in turn, walkable ground first and the water border
+        // second, so `done` can put each of them back.
+        mob.malus.set(PathType::Water, 0.0);
+        let mut save_and_replace = |ty: PathType, replacement: f32, saved: &mut f32| {
+            *saved = mob.malus.get(ty);
+            mob.malus.set(ty, replacement);
+        };
+        save_and_replace(PathType::Walkable, 6.0, &mut self.old_walkable);
+        save_and_replace(PathType::WaterBorder, 4.0, &mut self.old_water_border);
     }
 
     fn done(&mut self, mob: &mut PathMob) {
