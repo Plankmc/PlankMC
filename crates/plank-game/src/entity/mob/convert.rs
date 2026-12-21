@@ -6,7 +6,9 @@
 //! position, rotation, motion, equipment with its drop chances, fall distance, gliding flag,
 //! hurt time, body yaw, ground flag, absorption, baby flag,
 //! `CanPickUpLoot`, handedness, `NoAI`, persistence, custom name, invulnerability, silence,
-//! gravity, portal cooldown, tags and a zombie's door breaking. The conversion's own step
+//! gravity, portal cooldown, tags and a zombie's door breaking; once it joined the level,
+//! its leash, the old mob's first rider and the old vehicle re-attach to it
+//! ([`transfer_links`]). The conversion's own step
 //! follows: a zombie target runs `handleAttributes` (from `E`, as a conversion: no heal), then
 //! the conversion's level event (1040 zombie to drowned, 1041 husk to zombie, 1048 skeleton to
 //! stray) unless the new mob is silent. Then Paper's `entity.transform` hook (a cancel keeps
@@ -39,7 +41,8 @@ use plank_items::components::equippable::EquipmentSlot;
 use super::species::{ConversionTracker, Species};
 use super::{MobCtx, spawn};
 use crate::entity::data::{DataValue, index};
-use crate::entity::{Entity, EntityKind, RemovalReason};
+use crate::entity::leash::Holder;
+use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason};
 use crate::hooks::{Decision, EntityTransform, Observed, SpawnReason, TransformReason};
 use crate::world::events::WorldEvent;
 
@@ -217,6 +220,7 @@ pub fn convert_to_gated(
     let effects: Vec<_> = cx.mob().living.effects.iter().cloned().collect();
     let added = spawn::add_mob(cx.world, converted, spawn_reason(reason));
     if let Some(id) = added {
+        transfer_links(cx, from, id);
         super::living::with_living(cx.world, id, |state, ctx| {
             for effect in effects {
                 crate::living::effects::add_effect(state, ctx, effect);
@@ -230,6 +234,99 @@ pub fn convert_to_gated(
     }
     super::remove_mob(cx.world, from, RemovalReason::Discarded);
     added
+}
+
+/// `ConversionType.SINGLE.convert`'s links, once the new mob joined the level: the leash
+/// re-attaches to it, the old mob's first rider moves onto it (the new mob's own riders
+/// are discarded first and the rider's boarding cooldown is cleared, as the conversion
+/// does), and the new mob remounts the old vehicle without mount events. A rider that
+/// cannot board stays dismounted, as `startRiding` failing leaves it.
+fn transfer_links(cx: &mut MobCtx<'_>, from: i32, to: i32) {
+    transfer_leash(cx.world, from, to);
+    let first_rider = cx
+        .world
+        .context_ref()
+        .entities
+        .get(from)
+        .and_then(|entity| entity.base.passenger_ids.first().copied());
+    if let Some(rider) = first_rider {
+        let own_riders: Vec<i32> = cx
+            .world
+            .context_ref()
+            .entities
+            .get(to)
+            .map_or_else(Vec::new, |entity| entity.base.passenger_ids.clone());
+        for own in own_riders {
+            if own != rider && cx.world.context_ref().entities.get(own).is_some() {
+                super::remove_mob(cx.world, own, RemovalReason::Discarded);
+            }
+        }
+        if cx.players.living(rider).is_some() {
+            crate::entity::mount::dismount_player(cx.world, cx.players, rider);
+            crate::entity::mount::mount_player(cx.world, cx.players, rider, to);
+        } else {
+            crate::entity::mount::dismount(cx.world, rider);
+            if let Some(entity) = cx.world.context().entities.get_mut(rider) {
+                entity.base.boarding_cooldown = 0;
+            }
+            crate::entity::mount::mount(cx.world, rider, to);
+        }
+    }
+    let vehicle = cx
+        .world
+        .context_ref()
+        .entities
+        .get(from)
+        .and_then(|entity| entity.base.vehicle);
+    if let Some(vehicle) = vehicle {
+        crate::entity::mount::dismount(cx.world, from);
+        crate::entity::mount::mount_without_events(cx.world, to, vehicle);
+    }
+}
+
+/// `SINGLE.convert`'s leash: `to.setLeashedTo(from.getLeashHolder(), true)` when the
+/// holder resolves in the level; an unresolved saved holder does not transfer.
+fn transfer_leash(world: &mut dyn crate::world::BlockWorld, from: i32, to: i32) {
+    let Some(holder) =
+        world
+            .context_ref()
+            .entities
+            .get(from)
+            .and_then(|entity| match &entity.kind {
+                EntityKind::Mob(mob) => mob
+                    .mob
+                    .leash
+                    .as_ref()
+                    .and_then(crate::entity::leash::LeashData::holder),
+                _ => None,
+            })
+    else {
+        return;
+    };
+    let holder_ref = match holder {
+        Holder::Entity(uuid) => {
+            if let Some(id) = world
+                .context_ref()
+                .entities
+                .iter()
+                .find(|entity| entity.base.uuid == uuid && entity.base.is_alive())
+                .map(|entity| entity.base.id)
+            {
+                EntityRef::Stored(id)
+            } else if let Some(facts) = world.players().iter().find(|facts| facts.uuid == uuid) {
+                EntityRef::Player(facts.entity_id)
+            } else {
+                return;
+            }
+        }
+        Holder::Knot(pos) => {
+            let Some(knot) = super::leash::find_knot(world.as_dyn(), pos) else {
+                return;
+            };
+            EntityRef::Stored(knot)
+        }
+    };
+    super::leash::set_leashed_to(world, to, holder_ref);
 }
 
 /// `ConversionType.SINGLE.convert` and `convertCommon`: what the new mob takes over from the

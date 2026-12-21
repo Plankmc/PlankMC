@@ -1083,6 +1083,17 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
     if matches!(decision, Decision::Cancel) {
         return;
     }
+    // `SPLIT_ON_DEATH.convert`: the first rider is detached and the lead drops (a
+    // player rider cannot be detached here, this path has no player port).
+    if let Some(rider) = parent.passenger_ids.first().copied() {
+        crate::entity::mount::dismount(world, rider);
+    }
+    crate::entity::mob::leash::drop_leash(
+        world,
+        id,
+        true,
+        crate::hooks::UnleashReason::LeashedGone,
+    );
     for child in children {
         spawn::add_mob(world, child, SpawnReason::SlimeSplit);
     }
@@ -1101,6 +1112,8 @@ fn convert_common(parent: &crate::entity::EntityBase, from: &Mob, child: &mut En
     }
     to.mob.left_handed = from.mob.left_handed;
     to.mob.no_ai = from.mob.no_ai;
+    // Paper's `SPLIT_ON_DEATH` addition: the child's awareness follows the parent's.
+    to.mob.aware = from.mob.aware;
     to.mob.persistence_required |= from.mob.persistence_required;
     let base = &mut child.base;
     base.custom_name.clone_from(&parent.custom_name);

@@ -55,16 +55,29 @@ pub const BOARDING_COOLDOWN: i32 = 60;
 /// Mounts the stored `passenger` on the stored `vehicle` (see the module documentation).
 /// Whether it now rides.
 pub fn mount(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
-    mount_impl(world, passenger, vehicle, false)
+    mount_impl(world, passenger, vehicle, false, true)
 }
 
 /// `startRiding(vehicle, force = true, events = true)` of `/ride`: the passenger
 /// capacity (`canAddPassenger`) is not asked.
 pub fn mount_force(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
-    mount_impl(world, passenger, vehicle, true)
+    mount_impl(world, passenger, vehicle, true, true)
 }
 
-fn mount_impl(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32, force: bool) -> bool {
+/// `startRiding(vehicle, force = false, events = false)`: the capacity and boarding
+/// rules without Paper's mount events or the mount game event (a conversion remounts
+/// its replacement on the old vehicle this way).
+pub fn mount_without_events(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32) -> bool {
+    mount_impl(world, passenger, vehicle, false, false)
+}
+
+fn mount_impl(
+    world: &mut dyn BlockWorld,
+    passenger: i32,
+    vehicle: i32,
+    force: bool,
+    events: bool,
+) -> bool {
     if passenger == vehicle {
         return false;
     }
@@ -95,7 +108,7 @@ fn mount_impl(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32, force: b
         return false;
     }
     // Paper: `VehicleEnterEvent` then `EntityMountEvent`, each able to cancel the mount.
-    if !mount_allowed(world.as_dyn(), passenger, vehicle) {
+    if events && !mount_allowed(world.as_dyn(), passenger, vehicle) {
         return false;
     }
     let vehicle_pos = ridden.base.pos;
@@ -110,11 +123,13 @@ fn mount_impl(world: &mut dyn BlockWorld, passenger: i32, vehicle: i32, force: b
         ridden.base.passenger_ids.push(passenger);
     }
     // `level.gameEvent(this, ENTITY_MOUNT, this.vehicle.position)` of the rider.
-    world.post_game_event(
-        GameEvent::ENTITY_MOUNT,
-        vehicle_pos,
-        &GameEventContext::of(EntityRef::Stored(passenger)),
-    );
+    if events {
+        world.post_game_event(
+            GameEvent::ENTITY_MOUNT,
+            vehicle_pos,
+            &GameEventContext::of(EntityRef::Stored(passenger)),
+        );
+    }
     true
 }
 
