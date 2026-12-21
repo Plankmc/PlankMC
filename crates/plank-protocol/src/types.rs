@@ -1581,6 +1581,13 @@ mod tests {
     }
 
     #[test]
+    fn lp_vec3_zero_byte_consumes_one_byte() {
+        let mut input: &[u8] = &[0, 9, 9];
+        assert_eq!(LpVec3::decode(&mut input).unwrap(), LpVec3::ZERO);
+        assert_eq!(input, [9, 9]);
+    }
+
+    #[test]
     fn block_hit_result_layout() {
         let hit = BlockHitResult {
             pos: BlockPos::new(0, 0, 0),

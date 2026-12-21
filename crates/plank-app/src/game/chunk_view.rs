@@ -283,6 +283,43 @@ mod tests {
     }
 
     #[test]
+    fn batch_receipt_saturates_falls_back_clamps_and_resets_quota() {
+        let mut tracker = ChunkTracker::new(view(2));
+        // No batch is in flight: the count stays at zero, a NaN rate falls back to the
+        // minimum, the quota resets and the in-flight limit becomes ten.
+        tracker.on_batch_received(f32::NAN);
+        assert_eq!(tracker.unacknowledged_batches, 0);
+        assert_eq!(
+            tracker.desired_chunks_per_tick,
+            ChunkTracker::MIN_CHUNKS_PER_TICK
+        );
+        assert_eq!(tracker.batch_quota, 1.0);
+        assert_eq!(tracker.max_unacknowledged_batches, 10);
+        // With batches in flight the quota is kept; rates clamp at both ends.
+        tracker.unacknowledged_batches = 3;
+        tracker.batch_quota = 5.0;
+        tracker.on_batch_received(f32::INFINITY);
+        assert_eq!(tracker.unacknowledged_batches, 2);
+        assert_eq!(
+            tracker.desired_chunks_per_tick,
+            ChunkTracker::MAX_CHUNKS_PER_TICK
+        );
+        assert_eq!(tracker.batch_quota, 5.0);
+        tracker.on_batch_received(-4.0);
+        assert_eq!(tracker.unacknowledged_batches, 1);
+        assert_eq!(
+            tracker.desired_chunks_per_tick,
+            ChunkTracker::MIN_CHUNKS_PER_TICK
+        );
+        assert_eq!(tracker.batch_quota, 5.0);
+        // The last acknowledgement resets the quota again.
+        tracker.on_batch_received(25.0);
+        assert_eq!(tracker.unacknowledged_batches, 0);
+        assert_eq!(tracker.desired_chunks_per_tick, 25.0);
+        assert_eq!(tracker.batch_quota, 1.0);
+    }
+
+    #[test]
     fn only_sendable_chunks_are_sent() {
         let mut tracker = ChunkTracker::new(view(10));
         // Only a 3×3 block far from the center is ready: it is sent even though closer chunks
