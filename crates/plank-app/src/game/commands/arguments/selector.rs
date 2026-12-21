@@ -357,6 +357,14 @@ fn entity_box(entity: &EntityTargetView) -> Aabb {
     }
 }
 
+/// A value of a level's entity lookup during a selector scan, borrowed: only a match is
+/// cloned.
+#[derive(Debug, Clone, Copy)]
+enum Found<'a> {
+    Player(&'a PlayerView),
+    Entity(&'a EntityTargetView),
+}
+
 /// A parsed entity selector (vanilla's `EntitySelector`).
 #[allow(clippy::struct_excessive_bools, reason = "vanilla's selector flags")]
 #[derive(Debug, Clone, PartialEq)]
@@ -753,36 +761,40 @@ impl EntitySelector {
         for level in levels {
             // The level's entity lookup order (`EntityLookup`'s insertion order, which
             // entity ids follow): players are entities of it too, so both kinds interleave
-            // by entity id instead of players being scanned first.
-            let mut in_level: Vec<(i32, SelectorTarget)> = Vec::new();
+            // by entity id instead of players being scanned first. Only a match is cloned.
+            let mut in_level: Vec<(i32, Found<'_>)> = Vec::new();
             if wants(PLAYER_TYPE) {
                 in_level.extend(
                     all_players
                         .iter()
                         .filter(|player| player.level == level)
-                        .map(|player| (player.entity_id, SelectorTarget::Player(player.clone()))),
+                        .map(|player| (player.entity_id, Found::Player(player))),
                 );
             }
             in_level.extend(
                 entities
                     .iter()
                     .filter(|entity| entity.level == level)
-                    .map(|entity| (entity.id, SelectorTarget::Entity(entity.clone()))),
+                    .map(|entity| (entity.id, Found::Entity(entity))),
             );
             in_level.sort_by_key(|(id, _)| *id);
-            for (_, target) in in_level {
+            for (_, found) in in_level {
                 if result.len() >= limit {
                     break;
                 }
-                let matched = match &target {
-                    SelectorTarget::Player(player) => self.test(player, origin, aabb.as_ref()),
-                    SelectorTarget::Entity(entity) => {
-                        wants(entity.type_id.as_str())
-                            && self.test_entity(entity, origin, aabb.as_ref())
+                match found {
+                    Found::Player(player) => {
+                        if self.test(player, origin, aabb.as_ref()) {
+                            result.push(SelectorTarget::Player(player.clone()));
+                        }
                     }
-                };
-                if matched {
-                    result.push(target);
+                    Found::Entity(entity) => {
+                        if wants(entity.type_id.as_str())
+                            && self.test_entity(entity, origin, aabb.as_ref())
+                        {
+                            result.push(SelectorTarget::Entity(entity.clone()));
+                        }
+                    }
                 }
             }
         }
