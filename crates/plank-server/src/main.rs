@@ -1,5 +1,6 @@
 //! The `plank` executable.
 
+use std::ffi::OsString;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,21 +8,40 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use clap::Parser;
+use clap::builder::StyledStr;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, Parser};
 use plank_app::ConsoleInput;
 use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
 use plank_server::{LaunchConfig, launch_cancellable, logging};
 use tracing::{error, info};
 
 /// Plank: a Minecraft: Java Edition server written in Rust.
-#[derive(Parser)]
+#[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
     /// Server directory (holds server.properties, logs/ and worlds).
     #[arg(long, default_value = ".")]
     dir: PathBuf,
-    /// Override `server-port`.
-    #[arg(long)]
+    /// World container: the folder level-name is relative to (Paper: --world-dir,
+    /// --universe, --world-container or -W). Defaults to the server directory.
+    #[arg(
+        long = "world-dir",
+        visible_aliases = ["universe", "world-container"],
+        short = 'W',
+        value_name = "DIR"
+    )]
+    world_dir: Option<PathBuf>,
+    /// World name, overriding level-name (Paper: --world, --level-name or -w).
+    #[arg(
+        long = "world",
+        visible_alias = "level-name",
+        short = 'w',
+        value_name = "NAME"
+    )]
+    world: Option<String>,
+    /// Override `server-port` (Paper: --port, --server-port or -p).
+    #[arg(long, short = 'p', visible_alias = "server-port")]
     port: Option<u16>,
     /// Override `[world] game-version` from `plank.toml` (26.3 or 26.4).
     #[arg(long, value_name = "26.3|26.4")]
@@ -34,10 +54,20 @@ struct Args {
     /// Accepted for compatibility with Paper start scripts; Plank never opens a GUI.
     #[arg(long)]
     nogui: bool,
+    /// The vanilla launcher's bare `nogui` argument; any other value is an unknown argument.
+    #[arg(value_name = "nogui", hide = true)]
+    legacy_nogui: Option<String>,
 }
 
+/// The Paper launch options Plank accepts, shown as clap's tip after an unknown option so a
+/// migrated start script can be fixed without reading the help.
+const LAUNCH_OPTIONS_HINT: &str = "Plank accepts Paper's launcher options: \
+     --world-dir/--universe/--world-container/-W <dir> (world container), \
+     --world/--level-name/-w <name> (world name), --port/--server-port/-p <port> and \
+     --nogui (also -nogui); plus --dir, --game-version and --world-copy";
+
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let args = parse_args();
     std::fs::create_dir_all(&args.dir)?;
     let _log_guard = logging::init(&args.dir)?;
 
@@ -48,6 +78,16 @@ fn main() -> Result<()> {
             return Err(e);
         }
     };
+    // Paper's launcher overrides: a relative world container is resolved against the server
+    // directory, as it is against the working directory there.
+    let container = args.world_dir.map(|dir| {
+        if dir.is_absolute() {
+            dir
+        } else {
+            args.dir.join(dir)
+        }
+    });
+    config.set_world_location(container, args.world);
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
     }
@@ -100,6 +140,83 @@ fn main() -> Result<()> {
     server.shutdown();
     info!("Goodbye");
     Ok(())
+}
+
+/// Parses the command line; an argument error is printed with a hint and exits the process.
+fn parse_args() -> Args {
+    match parse_args_from(std::env::args_os()) {
+        Ok(args) => args,
+        Err(error) => error.exit(),
+    }
+}
+
+/// [`parse_args`] without the process exit, for tests. A bare `nogui` (the vanilla launcher's
+/// spelling) is accepted; any other positional is an unknown argument.
+fn parse_args_from(argv: impl IntoIterator<Item = OsString>) -> Result<Args, clap::Error> {
+    let mut args = Args::try_parse_from(normalize_args(argv)).map_err(with_hint)?;
+    match args.legacy_nogui.take() {
+        Some(extra) if extra == "nogui" => {
+            args.nogui = true;
+            Ok(args)
+        }
+        Some(extra) => Err(with_hint(Args::command().error(
+            ErrorKind::UnknownArgument,
+            format!("unexpected argument '{extra}' found"),
+        ))),
+        None => Ok(args),
+    }
+}
+
+/// Rewrites the single-dash long spellings Paper's launcher (joptsimple) accepts
+/// (`-nogui`, `-world-dir maps`, `-universe=maps`, ...) into clap's `--` form. Short options
+/// (`-W`, `-w`, `-p`) and values are left alone.
+fn normalize_args(argv: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    const LONG: &[&str] = &[
+        "dir",
+        "world-dir",
+        "universe",
+        "world-container",
+        "world",
+        "level-name",
+        "port",
+        "server-port",
+        "game-version",
+        "world-copy",
+        "nogui",
+    ];
+    argv.into_iter()
+        .map(|arg| {
+            let Some(text) = arg.to_str() else {
+                return arg;
+            };
+            let Some(rest) = text.strip_prefix('-').filter(|rest| !rest.starts_with('-')) else {
+                return arg;
+            };
+            let (name, value) = match rest.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (rest, None),
+            };
+            if !LONG.contains(&name) {
+                return arg;
+            }
+            match value {
+                Some(value) => OsString::from(format!("--{name}={value}")),
+                None => OsString::from(format!("--{name}")),
+            }
+        })
+        .collect()
+}
+
+/// Adds the launch options tip to an unknown-argument error, so a migrated Paper start
+/// script names what Plank does accept instead of a bare parse error.
+fn with_hint(mut error: clap::Error) -> clap::Error {
+    if error.kind() == ErrorKind::UnknownArgument {
+        error.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![StyledStr::from(LAUNCH_OPTIONS_HINT)]),
+        );
+    }
+    error
 }
 
 /// Where console lines go: queued until the game loop runs, then straight into it.
@@ -254,4 +371,90 @@ async fn stop_signal() -> Option<&'static str> {
 #[cfg(not(any(unix, windows)))]
 async fn stop_signal() -> Option<&'static str> {
     tokio::signal::ctrl_c().await.ok().map(|()| "interrupt")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(argv: &[&str]) -> Result<Args, clap::Error> {
+        parse_args_from(
+            std::iter::once(OsString::from("plank")).chain(argv.iter().map(OsString::from)),
+        )
+    }
+
+    /// Paper's launcher spellings, as a start script passes them.
+    #[test]
+    fn paper_launch_options_are_accepted() {
+        for argv in [
+            vec!["-nogui"],
+            vec!["--nogui"],
+            vec!["--world-dir", "maps"],
+            vec!["--universe", "maps"],
+            vec!["--world-container", "maps"],
+            vec!["-W", "maps"],
+            vec!["--world", "survival"],
+            vec!["--level-name", "survival"],
+            vec!["-w", "survival"],
+            vec!["-p", "25570"],
+            vec!["--server-port", "25570"],
+        ] {
+            let parsed = parse(&argv);
+            assert!(parsed.is_ok(), "{argv:?}: {parsed:?}");
+        }
+    }
+
+    #[test]
+    fn paper_launch_option_values_map_like_paper() {
+        let args = parse(&[
+            "--world-dir",
+            "maps",
+            "--world",
+            "survival",
+            "-p",
+            "25570",
+            "-nogui",
+        ])
+        .expect("Paper's options parse");
+        assert_eq!(
+            args.world_dir.as_deref(),
+            Some(std::path::Path::new("maps"))
+        );
+        assert_eq!(args.world.as_deref(), Some("survival"));
+        assert_eq!(args.port, Some(25570));
+        assert!(args.nogui);
+    }
+
+    /// The vanilla launcher also takes a bare `nogui`; any other positional is unknown.
+    #[test]
+    fn a_bare_nogui_is_accepted_and_other_positionals_are_not() {
+        assert!(parse(&["nogui"]).expect("bare nogui").nogui);
+        assert!(
+            !parse(&["--world", "nogui"])
+                .expect("a world named nogui")
+                .nogui
+        );
+        let error = parse(&["survival"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn an_unknown_option_names_the_accepted_paper_options() {
+        let error = parse(&["--worlddir", "maps"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+        let text = error.to_string();
+        assert!(
+            text.contains("--world-dir") && text.contains("-nogui"),
+            "{text}"
+        );
+
+        // Other parse errors keep clap's own message without the hint.
+        let missing_value = parse(&["--world-dir"]).unwrap_err();
+        assert!(
+            !missing_value
+                .to_string()
+                .contains("Paper's launcher options"),
+            "{missing_value}"
+        );
+    }
 }

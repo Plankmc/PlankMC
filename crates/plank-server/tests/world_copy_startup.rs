@@ -156,6 +156,40 @@ fn a_nested_level_name_reads_the_eula_from_the_server_directory() {
     assert!(dir.path().join("eula.txt").is_file());
 }
 
+/// Paper's launcher world options: `--world-dir` is the world container and `--world` the
+/// level name, so the server opens `<dir>/maps/survival`; `-nogui` is accepted too.
+#[test]
+fn paper_world_options_select_the_world_folder() {
+    let dir = server_dir();
+    let output = run(
+        dir.path(),
+        &[
+            "--world-dir",
+            "maps",
+            "--world",
+            "survival",
+            "-nogui",
+            "--port",
+            "0",
+        ],
+        true,
+    );
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("Preparing level \"survival\""),
+        "the server must open the selected level: {text}"
+    );
+    assert!(
+        dir.path().join("maps/survival/level.dat").is_file(),
+        "the world must live in the container: {text}"
+    );
+    assert!(
+        !dir.path().join("world").exists(),
+        "the server.properties level-name must be overridden: {text}"
+    );
+}
+
 #[test]
 fn a_world_with_data_packs_is_refused_untouched() {
     let dir = server_dir();

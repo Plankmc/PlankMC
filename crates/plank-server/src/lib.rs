@@ -95,6 +95,10 @@ pub struct LaunchConfig {
     /// `server.properties`, `eula.txt`, `logs/` and, unless a world container is given,
     /// `usercache.json`; `level-name` is relative to it (or to the world container).
     pub server_dir: PathBuf,
+    /// The world container (`--world-dir`, `--universe`, `--world-container` or `-W` on
+    /// Paper; `--universe` in vanilla): the folder `level-name` is relative to, when it is
+    /// not the server folder. Both servers keep `usercache.json` there when it is given.
+    pub world_container: Option<PathBuf>,
     /// The server folder holding `ops.json`, `whitelist.json`, `banned-players.json` and
     /// `banned-ips.json`; `None` keeps the admin lists in memory only (empty at start, never
     /// written).
@@ -301,10 +305,35 @@ impl LaunchConfig {
             plank,
             world,
             server_dir: server_dir.to_path_buf(),
+            world_container: None,
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
             mojang_cache: None,
         })
+    }
+
+    /// Applies Paper's launcher overrides: `container` replaces the folder `level-name` is
+    /// relative to (`--world-dir`, `--universe`, `--world-container`, `-W`) and `level_name`
+    /// the name itself (`--world`, `--level-name`, `-w`). The world folder and the status
+    /// icon follow both.
+    pub fn set_world_location(&mut self, container: Option<PathBuf>, level_name: Option<String>) {
+        if container.is_some() {
+            self.world_container = container;
+        }
+        if let Some(name) = level_name {
+            self.world.level_name = name;
+        }
+        let base = self
+            .world_container
+            .clone()
+            .unwrap_or_else(|| self.server_dir.clone());
+        self.world.dir = base.join(&self.world.level_name);
+        self.settings.favicon = load_status_icon(&self.server_dir, &self.world.dir).map(|png| {
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            )
+        });
     }
 
     /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
@@ -317,18 +346,19 @@ impl LaunchConfig {
     /// (or mutate) the process environment.
     fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
-        let icon = load_status_icon(dir, &props.level_name);
+        let icon = load_status_icon(dir, &dir.join(&props.level_name));
         let plank = PlankConfig::load_with_env(dir, env)?;
         Self::from_parts(&props, icon.as_deref(), dir, plank)
     }
 }
 
-/// Loads the status icon, as vanilla's `loadStatusIcon`: `server-icon.png` when present,
-/// else the world's `icon.png`. Only a 64×64 PNG is used; anything else logs an error and
-/// leaves the status without an icon (a bad `server-icon.png` does not fall back).
-fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
-    let server_icon = dir.join("server-icon.png");
-    let world_icon = dir.join(level_name).join("icon.png");
+/// Loads the status icon, as vanilla's `loadStatusIcon`: `server-icon.png` in the server
+/// folder when present, else the world's `icon.png`. Only a 64×64 PNG is used; anything else
+/// logs an error and leaves the status without an icon (a bad `server-icon.png` does not
+/// fall back).
+fn load_status_icon(server_dir: &Path, world_dir: &Path) -> Option<Vec<u8>> {
+    let server_icon = server_dir.join("server-icon.png");
+    let world_icon = world_dir.join("icon.png");
     let path = if server_icon.is_file() {
         server_icon
     } else if world_icon.is_file() {
@@ -631,6 +661,16 @@ fn server_dir(config: &LaunchConfig) -> &Path {
     &config.server_dir
 }
 
+/// The folder holding `usercache.json`: the world container when one was given on the
+/// command line (the official server and Paper keep the cache with the worlds then), else
+/// the server folder.
+fn user_cache_dir(config: &LaunchConfig) -> &Path {
+    config
+        .world_container
+        .as_deref()
+        .unwrap_or_else(|| server_dir(config))
+}
+
 /// Reads the game assets Plank reads from the official server jar (English translations,
 /// structure templates, registry data and providers), in two phases
 /// ([`load_jar_and_registries`], then [`load_templates`]), downloading it into the cache
@@ -899,7 +939,7 @@ pub fn launch_cancellable(
     // The admin name resolution needs the cache and the profile client, so both come first.
     let profile_keys: Arc<dyn ProfileKeyAuthority> =
         ServicesKeys::start(auth_settings(&config.plank));
-    let user_cache: Arc<dyn UserCache> = UserCacheFile::open(server_dir(&config));
+    let user_cache: Arc<dyn UserCache> = UserCacheFile::open(user_cache_dir(&config));
     let auth_client = Arc::new(
         AuthClient::new(auth_settings(&config.plank))
             .with_offline_fallback(!config.settings.online_mode),
@@ -1689,6 +1729,7 @@ mod tests {
                 ..WorldConfig::new(dir.join("world"))
             },
             server_dir: dir.to_path_buf(),
+            world_container: None,
             admin_dir: Some(dir.to_path_buf()),
             rcon: None,
             mojang_cache: Some(plank_mojang::testing::cache_dir()),
@@ -2903,6 +2944,34 @@ max-fluid-ticks = 2
             server_dir(&config),
             Path::new("srv"),
             "eula.txt and usercache.json stay in the server directory"
+        );
+    }
+
+    /// Paper's launcher world options select the world folder; an explicit world container
+    /// also takes the user cache, as both the official server and Paper keep it with the
+    /// worlds then.
+    #[test]
+    fn launcher_world_options_move_the_world_folder() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut config = config(Path::new("srv"));
+
+        config.set_world_location(None, Some("survival".to_owned()));
+        assert_eq!(config.world.dir, Path::new("srv").join("survival"));
+        assert_eq!(config.world.level_name, "survival");
+        assert_eq!(user_cache_dir(&config), Path::new("srv"));
+
+        config.set_world_location(Some(Path::new("srv").join("maps")), None);
+        assert_eq!(
+            config.world.dir,
+            Path::new("srv").join("maps").join("survival")
+        );
+        assert_eq!(user_cache_dir(&config), Path::new("srv").join("maps"));
+
+        config.set_world_location(None, Some("nether".to_owned()));
+        assert_eq!(
+            config.world.dir,
+            Path::new("srv").join("maps").join("nether"),
+            "a later level name keeps the container"
         );
     }
 }
