@@ -337,33 +337,52 @@ fn move_along_track(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, state: u
     }
 }
 
-/// `AbstractMinecart.comeOffTrack`.
+/// `AbstractMinecart.comeOffTrack`: clamp to the top speed, halve a rolling cart's
+/// motion, travel by what is left, then let the air slow a falling cart.
 fn come_off_track(world: &mut dyn BlockWorld, id: i32) {
-    let max_speed = max_speed(world, id);
-    let movement = motion(world, id);
+    // The clamp comes first, every later step works on the clamped motion. Each
+    // change below re-reads the motion it builds on, in x, y, z order.
+    let speed_cap = max_speed(world, id);
+    let travel_motion = motion(world, id);
     set_motion(
         world,
         id,
         Vec3::new(
-            movement.x.clamp(-max_speed, max_speed),
-            movement.y,
-            movement.z.clamp(-max_speed, max_speed),
+            travel_motion.x.clamp(-speed_cap, speed_cap),
+            travel_motion.y,
+            travel_motion.z.clamp(-speed_cap, speed_cap),
         ),
     );
     if on_ground(world, id) {
-        let m = motion(world, id);
-        set_motion(world, id, Vec3::new(m.x * 0.5, m.y * 0.5, m.z * 0.5));
-    }
-    let delta = motion(world, id);
-    move_minecart(world, id, delta);
-    if !on_ground(world, id) {
-        let m = motion(world, id);
+        let rolling_motion = motion(world, id);
         set_motion(
             world,
             id,
-            Vec3::new(m.x * air_drag(), m.y * air_drag(), m.z * air_drag()),
+            Vec3::new(
+                rolling_motion.x * 0.5,
+                rolling_motion.y * 0.5,
+                rolling_motion.z * 0.5,
+            ),
         );
     }
+    let step_motion = motion(world, id);
+    move_minecart(world, id, step_motion);
+    // Standing after the move (re-read now, the move may have changed it): done.
+    // Airborne: every component takes the air drag once.
+    if on_ground(world, id) {
+        return;
+    }
+    let drifting_motion = motion(world, id);
+    let drag = air_drag();
+    set_motion(
+        world,
+        id,
+        Vec3::new(
+            drifting_motion.x * drag,
+            drifting_motion.y * drag,
+            drifting_motion.z * drag,
+        ),
+    );
 }
 
 /// `AbstractMinecart.applyNaturalSlowdown`: the rider/empty factor on x and z, y zeroed, and
