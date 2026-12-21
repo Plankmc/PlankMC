@@ -116,16 +116,13 @@ pub fn on_place(
     pushed_by_piston: bool,
 ) {
     let _ = pushed_by_piston;
-    // A state change of the same piston block is not a placement; only a genuinely new
-    // block, and only when nothing already lives at its position, runs the extend check
-    // (the block-entity test is reached only after the new-block test passes).
-    if block_id(previous_state) == block_id(placed_state) {
-        return;
+    // A state change of the same piston block is not a placement. Only a genuinely new
+    // block runs the extend check, and only into a position nothing already lives at:
+    // the block-entity test is reached only once the new-block test has passed.
+    let genuinely_new = block_id(previous_state) != block_id(placed_state);
+    if genuinely_new && world.block_entity(piston_pos).is_none() {
+        check_if_extend(world, placed_state, piston_pos);
     }
-    if world.block_entity(piston_pos).is_some() {
-        return;
-    }
-    check_if_extend(world, placed_state, piston_pos);
 }
 
 /// `neighborChanged` (pistons): `checkIfExtend`.
