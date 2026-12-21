@@ -905,29 +905,38 @@ impl OcelotAttack {
     /// `tick`: look at the target, chase at 1.33 in the 4..16 ring, 0.6 closer, 0.8 farther,
     /// and bite every 20 ticks in reach.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = self.target else {
+        let Some(prey) = self.target else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(prey_snapshot) = cx.mob.living(prey) else {
             return;
         };
-        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
-        let width = f64::from(cx.mob.base().width);
-        let melee = width * 2.0 * (width * 2.0);
-        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-        let speed = if dist > melee && dist < 16.0 {
-            1.33
-        } else if dist < 225.0 {
-            0.6
-        } else {
-            0.8
+        // The pace depends only on the gap and the bite reach: far prey are
+        // closed on slowly, close prey likewise, and the middle ring is fast.
+        let pace_for_gap = |gap_sqr: f64, reach_sqr: f64| {
+            let mut pace = 0.8;
+            if gap_sqr < 225.0 {
+                pace = 0.6;
+            }
+            if gap_sqr > reach_sqr && gap_sqr < 16.0 {
+                pace = 1.33;
+            }
+            pace
         };
-        cx.nav.move_to_entity(cx.mob, target, speed);
+        // The look comes before any movement toward the prey.
+        cx.look.set_look_at_entity(cx.mob, prey, 30.0, 30.0);
+        let hunter_pos = cx.mob.base().pos;
+        let body_width = f64::from(cx.mob.base().width);
+        let bite_reach_sqr = body_width * 2.0 * (body_width * 2.0);
+        let prey_gap_sqr = dist_sqr(hunter_pos, prey_snapshot.pos);
+        cx.nav
+            .move_to_entity(cx.mob, prey, pace_for_gap(prey_gap_sqr, bite_reach_sqr));
         self.attack_time = (self.attack_time - 1).max(0);
-        if dist <= melee && self.attack_time <= 0 {
-            self.attack_time = 20;
-            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+        if prey_gap_sqr > bite_reach_sqr || self.attack_time > 0 {
+            return;
         }
+        self.attack_time = 20;
+        crate::entity::mob::attack::do_hurt_target(cx.mob, prey);
     }
 }
 
