@@ -3,12 +3,13 @@
 //! the hook's wall) is M9's [`crate::blocks::families::tier2_tripwire`]; the arming logic
 //! (`TripWireHookBlock.calculateState`) and the string's source updates are here.
 //!
-//! **String.** `entityInside` of an unpowered string checks the entity alone; the scheduled
-//! re-check of a powered string queries the string's shape box. A change of `powered` is
-//! written with flags 3 and the hooks are told (`updateSource`: south, then west, up to 41
-//! blocks along strings, the first hook facing back); a powered string re-checks in 10 ticks.
-//! A placed string (a new block) and a removed one (not by a piston, as if powered) update
-//! their source too.
+//! **String.** `entityInside` of an unpowered string checks the entity alone, but only when
+//! no tick of the string is pending: a release schedules a one-tick pause, during which a
+//! crossing is ignored. The scheduled re-check of a powered string queries the string's shape
+//! box. A change of `powered` is written with flags 3 and the hooks are told (`updateSource`:
+//! south, then west, up to 41 blocks along strings, the first hook facing back); a powered
+//! string re-checks in 10 ticks, a released one once after 1 tick. A placed string (a new
+//! block) and a removed one (not by a piston, as if powered) update their source too.
 //!
 //! **Hook** (`calculateState(destroying, canUpdate, wireSource, wireSourceState)`): the line
 //! of up to 41 blocks in front of the hook is scanned for strings until the first hook; the
@@ -38,7 +39,7 @@ use crate::redstone::signal::MAX_SIGNAL;
 use crate::world::events::SoundSource;
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
-use crate::world::ticks::schedule_block_tick;
+use crate::world::ticks::{TickKind, has_scheduled_tick, schedule_block_tick};
 use crate::world::{BlockWorld, Direction, block_id, updater};
 
 const TRIPWIRE: &str = "minecraft:tripwire";
@@ -110,7 +111,8 @@ const fn entry_of(entity: EntityRef) -> IndexEntry {
     }
 }
 
-/// `TripWireBlock.entityInside`: an unpowered string checks the entity inside.
+/// `TripWireBlock.entityInside`: an unpowered string checks the entity inside, unless a tick
+/// of the string is pending (the one-tick pause after a release).
 pub fn entity_inside(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -119,7 +121,9 @@ pub fn entity_inside(
     collector: &mut InsideEffectCollector,
 ) {
     let _ = collector;
-    if !get_bool(state, "powered") {
+    if !get_bool(state, "powered")
+        && !has_scheduled_tick(world.as_dyn(), TickKind::Block, pos, block_id(state))
+    {
         let pressed = triggers_blocks(world.as_dyn(), entry_of(entity));
         check_pressed(world, pos, pressed);
     }
@@ -143,13 +147,16 @@ fn check_pressed(world: &mut dyn BlockWorld, pos: BlockPos, pressed: bool) {
     if !is_string(state) {
         return;
     }
-    if pressed != get_bool(state, "powered") {
+    let was_pressed = get_bool(state, "powered");
+    if pressed != was_pressed {
         state = with_bool(state, "powered", pressed);
         world.set_block_default(pos, state, UpdateFlags::ALL);
         update_source(world, pos, state);
     }
     if pressed {
         schedule_block_tick(world, pos, state, RECHECK_PERIOD);
+    } else if was_pressed {
+        schedule_block_tick(world, pos, state, 1);
     }
 }
 
@@ -512,6 +519,92 @@ mod tests {
         assert!(!get_bool(world.state(west), "powered"));
         assert!(!get_bool(world.state(east), "powered"));
         assert!(get_bool(world.state(west), "attached"));
+    }
+
+    /// The release is followed by a one-tick pause: a string that just released ignores an
+    /// entity crossing it during that tick, so no second pulse is emitted; after the pause the
+    /// normal trip sequence works again.
+    #[test]
+    fn tripwire_release_pause_blocks_a_second_trip() {
+        let (mut world, west, east) = line(3);
+        let state = world.state(west);
+        hook_set_placed_by(&mut world, state, west);
+        clear_events(&mut world);
+
+        let string = p(2, 64, 0);
+        let mut collector = InsideEffectCollector::new();
+        let first = item_at(&mut world, Vec3::new(2.5, 64.0, 0.5));
+        let state = world.state(string);
+        entity_inside(
+            &mut world,
+            state,
+            string,
+            EntityRef::Stored(first),
+            &mut collector,
+        );
+        assert!(get_bool(world.state(string), "powered"));
+        clear_events(&mut world);
+
+        // The entity leaves; the scheduled re-check releases the string and schedules the pause.
+        crate::entity::remove_entity(&mut world, first, crate::entity::RemovalReason::Discarded);
+        world.step(10);
+        assert!(!get_bool(world.state(string), "powered"));
+        assert!(
+            has_scheduled_tick(
+                &world,
+                TickKind::Block,
+                string,
+                block_id(world.state(string))
+            ),
+            "the release schedules a one-tick pause"
+        );
+        clear_events(&mut world);
+
+        // A second entity crosses during the pause tick and leaves again: ignored, no extra
+        // pulse.
+        let second = item_at(&mut world, Vec3::new(2.5, 64.0, 0.5));
+        let state = world.state(string);
+        entity_inside(
+            &mut world,
+            state,
+            string,
+            EntityRef::Stored(second),
+            &mut collector,
+        );
+        crate::entity::remove_entity(&mut world, second, crate::entity::RemovalReason::Discarded);
+        assert!(
+            !get_bool(world.state(string), "powered"),
+            "no trip during the release tick"
+        );
+        for hook in [west, east] {
+            assert!(!get_bool(world.state(hook), "powered"), "{hook:?}");
+        }
+        assert!(sound_names(&world).is_empty(), "no extra pulse");
+
+        // The pause tick changes nothing, and afterwards the string trips normally again.
+        world.step(1);
+        assert!(!get_bool(world.state(string), "powered"));
+        let third = item_at(&mut world, Vec3::new(2.5, 64.0, 0.5));
+        let state = world.state(string);
+        entity_inside(
+            &mut world,
+            state,
+            string,
+            EntityRef::Stored(third),
+            &mut collector,
+        );
+        assert!(get_bool(world.state(string), "powered"));
+        assert_eq!(
+            sound_names(&world),
+            [
+                "minecraft:block.tripwire.click_on",
+                "minecraft:block.tripwire.click_on"
+            ]
+        );
+        crate::entity::remove_entity(&mut world, third, crate::entity::RemovalReason::Discarded);
+        world.step(10);
+        assert!(!get_bool(world.state(string), "powered"));
+        world.step(1);
     }
 
     /// GX: arming a complete line posts `block_attach` from both hooks, an entity on a string
