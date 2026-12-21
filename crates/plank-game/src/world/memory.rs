@@ -386,10 +386,6 @@ impl MemoryWorld {
         let mut players = std::mem::take(&mut self.ports);
         for player in players.players.values_mut() {
             crate::living::tick::common_tick(&mut player.state);
-            player.last_hurt_by = player
-                .state
-                .last_hurt_by_mob
-                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX)));
         }
         level::entities(self, &mut players);
         let events = self.context.events.entities.take();
