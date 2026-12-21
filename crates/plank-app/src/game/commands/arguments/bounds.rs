@@ -11,21 +11,24 @@ use crate::game::commands::CommandSource;
 
 /// Reads one bound: the longest run of digits, `-` and `.` (not the `..` separator).
 fn read_number<T>(
-    reader: &mut StringReader,
+    input: &mut StringReader,
     convert: fn(&str) -> Option<T>,
     invalid: fn(&str) -> CommandSyntaxError,
 ) -> Result<Option<T>, CommandSyntaxError> {
-    let start = reader.cursor();
-    while reader.can_read() && is_allowed_input_char(reader) {
-        reader.skip();
+    let scan_begin = input.cursor();
+    loop {
+        if !input.can_read() || !is_allowed_input_char(input) {
+            break;
+        }
+        input.skip();
     }
-    let number = reader.substring(start, reader.cursor());
-    if number.is_empty() {
+    let scanned = input.substring(scan_begin, input.cursor());
+    if scanned.is_empty() {
         return Ok(None);
     }
-    convert(&number)
+    convert(&scanned)
         .map(Some)
-        .ok_or_else(|| invalid(&number).with_context(reader))
+        .ok_or_else(|| invalid(&scanned).with_context(input))
 }
 
 fn is_allowed_input_char(reader: &StringReader) -> bool {
