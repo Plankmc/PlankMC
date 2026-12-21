@@ -108,7 +108,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
   statistics file and the `award_stats` packet with Paper passes in both game versions;
   the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
-  in combat, the collision rule and the boss bar save; the scoreboard engine (selector
+  in combat (both sides' collision rules included), the official boss bar save (UUID audiences Paper and vanilla read back), the team packets on membership changes and the official per-tick criteria timing; the scoreboard engine (selector
   `scores`/`team`/`nbt`/`advancements` filters, holders of every entity and fake players,
   stored command results, the `/trigger` lock, the built-in and team-kill criteria,
   tracked-objective packet gating and the vanilla `scoreboard.dat` layout both ways) is
