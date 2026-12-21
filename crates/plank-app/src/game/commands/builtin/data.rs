@@ -1148,6 +1148,25 @@ mod tests {
         assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"Box\"");
     }
 
+    /// A failed `set` on a typed array reports no change and is not written back: the block
+    /// entity and the command storage keep their array.
+    #[test]
+    fn setting_a_typed_array_to_a_non_number_changes_nothing() {
+        let mut server = server();
+        server.run("data merge storage test:bad {a:[I;3,9]}");
+        server.run("setblock 0 -60 0 end_gateway");
+        server.run("data merge block 0 -60 0 {exit_portal:[I;1,2,3]}");
+        server.chats();
+        server.run("data modify storage test:bad a[] set value \"x\"");
+        assert_eq!(server.only_key(), "commands.data.merge.failed");
+        server.run("data get storage test:bad a");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[I; 3, 9]");
+        server.run("data modify block 0 -60 0 exit_portal[] set value \"x\"");
+        assert_eq!(server.only_key(), "commands.data.merge.failed");
+        server.run("data get block 0 -60 0 exit_portal");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[I; 1, 2, 3]");
+    }
+
     #[test]
     fn entity_data_reads_and_rejects_players() {
         let mut server = server();

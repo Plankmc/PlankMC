@@ -420,9 +420,13 @@ impl Node {
                         return 0;
                     }
                     array_clear(parent);
-                    for index in 0..size {
-                        let len = array_len(parent).unwrap_or(0);
-                        let _ = array_add(parent, index.min(len), to_add);
+                    // The first re-add must convert; if it cannot, the arm reports no
+                    // change (the array is left empty, as the official server leaves it).
+                    if array_add(parent, 0, to_add) != Some(true) {
+                        return 0;
+                    }
+                    for index in 1..size {
+                        let _ = array_add(parent, index, to_add);
                     }
                     i32::try_from(changed).unwrap_or(i32::MAX)
                 } else {
