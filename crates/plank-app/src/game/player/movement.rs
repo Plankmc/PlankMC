@@ -66,6 +66,9 @@ const CLIENT_LOAD_TIMEOUT_TICKS: i32 = 60;
 /// `getMaximumFlyingTicks` for the player's default gravity 0.08: `ceil(80 * max(0.08 /
 /// 0.08, 1))`.
 const MAX_FLYING_TICKS: i32 = 80;
+/// The living flags bit of a Riptide spin (`LivingEntity.isAutoSpinAttack`: synched flag
+/// bit 4): a spinning player's moves never count as floating.
+const SPIN_FLAG: u8 = plank_game::interaction::shoot::SPIN_FLAG;
 /// Spigot's `moved-wrongly-threshold` (vanilla's 0.0625): the squared lateral distance the
 /// server's own move may fall short of the client's target.
 const MOVED_WRONGLY_THRESHOLD: f64 = 0.0625;
@@ -707,6 +710,7 @@ impl Player {
             && !self.has_effect("minecraft:levitation")
             && !self.living.fall_flying
             && self.living.spin_attack_ticks <= 0
+            && self.living.use_state.flags & SPIN_FLAG == 0
             && chunks.get(feet_chunk(target)).is_some()
             && no_blocks_around(chunks, &self.pose_box(target));
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
@@ -784,9 +788,16 @@ impl Player {
         relatives: i32,
     ) {
         self.teleport_to_destination(change, Vec3::new(0.0, 0.0, 0.0), yaw, pitch, relatives);
-        self.movement.above_ground_ticks = 0;
+        self.reset_flying_ticks();
         self.on_ground = true;
         self.movement.travel_on_ground = None;
+    }
+
+    /// `resetFlyingTicks`: the floating counter restarts (the floating flag itself is only
+    /// recomputed by the next accepted move). `ServerPlayer.teleportTo` calls it on success;
+    /// a plain `connection.teleport` (a portal, a pearl) does not.
+    pub(super) fn reset_flying_ticks(&mut self) {
+        self.movement.above_ground_ticks = 0;
     }
 
     /// `ServerGamePacketListenerImpl.teleport(destination, relatives)` then `resetPosition`

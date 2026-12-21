@@ -124,6 +124,9 @@ pub(crate) struct LevelTransition {
     /// (tracking review 4), so the level change keeps the riding link instead of leaving
     /// the vehicle first.
     pub as_passenger: bool,
+    /// `ServerPlayer.teleportTo` resets the flying counter on success (`resetFlyingTicks`);
+    /// a transition through `ServerPlayer.teleport` (a portal, a pearl, a respawn) does not.
+    pub reset_flying_ticks: bool,
 }
 
 #[allow(
@@ -144,6 +147,7 @@ impl LevelTransition {
             missing_respawn_block: false,
             after: AfterTransition::Nothing,
             as_passenger: false,
+            reset_flying_ticks: false,
         }
     }
 
@@ -165,6 +169,14 @@ impl LevelTransition {
     #[must_use]
     pub(crate) fn with_after(mut self, after: AfterTransition) -> Self {
         self.after = after;
+        self
+    }
+
+    /// The same transition as a `ServerPlayer.teleportTo`: the flying counter restarts on
+    /// arrival.
+    #[must_use]
+    pub(crate) fn with_reset_flying_ticks(mut self) -> Self {
+        self.reset_flying_ticks = true;
         self
     }
 }
@@ -352,6 +364,9 @@ impl ServerState {
             transition.pitch,
             transition.relatives,
         );
+        if transition.reset_flying_ticks {
+            player.reset_flying_ticks();
+        }
         // The client dropped every chunk: the view starts over around the new position.
         let view = player.view_for(&self.settings, chunk_of(player.pos()));
         player.chunks = ChunkTracker::new(view);
@@ -418,6 +433,9 @@ impl ServerState {
             transition.pitch,
             transition.relatives,
         );
+        if transition.reset_flying_ticks {
+            player.reset_flying_ticks();
+        }
         if transition.after.plays_sound() {
             player.send(&portal_sound());
         }

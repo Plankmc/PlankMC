@@ -25,6 +25,13 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn start(settings: ServerSettings) -> PlankUnderTest {
     let world = TempWorld::empty().unwrap();
+    // The delayed-teleport-echo case runs its gamemode and teleport commands as this
+    // operator; listing it harms no other case (they join under other names).
+    std::fs::write(
+        world.server_dir().join("ops.json"),
+        plank_testkit::client::operators_json(&["DelayedEcho"], 4),
+    )
+    .unwrap();
     let config = reference_world(world.path());
     start_plank_in(world, settings, config, None).unwrap()
 }
@@ -72,6 +79,12 @@ fn two_positions_without_client_tick_end_kick() {
 fn floating_survival_players_are_kicked_for_flying() {
     let (reason, after) = on_plank(reference_settings(), cases::floating_kick);
     assert_eq!(reason, FLYING, "after {after:?}");
+}
+
+#[test]
+fn a_teleport_echo_confirmed_after_gamemode_survival_kicks() {
+    let reason = on_plank(reference_settings(), cases::delayed_teleport_echo_kick);
+    assert_eq!(reason, FLYING);
 }
 
 #[test]

@@ -68,8 +68,15 @@ fn runtime() -> tokio::runtime::Runtime {
 /// spawn spread, and no entity left in the world.
 fn start_paper() -> ThrowawayPaper {
     let empty = tempfile::tempdir().unwrap();
-    let paper =
-        ThrowawayPaper::start(&empty.path().join("new"), &PaperProps::flat(VIEW_DISTANCE)).unwrap();
+    // The delayed-teleport-echo case runs its gamemode and teleport commands as this
+    // operator; listing it harms no other case (they join under other names).
+    let extras = ThrowawayExtras::default().file("ops.json", operators_json(&["DelayedEcho"], 4));
+    let paper = ThrowawayPaper::start_with(
+        &empty.path().join("new"),
+        &PaperProps::flat(VIEW_DISTANCE),
+        &extras,
+    )
+    .unwrap();
     for rule in [
         "gamerule spawn_mobs false",
         "gamerule spawn_monsters false",
@@ -111,6 +118,11 @@ where
 
     let (plank_out, plank_log) = capture_logs(|| {
         let world = TempWorld::empty().unwrap();
+        std::fs::write(
+            world.server_dir().join("ops.json"),
+            operators_json(&["DelayedEcho"], 4),
+        )
+        .unwrap();
         let config = reference_world(world.path());
         let plank = start_plank_in(world, plank_settings(), config, None).unwrap();
         let out = runtime().block_on(script(plank.local_addr()));
@@ -882,6 +894,7 @@ struct Checks {
     nan: String,
     double: String,
     flying: String,
+    delayed_echo: String,
 }
 
 /// One move up from the ground: no kick (`playerStandsOnSomething` is still true for a freshly
@@ -898,6 +911,9 @@ async fn movement_checks(addr: SocketAddr) -> Result<Checks> {
             .await
             .context("two positions")?,
         flying: cases::floating_kick(addr).await.context("floating")?.0,
+        delayed_echo: cases::delayed_teleport_echo_kick(addr)
+            .await
+            .context("delayed teleport echo")?,
     })
 }
 
@@ -916,6 +932,8 @@ fn movement_checks_match_paper() {
     assert_eq!(paper_single, SingleFloat(None), "Paper");
     assert_eq!(plank_single, SingleFloat(None), "Plank");
     assert_eq!(paper.eleven, [RelativeTeleport::BACK_TO_SPAWN], "Paper");
+    assert_eq!(paper.delayed_echo, cases::FLYING, "Paper");
+    assert_eq!(plank.delayed_echo, cases::FLYING, "Plank");
     let mut differences = Vec::new();
     compare_seq(
         "movement check outcomes",

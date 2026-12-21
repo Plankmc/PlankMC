@@ -18,9 +18,11 @@ use plank_protocol::packets::play::{
 use plank_protocol::{Decode, Packet};
 use plank_types::{BlockPos, Difficulty, GameProfile};
 
+use super::super::super::tests::levels::{state_with_levels, three_levels};
 use super::super::super::tests::{Channel, Recorder, pump, state_with};
 use super::*;
 use crate::Inbound;
+use crate::game::player::{LevelChange, LevelTransition};
 
 const FLOOR_Y: i32 = -61;
 
@@ -51,7 +53,22 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let (mut state, storage, channel) = state_with(2, |_| {}, world_info());
+        let (state, storage, channel) = state_with(2, |_| {}, world_info());
+        Self::assemble(state, storage, channel)
+    }
+
+    /// As [`Rig::new`], with the nether loaded beside the overworld.
+    fn with_nether() -> Self {
+        let (state, storage, channel) =
+            state_with_levels(three_levels(), &[plank_ports::LevelId::NETHER]);
+        Self::assemble(state, storage, channel)
+    }
+
+    fn assemble(
+        mut state: ServerState,
+        storage: std::sync::Arc<MemoryStorage>,
+        channel: Channel,
+    ) -> Self {
         let client = Recorder::default();
         state.handle(
             Inbound::Join(JoinRequest {
@@ -382,6 +399,70 @@ fn flying_kick_real_shapes_and_pose() {
     rig.ticks(2);
     rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
     assert!(!rig.player().movement.client_is_floating);
+}
+
+/// `handlePlayerPositionChange`: a player in a Riptide spin (`isAutoSpinAttack`) never counts
+/// as floating, like a fall-flying one.
+#[test]
+fn a_spinning_player_is_never_counted_as_floating() {
+    let mut rig = Rig::new();
+    rig.tick();
+    rig.player().living.spin_attack_ticks = plank_game::interaction::shoot::RIPTIDE_TICKS;
+    rig.player().living.use_state.flags |= plank_game::interaction::shoot::SPIN_FLAG;
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.ticks(2);
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(
+        !rig.player().movement.client_is_floating,
+        "a spinning player is not floating"
+    );
+    rig.ticks(100);
+    assert!(
+        rig.online(),
+        "a spinning player is never kicked for floating"
+    );
+}
+
+/// `ServerPlayer.teleportTo` (the command teleport across levels) resets the flying counter
+/// (`resetFlyingTicks`); a plain level transition (a portal, the pearl) does not. The flag
+/// itself is not cleared by the reset.
+#[test]
+fn a_command_level_change_resets_the_flying_ticks() {
+    let mut rig = Rig::with_nether();
+    rig.tick();
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.ticks(2);
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.ticks(79);
+    assert_eq!(rig.player().movement.above_ground_ticks, 79);
+    assert!(rig.player().movement.client_is_floating);
+    let to_nether = LevelTransition::new(
+        plank_ports::LevelId::NETHER,
+        Vec3::new(8.5, 70.0, 8.5),
+        0.0,
+        0.0,
+    )
+    .with_reset_flying_ticks();
+    assert_eq!(rig.state.change_level(1, to_nether), LevelChange::Moved);
+    assert_eq!(
+        rig.player().movement.above_ground_ticks,
+        0,
+        "teleportTo resets the flying counter"
+    );
+    assert!(
+        rig.player().movement.client_is_floating,
+        "resetFlyingTicks clears the counters, not the flag"
+    );
+    // A transition without the reset (a portal) keeps counting from where it was.
+    rig.player().movement.above_ground_ticks = 79;
+    let back = LevelTransition::new(
+        plank_ports::LevelId::OVERWORLD,
+        Vec3::new(0.5, -60.0, 0.5),
+        0.0,
+        0.0,
+    );
+    assert_eq!(rig.state.change_level(1, back), LevelChange::Moved);
+    assert_eq!(rig.player().movement.above_ground_ticks, 79);
 }
 
 /// One step of `sqrt(squared)` blocks along X from the spawn.
