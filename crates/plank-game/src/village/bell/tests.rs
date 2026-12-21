@@ -7,8 +7,8 @@ use plank_data::blocks::default_state;
 use plank_types::{BlockPos, Vec3};
 
 use super::{
-    BellResonance, GLOW_DURATION, MAX_RESONATION_TICKS, SEARCH_RADIUS, TICKS_BEFORE_RESONATION,
-    tick, ticker, trigger,
+    BellResonance, DURATION, GLOW_DURATION, MAX_RESONATION_TICKS, SEARCH_RADIUS,
+    TICKS_BEFORE_RESONATION, tick, ticker, trigger,
 };
 use crate::block_entity::LiveState;
 use crate::entity::EntityKind;
@@ -341,4 +341,38 @@ fn m11e_bl_tick_advances_an_independent_state() {
     };
     assert!(!tick(&mut world, p(0, 64, 0), &mut bell));
     assert_eq!(bell.ticks, 8);
+}
+
+/// The shake ending clears the cached list only when no resonance is running; the reveal at
+/// the resonance limit clears it (and the resonating flag) after the glow step.
+#[test]
+fn m11e_bl_shake_end_keeps_the_list_while_resonating() {
+    let mut world = MemoryWorld::new();
+    let mut bell = BellResonance {
+        ticks: DURATION - 1,
+        shaking: true,
+        resonating: true,
+        nearby: Some(vec![7]),
+        ..BellResonance::default()
+    };
+    assert!(!tick(&mut world, p(0, 64, 0), &mut bell));
+    assert!(!bell.shaking);
+    assert_eq!(bell.ticks, 0);
+    assert_eq!(
+        bell.nearby.as_deref(),
+        Some([7].as_slice()),
+        "the shake end keeps the list while a resonance runs"
+    );
+    assert_eq!(bell.resonation_ticks, 1);
+    bell.resonation_ticks = MAX_RESONATION_TICKS;
+    assert!(
+        tick(&mut world, p(0, 64, 0), &mut bell),
+        "the resonance just ended"
+    );
+    assert!(!bell.resonating);
+    assert_eq!(
+        bell.nearby.as_deref(),
+        Some([].as_slice()),
+        "the reveal clears the list"
+    );
 }

@@ -139,14 +139,18 @@ pub fn siege_tick(world: &mut dyn BlockWorld, spawn_enemies: bool, siege: &mut S
 }
 
 /// Tries the setup angles from a village centre, recording each attempt's spawn centre.
-fn try_setup_angles(world: &mut dyn BlockWorld, siege: &mut Siege, centre: BlockPos) {
-    for _attempt in 0..SETUP_ATTEMPTS {
+fn try_setup_angles(world: &mut dyn BlockWorld, siege: &mut Siege, village_centre: BlockPos) {
+    for _try in 0..SETUP_ATTEMPTS {
         // One angle draw per attempt, taken before both of its offsets.
-        let turn = world.context().random.next_float() * std::f32::consts::TAU;
+        let angle = world.context().random.next_float() * std::f32::consts::TAU;
         // `Mth.cos`/`Mth.sin` are the sine table, then `Mth.floor` of the float product.
-        let along = floor_f32(crate::util::mth::cos(turn) * SPAWN_DISTANCE);
-        let across = floor_f32(crate::util::mth::sin(turn) * SPAWN_DISTANCE);
-        siege.spawn = BlockPos::new(centre.x + along, centre.y, centre.z + across);
+        let eastward = floor_f32(crate::util::mth::cos(angle) * SPAWN_DISTANCE);
+        let southward = floor_f32(crate::util::mth::sin(angle) * SPAWN_DISTANCE);
+        siege.spawn = BlockPos::new(
+            village_centre.x + eastward,
+            village_centre.y,
+            village_centre.z + southward,
+        );
         if find_random_spawn_pos(world, siege.spawn).is_some() {
             siege.next_spawn_time = 0;
             siege.zombies_to_spawn = ZOMBIES_TO_SPAWN;
@@ -159,17 +163,19 @@ fn try_setup_angles(world: &mut dyn BlockWorld, siege: &mut Siege, centre: Block
 /// position starts tonight's siege; true once an eligible player was found (even when all
 /// ten angles fail, as in the source), false when there is none.
 fn try_to_setup_siege(world: &mut dyn BlockWorld, siege: &mut Siege) -> bool {
-    for candidate in world.players().to_vec() {
-        if candidate.spectator {
+    for player in world.players().to_vec() {
+        if player.spectator {
             continue;
         }
-        let player_pos = player_block(candidate);
-        if !is_village(world, player_pos)
-            || biome_in_tag(world, player_pos, "minecraft:without_zombie_sieges")
-        {
+        let at = player_block(player);
+        // The biome is only consulted for a player standing in a village.
+        if !is_village(world, at) {
             continue;
         }
-        try_setup_angles(world, siege, player_pos);
+        if biome_in_tag(world, at, "minecraft:without_zombie_sieges") {
+            continue;
+        }
+        try_setup_angles(world, siege, at);
         // The first eligible player ends the search, even when every angle failed.
         return true;
     }
@@ -219,29 +225,27 @@ fn try_spawn(world: &mut dyn BlockWorld, siege: &Siege) -> bool {
     spawn::add_mob(world, entity, SpawnReason::VillageInvasion).is_some()
 }
 
-/// `VillageSiege.findRandomSpawnPos`: ten attempts around `around` (each draws x before
+/// `VillageSiege.findRandomSpawnPos`: ten attempts around `centre` (each draws x before
 /// z, then takes the world-surface height) until one lands in a village and passes the
 /// monster spawn rules.
-fn find_random_spawn_pos(world: &mut dyn BlockWorld, around: BlockPos) -> Option<Vec3> {
-    let zombie_kind = type_id("minecraft:zombie")?;
-    for _attempt in 0..SPAWN_ATTEMPTS {
+fn find_random_spawn_pos(world: &mut dyn BlockWorld, centre: BlockPos) -> Option<Vec3> {
+    let zombie_type = type_id("minecraft:zombie")?;
+    for _try in 0..SPAWN_ATTEMPTS {
         let random = &mut world.context().random;
         // Draw order matters: x first, then z, and the height only after both.
-        let candidate_x = around.x + random.next_int_bounded(16) - SPAWN_SPREAD;
-        let candidate_z = around.z + random.next_int_bounded(16) - SPAWN_SPREAD;
-        let candidate = BlockPos::new(
-            candidate_x,
-            height(world.as_dyn(), candidate_x, candidate_z),
-            candidate_z,
-        );
+        let trial_x = centre.x + random.next_int_bounded(16) - SPAWN_SPREAD;
+        let trial_z = centre.z + random.next_int_bounded(16) - SPAWN_SPREAD;
+        let ground_y = height(world.as_dyn(), trial_x, trial_z);
+        let trial = BlockPos::new(trial_x, ground_y, trial_z);
         // The village test comes first and short-circuits the spawn rules.
-        if is_village(world, candidate)
-            && zombie::check_monster_spawn_rules(world, zombie_kind, candidate)
-        {
+        if !is_village(world, trial) {
+            continue;
+        }
+        if zombie::check_monster_spawn_rules(world, zombie_type, trial) {
             return Some(Vec3::new(
-                f64::from(candidate.x) + 0.5,
-                f64::from(candidate.y),
-                f64::from(candidate.z) + 0.5,
+                f64::from(trial.x) + 0.5,
+                f64::from(trial.y),
+                f64::from(trial.z) + 0.5,
             ));
         }
     }
@@ -489,6 +493,28 @@ mod tests {
         assert_eq!(
             world.context().random.next_int(),
             LegacyRandom::new(66).next_int()
+        );
+    }
+
+    #[test]
+    fn m11e_sp_siege_skips_a_spectator_player() {
+        let mut world = flat(9);
+        village(&mut world);
+        let mut players = world.players().to_vec();
+        players[0].spectator = true;
+        world.set_players(players);
+        night(&mut world, false);
+        world.context().random = LegacyRandom::new(99);
+        let mut siege = Siege {
+            state: SiegeState::Tonight,
+            ..Siege::default()
+        };
+        assert_eq!(siege_tick(&mut world, true, &mut siege), 0);
+        assert!(!siege.has_setup, "a spectator never starts the setup");
+        assert_eq!(
+            world.context().random.next_int(),
+            LegacyRandom::new(99).next_int(),
+            "no angle or spawn-search draw is made for a spectator"
         );
     }
 

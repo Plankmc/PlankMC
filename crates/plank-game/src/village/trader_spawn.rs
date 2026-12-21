@@ -305,23 +305,25 @@ fn try_to_spawn_llama_for(
     }
 }
 
-/// `findSpawnPositionNear`: ten x/z attempts (x drawn before z) around `reference`, the first
+/// `findSpawnPositionNear`: ten x/z attempts (x drawn before z) around `centre`, the first
 /// whose placement is valid on the column's heightmap top.
 fn find_spawn_position_near(
     world: &mut dyn BlockWorld,
-    reference: BlockPos,
-    radius: i32,
-    type_id: i32,
+    centre: BlockPos,
+    spread: i32,
+    kind_id: i32,
     random: &mut JavaRandom,
 ) -> Option<BlockPos> {
-    let placement = placement::placement_for(type_id);
-    for _ in 0..SPAWN_ATTEMPTS {
-        let x = reference.x + random.next_int(radius * 2) - radius;
-        let z = reference.z + random.next_int(radius * 2) - radius;
-        let y = height(world.as_dyn(), x, z);
-        let pos = BlockPos::new(x, y, z);
-        if placement::check_position(world.as_dyn(), type_id, placement, pos) {
-            return Some(pos);
+    let rules = placement::placement_for(kind_id);
+    for _try in 0..SPAWN_ATTEMPTS {
+        // Draw order matters: the x offset is drawn before the z offset, and the
+        // ground height is sampled only after both draws.
+        let trial_x = centre.x + random.next_int(spread * 2) - spread;
+        let trial_z = centre.z + random.next_int(spread * 2) - spread;
+        let ground_y = height(world.as_dyn(), trial_x, trial_z);
+        let trial = BlockPos::new(trial_x, ground_y, trial_z);
+        if placement::check_position(world.as_dyn(), kind_id, rules, trial) {
+            return Some(trial);
         }
     }
     None
