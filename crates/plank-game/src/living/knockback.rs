@@ -14,7 +14,10 @@ const MIN_DIRECTION_SQR: f64 = 1.0e-5_f32 as f64;
 /// Paper's far-source guard in `dealDefaultKnockback`: a direction component more than 200
 /// blocks from the victim is replaced by a small random difference (two draws per replaced
 /// component, x first, then z), so a far source does not push in its exact direction. A
-/// component of exactly 200 is kept.
+/// component of exactly 200 is kept. Paper's draws are `Math.random()` calls: the caller
+/// passes the level's stand-in for the JVM's static random
+/// ([`WorldContext::jvm_shuffle_random`](crate::world::WorldContext::jvm_shuffle_random)),
+/// so the guard never advances a seeded game random.
 pub(super) fn guard_far_source(x: f64, z: f64, random: &mut JavaRandom) -> (f64, f64) {
     let mut x = x;
     if x.abs() > 200.0 {

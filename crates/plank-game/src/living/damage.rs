@@ -980,8 +980,10 @@ fn full_hurt_events(
                 .map_or((0.0, 0.0), |from| (from.x - at.x, from.z - at.z)),
         };
         // Paper's far-source guard: a component past 200 blocks is randomized before the
-        // knockback (and the hurt animation's direction) reads it.
-        let (x, z) = guard_far_source(x, z, &mut ctx.world().context().entity_random);
+        // knockback (and the hurt animation's direction) reads it. Paper draws with
+        // `Math.random()` (the JVM's static random), so the draws come from the level's
+        // stand-in for it, never from the entity random the rest of the hurt reads.
+        let (x, z) = guard_far_source(x, z, &mut ctx.world().context().jvm_shuffle_random);
         let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
         let motion = ctx.motion();
         let on_ground = ctx.on_ground();
@@ -2426,24 +2428,45 @@ mod tests {
     /// A source more than 200 blocks away on an axis does not push straight away from it:
     /// that component is replaced by a small random difference first (Paper's distance
     /// guard in `dealDefaultKnockback`), so a far diagonal source does not push along the
-    /// exact diagonal. The push strength is unchanged.
+    /// exact diagonal. The push strength is unchanged, and the guard's draws come from
+    /// the JVM-random stand-in: a far hurt and a near hurt (the same hurt otherwise)
+    /// leave the entity random in the same state.
     #[test]
     fn a_far_source_does_not_push_straight() {
-        let mut ctx = TestCtx::new();
-        let far = DamageSource {
-            position: Some(Vec3::new(500.5, 64.0, 500.5)),
+        let source_at = |x: f64, z: f64| DamageSource {
+            position: Some(Vec3::new(x, 64.0, z)),
             ..DamageSource::of("minecraft:mob_attack")
         };
-        let (_, _, events) = fresh(&mut ctx, &far, 2.0);
-        assert!(events.contains(&LivingEvent::MotionChanged));
-        let lateral = ctx.motion.x.hypot(ctx.motion.z);
-        assert!((lateral - 0.4).abs() < 1e-9, "{:?}", ctx.motion);
+        let hurt_at = |at: Vec3| {
+            let mut ctx = TestCtx::new();
+            let mut state = LivingState::new_player();
+            hurt(&mut state, &mut ctx, &source_at(at.x, at.z), 2.0);
+            ctx
+        };
+        // Near (east): the straight push, no guard draws anywhere.
+        let mut near = hurt_at(Vec3::new(3.5, 64.0, 0.5));
+        assert!((near.motion.x + 0.4).abs() < 1e-9, "{:?}", near.motion);
+        assert!(near.motion.z.abs() < 1e-9, "{:?}", near.motion);
+        // Far on both axes: randomized direction, same strength.
+        let mut far_ctx = hurt_at(Vec3::new(500.5, 64.0, 500.5));
+        let lateral = far_ctx.motion.x.hypot(far_ctx.motion.z);
+        assert!((lateral - 0.4).abs() < 1e-9, "{:?}", far_ctx.motion);
         assert!(
-            (ctx.motion.x - ctx.motion.z).abs() > 1e-9,
+            (far_ctx.motion.x - far_ctx.motion.z).abs() > 1e-9,
             "not the straight diagonal push: {:?}",
-            ctx.motion
+            far_ctx.motion
         );
-        assert!((ctx.motion.y - 0.3608).abs() < 1e-9);
+        assert!((far_ctx.motion.y - 0.3608).abs() < 1e-9);
+        assert_eq!(
+            near.world.context().entity_random.next_long(),
+            far_ctx.world.context().entity_random.next_long(),
+            "the guard did not advance the entity random"
+        );
+        assert_ne!(
+            near.world.context().jvm_shuffle_random.next_double(),
+            far_ctx.world.context().jvm_shuffle_random.next_double(),
+            "the guard drew from the JVM-random stand-in"
+        );
     }
 
     /// D23: the hurt sound of a player is its damage type's, unheard by the player; pitch
