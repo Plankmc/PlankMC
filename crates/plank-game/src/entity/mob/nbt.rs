@@ -93,24 +93,19 @@ pub fn decode(
     base.width = entity.base.width;
     base.height = entity.base.height;
     entity.base = base;
+    // Paper's `Paper.SpawnReason` (the Bukkit enum name): owned by the record, no longer
+    // an unknown key. A name Paper does not have leaves it unset for the load default.
+    if let Some(name) = stored.string("Paper.SpawnReason") {
+        entity.base.spawn_reason = crate::hooks::SpawnReason::from_paper_name(name);
+        entity.base.unknown.remove("Paper.SpawnReason");
+    }
     if let EntityKind::Mob(mob) = &mut entity.kind {
-        // `Entity.load`: the rotation (0 without a `Rotation` key, over the constructor's random
-        // yaw) is also the head's and the body's.
-        let yaw = entity.base.yaw;
-        mob.mob.body.head_yaw = yaw;
-        mob.mob.body.old_head_yaw = yaw;
-        mob.mob.body.body_yaw = yaw;
-        mob.mob.body.old_body_yaw = yaw;
-        load(mob, stored, type_id, e);
-        // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
-        // when the egg's home is missing (the species codec has no position).
-        if let Species::Turtle(turtle) = &mut mob.species
-            && !stored.contains_key("home_pos")
-        {
-            turtle.home_pos = crate::entity::ai::goal::target::block_of(entity.base.pos);
-        }
+        load_live(&mut entity.base, mob, stored, type_id, e);
     }
     super::spawn::sync_data(&mut entity);
+    // `Entity.load`'s default: without a saved (valid) reason the mob takes the mob-spawner,
+    // animal/fish or `DEFAULT` reason Paper assigns, and saves it from then on.
+    entity.base.spawn_reason = Some(super::despawn::paper_spawn_reason(&entity));
     if let EntityKind::Mob(mob) = &entity.kind
         && mob.mob.sleeping_pos.is_some()
     {
@@ -126,6 +121,31 @@ pub fn decode(
     entity.base.width = width;
     entity.base.height = height;
     Some(Box::new(entity))
+}
+
+/// `Entity.load`'s living, mob and species keys on a live mob: the body rotation first (the
+/// loaded rotation is also the head's and the body's), then the keys. The constructor does
+/// not run, so nothing is drawn for the UUID, the yaw or the species fields.
+pub(crate) fn load_live(
+    base: &mut EntityBase,
+    mob: &mut Mob,
+    stored: &Compound,
+    type_id: i32,
+    e: &mut JavaRandom,
+) {
+    let yaw = base.yaw;
+    mob.mob.body.head_yaw = yaw;
+    mob.mob.body.old_head_yaw = yaw;
+    mob.mob.body.body_yaw = yaw;
+    mob.mob.body.old_body_yaw = yaw;
+    load(mob, stored, type_id, e);
+    // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
+    // when the egg's home is missing (the species codec has no position).
+    if let Species::Turtle(turtle) = &mut mob.species
+        && !stored.contains_key("home_pos")
+    {
+        turtle.home_pos = crate::entity::ai::goal::target::block_of(base.pos);
+    }
 }
 
 /// `readAdditionalSaveData` of the living, mob, ageable, animal and species keys. A `Brain`
@@ -258,7 +278,10 @@ fn load_waypoint_icon(living: &mut crate::living::LivingState, stored: &Compound
 
 /// Writes the mob's keys (`addAdditionalSaveData`) after the common keys of `base`.
 pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
-    let _ = base;
+    // Paper's `Entity.saveWithoutId` stamp: the spawn reason's Bukkit name.
+    if let Some(reason) = base.spawn_reason {
+        out.insert("Paper.SpawnReason", reason.paper_name());
+    }
     let living = &mob.living;
     out.insert("Health", Tag::Float(living.health));
     out.insert("HurtTime", Tag::Short(short(living.hurt_time)));

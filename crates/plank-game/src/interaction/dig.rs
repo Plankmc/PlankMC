@@ -31,8 +31,8 @@ use plank_types::{BlockPos, GameMode, Vec3};
 use super::destroy_speed::{DigConditions, destroy_progress, has_correct_tool_for_drops, tool_of};
 use super::rules::{
     self, DIG_RANGE_BUFFER, IGNORE_DIG_DISTANCE, SpawnProtection, block_action_restricted,
-    can_destroy_block, can_use_game_master_blocks, instabuild, is_game_master_block,
-    within_block_interaction_range, within_world_border,
+    can_destroy_block, can_use_command_blocks, can_use_game_master_blocks, instabuild,
+    is_game_master_block, within_block_interaction_range, within_world_border,
 };
 use crate::blocks::families::double;
 use crate::entity::EntityRef;
@@ -518,7 +518,13 @@ pub fn destroy_block(
             })
         }
     });
-    if is_game_master_block(state) && !can_use_game_master_blocks(digger.mode, digger.op_level) {
+    // Paper lets its extra command-block right break command blocks too; the other
+    // game-master blocks keep level 2.
+    if is_game_master_block(state)
+        && !(can_use_game_master_blocks(digger.mode, digger.op_level)
+            || (crate::blocks::command_block::is_command_block(state)
+                && can_use_command_blocks(digger.mode, digger.op_level)))
+    {
         world.block_changed(pos);
         return false;
     }
@@ -528,7 +534,25 @@ pub fn destroy_block(
         world
             .context()
             .observe(|| crate::hooks::Observed::BlockBroken { player, pos, state });
-        // `Player.awardStat(Stats.BLOCK_MINED.get(block))`.
+    }
+    if instabuild(digger.mode) {
+        out.broke = changed;
+        return true;
+    }
+    let tool = digger.main_hand.clone();
+    let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
+    // `ItemStack.mineBlock`: a tool that mined a block counts its use (the damage follows).
+    if tool_of(&tool).is_some() {
+        world.context().award.award(
+            digger.entity_id,
+            crate::stat::StatKind::Used,
+            tool.item().name(),
+            1,
+        );
+    }
+    out.tool_damage += mine_block_damage(&tool, adjusted);
+    if changed && can_destroy {
+        // `Block.playerDestroy`: `Player.awardStat(Stats.BLOCK_MINED.get(block))`.
         if let Some(block) = plank_data::blocks::block_of_state(state) {
             world.context().award.award(
                 digger.entity_id,
@@ -537,15 +561,6 @@ pub fn destroy_block(
                 1,
             );
         }
-    }
-    if instabuild(digger.mode) {
-        out.broke = changed;
-        return true;
-    }
-    let tool = digger.main_hand.clone();
-    let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
-    out.tool_damage += mine_block_damage(&tool, adjusted);
-    if changed && can_destroy {
         // `Block.playerDestroy`: 0.005 of food exhaustion on this path (the correct tool,
         // drops not prevented), reported to the application.
         out.exhaustion += 0.005;

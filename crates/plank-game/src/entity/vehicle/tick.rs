@@ -65,8 +65,14 @@ pub fn remove_kind(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// One vehicle tick (`AbstractBoat.tick` / `AbstractMinecart.tick` prologue, then the kind's
-/// hook): the hurt wobble decays, the damage decays by one, then the family tick.
+/// hook): the leash tick of `Entity.baseTick`, the hurt wobble decays, the damage decays by
+/// one, then the family tick.
 pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    // M11d LD: `Leashable.tickLeash`, the same path a mob runs (a vehicle has no AI to steer
+    // or goal flag to drop).
+    // M11d LD: `Leashable.tickLeash`, the same path a mob runs (a vehicle has no AI to steer
+    // or goal flag to drop).
+    super::super::mob::leash::tick(world, players, id, None);
     {
         let Some(entity) = world.context().entities.get_mut(id) else {
             return;

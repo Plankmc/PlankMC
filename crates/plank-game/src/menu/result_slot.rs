@@ -258,8 +258,15 @@ mod tests {
                 carried: HashedStackRef::default(),
             };
             let mut out = MenuOutput::default();
-            self.menus
-                .handle_click(&click, &mut self.inv, None, &PLAYER, true, &mut out);
+            self.menus.handle_click(
+                &click,
+                &mut self.inv,
+                None,
+                &PLAYER,
+                true,
+                &mut crate::loot::random::LegacyRandom::new(0),
+                &mut out,
+            );
             out.packets
         }
 

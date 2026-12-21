@@ -277,6 +277,8 @@ pub enum EntityEvent {
     PlayerKilledEntity {
         /// The killer player's entity id.
         player: i32,
+        /// The victim's UUID (its scoreboard name, for team-kill criteria).
+        victim_uuid: u128,
         /// The victim's entity type name.
         entity_type: String,
         /// The victim's position (for the killing blow's distance facts).
@@ -309,6 +311,18 @@ pub enum EntityEvent {
         id: i32,
         /// The command, without its leading slash.
         command: String,
+    },
+    /// A command block's scheduled tick decided to execute it (and its chain): the
+    /// application performs the command at `pos` and walks the chain from there.
+    CommandBlockRun {
+        /// The block.
+        pos: BlockPos,
+    },
+    /// A structure block's power rose (`StructureBlock.neighborChanged`): the application
+    /// saves or loads its template, unloads a corner's, or does nothing for a data marker.
+    StructureBlockTrigger {
+        /// The block.
+        pos: BlockPos,
     },
     /// A mob effect a block gives a player (`player.addEffect(...)`: a beacon's or a conduit's
     /// power). The application adds it to the player's effect map.

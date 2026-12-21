@@ -30,8 +30,9 @@ mod writer;
 use std::fs;
 use std::path::Path;
 
+use md5::Digest;
 use plank_types::{Difficulty, GameMode};
-use tracing::info;
+use tracing::{info, warn};
 
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
@@ -202,6 +203,29 @@ pub struct ServerProperties {
     /// `max-chained-neighbor-updates`: the most neighbour updates one chain may run before
     /// the rest are dropped (vanilla `CollectingNeighborUpdater`). Negative means no limit.
     pub max_chained_neighbor_updates: i32,
+    /// `max-world-size`: the world border's absolute maximum edge distance, clamped to
+    /// 1..=29 999 984 like vanilla's validator (applied to the overworld, as Paper does).
+    pub max_world_size: i32,
+    /// `log-ips`: log player addresses (false hides them as `IP hidden`, as vanilla does).
+    pub log_ips: bool,
+    /// `max-tick-time`: millis a single tick may take before the watchdog stops the
+    /// server (60 000 by default; zero or negative disables the watchdog).
+    pub max_tick_time: i64,
+    /// `enable-status`: answer server list pings (false ignores status requests).
+    pub enable_status: bool,
+    /// `pause-when-empty-seconds`: pause ticking after this many empty seconds
+    /// (Paper's default -1 disables; zero or less disables).
+    pub pause_when_empty_seconds: i32,
+    /// `entity-broadcast-range-percentage`: tracking ranges scaled by this percent,
+    /// clamped to 10..=1000 like vanilla's validator.
+    pub entity_broadcast_range_percentage: i32,
+    /// `command-spam-threshold-seconds`: burst allowance of the command spam throttler.
+    pub command_spam_threshold_seconds: i32,
+    /// `chat-spam-threshold-seconds`: burst allowance of the chat spam throttler.
+    pub chat_spam_threshold_seconds: i32,
+    /// `bug-report-link`: the bug report server link as written (validated where the
+    /// settings are mapped, matching vanilla's startup parse).
+    pub bug_report_link: String,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -225,6 +249,26 @@ pub struct ServerProperties {
     /// `plank-max-connections-per-ip`: the most connections open at once from one client
     /// address; 0 means no limit. Read but never written.
     pub max_connections_per_ip: u32,
+    /// The server resource pack (`resource-pack` and friends): `None` when no URL is
+    /// configured or the id cannot be parsed, as vanilla's pack info builder.
+    pub resource_pack: Option<ResourcePackInfo>,
+}
+
+/// The server resource pack from `server.properties`, as vanilla's pack info record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackInfo {
+    /// Pack id: `resource-pack-id`, or the name-based UUID of the URL when absent.
+    pub id: uuid::Uuid,
+    /// `resource-pack`: the pack URL.
+    pub url: String,
+    /// `resource-pack-sha1` (or the legacy `resource-pack-hash` when that is empty);
+    /// empty when neither is set. Kept as written, even when it is not a SHA-1.
+    pub hash: String,
+    /// `require-resource-pack`: declining the pack disconnects the client.
+    pub required: bool,
+    /// `resource-pack-prompt`: the raw component JSON, empty when unset. Parsed where the
+    /// configuration plan is built.
+    pub prompt: String,
 }
 
 /// The nether switch. Vanilla 26.3 no longer has this key and Paper moves it into its global
@@ -262,28 +306,61 @@ pub const WHITE_LIST_KEY: &str = "white-list";
 const DEFAULTS: &[(&str, &str)] = &[
     ("accepts-transfers", "false"),
     ("allow-flight", "false"),
+    ("allowed-connection-ids", ""),
     ("broadcast-console-to-ops", "true"),
     ("broadcast-rcon-to-ops", "true"),
+    ("bug-report-link", ""),
+    ("chat-spam-threshold-seconds", "10"),
+    ("command-spam-threshold-seconds", "10"),
     ("difficulty", "easy"),
+    ("enable-code-of-conduct", "false"),
+    ("enable-jmx-monitoring", "false"),
+    ("enable-legacy-status", "true"),
+    ("enable-query", "false"),
     ("enable-rcon", "false"),
+    ("enable-status", "true"),
     ("enforce-secure-profile", "true"),
     ("enforce-whitelist", "false"),
+    ("entity-broadcast-range-percentage", "100"),
     ("function-permission-level", "2"),
     ("force-gamemode", "false"),
     ("gamemode", "survival"),
     ("generate-structures", "true"),
+    ("generator-settings", "{}"),
     ("hardcore", "false"),
+    ("hide-online-players", "false"),
+    ("initial-disabled-packs", ""),
+    ("initial-enabled-packs", "vanilla"),
+    ("key-rotation-period-seconds", "60"),
     ("level-name", "world"),
     ("level-seed", ""),
     ("level-type", "minecraft\\:normal"),
+    ("log-ips", "true"),
+    ("management-server-allowed-origins", ""),
+    ("management-server-enabled", "false"),
+    ("management-server-host", "localhost"),
+    ("management-server-port", "0"),
+    ("management-server-tls-enabled", "true"),
+    ("management-server-tls-keystore", ""),
+    ("management-server-tls-keystore-password", ""),
     ("max-chained-neighbor-updates", "1000000"),
     ("max-players", "20"),
+    ("max-tick-time", "60000"),
+    ("max-world-size", "29999984"),
     ("motd", "A Minecraft Server"),
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
     ("op-permission-level", "4"),
+    ("pause-when-empty-seconds", "-1"),
     ("player-idle-timeout", "0"),
     ("prevent-proxy-connections", "false"),
+    ("query.port", "25565"),
+    ("rate-limit", "0"),
+    ("require-resource-pack", "false"),
+    ("resource-pack", ""),
+    ("resource-pack-id", ""),
+    ("resource-pack-prompt", ""),
+    ("resource-pack-sha1", ""),
     ("rcon.password", ""),
     ("rcon.port", "25575"),
     ("region-file-compression", "deflate"),
@@ -291,10 +368,33 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("server-port", "25565"),
     ("simulation-distance", "10"),
     ("spawn-protection", "16"),
+    ("status-contact-details", ""),
+    ("status-heartbeat-interval", "0"),
     ("sync-chunk-writes", "true"),
+    ("text-filtering-config", ""),
+    ("text-filtering-version", "0"),
+    ("use-native-transport", "true"),
     ("view-distance", "10"),
     ("white-list", "true"),
 ];
+
+/// The management server secret: 40 alphanumeric characters from the OS random source,
+/// generated when the key is absent, as vanilla generates it.
+fn management_secret() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut secret = String::with_capacity(40);
+    while secret.len() < 40 {
+        let mut bytes = [0u8; 40];
+        let _ = getrandom::fill(&mut bytes);
+        for b in bytes {
+            if b < 248 {
+                secret.push(ALPHABET[usize::from(b % 62)] as char);
+            }
+        }
+    }
+    secret.truncate(40);
+    secret
+}
 
 /// The `generator-settings` value: empty when absent, else the JSON text, which must be a
 /// JSON object (vanilla parses it as one when the properties are read).
@@ -314,6 +414,111 @@ fn read_generator_settings(props: &Properties) -> Result<String, ConfigError> {
         });
     }
     Ok(text)
+}
+
+/// Java's `UUID.nameUUIDFromBytes`: an MD5 digest with the version (3) and variant bits set.
+fn name_uuid(bytes: &[u8]) -> uuid::Uuid {
+    let mut digest = md5::Md5::digest(bytes).to_vec();
+    digest[6] = (digest[6] & 0x0f) | 0x30;
+    digest[8] = (digest[8] & 0x3f) | 0x80;
+    let mut raw = [0u8; 16];
+    raw.copy_from_slice(&digest);
+    uuid::Uuid::from_bytes(raw)
+}
+
+/// Builds the server pack info from the raw properties, with vanilla's warnings and rules:
+/// no URL means no pack; the legacy `resource-pack-hash` is used only when
+/// `resource-pack-sha1` is empty (with a deprecation warning either way); an id that does not
+/// parse drops the pack.
+fn read_resource_pack(props: &Properties) -> Option<ResourcePackInfo> {
+    let raw = |key: &str| props.get(key).unwrap_or_default();
+    let url = raw("resource-pack");
+    if url.is_empty() {
+        return None;
+    }
+    let sha1 = raw("resource-pack-sha1");
+    let legacy = raw("resource-pack-hash");
+    let hash = if !sha1.is_empty() {
+        if !legacy.is_empty() {
+            warn!(
+                "resource-pack-hash is deprecated and found along side resource-pack-sha1. \
+                 resource-pack-hash will be ignored."
+            );
+        }
+        sha1.to_owned()
+    } else if !legacy.is_empty() {
+        warn!("resource-pack-hash is deprecated. Please use resource-pack-sha1 instead.");
+        legacy.to_owned()
+    } else {
+        String::new()
+    };
+    let is_sha1 = hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit());
+    if hash.is_empty() {
+        warn!(
+            "You specified a resource pack without providing a sha1 hash. Pack will be \
+             updated on the client only if you change the name of the pack."
+        );
+    } else if !is_sha1 {
+        warn!("Invalid sha1 for resource-pack-sha1");
+    }
+    let id_raw = raw("resource-pack-id");
+    let id = if id_raw.is_empty() {
+        let id = name_uuid(url.as_bytes());
+        warn!("resource-pack-id missing, using default of {id}");
+        id
+    } else if let Ok(id) = uuid::Uuid::parse_str(id_raw) {
+        id
+    } else {
+        warn!("Failed to parse '{id_raw}' into UUID");
+        return None;
+    };
+    Some(ResourcePackInfo {
+        id,
+        url: url.to_owned(),
+        hash,
+        required: props
+            .get("require-resource-pack")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        prompt: raw("resource-pack-prompt").to_owned(),
+    })
+}
+
+/// The Plank-only pregeneration radius: strict (it is not a vanilla key), so an
+/// unparsable or out-of-range value is a configuration error.
+fn read_pregen_radius(props: &Properties) -> Result<Option<u32>, ConfigError> {
+    match props.get(PREGEN_RADIUS_KEY) {
+        None => Ok(None),
+        Some(value) => value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|radius| *radius <= MAX_PREGEN_RADIUS)
+            .map(Some)
+            .ok_or_else(|| ConfigError::InvalidValue {
+                key: PREGEN_RADIUS_KEY.to_owned(),
+                value: value.to_owned(),
+            }),
+    }
+}
+
+/// `gamemode` by `dispatchNumberOrString`: a number is read by id (out of range falls to
+/// survival, as its `byId` map does), anything else by lowercase name, unknown names fall
+/// back to survival.
+fn parse_game_mode(raw: &str) -> GameMode {
+    match raw.trim().parse::<i32>() {
+        Ok(id) => GameMode::from_id(u8::try_from(id).unwrap_or(0xff)).unwrap_or(GameMode::Survival),
+        Err(_) => GameMode::from_name(raw.trim()).unwrap_or(GameMode::Survival),
+    }
+}
+
+/// `difficulty` by `dispatchNumberOrString`: a number wraps by id modulo 4, anything else
+/// by lowercase name, unknown names fall back to easy.
+fn parse_difficulty(raw: &str) -> Difficulty {
+    match raw.trim().parse::<i32>() {
+        Ok(id) => Difficulty::from_id(u8::try_from(id.rem_euclid(4)).unwrap_or(0))
+            .unwrap_or(Difficulty::Easy),
+        Err(_) => Difficulty::from_name(raw.trim()).unwrap_or(Difficulty::Easy),
+    }
 }
 
 impl ServerProperties {
@@ -339,6 +544,10 @@ impl ServerProperties {
                  server open (new files default to true, like vanilla)",
                 path.display()
             );
+        }
+        if props.get("management-server-secret").is_none() {
+            props.set("management-server-secret", &management_secret());
+            changed = true;
         }
         for (key, raw_default) in DEFAULTS {
             if props.get(key).is_none() {
@@ -376,24 +585,11 @@ impl ServerProperties {
             key: key.to_owned(),
             value: value.to_owned(),
         };
-        let parse_bool = |key: &str| -> Result<bool, ConfigError> {
-            let value = get(key);
-            match value.as_str() {
-                "true" => Ok(true),
-                "false" => Ok(false),
-                _ => Err(invalid(key, &value)),
-            }
-        };
-        macro_rules! parse_num {
-            ($key:expr) => {{
-                let value = get($key);
-                value.trim().parse().map_err(|_| invalid($key, &value))?
-            }};
-        }
-        // Vanilla reads booleans with `Boolean.valueOf`: any text other than a
-        // case-insensitive "true" is false. Used for keys whose typo is not fatal
-        // (`sync-chunk-writes`, `prevent-proxy-connections`, `accepts-transfers`); the keys
-        // Plank's core behaviour depends on stay strict.
+        // Vanilla's lenient readers (`Settings.get`): booleans go through
+        // `Boolean.valueOf` (case-insensitive "true", anything else false, never an
+        // error) and numbers that do not parse fall back to the default. Paper wraps
+        // these readers and throws only on exceptions, which they do not raise. The
+        // Plank-only pregen key stays strict below.
         let java_bool = |key: &str| get(key).eq_ignore_ascii_case("true");
         let connection_limit = |key: &str, default: u32| -> Result<u32, ConfigError> {
             match props.get(key) {
@@ -404,68 +600,84 @@ impl ServerProperties {
         let max_connections = connection_limit(MAX_CONNECTIONS_KEY, DEFAULT_MAX_CONNECTIONS)?;
         let max_connections_per_ip =
             connection_limit(MAX_CONNECTIONS_PER_IP_KEY, DEFAULT_MAX_CONNECTIONS_PER_IP)?;
-        let pregen_radius = match props.get(PREGEN_RADIUS_KEY) {
-            None => None,
-            Some(value) => Some(
-                value
-                    .trim()
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|radius| *radius <= MAX_PREGEN_RADIUS)
-                    .ok_or_else(|| invalid(PREGEN_RADIUS_KEY, value))?,
-            ),
+        let num = |key: &str| -> i64 {
+            let fallback = DEFAULTS
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(0, |(_, v)| {
+                    v.replace("\\:", ":").trim().parse().unwrap_or(0)
+                });
+            get(key).trim().parse::<i64>().unwrap_or(fallback)
         };
-        // `PermissionLevel.byId` clamps out-of-range levels.
-        let permission_level = |key: &str| -> Result<u8, ConfigError> {
-            let value = get(key);
-            let level: i32 = value.trim().parse().map_err(|_| invalid(key, &value))?;
-            Ok(u8::try_from(level.clamp(0, 4)).unwrap_or(4))
+        // A port keeps the strict range check: vanilla stores any int and then fails to
+        // bind, so refusing an out-of-range port at load matches the outcome.
+        let port = |key: &str| -> Result<u16, ConfigError> {
+            let value = num(key);
+            u16::try_from(value).map_err(|_| invalid(key, &value.to_string()))
         };
-        let game_mode_raw = get("gamemode");
-        let difficulty_raw = get("difficulty");
+        let i32_key = |key: &str, fallback: i32| -> i32 {
+            i32::try_from(num(key).clamp(i64::from(i32::MIN), i64::from(i32::MAX)))
+                .unwrap_or(fallback)
+        };
+        let pregen_radius = read_pregen_radius(props)?;
+        // `PermissionLevel.byId` clamps out-of-range levels; an unparsable level falls
+        // back to the key's default (the deserializer returns null, like the numbers).
+        let permission_level =
+            |key: &str| -> u8 { u8::try_from(num(key).clamp(0, 4)).unwrap_or(4) };
+        let game_mode = parse_game_mode(&get("gamemode"));
+        let difficulty = parse_difficulty(&get("difficulty"));
         let generator_settings = read_generator_settings(props)?;
         Ok(Self {
             server_ip: get("server-ip"),
-            server_port: parse_num!("server-port"),
+            server_port: port("server-port")?,
             motd: get("motd"),
-            max_players: parse_num!("max-players"),
-            online_mode: parse_bool("online-mode")?,
+            max_players: u32::try_from(num("max-players").max(0)).unwrap_or(u32::MAX),
+            online_mode: java_bool("online-mode"),
             prevent_proxy_connections: java_bool("prevent-proxy-connections"),
-            enforce_secure_profile: parse_bool("enforce-secure-profile")?,
+            enforce_secure_profile: java_bool("enforce-secure-profile"),
             accepts_transfers: java_bool("accepts-transfers"),
-            view_distance: parse_num!("view-distance"),
-            simulation_distance: parse_num!("simulation-distance"),
-            force_gamemode: parse_bool("force-gamemode")?,
-            game_mode: GameMode::from_name(&game_mode_raw)
-                .ok_or_else(|| invalid("gamemode", &game_mode_raw))?,
-            difficulty: Difficulty::from_name(&difficulty_raw)
-                .ok_or_else(|| invalid("difficulty", &difficulty_raw))?,
-            hardcore: parse_bool("hardcore")?,
+            view_distance: u8::try_from(num("view-distance").clamp(0, 255)).unwrap_or(255),
+            simulation_distance: u8::try_from(num("simulation-distance").clamp(0, 255))
+                .unwrap_or(255),
+            force_gamemode: java_bool("force-gamemode"),
+            game_mode,
+            difficulty,
+            hardcore: java_bool("hardcore"),
             level_name: get("level-name"),
             level_seed: get("level-seed"),
             level_type: get("level-type"),
             generator_settings,
             generate_structures: java_bool("generate-structures"),
-            network_compression_threshold: parse_num!("network-compression-threshold"),
+            network_compression_threshold: i32_key("network-compression-threshold", 256),
             region_file_compression: get("region-file-compression"),
-            allow_flight: parse_bool("allow-flight")?,
+            allow_flight: java_bool("allow-flight"),
             sync_chunk_writes: java_bool("sync-chunk-writes"),
-            white_list: parse_bool(WHITE_LIST_KEY)?,
-            enforce_whitelist: parse_bool("enforce-whitelist")?,
-            op_permission_level: permission_level("op-permission-level")?,
-            function_permission_level: permission_level("function-permission-level")?,
-            broadcast_console_to_ops: parse_bool("broadcast-console-to-ops")?,
-            broadcast_rcon_to_ops: parse_bool("broadcast-rcon-to-ops")?,
-            enable_rcon: parse_bool("enable-rcon")?,
-            rcon_port: parse_num!("rcon.port"),
+            white_list: java_bool(WHITE_LIST_KEY),
+            enforce_whitelist: java_bool("enforce-whitelist"),
+            op_permission_level: permission_level("op-permission-level"),
+            function_permission_level: permission_level("function-permission-level"),
+            broadcast_console_to_ops: java_bool("broadcast-console-to-ops"),
+            broadcast_rcon_to_ops: java_bool("broadcast-rcon-to-ops"),
+            enable_rcon: java_bool("enable-rcon"),
+            rcon_port: port("rcon.port")?,
             rcon_password: get("rcon.password"),
             // Paper reads the raw value: only an absent key falls back to `server-ip`.
             rcon_ip: props
                 .get("rcon.ip")
                 .map_or_else(|| get("server-ip"), str::to_owned),
-            spawn_protection: parse_num!("spawn-protection"),
-            player_idle_timeout: parse_num!("player-idle-timeout"),
-            max_chained_neighbor_updates: parse_num!("max-chained-neighbor-updates"),
+            spawn_protection: i32_key("spawn-protection", 16),
+            player_idle_timeout: i32_key("player-idle-timeout", 0),
+            max_chained_neighbor_updates: i32_key("max-chained-neighbor-updates", 1_000_000),
+            max_world_size: num("max-world-size").clamp(1, 29_999_984) as i32,
+            log_ips: java_bool("log-ips"),
+            max_tick_time: num("max-tick-time"),
+            enable_status: java_bool("enable-status"),
+            pause_when_empty_seconds: i32_key("pause-when-empty-seconds", -1),
+            entity_broadcast_range_percentage: num("entity-broadcast-range-percentage")
+                .clamp(10, 1000) as i32,
+            command_spam_threshold_seconds: i32_key("command-spam-threshold-seconds", 10),
+            chat_spam_threshold_seconds: i32_key("chat-spam-threshold-seconds", 10),
+            bug_report_link: get("bug-report-link"),
             pregen_radius,
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
@@ -475,6 +687,7 @@ impl ServerProperties {
             hide_online_players: java_bool("hide-online-players"),
             max_connections,
             max_connections_per_ip,
+            resource_pack: read_resource_pack(props),
         })
     }
 
@@ -520,6 +733,13 @@ mod tests {
         assert!(!props.accepts_transfers);
         assert_eq!(props.spawn_protection, 16);
         assert_eq!(props.max_chained_neighbor_updates, 1_000_000);
+        assert_eq!(props.max_world_size, 29_999_984);
+        assert!(props.log_ips);
+        assert!(
+            !ServerProperties::from_properties(&Properties::parse("log-ips=false\n"))
+                .unwrap()
+                .log_ips
+        );
         assert!(props.allowed_connection_ids.is_empty());
     }
 
@@ -572,12 +792,12 @@ mod tests {
         assert!(parse("generator-settings=not json\n").is_err());
         assert!(parse("generator-settings=[]\n").is_err());
         assert!(parse("generator-settings=5\n").is_err());
-        // A fresh file gets no `generator-settings` key: the value is read, never written.
+        // A fresh file carries the normalized empty object, as vanilla writes it.
         let dir = TempDir::new("gensettings");
         let path = dir.0.join("server.properties");
         ServerProperties::load_or_create(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("generator-settings"), "{text}");
+        assert!(text.lines().any(|l| l == "generator-settings={}"), "{text}");
     }
 
     #[test]
@@ -607,8 +827,17 @@ mod tests {
         assert_eq!(props.spawn_protection, 0);
         assert_eq!(props.max_chained_neighbor_updates, -1);
         assert_eq!(parse("spawn-protection= 4\n").unwrap().spawn_protection, 4);
-        assert!(parse("spawn-protection=far\n").is_err());
-        assert!(parse("max-chained-neighbor-updates=lots\n").is_err());
+        // Unparsable numbers fall back to the defaults, as vanilla's readers do.
+        assert_eq!(
+            parse("spawn-protection=far\n").unwrap().spawn_protection,
+            16
+        );
+        assert_eq!(
+            parse("max-chained-neighbor-updates=lots\n")
+                .unwrap()
+                .max_chained_neighbor_updates,
+            1_000_000
+        );
 
         let dir = TempDir::new("interaction");
         let path = dir.0.join("server.properties");
@@ -630,7 +859,7 @@ mod tests {
         assert!(parse("force-gamemode=true\n").unwrap().force_gamemode);
         assert!(!parse("force-gamemode=false\n").unwrap().force_gamemode);
         assert!(!parse("gamemode=creative\n").unwrap().force_gamemode);
-        assert!(parse("force-gamemode=yes\n").is_err());
+        assert!(!parse("force-gamemode=yes\n").unwrap().force_gamemode);
 
         let dir = TempDir::new("forcegamemode");
         let path = dir.0.join("server.properties");
@@ -645,8 +874,8 @@ mod tests {
         let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
         assert!(parse("allow-flight=true\n").unwrap().allow_flight);
         assert!(!parse("allow-flight=false\n").unwrap().allow_flight);
-        // A key Plank acts on stays strict (see `java_bool`).
-        assert!(parse("allow-flight=yes\n").is_err());
+        // `Boolean.valueOf`: anything but case-insensitive "true" is false.
+        assert!(!parse("allow-flight=yes\n").unwrap().allow_flight);
 
         let dir = TempDir::new("flight");
         let path = dir.0.join("server.properties");
@@ -920,8 +1149,14 @@ region-file-compression=lz4
         assert_eq!(props.rcon_port, 25576);
         assert_eq!(props.rcon_password, "secret");
         assert!(!props.white_list);
-        assert!(parse("op-permission-level=owner\n").is_err());
-        assert!(parse("white-list=yes\n").is_err());
+        assert_eq!(
+            parse("op-permission-level=owner\n")
+                .unwrap()
+                .op_permission_level,
+            4,
+            "an unparsable level falls back to the default"
+        );
+        assert!(!parse("white-list=yes\n").unwrap().white_list);
     }
 
     #[test]
@@ -973,6 +1208,273 @@ region-file-compression=lz4
     }
 
     #[test]
+    fn resource_pack_keys_build_the_pack_info() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        // No URL: no pack, whatever the other keys say.
+        assert!(parse("").resource_pack.is_none());
+        assert!(
+            parse("resource-pack-id=not-a-uuid\n")
+                .resource_pack
+                .is_none()
+        );
+        // Full set.
+        let props = parse(
+            "resource-pack=https://example.com/pack.zip\n\
+             resource-pack-sha1=0123456789abcdef0123456789abcdef01234567\n\
+             resource-pack-id=123e4567-e89b-12d3-a456-426614174000\n\
+             require-resource-pack=true\n\
+             resource-pack-prompt={\"text\":\"hi\"}\n",
+        );
+        let pack = props.resource_pack.expect("pack");
+        assert_eq!(pack.url, "https://example.com/pack.zip");
+        assert_eq!(pack.hash, "0123456789abcdef0123456789abcdef01234567");
+        assert_eq!(pack.id.to_string(), "123e4567-e89b-12d3-a456-426614174000");
+        assert!(pack.required);
+        assert_eq!(pack.prompt, "{\"text\":\"hi\"}");
+        // Missing id: the name-based UUID of the URL (Java `nameUUIDFromBytes`).
+        let props = parse("resource-pack=test\n");
+        let pack = props.resource_pack.expect("pack");
+        assert_eq!(pack.id.to_string(), "098f6bcd-4621-3373-8ade-4e832627b4f6");
+        assert_eq!(pack.hash, "");
+        assert!(!pack.required);
+        assert_eq!(pack.prompt, "");
+        // The legacy hash is used when the sha1 key is empty, and ignored beside it.
+        let props = parse("resource-pack=test\nresource-pack-hash=legacyhash\n");
+        assert_eq!(props.resource_pack.expect("pack").hash, "legacyhash");
+        let props =
+            parse("resource-pack=test\nresource-pack-sha1=abcdef\nresource-pack-hash=legacyhash\n");
+        assert_eq!(props.resource_pack.expect("pack").hash, "abcdef");
+        // An unparsable id drops the whole pack.
+        let props = parse("resource-pack=test\nresource-pack-id=not-a-uuid\n");
+        assert!(props.resource_pack.is_none());
+        // A fresh file carries the keys with empty defaults.
+        let dir = TempDir::new("resourcepack");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for line in [
+            "resource-pack=",
+            "resource-pack-sha1=",
+            "resource-pack-id=",
+            "resource-pack-prompt=",
+            "require-resource-pack=false",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+        assert!(!text.contains("resource-pack-hash"), "{text}");
+    }
+
+    #[test]
+    fn lenient_values_parse_like_vanilla() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        // Numeric gamemode and difficulty (`dispatchNumberOrString`): ids map like
+        // `byId` (gamemode out-of-range falls to survival, difficulty wraps), names still
+        // work, and unknown text falls back to the default.
+        assert_eq!(parse("gamemode=1\n").game_mode, GameMode::Creative);
+        assert_eq!(parse("gamemode=0\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("gamemode=5\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("gamemode=-1\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("gamemode=adventure\n").game_mode, GameMode::Adventure);
+        assert_eq!(parse("gamemode=banana\n").game_mode, GameMode::Survival);
+        assert_eq!(parse("difficulty=3\n").difficulty, Difficulty::Hard);
+        assert_eq!(parse("difficulty=9\n").difficulty, Difficulty::Easy);
+        assert_eq!(parse("difficulty=-1\n").difficulty, Difficulty::Hard);
+        assert_eq!(parse("difficulty=banana\n").difficulty, Difficulty::Easy);
+        // Booleans go through `Boolean.valueOf`: case-insensitive "true", else false.
+        assert!(parse("online-mode=TRUE\n").online_mode);
+        assert!(!parse("online-mode=yes\n").online_mode);
+        assert!(parse("force-gamemode=True\n").force_gamemode);
+        assert!(!parse("white-list=yes\n").white_list);
+        // Empty or unparsable numbers fall back to the default instead of failing.
+        assert_eq!(parse("server-port=\n").server_port, 25565);
+        // A port outside the bindable range still refuses to start (vanilla fails to bind).
+        assert!(
+            ServerProperties::from_properties(&Properties::parse("server-port=99999\n")).is_err()
+        );
+        assert_eq!(parse("max-players=lots\n").max_players, 20);
+        assert_eq!(parse("spawn-protection=\n").spawn_protection, 16);
+        assert_eq!(parse("view-distance=300\n").view_distance, 255);
+        assert_eq!(parse("view-distance=-2\n").view_distance, 0);
+        assert_eq!(parse("op-permission-level=owner\n").op_permission_level, 4);
+    }
+
+    #[test]
+    fn max_world_size_is_clamped_like_vanilla() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        assert_eq!(parse("").max_world_size, 29_999_984);
+        assert_eq!(parse("max-world-size=5000\n").max_world_size, 5000);
+        assert_eq!(parse("max-world-size=0\n").max_world_size, 1);
+        assert_eq!(parse("max-world-size=-5\n").max_world_size, 1);
+        assert_eq!(
+            parse("max-world-size=99999999\n").max_world_size,
+            29_999_984
+        );
+        assert_eq!(parse("max-world-size=\n").max_world_size, 29_999_984);
+        let dir = TempDir::new("maxworldsize");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.lines().any(|l| l == "max-world-size=29999984"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn max_tick_time_defaults_and_falls_back() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        assert_eq!(parse("").max_tick_time, 60_000);
+        assert_eq!(parse("max-tick-time=-1\n").max_tick_time, -1);
+        assert_eq!(parse("max-tick-time=5000\n").max_tick_time, 5000);
+        assert_eq!(parse("max-tick-time=\n").max_tick_time, 60_000);
+        assert_eq!(parse("max-tick-time=soon\n").max_tick_time, 60_000);
+    }
+
+    #[test]
+    fn full_default_file_has_every_vanilla_key() {
+        let dir = TempDir::new("fulldefaults");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for line in [
+            "accepts-transfers=false",
+            "allow-flight=false",
+            "allowed-connection-ids=",
+            "broadcast-console-to-ops=true",
+            "broadcast-rcon-to-ops=true",
+            "bug-report-link=",
+            "chat-spam-threshold-seconds=10",
+            "command-spam-threshold-seconds=10",
+            "difficulty=easy",
+            "enable-code-of-conduct=false",
+            "enable-jmx-monitoring=false",
+            "enable-legacy-status=true",
+            "enable-query=false",
+            "enable-rcon=false",
+            "enable-status=true",
+            "enforce-secure-profile=true",
+            "enforce-whitelist=false",
+            "entity-broadcast-range-percentage=100",
+            "force-gamemode=false",
+            "function-permission-level=2",
+            "gamemode=survival",
+            "generate-structures=true",
+            "generator-settings={}",
+            "hardcore=false",
+            "hide-online-players=false",
+            "initial-disabled-packs=",
+            "initial-enabled-packs=vanilla",
+            "key-rotation-period-seconds=60",
+            "level-name=world",
+            "level-seed=",
+            "level-type=minecraft\\:normal",
+            "log-ips=true",
+            "management-server-allowed-origins=",
+            "management-server-enabled=false",
+            "management-server-host=localhost",
+            "management-server-port=0",
+            "management-server-tls-enabled=true",
+            "management-server-tls-keystore=",
+            "management-server-tls-keystore-password=",
+            "max-chained-neighbor-updates=1000000",
+            "max-players=20",
+            "max-tick-time=60000",
+            "max-world-size=29999984",
+            "motd=A Minecraft Server",
+            "network-compression-threshold=256",
+            "online-mode=true",
+            "op-permission-level=4",
+            "pause-when-empty-seconds=-1",
+            "player-idle-timeout=0",
+            "prevent-proxy-connections=false",
+            "query.port=25565",
+            "rate-limit=0",
+            "rcon.password=",
+            "rcon.port=25575",
+            "region-file-compression=deflate",
+            "require-resource-pack=false",
+            "resource-pack=",
+            "resource-pack-id=",
+            "resource-pack-prompt=",
+            "resource-pack-sha1=",
+            "server-ip=",
+            "server-port=25565",
+            "simulation-distance=10",
+            "spawn-protection=16",
+            "status-contact-details=",
+            "status-heartbeat-interval=0",
+            "sync-chunk-writes=true",
+            "text-filtering-config=",
+            "text-filtering-version=0",
+            "use-native-transport=true",
+            "view-distance=10",
+            "white-list=true",
+        ] {
+            assert!(lines.contains(&line), "fresh file has `{line}`:\n{text}");
+        }
+        // The management secret is generated (40 alphanumeric chars), like vanilla's.
+        let secret = lines
+            .iter()
+            .find_map(|l| l.strip_prefix("management-server-secret="))
+            .expect("secret line");
+        assert_eq!(secret.len(), 40, "{secret}");
+        assert!(
+            secret.chars().all(|c| c.is_ascii_alphanumeric()),
+            "{secret}"
+        );
+    }
+
+    #[test]
+    fn lower_keys_parse_with_vanilla_defaults() {
+        let parse =
+            |text: &str| ServerProperties::from_properties(&Properties::parse(text)).unwrap();
+        // Paper's pause default is -1 (off); a vanilla file's 60 reads as 60.
+        assert_eq!(parse("").pause_when_empty_seconds, -1);
+        assert_eq!(
+            parse("pause-when-empty-seconds=60\n").pause_when_empty_seconds,
+            60
+        );
+        assert_eq!(
+            parse("pause-when-empty-seconds=\n").pause_when_empty_seconds,
+            -1
+        );
+        // Broadcast percentage clamps to 10..=1000 with the default on garbage.
+        assert_eq!(parse("").entity_broadcast_range_percentage, 100);
+        assert_eq!(
+            parse("entity-broadcast-range-percentage=5\n").entity_broadcast_range_percentage,
+            10
+        );
+        assert_eq!(
+            parse("entity-broadcast-range-percentage=2000\n").entity_broadcast_range_percentage,
+            1000
+        );
+        assert_eq!(
+            parse("entity-broadcast-range-percentage=\n").entity_broadcast_range_percentage,
+            100
+        );
+        assert_eq!(parse("").command_spam_threshold_seconds, 10);
+        assert_eq!(
+            parse("command-spam-threshold-seconds=3\n").command_spam_threshold_seconds,
+            3
+        );
+        assert_eq!(parse("").chat_spam_threshold_seconds, 10);
+        assert_eq!(
+            parse("chat-spam-threshold-seconds=0\n").chat_spam_threshold_seconds,
+            0
+        );
+        assert_eq!(parse("").bug_report_link, "");
+        assert_eq!(
+            parse("bug-report-link=https://example.com/bugs\n").bug_report_link,
+            "https://example.com/bugs"
+        );
+    }
+
+    #[test]
     fn reads_overrides_and_rejects_garbage() {
         let props = Properties::parse("online-mode=false\nmax-players=5\ngamemode=creative\n");
         let parsed = ServerProperties::from_properties(&props).unwrap();
@@ -980,8 +1482,12 @@ region-file-compression=lz4
         assert_eq!(parsed.max_players, 5);
         assert_eq!(parsed.game_mode, GameMode::Creative);
 
+        // Garbage numbers fall back to the defaults instead of refusing to start.
         let bad = Properties::parse("max-players=lots\n");
-        assert!(ServerProperties::from_properties(&bad).is_err());
+        assert_eq!(
+            ServerProperties::from_properties(&bad).unwrap().max_players,
+            20
+        );
     }
 
     #[test]

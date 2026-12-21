@@ -25,7 +25,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             if !exec
                 .state()
                 .stopwatches
-                .add(id.to_string(), crate::game::now_ms())
+                .add(id.to_string(), crate::game::monotonic_ms())
             {
                 return Err(command_error_key_with(
                     "commands.stopwatch.already_exists",
@@ -59,7 +59,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 if !exec
                     .state()
                     .stopwatches
-                    .restart(&id.to_string(), crate::game::now_ms())
+                    .restart(&id.to_string(), crate::game::monotonic_ms())
                 {
                     return Err(does_not_exist(&id));
                 }
@@ -112,7 +112,7 @@ fn query(
     let Some(stopwatch) = exec.state().stopwatches.get(&id.to_string()) else {
         return Err(does_not_exist(&id));
     };
-    let elapsed = stopwatch.elapsed_seconds(crate::game::now_ms());
+    let elapsed = stopwatch.elapsed_seconds(crate::game::monotonic_ms());
     exec.success(
         TextComponent::translatable_with(
             "commands.stopwatch.query",
@@ -265,6 +265,23 @@ mod tests {
         assert!(server.chats().is_empty());
         server.run("execute if stopwatch test:main 0..");
         assert_eq!(server.only_key(), "commands.stopwatch.does_not_exist");
+    }
+
+    /// Stopwatches run on the monotonic clock (`Util.getMillis`), not the
+    /// wall clock: a fresh stopwatch's elapsed time against the monotonic
+    /// clock is small and non-negative (against the wall clock a
+    /// monotonic-anchored watch would read a huge negative).
+    #[test]
+    fn stopwatch_runs_on_the_monotonic_clock() {
+        let mut server = server();
+        server.run("stopwatch create test:mono");
+        server.chats();
+        let watch = server.state.stopwatches.get("test:mono").unwrap();
+        let elapsed = watch.elapsed_ms(crate::game::monotonic_ms());
+        assert!(
+            (0..60_000).contains(&elapsed),
+            "a fresh stopwatch is anchored on the monotonic clock: {elapsed}"
+        );
     }
 
     /// Without level 2 the command is not in the tree.

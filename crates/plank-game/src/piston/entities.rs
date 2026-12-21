@@ -360,32 +360,36 @@ pub fn move_collided_entities(
 /// moved back out against the movement.
 fn fix_entity_within_piston_base(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    entry: IndexEntry,
-    direction: Direction,
-    delta_progress: f64,
+    base_pos: BlockPos,
+    caught: IndexEntry,
+    push_direction: Direction,
+    progress_step: f64,
 ) {
-    let Some(entity_box) = box_of(world.as_dyn(), entry) else {
+    let Some(caught_box) = box_of(world.as_dyn(), caught) else {
         return;
     };
-    let base_box: Aabb = [
-        f64::from(pos.x),
-        f64::from(pos.y),
-        f64::from(pos.z),
-        f64::from(pos.x) + 1.0,
-        f64::from(pos.y) + 1.0,
-        f64::from(pos.z) + 1.0,
+    let base_cell: Aabb = [
+        f64::from(base_pos.x),
+        f64::from(base_pos.y),
+        f64::from(base_pos.z),
+        f64::from(base_pos.x) + 1.0,
+        f64::from(base_pos.y) + 1.0,
+        f64::from(base_pos.z) + 1.0,
     ];
-    if !strict_intersects(&entity_box, &base_box) {
+    if !strict_intersects(&caught_box, &base_cell) {
         return;
     }
-    let opposite = direction.opposite();
-    let mut distance = get_movement(&base_box, opposite, &entity_box) + 0.01;
-    let inside = intersection(&entity_box, &base_box);
-    let inside_distance = get_movement(&base_box, opposite, &inside) + 0.01;
-    if (distance - inside_distance).abs() < 0.01 {
-        distance = distance.min(delta_progress) + 0.01;
-        move_entity_by_piston(world, direction, entry, distance, opposite);
+    let backwards = push_direction.opposite();
+    // The nudge: every distance below is measured a hair past the contact it came from.
+    let nudge = 0.01;
+    let escape_distance_of =
+        |box_from: &Aabb| get_movement(&base_cell, backwards, box_from) + nudge;
+    let mut escape_distance = escape_distance_of(&caught_box);
+    let overlap = intersection(&caught_box, &base_cell);
+    let overlap_escape = escape_distance_of(&overlap);
+    if (escape_distance - overlap_escape).abs() < nudge {
+        escape_distance = escape_distance.min(progress_step) + nudge;
+        move_entity_by_piston(world, push_direction, caught, escape_distance, backwards);
     }
 }
 
@@ -563,6 +567,40 @@ mod tests {
         assert!(!ignores_push(&world, IndexEntry::Player(50)));
         world.add_player(flying);
         assert!(ignores_push(&world, IndexEntry::Player(50)));
+    }
+
+    /// A retracting base pulls an entity caught in its cell back out against the piston
+    /// direction, by the capped distance plus the nudge, only when the entity pokes less
+    /// than the nudge past the far face.
+    #[test]
+    fn fix_entity_within_piston_base_pulls_caught_entity_out() {
+        // The item box (0.25 wide) at x 0.88 spans 0.755..1.005: past the base cell's
+        // east face (1.0) by 0.005. The step cap 0.5 plus the nudge moves it west 0.51.
+        let mut world = MemoryWorld::new();
+        let item = item_at(&mut world, Vec3::new(0.88, 64.0, 0.5));
+        fix_entity_within_piston_base(
+            &mut world,
+            p(0, 64, 0),
+            IndexEntry::Entity(item),
+            Direction::East,
+            0.5,
+        );
+        let moved = pos_of(&world, item);
+        assert!((moved.x - (0.88 - 0.51)).abs() < 1e-9, "{moved:?}");
+        assert!((moved.y - 64.0).abs() < 1e-9, "{moved:?}");
+        assert!((moved.z - 0.5).abs() < 1e-9, "{moved:?}");
+
+        // Poking 0.05 past the far face fails the near-equal test: nothing moves.
+        let mut world = MemoryWorld::new();
+        let item = item_at(&mut world, Vec3::new(0.925, 64.0, 0.5));
+        fix_entity_within_piston_base(
+            &mut world,
+            p(0, 64, 0),
+            IndexEntry::Entity(item),
+            Direction::East,
+            0.5,
+        );
+        assert!((pos_of(&world, item).x - 0.925).abs() < 1e-9);
     }
 
     /// D40: a moving slime block sets the motion on its axis (not for players); a moving honey

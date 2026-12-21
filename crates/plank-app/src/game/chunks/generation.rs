@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use plank_data::dimension::DimensionType;
 use plank_ports::{ChunkGenerator, ChunkKey, IoCompletion, IoCompletionSink};
 use plank_types::ChunkPos;
-use plank_world::ContainerKind;
+use plank_world::{Chunk, ContainerKind};
 use rustc_hash::FxHashMap;
 use tracing::error;
 
@@ -122,6 +122,10 @@ struct Job {
     ticket: u64,
     cancel: CancelFlag,
     work: Work,
+    /// A blocking submitter waiting here instead of the sink (`None` for a
+    /// normal submit): the ordered part answers on this channel with the chunk
+    /// (`None` when the generation failed or was cancelled).
+    reply: Option<std::sync::mpsc::Sender<Option<Box<Chunk>>>>,
 }
 
 /// What a job makes: a new chunk, or the 26.4 biomes step of a stored one.
@@ -160,12 +164,17 @@ impl GenerationPool {
         for index in 0..threads.max(1) {
             let queue = queue.clone();
             let sink = Arc::clone(sink);
+            // The worker keeps the version of the server that started the pool: several
+            // in-process servers of different versions may share this process (tests).
+            let version = plank_data::game_data::current();
             let spawned = std::thread::Builder::new()
                 .name(format!("plank-generation-{index}"))
                 .spawn(move || {
-                    while let Ok(job) = queue.recv() {
-                        run(&*sink, job);
-                    }
+                    plank_data::game_data::with_version(version, || {
+                        while let Ok(job) = queue.recv() {
+                            run(&*sink, job);
+                        }
+                    });
                 });
             if let Err(cause) = spawned {
                 error!("Could not start a chunk generation thread: {cause}");
@@ -208,6 +217,19 @@ impl GenerationQueue {
         self.enqueue(key, dimension, Work::Generate)
     }
 
+    /// Generates `key` through the same turn order and blocks the caller until
+    /// the chunk is made (vanilla's blocking `getChunk`): the synchronous read a
+    /// command needs. `None` when the pool is gone or the generation failed.
+    pub fn submit_blocking(
+        &mut self,
+        key: ChunkKey,
+        dimension: &'static DimensionType,
+    ) -> Option<Box<Chunk>> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.enqueue_reply(key, dimension, Work::Generate, Some(reply));
+        answer.recv().ok().flatten()
+    }
+
     /// Queues the 26.4 biomes step of the stored chunk at `key`; the result arrives as
     /// [`IoCompletion::RetrogenUpscaled`] unless the returned flag is cancelled first.
     pub fn submit_retrogen(
@@ -230,6 +252,16 @@ impl GenerationQueue {
         dimension: &'static DimensionType,
         work: Work,
     ) -> CancelFlag {
+        self.enqueue_reply(key, dimension, work, None)
+    }
+
+    fn enqueue_reply(
+        &mut self,
+        key: ChunkKey,
+        dimension: &'static DimensionType,
+        work: Work,
+        reply: Option<std::sync::mpsc::Sender<Option<Box<Chunk>>>>,
+    ) -> CancelFlag {
         let ticket = self.next_ticket;
         self.next_ticket += 1;
         let cancel = CancelFlag::new(ticket);
@@ -241,6 +273,7 @@ impl GenerationQueue {
             ticket,
             cancel: cancel.clone(),
             work,
+            reply,
         };
         // Only fails when every worker is gone; the holder then waits for a chunk that never
         // comes, and the spawn failure was logged.
@@ -273,6 +306,9 @@ fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
     let pos = job.key.pos;
     let generator = job.generator.as_ref();
     if job.cancel.is_cancelled() {
+        if let Some(reply) = &job.reply {
+            let _ = reply.send(None);
+        }
         return;
     }
     match &job.work {
@@ -286,18 +322,28 @@ fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
             };
             match result {
                 None => {}
-                Some(Ok(chunk)) => sink.complete(IoCompletion::ChunkGenerated {
-                    key: job.key,
-                    request: job.ticket,
-                    chunk: Some(Box::new(chunk)),
-                }),
+                Some(Ok(chunk)) => {
+                    if let Some(reply) = &job.reply {
+                        let _ = reply.send(Some(Box::new(chunk)));
+                    } else {
+                        sink.complete(IoCompletion::ChunkGenerated {
+                            key: job.key,
+                            request: job.ticket,
+                            chunk: Some(Box::new(chunk)),
+                        });
+                    }
+                }
                 Some(Err(_)) => {
                     error!("Generating chunk [{}, {}] failed", pos.x, pos.z);
-                    sink.complete(IoCompletion::ChunkGenerated {
-                        key: job.key,
-                        request: job.ticket,
-                        chunk: None,
-                    });
+                    if let Some(reply) = &job.reply {
+                        let _ = reply.send(None);
+                    } else {
+                        sink.complete(IoCompletion::ChunkGenerated {
+                            key: job.key,
+                            request: job.ticket,
+                            chunk: None,
+                        });
+                    }
                 }
             }
         }

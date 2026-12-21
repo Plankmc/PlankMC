@@ -10,7 +10,6 @@ use plank_types::Vec3;
 use crate::entity::ai::goal::{Flags, MOVE, adjusted_tick_delay, animal::PanicGoal};
 use crate::entity::ai::{AiCx, random_pos};
 use crate::entity::mob::MobCtx;
-use crate::entity::mob::kinds::abstract_horse::MAX_TEMPER;
 use crate::entity::mob::kinds::horse::HorseData;
 
 /// `AbstractHorse.getAmbientSoundInterval`: 400 ticks.
@@ -197,13 +196,13 @@ impl RunAroundLikeCrazyGoal {
         };
         if cx.mob.players.living(rider).is_some() {
             let temper = super::horse_of(cx.mob.mob()).map_or(0, |horse| horse.temper);
-            let max_temper = MAX_TEMPER;
+            let max_temper = crate::entity::mob::kinds::abstract_horse::max_temper(cx.mob.mob());
             if max_temper > 0 && cx.mob.e().next_int(max_temper) < temper {
                 super::tame_with_name(cx.mob, rider);
                 return;
             }
             if let Some(horse) = super::horse_of_mut(cx.mob.mob_mut()) {
-                horse.modify_temper(5);
+                horse.modify_temper_capped(5, max_temper);
             }
         }
         eject_passengers(cx.mob);

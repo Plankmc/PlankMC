@@ -134,8 +134,8 @@ pub fn link(passenger: &mut Entity, vehicle: &mut Entity) {
 /// vehicle's own vehicle chain, the vehicle's capacity (`can_add_passenger`), and the
 /// player leaving its old vehicle first (the old vehicle-side entry is dropped only after
 /// the new link is written). Vanilla's `addPassenger` order is kept too: a player goes
-/// first unless the first passenger is already a player. The `canRide` gate (sneaking,
-/// boarding cooldown), the mount events and every packet are later slices.
+/// first unless the first passenger is already a player. The `canRide` gate applies
+/// without force: a sneaking player, or one on its boarding cooldown, does not board.
 ///
 /// A port that cannot persist the player side (the default no-op, or a failed write) makes
 /// this return `false`: the new vehicle-side entry is rolled back and the previous link is
@@ -182,6 +182,11 @@ fn mount_player_impl(
         || players.vehicle(player) == Some(vehicle)
         || ridden.base.passenger_ids.contains(&player)
     {
+        return false;
+    }
+    // `canRide`: a sneaking player, or one still on its boarding cooldown
+    // after leaving a vehicle, does not board without force.
+    if !force && (players.ride_input(player).sneak || players.boarding_cooldown(player) > 0) {
         return false;
     }
     if !could_accept_passenger(ridden) || !type_serializable(ridden) {
@@ -234,6 +239,10 @@ fn mount_player_impl(
         && previous != vehicle
     {
         drop_passenger(world, previous, player);
+        // `startRiding` leaves the old vehicle through `removePassenger` too
+        // (60, then Paper's player reset to 0, as in `unlink_player`).
+        players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
+        players.set_boarding_cooldown(player, 0);
     }
     // `ServerPlayer.startRiding`: the rider is placed at the vehicle's attachment point and
     // its client is teleported there (rotation relative).
@@ -616,6 +625,13 @@ fn unlink_player(
         return false;
     }
     drop_passenger(world, vehicle, player);
+    // `removePassenger` sets the rider's boarding cooldown to 60, players
+    // included — and Paper's `Player.removeVehicle` clears it again right
+    // after, so a dismounted player boards again at once where vanilla
+    // makes them wait. Paper wins where it differs: set, then cleared (a
+    // stored rider keeps the 60; see `dismount_with`).
+    players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
+    players.set_boarding_cooldown(player, 0);
     true
 }
 
@@ -929,12 +945,22 @@ pub fn position_player_rider(
             .unwrap_or_else(|| passenger_attachment(ridden, index, None));
     let rider_scale = f64::from(players.living(rider).map_or(1.0, |living| living.scale));
     let attach = rotate_y(point, ridden.base.yaw);
+    let vehicle_type = ridden.base.type_id;
     let pos = Vec3::new(
         ridden.base.pos.x + attach.x,
         ridden.base.pos.y + attach.y - player_vehicle_height(rider_scale),
         ridden.base.pos.z + attach.z,
     );
+    // `ServerPlayer.rideTick`: the riding statistics of the passenger's own move.
+    let before = players.position(rider);
     players.move_rider(rider, pos);
+    if let Some(before) = before {
+        let delta = Vec3::new(pos.x - before.x, pos.y - before.y, pos.z - before.z);
+        let name = super::types::type_name(vehicle_type).unwrap_or("");
+        if let Some((stat, amount)) = crate::living::tick::riding_stat(name, delta) {
+            world.context().award.award_stat(rider, stat, amount);
+        }
+    }
     // M11d BT: the boat's turn and clamp of its player passenger.
     crate::entity::vehicle::boat::after_position_player_rider(world, players, vehicle, rider);
 }

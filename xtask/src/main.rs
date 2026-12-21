@@ -54,8 +54,8 @@ enum Command {
         #[arg(long)]
         force: bool,
         /// Only run the data probe (ADR 0013) against the cached server jar and refresh its
-        /// files (`block_physics`, `block_shapes`, `sound_types`, `item_blocks`,
-        /// `context_providers`) and stage the climate cases; needs no network once a full
+        /// files (`block_physics`, `block_shapes`, `sound_types`, `item_blocks`)
+        /// and stage the climate cases; needs no network once a full
         /// extraction has filled the cache.
         #[arg(long)]
         probe_only: bool,

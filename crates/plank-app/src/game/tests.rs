@@ -38,11 +38,16 @@ mod portal;
 mod query;
 /// Joins held until their spawn area exists, respawns held until their chunks load (M12 SP).
 mod spawn_prep;
+/// The `set_structure_block` packet (structure blocks).
+mod structure_blocks;
 /// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
 mod world_state;
 
 /// Signed chat through the game loop and the relay (M5 W1-C).
 mod signed_chat;
+
+/// Statistics through the game loop: every award reaches the scoreboard (M11).
+mod statistics;
 
 /// The auth ports for tests: no keys and no cached names.
 pub(super) fn test_ports() -> AppPorts {
@@ -100,6 +105,51 @@ impl ChunkGenerator for TestGenerator {
             ];
             count
         ])
+    }
+
+    fn place_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_jar_template(
+            level, template, pos, rotation, mirror, integrity, seed, strict,
+        )
+    }
+
+    fn place_structure_template(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_structure_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
+        plank_worldgen::jar_template_size(id)
     }
 }
 
@@ -499,6 +549,135 @@ fn first<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Option<P> {
         }
         _ => None,
     })
+}
+
+#[test]
+fn declining_a_required_pack_in_play_disconnects() {
+    use plank_protocol::packets::configuration::resource_pack_action;
+    use plank_protocol::types::VarInt;
+
+    let answer = |action: i32| Inbound::Packet {
+        connection: 1,
+        packet: play::Serverbound::ResourcePack(play::ResourcePackResponse {
+            id: uuid::Uuid::from_u128(7),
+            action: VarInt(action),
+        }),
+    };
+    let required =
+        TextComponent::translatable("multiplayer.requiredTexturePrompt.disconnect", vec![]);
+    let pack = |required: bool| crate::ServerResourcePack {
+        id: uuid::Uuid::from_u128(7),
+        url: "https://example.com/pack.zip".to_owned(),
+        hash: String::new(),
+        required,
+        prompt: String::new(),
+    };
+
+    // A required pack declined in play kicks with the official reason.
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.resource_pack = Some(crate::ServerResourcePack {
+                id: uuid::Uuid::from_u128(7),
+                url: "https://example.com/pack.zip".to_owned(),
+                hash: String::new(),
+                required: true,
+                prompt: String::new(),
+            });
+        },
+        test_ports(),
+    );
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle(
+        answer(resource_pack_action::SUCCESSFULLY_LOADED),
+        Instant::now(),
+    );
+    assert!(
+        !client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+    state.handle(answer(resource_pack_action::DECLINED), Instant::now());
+    assert!(
+        kicked_with(&client, required.clone()),
+        "declined required pack kicks"
+    );
+
+    // An optional pack declined in play does nothing.
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.resource_pack = Some(pack(false));
+        },
+        test_ports(),
+    );
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle(answer(resource_pack_action::DECLINED), Instant::now());
+    assert!(
+        !client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+
+    // Without a configured pack nothing is required.
+    let (mut state, storage, rx) = state_full(2, |_| {}, info(), |_| {}, test_ports());
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle(answer(resource_pack_action::DECLINED), Instant::now());
+    assert!(
+        !client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+}
+
+#[test]
+fn max_world_size_sets_the_overworld_border_maximum() {
+    let (state, _storage, _rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.max_world_size = 1000;
+        },
+        test_ports(),
+    );
+    assert_eq!(state.world.border().absolute_max_size(), 1000);
+    let (other, _storage, _rx) = state_full(2, |_| {}, info(), |_| {}, test_ports());
+    assert_eq!(other.world.border().absolute_max_size(), 29_999_984);
+}
+
+#[test]
+fn pause_when_empty_freezes_the_world_after_the_threshold() {
+    let (mut state, _storage, _rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.pause_when_empty_seconds = 1;
+        },
+        test_ports(),
+    );
+    // 19 ticks run (the threshold is 20 empty ticks), then the server pauses.
+    for _ in 0..30 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(
+        state.tick_count, 19,
+        "paused: the tick count stops advancing"
+    );
+}
+
+#[test]
+fn pause_when_empty_is_off_by_default() {
+    let (mut state, _storage, _rx) = state(2);
+    for _ in 0..30 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.tick_count, 30);
 }
 
 /// Whether the recorder's last two messages are a `Disconnect` with `reason` and `Close`.
@@ -1772,6 +1951,7 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
 /// sleeping accepts every bed the version has — but it awards the straw-bed statistic, never
 /// fires `slept_in_bed` (its rule cannot set the spawn), and is destroyed on leave.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one sleep scenario per bed kind")]
 fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
     use plank_game::world::BlockWorld;
     use plank_game::world::flags::UpdateFlags;
@@ -1818,6 +1998,27 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
                 .set_block_default(head_pos, head, UpdateFlags::ALL)
         );
 
+        // Objectives watching both sleep statistics: each bed kind must feed its own
+        // objective exactly once, through the one award path.
+        for (name, criteria) in [
+            ("sleptbeds", "minecraft.custom:minecraft.sleep_in_bed"),
+            (
+                "sleptstraw",
+                "minecraft.custom:minecraft.sleep_in_straw_bed",
+            ),
+        ] {
+            state
+                .scoreboard
+                .board
+                .add_objective(plank_game::scoreboard::Objective {
+                    name: name.to_owned(),
+                    criteria: criteria.to_owned(),
+                    display_name: TextComponent::text(name),
+                    render_type: plank_game::scoreboard::RenderType::Integer,
+                    display_auto_update: false,
+                    number_format: None,
+                });
+        }
         let hit = plank_protocol::types::BlockHitResult {
             pos: foot_pos,
             face: 1,
@@ -1848,6 +2049,23 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
         let bed_stat = plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED);
         assert_eq!(state.players.get(&1).unwrap().stats().get(&straw_stat), 1);
         assert_eq!(state.players.get(&1).unwrap().stats().get(&bed_stat), 0);
+        let score = |state: &ServerState, objective: &str| {
+            state
+                .scoreboard
+                .board
+                .score(objective, "Alex")
+                .map(|score| score.value)
+        };
+        assert_eq!(
+            score(&state, "sleptstraw"),
+            Some(1),
+            "the straw objective moves once"
+        );
+        assert_eq!(
+            score(&state, "sleptbeds"),
+            None,
+            "the bed objective does not move"
+        );
         let manager = plank_game::advancement::AdvancementManager::vanilla();
         let advancement = manager.by_id("minecraft:adventure/sleep_in_bed").unwrap();
         assert!(
@@ -1876,6 +2094,64 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
             state.level_blocks().state(head_pos),
             0,
             "the straw bed is destroyed on leave"
+        );
+        // A normal bed at the same spot: its sleep feeds the bed objective (and only
+        // that one), again exactly once.
+        let _ = state
+            .world
+            .level_state
+            .set_clock_total_ticks("minecraft:overworld", 18_000);
+        state.tick(Instant::now());
+        let bed_block = plank_data::blocks::block("minecraft:red_bed").unwrap();
+        let red_foot = bed_block
+            .state_with(&[("facing", "south"), ("part", "foot")])
+            .unwrap();
+        let red_head = bed_block
+            .state_with(&[("facing", "south"), ("part", "head")])
+            .unwrap();
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(foot_pos, red_foot, UpdateFlags::ALL)
+        );
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(head_pos, red_head, UpdateFlags::ALL)
+        );
+        let hit = plank_protocol::types::BlockHitResult {
+            pos: foot_pos,
+            face: 1,
+            cursor: [0.5, 0.5, 0.5],
+            inside: false,
+            world_border_hit: false,
+        };
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: play::Serverbound::UseItemOn(play::UseItemOn {
+                    hand: play::InteractionHand::MainHand,
+                    hit,
+                    sequence: VarInt(0),
+                }),
+            },
+            Instant::now(),
+        );
+        assert!(
+            state.players.get(&1).unwrap().sleeping().is_some(),
+            "the normal bed takes the player"
+        );
+        assert_eq!(state.players.get(&1).unwrap().stats().get(&bed_stat), 1);
+        assert_eq!(state.players.get(&1).unwrap().stats().get(&straw_stat), 1);
+        assert_eq!(
+            score(&state, "sleptbeds"),
+            Some(1),
+            "the bed objective moves once"
+        );
+        assert_eq!(
+            score(&state, "sleptstraw"),
+            Some(1),
+            "the straw objective stays at one"
         );
     });
 }

@@ -87,6 +87,11 @@ pub(crate) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
     Ok(template)
 }
 
+/// A template decoded from a structure file's NBT (`StructureTemplate.load`).
+pub(crate) fn from_nbt(tag: &Compound) -> Template {
+    palette::decode_nbt(tag)
+}
+
 impl Template {
     fn new(
         size: (i32, i32, i32),
@@ -123,7 +128,6 @@ impl Template {
     }
 
     /// The number of palettes (0 for a missing template).
-    #[cfg(test)]
     pub(crate) fn palette_count(&self) -> usize {
         self.palettes.len()
     }
@@ -290,27 +294,42 @@ pub(crate) fn bounding_box(
 /// `getBoundingBox(position, rotation, pivot, mirror, size)`: the box of the two transformed
 /// corners, moved to `position`.
 pub(crate) fn bounding_box_with(
-    size: (i32, i32, i32),
-    position: BlockPos,
-    rotation: Rotation,
-    pivot: BlockPos,
-    mirror: Mirror,
+    extent: (i32, i32, i32),
+    placed_at: BlockPos,
+    turn: Rotation,
+    around: BlockPos,
+    flip: Mirror,
 ) -> BoundingBox {
-    let pivot = (pivot.x, pivot.y, pivot.z);
-    let a = transform_pos((0, 0, 0), mirror, rotation, pivot);
-    let b = transform_pos(
-        (size.0 - 1, size.1 - 1, size.2 - 1),
-        mirror,
-        rotation,
-        pivot,
-    );
+    // Mirroring and quarter turns permute the axes with signs, so the placed box is spanned
+    // by the images of the near and far corners alone. Start the span at the near corner's
+    // image, widen it by the far corner's, then shift the whole span to its place.
+    let pivot = (around.x, around.y, around.z);
+    let far_corner = (extent.0 - 1, extent.1 - 1, extent.2 - 1);
+    let corner_images = [
+        transform_pos((0, 0, 0), flip, turn, pivot),
+        transform_pos(far_corner, flip, turn, pivot),
+    ];
+    let mut lowest = corner_images[0];
+    let mut highest = corner_images[0];
+    for corner in corner_images.into_iter().skip(1) {
+        highest = (
+            highest.0.max(corner.0),
+            highest.1.max(corner.1),
+            highest.2.max(corner.2),
+        );
+        lowest = (
+            lowest.0.min(corner.0),
+            lowest.1.min(corner.1),
+            lowest.2.min(corner.2),
+        );
+    }
     BoundingBox::new(
-        a.0.min(b.0) + position.x,
-        a.1.min(b.1) + position.y,
-        a.2.min(b.2) + position.z,
-        a.0.max(b.0) + position.x,
-        a.1.max(b.1) + position.y,
-        a.2.max(b.2) + position.z,
+        lowest.0 + placed_at.x,
+        lowest.1 + placed_at.y,
+        lowest.2 + placed_at.z,
+        highest.0 + placed_at.x,
+        highest.1 + placed_at.y,
+        highest.2 + placed_at.z,
     )
 }
 
@@ -1162,6 +1181,57 @@ mod tests {
             ),
             BlockPos::new(2, 0, 0)
         );
+    }
+
+    /// The two-corner box under every turn and mirror, about a pivot, moved to its place:
+    /// each expected box spans the transformed origin and far corners of a 3x2x4 template.
+    #[test]
+    fn bounding_boxes_span_the_transformed_corners() {
+        let at = BlockPos::new(10, 20, 30);
+        let zero = BlockPos::new(0, 0, 0);
+        for (rotation, mirror, pivot, place, expected) in [
+            (
+                Rotation::None,
+                Mirror::None,
+                zero,
+                at,
+                BoundingBox::new(10, 20, 30, 12, 21, 33),
+            ),
+            (
+                Rotation::None,
+                Mirror::LeftRight,
+                zero,
+                zero,
+                BoundingBox::new(0, 0, -3, 2, 1, 0),
+            ),
+            (
+                Rotation::Clockwise90,
+                Mirror::None,
+                zero,
+                zero,
+                BoundingBox::new(-3, 0, 0, 0, 1, 2),
+            ),
+            (
+                Rotation::Clockwise180,
+                Mirror::None,
+                BlockPos::new(5, 0, 7),
+                BlockPos::new(1, 2, 3),
+                BoundingBox::new(9, 2, 14, 11, 3, 17),
+            ),
+            (
+                Rotation::Counterclockwise90,
+                Mirror::LeftRight,
+                BlockPos::new(2, 0, 3),
+                zero,
+                BoundingBox::new(-4, 0, 3, -1, 1, 5),
+            ),
+        ] {
+            assert_eq!(
+                bounding_box_with((3, 2, 4), place, rotation, pivot, mirror),
+                expected,
+                "{rotation:?} {mirror:?} about {pivot:?} at {place:?}"
+            );
+        }
     }
 
     #[test]

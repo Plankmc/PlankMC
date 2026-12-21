@@ -13,8 +13,9 @@
 //! ([`super::arrow::abstract_tick`]); a trident finds the nearest entity only, and none once it
 //! dealt damage. A trident with Loyalty and `ALLOWED` pickup never despawns.
 //!
-//! Channeling (M11c1 LT) summons its bolt on a victim ([`crate::enchant::summon::post_attack`])
-//! and on a lightning rod (the arrow's block hit, [`crate::enchant::summon::hit_block`]).
+//! Channeling (M11c1 LT) summons its bolt on a victim through the shared post-attack loop
+//! ([`crate::enchant::summon::apply_summon`]) and on a lightning rod through the arrow's block
+//! hit ([`crate::enchant::summon::hit_block`]).
 
 use plank_items::ItemStack;
 use plank_types::Vec3;
@@ -151,10 +152,7 @@ fn owner_facts(
             width: living.bounding_box[3] - living.bounding_box[0],
         }),
         EntityRef::Stored(id) => world.context_ref().entities.get(id).map(|entity| {
-            let eye_height = u16::try_from(entity.base.type_id)
-                .ok()
-                .and_then(plank_data::entities::entity_type)
-                .map_or(0.0, |t| f64::from(t.eye_height));
+            let eye_height = f64::from(crate::entity::mob::eye_height_of(entity));
             let pos = entity.base.pos;
             OwnerFacts {
                 acceptable: entity.base.is_alive(),
@@ -192,8 +190,6 @@ pub(super) fn on_hit_entity(
     let hurt = hurt_target(world, players, id, target, source.clone(), damage);
     if hurt {
         post_attack_effects(world, players, Some(&stack), target, &source);
-        // M11c1 LT: Channeling's bolt.
-        crate::enchant::summon::post_attack(world, &stack, target, &source);
         if alive(world.as_dyn(), id) {
             do_knockback(world, players, id, target, &source);
         }

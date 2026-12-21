@@ -993,7 +993,8 @@ async fn player_crystal_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
-// =============================================================================================
+// ======================================================================================
+
 // End fight review rows
 // =============================================================================================
 
@@ -1308,9 +1309,10 @@ fn dragon_fight_start_26_4() {
     });
 }
 
-/// The 26.4 lane of [`dragon_body`]: bulk ticks (`tick step n` until the game time
-/// advances) instead of per-tick steps, whose `ticking_step` delimiter the 26.4 client
-/// session does not surface after the dimension change.
+/// [`dragon_body`] on 26.4, stepping one tick at a time after the dimension change: the
+/// `ticking_step` delimiter must arrive in the end too (the lookup matches it by name in the
+/// trace's version table; with the 26.3 wire id no 26.4 step ever saw it). The fight itself
+/// then runs in bulk ticks.
 async fn dragon_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
@@ -1328,11 +1330,8 @@ async fn dragon_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
             "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
         ])
         .await?;
-    lab.s
-        .settle_chunks(std::time::Duration::from_secs(1))
-        .await?;
-    lab.s.wait(std::time::Duration::from_secs(10)).await?;
-    lab.s.run_ticks("arrival", 80).await?;
+    lab.steps("arrival", 20).await?;
+    lab.s.run_ticks("fight", 60).await?;
     lab.window("dragon fight start", from, Style::QUIET, &dragon_line);
     Ok(())
 }

@@ -12,16 +12,9 @@
 //! `SpawnReason::MOB_SUMMONED` and the golem's own spawn rule. See `M11E-PLAN.md` and design
 //! §4 (BR).
 
-use plank_types::{BlockPos, Vec3};
-
-use crate::blocks::families::state;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
-use crate::entity::mob::placement;
-use crate::entity::mob::spawn;
 use crate::hooks::SpawnReason;
-use crate::loot::random::RandomSource;
-use crate::world::BlockWorld;
 
 /// `Villager.HOW_FAR_AWAY_TO_TALK_TO_OTHER_VILLAGERS_ABOUT_GOLEMS`: the villagers that
 /// agree are searched in the box inflated by this much.
@@ -167,123 +160,25 @@ fn inflate(aabb: [f64; 6], amount: f64) -> [f64; 6] {
     ]
 }
 
-/// `SpawnUtil.trySpawnMob(IRON_GOLEM, MOB_SUMMONED, level, pos, 10, 8, 6, LEGACY_IRON_GOLEM,
-/// false)`: up to ten positions around the villager, the first one whose column has a valid
-/// standing spot and whose golem passes its spawn rule and obstruction check. The level
-/// random draws two ints per attempt; the golem's constructor draws from the entity random
-/// even when its spawn is then refused.
+/// `SpawnUtil.trySpawnMob(IRON_GOLEM, MOB_SUMMONED, level, pos, 10, 8, 6,
+/// LEGACY_IRON_GOLEM, false)` through the shared spawn search: up to ten positions
+/// around the villager, the first whose golem passes its obstruction check. The
+/// level random draws two ints per attempt; the golem's constructor draws from the
+/// entity random even when its spawn is then refused.
 fn try_spawn_iron_golem(cx: &mut AiCx<'_, '_>) -> Option<i32> {
     let type_id = crate::entity::types::type_id("minecraft:iron_golem")?;
     let start = cx.mob.base().block_pos();
-    for _ in 0..SPAWN_ATTEMPTS {
-        let (dx, dz) = {
-            let random = &mut cx.mob.world.context().random;
-            (
-                random.next_int_bounded(SPAWN_RANGE_XZ * 2 + 1) - SPAWN_RANGE_XZ,
-                random.next_int_bounded(SPAWN_RANGE_XZ * 2 + 1) - SPAWN_RANGE_XZ,
-            )
-        };
-        let search = BlockPos::new(
-            start.x.wrapping_add(dx),
-            start.y + SPAWN_RANGE_Y,
-            start.z.wrapping_add(dz),
-        );
-        // `getWorldBorder().isWithinBounds(searchPos)` (the build height is checked too).
-        if !cx.mob.world.in_bounds(search) {
-            continue;
-        }
-        let Some(pos) = move_to_possible_spawn_position(cx.mob.world, search, SPAWN_RANGE_Y) else {
-            continue;
-        };
-        let center = Vec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y),
-            f64::from(pos.z) + 0.5,
-        );
-        // `entityType.create(...)`: the constructor, then a yaw from the level random (head and
-        // body follow) and `finalizeSpawn`. Their draws stay made even when the checks below
-        // refuse the golem.
-        let mut entity = spawn::create(cx.mob.world, type_id, center);
-        let yaw = cx.mob.world.context().random.next_float() * 360.0;
-        crate::block_entity::spawner::set_spawn_yaw(&mut entity, yaw);
-        spawn::finalize_spawn(
-            cx.mob.world,
-            &mut entity,
-            SpawnReason::MobSummoned,
-            &mut spawn::SpawnGroupData::default(),
-        );
-        // `Mob.checkSpawnRules` is true for the golem; `IronGolem.checkSpawnObstruction`
-        // decides (a standable floor, three empty blocks, an unobstructed box).
-        if !placement::check_obstruction(cx.mob.world, &entity) {
-            continue;
-        }
-        // Nothing of the summon is player-created (the flag stays false).
-        let id = spawn::add_mob(cx.mob.world, entity, SpawnReason::MobSummoned)?;
-        spawn::play_ambient_sound(cx.mob.world, id);
-        return Some(id);
-    }
-    None
-}
-
-/// `SpawnUtil.moveToPossibleSpawnPosition`: from `search` (already `spawnRangeY` above the
-/// start), tests the column downwards for a block `LEGACY_IRON_GOLEM` accepts and answers the
-/// block above it.
-fn move_to_possible_spawn_position(
-    world: &dyn BlockWorld,
-    search: BlockPos,
-    spawn_range_y: i32,
-) -> Option<BlockPos> {
-    let mut pos = search;
-    let mut above_state = world.state(search);
-    for _ in -spawn_range_y..=spawn_range_y {
-        pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
-        let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
-        let current = world.state(pos);
-        if legacy_iron_golem_can_spawn_on(current, above_state) {
-            return Some(above);
-        }
-        above_state = current;
-    }
-    None
-}
-
-/// `SpawnUtil.Strategy.LEGACY_IRON_GOLEM.canSpawnOn`: the block below is not one of the
-/// forbidden ones (leaves, glass and its panes, and a list of odd blocks), the space above is
-/// air or a liquid block, and the block below is solid (or powder snow).
-fn legacy_iron_golem_can_spawn_on(below: u16, above: u16) -> bool {
-    let name = state::name(below);
-    let ice = plank_data::physics::block_of_state(below)
-        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
-    let forbidden =
-        ice || matches!(
-            name,
-            "minecraft:cobweb"
-                | "minecraft:cactus"
-                | "minecraft:glass_pane"
-                | "minecraft:conduit"
-                | "minecraft:tnt"
-                | "minecraft:glowstone"
-                | "minecraft:beacon"
-                | "minecraft:sea_lantern"
-                | "minecraft:tinted_glass"
-                | "minecraft:glass"
-        ) || name.ends_with("_stained_glass")
-            || name.ends_with("_stained_glass_pane")
-            || name.ends_with("_leaves");
-    if forbidden {
-        return false;
-    }
-    let above_open = state::is_air(above) || liquid_block(above);
-    let below_solid = state::is_solid(below) || name == "minecraft:powder_snow";
-    above_open && below_solid
-}
-
-/// `BlockState.liquid()`: the block is a liquid block (the property is set for water and
-/// lava, not for a waterlogged solid block).
-fn liquid_block(block_state: u16) -> bool {
-    matches!(
-        state::name(block_state),
-        "minecraft:water" | "minecraft:lava"
+    crate::entity::spawn_util::try_spawn_mob(
+        cx.mob.world,
+        type_id,
+        SpawnReason::MobSummoned,
+        start,
+        SPAWN_ATTEMPTS,
+        SPAWN_RANGE_XZ,
+        SPAWN_RANGE_Y,
+        crate::entity::spawn_util::Strategy::LegacyIronGolem,
+        true,
+        false,
     )
 }
 

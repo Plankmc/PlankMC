@@ -54,7 +54,8 @@
 //! * bone meal (M9b D34): `growCrop`, else `growWaterPlant`, on the block in front
 //!   ([`bone_meal::dispense`]): level event 1505 there and the click when it did something,
 //!   the failed click (1001) otherwise;
-//! * flint and steel (M9b D22): fire placed in front, or a campfire, candle or candle cake lit
+//! * flint and steel (M9b D22): an exploding sulfur cube in front is primed first, else
+//!   fire placed in front, or a campfire, candle or candle cake lit
 //!   ([`fire::starter::dispense_flint_and_steel`]), one durability point on success; TNT in
 //!   front primes and is removed (M10 design D18), or fails (1001) when `tnt_explodes` is
 //!   false;
@@ -69,7 +70,8 @@
 //!   block below the target is not air); glass bottles fill from water or a full beehive;
 //!   glowstone charges a respawn anchor; honeycomb waxes copper; shears harvest a full beehive;
 //!   a water bottle turns a block of `#convertible_to_mud` into mud (its splash particles are not
-//!   sent: the outbox has no particles). Bees in a harvested beehive stay in it (M10).
+//!   sent: the outbox has no particles). A harvested beehive also releases its bees
+//!   (`releaseBeesAndResetHoneyLevel` with `BEE_RELEASED`, no player).
 //!
 //! A behaviour that gives a remainder (`consumeWithRemainder`: an emptied bucket, a filled
 //! bottle) puts it back into the dispenser (`insertItem`: the first empty slot or stack of the
@@ -406,6 +408,14 @@ fn drop_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     };
     let Some(slot) = random_slot(&source.slots, &mut world.context().random) else {
         level_event(world, FAIL, pos, 0);
+        // 26.4: the dropper inherits the dispenser's `dispenseFrom`, empty click included.
+        if in_26_4() {
+            world.post_game_event(
+                GameEvent::BLOCK_ACTIVATE,
+                block_center(pos),
+                &GameEventContext::of_state(state),
+            );
+        }
         return;
     };
     let Some(stack) = source.slots[slot].stack().cloned() else {
@@ -652,7 +662,8 @@ enum Outcome {
     Failure,
     /// A chain that ran out (`DispenseResult.Failure` through every behaviour): 26.4 plays
     /// the failed click, then the smoke. The carved pumpkin and the wither skull end here
-    /// when neither placing nor equipping took the item.
+    /// when neither placing nor equipping took the item, as do a failed grow-plant, ignite,
+    /// place-block and spawn-mob (their one-behaviour chains have no fallback).
     Exhausted,
 }
 
@@ -834,56 +845,63 @@ fn execute(
             let spawned = spawn_boat(world, source, &stack);
             if spawned {
                 stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if in_26_4() {
+                // `PlaceBoatDispenseBehavior` fails without stopping: the drop runs.
+                (default_execute(world, source, stack), Outcome::Success)
+            } else {
+                // 26.3: a created boat is used up whether or not its add landed.
+                stack.shrink(1);
+                (stack, Outcome::Success)
             }
-            (
-                stack,
-                if spawned {
-                    Outcome::Success
-                } else {
-                    Outcome::Failure
-                },
-            )
         }
         Behaviour::Minecart => {
             // 26.4's chain (`PlaceMinecartDispenseBehavior`, then drop): the kind comes
-            // from the stack's `entity_data` type.
-            if let Some(kind) = crate::entity::vehicle::VehicleKind::minecart_of_stack(&stack) {
-                let [sx, sy, sz] = step(source.facing);
-                let front = source.target();
-                let front_state = world.state(front);
-                let y_offset = if in_tag(front_state, "minecraft:rails") {
-                    if crate::rail::state::shape(front_state).is_slope() {
-                        0.6
+            // from the stack's `entity_data` type. The item is used only when a cart was
+            // created (Paper, 26.3: only when its add landed); with no cart, 26.4 drops
+            // and 26.3 keeps the item.
+            let spawned =
+                crate::entity::vehicle::VehicleKind::minecart_of_stack(&stack).and_then(|kind| {
+                    let [sx, sy, sz] = step(source.facing);
+                    let front = source.target();
+                    let front_state = world.state(front);
+                    let y_offset = if in_tag(front_state, "minecraft:rails") {
+                        if crate::rail::state::shape(front_state).is_slope() {
+                            0.6
+                        } else {
+                            0.1
+                        }
                     } else {
-                        0.1
-                    }
-                } else {
-                    let below = world.state(relative(front, Direction::Down));
-                    if source.facing != Direction::Down
-                        && crate::rail::state::shape(below).is_slope()
-                    {
-                        -0.4
-                    } else {
-                        -0.9
-                    }
-                };
-                let spawn_pos = Vec3::new(
-                    f64::from(source.pos.x) + 0.5 + f64::from(sx) * 1.125,
-                    f64::from(source.pos.y) + f64::from(sy) + y_offset,
-                    f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
-                );
-                crate::entity::vehicle::minecart::spawn_from_stack(
-                    world,
-                    kind,
-                    spawn_pos,
-                    Vec3::ZERO,
-                    &stack,
-                );
+                        let below = world.state(relative(front, Direction::Down));
+                        if source.facing != Direction::Down
+                            && crate::rail::state::shape(below).is_slope()
+                        {
+                            -0.4
+                        } else {
+                            -0.9
+                        }
+                    };
+                    let spawn_pos = Vec3::new(
+                        f64::from(source.pos.x) + 0.5 + f64::from(sx) * 1.125,
+                        f64::from(source.pos.y) + f64::from(sy) + y_offset,
+                        f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
+                    );
+                    crate::entity::vehicle::minecart::spawn_from_stack(
+                        world,
+                        kind,
+                        spawn_pos,
+                        Vec3::ZERO,
+                        &stack,
+                    )
+                });
+            if spawned.is_some() {
                 stack.shrink(1);
+                (stack, Outcome::Success)
+            } else if in_26_4() {
+                (default_execute(world, source, stack), Outcome::Success)
             } else {
-                stack = default_execute(world, source, stack);
+                (stack, Outcome::Success)
             }
-            (stack, Outcome::Success)
         }
         Behaviour::ArmorStand => {
             let direction = source.facing as i32;
@@ -986,8 +1004,18 @@ fn execute(
         Behaviour::Brush => {
             if brush_armadillo_in_front(world, source.target()) {
                 hurt_and_break(&mut stack, 16, false, &mut world.context().random);
-                (stack, Outcome::Success)
+                // 26.3's brush behaviour never sets its shared success flag back to
+                // true: after any failed brush, later successes play the failed click.
+                let outcome = if !in_26_4() && !world.context_ref().optional_success.brush {
+                    Outcome::Failure
+                } else {
+                    Outcome::Success
+                };
+                (stack, outcome)
             } else {
+                if !in_26_4() {
+                    world.context().optional_success.brush = false;
+                }
                 // 26.3's optional behaviour fails; 26.4's one-behaviour chain runs
                 // out: both render the failed click before the smoke.
                 (stack, Outcome::Exhausted)
@@ -1017,6 +1045,11 @@ fn execute(
                     if let Some(sound) = sound {
                         play_block_centre_sound(world, target, sound, 1.0, 1.0);
                     }
+                    world.post_game_event(
+                        GameEvent::FLUID_PICKUP,
+                        block_center(target),
+                        &GameEventContext::default(),
+                    );
                     let filled = item_of(filled.item());
                     (
                         consume_with_remainder(world, source, slot, stack, filled),
@@ -1032,6 +1065,10 @@ fn execute(
                 stack,
                 if placed {
                     Outcome::Success
+                } else if in_26_4() {
+                    // `PlaceBlockDispenseBehavior` fails without stopping; its
+                    // one-behaviour chain runs out.
+                    Outcome::Exhausted
                 } else {
                     Outcome::Failure
                 },
@@ -1053,11 +1090,14 @@ fn execute(
             if charges == 4 {
                 return (stack, Outcome::Failure);
             }
-            // `RespawnAnchorBlock.charge`.
-            world.set_block_default(
-                target,
-                with_int(anchor, "charges", charges + 1),
-                UpdateFlags::ALL,
+            // `RespawnAnchorBlock.charge`: the block change (with the new state) between
+            // the set and the sound.
+            let charged = with_int(anchor, "charges", charges + 1);
+            world.set_block_default(target, charged, UpdateFlags::ALL);
+            world.post_game_event(
+                GameEvent::BLOCK_CHANGE,
+                block_center(target),
+                &GameEventContext::of_state(charged),
             );
             play_block_sound(world, target, "minecraft:block.respawn_anchor.charge");
             stack.shrink(1);
@@ -1132,6 +1172,10 @@ fn execute(
                 stack,
                 if success {
                     Outcome::Success
+                } else if in_26_4() {
+                    // `IgniteDispenseBehavior`'s non-stopping failure; the
+                    // one-behaviour chain runs out.
+                    Outcome::Exhausted
                 } else {
                     Outcome::Failure
                 },
@@ -1143,6 +1187,10 @@ fn execute(
                 stack,
                 if grown {
                     Outcome::Success
+                } else if in_26_4() {
+                    // `GrowPlantDispenseBehavior`'s non-stopping failure; the
+                    // one-behaviour chain runs out.
+                    Outcome::Exhausted
                 } else {
                     Outcome::Failure
                 },
@@ -1167,8 +1215,20 @@ fn execute(
             };
             if spawned.is_some() {
                 stack.shrink(1);
+                world.post_game_event(
+                    GameEvent::ENTITY_PLACE,
+                    block_center(source.pos),
+                    &GameEventContext::default(),
+                );
+                (stack, Outcome::Success)
+            } else if in_26_4() {
+                // `SpawnMobDispenseBehavior` fails without stopping; the
+                // one-behaviour chain runs out and the egg is kept.
+                (stack, Outcome::Exhausted)
+            } else {
+                // 26.3: the egg is kept and the click still plays.
+                (stack, Outcome::Success)
             }
-            (stack, Outcome::Success)
         }
         // M11d RD/HG: the saddle and harness rows are the equipment behaviour under
         // their own names: the first entity in front that can take one is equipped with
@@ -1187,10 +1247,23 @@ fn execute(
             // TNT even with `tnt_explodes` off, and a chain that ran out fails
             // click-first.
             if !in_26_4() && !world.context_ref().rules.tnt_explodes {
+                // 26.3's refusal also clears the shared success flag.
+                world.context().optional_success.tnt = false;
                 (stack, Outcome::Failure)
-            } else if equip_sulfur_in_front(world, source.target(), &stack)
-                || crate::entity::tnt::prime(world, source.target(), None).is_some()
-            {
+            } else if equip_sulfur_in_front(world, source.target(), &stack) {
+                // 26.3 returns here without setting success: a cleared flag stays
+                // cleared through cube-eaten TNT (Paper keeps this).
+                stack.shrink(1);
+                let outcome = if !in_26_4() && !world.context_ref().optional_success.tnt {
+                    Outcome::Failure
+                } else {
+                    Outcome::Success
+                };
+                (stack, outcome)
+            } else if crate::entity::tnt::spawn_dispensed(world, source.target()).is_some() {
+                if !in_26_4() {
+                    world.context().optional_success.tnt = true;
+                }
                 stack.shrink(1);
                 (stack, Outcome::Success)
             } else if in_26_4() {
@@ -1691,10 +1764,17 @@ fn full_beehive(state: u16) -> bool {
         && get_int(state, "honey_level").is_some_and(|level| level >= FULL_HONEY)
 }
 
-/// `BeehiveBlock.releaseBeesAndResetHoneyLevel`: the honey level back to 0 (flags 3). The bees
-/// stay in the hive (M10).
+/// `BeehiveBlock.releaseBeesAndResetHoneyLevel` (dispenser form, no player): the honey
+/// level back to 0 (flags 3), then every occupant released as `BEE_RELEASED`.
 fn reset_honey_level(world: &mut dyn BlockWorld, pos: BlockPos, hive: u16) {
     world.set_block_default(pos, with_int(hive, "honey_level", 0), UpdateFlags::ALL);
+    crate::block_entity::beehive::empty_all_living(
+        world,
+        pos,
+        hive,
+        None,
+        crate::block_entity::beehive::BeeReleaseStatus::BeeReleased,
+    );
 }
 
 /// `ShearsDispenseItemBehavior.tryShearBeehive`: the shear sound, three honeycomb popped from
@@ -1792,19 +1872,28 @@ fn glass_bottle(
 ) -> (ItemStack, Outcome) {
     let target = source.target();
     let block = world.state(target);
+    // `takeLiquid`: `FLUID_PICKUP` at the dispenser, then the remainder.
+    let take_liquid = |world: &mut dyn BlockWorld,
+                       source: &mut Source,
+                       stack: ItemStack,
+                       filled: ItemStack|
+     -> (ItemStack, Outcome) {
+        world.post_game_event(
+            GameEvent::FLUID_PICKUP,
+            block_center(source.pos),
+            &GameEventContext::default(),
+        );
+        (
+            consume_with_remainder(world, source, slot, stack, filled),
+            Outcome::Success,
+        )
+    };
     if full_beehive(block) {
         reset_honey_level(world, target, block);
-        let honey = item("honey_bottle");
-        return (
-            consume_with_remainder(world, source, slot, stack, honey),
-            Outcome::Success,
-        );
+        return take_liquid(world, source, stack, item("honey_bottle"));
     }
     if fluids::state::fluid_at(world.as_dyn(), target).is_water() {
-        return (
-            consume_with_remainder(world, source, slot, stack, water_bottle()),
-            Outcome::Success,
-        );
+        return take_liquid(world, source, stack, water_bottle());
     }
     (default_execute(world, source, stack), Outcome::Failure)
 }
@@ -1832,6 +1921,11 @@ fn potion(
         let _ = (random.next_double(), random.next_double());
     }
     play_block_sound(world, source.pos, "minecraft:item.bottle.empty");
+    world.post_game_event(
+        GameEvent::FLUID_PLACE,
+        block_center(source.pos),
+        &GameEventContext::default(),
+    );
     if let Some(mud) = state::default_of("minecraft:mud") {
         world.set_block_default(target, mud, UpdateFlags::ALL);
     }
@@ -1924,10 +2018,15 @@ fn place_shulker_box(world: &mut dyn BlockWorld, source: &Source, stack: &mut It
         let current = world.state(target);
         world
             .behaviour()
-            .set_placed_by(world, current, target, None);
+            .set_placed_by(world, current, target, None, Some(&held));
     }
     let final_state = world.state(target);
     play_place_sound(world, final_state, target);
+    world.post_game_event(
+        GameEvent::BLOCK_PLACE,
+        block_center(target),
+        &GameEventContext::of_state(final_state),
+    );
     stack.shrink(1);
     true
 }
@@ -2906,6 +3005,74 @@ mod tests {
         assert!(summary(&mut world, P).is_empty());
     }
 
+    /// 26.4 (`IgniteDispenseBehavior`): flint and steel that ignites nothing fails: no
+    /// durability point and no use sound (the one-behaviour chain runs out). 26.3 keeps
+    /// its initial success instead (see `dispenser_flint_and_steel` above).
+    #[test]
+    fn flint_and_steel_26_4_unignitable_fails() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+            fire(&mut world);
+            assert_eq!(world.state(front), sw("stone", &[]));
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);
+            assert!(
+                sound_names(&world).is_empty(),
+                "no use sound on the failure: {:?}",
+                sound_names(&world)
+            );
+        });
+    }
+
+    /// Both versions prime an exploding sulfur cube in front (`tryIgniteExplosiveEntities`
+    /// before the fire check): the cube primed, no fire placed where fire could go, one
+    /// durability point.
+    #[test]
+    fn flint_and_steel_primes_a_sulfur_cube() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+
+        fn primed(world: &MemoryWorld, id: i32) -> bool {
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+                panic!("a mob");
+            };
+            let Species::SulfurCube(data) = &mob.species else {
+                panic!("a sulfur cube");
+            };
+            data.is_primed()
+        }
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let front = BlockPos::new(0, 64, -1);
+                let mut world = MemoryWorld::new();
+                world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+                let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+                assert!(
+                    crate::entity::mob::kinds::sulfur_cube::equip_item_at(
+                        &mut world,
+                        cube,
+                        &stack("tnt", 1),
+                    ),
+                    "the cube holds an exploding body"
+                );
+                dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+                fire(&mut world);
+                assert!(primed(&world, cube), "primed in {version:?}");
+                assert_eq!(world.state(front), 0, "no fire placed in {version:?}");
+                assert_eq!(
+                    slots(&mut world, P)[0].stack().unwrap().damage(),
+                    1,
+                    "{version:?}"
+                );
+            });
+        }
+    }
+
     /// Bone meal (M9b D34): on a valid target the growth, level event 1505 at the target, the
     /// click and the smoke, one bone meal used; on nothing to grow the failed click (1001) and
     /// the smoke, the stack kept. Feature-backed targets fail like anything else.
@@ -2991,6 +3158,38 @@ mod tests {
                 assert!(world.context_ref().events.events().is_empty(), "{name}");
                 assert_eq!(summary(&mut world, P).len(), 1, "{name}");
             }
+        }
+    }
+
+    /// The minecart arm with no cart to create (`createMinecart` null in vanilla): 26.3
+    /// keeps the item (Paper shrinks only on a landed add), 26.4 falls through to the
+    /// drop. Driven through `execute` directly, as no minecart item reaches it in 26.3.
+    #[test]
+    fn minecart_arm_without_a_cart_by_version() {
+        use plank_data::GameVersion;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                dispenser(&mut world, "north", &[(0, stack("stone", 1))]);
+                let state = world.state(P);
+                let mut source = Source::open(&mut world, state, P).unwrap();
+                let (left, outcome) = execute(
+                    &mut world,
+                    &mut source,
+                    0,
+                    stack("stone", 1),
+                    Behaviour::Minecart,
+                );
+                assert_eq!(outcome, Outcome::Success, "{version:?}");
+                if version == GameVersion::V26_3 {
+                    assert_eq!(left.count(), 1, "26.3 keeps the item");
+                    assert!(spawned(&world).is_empty(), "26.3 drops nothing");
+                } else {
+                    assert_eq!(left.count(), 0, "26.4 falls through to the drop");
+                    assert_eq!(spawned(&world).len(), 1, "26.4 drops one stone");
+                }
+            });
         }
     }
 
@@ -3141,6 +3340,324 @@ mod tests {
         assert_eq!(get_int(world.state(hive), "honey_level"), Some(0));
         assert_eq!(events(&world), vec![CLICK, SMOKE]);
         assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 1);
+    }
+
+    /// Shears and glass bottles on a full hive release its bees
+    /// (`releaseBeesAndResetHoneyLevel` with `BEE_RELEASED`): the occupant leaves, the
+    /// honey level resets, and the harvest still lands.
+    #[test]
+    fn dispenser_harvest_releases_the_bees() {
+        fn bee_count(world: &MemoryWorld) -> usize {
+            let bee = crate::entity::types::type_id("minecraft:bee").unwrap();
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| entity.base.type_id == bee)
+                .count()
+        }
+
+        for item in ["shears", "glass_bottle"] {
+            let hive = BlockPos::new(0, 64, -1);
+            let mut world = MemoryWorld::new();
+            world.put(hive, sw("beehive", &[("honey_level", "5")]));
+            let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+                .and_then(|r| r.id_of("minecraft:beehive"))
+                .unwrap();
+            let mut be = plank_world::BlockEntity::new_at(kind, hive.x, hive.y, hive.z).unwrap();
+            let mut data = plank_nbt::Compound::new();
+            data.insert("id", plank_nbt::Tag::String("minecraft:bee".to_owned()));
+            let live = crate::block_entity::beehive::BeehiveLive {
+                stored: vec![crate::block_entity::beehive::Occupant {
+                    entity_data: data,
+                    ticks_in_hive: 0,
+                    min_ticks_in_hive: 0,
+                    exit_tick_counter: 0,
+                }],
+                saved_flower_pos: None,
+            };
+            live.encode(&mut be.nbt);
+            world.put_block_entity(hive, be);
+            dispenser(&mut world, "north", &[(0, stack(item, 1))]);
+            fire(&mut world);
+            assert_eq!(bee_count(&world), 1, "{item}: the bee left the hive");
+            assert_eq!(get_int(world.state(hive), "honey_level"), Some(0), "{item}");
+            let stored = crate::block_entity::beehive::BeehiveLive::decode(
+                &world.block_entity(hive).unwrap().nbt,
+            )
+            .stored;
+            assert!(stored.is_empty(), "{item}: the hive is empty");
+        }
+    }
+
+    /// The dispenser behaviours' game events (`DispenseItemBehavior` / the 26.4 chain
+    /// behaviours): each posts its event at its vanilla position, and dispensed TNT posts
+    /// `ENTITY_PLACE` at the target (never `PRIME_FUSE`, which is block priming's event).
+    #[test]
+    fn dispenser_posts_game_events() {
+        fn posts(world: &mut MemoryWorld) -> Vec<(GameEvent, Vec3)> {
+            world
+                .take_game_events()
+                .into_iter()
+                .map(|post| (post.event, post.origin))
+                .collect()
+        }
+        let front = BlockPos::new(0, 64, -1);
+        let centre = |pos: BlockPos| {
+            Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )
+        };
+
+        // TNT item: ENTITY_PLACE at the target, the primed sound, no PRIME_FUSE.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::ENTITY_PLACE, centre(front))],
+            "dispensed TNT"
+        );
+
+        // Spawn egg: ENTITY_PLACE at the dispenser.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::ENTITY_PLACE, centre(P))],
+            "spawn egg"
+        );
+
+        // Glass bottle from water and from a full hive: FLUID_PICKUP at the dispenser.
+        for setup in ["water", "beehive"] {
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            world.put(
+                front,
+                if setup == "water" {
+                    sw("water", &[])
+                } else {
+                    sw("beehive", &[("honey_level", "5")])
+                },
+            );
+            dispenser(&mut world, "north", &[(0, stack("glass_bottle", 1))]);
+            world.take_game_events();
+            fire(&mut world);
+            assert_eq!(
+                posts(&mut world),
+                vec![(GameEvent::FLUID_PICKUP, centre(P))],
+                "glass bottle from {setup}"
+            );
+        }
+
+        // Water bottle to mud: FLUID_PLACE at the dispenser.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("dirt", &[]));
+        dispenser(&mut world, "north", &[(0, water_bottle())]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::FLUID_PLACE, centre(P))],
+            "bottle to mud"
+        );
+
+        // Empty bucket pickup: FLUID_PICKUP at the target.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("water", &[]));
+        dispenser(&mut world, "north", &[(0, stack("bucket", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::FLUID_PICKUP, centre(front))],
+            "bucket pickup"
+        );
+
+        // Respawn anchor charge: BLOCK_CHANGE at the target with the new state.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("respawn_anchor", &[("charges", "1")]));
+        dispenser(&mut world, "north", &[(0, stack("glowstone", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        let charged = posts(&mut world);
+        assert_eq!(
+            charged,
+            vec![(GameEvent::BLOCK_CHANGE, centre(front))],
+            "anchor charge"
+        );
+
+        // Shulker box placement: BLOCK_PLACE at the target.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dispenser(&mut world, "north", &[(0, stack("red_shulker_box", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert_eq!(
+            posts(&mut world),
+            vec![(GameEvent::BLOCK_PLACE, centre(front))],
+            "shulker place"
+        );
+    }
+
+    /// 26.4 chains that run out (grow-plant, place-block, spawn-mob and ignite have no
+    /// fallback): the failed click comes before the smoke and every item is kept.
+    #[test]
+    fn v26_4_exhausted_chains_fail_click_first() {
+        use plank_data::GameVersion;
+        use std::sync::Arc;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+
+            // Bone meal on stone: nothing grows.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("bone_meal", 2))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 2)]);
+
+            // A shulker box whose target is taken.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("red_shulker_box", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(
+                summary(&mut world, P),
+                vec![(0, "red_shulker_box".into(), 1)]
+            );
+
+            // A spawn egg whose spawn is refused (the spawn hook cancels): no mob, the
+            // egg is kept, and the failed click precedes the smoke.
+            let mut world = MemoryWorld::new();
+            let hooks = Arc::new(crate::hooks::recording::RecordingHooks::new());
+            hooks.answer(
+                crate::hooks::HookId::EntitySpawn,
+                crate::hooks::recording::Answer::Cancel,
+            );
+            world.context().hooks = hooks;
+            dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "cow_spawn_egg".into(), 1)]);
+            assert!(world.context_ref().entities.is_empty(), "nothing spawned");
+        });
+    }
+
+    /// 26.3's stale optional-behaviour flags (Paper keeps the quirk): a failed brush
+    /// turns the shared brush instance's success off for good, so later successful
+    /// brushes still play the failed click; a refused TNT does the same to sulfur-eaten
+    /// TNT until a primed spawn turns it back on.
+    #[test]
+    fn v26_3_stale_optional_success_flags() {
+        // Brush: fail once (no armadillo), then brush the armadillo that arrives.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("brush", 1))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        world.add_mob("minecraft:armadillo", Vec3::new(0.5, 64.0, -0.5));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(
+            events(&world),
+            vec![FAIL, SMOKE],
+            "the successful brush still plays the failed click"
+        );
+        assert_eq!(
+            slots(&mut world, P)[0].stack().unwrap().damage(),
+            16,
+            "the brush still wore its 16"
+        );
+
+        // TNT: refused while `tnt_explodes` is off, then eaten by a sulfur cube.
+        let mut world = MemoryWorld::new();
+        world.context().rules.tnt_explodes = false;
+        dispenser(&mut world, "north", &[(0, stack("tnt", 2))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        world.context().rules.tnt_explodes = true;
+        world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(
+            events(&world),
+            vec![FAIL, SMOKE],
+            "the cube-eaten TNT still plays the failed click"
+        );
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "tnt".into(), 1)],
+            "one TNT was eaten"
+        );
+    }
+
+    /// 26.4 honeycomb on copper: the block transformer posts `BLOCK_CHANGE` with the waxed
+    /// state (26.3's honeycomb behaviour posts none).
+    #[test]
+    fn honeycomb_26_4_posts_block_change() {
+        use plank_data::GameVersion;
+
+        let front = BlockPos::new(0, 64, -1);
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            world.put(front, sw("copper_block", &[]));
+            dispenser(&mut world, "north", &[(0, stack("honeycomb", 1))]);
+            world.take_game_events();
+            fire(&mut world);
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1, "one post: {posts:?}");
+            assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+            assert_eq!(
+                posts[0].context.affected_state,
+                Some(world.state(front)),
+                "with the waxed state"
+            );
+        });
+        // 26.3: waxing posts no game event.
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        world.put(front, sw("copper_block", &[]));
+        dispenser(&mut world, "north", &[(0, stack("honeycomb", 1))]);
+        world.take_game_events();
+        fire(&mut world);
+        assert!(world.take_game_events().is_empty(), "26.3 posts none");
+    }
+
+    /// An empty dropper posts `BLOCK_ACTIVATE` in 26.4 (it inherits the dispenser's
+    /// `dispenseFrom`); in 26.3 its own `dispenseFrom` posts none.
+    #[test]
+    fn empty_dropper_block_activate_by_version() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            dropper(&mut world, "north", &[]);
+            world.take_game_events();
+            fire(&mut world);
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1, "26.4: {posts:?}");
+            assert_eq!(posts[0].event, GameEvent::BLOCK_ACTIVATE);
+        });
+        let mut world = MemoryWorld::new();
+        world.listen(P, 16);
+        dropper(&mut world, "north", &[]);
+        world.take_game_events();
+        fire(&mut world);
+        assert!(world.take_game_events().is_empty(), "26.3 posts none");
     }
 
     #[test]
@@ -4367,13 +4884,14 @@ mod tests {
             assert!((0.8..1.2).contains(&heard[0].3), "{}", heard[0].3);
             assert_eq!(heard[0].4, SoundSource::Blocks);
 
-            // Flint and steel failing (TNT that cannot explode): smoke, failed click.
+            // Flint and steel failing (TNT that cannot explode): the ignite chain runs
+            // out, so the failed click comes before the smoke.
             let mut world = MemoryWorld::new();
             world.context().rules.tnt_explodes = false;
             world.put(front, sw("tnt", &[]));
             dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
             fire(&mut world);
-            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (FAIL, P, 0)]);
+            assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
             assert!(world_sounds(&world).is_empty());
 
             // A glass bottle filled from water: smoke, bottle fill at the face.

@@ -554,17 +554,219 @@ fn do_place_ore(
     placed > 0
 }
 
-/// 26.4's `OreFeature.doPlace`: the spheres are culled with a per-step distance (stopping
-/// early), every column collects the covered Y range of all spheres first, and the columns are
-/// then visited by x, z, y. A matching target ends the target loop even when the air-exposure
-/// test rejects it, so its random draw happens once per matched block.
+/// The Y span each grid column collected from the vein spheres, plus the touched grid bounds.
+struct VeinColumnSpans {
+    lowest_by_column: Vec<i32>,
+    highest_by_column: Vec<i32>,
+    touched_min_x: i32,
+    touched_max_x: i32,
+    touched_min_z: i32,
+    touched_max_z: i32,
+}
+
+/// Lays out the vein's spheres along the line from the first centre to the last: sphere
+/// `i` sits at the fraction `i / size`, and its radius is drawn here, in sphere order, so
+/// this is the only phase that draws before the fill. Returns the widest radius drawn.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::manual_midpoint,
-    clippy::too_many_arguments,
-    clippy::too_many_lines
+    clippy::too_many_arguments
 )]
+fn lay_out_vein_spheres(
+    config: &OreConfig,
+    random: &mut Random,
+    sine: Sine,
+    x0: f64,
+    x1: f64,
+    z0: f64,
+    z1: f64,
+    y0: f64,
+    y1: f64,
+    data: &mut [f64],
+) -> f64 {
+    let mut widest_radius = 0.0_f64;
+    for sphere_index in 0..config.size {
+        let along_vein = sphere_index as f32 / config.size as f32;
+        let slot = usize::try_from(sphere_index * 4).unwrap_or_default();
+        data[slot] = lerp(f64::from(along_vein), x0, x1);
+        data[slot + 1] = lerp(f64::from(along_vein), y0, y1);
+        data[slot + 2] = lerp(f64::from(along_vein), z0, z1);
+        let radius_scale = random.next_double() * f64::from(config.size) / 16.0;
+        let sphere_radius =
+            (f64::from(sine.sin(f64::from(std::f32::consts::PI * along_vein)) + 1.0)
+                * radius_scale
+                + 1.0)
+                / 2.0;
+        data[slot + 3] = sphere_radius;
+        widest_radius = widest_radius.max(sphere_radius);
+    }
+    widest_radius
+}
+
+/// Marks spheres swallowed by a neighbour: when two neighbouring radii differ by more
+/// than their centres' step distance, the smaller sphere is dropped (radius -1). The
+/// inner walk stops once neighbouring centres are farther apart than the widest radius.
+fn drop_swallowed_spheres(
+    data: &mut [f64],
+    vein_size: i32,
+    step_distance: f64,
+    widest_radius: f64,
+) {
+    let last_pair_start = vein_size - 1;
+    for earlier in 0..last_pair_start {
+        let earlier_slot = usize::try_from(earlier * 4).unwrap_or_default();
+        if data[earlier_slot + 3] <= 0.0 {
+            continue;
+        }
+        let earlier_radius = data[earlier_slot + 3];
+        for later in (earlier + 1)..vein_size {
+            let later_slot = usize::try_from(later * 4).unwrap_or_default();
+            if data[later_slot + 3] <= 0.0 {
+                continue;
+            }
+            let centre_gap = f64::from(later - earlier) * step_distance;
+            let radius_gap = earlier_radius - data[later_slot + 3];
+            if radius_gap * radius_gap > centre_gap * centre_gap {
+                if radius_gap > 0.0 {
+                    data[later_slot + 3] = -1.0;
+                } else {
+                    data[earlier_slot + 3] = -1.0;
+                    break;
+                }
+            }
+            if centre_gap > widest_radius {
+                break;
+            }
+        }
+    }
+}
+
+/// Collects, per grid column, the lowest and highest Y any surviving sphere covers,
+/// together with the touched column bounds. A column the spheres never reach keeps the
+/// sentinel extremes it started with.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments
+)]
+fn collect_vein_columns(
+    data: &[f64],
+    vein_size: i32,
+    grid_start_x: i32,
+    grid_start_z: i32,
+    grid_width: i32,
+    lowest_y: i32,
+    highest_y: i32,
+) -> VeinColumnSpans {
+    let grid_max_x = grid_start_x + grid_width - 1;
+    let grid_max_z = grid_start_z + grid_width - 1;
+    let column_count = usize::try_from(grid_width * grid_width).unwrap_or(0);
+    let mut spans = VeinColumnSpans {
+        lowest_by_column: vec![i32::MAX; column_count],
+        highest_by_column: vec![i32::MIN; column_count],
+        touched_min_x: grid_width,
+        touched_max_x: -1,
+        touched_min_z: grid_width,
+        touched_max_z: -1,
+    };
+    for sphere_index in 0..vein_size {
+        let slot = usize::try_from(sphere_index * 4).unwrap_or_default();
+        let sphere_radius = data[slot + 3];
+        if sphere_radius < 0.0 {
+            continue;
+        }
+        let radius_sq = sphere_radius * sphere_radius;
+        let centre_x = data[slot];
+        let centre_y = data[slot + 1];
+        let centre_z = data[slot + 2];
+        let sphere_min_x = ((centre_x - sphere_radius).floor() as i32).max(grid_start_x);
+        let sphere_min_z = ((centre_z - sphere_radius).floor() as i32).max(grid_start_z);
+        let sphere_max_x =
+            ((centre_x + sphere_radius).floor() as i32).clamp(sphere_min_x, grid_max_x);
+        let sphere_max_z =
+            ((centre_z + sphere_radius).floor() as i32).clamp(sphere_min_z, grid_max_z);
+        spans.touched_min_x = spans.touched_min_x.min(sphere_min_x - grid_start_x);
+        spans.touched_max_x = spans.touched_max_x.max(sphere_max_x - grid_start_x);
+        spans.touched_min_z = spans.touched_min_z.min(sphere_min_z - grid_start_z);
+        spans.touched_max_z = spans.touched_max_z.max(sphere_max_z - grid_start_z);
+        for column_x in sphere_min_x..=sphere_max_x {
+            let offset_x = f64::from(column_x) + 0.5 - centre_x;
+            let remaining_after_x = radius_sq - offset_x * offset_x;
+            if remaining_after_x <= 0.0 {
+                continue;
+            }
+            let row_offset = (column_x - grid_start_x) * grid_width - grid_start_z;
+            for column_z in sphere_min_z..=sphere_max_z {
+                let offset_z = f64::from(column_z) + 0.5 - centre_z;
+                let remaining = remaining_after_x - offset_z * offset_z;
+                if remaining <= 0.0 {
+                    continue;
+                }
+                let half_span = remaining.sqrt();
+                let span_low = ((centre_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
+                let span_high = ((centre_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
+                if span_low <= span_high {
+                    let column = usize::try_from(row_offset + column_z).unwrap_or_default();
+                    spans.lowest_by_column[column] = spans.lowest_by_column[column].min(span_low);
+                    spans.highest_by_column[column] =
+                        spans.highest_by_column[column].max(span_high);
+                }
+            }
+        }
+    }
+    spans
+}
+
+/// Fills the collected columns in x, z, y order: the first target matching a cell decides
+/// it (the air-exposure draw runs then, once), and no later target is tried for that cell.
+fn fill_vein_columns(
+    config: &OreConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    grid_start_x: i32,
+    grid_start_z: i32,
+    grid_width: i32,
+    spans: &VeinColumnSpans,
+) -> i32 {
+    let mut placed_count = 0;
+    for grid_x in spans.touched_min_x..=spans.touched_max_x {
+        let world_x = grid_start_x + grid_x;
+        let row_offset = grid_x * grid_width;
+        for grid_z in spans.touched_min_z..=spans.touched_max_z {
+            let column = usize::try_from(row_offset + grid_z).unwrap_or_default();
+            let column_lowest = spans.lowest_by_column[column];
+            if column_lowest == i32::MAX {
+                continue;
+            }
+            let column_highest = spans.highest_by_column[column];
+            let world_z = grid_start_z + grid_z;
+            if !region.can_write(BlockPos::new(world_x, column_lowest, world_z)) {
+                continue;
+            }
+            for layer_y in column_lowest..=column_highest {
+                let cell = BlockPos::new(world_x, layer_y, world_z);
+                let state = region.block(cell);
+                for target in &config.targets {
+                    if target.target.matches(state, layer_y) {
+                        if air_exposure_allows(config, region, random, cell) {
+                            region.set_block_in_section(cell, target.state);
+                            placed_count += 1;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    placed_count
+}
+
+/// 26.4's `OreFeature.doPlace`: the spheres are culled with a per-step distance (stopping
+/// early), every column collects the covered Y range of all spheres first, and the columns are
+/// then visited by x, z, y. A matching target ends the target loop even when the air-exposure
+/// test rejects it, so its random draw happens once per matched block.
+#[allow(clippy::too_many_arguments)]
 fn do_place_ore_26_4(
     config: &OreConfig,
     region: &mut FeatureLevel<'_>,
@@ -580,147 +782,24 @@ fn do_place_ore_26_4(
     size_xz: i32,
 ) -> bool {
     let sine = Sine::current();
-    let mut placed = 0;
     let (tested, mut data, axis) = region.take_ore_scratch();
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
-    let mut max_radius = 0.0_f64;
-    let mut index = 0;
-    while index < config.size {
-        let step = index as f32 / config.size as f32;
-        let offset = usize::try_from(index * 4).unwrap_or_default();
-        data[offset] = lerp(f64::from(step), x0, x1);
-        data[offset + 1] = lerp(f64::from(step), y0, y1);
-        data[offset + 2] = lerp(f64::from(step), z0, z1);
-        let scale = random.next_double() * f64::from(config.size) / 16.0;
-        let radius =
-            (f64::from(sine.sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
-        data[offset + 3] = radius;
-        max_radius = max_radius.max(radius);
-        index += 1;
-    }
-    let step_dist = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt()
+    let widest_radius =
+        lay_out_vein_spheres(config, random, sine, x0, x1, z0, z1, y0, y1, &mut data);
+    let step_distance = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0))
+        .sqrt()
         / f64::from(config.size);
-    let outer_end = config.size - 1;
-    let mut first = 0;
-    while first < outer_end {
-        let first_offset = usize::try_from(first * 4).unwrap_or_default();
-        if data[first_offset + 3] > 0.0 {
-            let radius = data[first_offset + 3];
-            let mut second = first + 1;
-            while second < config.size {
-                let second_offset = usize::try_from(second * 4).unwrap_or_default();
-                if data[second_offset + 3] > 0.0 {
-                    let dist = f64::from(second - first) * step_dist;
-                    let dr = radius - data[second_offset + 3];
-                    if dr * dr > dist * dist {
-                        if dr > 0.0 {
-                            data[second_offset + 3] = -1.0;
-                        } else {
-                            data[first_offset + 3] = -1.0;
-                            break;
-                        }
-                    }
-                    if dist > max_radius {
-                        break;
-                    }
-                }
-                second += 1;
-            }
-        }
-        first += 1;
-    }
-    let grid_max_x = x_start + size_xz - 1;
-    let grid_max_z = z_start + size_xz - 1;
-    let columns = usize::try_from(size_xz * size_xz).unwrap_or(0);
-    let mut column_min_y = vec![i32::MAX; columns];
-    let mut column_max_y = vec![i32::MIN; columns];
-    let mut touched_min_x = size_xz;
-    let mut touched_max_x = -1;
-    let mut touched_min_z = size_xz;
-    let mut touched_max_z = -1;
-    let lowest_y = region.min_y();
-    let highest_y = region.min_y() + region.height() - 1;
-    let mut index = 0;
-    while index < config.size {
-        let offset = usize::try_from(index * 4).unwrap_or_default();
-        let radius = data[offset + 3];
-        if radius >= 0.0 {
-            let radius_sq = radius * radius;
-            let center_x = data[offset];
-            let center_y = data[offset + 1];
-            let center_z = data[offset + 2];
-            let x_min = ((center_x - radius).floor() as i32).max(x_start);
-            let z_min = ((center_z - radius).floor() as i32).max(z_start);
-            let x_max = ((center_x + radius).floor() as i32).clamp(x_min, grid_max_x);
-            let z_max = ((center_z + radius).floor() as i32).clamp(z_min, grid_max_z);
-            touched_min_x = touched_min_x.min(x_min - x_start);
-            touched_max_x = touched_max_x.max(x_max - x_start);
-            touched_min_z = touched_min_z.min(z_min - z_start);
-            touched_max_z = touched_max_z.max(z_max - z_start);
-            let mut x = x_min;
-            while x <= x_max {
-                let dx = f64::from(x) + 0.5 - center_x;
-                let remaining_after_x = radius_sq - dx * dx;
-                if remaining_after_x > 0.0 {
-                    let row_offset = (x - x_start) * size_xz - z_start;
-                    let mut z = z_min;
-                    while z <= z_max {
-                        let dz = f64::from(z) + 0.5 - center_z;
-                        let remaining = remaining_after_x - dz * dz;
-                        if remaining > 0.0 {
-                            let half_span = remaining.sqrt();
-                            let y_low =
-                                ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
-                            let y_high =
-                                ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
-                            if y_low <= y_high {
-                                let column = usize::try_from(row_offset + z).unwrap_or_default();
-                                column_min_y[column] = column_min_y[column].min(y_low);
-                                column_max_y[column] = column_max_y[column].max(y_high);
-                            }
-                        }
-                        z += 1;
-                    }
-                }
-                x += 1;
-            }
-        }
-        index += 1;
-    }
-    let mut grid_x = touched_min_x;
-    while grid_x <= touched_max_x {
-        let x = x_start + grid_x;
-        let row_offset = grid_x * size_xz;
-        let mut grid_z = touched_min_z;
-        while grid_z <= touched_max_z {
-            let column = usize::try_from(row_offset + grid_z).unwrap_or_default();
-            let y_min = column_min_y[column];
-            if y_min != i32::MAX {
-                let y_max = column_max_y[column];
-                let z = z_start + grid_z;
-                let writable = region.can_write(BlockPos::new(x, y_min, z));
-                let mut y = y_min;
-                while y <= y_max {
-                    let pos = BlockPos::new(x, y, z);
-                    if writable {
-                        let state = region.block(pos);
-                        for target in &config.targets {
-                            if target.target.matches(state, y) {
-                                if air_exposure_allows(config, region, random, pos) {
-                                    region.set_block_in_section(pos, target.state);
-                                    placed += 1;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    y += 1;
-                }
-            }
-            grid_z += 1;
-        }
-        grid_x += 1;
-    }
+    drop_swallowed_spheres(&mut data, config.size, step_distance, widest_radius);
+    let spans = collect_vein_columns(
+        &data,
+        config.size,
+        x_start,
+        z_start,
+        size_xz,
+        region.min_y(),
+        region.min_y() + region.height() - 1,
+    );
+    let placed = fill_vein_columns(config, region, random, x_start, z_start, size_xz, &spans);
     region.restore_ore_scratch(tested, data, axis);
     placed > 0
 }
@@ -920,36 +999,92 @@ fn place_disk(
     random: &mut Random,
     origin: BlockPos,
 ) -> bool {
-    let top = origin.y + config.half_height;
-    let bottom = origin.y - config.half_height - 1;
-    let radius = config.radius.sample(random);
-    let mut placed_any = false;
-    for z in origin.z - radius..=origin.z + radius {
-        for x in origin.x - radius..=origin.x + radius {
-            let dx = x - origin.x;
-            let dz = z - origin.z;
-            if dx * dx + dz * dz > radius * radius {
+    let highest_layer = origin.y + config.half_height;
+    let lowest_excluded = origin.y - config.half_height - 1;
+    let disk_radius = config.radius.sample(random);
+    let mut wrote_anything = false;
+    for row_z in origin.z - disk_radius..=origin.z + disk_radius {
+        for column_x in origin.x - disk_radius..=origin.x + disk_radius {
+            let across = column_x - origin.x;
+            let along = row_z - origin.z;
+            if across * across + along * along > disk_radius * disk_radius {
                 continue;
             }
-            let mut placed_above = false;
-            for y in (bottom + 1..=top).rev() {
-                let pos = BlockPos::new(x, y, z);
-                if config.target.test(region, pos) {
-                    if let Some(state) = config.state_provider.optional_state(region, random, pos) {
-                        region.set_block(pos, state, 2);
-                        if !placed_above {
-                            mark_above_for_post_processing(region, pos);
-                        }
-                        placed_any = true;
-                        placed_above = true;
-                    }
-                } else {
-                    placed_above = false;
-                }
+            if fill_disk_column(
+                config,
+                region,
+                random,
+                column_x,
+                row_z,
+                lowest_excluded,
+                highest_layer,
+            ) {
+                wrote_anything = true;
             }
         }
     }
-    placed_any
+    wrote_anything
+}
+
+/// What one disk cell did when the column fill reached it.
+enum DiskCellFill {
+    /// The target accepted the cell and the provider gave it a state, now written.
+    Filled,
+    /// The target accepted the cell but the provider gave it no state.
+    NoState,
+    /// The target rejected the cell.
+    TargetRejected,
+}
+
+/// Attempts one disk cell: the target test first, then (draw order matters) the provider's
+/// optional state for an accepted cell, written when present.
+fn fill_disk_cell(
+    config: &DiskConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    cell: BlockPos,
+) -> DiskCellFill {
+    if !config.target.test(region, cell) {
+        return DiskCellFill::TargetRejected;
+    }
+    let Some(fill_state) = config.state_provider.optional_state(region, random, cell) else {
+        return DiskCellFill::NoState;
+    };
+    region.set_block(cell, fill_state, 2);
+    DiskCellFill::Filled
+}
+
+/// Fills one vertical disk column from the top layer down, cell by cell: the first filled
+/// cell of a run marks the blocks above it, a target-rejected cell breaks the run, and a
+/// cell without a state leaves the run as it was. True when anything was filled.
+fn fill_disk_column(
+    config: &DiskConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    column_x: i32,
+    column_z: i32,
+    lowest_excluded: i32,
+    highest_layer: i32,
+) -> bool {
+    let mut column_filled_any = false;
+    let mut run_top_marked = false;
+    for cell_y in (lowest_excluded + 1..=highest_layer).rev() {
+        let column_cell = BlockPos::new(column_x, cell_y, column_z);
+        match fill_disk_cell(config, region, random, column_cell) {
+            DiskCellFill::Filled => {
+                if !run_top_marked {
+                    mark_above_for_post_processing(region, column_cell);
+                    run_top_marked = true;
+                }
+                column_filled_any = true;
+            }
+            DiskCellFill::NoState => {}
+            DiskCellFill::TargetRejected => {
+                run_top_marked = false;
+            }
+        }
+    }
+    column_filled_any
 }
 
 /// `Feature.markAboveForPostProcessing`: marks the non-air blocks above `pos`, up to two.

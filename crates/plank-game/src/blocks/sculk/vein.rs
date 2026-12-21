@@ -146,26 +146,26 @@ impl MultifaceSpreader {
     pub fn get_spread_from_face_toward_direction(
         &self,
         world: &dyn BlockWorld,
-        state: u16,
-        pos: BlockPos,
-        starting_face: Direction,
-        spread_direction: Direction,
+        source_state: u16,
+        source_pos: BlockPos,
+        origin_face: Direction,
+        step_direction: Direction,
     ) -> Option<SpreadPos> {
-        if state::axis(spread_direction) == state::axis(starting_face) {
+        // The axis check comes first, then whether the source may spread from the
+        // origin face at all; the spread kinds are tried in their stored order and
+        // the first landing that accepts a vein wins.
+        if state::axis(step_direction) == state::axis(origin_face) {
             return None;
         }
-        if !(is_other_block_valid_as_source(state)
-            || has_face(state, starting_face) && !has_face(state, spread_direction))
-        {
+        let source_ready = is_other_block_valid_as_source(source_state)
+            || has_face(source_state, origin_face) && !has_face(source_state, step_direction);
+        if !source_ready {
             return None;
         }
-        for spread_type in self.spread_types {
-            let spread_pos = spread_type.spread_pos(pos, spread_direction, starting_face);
-            if can_spread_into(world, pos, spread_pos) {
-                return Some(spread_pos);
-            }
-        }
-        None
+        self.spread_types
+            .iter()
+            .map(|kind| kind.spread_pos(source_pos, step_direction, origin_face))
+            .find(|landing| can_spread_into(world, source_pos, *landing))
     }
 
     /// `spreadToFace`: places the vein at the spread position.
@@ -222,17 +222,19 @@ pub fn can_spread_from(state: u16, face: Direction) -> bool {
 /// `MultifaceBlock.isValidStateForPlacement`.
 pub fn is_valid_state_for_placement(
     world: &dyn BlockWorld,
-    old_state: u16,
-    placement_pos: BlockPos,
-    placement_direction: Direction,
+    existing: u16,
+    cell: BlockPos,
+    face: Direction,
 ) -> bool {
-    if state::same_block(old_state, default_vein_state())
-        && has_face(old_state, placement_direction)
-    {
+    // The support cell is settled first (pure offset arithmetic); a vein that already
+    // carries this face refuses a second one, and only then is the supporting
+    // neighbour read for the attach test.
+    let support_pos = relative(cell, face);
+    let face_taken = state::same_block(existing, default_vein_state()) && has_face(existing, face);
+    if face_taken {
         return false;
     }
-    let neighbour_pos = relative(placement_pos, placement_direction);
-    tier2_multiface::can_attach_to(world.state(neighbour_pos), placement_direction)
+    tier2_multiface::can_attach_to(world.state(support_pos), face)
 }
 
 /// `MultifaceBlock.getStateForPlacement(oldState, level, placementPos, placementDirection)`.
@@ -316,24 +318,27 @@ fn default_state_can_be_replaced(
 pub fn regrow(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
-    existing: u16,
+    replaced_state: u16,
     faces: super::FaceSet,
 ) -> bool {
-    let mut at_least_one = false;
-    let mut new_state = default_vein_state();
-    for face in faces.iter() {
-        if tier2_multiface::can_attach_to(world.state(relative(pos, face)), face) {
-            new_state = state::with_bool(new_state, state::dir_name(face), true);
-            at_least_one = true;
-        }
-    }
-    if !at_least_one {
+    // Which faces attach is settled first, in the given face order; only then is the
+    // regrown state built from them (building it is pure, so settling the tests up
+    // front changes nothing observable). When none attach, nothing is placed.
+    let attachable: Vec<Direction> = faces
+        .iter()
+        .filter(|face| tier2_multiface::can_attach_to(world.state(relative(pos, *face)), *face))
+        .collect();
+    if attachable.is_empty() {
         return false;
     }
-    if !state::fluid_empty(existing) {
-        new_state = state::with_bool(new_state, "waterlogged", true);
+    let mut grown_state = default_vein_state();
+    for face in attachable {
+        grown_state = state::with_bool(grown_state, state::dir_name(face), true);
     }
-    world.set_block_default(pos, new_state, UpdateFlags::ALL)
+    if !state::fluid_empty(replaced_state) {
+        grown_state = state::with_bool(grown_state, "waterlogged", true);
+    }
+    world.set_block_default(pos, grown_state, UpdateFlags::ALL)
 }
 
 /// `SculkVeinBlock.hasSubstrateAccess`: a vein with a face towards a replaceable block.
@@ -453,6 +458,34 @@ impl SculkBehaviour for SculkVeinBehaviour {
     }
 }
 
+/// Turns the support behind one vein face into sculk: writes the block, pushes entities
+/// up, plays the spread sound, spreads veins from the new block, then discharges the
+/// neighbouring veins on every side except the way back to the growing vein.
+fn convert_support_to_sculk(
+    world: &mut dyn BlockWorld,
+    support_cell: BlockPos,
+    support_state: u16,
+    toward_support: Direction,
+    is_world_gen: bool,
+    random: &mut LegacyRandom,
+) {
+    let fresh_sculk = state::default_of(SCULK).unwrap_or(0);
+    world.set_block_default(support_cell, fresh_sculk, UpdateFlags::ALL);
+    crate::entity::push_up::push_entities_up(world, support_state, fresh_sculk, support_cell);
+    play_spread_sound(world, support_cell);
+    let _ = MultifaceSpreader::VEIN.spread_all(world, fresh_sculk, support_cell, is_world_gen);
+    for side in Direction::ALL {
+        if side == toward_support.opposite() {
+            continue;
+        }
+        let beside_cell = relative(support_cell, side);
+        let beside_state = world.state(beside_cell);
+        if name(beside_state) == SCULK_VEIN {
+            on_discharged(world, beside_state, beside_cell, random);
+        }
+    }
+}
+
 /// `SculkVeinBlock.attemptPlaceSculk`: turns a support of one of the vein's faces into sculk.
 fn attempt_place_sculk(
     spreader: &super::SculkSpreader,
@@ -460,37 +493,26 @@ fn attempt_place_sculk(
     pos: BlockPos,
     random: &mut LegacyRandom,
 ) -> bool {
-    let state = world.state(pos);
-    for support in shuffled(&Direction::ALL, random) {
-        if !has_face(state, support) {
+    // The face order is shuffled up front; the first faced support that may be
+    // replaced is converted and the charge step is done.
+    let vein_state = world.state(pos);
+    for face in shuffled(&Direction::ALL, random) {
+        if !has_face(vein_state, face) {
             continue;
         }
-        let support_pos = relative(pos, support);
-        let support_state = world.state(support_pos);
+        let support_cell = relative(pos, face);
+        let support_state = world.state(support_cell);
         if !super::spreader::is_replaceable(support_state, spreader) {
             continue;
         }
-        let default_sculk = state::default_of(SCULK).unwrap_or(0);
-        world.set_block_default(support_pos, default_sculk, UpdateFlags::ALL);
-        crate::entity::push_up::push_entities_up(world, support_state, default_sculk, support_pos);
-        play_spread_sound(world, support_pos);
-        let _ = MultifaceSpreader::VEIN.spread_all(
+        convert_support_to_sculk(
             world,
-            default_sculk,
-            support_pos,
+            support_cell,
+            support_state,
+            face,
             spreader.is_world_generation,
+            random,
         );
-        let skip = support.opposite();
-        for vein_blocks in Direction::ALL {
-            if vein_blocks == skip {
-                continue;
-            }
-            let vein_pos = relative(support_pos, vein_blocks);
-            let possible_vein_block = world.state(vein_pos);
-            if name(possible_vein_block) == SCULK_VEIN {
-                on_discharged(world, possible_vein_block, vein_pos, random);
-            }
-        }
         return true;
     }
     false
@@ -601,5 +623,146 @@ mod tests {
         // One charge for the placed sculk.
         assert_eq!(charge, 99);
         assert_eq!(world.state(p(0, 0, 0)), s("sculk"));
+    }
+
+    #[test]
+    fn a_charged_vein_converts_the_first_shuffled_support_it_has_a_face_for() {
+        // Direction::ALL shuffled with seed 42 starts Up, Down, West, ... (the
+        // shuffle itself is pinned in the spreader tests), so the up support is
+        // the first faced support converted and the charge is spent exactly once.
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("stone"));
+        world.put(p(0, 2, 0), s("stone"));
+        let vein = vein_with(&[("up", "true"), ("down", "true")]);
+        world.put(p(0, 1, 0), vein);
+        let spreader = crate::blocks::sculk::SculkSpreader::level();
+        let cursor = crate::blocks::sculk::ChargeCursor::new(p(0, 1, 0), 100);
+        let mut random = LegacyRandom::new(42);
+        let charge = SculkVeinBehaviour.attempt_use_charge(
+            &cursor,
+            &mut world,
+            p(0, 1, 0),
+            &mut random,
+            &spreader,
+            true,
+        );
+        assert_eq!(charge, 99);
+        assert_eq!(world.state(p(0, 2, 0)), s("sculk"));
+        assert_eq!(world.state(p(0, 0, 0)), s("stone"));
+    }
+
+    #[test]
+    fn placement_validity_rejects_an_existing_face_before_the_support_test() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 1, 0), s("stone"));
+        let pos = p(0, 0, 0);
+        // The block behind the placement (above, for an up face) supports the face.
+        assert!(is_valid_state_for_placement(
+            &world,
+            s("air"),
+            pos,
+            Direction::Up
+        ));
+        // A vein that already has that face is rejected even though it attaches.
+        let faced = vein_with(&[("up", "true")]);
+        assert!(!is_valid_state_for_placement(
+            &world,
+            faced,
+            pos,
+            Direction::Up
+        ));
+        // Support is looked for in the placement direction only: a floor below,
+        // with air above, does not count for an up face.
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        assert!(!is_valid_state_for_placement(
+            &world,
+            s("air"),
+            pos,
+            Direction::Up
+        ));
+    }
+
+    #[test]
+    fn spread_search_rejects_same_axis_and_an_invalid_source_first() {
+        let mut world = MemoryWorld::new();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                world.put(p(x, 0, z), s("stone"));
+            }
+        }
+        let pos = p(0, 1, 0);
+        let vein = vein_with(&[("north", "true")]);
+        world.put(pos, vein);
+        let spreader = MultifaceSpreader::VEIN;
+        // Same axis as the starting face: never.
+        assert_eq!(
+            spreader.get_spread_from_face_toward_direction(
+                &world,
+                vein,
+                pos,
+                Direction::North,
+                Direction::South
+            ),
+            None
+        );
+        // The source has neither the starting face nor is another block: invalid,
+        // even though spreading down onto the floor would otherwise land.
+        assert_eq!(
+            spreader.get_spread_from_face_toward_direction(
+                &world,
+                vein,
+                pos,
+                Direction::East,
+                Direction::Down
+            ),
+            None
+        );
+        // A valid source: the first viable spread type in stored order wins, here
+        // the same position with a down face onto the floor.
+        assert_eq!(
+            spreader.get_spread_from_face_toward_direction(
+                &world,
+                vein,
+                pos,
+                Direction::North,
+                Direction::Down
+            ),
+            Some(SpreadPos {
+                pos,
+                face: Direction::Down
+            })
+        );
+    }
+
+    #[test]
+    fn regrow_keeps_only_attaching_faces_and_refuses_when_none_do() {
+        let mut world = MemoryWorld::new();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                world.put(p(x, 0, z), s("stone"));
+            }
+        }
+        let pos = p(0, 1, 0);
+        // Down attaches to the floor, up does not (air above).
+        let faces = super::super::FaceSet::of([Direction::Down, Direction::Up]);
+        assert!(regrow(&mut world, pos, s("air"), faces));
+        assert_eq!(world.state(pos), vein_with(&[("down", "true")]));
+        // Nothing attaches: refused, nothing placed.
+        world.put(pos, s("air"));
+        let faces = super::super::FaceSet::of([Direction::Up]);
+        assert!(!regrow(&mut world, pos, s("air"), faces));
+        assert_eq!(world.state(pos), s("air"));
+        // A fluid where the vein regrows marks it waterlogged.
+        assert!(regrow(
+            &mut world,
+            pos,
+            s("water"),
+            super::super::FaceSet::of([Direction::Down])
+        ));
+        assert_eq!(
+            world.state(pos),
+            vein_with(&[("down", "true"), ("waterlogged", "true")])
+        );
     }
 }

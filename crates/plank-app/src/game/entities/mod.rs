@@ -66,15 +66,19 @@ use std::collections::BTreeSet;
 
 use bytes::Bytes;
 use plank_data::entities::{EntityType, TrackingClass, entity_type};
+use plank_game::blocks::command_block;
+use plank_game::blocks::families::state::to_y_rot;
 use plank_game::entity::data::DataValue;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::item::PickupTarget;
 use plank_game::entity::physics::movement::MoverType;
 use plank_game::entity::store::{EntityStore, RecordsStamp, Visibility};
 use plank_game::entity::{Entity, EntityKind, nbt};
+use plank_game::redstone::signal::update_neighbour_for_output_signal;
 use plank_game::util::uuid::insecure_uuid;
 use plank_game::world::events::SoundSource;
 use plank_game::world::level;
+use plank_game::world::{BlockWorld, Direction, block_id, relative};
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_ports::LevelId;
@@ -97,7 +101,7 @@ pub(crate) use summon::{SummonError, spawn_egg_type};
 use super::ServerState;
 use super::advancements::TriggerEvent;
 use super::commands::arguments::PlayerView;
-use super::commands::{Anchor, CommandSource, PermissionSet, Sender};
+use super::commands::{Anchor, CommandSource, PermissionSet, Sender, render_english};
 use super::player::Player;
 use super::tracking::{EntityExtras, EntityView, Pairing};
 
@@ -132,6 +136,15 @@ pub(crate) struct EntityTargetView {
     pub tags: Vec<String>,
     /// `isAlive`.
     pub alive: bool,
+    /// The scoreboard team name (`""` when teamless), for the `team=` selector option.
+    pub team_name: String,
+    /// The entity's scores by objective (only the objectives holding one), for `scores=`.
+    /// The holder name is the entity's UUID string.
+    pub scores: std::collections::BTreeMap<String, i32>,
+    /// The entity's saved NBT without the id, for `nbt=`.
+    pub nbt: Option<plank_nbt::Compound>,
+    /// Eye height above the feet (`getEyeHeight`: pose, baby and scale aware).
+    pub eye_height: f64,
 }
 
 /// One result of an entity selector evaluated over players and the entity store (M10 D43).
@@ -537,6 +550,44 @@ pub(crate) const fn tracking_range(class: TrackingClass) -> Option<i32> {
     }
 }
 
+/// `ChunkMap.TrackedEntity.getEffectiveRange` (Paper applies Spigot's range to each
+/// passenger too): the largest tracking range of the entity `id` and all its indirect
+/// passengers, so a vehicle stays visible as long as its farthest-ranging rider does (a
+/// ridden boat or minecart at a player's 128 blocks, a mounted animal at 96).
+fn effective_range(
+    id: i32,
+    store: &EntityStore,
+    players: &FxHashMap<plank_ports::ConnectionId, Player>,
+) -> i32 {
+    let Some(entity) = store.get(id) else {
+        return 0;
+    };
+    let mut effective = type_info(entity.base.type_id)
+        .and_then(|info| tracking_range(info.tracking))
+        .unwrap_or(0);
+    let mut visited = FxHashSet::default();
+    let mut stack = entity.base.passenger_ids.clone();
+    while let Some(pid) = stack.pop() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        if players.values().any(|p| p.entity_id() == pid) {
+            effective = effective.max(tracking_range(TrackingClass::Player).unwrap_or(128));
+            continue;
+        }
+        let Some(passenger) = store.get(pid) else {
+            continue;
+        };
+        if let Some(range) =
+            type_info(passenger.base.type_id).and_then(|info| tracking_range(info.tracking))
+        {
+            effective = effective.max(range);
+        }
+        stack.extend(passenger.base.passenger_ids.iter().copied());
+    }
+    effective
+}
+
 /// `Direction.from2DDataValue(v).get3DDataValue()` (south, west, north, east).
 fn direction_2d_to_3d(value: i32) -> i32 {
     match value.rem_euclid(4) {
@@ -621,6 +672,18 @@ fn generic_view(entity: &Entity, range: i32) -> EntityView {
         is_item: false,
         pairing: Pairing::default(),
     }
+}
+
+/// The leash knot entity hanging at `pos` in `store`, for a pairing's leash link.
+fn leash_knot_id(store: &plank_game::entity::store::EntityStore, pos: BlockPos) -> Option<i32> {
+    store
+        .iter()
+        .find(|entity| {
+            matches!(&entity.kind, EntityKind::Static(stored)
+                if stored.kind() == Some(plank_game::entity::static_entity::StaticKind::LeashKnot)
+                    && stored.block_pos() == Some(pos))
+        })
+        .map(Entity::id)
 }
 
 /// The tracker view and extras of a record (D8, D12), `None` for a type that is never
@@ -820,12 +883,17 @@ impl ServerState {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;
             }
+            // Tracking review 3: the visibility range reaches over the passengers.
+            let range = effective_range(id, &self.block_changes.context.entities, &self.players);
             let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
                 continue;
             };
-            let Some((view, mut extras)) = tracked(entity) else {
+            let Some((mut view, mut extras)) = tracked(entity) else {
                 continue;
             };
+            if range > view.range {
+                view.range = range;
+            }
             // The base's dirty values and the effects' (one packet, in index order, like
             // Paper's `sendDirtyEntityData`).
             let mut dirty = mob_view::take_effect_data(entity);
@@ -838,8 +906,8 @@ impl ServerState {
             }
             dirty.sort_by_key(|item| item.index);
             extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
-            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for every
-            // player of the level (`MapItemSavedData.tickCarriedBy` with the frame).
+            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for the
+            // players tracking the frame (`MapItemSavedData.tickCarriedBy` with the frame).
             if self.tracking.frame_map_due(id)
                 && let EntityKind::Static(stored) = &entity.kind
                 && stored
@@ -874,13 +942,23 @@ impl ServerState {
                     .find(|e| e.base.uuid == uuid && e.base.is_alive())
                     .map(Entity::id)
             };
+            let knot_of = |pos: BlockPos| leash_knot_id(&self.block_changes.context.entities, pos);
             if self.entities.store_tracked.insert(id) {
-                self.tracking
-                    .add_entity_with(&view, &extras, &mut self.players, &owner_of);
+                self.tracking.add_entity_with(
+                    &view,
+                    &extras,
+                    &mut self.players,
+                    &owner_of,
+                    &knot_of,
+                );
             }
-            let updated =
-                self.tracking
-                    .tick_entity_with(&view, &extras, &mut self.players, &owner_of);
+            let updated = self.tracking.tick_entity_with(
+                &view,
+                &extras,
+                &mut self.players,
+                &owner_of,
+                &knot_of,
+            );
             if !updated
                 && let Some((_, names)) = dirty_attributes
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)
@@ -888,14 +966,11 @@ impl ServerState {
                 mob_view::keep_dirty_attributes(entity, &names);
             }
         }
-        if !frame_map_ticks.is_empty() {
-            let mut connections: Vec<plank_ports::ConnectionId> =
-                self.players.keys().copied().collect();
-            connections.sort_unstable();
-            for (stack, pos, rotation, entity_id) in frame_map_ticks {
-                for connection in &connections {
-                    self.map_ticked_in_frame(*connection, &stack, pos, rotation, entity_id);
-                }
+        // Paper: a framed map ticks for the frame's tracked players only (a frame nobody
+        // tracks ticks for nobody); tracking review 8.
+        for (stack, pos, rotation, entity_id) in frame_map_ticks {
+            for connection in self.tracking.frame_viewers(entity_id) {
+                self.map_ticked_in_frame(connection, &stack, pos, rotation, entity_id);
             }
         }
     }
@@ -1231,9 +1306,13 @@ impl ServerState {
         if !store.visibility(id).is_some_and(Visibility::is_loaded) {
             return;
         }
-        let Some((view, extras)) = store.get(id).and_then(tracked) else {
+        let Some((mut view, extras)) = store.get(id).and_then(tracked) else {
             return;
         };
+        let range = effective_range(id, store, &self.players);
+        if range > view.range {
+            view.range = range;
+        }
         // The `add_entity` data of a projectile: its owner's id, any stored entity.
         let owner_of = |uuid: u128| {
             store
@@ -1241,9 +1320,42 @@ impl ServerState {
                 .find(|e| e.base.uuid == uuid && e.base.is_alive())
                 .map(Entity::id)
         };
+        let knot_of = |pos: BlockPos| leash_knot_id(store, pos);
         if self.entities.store_tracked.insert(id) {
             self.tracking
-                .add_entity_with(&view, &extras, &mut self.players, &owner_of);
+                .add_entity_with(&view, &extras, &mut self.players, &owner_of, &knot_of);
+        }
+    }
+
+    /// `ChunkMap.move(player)` at a teleport: every tracked store entity re-tests its
+    /// viewers now (pairing or unpairing them), instead of waiting for the next tracker
+    /// pass, so a between-ticks broadcast reaches the viewers the teleport just gained.
+    pub(crate) fn refresh_store_viewers_after_move(&mut self) {
+        let store = &self.block_changes.context.entities;
+        let mut views: Vec<EntityView> = Vec::new();
+        for entity in store.iter() {
+            if !self.entities.store_tracked.contains(&entity.base.id) {
+                continue;
+            }
+            let Some((mut view, _)) = tracked(entity) else {
+                continue;
+            };
+            let range = effective_range(entity.base.id, store, &self.players);
+            if range > view.range {
+                view.range = range;
+            }
+            views.push(view);
+        }
+        let owner_of = |uuid: u128| {
+            store
+                .iter()
+                .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                .map(Entity::id)
+        };
+        let knot_of = |pos: BlockPos| leash_knot_id(store, pos);
+        for view in &views {
+            self.tracking
+                .refresh_entity_viewers(view, &mut self.players, &owner_of, &knot_of);
         }
     }
 
@@ -1279,6 +1391,12 @@ impl ServerState {
                 EntityEvent::CommandBlock { id, command } => {
                     self.run_command_block(id, &command);
                 }
+                EntityEvent::CommandBlockRun { pos } => {
+                    self.execute_command_block_run(pos);
+                }
+                EntityEvent::StructureBlockTrigger { pos } => {
+                    super::structure_blocks::trigger(self, pos);
+                }
                 EntityEvent::PlayerEffect { target, effect } => {
                     if let Some(connection) = self.connection_of(target) {
                         let _ = self.with_living(connection, |state, ctx| {
@@ -1295,6 +1413,7 @@ impl ServerState {
                 }
                 EntityEvent::PlayerKilledEntity {
                     player,
+                    victim_uuid,
                     entity_type,
                     victim_pos,
                     source,
@@ -1303,6 +1422,7 @@ impl ServerState {
                     weapon,
                 } => self.player_killed_mob(
                     player,
+                    victim_uuid,
                     &entity_type,
                     victim_pos,
                     &source,
@@ -1317,10 +1437,10 @@ impl ServerState {
     }
 
     /// Runs a command block entity's command (M11d MH): a command block minecart queued it
-    /// from its activator rail. The source is at the cart, with gamemaster permissions and a
-    /// null sender (the cart's `LastOutput` is not captured yet, a known difference); the
-    /// `command_blocks_work` rule gates it. The source level is the spawn level (the tick does
-    /// not carry the level id).
+    /// from its activator rail. The source is at the cart, with gamemaster permissions, its
+    /// output captured into the cart's `LastOutput` while tracked and each success counted
+    /// back; the `command_blocks_work` rule gates it. The source level is the spawn level
+    /// (the tick does not carry the level id).
     fn run_command_block(&mut self, id: i32, command: &str) {
         if !self.game_rule_bool("command_blocks_work") {
             return;
@@ -1330,14 +1450,40 @@ impl ServerState {
         };
         let pos = entity.base.pos;
         let rot = (entity.base.pitch, entity.base.yaw);
+        // The source name is the cart's display name (`FOR_ENTITY`): its custom name,
+        // else the translatable type description.
+        let type_name = type_info(entity.base.type_id).map_or("", |info| info.name);
+        let display_name = entity
+            .base
+            .custom_name
+            .as_ref()
+            .and_then(|tag| {
+                plank_items::components::text::decode_component(&plank_items::ops::NbtOps, tag, 0)
+                    .ok()
+            })
+            .unwrap_or_else(|| TextComponent::translatable(description(entity, type_name), vec![]));
+        let text_name = render_english(&display_name);
+        let track_output = {
+            let world = self.level_blocks();
+            plank_game::entity::vehicle::command_minecart::track_output(&world, id)
+        };
+        // `BaseCommandBlock.performCommand` clears the captured output before running,
+        // so a command that says nothing leaves none behind.
+        if !command.is_empty() {
+            let mut world = self.level_blocks();
+            plank_game::entity::vehicle::command_minecart::set_last_output(&mut world, id, None);
+        }
         let source = CommandSource {
-            sender: Sender::Null,
+            sender: Sender::CommandBlock {
+                target: super::commands::CommandBlockTarget::Entity(id),
+                track_output,
+            },
             pos,
             rot,
             level: self.spawn_level(),
             permissions: PermissionSet::level_based(2),
-            display_name: TextComponent::text("@"),
-            text_name: "@".to_owned(),
+            display_name,
+            text_name,
             entity: None,
             store_entity: Some(id),
             silent: false,
@@ -1345,7 +1491,201 @@ impl ServerState {
             signed_command: false,
             callback: crate::game::commands::ResultCallback::default(),
         };
+        let source = source.with_callback(move |state, success, _result| {
+            if success {
+                state.bump_minecart_success(id);
+            }
+        });
         self.dispatch_command(source, command, None);
+    }
+
+    /// One more success on the command cart `id` (the `performCommand` callback).
+    fn bump_minecart_success(&mut self, id: i32) {
+        let mut world = self.level_blocks();
+        let count = plank_game::entity::vehicle::command_minecart::success_count(&world, id);
+        plank_game::entity::vehicle::command_minecart::set_success_count(
+            &mut world,
+            id,
+            count.wrapping_add(1),
+        );
+    }
+
+    /// A command block's scheduled tick decided to execute it (`CommandBlock.execute`):
+    /// its own command runs (or its success count is zeroed when it has none), then the
+    /// chain behind its facing runs in this same drain, and only then does its output
+    /// signal update for the comparators around it.
+    fn execute_command_block_run(&mut self, start: BlockPos) {
+        let (command_set, facing) = {
+            let world = self.level_blocks();
+            match command_block::fields(&world, start) {
+                Some(fields) => {
+                    let state = world.state(start);
+                    (!fields.command.is_empty(), command_block::facing_of(state))
+                }
+                None => return,
+            }
+        };
+        if command_set {
+            self.perform_command_block(start);
+        } else {
+            let mut world = self.level_blocks();
+            command_block::with_fields(&mut world, start, |fields| {
+                fields.success_count = 0;
+            });
+        }
+        self.execute_command_block_chain(start, facing);
+        let mut world = self.level_blocks();
+        let state = world.state(start);
+        update_neighbour_for_output_signal(&mut world, start, block_id(state));
+    }
+
+    /// `BaseCommandBlock.performCommand` for the block at `pos`: the last-execution gate,
+    /// the "Searge" output, the count reset, the run itself (gated by the
+    /// `command_blocks_work` rule, at gamemaster permissions from the block's centre,
+    /// facing its `facing`, each success counted back), and the last-execution update.
+    /// `false` only when the gate refuses (the same game time as the last run).
+    fn perform_command_block(&mut self, pos: BlockPos) -> bool {
+        let fields = {
+            let world = self.level_blocks();
+            let Some(fields) = command_block::fields(&world, pos) else {
+                return false;
+            };
+            fields
+        };
+        if fields.last_execution == self.game_time() {
+            return false;
+        }
+        if fields.command.eq_ignore_ascii_case("Searge") {
+            let output = plank_items::components::text::encode_component(
+                &plank_items::ops::NbtOps,
+                &TextComponent::text("#itzlipofutzli"),
+            )
+            .ok();
+            let mut world = self.level_blocks();
+            command_block::with_fields(&mut world, pos, |fields| {
+                fields.last_output = output;
+                fields.success_count = 1;
+            });
+            return true;
+        }
+        {
+            let mut world = self.level_blocks();
+            command_block::with_fields(&mut world, pos, |fields| {
+                fields.success_count = 0;
+            });
+        }
+        if self.game_rule_bool("command_blocks_work") && !fields.command.is_empty() {
+            {
+                let mut world = self.level_blocks();
+                command_block::with_fields(&mut world, pos, |fields| {
+                    fields.last_output = None;
+                });
+            }
+            let facing = {
+                let world = self.level_blocks();
+                command_block::facing_of(world.state(pos))
+            };
+            let name = fields.name();
+            let source = CommandSource {
+                sender: Sender::CommandBlock {
+                    target: super::commands::CommandBlockTarget::Block(pos),
+                    track_output: fields.track_output,
+                },
+                pos: Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ),
+                rot: (0.0, to_y_rot(facing)),
+                level: self.spawn_level(),
+                permissions: PermissionSet::level_based(2),
+                text_name: render_english(&name),
+                display_name: name,
+                entity: None,
+                store_entity: None,
+                silent: false,
+                anchor: Anchor::Feet,
+                signed_command: false,
+                callback: crate::game::commands::ResultCallback::default(),
+            };
+            let source = source.with_callback(move |state, success, _result| {
+                if success {
+                    state.bump_command_block_success(pos);
+                }
+            });
+            self.dispatch_command(source, &fields.command, None);
+        }
+        let time = self.game_time();
+        let stored = if fields.update_last_execution {
+            time
+        } else {
+            command_block::NO_LAST_EXECUTION
+        };
+        let mut world = self.level_blocks();
+        command_block::with_fields(&mut world, pos, |fields| {
+            fields.last_execution = stored;
+        });
+        true
+    }
+
+    /// One more success on the command block at `pos` (the `performCommand` callback).
+    fn bump_command_block_success(&mut self, pos: BlockPos) {
+        let mut world = self.level_blocks();
+        command_block::with_fields(&mut world, pos, |fields| {
+            fields.success_count = fields.success_count.wrapping_add(1);
+        });
+    }
+
+    /// `CommandBlock.executeChain`: walk the chain blocks behind `start` in its facing
+    /// direction, each powered or automatic one marking its condition and running in
+    /// this same drain, at most `max_command_sequence_length` steps.
+    fn execute_command_block_chain(&mut self, start: BlockPos, mut direction: Direction) {
+        let rule = self
+            .game_rule_int("max_command_sequence_length")
+            .unwrap_or(65536);
+        let mut remaining = rule;
+        let mut pos = start;
+        while remaining > 0 {
+            remaining -= 1;
+            pos = relative(pos, direction);
+            let (state, step) = {
+                let world = self.level_blocks();
+                let state = world.state(pos);
+                let step = command_block::fields(&world, pos)
+                    .filter(|_| command_block::mode_of(state) == command_block::Mode::Sequence);
+                (state, step)
+            };
+            let Some(step) = step else {
+                break;
+            };
+            let next = command_block::facing_of(state);
+            if step.powered || step.auto {
+                let met = {
+                    let mut world = self.level_blocks();
+                    command_block::mark_condition_met(&mut world, pos)
+                };
+                if met {
+                    if !self.perform_command_block(pos) {
+                        break;
+                    }
+                    let mut world = self.level_blocks();
+                    let now = world.state(pos);
+                    update_neighbour_for_output_signal(&mut world, pos, block_id(now));
+                } else if command_block::conditional_of(state) {
+                    let mut world = self.level_blocks();
+                    command_block::with_fields(&mut world, pos, |fields| {
+                        fields.success_count = 0;
+                    });
+                }
+            }
+            direction = next;
+        }
+        if remaining <= 0 {
+            warn!(
+                "Command Block chain tried to execute more than {} steps!",
+                rule.max(0)
+            );
+        }
     }
 
     /// The server-side motion of the player with entity id `id`.
@@ -1573,6 +1913,8 @@ impl ServerState {
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::CommandBlock { .. }
+            | EntityEvent::CommandBlockRun { .. }
+                | EntityEvent::StructureBlockTrigger { .. }
             | EntityEvent::PlayerEffect { .. }
             // The drain refreshes the merchant's prices before this tracker pass.
             | EntityEvent::MerchantPrices { .. }
@@ -1649,13 +1991,17 @@ impl ServerState {
                 let name = plain_name(entity, info.name);
                 let inner = name_component(entity, info.name);
                 let shown = display_name(inner.clone(), &type_id, entity.base.uuid);
-                let shown = match crate::game::scoreboard::team_for_holder(
-                    &self.scoreboard.board,
-                    &Uuid::from_u128(entity.base.uuid).to_string(),
-                ) {
-                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, &team),
+                let holder = Uuid::from_u128(entity.base.uuid).to_string();
+                let team =
+                    crate::game::scoreboard::team_for_holder(&self.scoreboard.board, &holder);
+                let shown = match &team {
+                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, team),
                     None => shown,
                 };
+                let mut nbt = plank_game::entity::nbt::encode(entity);
+                if let Some(data) = &mut nbt {
+                    data.remove("id");
+                }
                 Some(EntityTargetView {
                     id: entity.base.id,
                     uuid: Uuid::from_u128(entity.base.uuid),
@@ -1669,6 +2015,12 @@ impl ServerState {
                     level,
                     tags: entity.base.tags.clone(),
                     alive: entity.base.is_alive(),
+                    team_name: team.map_or_else(String::new, |team| team.name.clone()),
+                    scores: self.scoreboard.board.scores_of(&holder),
+                    nbt,
+                    // `getEyeHeight`: the pose/baby/scale-aware eye height, not the
+                    // type's base eye height.
+                    eye_height: f64::from(plank_game::entity::mob::eye_height_of(entity)),
                 })
             })
             .collect();
@@ -1746,6 +2098,8 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_leash;
 #[cfg(test)]
 mod tests_m10;
 #[cfg(test)]

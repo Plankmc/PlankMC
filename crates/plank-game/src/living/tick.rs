@@ -30,8 +30,8 @@ use crate::attribute::{AttributeModifier, Operation};
 use crate::enchant::EQUIPMENT_ORDER;
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::location::{
-    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed, run_tick_effects,
-    with_level_random,
+    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed,
+    run_location_changed_slot, run_tick_effects, stop_location_based_effects, with_level_random,
 };
 use crate::entity::EntityRef;
 use crate::entity::physics::fluid;
@@ -70,6 +70,9 @@ pub struct PlayerBody {
     pub is_in_powder_snow: bool,
     /// `wasTouchingWater` (the fluid pass keeps it).
     pub was_touching_water: bool,
+    /// The heights of the last fluid update (the trackers 26.4's fall multiplier and
+    /// 26.3's water state read between living ticks).
+    pub fluid_heights: crate::entity::physics::fluid::FluidHeights,
     /// `stuckSpeedMultiplier` (cobweb, powder snow, sweet berry bush; zero when free).
     pub stuck_speed: Vec3,
     /// `tickCount` (advanced by the entity phase, [`common_tick_body`]).
@@ -105,6 +108,10 @@ pub struct PlayerBody {
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
     pub last_block: Option<BlockPos>,
+    /// The equipment stacks of the last `detectEquipmentUpdates` (`lastEquipmentItems`
+    /// beside `lastArmorItemStacks`/`lastHandItemStacks`), in [`EQUIPMENT_ORDER`]: a slot
+    /// whose stack differs stops its old location effects and runs the new stack's at once.
+    pub applied_equipment: Vec<ItemStack>,
 }
 
 impl Default for PlayerBody {
@@ -120,6 +127,7 @@ impl PlayerBody {
             was_in_powder_snow: false,
             is_in_powder_snow: false,
             was_touching_water: false,
+            fluid_heights: crate::entity::physics::fluid::FluidHeights::default(),
             stuck_speed: Vec3::ZERO,
             tick_count: 0,
             motion: resting_motion(),
@@ -132,6 +140,7 @@ impl PlayerBody {
             extinguish_sound_cooldown: 0,
             location: LocationEffectState::default(),
             last_block: None,
+            applied_equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
         }
     }
 }
@@ -272,6 +281,9 @@ pub enum TickStep {
     Cooldowns,
     /// The item-use update (`updatingUsingItem`, D29).
     UseItem,
+    /// `detectEquipmentUpdates`: changed slots stop their old location-based effects and
+    /// run the new stack's at once (`collectEquipmentChanges`).
+    EquipmentChanges,
     /// `FoodData.tick` (D28).
     Food,
 }
@@ -334,6 +346,8 @@ pub fn player_tick(
 
     report.steps.push(TickStep::UseItem);
     crate::inventory::use_state::updating_using_item(state, ctx);
+    report.steps.push(TickStep::EquipmentChanges);
+    detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
 
@@ -362,6 +376,7 @@ pub fn player_tick(
 /// The living base tick: the enchantments' `tick` effects, `Entity.baseTick` (powder-snow
 /// memory, burning, lava, the void), then `LivingEntity.baseTick` (suffocation, air, the
 /// location-changed hook, hurt time, `tickDeath`).
+#[allow(clippy::too_many_lines, reason = "the base tick in vanilla's order")]
 fn base_tick(
     state: &mut LivingState,
     body: &mut PlayerBody,
@@ -372,7 +387,16 @@ fn base_tick(
 ) {
     let id = ctx.entity_id();
     report.steps.push(TickStep::EnchantTick);
-    if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+    let known_movement = ctx.known_movement();
+    if let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) {
         let outcomes = with_entity_random(ctx.world(), |world, random| {
             with_level_random(world, |world, level_random| {
                 run_tick_effects(world, &facts, equipment, level_random, random)
@@ -431,7 +455,16 @@ fn base_tick(
     if !state.is_dead_or_dying() && body.last_block != Some(block) {
         body.last_block = Some(block);
         report.steps.push(TickStep::LocationChanged);
-        if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+        let known_movement = ctx.known_movement();
+        if let Some(facts) = enchant_facts(
+            ctx.world(),
+            id,
+            state,
+            body,
+            input,
+            equipment,
+            known_movement,
+        ) {
             let mut location = std::mem::take(&mut body.location);
             let outcomes = with_entity_random(ctx.world(), |world, random| {
                 with_level_random(world, |world, level_random| {
@@ -452,6 +485,45 @@ fn base_tick(
     report.steps.push(TickStep::HurtTime);
     if state.hurt_time > 0 {
         state.hurt_time -= 1;
+    }
+    // `LivingEntity.baseTick`: a `lastHurtMob` that is no longer alive is forgotten.
+    if let Some((target, _)) = state.last_hurt_mob {
+        let alive = match target {
+            EntityRef::Player(id) => ctx
+                .world()
+                .players()
+                .iter()
+                .any(|p| p.entity_id == id && p.alive),
+            EntityRef::Stored(id) => ctx
+                .world()
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| entity.base.is_alive()),
+        };
+        if !alive {
+            state.last_hurt_mob = None;
+        }
+    }
+    // `LivingEntity.baseTick`: `lastHurtByMob` is forgotten when its entity is not
+    // alive or more than 100 ticks after its stamp.
+    if let Some((target, stamp)) = state.last_hurt_by_mob {
+        let alive = match target {
+            EntityRef::Player(id) => ctx
+                .world()
+                .players()
+                .iter()
+                .any(|p| p.entity_id == id && p.alive),
+            EntityRef::Stored(id) => ctx
+                .world()
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| entity.base.is_alive()),
+        };
+        if !alive || ctx.world().game_time() - stamp > 100 {
+            state.last_hurt_by_mob = None;
+        }
     }
     if state.is_dead_or_dying() {
         // `tickDeath`: the body is removed when the death time reaches 20 (D31).
@@ -613,6 +685,7 @@ fn contact_body(
     contact.in_powder_snow = body.is_in_powder_snow;
     contact.stuck_speed_multiplier = body.stuck_speed;
     contact.in_water = body.was_touching_water;
+    contact.fluid_heights = body.fluid_heights;
     contact.alive = !state.is_dead_or_dying();
     contact.no_physics = input.game_mode == GameMode::Spectator;
     contact.can_freeze = can_freeze(input.game_mode, equipment);
@@ -635,6 +708,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     body.stuck_speed = contact.stuck_speed_multiplier;
     body.was_touching_water = contact.in_water;
     body.extinguish_sound_cooldown = contact.extinguish_sound_cooldown;
+    body.fluid_heights = contact.fluid_heights;
 }
 
 /// Runs the damage pipeline for an environmental hurt and records it.
@@ -1049,7 +1123,118 @@ fn apply_outcomes(
     }
 }
 
-/// The enchantment facts of the player: the world's facts with the body's values.
+/// `LivingEntity.detectEquipmentUpdates`' location part (`collectEquipmentChanges`): every
+/// slot whose stack differs from the one last applied stops the old stack's active
+/// location-based effects (their modifiers leave), and a new non-empty, unbroken stack
+/// runs its location effects at once. The item's own attribute modifiers are swapped by
+/// the application's equipment update; these outcomes carry only the location effects'.
+fn detect_equipment_changes(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+    report: &mut TickReport,
+) {
+    if body.applied_equipment.len() != equipment.len() {
+        body.applied_equipment
+            .resize(equipment.len(), ItemStack::EMPTY);
+    }
+    let changed: Vec<usize> = (0..equipment.len())
+        .filter(|&i| equipment[i] != body.applied_equipment[i])
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let id = ctx.entity_id();
+    let known_movement = ctx.known_movement();
+    let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) else {
+        return;
+    };
+    for index in changed {
+        let slot = EQUIPMENT_ORDER[index];
+        let old = body.applied_equipment[index].clone();
+        if !old.is_empty() {
+            let stopped = stop_location_based_effects(slot, &old, &mut body.location);
+            apply_outcomes(state, ctx, stopped, report);
+        }
+        let new = &equipment[index];
+        if !new.is_empty() && !crate::attribute::equipment::is_broken(new) {
+            let mut location = std::mem::take(&mut body.location);
+            let outcomes = with_entity_random(ctx.world(), |world, random| {
+                with_level_random(world, |world, level_random| {
+                    run_location_changed_slot(
+                        world,
+                        &facts,
+                        slot,
+                        equipment,
+                        &mut location,
+                        level_random,
+                        random,
+                    )
+                })
+            });
+            body.location = location;
+            apply_outcomes(state, ctx, outcomes, report);
+        }
+        body.applied_equipment[index] = equipment[index].clone();
+    }
+}
+
+/// `LivingEntity.checkFallDamage`'s `onChangedBlock` for a player landing: the
+/// location-based enchantment effects rerun in the landing block, even when the
+/// player never left it. Returns the item damage the effects asked for (the caller
+/// wears the equipment, as after a tick).
+pub fn landing_location_effects(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> Vec<(EquipmentSlot, i32)> {
+    let known_movement = ctx.known_movement();
+    let id = ctx.entity_id();
+    let Some(facts) = enchant_facts(
+        ctx.world(),
+        id,
+        state,
+        body,
+        input,
+        equipment,
+        known_movement,
+    ) else {
+        return Vec::new();
+    };
+    let mut location = std::mem::take(&mut body.location);
+    let outcomes = with_entity_random(ctx.world(), |world, random| {
+        with_level_random(world, |world, level_random| {
+            run_location_changed(
+                world,
+                &facts,
+                equipment,
+                &mut location,
+                level_random,
+                random,
+            )
+        })
+    });
+    body.location = location;
+    let mut report = TickReport::default();
+    apply_outcomes(state, ctx, outcomes, &mut report);
+    report.item_damage
+}
+
+/// The enchantment facts of the player: the world's facts with the body's values and
+/// the known movement the context carries (`getKnownMovement`: a player's last
+/// accepted move delta, which Soul Speed's tick effects read).
 fn enchant_facts(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -1057,8 +1242,10 @@ fn enchant_facts(
     body: &PlayerBody,
     input: &TickInput,
     equipment: &[ItemStack],
+    known_movement: Vec3,
 ) -> Option<EntityFacts> {
     let mut facts = facts_from_world(world.as_dyn(), EntityRef::Player(id))?;
+    facts.known_movement = known_movement;
     facts.pos = input.feet;
     facts.on_fire = is_on_fire(state);
     facts.in_water = input.in_water;
@@ -1116,9 +1303,10 @@ pub enum FallCheck {
 }
 
 /// `Entity.checkFallDamage(y, onGround)` for the client's move: out of water a downward
-/// `delta_y` adds to the distance (as a float) — the landing move's own delta included (S13)
-/// — then a landing with a positive distance asks for `fall_on`. Water, flying, slow falling
-/// and levitation reset the distance (`reset`).
+/// `delta_y` adds to the distance — the landing move's own delta included (S13) — then a
+/// landing with a positive distance asks for `fall_on`. Water, flying, slow falling
+/// and levitation reset the distance (`reset`). 26.3 subtracts the movement as a float
+/// (`fallDistance -= (float) ya`); 26.4 subtracts the double itself.
 pub fn check_fall(
     distance: f64,
     delta_y: f64,
@@ -1132,12 +1320,16 @@ pub fn check_fall(
     }
     let mut distance = distance;
     if delta_y < 0.0 {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla subtracts the movement as a float"
-        )]
-        let fallen = delta_y as f32;
-        distance -= f64::from(fallen);
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            distance -= delta_y;
+        } else {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "26.3 subtracts the movement as a float"
+            )]
+            let fallen = delta_y as f32;
+            distance -= f64::from(fallen);
+        }
     }
     // 26.4 `updateFallDistanceAndCheckFallDamage`: the multiplier of the fluids touched
     // while moving (0 for water, 1 otherwise here).
@@ -1156,6 +1348,9 @@ pub fn check_fall(
 /// `LivingEntity.calculateFallDamage`: `floor((distance + 1e-6 − safe_fall_distance) × multiplier ×
 /// fall_damage_multiplier)` (S13: 23.5 onto stone is 20), 0 at or below the safe distance.
 pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multiplier: f64) -> i32 {
+    if !fall.called {
+        return 0;
+    }
     // `calculateFallPower`: a 1e-6 epsilon, so a 4-block fall that sums to 3.9999999 still hurts.
     let over = fall.distance + 1.0E-6 - safe_fall_distance;
     if over <= 0.0 {
@@ -1184,6 +1379,11 @@ pub fn cause_player_fall(
     fall: &mut FallDamage,
     feet_y: f64,
 ) -> (i32, bool) {
+    // A `fallOn` that called nothing (sneaking on slime, powder snow): no statistic,
+    // no impulse cap or reset, no hurt.
+    if !fall.called {
+        return (0, false);
+    }
     if ctx.abilities().may_fly {
         return (0, false);
     }
@@ -1331,40 +1531,129 @@ pub struct MoveKind {
     pub eyes_in_water: bool,
     /// The box touches water.
     pub in_water: bool,
+    /// On a climbable block (`onClimbable`): only the climb statistic, no exhaustion.
+    pub climbable: bool,
     /// On the ground.
     pub on_ground: bool,
     /// Sprinting.
     pub sprinting: bool,
     /// Flying.
     pub flying: bool,
+    /// Riding a vehicle (the riding statistics replace these).
+    pub passenger: bool,
+    /// The crouching pose.
+    pub crouching: bool,
+    /// Standing on a climbable block.
+    pub on_climbable: bool,
+    /// Gliding with an elytra.
+    pub fall_flying: bool,
+}
+
+/// One movement statistic of an accepted move (`ServerPlayer.checkMovementStatistics`):
+/// the custom stat id and its amount in centimetres. The order is the official one:
+/// swimming, under water, on water, climbing (upwards only), on the ground (sprinting,
+/// crouching, walking), gliding, flying above 25 cm.
+pub fn movement_stat(delta: Vec3, kind: MoveKind) -> Option<(&'static str, i32)> {
+    use crate::award::stat;
+
+    if kind.passenger || (delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0) {
+        return None;
+    }
+    let full = centimetres((delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt());
+    let lateral = centimetres((delta.x * delta.x + delta.z * delta.z).sqrt());
+    if kind.swimming {
+        return (full > 0).then_some((stat::SWIM_ONE_CM, full));
+    }
+    if kind.eyes_in_water {
+        return (full > 0).then_some((stat::WALK_UNDER_WATER_ONE_CM, full));
+    }
+    if kind.in_water {
+        return (lateral > 0).then_some((stat::WALK_ON_WATER_ONE_CM, lateral));
+    }
+    if kind.on_climbable {
+        return (delta.y > 0.0).then(|| (stat::CLIMB_ONE_CM, centimetres(delta.y)));
+    }
+    if kind.on_ground {
+        if lateral == 0 {
+            return None;
+        }
+        let stat = if kind.sprinting {
+            stat::SPRINT_ONE_CM
+        } else if kind.crouching {
+            stat::CROUCH_ONE_CM
+        } else {
+            stat::WALK_ONE_CM
+        };
+        return Some((stat, lateral));
+    }
+    if kind.fall_flying {
+        return Some((stat::AVIATE_ONE_CM, full));
+    }
+    (lateral > 25).then_some((stat::FLY_ONE_CM, lateral))
+}
+
+/// A distance in whole centimetres (`Math.round(d * 100)`).
+fn centimetres(d: f64) -> i32 {
+    #[allow(clippy::cast_possible_truncation, reason = "Math.round to an int")]
+    let rounded = (d * 100.0).round() as i32;
+    rounded
+}
+
+/// One riding statistic of a passenger's move (`ServerPlayer.checkRidingStatistics`): the
+/// custom stat id of the vehicle kind and the distance in centimetres.
+pub fn riding_stat(vehicle_type: &str, delta: Vec3) -> Option<(&'static str, i32)> {
+    use crate::award::stat;
+
+    if delta.x == 0.0 && delta.y == 0.0 && delta.z == 0.0 {
+        return None;
+    }
+    let distance = centimetres((delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt());
+    let name = vehicle_type
+        .strip_prefix("minecraft:")
+        .unwrap_or(vehicle_type);
+    let stat = if name.ends_with("minecart") {
+        stat::MINECART_ONE_CM
+    } else if name.ends_with("boat") || name.ends_with("raft") {
+        stat::BOAT_ONE_CM
+    } else {
+        match name {
+            "pig" => stat::PIG_ONE_CM,
+            "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" => stat::HORSE_ONE_CM,
+            "strider" => stat::STRIDER_ONE_CM,
+            "happy_ghast" => stat::HAPPY_GHAST_ONE_CM,
+            "nautilus" | "zombie_nautilus" => stat::NAUTILUS_ONE_CM,
+            _ => return None,
+        }
+    };
+    Some((stat, distance))
 }
 
 /// Movement exhaustion per accepted move (`ServerPlayer.checkMovementStatistics`, the
-/// distance rounded to whole centimetres): swimming and under water 0.01 per metre of the
-/// whole move, walking in water 0.01 per metre laterally, sprinting on the ground 0.1 per metre
+/// distance rounded to whole centimetres), in its branch order: swimming and under water
+/// 0.01 per metre of the whole move, walking in water 0.01 per metre laterally, on a
+/// climbable nothing (only the climb statistic), sprinting on the ground 0.1 per metre
 /// laterally; nothing else (walking, flying, falling).
 pub fn movement_exhaustion(delta: Vec3, kind: MoveKind) -> f32 {
-    let centimetres = |d: f64| -> f32 {
-        #[allow(clippy::cast_possible_truncation, reason = "Math.round to an int")]
-        let rounded = (d * 100.0).round() as i32;
-        #[allow(clippy::cast_precision_loss, reason = "small distances")]
-        let value = rounded as f32;
-        value
-    };
     let full = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
     let lateral = (delta.x * delta.x + delta.z * delta.z).sqrt();
-    let (per_cm, cm) = if kind.flying {
-        (0.0, 0.0)
-    } else if kind.swimming || kind.eyes_in_water {
+    let (per_cm, cm) = if kind.swimming || kind.eyes_in_water {
         (0.01, centimetres(full))
     } else if kind.in_water {
         (0.01, centimetres(lateral))
+    } else if kind.climbable || kind.flying {
+        (0.0, 0)
     } else if kind.on_ground && kind.sprinting {
         (0.1, centimetres(lateral))
     } else {
-        (0.0, 0.0)
+        (0.0, 0)
     };
-    if cm > 0.0 { per_cm * cm * 0.01 } else { 0.0 }
+    if cm > 0 {
+        #[allow(clippy::cast_precision_loss, reason = "small distances")]
+        let cm = cm as f32;
+        per_cm * cm * 0.01
+    } else {
+        0.0
+    }
 }
 
 /// The jump exhaustion (`Player.jumpFromGround`): 0.2 sprinting, 0.05 otherwise.

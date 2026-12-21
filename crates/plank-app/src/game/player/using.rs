@@ -181,10 +181,11 @@ impl ServerState {
                 stack: crate::game::inventory::equipment::sanitized(stack),
             }],
         };
+        let percentage = self.settings.broadcast_range_percentage();
         let mut viewers: Vec<ConnectionId> = self
             .players
             .values()
-            .filter(|viewer| crate::game::tracking::can_see(viewer, player))
+            .filter(|viewer| crate::game::tracking::can_see(viewer, player, percentage))
             .map(Player::connection_id)
             .collect();
         viewers.sort_unstable();

@@ -328,6 +328,28 @@ impl Column {
         }
     }
 
+    /// Walks from `from` in one vertical direction (`step` is +1 up, -1 down): while the
+    /// current cell still counts as inside and the walk has steps left, move one cell. The
+    /// walk stops on the first cell that is not inside, or when `range` allows no more
+    /// moves; that stopping cell is the edge when it qualifies as one.
+    fn walk_to_edge(
+        level: &FeatureLevel<'_>,
+        from: BlockPos,
+        range: i32,
+        step: i32,
+        inside: impl Fn(u16) -> bool,
+        edge: impl Fn(u16) -> bool,
+    ) -> Option<i32> {
+        let mut probe_y = from.y;
+        for _ in 1..range {
+            if !inside(level.block(BlockPos::new(from.x, probe_y, from.z))) {
+                break;
+            }
+            probe_y += step;
+        }
+        edge(level.block(BlockPos::new(from.x, probe_y, from.z))).then_some(probe_y)
+    }
+
     /// `Column.scan`: from `pos` (which must be inside), scans up then down for at most
     /// `range` steps each, keeping an edge only where it is valid.
     fn scan(
@@ -340,17 +362,60 @@ impl Column {
         if !inside(level.block(pos)) {
             return None;
         }
-        let scan_direction = |step: i32| {
-            let mut y = pos.y;
-            let mut i = 1;
-            while i < range && inside(level.block(BlockPos::new(pos.x, y, pos.z))) {
-                y += step;
-                i += 1;
-            }
-            edge(level.block(BlockPos::new(pos.x, y, pos.z))).then_some(y)
-        };
-        let ceiling = scan_direction(1);
-        let floor = scan_direction(-1);
+        let ceiling = Self::walk_to_edge(level, pos, range, 1, &inside, &edge);
+        let floor = Self::walk_to_edge(level, pos, range, -1, &inside, &edge);
         Some(Self { floor, ceiling })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustc_hash::FxHashMap;
+
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+
+    use super::*;
+    use crate::feature::level::ProtoChunk;
+
+    /// The column scan: edges are the first solid cells above and below the open run, the
+    /// range caps the walk in each direction, and a start outside the run finds nothing.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn scan_finds_edges_within_its_range_only() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let chunk = ChunkPos::new(0, 0);
+        let mut chunks = FxHashMap::default();
+        chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, chunk, 0, 63, &fallback);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        // Solid at y 0..=2 and y 6..=8, open air at y 3..=5 in this column.
+        for y in [0, 1, 2, 6, 7, 8] {
+            level.set_block(BlockPos::new(8, y, 8), stone, 2);
+        }
+        let middle = BlockPos::new(8, 4, 8);
+        let wide = Column::scan(&level, middle, 10, is_air, is_solid).expect("open start");
+        assert_eq!(wide.ceiling, Some(6));
+        assert_eq!(wide.floor, Some(2));
+        assert_eq!(wide.height(), Some(3));
+        // Two steps of range reach only the still-open cells either way.
+        let narrow = Column::scan(&level, middle, 2, is_air, is_solid).expect("open start");
+        assert_eq!(
+            narrow,
+            Column {
+                floor: None,
+                ceiling: None
+            }
+        );
+        // Three steps land exactly on the solid edges.
+        let exact = Column::scan(&level, middle, 3, is_air, is_solid).expect("open start");
+        assert_eq!(exact, wide);
+        // A start that is not inside the run finds no column.
+        assert_eq!(
+            Column::scan(&level, BlockPos::new(8, 6, 8), 10, is_air, is_solid),
+            None
+        );
     }
 }

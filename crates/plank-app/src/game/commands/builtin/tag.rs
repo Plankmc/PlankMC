@@ -176,8 +176,12 @@ fn mutate(state: &mut ServerState, target: &SelectorTarget, name: &str, add: boo
     }
 }
 
-/// `TagCommand.listTags`: the union of the targets' tags (sorted, green), counted per
-/// target; the empty form follows the tracker's non-zero dispatch like vanilla's.
+/// `TagCommand.listTags`: the union of the targets' tags, counted per
+/// target; the feedback formats the set with
+/// `ComponentUtils.formatList(Collection<String>)`, which sorts it
+/// (`formatAndSortList`), so the printed order is the sorted order
+/// whatever the set's own iteration order is. The empty form follows the
+/// tracker's non-zero dispatch like vanilla's.
 fn list_tags(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let targets = targets(context, exec)?;
     let mut tracker: ResponseTracker<SelectorTarget> = ResponseTracker::new();
@@ -319,6 +323,25 @@ mod tests {
                 assert!(key(&chats[0]).contains("empty"), "{version}: {chats:?}");
             });
         }
+    }
+
+    /// The feedback goes through `ComponentUtils.formatList`, which sorts
+    /// the tag set (`formatAndSortList`): tags inserted `zz` then `ab`
+    /// list as `ab, zz`, whatever order the underlying set iterates in.
+    #[test]
+    fn list_is_sorted_like_format_and_sort_list() {
+        let mut server = server();
+        server.run("tag @s add zz");
+        server.run("tag @s add ab");
+        server.chats();
+        server.run("tag @s list");
+        let chats = server.chats();
+        assert_eq!(
+            key(&chats[0]),
+            "commands.tag.list.single.success",
+            "{chats:?}"
+        );
+        assert_eq!(args(&chats[0]), ["Alex", "2", "ab, zz"], "{chats:?}");
     }
 
     /// Several targets: the multiple forms count the changed ones, and a mixed remove

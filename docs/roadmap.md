@@ -102,14 +102,32 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   call site, guarded by firing tests in both game versions; light/can-see-sky/NBT
   predicates (unused by today's data) still refuse; the structures location
   predicate reads the saved starts and references of the loaded chunks and the
-  effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
-  in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
+  effect source is tracked, so those advancements complete. Statistics now include the
+  movement and riding distances, `sneak_time`, the container open and inspect counters, note
+  block play and tune, flower pot, jukebox, bell, villager and item use counters, and every
+  award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
+  statistics file and the `award_stats` packet with Paper passes in both game versions;
+  the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
+  in combat, the collision rule and the boss bar save; the scoreboard engine (selector
+  `scores`/`team`/`nbt`/`advancements` filters, holders of every entity and fake players,
+  stored command results, the `/trigger` lock, the built-in and team-kill criteria,
+  tracked-objective packet gating and the vanilla `scoreboard.dat` layout both ways) is
+  compared with Paper and with the official 26.4 server; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
   `predicate`s included; `function` is not there yet, and predicate registry
   ids need data packs); `data`, `clone`, `locate`, `item` and
-  `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not); data packs are not
+  `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not);
+  command blocks run (impulse, repeating and chain, with their saved fields, output capture
+  and comparator signal, gated by the `command_blocks_work` rule at gamemaster level;
+  opening one sends its saved fields for the client editor, the editor packets save its
+  mode, conditional, automatic, command and track switch, and the command block
+  minecart runs on activator rails and takes the same editor packet); structure blocks save, load, scan and trigger by redstone behind their screen packet; data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
   arguments are relayed unsigned.
+- Ignored serverbound play packets: the gamemaster block editors (jigsaw,
+  test and test-instance blocks), the tag queries, the packet game-rule
+  editor and a few protocol replies are dropped; each one is named with what is
+  lost in the known differences ("Ignored serverbound play packets").
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
   that uses them and can start on a cleaned numbered copy instead, leaving the original
   untouched.
@@ -119,6 +137,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   original never modified); a full DataFixerUpper port is still missing.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
+- Server operation: the GS4 query listener, the `rate-limit` connection kick, the code of
+  conduct prompt, chat text filtering and the JSON-RPC management server are not
+  implemented (their keys are written to a fresh `server.properties`); everything else in
+  `server.properties` is read, including the resource pack offer, `max-world-size`,
+  `pause-when-empty-seconds`, the broadcast percentage and the spam thresholds.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
   implemented; their remaining per-system differences are in the known differences.

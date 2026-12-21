@@ -290,7 +290,7 @@ struct FakeHost {
     spawn_searches: Vec<(i32, i32, i32)>,
     spawn_positions: Vec<Option<BlockPos>>,
     spawned: Vec<SpawnedGroup>,
-    spawn_groups: Vec<(i32, i32, BlockPos, bool)>,
+    spawn_groups: Vec<(i32, i32, i32, BlockPos, bool)>,
     sounds: Vec<(i32, BlockPos, i64)>,
     losses: Vec<RaiderLoss>,
     health: f32,
@@ -354,18 +354,21 @@ impl RaidHost for FakeHost {
 
     #[allow(
         clippy::needless_pass_by_value,
-        reason = "the trait's hand-over of the raid random"
+        clippy::too_many_arguments,
+        reason = "the trait's hand-over of the raid random, with its saved group count"
     )]
     fn spawn_group(
         &mut self,
         _world: &dyn RaidWorld,
         raid: i32,
+        group_count: i32,
         wave: i32,
         pos: BlockPos,
         bonus: bool,
         _random: &mut dyn RandomSource,
     ) -> SpawnedGroup {
-        self.spawn_groups.push((raid, wave, pos, bonus));
+        self.spawn_groups
+            .push((raid, group_count, wave, pos, bonus));
         if self.spawned.is_empty() {
             SpawnedGroup::default()
         } else {
@@ -958,7 +961,7 @@ fn m11e_rs_tick_spawns_a_group_plays_the_horn_and_joins_by_uuid() {
         (harness.host.sounds[0].0, harness.host.sounds[0].1),
         (1, pos)
     );
-    assert_eq!(harness.host.spawn_groups, [(1, 1, pos, false)]);
+    assert_eq!(harness.host.spawn_groups, [(1, 5, 1, pos, false)]);
     assert!(harness.observed().contains(&Observed::RaidWaveSpawned {
         raid: 1,
         wave: 1,

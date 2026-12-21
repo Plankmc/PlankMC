@@ -210,6 +210,11 @@ impl TheEndBiomeSource {
         }
         let pos = DensityPos::new((chunk_x * 2 + 1) * 8, block_y, (chunk_z * 2 + 1) * 8);
         let height = f64::from(router.sample("erosion", pos).unwrap_or(0.0));
+        self.band(height)
+    }
+
+    /// The biome of an `erosion` sample, as the band thresholds of [`Self::biome_at`].
+    const fn band(&self, height: f64) -> u32 {
         if height > 0.25 {
             self.highlands
         } else if height >= -0.0625 {
@@ -218,6 +223,33 @@ impl TheEndBiomeSource {
             self.islands
         } else {
             self.barrens
+        }
+    }
+
+    /// Fills every biome cell of `chunk`.
+    ///
+    /// Outside the central disc the per-cell lookup samples `erosion` at the same
+    /// chunk-derived X/Z for every cell of the chunk. When that output is the
+    /// Y-independent end islands function ([`NoiseRouter::erosion_is_end_islands`]) the
+    /// sample is identical at every Y, so one sample at Y 0 serves the whole fill; the
+    /// stored-cells fill and the 26.4 upscale reach this fill too, so they reuse it the
+    /// same way. Any other router keeps the per-cell path of [`Self::biome_at`]. The
+    /// sample is local to this call: no state is shared across fills or workers.
+    pub fn fill_chunk(&self, router: &NoiseRouter, chunk: &mut Chunk) {
+        let pos = chunk.pos();
+        let (cx, cz) = (i64::from(pos.x), i64::from(pos.z));
+        let biome = if cx * cx + cz * cz <= 4096 {
+            Some(self.end)
+        } else if router.erosion_is_end_islands() {
+            let pos = DensityPos::new((pos.x * 2 + 1) * 8, 0, (pos.z * 2 + 1) * 8);
+            let height = f64::from(router.sample("erosion", pos).unwrap_or(0.0));
+            Some(self.band(height))
+        } else {
+            None
+        };
+        match biome {
+            Some(biome) => fill_uniform(chunk, biome),
+            None => fill_cells(chunk, |x, y, z| Some(self.biome_at(router, x, y, z))),
         }
     }
 }
@@ -284,7 +316,24 @@ impl BiomeSource {
     pub fn fill_chunk(&self, router: &NoiseRouter, chunk: &mut Chunk) {
         match self {
             Self::MultiNoise(source) => source.fill_chunk(router, chunk),
-            _ => fill_cells(chunk, |x, y, z| self.biome_at(router, x, y, z)),
+            Self::TheEnd(source) => source.fill_chunk(router, chunk),
+            Self::Fixed(_) => fill_cells(chunk, |x, y, z| self.biome_at(router, x, y, z)),
+        }
+    }
+}
+
+/// Sets every biome cell of `chunk` to `biome`, in the order [`fill_cells`] visits them.
+fn fill_uniform(chunk: &mut Chunk, biome: u32) {
+    let section_count = chunk.sections().len();
+    for section_index in 0..section_count {
+        if let Some(section) = chunk.section_mut(section_index) {
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        section.set_biome(x, y, z, biome);
+                    }
+                }
+            }
         }
     }
 }

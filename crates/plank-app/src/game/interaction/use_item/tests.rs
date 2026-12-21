@@ -174,6 +174,16 @@ fn an_empty_map_becomes_a_filled_map() {
     let ids: Vec<i32> = packets(&thrower).into_iter().map(|(id, _)| id).collect();
     assert!(ids.contains(&ids::SOUND));
     assert!(ids.contains(&ids::CONTAINER_SET_SLOT));
+    // `EmptyMapItem.use` counts the item's use.
+    assert_eq!(
+        state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                "minecraft:map"
+            )),
+        1
+    );
 }
 
 /// A held map is scanned on the next tick and its data sent (`map_item_data`).
@@ -217,6 +227,16 @@ fn pearl_and_wind_cooldowns_20_10() {
     );
     assert_eq!(throw_ids(&observer), [ids::ADD_ENTITY, ids::SOUND]);
     assert_eq!(hotbar_count(&state), 2);
+    state.flush_awards();
+    let used = |state: &ServerState, name: &str| {
+        state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                name,
+            ))
+    };
+    assert_eq!(used(&state, "minecraft:ender_pearl"), 1, "the pearl's use");
 
     let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:wind_charge", 3);
     use_item(&mut state, 1);
@@ -232,6 +252,9 @@ fn pearl_and_wind_cooldowns_20_10() {
         throw_ids(&thrower),
         [ids::ADD_ENTITY, ids::SOUND, ids::CONTAINER_SET_SLOT]
     );
+    // The throwers count the item's use.
+    state.flush_awards();
+    assert_eq!(used(&state, "minecraft:snowball"), 1);
 }
 
 /// B35 (M10 D29): a second throw during the cooldown is refused silently: no entity, no
@@ -653,4 +676,197 @@ fn written_book_with_consumable_component_opens_and_is_not_eaten() {
             .as_ref(),
         Some(&book)
     );
+}
+
+/// Casting a fishing rod counts the rod's own use, not an invalid `minecraft:custom` entry
+/// named `minecraft:used`.
+#[test]
+fn a_fishing_cast_counts_the_rod_not_a_custom_entry() {
+    use plank_game::stat::{StatKey, StatKind};
+
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:fishing_rod", 1);
+    use_item(&mut state, 1);
+    state.flush_awards();
+    let stats = state.players[&1].stats();
+    assert_eq!(
+        stats.get(&StatKey::new(StatKind::Used, "minecraft:fishing_rod")),
+        1,
+        "the rod's use"
+    );
+    assert_eq!(
+        stats.get(&StatKey::custom("minecraft:used")),
+        0,
+        "no invalid custom entry"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Armor equip on use (`Equippable.swapWithEquipmentSlot`)
+// ---------------------------------------------------------------------------------------------
+
+/// The thrower's chest equipment.
+fn worn_chest(state: &ServerState) -> plank_items::ItemStack {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    state.players[&1]
+        .inventory()
+        .items
+        .equipment_slot(EquipmentSlot::Chest)
+        .stack()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Wears `stack` in the chest slot before the use.
+fn wear_chest(state: &mut ServerState, stack: plank_items::ItemStack) {
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(38, stack);
+}
+
+/// A stack carrying the binding curse.
+fn binding_curse(stack: plank_items::ItemStack) -> plank_items::ItemStack {
+    use plank_items::components::records::Enchantments;
+    use plank_items::{ComponentType, ComponentValue};
+
+    let mut stack = stack;
+    let mut levels = std::collections::BTreeMap::new();
+    levels.insert(
+        plank_items::registry::Ref::from_name("minecraft:binding_curse").unwrap(),
+        1,
+    );
+    stack.set(
+        ComponentType::ENCHANTMENTS,
+        ComponentValue::Enchantments(Arc::new(Enchantments { levels })),
+    );
+    stack
+}
+
+#[test]
+fn armor_use_equips_into_the_empty_slot() {
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:iron_chestplate", 1);
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    assert!(
+        state.players[&1].inventory().items.main_hand().is_empty(),
+        "the hand gave the armor away"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:iron_chestplate"), 1);
+    assert!(
+        packets(&thrower).iter().any(|(id, _)| *id == ids::SOUND),
+        "the equip sound"
+    );
+}
+
+#[test]
+fn armor_use_swaps_with_the_worn_stack() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 1);
+    wear_chest(&mut state, stack_of("minecraft:leather_chestplate", 1));
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:leather_chestplate", 1))
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:iron_chestplate"), 1);
+}
+
+#[test]
+fn armor_use_in_creative_keeps_the_item() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 1);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Creative);
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:iron_chestplate", 1)),
+        "creative keeps the used item"
+    );
+}
+
+#[test]
+fn armor_use_of_several_moves_one_and_stores_the_worn() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 2);
+    wear_chest(&mut state, stack_of("minecraft:leather_chestplate", 1));
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), stack_of("minecraft:iron_chestplate", 1));
+    let items = &state.players[&1].inventory().items;
+    assert_eq!(
+        items.main_hand().stack().cloned(),
+        Some(stack_of("minecraft:iron_chestplate", 1))
+    );
+    assert!(
+        (0..36)
+            .any(|slot| items.stack(slot).as_ref()
+                == Some(&stack_of("minecraft:leather_chestplate", 1))),
+        "the worn stack went to the inventory"
+    );
+}
+
+#[test]
+fn binding_curse_keeps_the_worn_armor() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:iron_chestplate", 1);
+    let bound = binding_curse(stack_of("minecraft:leather_chestplate", 1));
+    wear_chest(&mut state, bound.clone());
+    use_item(&mut state, 1);
+    assert_eq!(worn_chest(&state), bound);
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:iron_chestplate", 1))
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:iron_chestplate"), 0);
+}
+
+#[test]
+fn an_unswappable_head_item_is_not_equipped() {
+    // The carved pumpkin is equippable on the head but not swappable: right-clicking it in
+    // the air does nothing (its block use needs a block).
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:carved_pumpkin", 1);
+    use_item(&mut state, 1);
+    assert!(
+        state.players[&1]
+            .inventory()
+            .items
+            .equipment_slot(EquipmentSlot::Head)
+            .is_empty()
+    );
+    assert_eq!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand()
+            .stack()
+            .cloned(),
+        Some(stack_of("minecraft:carved_pumpkin", 1))
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:carved_pumpkin"), 0);
 }

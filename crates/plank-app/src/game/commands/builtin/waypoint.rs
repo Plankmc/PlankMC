@@ -303,7 +303,15 @@ fn list_waypoints(context: &Context, exec: &mut Exec<'_>) -> crate::game::comman
             .collect();
         connections.sort_unstable();
         for connection in connections {
-            if let Some(player) = state.players.get(&connection) {
+            if let Some(player) = state.players.get(&connection)
+                // `WaypointManager.transmitters` holds only entities whose
+                // transmit range is positive, players included.
+                && player
+                    .living()
+                    .attributes
+                    .value("minecraft:waypoint_transmit_range")
+                    > 0.0
+            {
                 entries.push(list_entry(
                     crate::game::chat::display_name(player.name(), player.uuid()),
                     player.pos(),
@@ -508,9 +516,15 @@ mod tests {
         assert_eq!(listed[0], "1");
         assert!(listed[2].contains("Alex"), "{listed:?}");
 
-        // The empty form (a level without transmitters) is covered by the
-        // Docker differential, which lists from the console before anyone
-        // joins; this single-level harness has no second level to list in.
+        // A player whose transmit range is set to 0 leaves the transmitters
+        // (`WaypointManager.transmitters` tracks only positive ranges), so
+        // the list takes its empty form.
+        server.run("attribute @s minecraft:waypoint_transmit_range base set 0");
+        server.chats();
+        server.run("waypoint list");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.waypoint.list.empty", "{chats:?}");
+        assert_eq!(args(&chats[0]), ["minecraft:overworld"]);
     }
 
     /// A modify re-sends the waypoint with the new icon: the other player
@@ -605,6 +619,54 @@ mod tests {
             sent.iter()
                 .any(|p| p.operation == WaypointOperation::Untrack),
             "the cow is untracked at range zero: {sent:?}"
+        );
+    }
+
+    /// Teleports `connection` one block along as Alex (a player's waypoint
+    /// links refresh when its position passes through the tracker, as on a
+    /// movement packet; these harness players never send those).
+    fn nudge(server: &mut super::super::setblock::test_support::Server, connection: u64) {
+        let pos = server.state.players[&connection].pos();
+        let name = server.state.players[&connection].name().to_owned();
+        server.run(&format!("tp {name} {} {} {}", pos.x + 1.0, pos.y, pos.z));
+    }
+
+    /// A player transmits at its `waypoint_transmit_range`: dropping it to
+    /// zero untracks the player for the others, restoring it tracks again.
+    #[test]
+    fn a_player_at_zero_transmit_range_is_untracked() {
+        use plank_protocol::packets::play::{Waypoint, WaypointOperation};
+
+        let (mut server, _bravo) = two();
+        for _ in 0..3 {
+            super::super::kill::tests::tick(&mut server);
+        }
+        // Bravo's link to Alex formed at Bravo's first tick during the join;
+        // from here the range attribute drives it.
+        super::super::kill::tests::clear(&server.alex);
+        server.run("attribute Bravo minecraft:waypoint_transmit_range base set 0");
+        assert_eq!(
+            server.state.players[&2]
+                .living()
+                .attributes
+                .value("minecraft:waypoint_transmit_range"),
+            0.0
+        );
+        nudge(&mut server, 2);
+        let sent = decoded::<Waypoint>(&server.alex);
+        assert!(
+            sent.iter()
+                .any(|p| p.operation == WaypointOperation::Untrack),
+            "Bravo untracked at range zero: {sent:?}"
+        );
+        server.chats();
+        super::super::kill::tests::clear(&server.alex);
+        server.run("attribute Bravo minecraft:waypoint_transmit_range base set 60000000");
+        nudge(&mut server, 2);
+        let sent = decoded::<Waypoint>(&server.alex);
+        assert!(
+            sent.iter().any(|p| p.operation == WaypointOperation::Track),
+            "Bravo tracked again at the restored range: {sent:?}"
         );
     }
 

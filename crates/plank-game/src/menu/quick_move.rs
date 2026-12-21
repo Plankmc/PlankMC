@@ -4,74 +4,96 @@
 
 use plank_items::ItemStack;
 
-use super::{Access, MenuCore, MenuOutput};
+use super::{Access, MenuCore, MenuOutput, Slot};
+
+/// Merge `held` into same-item stacks at the visited slots; returns whether anything moved.
+fn merge_into_matching_stacks(
+    slots: &[Slot],
+    access: &mut Access<'_>,
+    held: &mut ItemStack,
+    visit_order: &[usize],
+) -> bool {
+    let mut merged_any = false;
+    for &slot_index in visit_order {
+        if held.is_empty() {
+            break;
+        }
+        let destination = slots[slot_index];
+        let Some(existing) = access.stack(&destination) else {
+            continue;
+        };
+        if existing.is_empty() || !held.is_same_item_same_components(&existing) {
+            continue;
+        }
+        let combined_count = existing.count() + held.count();
+        let capacity = destination.max_stack_size_for(&existing);
+        if combined_count <= capacity {
+            held.set_count(0);
+            access.put_in_place(&destination, existing.copy_with_count(combined_count));
+            merged_any = true;
+        } else if existing.count() < capacity {
+            held.shrink(capacity - existing.count());
+            access.put_in_place(&destination, existing.copy_with_count(capacity));
+            merged_any = true;
+        }
+    }
+    merged_any
+}
+
+/// Put what is left of `held` into the first empty visited slot that accepts it.
+fn place_into_first_open_slot(
+    slots: &[Slot],
+    access: &mut Access<'_>,
+    output: &mut MenuOutput,
+    held: &mut ItemStack,
+    visit_order: &[usize],
+) -> bool {
+    for &slot_index in visit_order {
+        let destination = slots[slot_index];
+        let Some(existing) = access.stack(&destination) else {
+            continue;
+        };
+        if existing.is_empty() && destination.may_place(held) {
+            let capacity = destination.max_stack_size_for(held);
+            let placed_portion = held.split(held.count().min(capacity));
+            access.put_by_player(&destination, placed_portion, output);
+            // The empty-slot pass calls the slot's `setChanged` once more after
+            // `setByPlayer` (a block entity counts its `setItem`, `Slot.set`'s and this one).
+            access.set_changed(&destination);
+            return true;
+        }
+    }
+    false
+}
 
 /// `moveItemStackTo(stack, start, end, backwards)`: first merges into same-item stacks of
 /// slots `start..end` (stackable items only), then puts the rest into the first empty slot that
 /// accepts it. `stack` keeps what did not move; returns whether anything moved.
 pub fn move_item_stack_to(
-    core: &MenuCore,
+    menu_core: &MenuCore,
     access: &mut Access<'_>,
-    out: &mut MenuOutput,
-    stack: &mut ItemStack,
-    start: usize,
-    end: usize,
-    backwards: bool,
+    output: &mut MenuOutput,
+    held: &mut ItemStack,
+    first_slot: usize,
+    past_last_slot: usize,
+    visit_backwards: bool,
 ) -> bool {
-    let end = end.min(core.slots.len());
-    if start >= end {
+    let clamped_end = past_last_slot.min(menu_core.slots.len());
+    if first_slot >= clamped_end {
         return false;
     }
-    let order: Vec<usize> = if backwards {
-        (start..end).rev().collect()
+    let visit_order: Vec<usize> = if visit_backwards {
+        (first_slot..clamped_end).rev().collect()
     } else {
-        (start..end).collect()
+        (first_slot..clamped_end).collect()
     };
-    let mut changed = false;
-    if stack.is_stackable() {
-        for &i in &order {
-            if stack.is_empty() {
-                break;
-            }
-            let slot = core.slots[i];
-            let Some(target) = access.stack(&slot) else {
-                continue;
-            };
-            if target.is_empty() || !stack.is_same_item_same_components(&target) {
-                continue;
-            }
-            let total = target.count() + stack.count();
-            let max = slot.max_stack_size_for(&target);
-            if total <= max {
-                stack.set_count(0);
-                access.put_in_place(&slot, target.copy_with_count(total));
-                changed = true;
-            } else if target.count() < max {
-                stack.shrink(max - target.count());
-                access.put_in_place(&slot, target.copy_with_count(max));
-                changed = true;
-            }
-        }
-    }
-    if !stack.is_empty() {
-        for &i in &order {
-            let slot = core.slots[i];
-            let Some(target) = access.stack(&slot) else {
-                continue;
-            };
-            if target.is_empty() && slot.may_place(stack) {
-                let max = slot.max_stack_size_for(stack);
-                let part = stack.split(stack.count().min(max));
-                access.put_by_player(&slot, part, out);
-                // The empty-slot pass calls the slot's `setChanged` once more after
-                // `setByPlayer` (a block entity counts its `setItem`, `Slot.set`'s and this one).
-                access.set_changed(&slot);
-                changed = true;
-                break;
-            }
-        }
-    }
-    changed
+    // The merge pass runs before the empty slot pass, and the empty pass runs only
+    // while something is still held.
+    let merged_any = held.is_stackable()
+        && merge_into_matching_stacks(&menu_core.slots, access, held, &visit_order);
+    let placed_any = !held.is_empty()
+        && place_into_first_open_slot(&menu_core.slots, access, output, held, &visit_order);
+    merged_any || placed_any
 }
 
 /// The quick move of chest-like menus (`ChestMenu`, barrel, ender chest, shulker box,

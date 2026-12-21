@@ -129,17 +129,41 @@ fn on_hit(
     match hit {
         MoveHit::Entity(entity) => {
             redirect_if_redirectable(world, &*players, id, entity.entity);
-            let causing = match owner(world.as_dyn(), &*players, id) {
-                Some(player @ EntityRef::Player(_)) => Some(player),
-                _ => None,
-            };
+            // `damageSources().windCharge(this, owner)`: the causing entity is the
+            // owner when it is living (a player or a mob), else none.
+            let causing = owner(world.as_dyn(), &*players, id).and_then(|owner| match owner {
+                player @ EntityRef::Player(_) => Some(player),
+                stored @ EntityRef::Stored(record) => world
+                    .context_ref()
+                    .entities
+                    .get(record)
+                    .filter(|entity| matches!(entity.kind, EntityKind::Mob(_)))
+                    .map(|_| stored),
+            });
             let source = DamageSource {
                 kind: "minecraft:wind_charge".to_owned(),
                 direct: Some(EntityRef::Stored(id)),
                 causing,
                 position: None,
             };
-            hurt_entity(world, players, id, entity.entity, source, DAMAGE);
+            // `AbstractWindCharge.onHitEntity`: a living owner remembers the target
+            // before the hurt.
+            if let Some(EntityRef::Player(owner)) = causing {
+                players.set_last_hurt_mob(world, owner, entity.entity);
+            }
+            let hurt = hurt_entity(world, players, id, entity.entity, source.clone(), DAMAGE);
+            // `AbstractWindCharge.onHitEntity`: a hurt living victim runs the
+            // post-attack effects, before the burst.
+            let living_victim = match entity.entity {
+                EntityRef::Player(_) => true,
+                EntityRef::Stored(record) => matches!(
+                    world.context_ref().entities.get(record).map(|e| &e.kind),
+                    Some(EntityKind::Mob(_))
+                ),
+            };
+            if hurt && living_victim {
+                super::arrow::post_attack_effects(world, players, None, entity.entity, &source);
+            }
             if let Some(charge) = world.context_ref().entities.get(id) {
                 let pos = charge.base.pos;
                 burst_kind(world, pos, Some(EntityRef::Stored(id)), breeze);

@@ -44,7 +44,7 @@ mod op;
 mod pardon;
 mod pardon_ip;
 mod particle;
-mod place;
+pub(crate) mod place;
 mod plank;
 mod random;
 mod recipe;

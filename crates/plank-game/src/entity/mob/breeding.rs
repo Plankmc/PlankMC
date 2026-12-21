@@ -320,7 +320,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player_id: i32, hand: Hand) -> InteractionR
         Hand::Off => 1,
     }];
     let current_age = age(cx.mob());
-    if super::kinds::is_food(cx.type_id(), held_item)
+    if super::kinds::is_food_for_mob(cx.mob(), cx.type_id(), held_item)
         && let Some(outcome) = feeding_outcome(cx, player_id, current_age)
     {
         return outcome;
@@ -527,6 +527,37 @@ pub fn spawn_child_with(
         .or_else(|| partner_cause.and_then(|uuid| player_with_uuid(cx, uuid)))
         .map(EntityRef::Player);
     let experience = cx.e().next_int(7) + 1;
+    // Paper's `EntityFertilizeEggEvent` for the egg layers (the turtle's breed goal,
+    // the frog, the sniffer), asked before any bookkeeping: a cancel resets both
+    // loves (the factory does) and stops the breeding — no ageing, no orb, no
+    // statistic, no egg. The experience draw above already happened, as the
+    // factory draws it before calling the event.
+    let fertilizes_egg = child_id.is_none()
+        && matches!(
+            cx.mob().species,
+            super::species::Species::Turtle(_)
+                | super::species::Species::Frog(_)
+                | super::species::Species::Sniffer(_)
+        );
+    if fertilizes_egg {
+        let event = crate::hooks::EntityFertilizeEgg {
+            mother: cx.id,
+            father: partner,
+        };
+        let hooks = cx.hooks();
+        let scope = cx.world.context_ref().hook_scope();
+        if matches!(
+            hooks.ask(|hooks| hooks.entity_fertilize_egg(scope, &event)),
+            Decision::Cancel
+        ) {
+            for id in [cx.id, partner] {
+                if let Some(ageable) = ageable_mut(cx.world, id) {
+                    ageable.in_love = 0;
+                }
+            }
+            return None;
+        }
+    }
     let event = EntityBreed {
         mother: cx.id,
         father: partner,
@@ -559,12 +590,44 @@ pub fn spawn_child_with(
             ageable.in_love = 0;
         }
     }
-    cx.entity_event(IN_LOVE_HEARTS);
+    // The turtle's breed goal sends no heart event; the shared finalize does.
+    if !matches!(cx.mob().species, super::species::Species::Turtle(_)) {
+        cx.entity_event(IN_LOVE_HEARTS);
+    }
     if experience > 0 && cx.rules().mob_drops {
         spawn_orb(cx.world, pos, experience);
     }
     let mother = cx.id;
     let id = if let Some(child) = child {
+        // Paper's `finalizeSpawnChildFromBreeding` awards the statistic and fires
+        // the trigger before the child is added: a refused spawn (a cancelled
+        // `entity.spawn`) still leaves both, with the parents aged and the orb
+        // already spawned above.
+        if let Some(EntityRef::Player(breeder)) = breeder {
+            let child_type =
+                crate::entity::types::type_name(child.base.type_id).unwrap_or("minecraft:unknown");
+            let partner_type = cx
+                .world
+                .context_ref()
+                .entities
+                .get(partner)
+                .map(|entity| entity.base.type_id)
+                .and_then(crate::entity::types::type_name)
+                .unwrap_or("minecraft:unknown");
+            let parent_type =
+                crate::entity::types::type_name(type_id).unwrap_or("minecraft:unknown");
+            let world = &mut *cx.world;
+            world
+                .context()
+                .award
+                .award_stat(breeder, crate::stat::custom::ANIMALS_BRED, 1);
+            world.context().award.bred_animals(
+                breeder,
+                Some(child_type),
+                parent_type,
+                partner_type,
+            );
+        }
         super::spawn::add_mob(cx.world, child, SpawnReason::Breeding)?
     } else {
         // `finalizeSpawnChildFromBreeding` with no offspring (the turtle's egg, the
@@ -600,32 +663,6 @@ pub fn spawn_child_with(
         child: id,
         breeder,
     });
-    if let Some(EntityRef::Player(breeder)) = breeder {
-        let type_of = |world: &dyn crate::world::BlockWorld, id: i32| {
-            world
-                .context_ref()
-                .entities
-                .get(id)
-                .map(|entity| entity.base.type_id)
-                .and_then(crate::entity::types::type_name)
-                .unwrap_or("minecraft:unknown")
-                .to_owned()
-        };
-        let child_type = type_of(cx.world.as_dyn(), id);
-        let partner_type = type_of(cx.world.as_dyn(), partner);
-        let parent_type = crate::entity::types::type_name(type_id)
-            .unwrap_or("minecraft:unknown")
-            .to_owned();
-        let world = &mut *cx.world;
-        world
-            .context()
-            .award
-            .award_stat(breeder, crate::stat::custom::ANIMALS_BRED, 1);
-        world
-            .context()
-            .award
-            .bred_animals(breeder, Some(&child_type), &parent_type, &partner_type);
-    }
     super::kinds::on_bred(cx, partner, Some(id));
     Some(id)
 }

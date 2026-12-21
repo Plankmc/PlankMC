@@ -147,6 +147,10 @@ pub enum NetError {
 
 /// Network settings (from `server.properties`; the login deadline is a Plank default).
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the independent boolean keys of server.properties"
+)]
 pub struct NetSettings {
     /// Address to listen on.
     pub bind: SocketAddr,
@@ -179,6 +183,22 @@ pub struct NetSettings {
     /// `allowed-connection-ids`: the raw comma list of connection ids (`_id` in the handshake
     /// host's query) that may connect; empty means everybody.
     pub allowed_connection_ids: String,
+    /// `log-ips`: player addresses may appear in log lines; false hides them.
+    pub log_ips: bool,
+    /// `enable-status`: answer server list pings; false ignores status requests.
+    pub enable_status: bool,
+}
+
+impl NetSettings {
+    /// An address as log lines may show it: itself, or `IP hidden` when `log-ips` is off,
+    /// as vanilla's loggable address does.
+    pub fn loggable_address(&self, address: SocketAddr) -> String {
+        if self.log_ips {
+            address.to_string()
+        } else {
+            "IP hidden".to_owned()
+        }
+    }
 }
 
 /// The application ports the network adapter drives.
@@ -289,8 +309,9 @@ impl NetServer {
                         let shared = Arc::clone(&self.shared);
                         tokio::spawn(async move {
                             let _guard = guard;
+                            let shown = shared.settings.loggable_address(peer);
                             if let Err(e) = connection::handle(id, stream, peer, shared).await {
-                                debug!("connection {id} ({peer}) closed: {e}");
+                                debug!("connection {id} ({shown}) closed: {e}");
                             }
                         });
                     }
@@ -347,5 +368,28 @@ mod tests {
     #[test]
     fn accept_errors_pause_for_one_second() {
         assert_eq!(ACCEPT_ERROR_BACKOFF, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn loggable_address_hides_the_ip_when_log_ips_is_off() {
+        let mut settings = NetSettings {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            compression_threshold: None,
+            prevent_proxy_connections: false,
+            accepts_transfers: false,
+            proxy_protocol: false,
+            login_timeout: Duration::from_secs(30),
+            connection_throttle: Duration::ZERO,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP,
+            game_version: GameVersion::V26_3,
+            allowed_connection_ids: String::new(),
+            log_ips: true,
+            enable_status: true,
+        };
+        let peer: SocketAddr = "192.0.2.7:25565".parse().unwrap();
+        assert_eq!(settings.loggable_address(peer), "192.0.2.7:25565");
+        settings.log_ips = false;
+        assert_eq!(settings.loggable_address(peer), "IP hidden");
     }
 }

@@ -339,7 +339,7 @@ fn bungee_disallowed_host_is_rejected_when_disabled() {
     let (result, _) = run_join(PlankConfig::default(), BUNGEE_HELLO, &bungee_login(), 0);
     expect_kick(
         result,
-        "Unknown data in login hostname, did you forget to enable BungeeCord in spigot.yml?",
+        "Unknown data in login hostname, did you forget to enable BungeeCord forwarding in plank.toml?",
     );
 }
 

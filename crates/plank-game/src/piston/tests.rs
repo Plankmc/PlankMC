@@ -238,6 +238,36 @@ fn events_0_1_2_and_handling_tick() {
 }
 
 #[test]
+fn on_place_only_for_a_new_piston_without_a_block_entity() {
+    let mut scene = Scene::new();
+    let piston = at(0, 0);
+    let placed = piston_east(false);
+    scene.world.put(piston, placed);
+    scene.world.put(at(1, 0), s("stone"));
+    scene.command(at(-1, 0), s("redstone_block"));
+    scene.world.context().block_events = BlockEvents::default();
+    // A state change of the same piston block queues nothing, though it is powered.
+    base::on_place(&mut scene.world, placed, piston, placed, false);
+    assert!(scene.queued().is_empty());
+    // A genuinely new piston with no block entity at its position queues event 0.
+    base::on_place(&mut scene.world, placed, piston, 0, false);
+    assert_eq!(scene.queued(), [record(piston, placed, 0)]);
+    scene.world.context().block_events = BlockEvents::default();
+    // With a block entity at its position, even a new block queues nothing.
+    scene
+        .world
+        .put(piston, super::moving_state(Direction::East, false));
+    moving::create(
+        &mut scene.world,
+        piston,
+        MovingPiston::new(s("stone"), Direction::East, true, false),
+    );
+    assert!(scene.world.block_entity(piston).is_some());
+    base::on_place(&mut scene.world, placed, piston, 0, false);
+    assert!(scene.queued().is_empty());
+}
+
+#[test]
 fn powered_retraction_and_unpowered_extension_do_nothing() {
     // Power on and off before the block events: the extension finds the piston unpowered.
     let mut scene = Scene::new();
@@ -522,8 +552,9 @@ impl BlockBehaviour for Recorder {
         state: u16,
         pos: BlockPos,
         placer: Option<&Placer>,
+        item: Option<&plank_items::ItemStack>,
     ) {
-        vanilla().set_placed_by(world, state, pos, placer);
+        vanilla().set_placed_by(world, state, pos, placer, item);
     }
 
     fn is_signal_source(&self, state: u16) -> bool {

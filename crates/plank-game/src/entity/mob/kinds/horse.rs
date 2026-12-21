@@ -386,15 +386,27 @@ pub fn check_spawn_rules(
 /// `fedFood`, anything else on an untamed horse makes it mad, and the rest is
 /// `AbstractHorse.mobInteract` ([`abstract_interact`]).
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    if cx.base().vehicle.is_some() {
+    // `Horse.mobInteract` tests `isVehicle` (carrying a rider), not `vehicle`.
+    if !cx.base().passenger_ids.is_empty() {
         return InteractionResult::Pass;
     }
     let tamed = horse_of(cx.mob()).is_some_and(HorseData::is_tamed);
     let item = super::cow::hand_item(cx, player, hand);
     if cx.mob().is_baby() {
         // The zombie horse's copy has no golden-dandelion branch: its foal is fed or
-        // made mad like any other item use.
-        let golden = item.is_some_and(|item| item.name() == "minecraft:golden_dandelion");
+        // made mad like any other item use. The check is `player.isHolding`, either
+        // hand, not just the used one.
+        let golden = cx
+            .world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player)
+            .is_some_and(|facts| {
+                facts
+                    .hands
+                    .iter()
+                    .any(|held| held.name() == "minecraft:golden_dandelion")
+            });
         if golden && !matches!(cx.mob().species, Species::ZombieHorse(_)) {
             return InteractionResult::Pass;
         }
@@ -432,11 +444,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     abstract_interact(cx, player, hand)
 }
 
-/// `AbstractHorse.mobInteract`: a vehicle or a baby passes to the `Animal` super the
-/// dispatcher runs; a tamed horse opened on a sneak-use answers success; a saddle or a
-/// body-slot item equips; anything else mounts the player.
+/// `AbstractHorse.mobInteract`: a vehicle (carrying a rider) or a baby passes to the
+/// `Animal` super the dispatcher runs; a tamed horse opened on a sneak-use answers
+/// success; a saddle or a body-slot item equips; anything else mounts the player.
 pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
-    if cx.base().vehicle.is_some() || cx.mob().is_baby() {
+    if !cx.base().passenger_ids.is_empty() || cx.mob().is_baby() {
         return InteractionResult::Pass;
     }
     let sneaking = cx

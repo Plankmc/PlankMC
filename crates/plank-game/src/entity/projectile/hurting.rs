@@ -50,9 +50,9 @@
 //!
 //! # Not modelled
 //!
-//! `EnchantmentHelper.doPostAttackEffects` after a hurt (no `post_attack` effect a fireball
-//! triggers exists in M10b's scope), the `projectile_land` game event and the trail particles
-//! (client-side).
+//! The `projectile_land` game event and the trail particles (client-side). After a
+//! hurt, a fireball runs the victim's post-attack enchantment effects (Thorns), the
+//! small fireball only when the hurt went through, the large one either way.
 
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, GameMode, Vec3};
@@ -140,8 +140,9 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
             redirect_if_redirectable(world, &*players, id, entity.entity);
             let owner = owner(world.as_dyn(), &*players, id);
             let source = fireball_source(id, owner);
+            let mut before = None;
             if let EntityRef::Player(player) = entity.entity {
-                let before = players.living(player).map(|living| living.fire_ticks);
+                before = players.living(player).map(|living| living.fire_ticks);
                 players.apply(
                     world,
                     player,
@@ -149,29 +150,23 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
                         seconds: SMALL_FIREBALL_FIRE_SECONDS,
                     },
                 );
-                let hurt = hurt_entity(
-                    world,
-                    players,
-                    id,
-                    entity.entity,
-                    source,
-                    SMALL_FIREBALL_DAMAGE,
-                );
-                if !hurt && let Some(ticks) = before {
-                    players.apply(world, player, PlayerChange::SetFireTicks(ticks));
-                }
-            } else {
-                // A record's hurt never succeeds (TNT, falling blocks, redirectable
-                // projectiles), so its ignition is undone at once.
-                hurt_entity(
-                    world,
-                    players,
-                    id,
-                    entity.entity,
-                    source,
-                    SMALL_FIREBALL_DAMAGE,
-                );
             }
+            let hurt = hurt_entity(
+                world,
+                players,
+                id,
+                entity.entity,
+                source.clone(),
+                SMALL_FIREBALL_DAMAGE,
+            );
+            if hurt {
+                // `SmallFireball.onHitEntity`: the victim's post-attack effects.
+                super::arrow::post_attack_effects(world, players, None, entity.entity, &source);
+            } else if let (EntityRef::Player(player), Some(ticks)) = (entity.entity, before) {
+                players.apply(world, player, PlayerChange::SetFireTicks(ticks));
+            }
+            // A record's hurt never succeeds (TNT, falling blocks, redirectable
+            // projectiles), so its ignition is undone at once (never applied above).
         }
         MoveHit::Block(block) => {
             hit_block(world, &*players, id, block);
@@ -224,9 +219,12 @@ fn large_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
                 players,
                 id,
                 entity.entity,
-                source,
+                source.clone(),
                 LARGE_FIREBALL_DAMAGE,
             );
+            // `LargeFireball.onHitEntity` runs the victim's post-attack effects
+            // either way, refused hurt or not.
+            super::arrow::post_attack_effects(world, players, None, entity.entity, &source);
         }
         MoveHit::Block(block) => hit_block(world, &*players, id, block),
     }

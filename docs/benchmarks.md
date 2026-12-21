@@ -5322,3 +5322,146 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
+
+## 2026-12-19 - End biome fill: the islands erosion sampled once per chunk
+
+Base `714231981`; two steps: sample the End router's `erosion` once per biome fill
+(the source asks for it at one chunk-derived column, and the islands function ignores
+Y) and reuse it for every cell of that fill, in the direct fill, the stored-cells fill
+and the 26.4 upscale that reads them; then memoise the islands height per section
+inside one volume call. Arms BASE (base), BASE2 (base again, the noise band), S (the
+once-per-fill sample) and SB (both steps); seed 1234567, server pinned to 4 CPUs,
+three blocks per cell with rotated arm order, on a 6-vCPU cloud VM. The End squares
+are pregenerated through the world-start path with its in-process CPU ticks; the
+overworld control is the bulk square through the real server. Every run produced the
+full square (End squares 1,089 FULL, bulk 4,225 FULL, none missing), and the
+decompressed chunk payload of every chunk (sha256 by position, chunk region tree
+only) was identical to BASE in every cell, block and arm.
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE | SB/S |
+|---|---:|---:|---:|---:|
+| End outer (100,100) r16 w1 (26.4) | 38.22 | 1.001 [0.999-1.002], band 0.22 % | 0.075 [0.074-0.075] | 1.000 [1.000-1.000] |
+| End outer (100,100) r16 w4 (26.4) | 50.43 | 0.999 [0.974-1.000], band 2.59 % | 0.079 [0.079-0.080] | 0.998 [0.998-1.000] |
+| End outer (100,100) r16 w1 (26.3) | 37.46 | 1.000 [1.000-1.000], band 0.05 % | 0.059 [0.059-0.060] | 1.000 [0.996-1.004] |
+| End main (0,0) r16 w1 (26.4) | 1.44 | 1.006 [1.006-1.006], band 0.64 % | 1.000 [1.000-1.006] | 1.000 [0.975-1.013] |
+| bulk r32 w1 (26.4, control) | 14.09 | 1.002 [0.997-1.004], band 0.43 % | 1.001 [0.998-1.006] | 1.002 [0.996-1.007] |
+
+Absolute medians (CPU ms/chunk): End outer w1 BASE 38.22, S 2.86, SB 2.86; outer w4
+BASE 50.43, S 3.99, SB 3.98; outer 26.3 BASE 37.46, S 2.21, SB 2.20; main BASE 1.44,
+S 1.44; bulk BASE 14.09, S 14.09, SB 14.19. Wall follows CPU at the outer cells
+(S/BASE 0.069 w1, 0.073 w4, 0.056 in 26.3) and is unchanged elsewhere.
+
+- Sampling once per fill removes about 92-94 % of outer-island CPU in both versions
+  and at both worker counts, beyond every band and in the same direction in every
+  block, with no change at the main island or in the overworld control. Kept.
+- The per-section memo in a volume is within noise everywhere (SB/S medians 0.998
+  to 1.002, well inside the bands): the volume shapes the terrain fill asks for
+  touch distinct sections. Rejected and reverted.
+
+Peak RSS medians (whole process): bulk BASE 401 MiB, S 400; End outer w1 BASE 136,
+S 133; outer w4 BASE 148, S 147; outer 26.3 BASE 126, S 125; main BASE 118, S 119
+MiB. Sporadic higher readings of the same size occur in every arm, BASE included.
+No state is retained between fills, so there is no new standing allocation.
+
+## 2026-12-19 - Tick snapshots: one block read directly, rules and spawn protections cached
+
+Base `63c5341d`. The shoulder check read one block through a whole level snapshot built
+per player per tick; the game-rule snapshot was rebuilt (about forty linear rule scans)
+for every snapshot; and spawn protections were recomputed, with an op lookup per player,
+for every snapshot. Now the shoulder check reads the feet block straight from the chunk
+manager (the same answer the snapshot's `state` gives: air for an unloaded chunk or a
+position outside its height), the rule snapshot is rebuilt only when the rule store's
+version moved (every successful write bumps it, loading starts with none cached, and a
+level switch swaps snapshot and version together), spawn protections are cached keyed on
+the admin lists' publish generation, the world spawn, the data version and the players'
+(connection, UUID, level), and the living tick no longer builds the snapshot players it
+discards (it hands its own facts to the view). Measured on a 6-vCPU cloud VM, server
+pinned to 4 CPUs, three blocks per cell with rotated arm order (BASE, BASE2 = base again
+for the noise band, S), cold release builds, no cache. Primary metric: main-thread CPU
+per 50 ms tick from an external per-thread sampler over the marked window.
+
+Main-thread ms/tick, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| idle50 26.4 | 7.584 | 0.984 [0.950-1.044], band 5.0 % | 0.921 [0.883-0.941] |
+| idle50 26.3 | 6.942 | 1.003 [1.000-1.032], band 3.2 % | 0.937 [0.925-0.946] |
+| idle10 26.4 | 3.485 | 1.000 [0.982-1.232], band 23.2 % | 0.977 [0.963-1.094] |
+| explore10 26.4 | 5.967 | 1.001 [0.979-1.010], band 2.1 % | 1.021 [0.980-1.025] |
+
+At idle50 the saving is beyond the band in both modes and in the same direction in every
+block (about 0.45 ms/tick in 26.4, 0.45 ms/tick in 26.3); total process CPU and MSPT mean
+follow (idle50 26.4: 0.936 and 0.920). Idle10 is inside its (wide, duplicate-driven) band:
+no measurable win and no regression beyond noise. Explore10's main-thread median sits on
+its band (deviation 2.1 % against a 2.1 % band): no measurable win there, and no
+regression in the primary metric beyond the band; its total CPU is generation-quiet
+duplicates against a noisier candidate arm (median 1.019, per block 1.019/0.981/1.025).
+
+Peak RSS (sampler VmHWM highs, median paired S/BASE): idle50 26.4 1.049 [0.999-1.094]
+(BASE 299-319 MiB, S 299-342 MiB; the duplicate band at this cell is 5.6 %, so the rise is
+inside the noise, but it is above the 1 % allowance and is reported as measured; the
+retained structures are the protections map and its key list, O(players) and a few KiB at
+50 players, so the spread is allocator and boot-path variance rather than the caches);
+idle50 26.3 1.013 (band 2.9 %); idle10 0.981; explore10 1.004 (+1.8 MiB on the 416 MiB
+median of the block values).
+
+## 2026-12-19 - Fresh start: stronghold ring searches prefetched in the background
+
+Base `63c5341d`. The concentric-ring positions of a fresh world are started as soon as
+the server configuration exists (seed, noise settings and biome source are all known
+before the world is opened), on background threads sized to leave cores for the
+start-up work they overlap, and joined where a placement first needs them - instead of
+blocking the first terrain chunk of the spawn spiral. The computation, its candidates
+and their forked randoms are unchanged, pinned by hash per seed and version. Arms BASE,
+BASE2 (base again, the noise band) and S (the candidate); seed 1234567890, the official
+jar pre-seeded, templates cold, server pinned to 2 or 4 CPUs, three blocks with rotated
+arm order, on a 6-vCPU cloud VM. Metrics: wall exec to Done and to first login, server
+user+sys CPU to Done; spawn point and chunks on disk after a no-join stop must (and do)
+match the base in every run (0 chunk entries before any join, spawn (0, 71, 0)).
+
+Paired ratios S/BASE (median [min-max] over blocks); BASE2/BASE is the noise band:
+
+| cell | BASE wall to Done | S/BASE wall | S/BASE CPU | band (wall / CPU) |
+|---|---:|---:|---:|---:|
+| 26.4, 2 CPU | 3.564 s | 0.903 [0.896-0.909] | 0.992 [0.988-1.002] | 1.64 % / 1.77 % |
+| 26.4, 4 CPU | 2.745 s | 0.818 [0.810-0.824] | 0.899 [0.896-0.905] | 3.0 % / 2.17 % |
+| 26.3, 2 CPU | 3.543 s | 0.896 [0.892-0.900] | 0.990 [0.988-0.996] | 7.93 % / 1.17 % |
+| 26.3, 4 CPU | 2.717 s | 0.816 [0.814-0.839] | 0.900 [0.900-0.902] | 4.54 % / 3.19 % |
+
+Wall to Done falls 10 % (1 physical core) to 18 % (2 cores) in every block and cell,
+beyond every band (the 26.3 2-CPU wall band carries one slow duplicate run); wall to
+first login falls 7-15 % likewise. CPU to Done does not rise in any cell (0.990-0.992
+at 2 CPUs, 0.899-0.900 at 4 CPUs, where the base's own ring threads contended on SMT
+siblings). The spawn spiral segment falls from 1.30 s to 0.45 s at 4 CPUs and from
+2.12 s to 1.17 s at 2 CPUs; the asset segment (jar verify, language, cold template
+conversion) stretches under the sharing (1.36 s to 1.69 s at 4 CPUs) and is now the
+critical path before the spiral - the next fresh-start item, not changed here.
+
+Peak RSS sampled to Done (medians): 26.4 2 CPU BASE 89,664 KiB, S 93,400 (BASE2 84,788);
+26.4 4 CPU BASE 89,752, S 92,668 (BASE2 84,696); 26.3 2 CPU BASE 82,128, S 92,072 (BASE2
+89,816); 26.3 4 CPU BASE 89,476, S 91,340 (BASE2 89,740). The candidate runs sit in the
+high mode (91-93 MiB in every run) while the two base arms of the same binary spread
+82-91 MiB between runs, so the median rise (2-12 % by cell) is inside the same-binary
+spread at 2 of 4 cells and above it at the 26.3 2-CPU cell; the retained memory is the
+prefetch thread's transient settings and biome tables plus allocator arenas held while
+it runs beside the template conversion, all dropped when the searches finish.
+
+Session peak RSS (the hand-off measure): on the newer base, fresh start then the
+footprint cell's 10 idle bots (join, settle, 120 s window), 26.4 at 4 CPUs, three
+blocks rotated, BASE/BASE2/S. Peak VmHWM over the whole run (medians): BASE 259,464 KiB
+[257,940-259,800], BASE2 259,508 (paired band 1.09 %), S 254,988 [254,592-255,392] -
+the candidate's session peak is 1.7 % below the base median, inside the 1 % allowance
+with room; bots-window end RSS is 247-250 MiB in every arm. The startup transient
+remains visible 30 s after Done with no player (S 101,576 KiB vs BASE 92,404, band
+0.6 %) and at the end of the fresh idle window (S 99.3 MiB vs BASE 90.3 MiB), but it
+does not raise the session peak the allowance protects. Wall to Done in the same runs
+(BASE 2.83-2.85 s): S 2.31-2.33 s, the same win as above on the new base. Exactness of
+the prefetch path is now pinned across presets (normal, large_biomes, amplified,
+single_biome_surface), five seeds and both versions, across thread budgets 1/2/full,
+with a fingerprint guard that falls back to the synchronous computation whenever a
+prefetch's seed, biome source or set table does not match the installing generator;
+the 26.4 ring pins moved when the scoped searches started reading the caller's
+version instead of the process default (26.3 pins unchanged, spawn/structure goldens
+unchanged).

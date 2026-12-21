@@ -233,66 +233,9 @@ pub fn saved_template_entity(kind: u32, template: &Compound, pos: BlockPos) -> C
             }
         }
         "minecraft:structure_block" => {
-            let clamp = |value: Option<i32>, default: i32, min: i32, max: i32| {
-                value.unwrap_or(default).clamp(min, max)
-            };
-            out.insert(
-                "name",
-                Tag::String(template.string("name").unwrap_or("").to_owned()),
-            );
-            out.insert(
-                "author",
-                Tag::String(template.string("author").unwrap_or("").to_owned()),
-            );
-            out.insert(
-                "metadata",
-                Tag::String(template.string("metadata").unwrap_or("").to_owned()),
-            );
-            out.insert("posX", Tag::Int(clamp(template.int("posX"), 0, -48, 48)));
-            out.insert("posY", Tag::Int(clamp(template.int("posY"), 0, -48, 48)));
-            out.insert("posZ", Tag::Int(clamp(template.int("posZ"), 0, -48, 48)));
-            out.insert("sizeX", Tag::Int(clamp(template.int("sizeX"), 0, 0, 48)));
-            out.insert("sizeY", Tag::Int(clamp(template.int("sizeY"), 0, 0, 48)));
-            out.insert("sizeZ", Tag::Int(clamp(template.int("sizeZ"), 0, 0, 48)));
-            out.insert(
-                "rotation",
-                Tag::String(template.string("rotation").unwrap_or("NONE").to_owned()),
-            );
-            out.insert(
-                "mirror",
-                Tag::String(template.string("mirror").unwrap_or("NONE").to_owned()),
-            );
-            out.insert(
-                "mode",
-                Tag::String(template.string("mode").unwrap_or("DATA").to_owned()),
-            );
-            out.insert(
-                "ignoreEntities",
-                Tag::Byte(i8::from(template.boolean("ignoreEntities").unwrap_or(true))),
-            );
-            out.insert(
-                "strict",
-                Tag::Byte(i8::from(template.boolean("strict").unwrap_or(false))),
-            );
-            out.insert(
-                "powered",
-                Tag::Byte(i8::from(template.boolean("powered").unwrap_or(false))),
-            );
-            out.insert(
-                "showair",
-                Tag::Byte(i8::from(template.boolean("showair").unwrap_or(false))),
-            );
-            out.insert(
-                "showboundingbox",
-                Tag::Byte(i8::from(
-                    template.boolean("showboundingbox").unwrap_or(true),
-                )),
-            );
-            out.insert(
-                "integrity",
-                Tag::Float(template.float("integrity").unwrap_or(1.0)),
-            );
-            out.insert("seed", Tag::Long(template.long("seed").unwrap_or(0)));
+            // `loadAdditional` then `saveAdditional` (the full field set, the load
+            // defaults and clamps, the legacy enum names and the parsed name).
+            crate::blocks::structure_block::Fields::decode(template).encode(&mut out);
         }
         "minecraft:trial_spawner" => {
             TrialSpawner::decode(template).encode(&mut out);

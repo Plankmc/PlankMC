@@ -59,6 +59,7 @@ pub mod potion_targets;
 pub mod projectile;
 pub mod push_up;
 pub mod riding;
+pub mod spawn_util;
 pub mod static_entity;
 pub mod store;
 pub mod tnt;
@@ -248,6 +249,11 @@ pub struct EntityBase {
     /// `boardingCooldown`: ticks left before the entity may ride again
     /// without force (60 after leaving a vehicle, `Entity.BOARDING_COOLDOWN`).
     pub boarding_cooldown: i32,
+    /// `SwingState.currentSwing`'s effect-modified duration in ticks;
+    /// `None` when no swing is running (not saved).
+    pub swing_current: Option<i32>,
+    /// `SwingState.ticks`: ticks since the running swing started (not saved).
+    pub swing_ticks: i32,
     /// `portalProcess` (not saved; M12 Q2).
     pub portal: Option<crate::fire::portal::process::PortalProcess>,
     /// `tickCount` (not saved).
@@ -273,6 +279,10 @@ pub struct EntityBase {
     pub passenger_ids: Vec<i32>,
     /// Keys Plank does not own (Paper's `Paper.*`, `Bukkit.*`), written back unchanged (D9).
     pub unknown: Compound,
+    /// Paper's `spawnReason` (saved as `Paper.SpawnReason`): why this entity was spawned,
+    /// `None` until it is added with a reason or loaded (the mob codec applies Paper's load
+    /// default there). The natural-spawn caps read it.
+    pub spawn_reason: Option<crate::hooks::SpawnReason>,
     /// What `Entity.move` remembers between calls (stuck speed, supporting block, piston
     /// deltas, this tick's movements, in water; not saved).
     pub physics: physics::movement::MoveState,
@@ -333,6 +343,8 @@ impl EntityBase {
             custom_data: None,
             portal_cooldown: 0,
             boarding_cooldown: 0,
+            swing_current: None,
+            swing_ticks: 0,
             portal: None,
             tick_count: 0,
             removal: None,
@@ -345,6 +357,7 @@ impl EntityBase {
             vehicle: None,
             passenger_ids: Vec::new(),
             unknown: Compound::new(),
+            spawn_reason: None,
             physics: physics::movement::MoveState::default(),
             last_hit: i64::MIN / 2,
             last_equipment: None,
@@ -711,6 +724,30 @@ fn common_tick(base: &mut EntityBase) {
     if base.boarding_cooldown > 0 {
         base.boarding_cooldown -= 1;
     }
+    // `SwingState.tick`: the running swing advances and expires.
+    if let Some(current) = base.swing_current {
+        let ticks = base.swing_ticks;
+        base.swing_ticks += 1;
+        if ticks > current {
+            base.swing_current = None;
+        }
+    }
+}
+
+/// `SwingState.startIfAble`: whether a swing of `duration` ticks (already
+/// effect-modified) may start now — a swing cannot restart in the first
+/// half of the running one. On a start the running swing's duration is
+/// replaced and its tick count reset.
+pub fn start_swing(base: &mut EntityBase, duration: i32) -> bool {
+    if let Some(current) = base.swing_current
+        && base.swing_ticks <= current / 2
+        && base.swing_ticks > 0
+    {
+        return false;
+    }
+    base.swing_current = Some(duration);
+    base.swing_ticks = 0;
+    true
 }
 
 /// `addFreshEntity`: adds `entity` to the store (its id must come from

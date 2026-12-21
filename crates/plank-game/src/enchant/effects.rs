@@ -910,10 +910,10 @@ impl ApplyMobEffect {
     /// (`getRandomElement`: `nextInt(size)`, even for one; an empty set draws nothing), the
     /// duration (`round(randomBetween(min, max) × 20)` ticks), then the amplifier
     /// (`max(0, round(randomBetween(min, max)))`). The effect id, ticks and amplifier.
-    pub fn roll(
+    pub fn roll<R: super::value::EffectRandom + ?Sized>(
         &self,
         level: i32,
-        random: &mut dyn super::value::EffectRandom,
+        random: &mut R,
     ) -> Option<(u32, i32, i32)> {
         let ids: &[u32] = match &self.to_apply {
             IdSet::Tag(tag) => tag.ids,

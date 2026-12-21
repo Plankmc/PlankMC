@@ -87,12 +87,20 @@ pub struct TempWorld {
     path: PathBuf,
 }
 
+/// Writes `eula.txt` with `eula=true` in a server folder: Plank refuses to start without
+/// the agreement, exactly like the official server, so every test server folder accepts it.
+pub fn accept_eula(server_dir: &Path) -> Result<()> {
+    std::fs::write(server_dir.join("eula.txt"), "eula=true\n")
+        .with_context(|| format!("writing eula.txt in {}", server_dir.display()))
+}
+
 impl TempWorld {
     /// An empty world folder: a server started on it creates a new world (R55).
     pub fn empty() -> Result<Self> {
         let dir = tempfile::tempdir().context("creating a temporary world folder")?;
         let path = dir.path().join("world");
         std::fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
+        accept_eula(dir.path())?;
         Ok(Self { dir, path })
     }
 
@@ -106,6 +114,7 @@ impl TempWorld {
         let dir = tempfile::tempdir().context("creating a temporary world folder")?;
         let path = dir.path().join(name);
         fixtures::copy_tree(&source, &path)?;
+        accept_eula(dir.path())?;
         Ok(Self { dir, path })
     }
 
@@ -117,6 +126,7 @@ impl TempWorld {
             .unwrap_or_else(|| std::ffi::OsStr::new("world"));
         let path = dir.path().join(name);
         fixtures::copy_tree(source, &path)?;
+        accept_eula(dir.path())?;
         Ok(Self { dir, path })
     }
 
@@ -252,6 +262,8 @@ pub fn launch_config_with(
             max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
             game_version: plank.world.game_version,
             allowed_connection_ids: String::new(),
+            log_ips: true,
+            enable_status: true,
         },
         plank,
         world: WorldConfig {
@@ -408,7 +420,36 @@ pub fn paper_26_4_props(view_distance: u8) -> crate::paper::PaperProps {
         .with_runtime_container(PAPER_26_4_CONTAINER)
 }
 
+/// Serializes the start of one shared reference container across threads and test processes:
+/// several 26.4 suites may call [`ensure_paper_26_4`] at the same time, and two
+/// `docker compose up` runs for one container name race (Docker refuses the second create).
+struct ContainerLock(std::fs::File);
+
+impl ContainerLock {
+    fn acquire(container: &str) -> Result<Self> {
+        let dir = fixtures::target_dir().join("plank-paper-cache");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!(".lock-{container}"));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ContainerLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn ensure_paper_at(env: &[(&str, &str)], address: &str, container: &str) -> Result<SocketAddr> {
+    let _lock = ContainerLock::acquire(container)?;
     let compose = fixtures::workspace_root()
         .join("docker")
         .join("paper")
@@ -487,6 +528,31 @@ mod tests {
         assert!(world.path().join("level.dat").is_file());
         assert_ne!(world.path(), fixtures::path("worlds/flat"));
         assert!(TempWorld::from_fixture("no_such_world").is_err());
+    }
+
+    #[test]
+    fn the_container_lock_serializes_threads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let name = format!("plank-lock-test-{}", std::process::id());
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let _lock = ContainerLock::acquire(&name).unwrap();
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(20));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            1,
+            "two threads held the container lock at once"
+        );
     }
 
     #[test]

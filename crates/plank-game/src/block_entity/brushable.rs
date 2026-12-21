@@ -8,16 +8,21 @@
 //! item drops toward the hit face (split 10–30 by the level random), level event
 //! 3008 fires and the block turns into plain sand or gravel.
 
+use plank_data::shapes::Aabb;
 use plank_items::ItemSlot;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
-use plank_types::{BlockPos, GameMode};
+use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::blocks::families::state::{self, with_int};
-use crate::interaction::clip::{self, ClipFluid};
-use crate::interaction::place_context::{Hand, Placer};
+use crate::entity::projectile::ProjectileKind;
+use crate::entity::projectile::hit::single_entity_hit;
+use crate::entity::static_entity::StaticKind;
+use crate::entity::{EntityKind, EntityRef};
+use crate::interaction::clip;
+use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::loot::random::RandomSource;
-use crate::world::events::{Particle, SoundSource, WorldEvent};
+use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
 use crate::world::{BlockWorld, Direction, block_id, relative};
@@ -184,7 +189,8 @@ fn complete(
             pos: at,
             stack: dropped,
             motion: Some([0.0, 0.0, 0.0]),
-            pickup_delay: 10,
+            // `dropContent` never calls `setDefaultPickUpDelay`: the field default 0.
+            pickup_delay: 0,
             thrower: None,
             owner: None,
         });
@@ -303,13 +309,140 @@ pub fn item_of(world: &dyn BlockWorld, pos: BlockPos) -> ItemSlot {
     })
 }
 
-/// The dust of one brush attempt (`BrushItem.spawnDustParticles`): a block particle
-/// per grain at the hit, thrown sideways of the view by the brushing arm.
+/// `BrushItem.calculateHitResult`: `ProjectileUtil.getHitResultOnViewVector` with
+/// `EntitySelector.CAN_BE_PICKED` over `range` — a collider clip including the border to
+/// the first block, then the nearest pickable entity on that segment. `Some` only for a
+/// BLOCK result (an entity in the way, or a miss, ends the brush).
+pub fn brush_hit(world: &dyn BlockWorld, placer: &Placer, range: f64) -> Option<Hit> {
+    let (from, to) = clip::hand_ray(placer, range);
+    let block = clip::clip_collider_hit(world, from, to, true);
+    let end = block.as_ref().map_or(to, |found| found.hit.location);
+    let source = EntityRef::Player(placer.entity_id);
+    let search = search_box(world, placer, from, to);
+    let entity_hit = single_entity_hit(world, from, end, &search, 0.0, &|entity| {
+        entity != source && brush_pickable(world, entity)
+    });
+    if entity_hit.is_some() {
+        return None;
+    }
+    block.map(|found| found.hit)
+}
+
+/// The entity search box of `getHitResultOnViewVector`: the source's box stretched
+/// towards `to` and inflated by 1.
+fn search_box(world: &dyn BlockWorld, placer: &Placer, from: Vec3, to: Vec3) -> Aabb {
+    let base = world
+        .players()
+        .iter()
+        .find(|player| player.entity_id == placer.entity_id)
+        .map_or(
+            [
+                placer.feet.x - 0.3,
+                placer.feet.y,
+                placer.feet.z - 0.3,
+                placer.feet.x + 0.3,
+                placer.feet.y + 1.8,
+                placer.feet.z + 0.3,
+            ],
+            |player| player.bounding_box,
+        );
+    let delta = [to.x - from.x, to.y - from.y, to.z - from.z];
+    [
+        base[0] + delta[0].min(0.0) - 1.0,
+        base[1] + delta[1].min(0.0) - 1.0,
+        base[2] + delta[2].min(0.0) - 1.0,
+        base[3] + delta[0].max(0.0) + 1.0,
+        base[4] + delta[1].max(0.0) + 1.0,
+        base[5] + delta[2].max(0.0) + 1.0,
+    ]
+}
+
+/// `Entity.isPickable` for the brush ray: players not spectating, living mobs, primed
+/// TNT, falling blocks, vehicles, redirectable projectiles and shulker bullets, and the
+/// block-attached and crystal statics (an armor stand unless it is a marker); dragon
+/// parts count with their parent's graph.
+fn brush_pickable(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    match entity {
+        EntityRef::Player(id) => world.players().iter().any(|player| {
+            player.entity_id == id && !player.spectator && player.game_mode != GameMode::Spectator
+        }),
+        EntityRef::Stored(id) => {
+            let store = &world.context_ref().entities;
+            if store.is_part(id) {
+                return true;
+            }
+            store.get(id).is_some_and(|record| {
+                record.base.is_alive()
+                    && match &record.kind {
+                        EntityKind::Mob(_)
+                        | EntityKind::PrimedTnt(_)
+                        | EntityKind::FallingBlock(_)
+                        | EntityKind::Vehicle(_) => true,
+                        EntityKind::Static(stored) => match stored.kind() {
+                            Some(StaticKind::ArmorStand) => {
+                                !crate::entity::static_entity::armor_stand::is_marker(&stored.raw)
+                            }
+                            Some(_) => true,
+                            None => false,
+                        },
+                        EntityKind::Projectile(projectile) => {
+                            projectile.kind.is_redirectable()
+                                || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_))
+                        }
+                        _ => false,
+                    }
+            })
+        }
+    }
+}
+
+/// Whether brushing `state` draws the dust randoms (`BrushItem.onUseTick`:
+/// `shouldSpawnTerrainParticles` and a render shape that is not invisible). The
+/// no-terrain-particles blocks are the barrier and structure void in both versions,
+/// plus fire and soul fire in 26.4; the invisible ones are air, the barrier, bubble
+/// columns, the end portal and gateway, light, liquids, moving pistons and the
+/// structure void.
+fn should_spawn_dust(state: u16) -> bool {
+    let name = crate::blocks::families::state::name(state);
+    if invisible_render(name) {
+        return false;
+    }
+    if matches!(name, "minecraft:barrier" | "minecraft:structure_void") {
+        return false;
+    }
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && matches!(name, "minecraft:fire" | "minecraft:soul_fire")
+    {
+        return false;
+    }
+    true
+}
+
+/// The invisible-render-shape blocks by name (see [`should_spawn_dust`]).
+fn invisible_render(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:air"
+            | "minecraft:barrier"
+            | "minecraft:bubble_column"
+            | "minecraft:end_gateway"
+            | "minecraft:end_portal"
+            | "minecraft:light"
+            | "minecraft:water"
+            | "minecraft:lava"
+            | "minecraft:moving_piston"
+            | "minecraft:structure_void"
+    )
+}
+
+/// The dust of one brush attempt (`BrushItem.spawnDustParticles`): `level.addParticle`
+/// does nothing on a server level (the brushing client draws these itself), but the
+/// count and the per-particle doubles still draw from the level random, thrown
+/// sideways of the view by the brushing arm.
 fn dust(
     world: &mut dyn BlockWorld,
     placer: &Placer,
     hit: &crate::interaction::place_context::Hit,
-    state: u16,
     flip: f64,
 ) {
     let view = clip::view_vector(placer.pitch, placer.yaw);
@@ -322,31 +455,8 @@ fn dust(
     };
     let count = world.context().random.next_int_between(7, 12);
     for _ in 0..count {
-        let vx = xd * flip * 3.0 * world.context().random.next_double();
-        let vz = zd * flip * 3.0 * world.context().random.next_double();
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "the particle speeds are floats"
-        )]
-        let (vx, vz) = (vx as f32, vz as f32);
-        world.context().events.push(WorldEvent::Particles {
-            particle: Particle::Block(state),
-            override_limiter: false,
-            always_show: false,
-            pos: [
-                hit.location.x
-                    - if hit.face == Direction::West {
-                        1.0e-6
-                    } else {
-                        0.0
-                    },
-                hit.location.y,
-                hit.location.z,
-            ],
-            dist: [0.0, 0.0, 0.0],
-            max_speed: [vx, 0.0, vz],
-            count: 1,
-        });
+        let _vx = xd * flip * 3.0 * world.context().random.next_double();
+        let _vz = zd * flip * 3.0 * world.context().random.next_double();
     }
 }
 
@@ -382,9 +492,8 @@ pub fn on_use_tick(
         secondary_use: false,
         op_level: 0,
     };
-    let range = if infinite { 5.0 } else { 4.5 };
-    let (from, to) = clip::hand_ray(&placer, range);
-    let Some(hit) = clip::clip(ctx.world(), from, to, ClipFluid::None) else {
+    let range = state.attributes.value("minecraft:block_interaction_range");
+    let Some(hit) = brush_hit(ctx.world(), &placer, range) else {
         crate::inventory::use_state::release_using_item(state, ctx);
         return;
     };
@@ -400,7 +509,7 @@ pub fn on_use_tick(
         let main_arm_is_right = ctx.main_arm_is_right();
         let world = ctx.world();
         let block_state = world.state(hit.pos);
-        if !plank_data::blocks::is_air(block_state) {
+        if should_spawn_dust(block_state) {
             // `BrushItem.onUseTick`: the brushing arm is the used hand's arm — the
             // player's main arm in the main hand, its opposite in the off hand.
             let brushing_arm_right = if hand == Hand::Main {
@@ -409,7 +518,7 @@ pub fn on_use_tick(
                 !main_arm_is_right
             };
             let flip = if brushing_arm_right { 1.0 } else { -1.0 };
-            dust(world, &placer, &hit, block_state, flip);
+            dust(world, &placer, &hit, flip);
         }
         let name = state::name(block_state);
         let sound_name = match name {
@@ -573,12 +682,21 @@ mod tests {
         );
         assert!(level_event, "brush-complete level event: {events:?}");
         let dropped = events.iter().filter_map(|event| match event {
-            WorldEvent::SpawnItem { pos, stack, .. } => Some((*pos, stack.clone())),
+            WorldEvent::SpawnItem {
+                pos,
+                stack,
+                pickup_delay,
+                ..
+            } => Some((*pos, stack.clone(), *pickup_delay)),
             _ => None,
         });
         let mut dropped: Vec<_> = dropped.collect();
         assert_eq!(dropped.len(), 1, "one drop: {events:?}");
-        let (at, dropped_stack) = dropped.pop().unwrap();
+        let (at, dropped_stack, pickup_delay) = dropped.pop().unwrap();
+        assert_eq!(
+            pickup_delay, 0,
+            "the dropContent item keeps the default delay"
+        );
         assert_eq!(dropped_stack.item(), shown_stack.item());
         assert_eq!(dropped_stack.count(), 1);
         // South of the block, centred, at the item's centre height (64 + 0.625).
@@ -745,12 +863,12 @@ mod tests {
         );
     }
 
-    /// The dust flies to the side of the brushing arm (`BrushItem.onUseTick`): the
-    /// used hand's arm — the player's main arm for the main hand, its opposite for the
-    /// off hand — so a left-handed player's main-hand brush dust mirrors a
-    /// right-handed player's off-hand brush.
+    /// The server sends no dust (`BrushItem.spawnDustParticles` calls
+    /// `level.addParticle`, a no-op on a server level; the brushing client draws its
+    /// own): no particle packets leave, but the level random still draws the count and
+    /// the per-particle doubles, for either hand of either main arm.
     #[test]
-    fn brush_dust_follows_the_main_arm() {
+    fn brush_dust_draws_without_sending_particles() {
         struct Ctx<'a> {
             world: &'a mut MemoryWorld,
             held: ItemStack,
@@ -800,11 +918,12 @@ mod tests {
             }
         }
 
-        fn dust_speeds(main_arm_right: bool, hand: Hand) -> Vec<f32> {
+        fn dust_outcome(main_arm_right: bool, hand: Hand) -> (usize, bool) {
             let mut world = world_with(
                 "minecraft:suspicious_sand",
                 loot_nbt("minecraft:archaeology/desert_well", 3),
             );
+            let before = world.context().random.clone();
             let mut state = LivingState::new_player();
             state
                 .use_state
@@ -817,38 +936,75 @@ mod tests {
             };
             // Elapsed tick 5: the first dust, sound and brush attempt.
             on_use_tick(&mut state, &mut ctx, &stack("minecraft:brush", 1), 196);
-            ctx.world
+            let sent = ctx
+                .world
                 .context()
                 .events
                 .drain()
-                .filter_map(|event| match event {
-                    WorldEvent::Particles { max_speed, .. } => Some(max_speed[0]),
-                    _ => None,
-                })
-                .collect()
+                .filter(|event| matches!(event, WorldEvent::Particles { .. }))
+                .count();
+            // The only level-random draws of the tick are the dust's: a count in
+            // [7, 12) and two doubles per particle (the seeded loot roll draws none).
+            let mut expected = before;
+            let count = expected.next_int_between(7, 12);
+            for _ in 0..count {
+                let _ = (expected.next_double(), expected.next_double());
+            }
+            (sent, ctx.world.context().random == expected)
         }
 
-        // The hit face is the south one: the delta is (-1, 0.1), so the x speed's sign
-        // is the brushing arm's flip (right arm positive).
-        for (main_arm_right, hand, expect_positive) in [
-            (true, Hand::Main, false),
-            (false, Hand::Main, true),
-            (true, Hand::Off, true),
-            (false, Hand::Off, false),
+        for (main_arm_right, hand) in [
+            (true, Hand::Main),
+            (false, Hand::Main),
+            (true, Hand::Off),
+            (false, Hand::Off),
         ] {
-            let speeds = dust_speeds(main_arm_right, hand);
-            assert!(!speeds.is_empty(), "dust for {main_arm_right} {hand:?}");
-            if expect_positive {
+            let (sent, draws_match) = dust_outcome(main_arm_right, hand);
+            assert_eq!(
+                sent, 0,
+                "no dust sent for {main_arm_right} {hand:?} (the client draws its own)"
+            );
+            assert!(
+                draws_match,
+                "the dust draws ran for {main_arm_right} {hand:?}"
+            );
+        }
+    }
+
+    /// The dust gate: terrain particles spawn and the render shape is visible — the
+    /// barrier and structure void never draw, fire only in 26.4, ordinary blocks do.
+    #[test]
+    fn dust_gate_by_block_and_version() {
+        fn state(name: &str) -> u16 {
+            plank_data::blocks::default_state(name).unwrap()
+        }
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
                 assert!(
-                    speeds.iter().all(|v| *v >= 0.0) && speeds.iter().any(|v| *v > 0.0),
-                    "main_arm_right={main_arm_right} hand={hand:?}: {speeds:?}"
+                    should_spawn_dust(state("minecraft:suspicious_sand")),
+                    "{version:?}"
                 );
-            } else {
+                assert!(should_spawn_dust(state("minecraft:stone")), "{version:?}");
                 assert!(
-                    speeds.iter().all(|v| *v <= 0.0) && speeds.iter().any(|v| *v < 0.0),
-                    "main_arm_right={main_arm_right} hand={hand:?}: {speeds:?}"
+                    !should_spawn_dust(state("minecraft:barrier")),
+                    "{version:?}"
                 );
-            }
+                assert!(
+                    !should_spawn_dust(state("minecraft:structure_void")),
+                    "{version:?}"
+                );
+                assert!(!should_spawn_dust(state("minecraft:water")), "{version:?}");
+                assert!(!should_spawn_dust(state("minecraft:light")), "{version:?}");
+                let fire = should_spawn_dust(state("minecraft:fire"));
+                assert_eq!(
+                    fire,
+                    version == plank_data::GameVersion::V26_3,
+                    "{version:?}"
+                );
+            });
         }
     }
 
@@ -903,6 +1059,182 @@ mod tests {
         assert!(
             matches!(item_of(&world, POS), ItemSlot::Empty),
             "useOn only starts the use; the first brush tick rolls the loot"
+        );
+    }
+
+    /// `BrushItem.calculateHitResult`: a pickable entity on the view ray ends the ray
+    /// with an ENTITY hit, so `useOn` consumes without starting the use and `onUseTick`
+    /// releases it; the reach is the `block_interaction_range` attribute.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one assertion block per ray case (use tick and useOn)"
+    )]
+    fn brush_ray_stops_at_entities_and_uses_the_range_attribute() {
+        struct Ctx<'a> {
+            world: &'a mut MemoryWorld,
+            held: ItemStack,
+            events: LivingEvents,
+        }
+        impl LivingCtx for Ctx<'_> {
+            fn entity_id(&self) -> i32 {
+                7
+            }
+            fn world(&mut self) -> &mut dyn BlockWorld {
+                self.world
+            }
+            fn equipment(
+                &self,
+                _slot: plank_items::components::equippable::EquipmentSlot,
+            ) -> &ItemStack {
+                &self.held
+            }
+            fn abilities(&self) -> crate::living::Abilities {
+                crate::living::Abilities {
+                    instabuild: false,
+                    ..Default::default()
+                }
+            }
+            fn events(&mut self) -> &mut LivingEvents {
+                &mut self.events
+            }
+            fn position(&self) -> Vec3 {
+                Vec3::new(0.5, 64.0, 2.5)
+            }
+            fn yaw(&self) -> f32 {
+                180.0
+            }
+            fn pitch(&self) -> f32 {
+                0.0
+            }
+            fn eye_position(&self) -> Vec3 {
+                Vec3::new(0.5, 64.5, 2.5)
+            }
+        }
+
+        fn ticking(world: MemoryWorld, edit: impl FnOnce(&mut LivingState)) -> LivingState {
+            let mut world = world;
+            let mut state = LivingState::new_player();
+            edit(&mut state);
+            state
+                .use_state
+                .start(Hand::Main, stack("minecraft:brush", 1), 200);
+            let mut ctx = Ctx {
+                world: &mut world,
+                held: stack("minecraft:brush", 1),
+                events: LivingEvents::new(),
+            };
+            on_use_tick(&mut state, &mut ctx, &stack("minecraft:brush", 1), 196);
+            state
+        }
+
+        fn world_with_pig() -> MemoryWorld {
+            let mut world = world_with(
+                "minecraft:suspicious_sand",
+                loot_nbt("minecraft:archaeology/desert_well", 3),
+            );
+            world.add_mob("minecraft:pig", Vec3::new(0.5, 64.0, 1.5));
+            world
+        }
+
+        // A pig between the eyes and the sand: the use releases at once.
+        let state = ticking(world_with_pig(), |_| {});
+        assert!(
+            !state.use_state.is_using(),
+            "an entity on the ray releases the brush use"
+        );
+
+        // The range attribute at 1: the sand (2.5 away) is out of reach, release again.
+        let state = ticking(
+            world_with(
+                "minecraft:suspicious_sand",
+                loot_nbt("minecraft:archaeology/desert_well", 3),
+            ),
+            |state| {
+                state
+                    .attributes
+                    .set_base("minecraft:block_interaction_range", 1.0);
+            },
+        );
+        assert!(
+            !state.use_state.is_using(),
+            "out of block_interaction_range releases the brush use"
+        );
+
+        // `useOn` with the pig in the way: consume, but no start.
+        let mut world = world_with_pig();
+        let who = Placer {
+            entity_id: 7,
+            uuid: 0xAB,
+            mode: GameMode::Survival,
+            yaw: 180.0,
+            pitch: 0.0,
+            eyes: Vec3::new(0.5, 64.5, 2.5),
+            feet: Vec3::new(0.5, 64.0, 2.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let mut signs = SignEditors::new();
+        let mut random = LegacyRandom::new(1);
+        let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+        let mut context = UseContext {
+            luck: 0.0,
+            fall_flying: false,
+            placer: &who,
+            signs: &mut signs,
+            random: &mut random,
+            containers: &mut hook,
+            sequences: None,
+            hotbar: None,
+        };
+        let mut held = stack("minecraft:brush", 1);
+        let outcome: UseOutcome = use_item_on(
+            &mut world,
+            &mut context,
+            Hand::Main,
+            &mut held,
+            &ItemStack::EMPTY,
+            Hit {
+                pos: POS,
+                face: Direction::South,
+                location: Vec3::new(0.5, 64.5, 1.0),
+                inside: false,
+            },
+        );
+        assert_eq!(outcome.result, InteractionResult::Consume);
+        assert!(
+            outcome.replies.is_empty(),
+            "no start behind an entity: {:?}",
+            outcome.replies
+        );
+
+        // The same ray over a facts range of 1: the sand is out of reach, no start.
+        let mut world = world_with(
+            "minecraft:suspicious_sand",
+            loot_nbt("minecraft:archaeology/desert_well", 3),
+        );
+        let mut facts = crate::world::PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 2.5));
+        facts.block_interaction_range = 1.0;
+        world.set_players(vec![facts]);
+        let mut held = stack("minecraft:brush", 1);
+        let outcome: UseOutcome = use_item_on(
+            &mut world,
+            &mut context,
+            Hand::Main,
+            &mut held,
+            &ItemStack::EMPTY,
+            Hit {
+                pos: POS,
+                face: Direction::South,
+                location: Vec3::new(0.5, 64.5, 1.0),
+                inside: false,
+            },
+        );
+        assert_eq!(outcome.result, InteractionResult::Consume);
+        assert!(
+            outcome.replies.is_empty(),
+            "no start out of range: {:?}",
+            outcome.replies
         );
     }
 }

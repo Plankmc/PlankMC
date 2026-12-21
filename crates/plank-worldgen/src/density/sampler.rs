@@ -1310,6 +1310,107 @@ impl Sampler {
         }
     }
 
+    /// Whether this sampler tree computes the end outer islands anywhere in it.
+    fn contains_end_islands(&self) -> bool {
+        match self {
+            Self::Constant(_)
+            | Self::Gradient { .. }
+            | Self::Noise { .. }
+            | Self::ShiftB(_)
+            | Self::Distance { .. }
+            | Self::Beardifier => false,
+            Self::EndIslands(_) => true,
+            Self::Abs(input)
+            | Self::Square(input)
+            | Self::Cube(input)
+            | Self::LeakyRelu(input, _)
+            | Self::Negate(input)
+            | Self::Squeeze(input)
+            | Self::ConstAdd(input, _)
+            | Self::ConstMul(input, _)
+            | Self::Clamp(input, _, _)
+            | Self::ConstMin(input, _)
+            | Self::ConstMax(input, _)
+            | Self::ConstSub(_, input)
+            | Self::ConstDiv(_, input)
+            | Self::SliceX(input, _)
+            | Self::SliceY(input, _)
+            | Self::SliceZ(input, _)
+            | Self::SliceXz(input, _, _)
+            | Self::RangeChoiceConst { input, .. }
+            | Self::Cache { input, .. }
+            | Self::Interpolated { input, .. } => input.contains_end_islands(),
+            Self::Add(left, right)
+            | Self::Sub(left, right)
+            | Self::Mul(left, right)
+            | Self::Div(left, right)
+            | Self::Min(left, right, _)
+            | Self::Max(left, right, _) => {
+                left.contains_end_islands() || right.contains_end_islands()
+            }
+            Self::ShiftedXz {
+                shift_x, shift_z, ..
+            } => shift_x.contains_end_islands() || shift_z.contains_end_islands(),
+            Self::RangeChoice {
+                input,
+                inside,
+                outside,
+                ..
+            } => {
+                input.contains_end_islands()
+                    || inside.contains_end_islands()
+                    || outside.contains_end_islands()
+            }
+            Self::LerpConstFirst { alpha, second, .. } => {
+                alpha.contains_end_islands() || second.contains_end_islands()
+            }
+            Self::LerpConstSecond { alpha, first, .. } => {
+                alpha.contains_end_islands() || first.contains_end_islands()
+            }
+            Self::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                alpha.contains_end_islands()
+                    || first.contains_end_islands()
+                    || second.contains_end_islands()
+            }
+            Self::IntervalSelect {
+                input, functions, ..
+            } => {
+                input.contains_end_islands()
+                    || functions
+                        .iter()
+                        .any(|function| function.contains_end_islands())
+            }
+            Self::SingleThreshold {
+                input,
+                below,
+                above,
+                ..
+            } => {
+                input.contains_end_islands()
+                    || below.contains_end_islands()
+                    || above.contains_end_islands()
+            }
+            Self::FindTopSurface { density, upper, .. } => {
+                density.contains_end_islands() || upper.contains_end_islands()
+            }
+            Self::Spline(spline) => spline
+                .coordinates
+                .iter()
+                .any(|coordinate| coordinate.contains_end_islands()),
+        }
+    }
+
+    /// Whether this sampler is the end islands erosion a chunk fill may sample once at
+    /// a chunk-derived column: it contains the islands function and its value does not
+    /// depend on Y ([`Sampler::independent_of_y`], so every Y of the column agrees).
+    pub(crate) fn is_end_islands_erosion(&self) -> bool {
+        self.independent_of_y() && self.contains_end_islands()
+    }
+
     /// Samples every position of `volume` into `out` (`sampleVolume`).
     #[allow(
         clippy::too_many_lines,
@@ -2821,6 +2922,48 @@ mod beardifier_tests {
                     expected.to_bits(),
                     "sample {i} differs for volume {size:?} at {min:?} step {step:?}"
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod end_islands_volume_tests {
+    use super::*;
+
+    /// The volume sample is bit for bit the point sample, at block, quart and section
+    /// steps, west/north of the origin included.
+    #[test]
+    fn end_islands_volume_matches_point_values() {
+        let sampler = Sampler::EndIslands(Arc::new(EndIslands::new(1_234_567)));
+        let cx = SamplerContext::uncached(DensityContext::EMPTY);
+        for (size, min, step) in [
+            ([17, 3, 17], [-9, -5, -9], [1, 7, 1]),
+            ([5, 2, 5], [800, 0, 800], [4, 1, 4]),
+            ([3, 4, 3], [1600, 64, 1600], [8, 4, 8]),
+            ([9, 1, 9], [-2400, 0, 2000], [1, 1, 1]),
+        ] {
+            let volume = DensityVolume::with_steps(size, min, step);
+            let mut got = vec![f32::NAN; volume.size()];
+            sampler.volume(&cx, &mut got, &volume);
+            let mut index = 0;
+            for z in 0..volume.size_z() {
+                for x in 0..volume.size_x() {
+                    for y in 0..volume.size_y() {
+                        let expected = sampler.value(
+                            &cx,
+                            volume.block_x(x),
+                            volume.block_y(y),
+                            volume.block_z(z),
+                        );
+                        assert_eq!(
+                            got[index].to_bits(),
+                            expected.to_bits(),
+                            "sample {index} differs for volume {size:?} at {min:?} step {step:?}"
+                        );
+                        index += 1;
+                    }
+                }
             }
         }
     }

@@ -102,6 +102,7 @@ use plank_game::interaction::rules::{
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
+use plank_game::loot::random::RandomSource;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
 use plank_game::menu::furnace::{self as furnace_menu, FurnaceAwards};
 use plank_game::menu::horse::{SLOT_BODY_ARMOR, SLOT_SADDLE};
@@ -421,11 +422,11 @@ fn run_lent<R>(
     viewing: Option<Viewing>,
     mount_chest: Option<&mut Vec<ItemSlot>>,
     ender: &mut EnderItems,
-    f: impl FnOnce(Option<&mut dyn Storage>) -> R,
+    f: impl FnOnce(Option<&mut dyn Storage>, &mut dyn RandomSource) -> R,
 ) -> (R, Vec<BlockPos>) {
     // A mount's chest: its slots are lent while the menu works on them.
     if let Some(chest) = mount_chest {
-        let result = f(Some(chest));
+        let result = f(Some(chest), &mut changes.context.random);
         return (result, Vec::new());
     }
     // A vehicle's own container: its slots are lent while the menu works on them.
@@ -436,7 +437,7 @@ fn run_lent<R>(
             || vec![ItemSlot::Empty; size],
             |container| container.slots(size),
         );
-        let result = f(Some(&mut slots));
+        let result = f(Some(&mut slots), &mut changes.context.random);
         if let Some(container) = container.as_mut() {
             container.set_slots(&slots);
             put_vehicle_container(changes, vehicle, container.clone());
@@ -455,7 +456,7 @@ fn run_lent<R>(
             Some(lent) => Some(lent),
             None => None,
         };
-        f(external)
+        f(external, &mut changes.context.random)
     };
     let positions = put_back(changes, entries);
     (result, positions)
@@ -617,6 +618,26 @@ pub(crate) fn with_menus<R>(
     connection: ConnectionId,
     f: impl FnOnce(&mut PlayerMenus, &mut PlayerInventory, Option<&mut dyn Storage>, bool) -> R,
 ) -> Option<R> {
+    with_menus_random(
+        state,
+        connection,
+        |menus, items, external, valid, _random| f(menus, items, external, valid),
+    )
+}
+
+/// [`with_menus`] with the level random of the running level handed to `f`: a menu click
+/// draws a bundle sound's pitch from it where vanilla draws it.
+pub(crate) fn with_menus_random<R>(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    f: impl FnOnce(
+        &mut PlayerMenus,
+        &mut PlayerInventory,
+        Option<&mut dyn Storage>,
+        bool,
+        &mut dyn RandomSource,
+    ) -> R,
+) -> Option<R> {
     let valid = still_valid(state, connection)
         && super::village::merchant::still_valid(state, connection)
         && super::recipes::crafting_table_still_valid(state, connection)
@@ -654,7 +675,7 @@ pub(crate) fn with_menus<R>(
         viewing,
         mount.map(|_| chest.as_mut()),
         &mut inv.ender,
-        |external| f(&mut inv.menus, &mut inv.items, external, valid),
+        |external, random| f(&mut inv.menus, &mut inv.items, external, valid, random),
     );
     if let Some(mount) = mount {
         put_mount_chest_in(block_changes, mount.mount, mount.columns, &chest);
@@ -891,6 +912,19 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
         menus.send_all_data(items, external, &mut out);
     });
     deliver_now(state, connection, out);
+    // `LecternBlock.openScreen`: the menu opened, now the statistic (a spectator's menu
+    // provider opens it without one).
+    if !state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator)
+    {
+        state.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::award::stat::INTERACT_WITH_LECTERN),
+            1,
+        );
+    }
 }
 
 /// `handleContainerButtonClick` for the open lectern menu `container_id` (M9b D35): a player
@@ -1201,7 +1235,40 @@ pub(crate) fn close_previous_menu(
     clippy::too_many_lines,
     reason = "openMenu's order, the block and the entity paths together"
 )]
+/// The statistic opening a container of `kind` awards (`ChestBlock.getOpenChestStat` and the
+/// other blocks' `awardStat` in their use), if any.
+fn container_open_stat(kind: ContainerKind) -> &'static str {
+    use plank_game::award::stat;
+    match kind {
+        ContainerKind::Chest | ContainerKind::CopperChest(_) => stat::OPEN_CHEST,
+        ContainerKind::TrappedChest => stat::TRIGGER_TRAPPED_CHEST,
+        ContainerKind::Barrel => stat::OPEN_BARREL,
+        ContainerKind::EnderChest => stat::OPEN_ENDERCHEST,
+        ContainerKind::ShulkerBox => stat::OPEN_SHULKER_BOX,
+        ContainerKind::Dispenser => stat::INSPECT_DISPENSER,
+        ContainerKind::Dropper => stat::INSPECT_DROPPER,
+        ContainerKind::Hopper => stat::INSPECT_HOPPER,
+        ContainerKind::Furnace => stat::INTERACT_WITH_FURNACE,
+        ContainerKind::Smoker => stat::INTERACT_WITH_SMOKER,
+        ContainerKind::BlastFurnace => stat::INTERACT_WITH_BLAST_FURNACE,
+        ContainerKind::BrewingStand => stat::INTERACT_WITH_BREWINGSTAND,
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one block per menu kind and target, in vanilla's open order"
+)]
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
+    // The statistic of a container block's use (an entity's menu, a chest boat or a
+    // minecart, awards none; a spectator opens menus without statistics, `useWithoutItem`
+    // never running for them).
+    let spectator = state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator);
+    let open_stat = (!spectator && request.target.entity().is_none())
+        .then(|| container_open_stat(request.kind));
     // M11c1 (design 3.9): opening a block of `#guarded_by_piglins` (a chest, a barrel, a
     // shulker box) angers the piglins that see the player.
     if let Some(player) = state.players.get(&connection).map(Player::entity_id) {
@@ -1379,6 +1446,9 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             menu_type: VarInt(menu_type),
             title: request.title,
         });
+    }
+    if let Some(stat) = open_stat {
+        state.award_stat(connection, plank_game::stat::StatKey::custom(stat), 1);
     }
     let mut out = MenuOutput::default();
     with_menus(state, connection, |menus, items, external, _| {
@@ -1749,7 +1819,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
                 Some(viewing),
                 None,
                 &mut inv.ender,
-                |external| {
+                |external, _random| {
                     inv.menus
                         .close(&mut inv.items, external, &menu_state, &mut out);
                 },

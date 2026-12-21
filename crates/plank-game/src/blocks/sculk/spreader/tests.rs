@@ -187,6 +187,124 @@ fn the_neighbour_shuffle_matches_java() {
 }
 
 #[test]
+fn decay_penalty_keeps_the_float_order_and_the_minimum_of_one() {
+    // Level spreader: calm radius 4, outer reach 24. Values hand-derived from the float
+    // formula (root narrowed to f32 before the radius is subtracted, squared ratio capped
+    // at 1, charge scaled and truncated, result at least 1).
+    let spreader = SculkSpreader::level();
+    let origin = p(0, 0, 0);
+    assert_eq!(decay_penalty(&spreader, p(0, 0, 0), origin, 1000), 20);
+    assert_eq!(decay_penalty(&spreader, p(4, 0, 0), origin, 1000), 1);
+    assert_eq!(decay_penalty(&spreader, p(1, 1, 0), origin, 1000), 8);
+    assert_eq!(decay_penalty(&spreader, p(10, 0, 0), origin, 100), 4);
+    assert_eq!(decay_penalty(&spreader, p(14, 0, 0), origin, 103), 12);
+    assert_eq!(decay_penalty(&spreader, p(5, 0, 0), origin, 7), 1);
+    // At and beyond the outer reach the share is capped at one: half the charge.
+    assert_eq!(decay_penalty(&spreader, p(24, 0, 0), origin, 101), 50);
+    assert_eq!(decay_penalty(&spreader, p(100, 0, 0), origin, 101), 50);
+}
+
+#[test]
+fn movement_obstruction_tests_the_two_straight_ways_of_the_unused_axis() {
+    let stone = s("stone");
+    // Adjacent: always free, even into a sturdy block.
+    let mut world = MemoryWorld::new();
+    world.put(p(1, 0, 0), stone);
+    assert!(is_movement_unobstructed(&world, p(0, 0, 0), p(1, 0, 0)));
+
+    // dx = 0: the up and south ways are tested, east is irrelevant.
+    let mut world = MemoryWorld::new();
+    world.put(p(0, 1, 0), stone);
+    world.put(p(0, 0, 1), stone);
+    assert!(!is_movement_unobstructed(&world, p(0, 0, 0), p(0, 1, 1)));
+    world.put(p(0, 0, 1), s("air"));
+    assert!(is_movement_unobstructed(&world, p(0, 0, 0), p(0, 1, 1)));
+
+    // dy = 0: the east and south ways.
+    let mut world = MemoryWorld::new();
+    world.put(p(1, 0, 0), stone);
+    world.put(p(0, 0, 1), stone);
+    assert!(!is_movement_unobstructed(&world, p(0, 0, 0), p(1, 0, 1)));
+    world.put(p(0, 0, 1), s("air"));
+    assert!(is_movement_unobstructed(&world, p(0, 0, 0), p(1, 0, 1)));
+
+    // dz = 0: the east and up ways.
+    let mut world = MemoryWorld::new();
+    world.put(p(1, 0, 0), stone);
+    world.put(p(0, 1, 0), stone);
+    assert!(!is_movement_unobstructed(&world, p(0, 0, 0), p(1, 1, 0)));
+    world.put(p(0, 1, 0), s("air"));
+    assert!(is_movement_unobstructed(&world, p(0, 0, 0), p(1, 1, 0)));
+
+    // A zero dz on a straight east step still picks the positive (south) second way:
+    // south open and north blocked passes, the reverse does not.
+    let mut world = MemoryWorld::new();
+    world.put(p(1, 0, 0), stone);
+    world.put(p(0, 0, -1), stone);
+    assert!(is_movement_unobstructed(&world, p(0, 0, 0), p(2, 0, 0)));
+    world.put(p(0, 0, 1), stone);
+    assert!(!is_movement_unobstructed(&world, p(0, 0, 0), p(2, 0, 0)));
+}
+
+#[test]
+fn valid_movement_keeps_the_last_candidate_and_stops_at_substrate_access() {
+    use crate::loot::random::RandomSource as _;
+    let spreader = SculkSpreader::level();
+    let vein_down = plank_data::blocks::block("minecraft:sculk_vein")
+        .unwrap()
+        .state_with(&[("down", "true")])
+        .unwrap();
+
+    // Without substrate access the last qualifying neighbour in shuffled order wins.
+    // Seed 0 shuffles (0,-1,-1) first and (0,-1,0) last (pinned above).
+    let mut world = MemoryWorld::new();
+    world.put(p(0, -1, -1), s("sculk"));
+    world.put(p(0, -1, 0), s("sculk"));
+    let mut random = crate::loot::random::LegacyRandom::new(0);
+    let found = valid_movement_pos(&mut world, p(0, 0, 0), &mut random, p(0, 0, 0), &spreader);
+    assert_eq!(found, Some(p(0, -1, 0)));
+    // The shuffle draws happen before the scan: exactly its draws were consumed.
+    let mut reference = crate::loot::random::LegacyRandom::new(0);
+    let _ = shuffled(&NON_CORNER_NEIGHBOURS, &mut reference);
+    assert_eq!(
+        random.next_int_bounded(1000),
+        reference.next_int_bounded(1000)
+    );
+
+    // A vein with substrate access stops the scan at once, though a later
+    // neighbour would also qualify.
+    let mut world = MemoryWorld::new();
+    world.put(p(0, -1, -1), vein_down);
+    world.put(p(0, -2, -1), s("stone"));
+    world.put(p(0, -1, 0), s("sculk"));
+    let mut random = crate::loot::random::LegacyRandom::new(0);
+    let found = valid_movement_pos(&mut world, p(0, 0, 0), &mut random, p(0, 0, 0), &spreader);
+    assert_eq!(found, Some(p(0, -1, -1)));
+
+    // Nothing qualifies: no movement.
+    let mut empty = MemoryWorld::new();
+    let mut random = crate::loot::random::LegacyRandom::new(0);
+    let found = valid_movement_pos(&mut empty, p(0, 0, 0), &mut random, p(0, 0, 0), &spreader);
+    assert_eq!(found, None);
+}
+
+#[test]
+fn a_world_generation_cursor_that_cannot_move_spends_its_charge_without_delays() {
+    // The world-generation failure return comes before the decay/spread delays are
+    // updated: both delays and the facings stay as they were.
+    let mut world = MemoryWorld::new();
+    let mut cursor = ChargeCursor::new(p(0, 0, 0), 100);
+    let spreader = SculkSpreader::world_gen();
+    let mut random = crate::loot::random::LegacyRandom::new(3);
+    cursor.update(&mut world, p(0, 0, 0), &mut random, &spreader, false);
+    assert_eq!(cursor.charge, 0);
+    assert_eq!(cursor.update_delay, 0);
+    assert_eq!(cursor.decay_delay, MAX_CURSOR_DECAY_DELAY);
+    assert_eq!(cursor.facings, None);
+    assert_eq!(cursor.pos, p(0, 0, 0));
+}
+
+#[test]
 fn the_selector_candidate_is_the_forced_vibration() {
     // The selector keeps the first candidate of a tick, and only delivers it next tick.
     let mut selector = VibrationSelector::new();

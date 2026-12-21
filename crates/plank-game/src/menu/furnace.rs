@@ -534,6 +534,7 @@ mod tests {
                 Some(&mut storage),
                 &PLAYER,
                 true,
+                &mut crate::loot::random::LegacyRandom::new(0),
                 &mut out,
             );
             out.packets

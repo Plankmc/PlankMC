@@ -101,6 +101,9 @@ pub(crate) struct Player {
     /// The movement keys of the last player-input packet (M11d SK-R: the rider input a
     /// ridden mob reads). Not saved.
     ride_input: plank_game::entity::riding::RideInput,
+    /// `boardingCooldown`: ticks left before the player may board a vehicle
+    /// without force again (60 after leaving one). Not saved.
+    boarding_cooldown: i32,
     /// The `RootVehicle` compound read from the player data at join and written back at
     /// logout (M11d SK-R3): `Attach` is the directly ridden UUID and `Entity` the root stack.
     /// Taken by the join restore.
@@ -291,6 +294,7 @@ impl Player {
             portal: None,
             vehicle: None,
             ride_input: plank_game::entity::riding::RideInput::default(),
+            boarding_cooldown: 0,
             // Read before `raw` moves into its field below.
             root_vehicle: spawn
                 .raw
@@ -480,6 +484,23 @@ impl Player {
     /// ridden mob reads them on its next travel.
     pub(crate) fn set_ride_input(&mut self, input: plank_game::entity::riding::RideInput) {
         self.ride_input = input;
+    }
+
+    /// `setShiftKeyDown` from an interact packet: the shared shift flag the
+    /// rider input and `canRide` read, written by both input packets.
+    pub(crate) fn set_ride_sneak(&mut self, sneak: bool) {
+        self.ride_input.sneak = sneak;
+    }
+
+    /// The boarding cooldown left (`Entity.boardingCooldown`).
+    pub(crate) fn boarding_cooldown(&self) -> i32 {
+        self.boarding_cooldown
+    }
+
+    /// Sets the boarding cooldown (`Entity.removePassenger` sets 60 on the
+    /// dismounted rider, players included).
+    pub(crate) fn set_boarding_cooldown(&mut self, ticks: i32) {
+        self.boarding_cooldown = ticks;
     }
 
     /// Takes the saved `RootVehicle` compound: the join restore reads it once.
@@ -871,7 +892,6 @@ impl Player {
     }
 
     /// The entity the spectator camera watches (`getCamera`); `None` is the player itself.
-    #[cfg(test)]
     pub(in crate::game) fn camera(&self) -> Option<i32> {
         self.camera
     }
@@ -1365,7 +1385,17 @@ impl Player {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             // Combat and respawn packets are dispatched by the game loop (M10).
-            S::Attack(_) | S::Interact(_) | S::SpectatorAction(_) | S::ClientCommand(_) => {
+            S::Attack(_)
+            | S::Interact(_)
+            | S::SpectatorAction(_)
+            | S::ClientCommand(_)
+            | S::PaddleBoat(_)
+            | S::ChangeDifficulty(_)
+            | S::ChangeGameMode(_)
+            | S::LockDifficulty(_)
+            | S::SeenAdvancements(_)
+            | S::PingRequest(_)
+            | S::TeleportToEntity(_) => {
                 trace!(
                     "{}: combat packet handled by the game loop",
                     self.profile.name
@@ -1392,12 +1422,15 @@ impl Player {
             | S::RecipeBookChangeSettings(_)
             | S::RecipeBookSeenRecipe(_)
             | S::SignUpdate(_)
+            | S::SetCommandBlock(_)
+            | S::SetCommandMinecart(_)
             | S::EditBook(_)
             | S::UseItem(_)
             | S::UseItemOn(_)
             | S::BlockEntityTagQuery(_)
             | S::EntityTagQuery(_)
-            | S::SetGameRule(_) => {
+            | S::SetGameRule(_)
+            | S::SetStructureBlock(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
             // Menu buttons (the lectern's, M9b D35), the crafter's slot toggles (M9 R8) and
@@ -1416,6 +1449,14 @@ impl Player {
                     "Received custom click action {} with payload {:?}",
                     action.id,
                     action.payload.as_ref()
+                );
+            }
+            // Resource pack answers are handled by the game loop (a declined required pack
+            // disconnects there, before any per-player handling).
+            S::ResourcePack(_) => {
+                trace!(
+                    "{}: resource pack answer handled by the game loop",
+                    self.profile.name
                 );
             }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
@@ -1441,15 +1482,22 @@ impl Player {
     /// `ServerGamePacketListenerImpl.tick`; chunks are sent separately by
     /// [`Player::send_chunks`] once the chunk lifecycle has run. Unconfirmed teleports are
     /// re-sent by the next move packet, not here (`updateAwaitingTeleport`).
-    pub fn tick(&mut self, now: Instant, millis: u64) {
+    pub fn tick(&mut self, now: Instant, millis: u64, runs_normally: bool) {
         if self.disconnected {
             return;
+        }
+        // The boarding cooldown counts down like an entity's (`Entity.tick`).
+        if self.boarding_cooldown > 0 {
+            self.boarding_cooldown -= 1;
         }
         // M11c2 SC: `ServerPlayer` ticks its warden spawn tracker every tick.
         self.warden_tracker.tick();
         // Vanilla ticks the chat spam counter in the packet listener's tick.
         self.chat_spam.tick();
-        if self.tick_movement() {
+        // While the game is paused (`/tick freeze`) `tick()` skips `tickPlayer`
+        // entirely: the listener tick count and the rest of the movement
+        // bookkeeping do not advance (keep-alive below still runs).
+        if runs_normally && self.tick_movement() {
             return;
         }
         self.keep_alive(now, millis);

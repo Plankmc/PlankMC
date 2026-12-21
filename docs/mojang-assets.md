@@ -9,7 +9,13 @@ Two things the server needs are Mojang's:
   configured features place;
 - the synchronized registry data (`data/minecraft/<registry>/**/*.json` for the registries
   vanilla synchronizes, plus the dimension types), which the server sends to clients that do
-  not confirm the core data pack.
+  not confirm the core data pack;
+- the context number providers and enchantment providers
+  (`data/minecraft/context_int_provider/**/*.json`,
+  `data/minecraft/context_float_provider/**/*.json`,
+  `data/minecraft/enchantment_provider/**/*.json`, plus the `data/minecraft/predicate/`
+  entries the context providers name by id), which compute fuel times, compost chances and
+  brewing fuel and enchant mob spawn equipment and raid weapons.
 
 Everything else Plank reads from the game is a fact (block states, packets, tags, loot tables,
 recipes, world generation JSON) and stays committed under `data/<version>/`.
@@ -35,9 +41,13 @@ precedent as Paper:
 The downloaded file is Mojang's bundler jar; the real server jar is nested at
 `META-INF/versions/<version>/server-<version>.jar` and is extracted once to
 `cache/mojang_<version>.server.jar`. Entries are read with a zip reader, no Java is needed.
-Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula). Like
-vanilla and Paper, Plank does not add an `eula.txt` gate of its own (it never asked for one
-before this change); the note is documentation only.
+Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula), and both
+vanilla and Paper gate the start on it: they read `eula.txt` in the server directory (writing
+it with `eula=false` when it is missing or unreadable) and stop with "You need to agree to the
+EULA in order to run the server. Go to eula.txt for more info." until the file says
+`eula=true`. Paper also accepts the `com.mojang.eula.agree` system property. Plank does the
+same (the property is read from the environment), and its check runs **before** the download:
+a start whose EULA is not accepted makes no network call and writes no jar.
 
 `plank_data::lang::install`, `plank_data::worldgen::install_structure_templates` and the
 registry installers receive the data; all are idempotent. The dense template JSON is the same
@@ -76,6 +86,14 @@ crates/plank-data/src/generated/dimension_types.rs
 crates/plank-data/src/generated/synced.rs
 crates/plank-data/src/generated/synced_26_3.rs
 crates/plank-data/src/generated/synced_26_4.rs
+data/26.3/context_providers.json
+data/26.3/enchantment_providers.json
+data/26.4/context_providers.json
+data/26.4/enchantment_providers.json
+crates/plank-data/src/generated/context_providers_26_3.rs
+crates/plank-data/src/generated/context_providers_26_4.rs
+crates/plank-data/src/generated/enchantment_providers_26_3.rs
+crates/plank-data/src/generated/enchantment_providers_26_4.rs
 ```
 
 `crates/plank-data/src/generated/worldgen.rs` and its per-version successors

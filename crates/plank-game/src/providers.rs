@@ -641,6 +641,7 @@ mod tests {
 
     #[test]
     fn every_provider_evaluates() {
+        plank_mojang::testing::install_providers().expect("official server jar");
         let providers = Providers::load().unwrap();
         assert_eq!(
             providers.int_ids().len(),
@@ -828,6 +829,7 @@ mod tests {
     }
 
     fn decode_ints(entries: &[(&str, &str)]) -> Result<Providers, DecodeError> {
+        plank_mojang::testing::install_providers().expect("official server jar");
         Providers::decode(entries, &[], current_tables().predicates)
     }
 

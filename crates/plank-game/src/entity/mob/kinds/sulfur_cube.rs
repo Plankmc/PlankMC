@@ -513,10 +513,7 @@ pub fn search_tick(target: Option<EntityRef>, cx: &mut AiCx<'_, '_>) {
     };
     let point = (
         item.base.pos,
-        item.base.pos.y
-            + f64::from(
-                crate::entity::types::info(item.base.type_id).map_or(0.2, |i| i.eye_height),
-            ),
+        item.base.pos.y + f64::from(crate::entity::mob::eye_height_of(item)),
     );
     look_at_point(cx.mob, point.0, point.1, 10.0, 10.0);
     let yaw = cx.mob.base().yaw;
@@ -829,6 +826,30 @@ pub fn prime_time(cx: &mut MobCtx<'_>, imminent: bool) -> bool {
     set_fuse(cx, fuse_time, true);
     make_sound(cx, "minecraft:entity.tnt.primed");
     true
+}
+
+/// `canExplode` of the cube `id` (`SulfurCube.canExplode`: explosion data, alive, not primed),
+/// for callers outside the mob tick that pick the first cube they may prime.
+pub fn can_explode_at(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let mut players = crate::entity::players::NoPlayers;
+    let cx = MobCtx {
+        world: &mut *world,
+        players: &mut players,
+        id,
+    };
+    can_explode(&cx)
+}
+
+/// [`prime_time`] of the cube `id` for a caller outside the mob tick (a dispenser priming the
+/// cube in front of it, `primeTime(false)`).
+pub fn prime_time_at(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let mut players = crate::entity::players::NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    prime_time(&mut cx, false)
 }
 
 /// `setFuse` (and `MAX_FUSE` when `synched`).

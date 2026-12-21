@@ -363,6 +363,7 @@ fn m11d_be_occupant_codec_round_trips() {
             entity_data: data,
             ticks_in_hive: 12,
             min_ticks_in_hive: 2400,
+            exit_tick_counter: 12,
         }],
         saved_flower_pos: Some(BlockPos::new(3, 4, 5)),
     };
@@ -447,6 +448,251 @@ fn m11d_be_a_nectar_bee_is_stored_with_the_nectar_minimum() {
     assert!(hive(&mut world, pos).stored.is_empty());
 }
 
+/// Paper's failed-release back-off (on by default): an occupant whose night release
+/// fails waits half its minimum again before the exit counter lets it try, even
+/// though its real ticks in the hive keep counting.
+#[test]
+fn failed_release_backs_off_to_half_the_minimum() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    world.context().environment.day_time = 18000;
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            return;
+        };
+        let mut data = Compound::new();
+        data.insert("id", "minecraft:bee");
+        data.insert("NoAI", true);
+        hive.stored.push(Occupant {
+            entity_data: data,
+            ticks_in_hive: 11,
+            min_ticks_in_hive: 10,
+            exit_tick_counter: 11,
+        });
+    });
+    // The night tick tries and fails (the bees stay in).
+    ticker(&mut world, pos);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        1,
+        "still inside at night"
+    );
+    // Day returns: with the back-off (exit counter reset to 10 / 2 = 5) the bee
+    // waits six more ticks before the counter passes the minimum again.
+    world.context().environment.day_time = 1000;
+    for _ in 0..6 {
+        ticker(&mut world, pos);
+    }
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        1,
+        "the back-off holds the bee inside"
+    );
+    ticker(&mut world, pos);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        0,
+        "the seventh day tick releases it"
+    );
+
+    // With the setting off (the official server's behaviour) the failed night
+    // release retries on the first day tick.
+    let mut world = MemoryWorld::new();
+    world.context().rules.cooldown_failed_beehive_releases = false;
+    let pos = BlockPos::new(0, 64, 0);
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    world.context().environment.day_time = 18000;
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            return;
+        };
+        let mut data = Compound::new();
+        data.insert("id", "minecraft:bee");
+        data.insert("NoAI", true);
+        hive.stored.push(Occupant {
+            entity_data: data,
+            ticks_in_hive: 11,
+            min_ticks_in_hive: 10,
+            exit_tick_counter: 11,
+        });
+    });
+    ticker(&mut world, pos);
+    world.context().environment.day_time = 1000;
+    ticker(&mut world, pos);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        0,
+        "without the back-off the first day tick releases it"
+    );
+}
+
+/// The anger box is the hive block's cube inflated (8, 6, 8): [pos-8, pos+9] on
+/// each axis. A player 7.7 west is inside it; a player 9.3 east is outside it.
+#[test]
+fn anger_box_is_the_block_cube_inflated() {
+    let pos = BlockPos::new(64, 64, 64);
+    let angered = |player_x: f64| -> bool {
+        let mut world = MemoryWorld::new();
+        let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+        world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+        let bee = world.add_mob("minecraft:bee", Vec3::new(64.5, 64.5, 64.5));
+        world.add_player(crate::world::PlayerFacts::standing(
+            5,
+            Vec3::new(player_x, 64.5, 64.5),
+        ));
+        crate::blocks::beehive::anger_nearby_bees(&mut world, pos);
+        let entity = world.context_ref().entities.get(bee).unwrap();
+        let EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob")
+        };
+        mob.mob.target.is_some()
+    };
+    assert!(angered(64.0 - 7.7), "7.7 west is inside [pos-8, pos+9]");
+    assert!(!angered(64.0 + 9.3), "9.3 east is outside [pos-8, pos+9]");
+}
+
+/// A baby bee that grows up inside the hive leaves as an adult: age 0 with the
+/// adult box and the baby flag cleared (`AgeableMob.setAge` crossing zero).
+#[test]
+fn a_baby_bee_grown_in_the_hive_leaves_as_an_adult() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    world.context().environment.day_time = 1000;
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            return;
+        };
+        let mut data = Compound::new();
+        data.insert("id", "minecraft:bee");
+        data.insert("Age", -1000);
+        data.insert("NoAI", true);
+        hive.stored.push(Occupant {
+            entity_data: data,
+            ticks_in_hive: 1500,
+            min_ticks_in_hive: 600,
+            exit_tick_counter: 1500,
+        });
+    });
+    ticker(&mut world, pos);
+    assert!(hive(&mut world, pos).stored.is_empty(), "the bee left");
+    let released_id = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Mob(mob)
+                if matches!(mob.species, crate::entity::mob::species::Species::Bee(_)) =>
+            {
+                Some(entity.base.id)
+            }
+            _ => None,
+        })
+        .expect("the released bee");
+    let adult_width = {
+        let fresh = world.add_mob("minecraft:bee", Vec3::new(3.5, 64.0, 0.5));
+        world.context_ref().entities.get(fresh).unwrap().base.width
+    };
+    let bee = world.context_ref().entities.get(released_id).unwrap();
+    let EntityKind::Mob(mob) = &bee.kind else {
+        panic!("not a mob")
+    };
+    assert_eq!(mob.mob.ageable.map_or(-1, |ageable| ageable.age), 0);
+    assert_eq!(
+        bee.base.width, adult_width,
+        "the adult box, not the baby box"
+    );
+    let baby_slot = crate::entity::data::index(bee.base.type_id, "DATA_BABY_ID").unwrap();
+    assert_ne!(
+        bee.base.data.get(baby_slot),
+        Some(&crate::entity::data::DataValue::Boolean(true)),
+        "the synched baby flag is cleared"
+    );
+}
+
+/// A leashed bee entering its hive drops its lead (`BeehiveBlockEntity.addOccupant`
+/// calls `dropLeash` before storing it), instead of the lead vanishing with the bee.
+#[test]
+fn a_leashed_bee_drops_its_lead_when_entering_the_hive() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let hive_state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
+    world.set_block_default(pos, hive_state, UpdateFlags::ALL);
+    let bee = world.add_mob("minecraft:bee", Vec3::new(0.5, 65.0, 0.5));
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(bee).unwrap().kind {
+        mob.mob.leash = Some(crate::entity::leash::LeashData::new(
+            crate::entity::leash::Holder::Entity(42),
+        ));
+    }
+    add_occupant(&mut world, pos, bee);
+    assert_eq!(
+        hive(&mut world, pos).stored.len(),
+        1,
+        "the bee entered the hive"
+    );
+    let leads = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            EntityKind::Item(item) => item.stack().item().name() == "minecraft:lead",
+            _ => false,
+        })
+        .count();
+    assert_eq!(leads, 1, "the lead dropped in the world");
+}
+
+/// Summons a bee carrying nectar at `bee_pos`, stores it in the hive at `pos` and returns
+/// the bee's id.
+fn store_a_nectar_bee(world: &mut MemoryWorld, pos: BlockPos, bee_pos: Vec3) -> i32 {
+    let id = world.add_mob("minecraft:bee", bee_pos);
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+        panic!("not a mob");
+    };
+    let crate::entity::mob::species::Species::Bee(data) = &mut mob.species else {
+        panic!("not a bee");
+    };
+    data.set_has_nectar(true);
+    add_occupant(world, pos, id);
+    id
+}
+
+/// The hive's honey level at `pos`.
+fn honey(world: &mut MemoryWorld, pos: BlockPos) -> i32 {
+    crate::blocks::families::state::get_int(world.state(pos), "honey_level").unwrap_or(0)
+}
+
+/// A reload between ticks keeps the occupant's counters: the same stay ends at the same
+/// tick and the honey grows once, never from the reload itself.
+#[test]
+fn m11d_be_a_reload_between_ticks_adds_no_honey() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 64, 0);
+    let nest = plank_data::blocks::block("minecraft:bee_nest")
+        .unwrap()
+        .state_with(&[("facing", "north"), ("honey_level", "0")])
+        .unwrap();
+    world.set_block_default(pos, nest, UpdateFlags::ALL);
+    world.context().environment.day_time = 6000;
+    let _ = store_a_nectar_bee(&mut world, pos, Vec3::new(0.5, 64.0, 1.5));
+    for _ in 0..100 {
+        ticker(&mut world, pos);
+    }
+    let before = hive(&mut world, pos);
+    assert_eq!(before.stored[0].ticks_in_hive, 100);
+    world.context().block_entities.unload_chunk(pos.chunk());
+    let after = hive(&mut world, pos);
+    assert_eq!(after, before, "the counters survive the reload");
+    for _ in 0..2302 {
+        ticker(&mut world, pos);
+    }
+    assert!(hive(&mut world, pos).stored.is_empty());
+    assert_eq!(honey(&mut world, pos), 1, "one delivery in all");
+}
+
 /// The `hive.digest` oracle: each case is replayed for 2400 ticks and the hash of its
 /// H/V/X/R lines must be the committed one.
 #[test]
@@ -461,6 +707,9 @@ fn m11d_be_hive_digest_matches_the_oracle() {
     let mut raining = false;
     for case in &CASES {
         let mut world = MemoryWorld::new();
+        // The oracle is the official server, where a failed release retries next
+        // tick: run it with Paper's back-off setting off, expectation unchanged.
+        world.context().rules.cooldown_failed_beehive_releases = false;
         let pos = BlockPos::new(ORIGIN.x + case.x, ORIGIN.y, ORIGIN.z + HIVE_Z);
         let state = plank_data::blocks::default_state("minecraft:beehive").unwrap();
         world.set_block_default(pos, state, ORACLE_FLAGS);
@@ -517,6 +766,7 @@ fn m11d_be_hive_digest_matches_the_oracle() {
                                 entity_data: data,
                                 ticks_in_hive: ticks,
                                 min_ticks_in_hive: min,
+                                exit_tick_counter: ticks,
                             });
                         });
                     }

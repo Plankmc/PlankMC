@@ -105,6 +105,8 @@ fn suffix(tag: &Tag) -> Option<&'static str> {
 /// The pieces of one pretty NBT value.
 struct Visitor {
     pieces: Vec<TextComponent>,
+    /// Vanilla's plain styling: every piece carries no style.
+    plain_styling: bool,
 }
 
 impl Visitor {
@@ -113,8 +115,12 @@ impl Visitor {
     }
 
     fn colored(&mut self, text: impl Into<String>, color: NamedColor) {
-        self.pieces
-            .push(TextComponent::text(text).color(TextColor::Named(color)));
+        if self.plain_styling {
+            self.plain(text);
+        } else {
+            self.pieces
+                .push(TextComponent::text(text).color(TextColor::Named(color)));
+        }
     }
 
     fn visit(&mut self, tag: &Tag, depth: usize) {
@@ -340,7 +346,15 @@ fn paper_order<'a>(entries: &[(&'a str, &'a Tag)]) -> Vec<(&'a str, &'a Tag)> {
 
 /// The pretty component of `tag` (`NbtUtils.toPrettyComponent`).
 pub fn to_pretty_component(tag: &Tag) -> TextComponent {
-    let mut visitor = Visitor { pieces: Vec::new() };
+    to_component(tag, false)
+}
+
+/// [`to_pretty_component`] with vanilla's plain (`plain: true`) or rich styling.
+pub fn to_component(tag: &Tag, plain_styling: bool) -> TextComponent {
+    let mut visitor = Visitor {
+        pieces: Vec::new(),
+        plain_styling,
+    };
     visitor.visit(tag, 0);
     TextComponent {
         extra: visitor.pieces,

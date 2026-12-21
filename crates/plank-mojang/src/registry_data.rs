@@ -6,16 +6,17 @@
 //! the entry identifiers in vanilla registry order. For every synchronized registry (the
 //! send order is hand-kept code in `plank_data::registry`) the entry JSON is read as well,
 //! with the biome entries reduced to the fields the network codec sends. The dimension
-//! types' kept fields are read from the same files. Everything else (recipes, loot, tags,
-//! world generation, ...) is another loader's concern and is not read here beyond listing
-//! its folder's entry identifiers.
+//! types' kept fields are read from the same files. The same pass reads the context
+//! number providers, the enchantment providers and the predicates the context providers
+//! name by id. Everything else (recipes, loot, tags, world generation, ...) is another
+//! loader's concern and is not read here beyond listing its folder's entry identifiers.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts
 //! the same way.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 
@@ -63,6 +64,31 @@ pub struct LoadedRegistries {
     pub synced: Vec<(String, Vec<(String, String)>)>,
     /// The dimension types' kept fields, in registry order.
     pub dimension_types: Vec<plank_data::dimension::DimensionTypeData>,
+    /// The context number providers, the predicates they name and the enchantment
+    /// providers, each `(id, minified JSON)` sorted by id.
+    pub providers: LoadedProviders,
+}
+
+/// The provider registries read from one release's server jar in the same pass as the
+/// registry data.
+#[derive(Debug)]
+pub struct LoadedProviders {
+    /// `minecraft:context_int_provider` entries.
+    pub int_providers: Vec<(String, String)>,
+    /// `minecraft:context_float_provider` entries.
+    pub float_providers: Vec<(String, String)>,
+    /// The `minecraft:predicate` entries the context providers name by id.
+    pub predicates: Vec<(String, String)>,
+    /// `minecraft:enchantment_provider` entries.
+    pub enchantment_providers: Vec<(String, String)>,
+}
+
+/// Which provider registry one jar entry belongs to.
+#[derive(Clone, Copy)]
+enum ProviderRow {
+    Int,
+    Float,
+    Enchantment,
 }
 
 impl Assets {
@@ -83,12 +109,22 @@ impl Assets {
         let mut dynamic: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut synced: HashMap<String, Vec<(String, String)>> = HashMap::new();
         let mut dimension_types: Vec<plank_data::dimension::DimensionTypeData> = Vec::new();
+        let mut int_values: Vec<(String, Value)> = Vec::new();
+        let mut float_values: Vec<(String, Value)> = Vec::new();
+        let mut enchantment_providers: Vec<(String, String)> = Vec::new();
+        let mut all_predicates: Vec<(String, String)> = Vec::new();
 
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).with_context(|| {
                 format!("reading entry {index} of {}", self.server_jar().display())
             })?;
             let name = entry.name()?.into_owned();
+            if let Some(id) = predicate_id(&name) {
+                let value = read_value(&mut entry, &name)?;
+                drop(entry);
+                all_predicates.push((id, minified(&value, &name)?));
+                continue;
+            }
             let Some((registry, id)) = classify(&name) else {
                 continue;
             };
@@ -96,52 +132,55 @@ impl Assets {
                 .entry(registry.clone())
                 .or_default()
                 .push(id.clone());
-            if !synced_set.contains(registry.as_str()) {
+            let provider_row = match registry.as_str() {
+                "minecraft:context_int_provider" => Some(ProviderRow::Int),
+                "minecraft:context_float_provider" => Some(ProviderRow::Float),
+                "minecraft:enchantment_provider" => Some(ProviderRow::Enchantment),
+                _ => None,
+            };
+            if !synced_set.contains(registry.as_str()) && provider_row.is_none() {
                 continue;
             }
-            let mut bytes = Vec::with_capacity(usize::try_from(entry.size()).unwrap_or_default());
-            entry
-                .read_to_end(&mut bytes)
-                .with_context(|| format!("reading {name}"))?;
+            let mut value = read_value(&mut entry, &name)?;
             drop(entry);
-            let mut value: Value =
-                serde_json::from_slice(&bytes).with_context(|| format!("parsing {name}"))?;
+            if let Some(row) = provider_row {
+                match row {
+                    ProviderRow::Int => int_values.push((id, value)),
+                    ProviderRow::Float => float_values.push((id, value)),
+                    ProviderRow::Enchantment => {
+                        enchantment_providers.push((id, minified(&value, &name)?));
+                    }
+                }
+                continue;
+            }
             if registry == "minecraft:worldgen/biome" {
                 retain_biome_fields(&mut value);
             }
             if registry == "minecraft:dimension_type" {
                 dimension_types.push(dimension_fields(&id, &value)?);
             }
-            let json = serde_json::to_string(&value).with_context(|| format!("writing {name}"))?;
+            let json = minified(&value, &name)?;
             synced.entry(registry).or_default().push((id, json));
         }
+        let providers = finish_providers(
+            int_values,
+            float_values,
+            enchantment_providers,
+            all_predicates,
+        )?;
 
         for entries in dynamic.values_mut() {
             entries.sort_by(|a, b| vanilla_order(&format!("{a}.json"), &format!("{b}.json")));
         }
         dimension_types.sort_by_key(|data| format!("{}.json", data.name));
 
-        let mut synced_out: Vec<(String, Vec<(String, String)>)> =
-            Vec::with_capacity(synced_names.len());
-        for name in synced_names {
-            let mut entries = synced.remove(name).with_context(|| {
-                format!("synchronized registry {name} is not in the server jar")
-            })?;
-            entries
-                .sort_by(|a, b| vanilla_order(&format!("{}.json", a.0), &format!("{}.json", b.0)));
-            ensure!(
-                dynamic
-                    .get(name)
-                    .is_some_and(|ids| ids.len() == entries.len()),
-                "{name}: the synchronized entries differ from the registry listing"
-            );
-            synced_out.push((name.to_owned(), entries));
-        }
+        let synced_out = finish_synced(synced_names, &mut synced, &dynamic)?;
 
         Ok(LoadedRegistries {
             dynamic: dynamic.into_iter().collect(),
             synced: synced_out,
             dimension_types,
+            providers,
         })
     }
 }
@@ -170,6 +209,200 @@ fn vanilla_order(a: &str, b: &str) -> Ordering {
     let (ns_a, path_a) = a.split_once(':').unwrap_or(("minecraft", a));
     let (ns_b, path_b) = b.split_once(':').unwrap_or(("minecraft", b));
     path_a.cmp(path_b).then_with(|| ns_a.cmp(ns_b))
+}
+
+/// The predicate identifier of one jar entry of the built-in data pack's `predicate`
+/// folder, or `None` for every other entry (the experimental packs under `datapacks/`
+/// included, whose paths do not start with that folder).
+fn predicate_id(entry_name: &str) -> Option<String> {
+    let rest = entry_name.strip_prefix("data/minecraft/predicate/")?;
+    let id_path = rest.strip_suffix(".json")?;
+    Some(format!("minecraft:{id_path}"))
+}
+
+/// Reads and parses the JSON of one jar entry.
+fn read_value(entry: &mut impl Read, name: &str) -> Result<Value> {
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {name}"))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("parsing {name}"))
+}
+
+/// The minified JSON of one jar entry's parsed value.
+fn minified(value: &Value, name: &str) -> Result<String> {
+    serde_json::to_string(value).with_context(|| format!("writing {name}"))
+}
+
+/// The synchronized registries in send order: `(registry, [(entry, JSON)])`.
+type SyncedEntries = Vec<(String, Vec<(String, String)>)>;
+
+/// Puts the synchronized entries in the registries' send order, each sorted in vanilla
+/// registry order, and fails loudly when a synchronized registry is not in the jar.
+fn finish_synced(
+    synced_names: Vec<&'static str>,
+    synced: &mut HashMap<String, Vec<(String, String)>>,
+    dynamic: &BTreeMap<String, Vec<String>>,
+) -> Result<SyncedEntries> {
+    let mut synced_out: SyncedEntries = Vec::with_capacity(synced_names.len());
+    for name in synced_names {
+        let mut entries = synced
+            .remove(name)
+            .with_context(|| format!("synchronized registry {name} is not in the server jar"))?;
+        entries.sort_by(|a, b| vanilla_order(&format!("{}.json", a.0), &format!("{}.json", b.0)));
+        ensure!(
+            dynamic
+                .get(name)
+                .is_some_and(|ids| ids.len() == entries.len()),
+            "{name}: the synchronized entries differ from the registry listing"
+        );
+        synced_out.push((name.to_owned(), entries));
+    }
+    Ok(synced_out)
+}
+
+/// Sorts the provider tables by id, keeps only the predicates the context providers name
+/// by id (in id order), and fails loudly when a provider registry is empty or a named
+/// predicate is not in the jar: an empty table must never look like the jar's data. The
+/// context providers are still parsed values here, so the predicate references are read
+/// from them before they are written minified.
+fn finish_providers(
+    ints: Vec<(String, Value)>,
+    floats: Vec<(String, Value)>,
+    mut enchantment_providers: Vec<(String, String)>,
+    all_predicates: Vec<(String, String)>,
+) -> Result<LoadedProviders> {
+    ensure!(
+        !ints.is_empty(),
+        "context_int_provider: no entries in the server jar"
+    );
+    ensure!(
+        !floats.is_empty(),
+        "context_float_provider: no entries in the server jar"
+    );
+    ensure!(
+        !enchantment_providers.is_empty(),
+        "enchantment_provider: no entries in the server jar"
+    );
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    for (id, value) in &ints {
+        collect_predicate_refs(value, &mut referenced)
+            .with_context(|| format!("context_int_provider {id}"))?;
+    }
+    for (id, value) in &floats {
+        collect_predicate_refs(value, &mut referenced)
+            .with_context(|| format!("context_float_provider {id}"))?;
+    }
+    let available: BTreeMap<String, String> = all_predicates.into_iter().collect();
+    let mut predicates: Vec<(String, String)> = Vec::with_capacity(referenced.len());
+    for id in &referenced {
+        let json = available
+            .get(id)
+            .with_context(|| format!("unknown predicate {id} named by a context provider"))?
+            .clone();
+        predicates.push((id.clone(), json));
+    }
+    let minify_all = |entries: Vec<(String, Value)>| -> Result<Vec<(String, String)>> {
+        let mut out: Vec<(String, String)> = Vec::with_capacity(entries.len());
+        for (id, value) in entries {
+            out.push((id.clone(), minified(&value, &id)?));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    };
+    enchantment_providers.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(LoadedProviders {
+        int_providers: minify_all(ints)?,
+        float_providers: minify_all(floats)?,
+        predicates,
+        enchantment_providers,
+    })
+}
+
+/// Collects the predicate ids one context provider names in its conditions. A string
+/// provider is a reference to another provider, not a predicate; a condition that is an
+/// inline predicate names none. An unknown provider or predicate type fails loudly, so a
+/// predicate reference hidden in a shape the walker does not know is never dropped.
+fn collect_predicate_refs(value: &Value, referenced: &mut BTreeSet<String>) -> Result<()> {
+    let object = match value {
+        Value::Number(_) | Value::String(_) => return Ok(()),
+        Value::Object(object) => object,
+        other => bail!("unexpected provider {other}"),
+    };
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .context("provider without a type")?;
+    let field = |key: &str| -> Result<&Value> {
+        object
+            .get(key)
+            .with_context(|| format!("{kind} without {key}"))
+    };
+    match kind {
+        "minecraft:constant" => Ok(()),
+        "minecraft:div" => {
+            collect_predicate_refs(field("left")?, referenced)?;
+            collect_predicate_refs(field("right")?, referenced)
+        }
+        "minecraft:conditional" => {
+            collect_condition_ref(field("condition")?, referenced)?;
+            collect_predicate_refs(field("on_true")?, referenced)?;
+            match object.get("on_false") {
+                Some(on_false) => collect_predicate_refs(on_false, referenced),
+                None => Ok(()),
+            }
+        }
+        "minecraft:number_dispatcher" => {
+            for case in field("cases")?.as_array().context("cases is not a list")? {
+                collect_condition_ref(
+                    case.get("condition").context("a case without condition")?,
+                    referenced,
+                )?;
+                collect_predicate_refs(
+                    case.get("value").context("a case without value")?,
+                    referenced,
+                )?;
+            }
+            match object.get("default") {
+                Some(default) => collect_predicate_refs(default, referenced),
+                None => Ok(()),
+            }
+        }
+        "minecraft:weighted_list" => {
+            for entry in field("distribution")?
+                .as_array()
+                .context("distribution is not a list")?
+            {
+                collect_predicate_refs(
+                    entry.get("data").context("an entry without data")?,
+                    referenced,
+                )?;
+            }
+            Ok(())
+        }
+        other => bail!("unsupported provider type {other}"),
+    }
+}
+
+/// Collects one condition's predicate id, or checks an inline predicate's type.
+fn collect_condition_ref(value: &Value, referenced: &mut BTreeSet<String>) -> Result<()> {
+    match value {
+        Value::String(id) => {
+            referenced.insert(id.clone());
+            Ok(())
+        }
+        inline => {
+            let kind = inline
+                .get("type")
+                .and_then(Value::as_str)
+                .context("predicate without a type")?;
+            ensure!(
+                kind == "minecraft:match_block",
+                "unsupported predicate type {kind}"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Keeps only the biome fields the network codec sends.
@@ -334,6 +567,186 @@ mod tests {
         assert!(dimension_fields("minecraft:bad", &serde_json::json!({})).is_err());
     }
 
+    #[test]
+    fn predicate_references_come_from_conditions_only() {
+        let mut referenced = BTreeSet::new();
+        let value = serde_json::json!({
+            "type": "minecraft:div",
+            "left": {"type": "minecraft:conditional", "condition": "t:pred",
+                     "on_true": "t:other_provider", "on_false": 2},
+            "right": {"type": "minecraft:number_dispatcher", "cases": [
+                {"condition": {"type": "minecraft:match_block", "blocks": "t:block"}, "value": 1},
+                {"condition": "t:second_pred", "value":
+                    {"type": "minecraft:weighted_list",
+                     "distribution": [{"data": {"type": "minecraft:conditional",
+                        "condition": "t:third_pred", "on_true": 3}, "weight": 1}]}}],
+             "default": 0}
+        });
+        collect_predicate_refs(&value, &mut referenced).unwrap();
+        assert_eq!(
+            referenced.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["t:pred", "t:second_pred", "t:third_pred"]
+        );
+        // A constant and a plain reference name no predicate.
+        let mut referenced = BTreeSet::new();
+        collect_predicate_refs(&serde_json::json!("t:other_provider"), &mut referenced).unwrap();
+        collect_predicate_refs(
+            &serde_json::json!({"type": "minecraft:constant", "value": 4}),
+            &mut referenced,
+        )
+        .unwrap();
+        assert!(referenced.is_empty());
+        // An unknown shape fails loudly instead of dropping a possible reference.
+        assert!(
+            collect_predicate_refs(
+                &serde_json::json!({"type": "minecraft:uniform", "min": 1, "max": 2}),
+                &mut referenced
+            )
+            .is_err()
+        );
+        assert!(
+            collect_predicate_refs(
+                &serde_json::json!({"type": "minecraft:conditional",
+                    "condition": {"type": "minecraft:match_tool"}, "on_true": 1}),
+                &mut referenced
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn predicate_entries_map_to_their_identifiers() {
+        assert_eq!(
+            predicate_id("data/minecraft/predicate/block/fast.json"),
+            Some("minecraft:block/fast".to_owned())
+        );
+        assert_eq!(
+            predicate_id("data/minecraft/predicate/block/fast.txt"),
+            None
+        );
+        // The shipped experimental packs are not the built-in pack.
+        assert_eq!(
+            predicate_id("data/minecraft/datapacks/x/data/minecraft/predicate/a.json"),
+            None
+        );
+        assert_eq!(
+            predicate_id("data/minecraft/context_int_provider/a.json"),
+            None
+        );
+    }
+
+    /// The loader reads both releases' provider tables from their jars: the counts, the
+    /// id order and spot values of every table, and the installed slots hold the same
+    /// tables the accessors serve.
+    #[test]
+    fn the_loader_reads_the_providers_from_the_jar() {
+        crate::testing::install_registries().expect("official server jars");
+        for version in plank_data::game_version::ALL {
+            let release = crate::version::game_version(version.name()).unwrap();
+            let loaded = crate::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            let providers = &loaded.providers;
+            assert_eq!(providers.int_providers.len(), 26, "{version} int providers");
+            assert_eq!(
+                providers.float_providers.len(),
+                4,
+                "{version} float providers"
+            );
+            assert_eq!(providers.predicates.len(), 1, "{version} predicates");
+            assert_eq!(
+                providers.enchantment_providers.len(),
+                7,
+                "{version} enchantment providers"
+            );
+            for table in [
+                &providers.int_providers,
+                &providers.float_providers,
+                &providers.predicates,
+                &providers.enchantment_providers,
+            ] {
+                assert!(
+                    table.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} providers sorted by id"
+                );
+            }
+
+            assert_eq!(
+                providers.int_providers.first().map(|(id, _)| id.as_str()),
+                Some("minecraft:brewing/uses_default")
+            );
+            assert_eq!(
+                provider_entry(&providers.int_providers, "minecraft:brewing/uses_default"),
+                Some("20")
+            );
+            assert_eq!(
+                provider_entry(
+                    &providers.float_providers,
+                    "minecraft:brewing/speed_default"
+                ),
+                Some("1.0")
+            );
+            let coal =
+                provider_entry(&providers.int_providers, "minecraft:cooking/time_coal").unwrap();
+            assert!(coal.contains(r#""type":"minecraft:div""#) && coal.contains(r#""left":1600"#));
+            assert_eq!(
+                provider_entry(&providers.predicates, "minecraft:block/fast_cooking"),
+                Some(
+                    r#"{"type":"minecraft:match_block","blocks":["minecraft:smoker","minecraft:blast_furnace"]}"#
+                )
+            );
+            assert_eq!(
+                provider_entry(
+                    &providers.enchantment_providers,
+                    "minecraft:raid/vindicator"
+                ),
+                Some(
+                    r#"{"type":"minecraft:single","enchantment":"minecraft:sharpness","level":1}"#
+                )
+            );
+            assert_eq!(
+                providers
+                    .enchantment_providers
+                    .first()
+                    .map(|(id, _)| id.as_str()),
+                Some("minecraft:enderman_loot_drop")
+            );
+            let installed = plank_data::providers::installed_context_providers(version)
+                .expect("context providers installed");
+            assert_eq!(
+                owned(installed.int_providers),
+                loaded.providers.int_providers
+            );
+            assert_eq!(
+                owned(installed.float_providers),
+                loaded.providers.float_providers
+            );
+            assert_eq!(owned(installed.predicates), loaded.providers.predicates);
+            assert_eq!(
+                owned(
+                    plank_data::enchantment_providers::installed_enchantment_providers(version)
+                        .expect("enchantment providers installed")
+                ),
+                loaded.providers.enchantment_providers
+            );
+        }
+    }
+
+    fn provider_entry<'a>(table: &'a [(String, String)], id: &str) -> Option<&'a str> {
+        table
+            .iter()
+            .find(|(entry, _)| entry == id)
+            .map(|(_, json)| json.as_str())
+    }
+
+    fn owned(table: &[(&str, &str)]) -> Vec<(String, String)> {
+        table
+            .iter()
+            .map(|(id, json)| ((*id).to_owned(), (*json).to_owned()))
+            .collect()
+    }
+
     /// The loader reads both releases from their jars: every dynamic registry's listing
     /// (counts and spot order), every synchronized registry in send order with its entry
     /// count, the canonical dimension fields, and the computed translations of the
@@ -468,6 +881,29 @@ mod tests {
         assert!(nether.fast_lava && nether.water_evaporates);
         let overworld = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
         assert!(overworld.has_skylight && !overworld.fast_lava);
+        for version in plank_data::game_version::ALL {
+            let tables = plank_data::providers::tables(version);
+            assert_eq!(tables.int_providers.len(), 26, "{version}");
+            assert_eq!(tables.float_providers.len(), 4, "{version}");
+            assert_eq!(tables.predicates.len(), 1, "{version}");
+            assert_eq!(
+                plank_data::enchantment_providers::providers(version).len(),
+                7,
+                "{version}"
+            );
+        }
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert_eq!(
+                plank_data::providers::int_provider("minecraft:brewing/uses_default"),
+                Some("20")
+            );
+            assert_eq!(
+                plank_data::enchantment_providers::provider("minecraft:raid/vindicator"),
+                Some(
+                    r#"{"type":"minecraft:single","enchantment":"minecraft:sharpness","level":1}"#
+                )
+            );
+        });
     }
 
     fn assert_computed_translations() {
@@ -485,6 +921,22 @@ mod tests {
         let sounds = plank_data::translation::registry("minecraft:block_sound_set").unwrap();
         assert_eq!(sounds.only_26_4.len(), 138);
         assert!(sounds.only_26_3.is_empty());
+    }
+
+    /// The providers are read through the same cached jar as the registry data, in the
+    /// same pass: without a verified jar installing from an empty cache fails with the
+    /// expected SHA-1 and jar path, never with empty provider tables.
+    #[test]
+    fn installing_providers_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
     }
 
     #[test]

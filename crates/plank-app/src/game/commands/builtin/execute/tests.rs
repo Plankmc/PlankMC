@@ -13,6 +13,7 @@ use plank_ports::{
     ChunkGenerator, FlatSettings, JoinRequest, LevelData, LevelId, PlayerLoadResult, SpawnPoint,
     StoredGenerator, StoredPlayer, WorldInfo,
 };
+use plank_protocol::packets::play;
 use plank_protocol::packets::play::command::{CommandNodeKind, Commands};
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, Vec3};
 use plank_world::Chunk;
@@ -1160,6 +1161,613 @@ fn if_score_reads_missing_scores_like_vanilla() {
     assert!(answer.contains("Test passed"), "{answer}");
     let answer = levels.rcon("execute if score Alex points matches 10..");
     assert!(answer.contains("Test failed"), "{answer}");
+    let answer = levels.rcon("execute unless score Nobody points matches 0..");
+    assert!(answer.contains("Test passed"), "{answer}");
+    let answer = levels.rcon("execute if score Alex points = Nobody points");
+    assert!(answer.contains("Test failed"), "{answer}");
+    // A failed forked condition never reaches the terminal command, so a store around it
+    // does not fire at all (the score keeps its old value).
+    levels.rcon(
+        "execute store success score Alex points if score Alex points matches 10.. run setblock 27 64 27 minecraft:stone",
+    );
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .map(|score| score.value),
+        Some(5)
+    );
+    // A bare failing condition stored as a result writes the failure's 0.
+    levels.rcon(
+        "execute store result score Alex points run execute if score Alex points matches 10..",
+    );
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .map(|score| score.value),
+        Some(0)
+    );
+}
+
+#[test]
+fn score_holders_include_entities_fake_players_and_tracked_wildcard() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("summon minecraft:armor_stand 0 -60 0");
+    let stand_uuid = levels
+        .state
+        .command_entities()
+        .into_iter()
+        .find(|entity| entity.type_id.as_str() == "minecraft:armor_stand")
+        .map(|entity| entity.uuid.to_string())
+        .expect("the armor stand");
+    // A selector over a non-player entity holds scores under its UUID string.
+    levels.rcon("scoreboard players set @e[type=minecraft:armor_stand] points 7");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .map(|score| score.value),
+        Some(7)
+    );
+    // `@s` after `execute as @e` is the entity, not empty.
+    levels.rcon("execute as @e[type=minecraft:armor_stand] run scoreboard players set @s points 9");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .map(|score| score.value),
+        Some(9)
+    );
+    // A UUID written as a plain name finds the entity again.
+    levels.rcon(&format!("scoreboard players add {stand_uuid} points 1"));
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .map(|score| score.value),
+        Some(10)
+    );
+    levels.rcon("scoreboard players set #counter points 3");
+    // `*` is every tracked holder (players, entities and fake players alike).
+    levels.rcon("scoreboard players set Alex points 4");
+    levels.rcon("scoreboard players reset *");
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &stand_uuid)
+            .is_none(),
+        "the tracked stand was reset by *"
+    );
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .is_none(),
+        "the tracked player was reset by *"
+    );
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "#counter")
+            .is_none(),
+        "the tracked fake player was reset by *"
+    );
+    // Team join as an entity, through the source entity.
+    levels.rcon("team add red");
+    levels.rcon("execute as @e[type=minecraft:armor_stand] run team join red");
+    assert!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .team("red")
+            .is_some_and(|team| team.players.contains(&stand_uuid)),
+        "the stand joined by its UUID"
+    );
+    // The console has no entity: joining without members fails like vanilla.
+    let answer = levels.rcon("team join red");
+    assert!(
+        answer.contains("entity") || answer.contains("Entity"),
+        "console team join refused: {answer}"
+    );
+}
+
+#[test]
+fn store_score_wildcard_snapshots_the_tracked_holders() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("scoreboard players set #counter points 1");
+    levels.rcon("scoreboard players set #gone points 5");
+    // Bravo is online but tracked nowhere, so `*` must not write to him.
+    levels.rcon("execute store result score * points run scoreboard players reset #gone");
+    let board = &levels.state.scoreboard.board;
+    assert_eq!(
+        board.score("points", "#gone").map(|score| score.value),
+        Some(1),
+        "the snapshot included #gone, so the store recreated it after the reset"
+    );
+    assert_eq!(
+        board.score("points", "#counter").map(|score| score.value),
+        Some(1)
+    );
+    assert!(
+        board.score("points", "Bravo").is_none(),
+        "an untracked online player is not a wildcard holder"
+    );
+}
+
+#[test]
+fn scoreboard_and_bossbar_commands_return_their_values() {
+    let mut levels = levels();
+    let score = |levels: &Levels, holder: &str| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", holder)
+            .map(|score| score.value)
+    };
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("bossbar add test:bar Test");
+    levels.rcon("scoreboard players set Alex points 5");
+    levels.rcon("scoreboard players set Bravo points 3");
+    // `get` returns the score, and a missing score is an error (success 0 through a store).
+    levels.rcon("execute store result score #ret points run scoreboard players get Alex points");
+    assert_eq!(score(&levels, "#ret"), Some(5));
+    levels.rcon("scoreboard players set #ok points 5");
+    levels.rcon("execute store success score #ok points run scoreboard players get Nobody points");
+    assert_eq!(score(&levels, "#ok"), Some(0));
+    // `set` returns the value once per holder; `add` the sum of the new scores.
+    levels.rcon("execute store result score #ret points run scoreboard players set @a points 7");
+    assert_eq!(score(&levels, "#ret"), Some(14));
+    levels.rcon("execute store result score #ret points run scoreboard players add Alex points 3");
+    assert_eq!(score(&levels, "#ret"), Some(10));
+    levels
+        .rcon("execute store result score #ret points run scoreboard players remove Alex points 4");
+    assert_eq!(score(&levels, "#ret"), Some(6));
+    // `operation` returns the sum of the new target scores.
+    levels.rcon("scoreboard players set Bravo points 9");
+    levels.rcon(
+        "execute store result score #ret points run scoreboard players operation Alex points = Bravo points",
+    );
+    assert_eq!(score(&levels, "#ret"), Some(9));
+    // Boss bars: get returns the queried number, set value|max the new value.
+    levels.rcon("bossbar set test:bar value 42");
+    levels.rcon("execute store result score #ret points run bossbar get test:bar value");
+    assert_eq!(score(&levels, "#ret"), Some(42));
+    levels.rcon("execute store result score #ret points run bossbar get test:bar max");
+    assert_eq!(score(&levels, "#ret"), Some(100));
+    levels.rcon("execute store result score #ret points run bossbar get test:bar visible");
+    assert_eq!(score(&levels, "#ret"), Some(1));
+    levels.rcon("execute store result score #ret points run bossbar get test:bar players");
+    assert_eq!(score(&levels, "#ret"), Some(0));
+    levels.rcon("execute store result score #ret points run bossbar set test:bar value 9");
+    assert_eq!(score(&levels, "#ret"), Some(9));
+    levels.rcon("execute store result score #ret points run bossbar set test:bar max 33");
+    assert_eq!(score(&levels, "#ret"), Some(33));
+    levels.rcon("execute store result score #ret points run bossbar set test:bar players Alex");
+    assert_eq!(score(&levels, "#ret"), Some(1));
+}
+
+#[test]
+fn scoreboard_players_feedback_matches_vanilla_arguments() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("scoreboard players set Alex points 5");
+    // `set` single: objective (formatted), holder, value — in that order.
+    let answer = levels.rcon("scoreboard players set Alex points 7");
+    let objective_at = answer.find("[points]").expect(&answer);
+    let holder_at = answer.find("Alex").expect(&answer);
+    let value_at = answer.rfind('7').expect(&answer);
+    assert!(
+        objective_at < holder_at && holder_at < value_at,
+        "set feedback order: {answer}"
+    );
+    // `reset` specific names the objective too.
+    let answer = levels.rcon("scoreboard players reset Alex points");
+    assert!(answer.contains("[points]"), "reset feedback: {answer}");
+    assert!(answer.contains("Alex"), "reset feedback: {answer}");
+    // `add` single shows the change, the formatted objective, the holder and the new score.
+    levels.rcon("scoreboard players set Alex points 7");
+    let answer = levels.rcon("scoreboard players add Alex points 3");
+    let objective_at = answer.find("[points]").expect(&answer);
+    let holder_at = answer.find("Alex").expect(&answer);
+    assert!(objective_at < holder_at, "add feedback order: {answer}");
+    assert!(answer.contains("10"), "add feedback total: {answer}");
+}
+
+#[test]
+fn trigger_adds_one_and_enable_unlocks_the_score() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add menu trigger");
+    levels.rcon("scoreboard objectives add points dummy");
+    let menu_score = |levels: &Levels| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("menu", "Alex")
+            .map(|score| score.value)
+    };
+    // Unprimed: no score and no unlock, so the trigger refuses.
+    levels.rcon("execute as Alex run trigger menu");
+    assert_eq!(menu_score(&levels), None);
+    // Enabling creates the (unlocked) score the trigger then consumes.
+    levels.rcon("scoreboard players enable Alex menu");
+    assert_eq!(menu_score(&levels), Some(0));
+    // The simple trigger adds 1 (and its result is the new score).
+    levels.rcon("execute store result score #ret points run execute as Alex run trigger menu");
+    assert_eq!(menu_score(&levels), Some(1));
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "#ret")
+            .map(|score| score.value),
+        Some(1)
+    );
+    // Locked again: a second trigger refuses and changes nothing.
+    levels.rcon("execute as Alex run trigger menu");
+    assert_eq!(menu_score(&levels), Some(1));
+    // `add` adds, `set` sets.
+    levels.rcon("scoreboard players enable Alex menu");
+    levels.rcon("execute as Alex run trigger menu add 4");
+    assert_eq!(menu_score(&levels), Some(5));
+    levels.rcon("scoreboard players enable Alex menu");
+    levels.rcon("execute as Alex run trigger menu set 42");
+    assert_eq!(menu_score(&levels), Some(42));
+    // Enabling an already-enabled trigger contributes nothing: the second enable of the
+    // pair reports nobody newly enabled (the store success is 0).
+    levels.rcon("scoreboard players enable Alex menu");
+    levels.rcon("execute store success score #ok points run scoreboard players enable Alex menu");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "#ok")
+            .map(|score| score.value),
+        Some(0)
+    );
+}
+
+#[test]
+fn builtin_criteria_update_and_read_only_objectives_refuse_writes() {
+    let mut levels = levels();
+    // Both players finish loading, so hurts apply (the join load window refuses them).
+    for connection in [1, 2] {
+        levels.state.handle(
+            Inbound::Packet {
+                connection,
+                packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+            },
+            Instant::now(),
+        );
+    }
+    levels.pump();
+    let score = |levels: &Levels, objective: &str, holder: &str| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score(objective, holder)
+            .map(|score| score.value)
+    };
+    for command in [
+        "scoreboard objectives add deaths deathCount",
+        "scoreboard objectives add kills totalKillCount",
+        "scoreboard objectives add pk playerKillCount",
+        "scoreboard objectives add hp health",
+        "scoreboard objectives add lvl level",
+        "scoreboard objectives add redkills teamkill.red",
+    ] {
+        levels.rcon(command);
+    }
+    // The per-tick criteria follow the player: full health at first sight, then the hurt.
+    levels.state.tick(Instant::now());
+    assert_eq!(score(&levels, "hp", "Alex"), Some(20));
+    levels.rcon("xp add Alex 5 levels");
+    levels.state.tick(Instant::now());
+    assert_eq!(score(&levels, "lvl", "Alex"), Some(5));
+    // A read-only objective refuses player writes and keeps its value.
+    let answer = levels.rcon("scoreboard players set Alex hp 3");
+    assert!(answer.contains("read-only"), "readonly answer: {answer}");
+    assert_eq!(score(&levels, "hp", "Alex"), Some(20));
+    // A death counts for the victim; the killer's kill counts (total, player and team) follow.
+    levels.rcon("team add red");
+    levels.rcon("team modify red color red");
+    levels.rcon("team join red Alex");
+    let answer = levels.rcon("damage Alex 9999 minecraft:generic by Bravo");
+    levels.state.tick(Instant::now());
+    levels.pump();
+    assert_eq!(
+        score(&levels, "deaths", "Alex"),
+        Some(1),
+        "damage answer: {answer}"
+    );
+    assert_eq!(score(&levels, "kills", "Bravo"), Some(1));
+    assert_eq!(score(&levels, "pk", "Bravo"), Some(1));
+    assert_eq!(score(&levels, "redkills", "Bravo"), Some(1));
+}
+
+#[test]
+fn execute_in_scales_the_position_by_the_dimension_scale() {
+    let mut levels = levels();
+    // Into the nether the source position divides by 8 (overworld scale 1.0, nether 8.0):
+    // a relative setblock lands at 72/8, not at 72.
+    levels.rcon(
+        "execute positioned 72 64 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::NETHER, BlockPos::new(9, 64, 9)),
+        stone()
+    );
+    assert_ne!(
+        levels.block_in(LevelId::NETHER, BlockPos::new(72, 64, 72)),
+        stone()
+    );
+    // Back out it multiplies by 8 again (`positioned` centres integral x/z on the block,
+    // so 9.5 * 8 lands in block 76).
+    levels.rcon(
+        "execute in minecraft:the_nether positioned 9 64 9 in minecraft:overworld run setblock ~ ~ ~ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(76, 64, 76)),
+        stone()
+    );
+}
+
+#[test]
+fn anchored_eyes_and_local_coordinates_use_the_entity_eye_height() {
+    let mut levels = levels();
+    // The console has no entity: anchored eyes are the feet (the spawn corner), not +1.62.
+    levels.rcon("execute anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, -60, 0)),
+        stone()
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, -59, 0)),
+        stone()
+    );
+    // An armor stand's eyes are higher than a player's 1.62: from y=64.3 they reach block
+    // 66, where a player's eyes (65.92) would stay in block 65.
+    levels.rcon("summon minecraft:armor_stand 0 64.3 0");
+    levels.rcon(
+        "execute as @e[type=minecraft:armor_stand] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, 66, 0)),
+        stone(),
+        "the stand's eye height (not 1.62) placed the block"
+    );
+}
+
+/// Anchored eyes use the pose/baby/scaled eye height (`getEyeHeight`), not the type's
+/// base eye height: a baby zombie's eyes (0.775) from y=64.3 reach block 65 where the
+/// adult's (1.74) reach 66, and a pig scaled ×3 (eye 2.295) reaches 66 where the plain
+/// pig's (0.765) reaches 65.
+#[test]
+fn anchored_eyes_use_baby_and_scaled_eye_heights() {
+    let mut levels = levels();
+    levels.rcon("summon minecraft:zombie 0 64.3 0 {IsBaby:1b,Tags:[\"baby\"]}");
+    levels.rcon("execute as @e[tag=baby] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, 65, 0)),
+        stone(),
+        "the baby zombie's eyes (64.3 + 0.775) placed the block in 65"
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(0, 66, 0)),
+        stone(),
+        "the adult zombie eye height (1.74) would have reached 66"
+    );
+    levels.rcon(
+        "summon minecraft:pig 4 64.3 0 {attributes:[{id:\"minecraft:scale\",base:3.0}],Tags:[\"scaled\"]}",
+    );
+    levels.rcon("execute as @e[tag=scaled] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(4, 66, 0)),
+        stone(),
+        "the scaled pig's eyes (64.3 + 2.295) placed the block in 66"
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(4, 65, 0)),
+        stone(),
+        "the unscaled pig eye height (0.765) would have stayed in 65"
+    );
+    // An adult zombie at the same spot still reaches 66 (the baby box is what differs).
+    levels.rcon("summon minecraft:zombie 8 64.3 0 {Tags:[\"adult\"]}");
+    levels.rcon("execute as @e[tag=adult] at @s anchored eyes run setblock ^ ^ ^ minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(8, 66, 0)),
+        stone(),
+        "the adult zombie's eyes (64.3 + 1.74) placed the block in 66"
+    );
+}
+
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::too_many_lines,
+    reason = "the UUID words are the four signed chunks of the value; one linear script"
+)]
+fn execute_on_relations_cover_every_entity_kind() {
+    let mut levels = levels();
+    levels.rcon("gamerule spawn_mobs false");
+    levels.rcon("kill @e[type=!minecraft:player]");
+    levels.state.tick(Instant::now());
+    levels.pump();
+    for connection in [1, 2] {
+        levels.state.handle(
+            Inbound::Packet {
+                connection,
+                packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+            },
+            Instant::now(),
+        );
+    }
+    levels.pump();
+    levels.rcon("scoreboard objectives add points dummy");
+    let alex_uuid = levels.state.players[&1].uuid();
+    let words = |uuid: uuid::Uuid| {
+        let value = uuid.as_u128();
+        format!(
+            "[I;{},{},{},{}]",
+            (value >> 96) as i32,
+            (value >> 64) as i32,
+            (value >> 32) as i32,
+            value as i32
+        )
+    };
+    let alex_score = |levels: &Levels| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .map(|score| score.value)
+    };
+    // Owner: a tamed wolf's owner is Alex; the pig (not ownable) has none even with the tag.
+    levels.rcon(&format!(
+        "summon minecraft:wolf 0 -60 0 {{Owner:{}}}",
+        words(alex_uuid)
+    ));
+    levels.rcon(&format!(
+        "summon minecraft:pig 1 -60 0 {{Owner:{}}}",
+        words(alex_uuid)
+    ));
+    levels
+        .rcon("execute as @e[type=minecraft:wolf] on owner run scoreboard players set @s points 3");
+    assert_eq!(alex_score(&levels), Some(3), "the wolf's owner ran the set");
+    levels
+        .rcon("execute as @e[type=minecraft:pig] on owner run scoreboard players set @s points 9");
+    assert_eq!(alex_score(&levels), Some(3), "a pig has no owner relation");
+    // The camel family (the abstract horse base's `Owner`) and the vex (its own
+    // `owner`) are ownable too: their summon tags name Alex.
+    for (kind, key, value) in [
+        ("minecraft:camel", "Owner", 11),
+        ("minecraft:camel_husk", "Owner", 12),
+        ("minecraft:vex", "owner", 13),
+    ] {
+        levels.rcon(&format!(
+            "summon {kind} 5 -60 0 {{{key}:{}}}",
+            words(alex_uuid)
+        ));
+        levels.rcon(&format!(
+            "execute as @e[type={kind}] on owner run scoreboard players set @s points {value}"
+        ));
+        assert_eq!(
+            alex_score(&levels),
+            Some(value),
+            "the {kind}'s owner ran the set"
+        );
+    }
+    // Origin: a projectile's shooter.
+    levels.rcon(&format!(
+        "summon minecraft:arrow 2 -60 0 {{Owner:{}}}",
+        words(alex_uuid)
+    ));
+    levels.rcon(
+        "execute as @e[type=minecraft:arrow] on origin run scoreboard players set @s points 4",
+    );
+    assert_eq!(
+        alex_score(&levels),
+        Some(4),
+        "the arrow's origin ran the set"
+    );
+    // Attacker: the zombie Alex just hurt; then from Alex's side, the zombie that hurt him.
+    levels.rcon("summon minecraft:zombie 3 -60 0");
+    let zombie_uuid = levels
+        .state
+        .command_entities()
+        .into_iter()
+        .find(|entity| {
+            entity.type_id.as_str() == "minecraft:zombie"
+                && entity.level == LevelId::OVERWORLD
+                && (entity.pos.x - 3.5).abs() < 0.01
+        })
+        .map(|entity| entity.uuid.to_string())
+        .expect("the summoned zombie");
+    levels.rcon(&format!("damage {zombie_uuid} 1 minecraft:generic by Alex"));
+    levels.rcon(&format!(
+        "execute as {zombie_uuid} on attacker run scoreboard players set @s points 5"
+    ));
+    assert_eq!(
+        alex_score(&levels),
+        Some(5),
+        "the zombie's attacker ran the set"
+    );
+    levels.rcon(&format!("damage Alex 1 minecraft:generic by {zombie_uuid}"));
+    levels.rcon("execute as Alex on attacker run scoreboard players set @s points 6");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &zombie_uuid)
+            .map(|score| score.value),
+        Some(6),
+        "the player's attacker (the zombie) ran the set"
+    );
+    // Vehicle from the player's side: Alex rides the zombie.
+    levels.rcon(&format!("ride Alex mount {zombie_uuid}"));
+    levels.rcon("execute as Alex on vehicle run scoreboard players set @s points 8");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", &zombie_uuid)
+            .map(|score| score.value),
+        Some(8),
+        "the player's vehicle ran the set"
+    );
+}
+
+#[test]
+fn data_get_counts_typed_arrays_and_bossbar_players_list_names() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    let modify_answer = levels.rcon("data merge storage test:x {a:[I;1,2,3],b:[L;4,5],c:[B;6]}");
+    for (path, expected) in [("a", 3), ("b", 2), ("c", 1)] {
+        levels.rcon(&format!(
+            "execute store result score #ret points run data get storage test:x {path}"
+        ));
+        assert_eq!(
+            levels
+                .state
+                .scoreboard
+                .board
+                .score("points", "#ret")
+                .map(|score| score.value),
+            Some(expected),
+            "data get {path} (merge: {modify_answer:?})"
+        );
+    }
+    levels.rcon("bossbar add test:bar Test");
+    levels.rcon("bossbar set test:bar players Alex");
+    let answer = levels.rcon("bossbar get test:bar players");
+    assert!(answer.contains("Alex"), "bossbar players list: {answer}");
 }
 
 #[test]

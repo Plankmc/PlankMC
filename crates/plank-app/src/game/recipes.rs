@@ -28,7 +28,6 @@
 //!   (`containers::with_menus`).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -269,8 +268,13 @@ fn display_entry(entry: &DisplayEntry) -> RecipeDisplayEntry {
 
 /// Every display in its wire form, by display id.
 fn wire_entries() -> &'static [RecipeDisplayEntry] {
-    static ENTRIES: OnceLock<Vec<RecipeDisplayEntry>> = OnceLock::new();
-    ENTRIES.get_or_init(|| manager().displays().iter().map(display_entry).collect())
+    // One slot per served version: a process may host both versions (tests), and the entry
+    // list is built from version-selected recipe data.
+    static ENTRIES: plank_data::game_data::PerVersion<Vec<RecipeDisplayEntry>> =
+        plank_data::game_data::PerVersion::new();
+    ENTRIES
+        .get_or_init(|| manager().displays().iter().map(display_entry).collect())
+        .as_slice()
 }
 
 /// The wire form of display `id`.
@@ -278,9 +282,12 @@ fn wire_entry(id: u32) -> Option<&'static RecipeDisplayEntry> {
     wire_entries().get(id as usize)
 }
 
-/// The `update_recipes` packet, encoded once.
+/// The `update_recipes` packet, encoded once per served version.
 pub(crate) fn update_recipes_packet() -> &'static Bytes {
-    static PACKET: OnceLock<Bytes> = OnceLock::new();
+    // One slot per served version: the packet is built from version-selected recipe data,
+    // and a single cache would send the first version's packet to the other one.
+    static PACKET: plank_data::game_data::PerVersion<Bytes> =
+        plank_data::game_data::PerVersion::new();
     PACKET.get_or_init(|| {
         let m = manager();
         let packet = UpdateRecipes {
@@ -384,7 +391,7 @@ pub(crate) fn send_initial_book(player: &mut Player) {
 /// `ServerPlayer.awardRecipes`: the unknown, non-special recipes become known and
 /// highlighted, and one `recipe_book_add` lists their displays (notification when the recipe
 /// shows one). Returns the number of display entries sent.
-pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
+pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx], announce: bool) -> usize {
     let m = manager();
     let added = player.recipes().ctx.lock().book.add(m, recipes);
     let count = send_added(player, &added);
@@ -393,7 +400,7 @@ pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
             super::advancements::trigger(
                 player,
                 None,
-                true,
+                announce,
                 super::advancements::TriggerEvent::RecipeUnlocked(recipe),
             );
         }
@@ -443,19 +450,20 @@ pub(crate) fn take(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
 /// (the click handler calls this right after a click; the tick catches whatever is left): one
 /// packet for all of them, like vanilla's `awardRecipes` of one take's list (a crafting result
 /// awards its recipe, a furnace result every recipe of `RecipesUsed`, M9b D26).
-pub(crate) fn flush_crafted(player: &mut Player) {
+pub(crate) fn flush_crafted(player: &mut Player) -> Vec<(plank_game::stat::StatKey, i32)> {
     let pending = player.recipes().ctx.lock().book.take_pending();
     let crafted = player.recipes().ctx.lock().book.take_pending_results();
     send_added(player, &pending);
+    let mut awards = Vec::new();
     for stack in crafted {
         if !stack.is_empty() {
-            player.stats_mut().award(
+            awards.push((
                 plank_game::stat::StatKey::new(
                     plank_game::stat::StatKind::Crafted,
                     stack.item().name(),
                 ),
                 stack.count(),
-            );
+            ));
         }
     }
     let m = manager();
@@ -485,6 +493,7 @@ pub(crate) fn flush_crafted(player: &mut Player) {
             );
         }
     }
+    awards
 }
 
 // =============================================================================================
@@ -564,20 +573,31 @@ pub(crate) fn tick(state: &mut ServerState) {
         if !crafting_table_still_valid(state, connection) {
             close_table(state, connection);
         }
-        let Some(player) = state.players.get_mut(&connection) else {
-            continue;
+        let awards = {
+            let Some(player) = state.players.get_mut(&connection) else {
+                continue;
+            };
+            let table_open = open_table(player).is_some();
+            let recipes = player.recipes_mut();
+            recipes.spam = (recipes.spam - 1).max(0);
+            recipes.ctx.lock().limited_crafting = limited;
+            recipes.ctx.lock().map_scales.clone_from(&map_scales);
+            if !table_open {
+                recipes.table = None;
+            }
+            let awards = flush_crafted(player);
+            inventory_changed(player, announce);
+            super::advancements::trigger(
+                player,
+                None,
+                true,
+                super::advancements::TriggerEvent::Tick,
+            );
+            awards
         };
-        let table_open = open_table(player).is_some();
-        let recipes = player.recipes_mut();
-        recipes.spam = (recipes.spam - 1).max(0);
-        recipes.ctx.lock().limited_crafting = limited;
-        recipes.ctx.lock().map_scales.clone_from(&map_scales);
-        if !table_open {
-            recipes.table = None;
+        for (key, amount) in awards {
+            state.award_stat(connection, key, amount);
         }
-        flush_crafted(player);
-        inventory_changed(player, announce);
-        super::advancements::trigger(player, None, true, super::advancements::TriggerEvent::Tick);
     }
 }
 
@@ -655,6 +675,21 @@ pub(crate) fn open_crafting_table(
     }
     player.recipes_mut().table = Some((id, pos));
     deliver_now(state, connection, out);
+    // `CraftingTableBlock.useWithoutItem`: the statistic after the menu; a spectator's menu
+    // provider opens the table without one.
+    if !state
+        .players
+        .get(&connection)
+        .is_some_and(Player::is_spectator)
+    {
+        state.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(
+                plank_game::award::stat::INTERACT_WITH_CRAFTING_TABLE,
+            ),
+            1,
+        );
+    }
 }
 
 /// Server-side close of an invalid crafting table (`closeContainer`).

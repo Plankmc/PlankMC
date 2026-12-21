@@ -24,6 +24,8 @@
 #![allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
 
 use anyhow::Result;
+use plank_protocol::packets::play::{ClientTickEnd, MovePlayerPos};
+use plank_types::ChunkPos;
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup};
 
@@ -194,6 +196,89 @@ fn anvil_mob_hits() {
                 l.contains("damage_event E5 falling_stalactite")
             })?;
             lab.window("falling damage", from, Style::QUIET, &line);
+            Ok(())
+        })
+    });
+}
+
+/// A mace smash's area push reaches a mob bystander: Alpha falls onto the victim cow
+/// with a mace; the second cow two blocks south is thrown back (its saved motion
+/// shows it), as a player bystander would be.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mace_mob_push() {
+    differential("mace_mob_push", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&["give Alpha minecraft:mace 1", "tp Alpha 13.5 -54 6.5 0 0"])
+                .await?;
+            let victim = lab
+                .summon(
+                    "victim",
+                    "cow",
+                    [13.5, -60.0, 6.5],
+                    "{NoAI:1b,PersistenceRequired:1b,Silent:1b}",
+                )
+                .await?;
+            lab.summon(
+                "bystander",
+                "cow",
+                [13.5, -60.0, 8.5],
+                "{NoAI:1b,PersistenceRequired:1b,Silent:1b}",
+            )
+            .await?;
+            lab.steps("settle", 3).await?;
+            let from = lab.s.records().len();
+            // Fall in one-block steps (never on the ground), then smash the victim.
+            for y in [-55.0, -56.0, -57.0, -58.0] {
+                let session = lab.s.session(ALPHA)?;
+                session
+                    .send(&MovePlayerPos {
+                        x: 13.5,
+                        y,
+                        z: 6.5,
+                        flags: 0,
+                    })
+                    .await?;
+                session.send(&ClientTickEnd).await?;
+                lab.s.run_ticks("fall", 1).await?;
+            }
+            lab.attack("smash the victim", &victim).await?;
+            lab.steps("pushed", 2).await?;
+            // The victim took the smash; the bystander's saved motion shows the push.
+            lab.require_lines(from, "the victim is smashed", |l| {
+                l.contains("damage_event") && l.contains(&victim) && l.contains("mace_smash")
+            })?;
+            lab.window("mace smash", from, Style::QUIET, &line);
+            let saved = lab.s.saved_entity_list(&[ChunkPos::new(0, 0)]).await?;
+            let mut pushed = false;
+            for entity in &saved {
+                if entity.string("id") != Some("minecraft:cow") {
+                    continue;
+                }
+                let pos_z =
+                    entity
+                        .list("Pos")
+                        .and_then(|pos| pos.get(2))
+                        .and_then(|tag| match tag {
+                            plank_nbt::Tag::Double(value) => Some(*value),
+                            _ => None,
+                        });
+                let motion_z = entity
+                    .list("Motion")
+                    .and_then(|motion| motion.get(2))
+                    .and_then(|tag| match tag {
+                        plank_nbt::Tag::Double(value) => Some(*value),
+                        _ => None,
+                    });
+                if pos_z.is_some_and(|z| z > 8.0)
+                    && motion_z.is_some_and(|motion| motion.abs() > 0.3)
+                {
+                    pushed = true;
+                }
+            }
+            lab.out.push(format!("bystander pushed: {pushed}"));
             Ok(())
         })
     });

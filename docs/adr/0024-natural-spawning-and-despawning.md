@@ -61,9 +61,11 @@ current and before random block ticks:
 ### Per-player caps and the nearby-player buckets (design D2, D3)
 
 Paper's per-player caps are on, so the global category cap is not a second gate (its arithmetic
-survives as a diagnostic). `NearbyPlayers` is rebuilt from the live, non-spectator players at the
-start of each spawn phase and maps every chunk of the 17 by 17 square around a player to the
-sorted indices of the players that own it. Each player has eight category counts and eight
+survives as a diagnostic). `NearbyPlayers` is rebuilt at the start of each spawn phase from every
+player entity in the level (spectators and dead bodies included, as Paper's nearby-player map
+adds them) and maps every chunk of the square around a player at its tick view distance
+(`min(simulation distance, view distance)` chunks; 21 by 21 at the defaults) to the sorted
+indices of the players that own it. Each player has eight category counts and eight
 backoff counters. A chunk's allowance for a category is the smallest remaining capacity
 (`limit - count - backoff`, floor 0) over its owners, or 0 when nobody owns it. The limits are
 Paper's defaults per player: monster 70, creature 10, ambient 15, axolotls 5, underground water
@@ -71,9 +73,15 @@ creatures 5, water creatures 5, water ambient 20.
 
 A successful spawn adds one to the counts of every owner of the candidate's chunk at once. A
 cancelled or aborted pre-spawn adds one to their backoff, and backoff decays by one at the next
-rebuild. Entity counts come from the one store pass of `SpawnState::build` and then from the
+rebuild. That backoff is Paper's own per-player mob count backoff (its cancelling-pre-spawn
+improvement): a cancelled or aborted `PreCreatureSpawnEvent` charges every tick-view owner of
+the candidate chunk once, the charge counts exactly like a mob in `getMobCountNear`, and it
+bleeds off one per tick — so a plugin cancelling every spawn throttles natural spawning for
+that player instead of letting it retry at full rate. Entity counts come from the one store pass of `SpawnState::build` and then from the
 running increments, never from a scan per candidate; players are looked up through the buckets.
-Persistent mobs do not count toward a cap.
+Persistent mobs do not count toward a cap, and neither do mobs Paper does not count for spawning
+(spawner, split, converted, patrol, raid, portal and bred spawns, and mobs requiring custom
+persistence): only natural and chunk-generation spawns count, by their stored spawn reason.
 
 ### The pack loop and its oracle (design D4, D5)
 

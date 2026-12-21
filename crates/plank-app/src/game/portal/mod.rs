@@ -39,7 +39,10 @@
 //! moves within its level like a command teleport; into another level it is copied the way
 //! vanilla's `restoreFrom` does (its saved form read back into a new record with a new id,
 //! keeping its portal cooldown and process), removed from the old level as `CHANGED_DIMENSION`
-//! and added to the new one. Ender pearls cross every portal (M12 Q3); leaving the end
+//! and added to the new one. Its passengers cross with it (tracking review 4): each one
+//! arrives at its offset against the vehicle and rides the new vehicle again, a player
+//! passenger through an `asPassenger` level change that keeps the riding link, and a
+//! passenger never starts a journey of its own. Ender pearls cross every portal (M12 Q3); leaving the end
 //! through its portal needs a player owner that saw the credits (`ThrownEnderpearl.canTeleport`),
 //! and a pearl that travelled gets a portal ticket on its arrival block
 //! (`ThrownEnderpearl.teleport`). Its owner is looked up in every level
@@ -71,12 +74,40 @@ use plank_world::HeightmapKind;
 use tracing::error;
 
 use super::ServerState;
-use super::player::{AfterTransition, LevelTransition, Player};
+use super::player::{AfterTransition, LevelChange, LevelTransition, Player};
 
 /// The portal journeys waiting for their destination; see the module documentation.
 #[derive(Debug, Default)]
 pub(crate) struct Journeys {
     pending: Vec<Journey>,
+}
+
+/// A passenger snapshot taken before its vehicle leaves the level (tracking review 4):
+/// where it stood against the vehicle and how it looked, for its own arrival.
+#[derive(Debug, Clone, Copy)]
+enum PassengerCap {
+    /// A stored passenger record of the source level.
+    Stored {
+        /// Its record id in the source level.
+        id: i32,
+        /// Its position against the vehicle's.
+        offset: Vec3,
+        /// Its yaw and pitch.
+        yaw: f32,
+        pitch: f32,
+    },
+    /// A player passenger of the source level.
+    Player {
+        /// Its connection.
+        connection: ConnectionId,
+        /// Its entity id.
+        entity_id: i32,
+        /// Its position against the vehicle's.
+        offset: Vec3,
+        /// Its yaw and pitch.
+        yaw: f32,
+        pitch: f32,
+    },
 }
 
 /// Who travels.
@@ -230,7 +261,9 @@ impl ServerState {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        let can_use = !player.is_dead();
+        // `canUsePortal(false)`: a passenger does not travel on its own; its vehicle carries
+        // it (tracking review 4).
+        let can_use = !player.is_dead() && player.vehicle().is_none();
         let invulnerable = player.is_invulnerable();
         let changing_level = player.is_changing_level();
         let (cooldown, process) = player.portal_state();
@@ -943,7 +976,70 @@ impl ServerState {
             });
             return;
         }
-        let copy = self
+        self.move_entity_cross(from, id, arrival);
+    }
+
+    /// The cross-dimension half of [`Self::move_entity`]: the entity and, before it, every
+    /// passenger it carries (vanilla's `teleportCrossDimension` teleports each passenger
+    /// with an `asPassenger` transition and mounts it on the new vehicle again; a
+    /// passenger's own passengers ride along the same way). Returns the entity's id in the
+    /// destination level.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one vanilla cross-dimension teleport, kept in its order"
+    )]
+    fn move_entity_cross(&mut self, from: LevelId, id: i32, arrival: Arrival) -> Option<i32> {
+        let change = Placement {
+            pos: arrival.pos,
+            motion: Vec3::ZERO,
+            yaw: arrival.yaw,
+            pitch: arrival.pitch,
+        };
+        // Capture the passengers before the removal below dismounts them.
+        let captured = self
+            .in_level(from, false, |state| {
+                let store = &state.block_changes.context.entities;
+                let entity = store.get(id)?;
+                let base_pos = entity.base.pos;
+                let mut passengers = Vec::new();
+                for pid in &entity.base.passenger_ids {
+                    let pid = *pid;
+                    if let Some(connection) = state
+                        .connection_of(pid)
+                        .filter(|c| state.player_level(*c) == Some(from))
+                        && let Some(player) = state.players.get(&connection)
+                    {
+                        let pos = player.pos();
+                        passengers.push(PassengerCap::Player {
+                            connection,
+                            entity_id: pid,
+                            offset: Vec3::new(
+                                pos.x - base_pos.x,
+                                pos.y - base_pos.y,
+                                pos.z - base_pos.z,
+                            ),
+                            yaw: player.yaw(),
+                            pitch: player.pitch(),
+                        });
+                    } else if let Some(passenger) = store.get(pid) {
+                        let pos = passenger.base.pos;
+                        passengers.push(PassengerCap::Stored {
+                            id: pid,
+                            offset: Vec3::new(
+                                pos.x - base_pos.x,
+                                pos.y - base_pos.y,
+                                pos.z - base_pos.z,
+                            ),
+                            yaw: passenger.base.yaw,
+                            pitch: passenger.base.pitch,
+                        });
+                    }
+                }
+                Some((passengers, entity.base.yaw, entity.base.pitch))
+            })
+            .flatten()?;
+        let (passengers, old_yaw, old_pitch) = captured;
+        let copied = self
             .in_level(from, false, |state| {
                 let mut view = state.level_blocks();
                 let removed = remove_entity(&mut view, id, RemovalReason::ChangedDimension)?;
@@ -961,26 +1057,139 @@ impl ServerState {
                 place_base(&mut copy.base, placed);
                 copy.base.portal_cooldown = removed.base.portal_cooldown;
                 copy.base.portal = removed.base.portal;
-                Some(copy)
+                // The passengers travel as their own arrivals and ride again below; the
+                // decoded copy carries neither the old links nor its own vehicle.
+                copy.base.vehicle = None;
+                copy.base.passenger_ids.clear();
+                Some((copy, placed.pos))
             })
-            .flatten();
-        let Some(mut copy) = copy else {
-            return;
-        };
+            .flatten()?;
+        let (mut copy, placed_pos) = copied;
         let pearl = is_type(copy.base.type_id, "minecraft:ender_pearl");
-        self.in_level(arrival.level, false, |state| {
+        let new_id = self.in_level(arrival.level, false, |state| {
             let mut view = state.level_blocks();
-            let id = view.context().entity_ids.next();
-            copy.base.id = id;
+            let new_id = view.context().entity_ids.next();
+            copy.base.id = new_id;
             add_fresh_entity(&mut view, *copy);
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
             if pearl {
-                state.pearl_arrival_ticket(id);
+                state.pearl_arrival_ticket(new_id);
             }
             state.refresh_store_records();
-        });
+            Some(new_id)
+        })??;
+        // `calculatePassengerTransition`: the passenger's offset against the vehicle's old
+        // place, masked by the relative axes, and its angles turned by the vehicle's turn
+        // unless the rotation itself is relative.
+        let pass_arrival = |offset: Vec3, yaw: f32, pitch: f32| {
+            let rel = arrival.relatives;
+            Arrival {
+                level: arrival.level,
+                pos: Vec3::new(
+                    if rel & relative::X != 0 {
+                        placed_pos.x
+                    } else {
+                        placed_pos.x + offset.x
+                    },
+                    if rel & relative::Y != 0 {
+                        placed_pos.y
+                    } else {
+                        placed_pos.y + offset.y
+                    },
+                    if rel & relative::Z != 0 {
+                        placed_pos.z
+                    } else {
+                        placed_pos.z + offset.z
+                    },
+                ),
+                yaw: arrival.yaw
+                    + if rel & relative::Y_ROT != 0 {
+                        0.0
+                    } else {
+                        yaw - old_yaw
+                    },
+                pitch: arrival.pitch
+                    + if rel & relative::X_ROT != 0 {
+                        0.0
+                    } else {
+                        pitch - old_pitch
+                    },
+                relatives: arrival.relatives,
+                missing_respawn_block: false,
+                after: AfterTransition::Nothing,
+            }
+        };
+        for passenger in passengers {
+            match passenger {
+                PassengerCap::Stored {
+                    id: pid,
+                    offset,
+                    yaw,
+                    pitch,
+                } => {
+                    let Some(new_passenger) =
+                        self.move_entity_cross(from, pid, pass_arrival(offset, yaw, pitch))
+                    else {
+                        continue;
+                    };
+                    self.in_level(arrival.level, false, |state| {
+                        let store = &mut state.block_changes.context.entities;
+                        if let Some(record) = store.get_mut(new_passenger) {
+                            record.base.vehicle = Some(new_id);
+                        }
+                        if let Some(vehicle) = store.get_mut(new_id)
+                            && !vehicle.base.passenger_ids.contains(&new_passenger)
+                        {
+                            vehicle.base.passenger_ids.push(new_passenger);
+                        }
+                    });
+                }
+                PassengerCap::Player {
+                    connection,
+                    entity_id,
+                    offset,
+                    yaw,
+                    pitch,
+                } => {
+                    let target = pass_arrival(offset, yaw, pitch);
+                    let mut transition =
+                        LevelTransition::new(target.level, target.pos, target.yaw, target.pitch)
+                            .with_relatives(target.relatives);
+                    transition.as_passenger = true;
+                    if self.change_level(connection, transition) != LevelChange::Moved {
+                        continue;
+                    }
+                    if let Some(player) = self.players.get_mut(&connection) {
+                        player.set_vehicle(Some(new_id));
+                    }
+                    self.in_level(arrival.level, false, |state| {
+                        // `addPassenger`'s order: a player goes first unless the first
+                        // passenger already is one.
+                        let first_is_player = state
+                            .block_changes
+                            .context
+                            .entities
+                            .get(new_id)
+                            .and_then(|vehicle| vehicle.base.passenger_ids.first().copied())
+                            .is_some_and(|first| {
+                                state.players.values().any(|p| p.entity_id() == first)
+                            });
+                        if let Some(vehicle) = state.block_changes.context.entities.get_mut(new_id)
+                            && !vehicle.base.passenger_ids.contains(&entity_id)
+                        {
+                            if vehicle.base.passenger_ids.is_empty() || first_is_player {
+                                vehicle.base.passenger_ids.push(entity_id);
+                            } else {
+                                vehicle.base.passenger_ids.insert(0, entity_id);
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        Some(new_id)
     }
 
     /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the

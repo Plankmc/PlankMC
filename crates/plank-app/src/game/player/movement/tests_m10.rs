@@ -1261,3 +1261,520 @@ fn known_movement_resets_on_a_client_tick_without_a_move() {
     rig.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
     assert_eq!(rig.player().vitals().known_movement, Vec3::ZERO);
 }
+
+// =============================================================================================
+// Movement-2 package: vehicle ticks, Paper's vehicle allowance, riding, border, grace
+// =============================================================================================
+
+/// A saddled `NoAI` horse at the spawn with the player mounted as its controller.
+fn mount_horse(rig: &mut Rig) -> i32 {
+    let nbt = plank_nbt::Compound::new().with("NoAI", true);
+    let horse = rig
+        .state
+        .summon_entity("minecraft:horse", rig.spawn, Some(&nbt))
+        .unwrap();
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut rig
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .kind
+    {
+        mob.mob.equipment.set(
+            plank_items::components::equippable::EquipmentSlot::Saddle,
+            plank_items::ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:saddle").unwrap(),
+                1,
+            ),
+        );
+    }
+    let player = rig.player().entity_id();
+    rig.state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(player);
+    rig.player().set_vehicle(Some(horse));
+    horse
+}
+
+/// The position of the stored entity `id`.
+fn entity_pos(rig: &Rig, id: i32) -> Vec3 {
+    rig.state
+        .block_changes
+        .context
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .pos
+}
+
+/// Sends one `move_vehicle` packet to `at`.
+fn send_vehicle(rig: &mut Rig, at: Vec3, on_ground: bool) {
+    rig.send(play::Serverbound::MoveVehicle(play::MoveVehicle {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+        yaw: 0.0,
+        pitch: 0.0,
+        on_ground,
+    }));
+}
+
+/// The number of vehicle correction packets (`move_vehicle`) sent to the client.
+fn vehicle_corrections(rig: &Rig) -> usize {
+    rig.decoded::<plank_protocol::packets::play::entity::MoveVehicle>()
+        .len()
+}
+
+/// #1: `tickPlayer` resets the vehicle's first/last-good positions every tick, so a ride of
+/// more than about 10 blocks is never "moved too quickly" from where it started.
+#[test]
+fn a_long_vehicle_ride_is_never_corrected() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    for step in 1..=35 {
+        send_vehicle(
+            &mut rig,
+            Vec3::new(start.x + f64::from(step), start.y, start.z),
+            true,
+        );
+        rig.tick();
+    }
+    assert_eq!(
+        vehicle_corrections(&rig),
+        0,
+        "no correction on a 35-block ride"
+    );
+    let end = entity_pos(&rig, horse);
+    assert!(
+        (end.x - (start.x + 35.0)).abs() < 1e-9,
+        "the horse rode to {end:?}"
+    );
+    assert!(rig.online());
+}
+
+/// #2: Paper's vehicle speed limit is `max(100, (multiplier * packets * speed)^2)` with
+/// `speed = walk_speed * 10 * 2`: bunched packets in one tick (an ice boat after a hiccup)
+/// and a single fast packet inside 400 squared blocks are accepted.
+#[test]
+fn bunched_vehicle_packets_use_papers_allowance() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    // Three packets in one tick, 3.5 blocks each (10.5 from the tick start).
+    for step in 1..=3 {
+        send_vehicle(
+            &mut rig,
+            Vec3::new(start.x + 3.5 * f64::from(step), start.y, start.z),
+            true,
+        );
+    }
+    assert_eq!(vehicle_corrections(&rig), 0, "bunched packets accepted");
+    let at = entity_pos(&rig, horse);
+    assert!(
+        (at.x - (start.x + 10.5)).abs() < 1e-9,
+        "the horse moved to {at:?}"
+    );
+    // One packet of 15 blocks in a fresh tick: 225 < 400 with the doubled speed.
+    rig.tick();
+    send_vehicle(&mut rig, Vec3::new(start.x + 25.5, start.y, start.z), true);
+    assert_eq!(vehicle_corrections(&rig), 0, "one fast packet accepted");
+    // 21 blocks in one packet exceeds (10 * 1 * 2)^2 = 400 and is corrected.
+    rig.tick();
+    send_vehicle(&mut rig, Vec3::new(start.x + 46.5, start.y, start.z), true);
+    assert_eq!(vehicle_corrections(&rig), 1, "too fast corrected");
+}
+
+/// #3: a controlled vehicle that floats (vertical delta at least -0.03125, not resting on
+/// anything) is kicked after `getMaximumFlyingTicks(vehicle)` ticks, as `tickPlayer` does.
+#[test]
+fn a_floating_vehicle_kicks_after_the_maximum_ticks() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    send_vehicle(&mut rig, Vec3::new(start.x, start.y + 2.0, start.z), false);
+    rig.ticks(80);
+    assert!(rig.online(), "80 floating vehicle ticks are allowed");
+    rig.tick();
+    assert!(rig.kicked_for_flying(), "the floating vehicle is kicked");
+}
+
+/// #4: a Riptide spin (`isAutoSpinAttack`) never counts as floating.
+#[test]
+fn a_riptide_spin_is_not_floating() {
+    let mut rig = Rig::new();
+    rig.tick();
+    rig.player().living.spin_attack_ticks = 20;
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(
+        !rig.player().movement.client_is_floating,
+        "the spin clears it"
+    );
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(!rig.player().movement.client_is_floating);
+    rig.ticks(100);
+    assert!(rig.online(), "a spinning player is never kicked for flying");
+}
+
+/// #5: the player's collision view uses the level's real world border; a move through it is
+/// stopped by the border replay and rejected, even a small crossing the replay tolerates.
+#[test]
+fn player_moves_respect_the_world_border() {
+    let mut rig = Rig::new();
+    rig.state.world.chunks.world_border.set_size(20.0);
+    let place = |rig: &mut Rig, x: f64| {
+        let at = Vec3::new(x, rig.spawn.y, rig.spawn.z);
+        rig.player().pos = at;
+        rig.player().movement.first_good = at;
+        rig.player().movement.last_good = at;
+        at
+    };
+    // A long move through the border: the replay stops at it, teleported back to the start.
+    let start = place(&mut rig, 8.0);
+    rig.move_to(
+        Vec3::new(12.0, rig.spawn.y, rig.spawn.z),
+        play::move_flags::ON_GROUND,
+    );
+    assert_eq!(rig.positions().len(), 2, "corrected at the border");
+    assert_eq!(rig.pos(), start);
+    // Confirm the teleport, then a short crossing the replay tolerates laterally is still
+    // refused by the border's new-collision check.
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: start.x,
+            y: start.y,
+            z: start.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    rig.tick();
+    let start = place(&mut rig, 9.0);
+    rig.move_to(
+        Vec3::new(9.9, rig.spawn.y, rig.spawn.z),
+        play::move_flags::ON_GROUND,
+    );
+    assert_eq!(rig.positions().len(), 3, "the short crossing is corrected");
+    assert_eq!(rig.pos(), start);
+}
+
+/// #7: a move the replay cannot reproduce is refused even when the box it started from
+/// already overlapped a block (Paper removed the old-box escape for players and vehicles).
+#[test]
+fn moved_wrongly_is_not_forgiven_by_an_overlapping_start() {
+    let mut rig = Rig::new();
+    // A stone block overlapping the standing box's head.
+    let head = BlockPos::new(
+        rig.spawn.x.floor() as i32,
+        rig.spawn.y.floor() as i32 + 1,
+        rig.spawn.z.floor() as i32,
+    );
+    rig.set_block(head, "minecraft:stone");
+    // A cobweb's stuck multiplier makes the replay fall short: moved wrongly.
+    rig.state.players_server_travel();
+    rig.player().movement.vitals.body.stuck_speed = Vec3::new(0.25, 0.05, 0.25);
+    let target = rig.offset(0.4, 0.0, 0.0);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 2, "teleported back");
+    assert_eq!(rig.pos(), rig.spawn);
+}
+
+/// #8: a vehicle move that stays overlapped with the same block it already touched is not
+/// refused for clipping; only a collision with something new counts.
+#[test]
+fn a_vehicle_grazing_the_same_block_is_not_corrected() {
+    let mut rig = Rig::new();
+    let horse = mount_horse(&mut rig);
+    let start = entity_pos(&rig, horse);
+    // A wall column the horse's box already overlaps by a graze on its +x face.
+    let wall_x = (start.x + 0.65).floor() as i32;
+    for y in [start.y.floor() as i32, start.y.floor() as i32 + 1] {
+        rig.set_block(
+            BlockPos::new(wall_x, y, start.z.floor() as i32),
+            "minecraft:stone",
+        );
+    }
+    // Move away by half the graze: the new box still overlaps the wall it already touched.
+    let face = f64::from(wall_x);
+    let graze = (start.x + 0.7) - face;
+    assert!(graze > 0.01 && graze < 0.7, "graze {graze}");
+    let target = Vec3::new(start.x + graze / 2.0, start.y, start.z);
+    send_vehicle(&mut rig, target, true);
+    assert_eq!(
+        vehicle_corrections(&rig),
+        0,
+        "no correction for the same block"
+    );
+    let end = entity_pos(&rig, horse);
+    assert!(
+        (end.x - target.x).abs() < 1e-9,
+        "the horse moved to {end:?}, target {target:?}"
+    );
+}
+
+/// #9: during the post-impulse grace (wind charge, mace smash) a move the replay cannot
+/// match exactly is accepted instead of "moved wrongly".
+#[test]
+fn post_impulse_grace_allows_a_moved_wrongly_move() {
+    let mut rig = Rig::new();
+    let spawn = rig.spawn;
+    rig.player()
+        .living
+        .impulse
+        .set(spawn, plank_game::living::impulse::IMPACT_GRACE);
+    rig.state.players_server_travel();
+    rig.player().movement.vitals.body.stuck_speed = Vec3::new(0.25, 0.05, 0.25);
+    let target = rig.offset(0.4, 0.0, 0.0);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(
+        rig.positions().len(),
+        1,
+        "no teleport back during the grace"
+    );
+    assert_eq!(rig.pos(), target);
+}
+
+/// #12: position packets sent while riding only snap the rotation; the rider follows the
+/// vehicle and no move, fall check or statistic runs for them.
+#[test]
+fn position_packets_while_riding_only_snap_the_rotation() {
+    let mut rig = Rig::new();
+    let _horse = mount_horse(&mut rig);
+    let at = rig.pos();
+    rig.send(play::Serverbound::MovePlayerPosRot(
+        play::MovePlayerPosRot {
+            x: at.x + 5.0,
+            y: at.y + 5.0,
+            z: at.z,
+            yaw: 30.0,
+            pitch: 10.0,
+            flags: 0,
+        },
+    ));
+    rig.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    assert_eq!(rig.pos(), at, "the rider does not move by its own packet");
+    let player = &rig.state.players[&1];
+    assert_eq!(
+        (player.yaw() % 360.0, player.pitch()),
+        (30.0, 10.0),
+        "the rotation snapped"
+    );
+    assert_eq!(rig.positions().len(), 1, "no correction");
+}
+
+/// #13: gliding cannot start while riding (`canGlide` requires not a passenger).
+#[test]
+fn fall_flying_cannot_start_while_riding() {
+    let mut rig = Rig::new();
+    rig.ticks(2);
+    let entity_id = rig.state.players[&1].entity_id();
+    let elytra = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:elytra").unwrap(),
+        1,
+    );
+    rig.player().inventory_mut().items.set(
+        plank_game::inventory::player::SLOT_CHEST,
+        plank_items::ItemSlot::from_stack(elytra),
+    );
+    rig.player().on_ground = false;
+    let _horse = mount_horse(&mut rig);
+    rig.send(play::Serverbound::PlayerCommand(play::PlayerCommand {
+        entity_id: VarInt(entity_id),
+        action: VarInt(play::player_command_action::START_FALL_FLYING),
+        data: VarInt(0),
+    }));
+    assert!(
+        !rig.state.players[&1].is_fall_flying(),
+        "a passenger cannot start gliding"
+    );
+}
+
+/// While the game is frozen (`/tick freeze`), `tickPlayer` does not run at all, so the
+/// listener tick count does not advance: the support-block resend's 200-tick throttle
+/// (and every other tick-counted rule) is measured in unfrozen ticks.
+#[test]
+fn frozen_ticks_do_not_advance_the_movement_counter() {
+    let mut rig = Rig::new();
+    rig.state.tick_rate.set_frozen(true);
+    let before = rig.player().movement.tick_count;
+    rig.ticks(10);
+    assert_eq!(
+        rig.player().movement.tick_count,
+        before,
+        "tickPlayer does not run while paused"
+    );
+    rig.state.tick_rate.set_frozen(false);
+    rig.tick();
+    assert_eq!(rig.player().movement.tick_count, before + 1);
+}
+
+/// The teleport confirmation echo is validated not on the ground (official), so it
+/// never triggers the support-block resend, even mid-air past the 200-tick throttle.
+#[test]
+fn teleport_echo_does_not_resend_support_blocks() {
+    let mut rig = Rig::new();
+    let at = rig.offset(0.0, 5.0, 0.0);
+    rig.player().on_ground = true;
+    rig.player().teleport_to(at, 0.0, 0.0);
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.ticks(3);
+    rig.player().movement.tick_count = 250;
+    let before = rig
+        .decoded::<plank_protocol::packets::play::BlockUpdate>()
+        .len();
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    let after = rig
+        .decoded::<plank_protocol::packets::play::BlockUpdate>()
+        .len();
+    assert_eq!(after, before, "no support resend from the teleport echo");
+    assert_eq!(rig.pos(), at);
+}
+
+/// Vanilla's `onGround` is one field: the server travel's landing sets it (and a
+/// fall clears it), so ground contact effects see the travel's state between
+/// packets, not only the last packet's flag.
+#[test]
+fn travel_landing_sets_the_ground_state() {
+    let mut rig = Rig::new();
+    let at = rig.spawn;
+    rig.player().on_ground = false;
+    rig.player().teleport_to(at, 0.0, 0.0);
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    assert!(
+        !rig.player().on_ground(),
+        "the echo validates not on the ground"
+    );
+    assert!(
+        !rig.player().movement_facts(at).on_ground,
+        "no ground contact before the travel lands"
+    );
+    rig.tick();
+    assert!(
+        rig.player().movement_facts(at).on_ground,
+        "the travel landing puts the player back on the ground"
+    );
+}
+
+/// A hurt's knockback reads the server ground state (the travel's landing), not
+/// the client flag the teleport echo left false: on the floor the vertical
+/// motion becomes `min(0.4, y / 2 + strength)` (vanilla's `LivingEntity.knockback`,
+/// whose `onGround` is the entity's one field).
+#[test]
+fn knockback_after_a_teleport_echo_uses_the_travel_ground_state() {
+    let mut rig = Rig::new();
+    assert!(
+        !rig.player().on_ground(),
+        "the echo left the client flag false"
+    );
+    assert!(
+        rig.player().facts_on_ground(),
+        "the server travel landed the player"
+    );
+    rig.player().movement.vitals.body.motion = Vec3::ZERO;
+    let (sx, sy, sz) = (rig.spawn.x - 1.0, rig.spawn.y, rig.spawn.z);
+    rig.state.console_command(&format!(
+        "damage Alex 1 minecraft:mob_attack at {sx} {sy} {sz}"
+    ));
+    let motion = rig.player().movement.vitals.body.motion;
+    assert_eq!(
+        rig.player().living.health,
+        19.0,
+        "the hurt went through: {motion:?}"
+    );
+    assert_eq!(motion.y, 0.4, "on-ground knockback vertical: {motion:?}");
+}
+
+/// After a teleport echo (validated not on the ground), standing on magma hurts
+/// promptly and then on the vanilla 10-tick hurt cadence (cooldown gate `> 10`).
+#[test]
+fn magma_contact_after_a_teleport_echo() {
+    let mut rig = Rig::new();
+    let feet = BlockPos::new(
+        rig.spawn.x.floor() as i32,
+        rig.spawn.y.floor() as i32 - 1,
+        rig.spawn.z.floor() as i32,
+    );
+    rig.set_block(feet, "minecraft:magma_block");
+    let spawn = rig.spawn;
+    rig.player().teleport_to(spawn, 0.0, 0.0);
+    let id = rig.positions().last().unwrap().teleport_id.0;
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(id),
+            x: rig.spawn.x,
+            y: rig.spawn.y,
+            z: rig.spawn.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    let mut hurts = Vec::new();
+    let mut health = rig.player().living().health;
+    for tick in 1..=35 {
+        rig.tick();
+        let now = rig.player().living().health;
+        if now < health {
+            hurts.push(tick);
+            health = now;
+        }
+    }
+    assert!(
+        hurts.len() >= 2 && hurts[0] <= 3 && hurts[1] - hurts[0] <= 11,
+        "magma hurts at {hurts:?}"
+    );
+}
+
+/// #14: sprinting on the ground inside a climbable block charges no sprint exhaustion
+/// (`checkMovementStatistics` has its climbable branch before the ground branch).
+#[test]
+fn sprinting_on_a_climbable_charges_no_exhaustion() {
+    let mut rig = Rig::new();
+    let feet = BlockPos::new(
+        rig.spawn.x.floor() as i32,
+        rig.spawn.y.floor() as i32,
+        rig.spawn.z.floor() as i32,
+    );
+    rig.set_block(feet, "minecraft:ladder");
+    rig.set_block(
+        BlockPos::new(feet.x + 1, feet.y, feet.z),
+        "minecraft:ladder",
+    );
+    sprint(&mut rig, true);
+    rig.tick();
+    rig.move_to(rig.offset(1.0, 0.0, 0.0), play::move_flags::ON_GROUND);
+    assert_eq!(
+        rig.player().living().food.exhaustion,
+        0.0,
+        "no sprint exhaustion on a climbable"
+    );
+}

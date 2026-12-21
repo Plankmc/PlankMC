@@ -65,6 +65,18 @@ pub fn modeled_keys(kind: VehicleKind) -> Vec<&'static str> {
     if matches!(kind, VehicleKind::Minecart(MinecartKind::Hopper)) {
         keys.push("Enabled");
     }
+    if matches!(kind, VehicleKind::Minecart(MinecartKind::CommandBlock)) {
+        // `BaseCommandBlock`'s keys: the record's compound owns them (its save drops
+        // untracked output, which the unmodelled keys must not resurrect).
+        keys.extend([
+            "Command",
+            "SuccessCount",
+            "TrackOutput",
+            "LastOutput",
+            "UpdateLastExecution",
+            "LastExecution",
+        ]);
+    }
     keys
 }
 
@@ -143,6 +155,9 @@ pub fn encode(vehicle: &Vehicle) -> Compound {
             }
             if matches!(kind, VehicleKind::Minecart(MinecartKind::Hopper)) {
                 write_bool(&mut out, "Enabled", data.enabled, true);
+            }
+            if matches!(kind, VehicleKind::Minecart(MinecartKind::CommandBlock)) {
+                super::command_minecart::write_saved_keys(&mut out);
             }
         }
     }
@@ -506,11 +521,20 @@ mod tests {
         plank_nbt::to_network_bytes(&Tag::Compound(compound.clone())).unwrap()
     }
 
-    /// Decodes, re-encodes and checks the bytes are unchanged; returns the record.
+    /// Decodes, re-encodes and checks the bytes are unchanged; returns the record. A
+    /// command cart is the exception: `BaseCommandBlock.save` always writes its keys, so
+    /// a minimal stored cart gains the load defaults on save.
     fn round_trip(stored: &Compound) -> Vehicle {
         let vehicle = decode(stored).expect("a vehicle");
         let encoded = encode(&vehicle);
-        assert_eq!(bytes(&encoded), bytes(stored), "{stored:?}");
+        let mut expected = stored.clone();
+        if stored.string("id") == Some("minecraft:command_block_minecart") {
+            expected.insert("Command", Tag::String(String::new()));
+            expected.insert("SuccessCount", Tag::Int(0));
+            expected.insert("TrackOutput", Tag::Byte(1));
+            expected.insert("UpdateLastExecution", Tag::Byte(1));
+        }
+        assert_eq!(bytes(&encoded), bytes(&expected), "{stored:?}");
         vehicle
     }
 

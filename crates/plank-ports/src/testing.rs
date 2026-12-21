@@ -215,6 +215,7 @@ struct State {
     scripted_poi: HashMap<ChunkKey, PoiLoadResult>,
     refused_poi: HashSet<ChunkKey>,
     players: HashMap<Uuid, PlayerSave>,
+    structures: HashMap<String, plank_nbt::Compound>,
     level: Option<LevelSave>,
     failed: HashMap<ChunkKey, (ChunkSave, u64)>,
     refused: HashSet<ChunkKey>,
@@ -776,6 +777,26 @@ impl WorldStorage for MemoryStorage {
         }
     }
 
+    fn load_chunk_blocking(
+        &self,
+        key: ChunkKey,
+    ) -> (ChunkLoadResult, EntityLoadResult, PoiLoadResult) {
+        let mut state = self.state();
+        state.requests.push(Request::LoadChunk(key));
+        if state.shut_down {
+            return (
+                ChunkLoadResult::Missing,
+                EntityLoadResult::Missing,
+                PoiLoadResult::Missing,
+            );
+        }
+        (
+            state.read_chunk(key),
+            state.read_entities(key),
+            state.read_poi(key),
+        )
+    }
+
     fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
         let mut state = self.state();
         let request = state.next_request();
@@ -840,6 +861,17 @@ impl WorldStorage for MemoryStorage {
         if !state.shut_down {
             state.jobs.push_back(Job::SaveLevel(Box::new(save)));
         }
+    }
+
+    fn save_structure_template(&self, id: &str, template: &plank_nbt::Compound) -> bool {
+        self.state()
+            .structures
+            .insert(id.to_owned(), template.clone());
+        true
+    }
+
+    fn load_structure_template(&self, id: &str) -> Option<plank_nbt::Compound> {
+        self.state().structures.get(id).cloned()
     }
 
     fn flush(&self, token: u64) {

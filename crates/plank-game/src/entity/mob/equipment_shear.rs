@@ -75,15 +75,18 @@ fn shearable(
     Some(equippable.clone())
 }
 
-/// The first slot of `mob` (in declaration order) whose stack a shear attempt would take:
-/// an equippable component that allows shearing, in 26.4 in its own slot. The
-/// `prevent_armor_change`, permission and passenger rules are the attempt's, not this read's;
-/// the application snapshots this slot before an interaction and reads the outcome off it.
-pub fn first_shearable_slot(mob: &Mob) -> Option<EquipmentSlot> {
+/// The first slot of `mob` (in declaration order) whose stack a shear attempt by a
+/// `creative`-ness-matching player would take: an equippable component that allows
+/// shearing, in 26.4 in its own slot, skipping a `prevent_armor_change` stack unless
+/// the player is creative. The permission and passenger rules are the attempt's, not
+/// this read's; the application snapshots this slot before an interaction and reads
+/// the outcome (the shears' one damage, `Mob.shearItem`) off it.
+pub fn first_shearable_slot(mob: &Mob, creative: bool) -> Option<EquipmentSlot> {
     let version = plank_data::game_data::current();
     EquipmentSlot::ALL.iter().copied().find(|slot| {
         let stack = mob.mob.equipment.get(*slot);
         shearable(stack, *slot, version).is_some()
+            && (creative || !crate::enchant::prevents_armor_change(stack))
     })
 }
 

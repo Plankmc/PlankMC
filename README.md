@@ -60,16 +60,22 @@ cargo build --release
 cargo run --release -p plank-server
 ```
 
-Then add `localhost:25565` to the server list of a Minecraft client of the configured version
+The first start writes `eula.txt` in the server directory (the folder with
+`server.properties`: `.` unless `--dir` says otherwise), logs that the EULA must be agreed to,
+and stops. Set `eula=true` in that file (this accepts the
+[Minecraft EULA](https://www.minecraft.net/eula)) and run the command again. Then add
+`localhost:25565` to the server list of a Minecraft client of the configured version
 (26.3 unless `game-version` or `--game-version` says 26.4).
 
 ## First start
 
-The first start downloads Minecraft's official server jar (about 60 MB) from Mojang into
-`cache/mojang_<version>.jar` next to the server, verifies its SHA-1 against the checksum pinned
-for the release, and reads the two things Plank may not redistribute from it: the English
-translations and the structure templates. The jar is Mojang's content and is not part of
-Plank; using it is subject to the [Minecraft EULA](https://www.minecraft.net/eula).
+Once `eula.txt` says `eula=true`, the first start downloads Minecraft's official server jar
+(about 60 MB) from Mojang into `cache/mojang_<version>.jar` next to the server, verifies its
+SHA-1 against the checksum pinned for the release, and reads the two things Plank may not
+redistribute from it: the English translations and the structure templates. The jar is
+Mojang's content and is not part of Plank; using it is subject to the
+[Minecraft EULA](https://www.minecraft.net/eula). A start whose EULA is not accepted stops
+before this download.
 
 To run offline (or air-gapped), copy a verified server jar to
 `cache/mojang_<version>.jar` before starting; Plank checks its SHA-1 and needs no network. If

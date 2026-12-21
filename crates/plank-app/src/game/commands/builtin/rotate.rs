@@ -93,12 +93,14 @@ fn rotate(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     } else {
         y_arg
     };
-    let absolute_pitch = (if relative_x {
+    // `Entity.setXRot`: the pitch wraps into a turn before it clamps, so
+    // 400 degrees is 40, not 90.
+    let absolute_pitch = ((if relative_x {
         current_pitch + x_arg
     } else {
         x_arg
-    })
-    .clamp(-90.0, 90.0);
+    }) % 360.0)
+        .clamp(-90.0, 90.0);
     with_level(exec, target_level(&target), |exec| {
         force_rotation(
             exec.state(),
@@ -140,6 +142,10 @@ fn force_rotation(
             record.base.pitch = pitch;
             record.base.old_yaw = yaw;
             record.base.old_pitch = pitch;
+            // `forceSetRotation` also sets the head yaw (`setYHeadRot`).
+            if let plank_game::entity::EntityKind::Mob(mob) = &mut record.kind {
+                mob.mob.body.head_yaw = yaw;
+            }
             if let plank_game::entity::EntityKind::Static(stored) = &mut record.kind {
                 let block = stored.block_pos();
                 stored.write_base(&record.base, block);
@@ -281,6 +287,54 @@ mod tests {
         server.chats();
         server.run("rotate Bravo facing entity @s eyes");
         assert_eq!(server.only_key(), "commands.rotate.success");
+    }
+
+    /// `Entity.setXRot` wraps the pitch into a turn before clamping
+    /// (`clamp(xRot % 360, -90, 90)`): 400 becomes 40, not 90 (and -400
+    /// becomes -40). `forceSetRotation` also turns a mob's head with its
+    /// body (`setYHeadRot`): the head of a mob without AI follows at once.
+    #[test]
+    fn pitch_wraps_before_clamping_and_turns_the_mob_head() {
+        let (mut pair, _bravo) = two();
+        pair.run("rotate Bravo 0 400");
+        assert_eq!(pitch_of(&pair, 2), 40.0);
+        pair.run("rotate Bravo 0 -400");
+        assert_eq!(pitch_of(&pair, 2), -40.0);
+
+        let mut solo = server();
+        solo.run("summon minecraft:cow 0 -60 0");
+        solo.chats();
+        solo.run("rotate @e[type=minecraft:cow,limit=1] 30 400");
+        let cow = solo
+            .state
+            .command_entities()
+            .into_iter()
+            .find(|e| e.type_id.to_string() == "minecraft:cow")
+            .unwrap();
+        assert_eq!(
+            cow.rot,
+            (40.0, 30.0),
+            "pitch 400 wraps to 40 before the clamp"
+        );
+        let record = solo
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(cow.id)
+            .unwrap();
+        let plank_game::entity::EntityKind::Mob(mob) = &record.kind else {
+            panic!("the cow is a mob");
+        };
+        assert_eq!(mob.mob.body.head_yaw, 30.0, "the head turns with the body");
+        solo.run("rotate @e[type=minecraft:cow,limit=1] 0 -400");
+        let cow = solo
+            .state
+            .command_entities()
+            .into_iter()
+            .find(|e| e.type_id.to_string() == "minecraft:cow")
+            .unwrap();
+        assert_eq!(cow.rot, (-40.0, 0.0), "pitch -400 wraps to -40");
     }
 
     /// A stored entity rotates too (no packet).

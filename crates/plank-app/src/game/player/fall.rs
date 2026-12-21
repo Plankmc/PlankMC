@@ -10,8 +10,8 @@
 //! impact position (a wind charge's explosion, the mace's smash), a landing counts at most
 //! `impact.y − y` of the fall the block's `fall_on` asked for; landing at or above the impact
 //! resets the context, below it only once the grace is spent; any fall damage resets it. Each
-//! accepted move that ends on the ground then tries the reset (`tryResetCurrentImpulseContext`:
-//! only once the grace is 0).
+//! accepted move that ends on the ground, in liquid, on a climbable, gliding or spinning
+//! then tries the reset (`tryResetCurrentImpulseContext`: only once the grace is 0).
 //!
 //! A landing whose calculated damage is above 0 hurts first; a hurt that went through pays
 //! the impulse reset, the small or big fall sound and the block's fall sound (volume × 0.5,
@@ -74,7 +74,9 @@ impl ServerState {
             if moved_upwards && let Some(player) = self.players.get_mut(&connection) {
                 player.living_mut().fall_distance = 0.0;
             }
-            if on_ground {
+            // `tryResetCurrentImpulseContext` after the move: on the ground, landed in
+            // liquid, on a climbable, a spectator, gliding or spinning (26.4).
+            if on_ground || self.impulse_reset_move(connection, to) {
                 self.try_reset_impulse(connection);
             }
         }
@@ -158,7 +160,26 @@ impl ServerState {
         }
     }
 
-    /// `tryResetCurrentImpulseContext` after a move on the ground (B29): the context resets
+    /// Whether the move ending at `to` tries the impulse reset beyond the on-ground
+    /// case: spinning, gliding, a spectator, landed in liquid (the server motion
+    /// settled under 1e-5 while in a liquid), or on a climbable block.
+    fn impulse_reset_move(&mut self, connection: ConnectionId, to: Vec3) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return false;
+        };
+        if player.living.spin_attack_ticks > 0 || player.living.fall_flying || player.is_spectator()
+        {
+            return true;
+        }
+        let entity_id = player.entity_id();
+        let motion_y = player.vitals().body.motion.y;
+        let mut world = self.level_blocks();
+        let heights = fluid::update_fluid_state(&mut world, EntityRef::Player(entity_id));
+        (motion_y < f64::from(1.0e-5_f32) && (heights.in_water || heights.in_lava))
+            || plank_game::living::travel::on_climbable(world.as_dyn(), to)
+    }
+
+    /// `tryResetCurrentImpulseContext` after a qualifying move (B29): the context resets
     /// once its grace is 0.
     fn try_reset_impulse(&mut self, connection: ConnectionId) {
         if let Some(player) = self.players.get_mut(&connection) {
@@ -169,8 +190,9 @@ impl ServerState {
         }
     }
 
-    /// `checkMovementStatistics` and the jump (`jumpFromGround`) of one accepted move: food
-    /// exhaustion, through `causeFoodExhaustion` (none with the abilities' invulnerability).
+    /// `checkMovementStatistics` and the jump (`jumpFromGround`) of one accepted move: the
+    /// movement statistic, and food exhaustion through `causeFoodExhaustion` (none with the
+    /// abilities' invulnerability).
     fn move_exhaustion(
         &mut self,
         connection: ConnectionId,
@@ -188,6 +210,9 @@ impl ServerState {
         let flying = player.is_flying();
         let swimming = player.is_swimming();
         let invulnerable = player.abilities.invulnerable;
+        let passenger = player.vehicle().is_some();
+        let crouching = player.shift_key_down() && !flying;
+        let fall_flying = player.living.fall_flying;
         let (eyes_in_water, in_water) = {
             let mut world = self.level_blocks();
             facts
@@ -200,17 +225,30 @@ impl ServerState {
                 })
         };
         let delta = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
-        let mut exhaustion = tick::movement_exhaustion(
-            delta,
-            MoveKind {
-                swimming,
-                eyes_in_water,
-                in_water,
-                on_ground,
-                sprinting,
-                flying,
-            },
-        );
+        // `onClimbable` at the move's end, before the ground branch of
+        // `checkMovementStatistics` (the exhaustion branch), and the player's own
+        // climbable state for the statistic branch.
+        let climbable = {
+            let world = self.level_blocks();
+            plank_game::living::travel::on_climbable(world.as_dyn(), to)
+        };
+        let kind = MoveKind {
+            swimming,
+            eyes_in_water,
+            in_water,
+            climbable,
+            on_ground,
+            sprinting,
+            flying,
+            passenger,
+            crouching,
+            on_climbable: self.on_climbable(connection),
+            fall_flying,
+        };
+        if let Some((stat, amount)) = tick::movement_stat(delta, kind) {
+            self.award_stat(connection, plank_game::stat::StatKey::custom(stat), amount);
+        }
+        let mut exhaustion = tick::movement_exhaustion(delta, kind);
         // `handleMovePlayer`: leaving the ground upwards is a jump.
         if was_on_ground && !on_ground && delta.y > 0.0 {
             exhaustion += tick::jump_exhaustion(sprinting);
@@ -252,15 +290,26 @@ impl ServerState {
             .players
             .get(&connection)
             .is_some_and(Player::shift_key_down);
-        let outcome = self.with_player_living(connection, &facts, |state, _body, ctx| {
+        let outcome = self.with_player_living(connection, &facts, |state, body, ctx| {
+            let equipment: Vec<plank_items::ItemStack> = plank_game::enchant::EQUIPMENT_ORDER
+                .iter()
+                .map(|slot| ctx.equipment(*slot).clone())
+                .collect();
             let world = ctx.world();
             if !world.is_loaded(tick::block_containing(own.feet)) {
-                return None;
+                return (None, Vec::new());
             }
-            let heights = fluid::update_fluid_state(world, EntityRef::Player(entity_id));
-            let in_water = heights.in_water;
-            // 26.4: lava halves the fall while the player is in it (water is 0).
-            let fall_multiplier = if heights.in_lava {
+            // The fluid state of the last living tick's update, never a fresh scan at
+            // the move's end: 26.3's water test is `wasTouchingWater` and its lava
+            // halving is that tick's; 26.4's multiplier reads the trackers' heights
+            // from that update (water touched on the way already zeroed it above).
+            let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+            let in_water = if version_26_4 {
+                body.fluid_heights.in_water
+            } else {
+                body.was_touching_water
+            };
+            let fall_multiplier = if version_26_4 && body.fluid_heights.lava > 0.0 {
                 fall_multiplier.min(0.5)
             } else {
                 fall_multiplier
@@ -281,10 +330,24 @@ impl ServerState {
             ) {
                 FallCheck::Falling(distance) => {
                     state.fall_distance = distance;
-                    None
+                    (None, Vec::new())
                 }
                 FallCheck::Landed(distance) => {
                     state.fall_distance = distance;
+                    // `LivingEntity.checkFallDamage`'s first step: the location-based
+                    // enchantment effects rerun on the landing, even in the same block.
+                    let mut landing_input = tick::TickInput::standing(own.feet);
+                    landing_input.eyes = own.eyes;
+                    landing_input.bounding_box = own.bounding_box;
+                    landing_input.game_mode = own.game_mode;
+                    let item_damage = tick::landing_location_effects(
+                        state,
+                        body,
+                        ctx,
+                        &landing_input,
+                        &equipment,
+                    );
+                    let world = ctx.world();
                     let below = [
                         own.bounding_box[0],
                         own.bounding_box[1] - 1.0E-6,
@@ -344,17 +407,20 @@ impl ServerState {
                     // with the rider fall.
                     let _ = tick::cause_player_fall(state, ctx, &mut fall, own.feet.y);
                     state.fall_distance = 0.0;
-                    dust
+                    (dust, item_damage)
                 }
             }
         });
-        let Some((dust, events)) = outcome else {
+        let Some(((dust, item_damage), events)) = outcome else {
             return;
         };
         if let Some(dust) = dust {
             self.send_level_particles(&dust);
         }
         self.apply_living_events(connection, events);
+        for (slot, amount) in item_damage {
+            self.damage_equipment(connection, slot, amount);
+        }
     }
 
     /// `ServerLevel.sendParticles`: `packet` to every player strictly within 32 blocks, in

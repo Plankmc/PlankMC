@@ -149,6 +149,27 @@ fn m11c1_hg_walk_away_from_a_position_and_an_entity() {
     );
 }
 
+#[test]
+fn structure_ai14_passive_trigger_gates_on_registration() {
+    let mut h = Harness::new("minecraft:hoglin", Vec3::new(0.5, 64.0, 0.5));
+    let mut passive = BecomePassiveIfMemoryPresent::new(MemoryId::NearestRepellent, 200);
+    // The attack target is not even registered: no pacifying, nothing written.
+    let mut m = memories(&[MemoryId::Pacified, MemoryId::NearestRepellent]);
+    m.set(
+        MemoryId::NearestRepellent,
+        MemoryValue::Pos(BlockPos::new(1, 64, 1)),
+    );
+    assert!(!h.run(|cx| passive.trigger(cx, &mut m, 0)));
+    assert!(!m.has(MemoryId::Pacified));
+    // The pacified memory is unregistered: also no run.
+    let mut m = memories(&[MemoryId::AttackTarget, MemoryId::NearestRepellent]);
+    m.set(
+        MemoryId::NearestRepellent,
+        MemoryValue::Pos(BlockPos::new(1, 64, 1)),
+    );
+    assert!(!h.run(|cx| passive.trigger(cx, &mut m, 0)));
+}
+
 fn breeding(_: &mut crate::entity::ai::AiCx<'_, '_>, m: &mut Memories) -> bool {
     m.has(MemoryId::BreedTarget)
 }

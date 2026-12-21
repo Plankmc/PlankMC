@@ -245,25 +245,40 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
         cx.mob.sound(sound, 1.0, pitch);
     }
     // `Frostbite.performRangedAttack` ends with `swingForAttack(MAIN_HAND)`.
+    swing_for_attack(cx, &stack);
+}
+
+/// `swingForAttack(MAIN_HAND)` of the thrown stack: the swing packet goes
+/// out only when the swing state lets the swing start.
+fn swing_for_attack(cx: &mut AiCx<'_, '_>, stack: &plank_items::ItemStack) {
     let effects = &cx.mob.mob().living.effects;
     let amp = |name: &str| {
         plank_data::effects::mob_effect_id(name).and_then(|id| effects.amplifier(u32::from(id)))
     };
     let swing = crate::combat::strength::swing_of(
-        &stack,
+        stack,
         crate::combat::strength::SwingUse::Attack,
         amp("minecraft:haste"),
         amp("minecraft:conduit_power"),
         amp("minecraft:mining_fatigue"),
     );
-    cx.mob.world.context().events.entities.push(
-        crate::entity::events::EntityEvent::SwingAnimation {
-            id: cx.mob.id,
-            hand: 0,
-            kind: swing.kind,
-            duration: swing.duration,
-        },
-    );
+    let started = cx
+        .mob
+        .world
+        .context()
+        .entities
+        .get_mut(cx.mob.id)
+        .is_some_and(|entity| crate::entity::start_swing(&mut entity.base, swing.duration));
+    if started {
+        cx.mob.world.context().events.entities.push(
+            crate::entity::events::EntityEvent::SwingAnimation {
+                id: cx.mob.id,
+                hand: 0,
+                kind: swing.kind,
+                duration: swing.duration,
+            },
+        );
+    }
 }
 
 /// `Frostbite.doHurtTarget`: the zombie's hit, then 60 ticks of freezing on a living target.

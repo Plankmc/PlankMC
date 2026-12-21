@@ -2,7 +2,7 @@
 //! packets compared with the live Paper capture (`reference/m4-research/paper-capture.txt`).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use plank_game::living::damage::DamageSource;
 use plank_ports::testing::MemoryStorage;
@@ -12,16 +12,28 @@ use plank_ports::{
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::configuration::ClientInformation;
 use plank_protocol::packets::play::{
-    AcceptTeleportation, ChunkBatchReceived, ClientTickEnd, MovePlayerPos, MovePlayerRot,
-    PlayerCommand, PlayerInput, PlayerLoaded, PlayerPosition, Punch, Serverbound, move_flags,
+    AcceptTeleportation, ChangeDifficulty, ChangeGameMode, ChunkBatchReceived, ClientTickEnd,
+    GameEvent, LockDifficulty, MovePlayerPos, MovePlayerRot, PlayerCommand, PlayerInput,
+    PlayerLoaded, PlayerPosition, Punch, SeenAdvancements, SelectAdvancementsTab, Serverbound,
+    ServerboundChangeDifficulty, SystemChat, TeleportToEntity, move_flags,
 };
 use plank_protocol::types::BoundedString;
 use plank_protocol::{Decode, Encode};
-use plank_types::{Difficulty, GameProfile};
+use plank_types::{Difficulty, GameMode, GameProfile, TextComponent};
 
 use super::super::tests::{Channel, Recorder, pump, state_with};
 use super::super::{Inbound, ServerState};
 use super::*;
+
+#[test]
+fn broadcast_percentage_scales_ranges() {
+    assert_eq!(scaled_range(128, 100), 128);
+    assert_eq!(scaled_range(128, 10), 12);
+    assert_eq!(scaled_range(96, 50), 48);
+    assert_eq!(scaled_range(96, 1000), 960);
+    // The ender dragon's range cannot overflow at the largest percentage.
+    assert_eq!(scaled_range(i32::MAX / 100, 1000), 214_748_360);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Harness
@@ -1045,6 +1057,386 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
 }
 
 #[test]
+fn paddle_boat_only_applies_for_the_controlling_rider() {
+    fn paddles(game: &mut Game, boat: i32) -> Option<(bool, bool)> {
+        plank_game::entity::vehicle::boat::paddle_state(&game.state.level_blocks(), boat)
+    }
+    // `handlePaddleBoat`: only the player controlling the boat (its first passenger)
+    // sets the paddles; a bystander's and a second passenger's packets change nothing.
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let at = game.player(2).pos();
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_boat", at, None)
+        .unwrap();
+    assert_eq!(paddles(&mut game, boat), Some((false, false)));
+    // Alpha (connection 1) does not ride the boat.
+    game.send(
+        1,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: true,
+            right: true,
+        }),
+    );
+    assert_eq!(
+        paddles(&mut game, boat),
+        Some((false, false)),
+        "a bystander paddled"
+    );
+    let rider = game.player(2).entity_id();
+    let second = game.player(1).entity_id();
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            rider,
+            boat
+        ));
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            second,
+            boat
+        ));
+    }
+    // The second passenger does not control the boat.
+    game.send(
+        1,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: true,
+            right: true,
+        }),
+    );
+    assert_eq!(
+        paddles(&mut game, boat),
+        Some((false, false)),
+        "the second passenger paddled"
+    );
+    // The controlling rider (the first passenger) does.
+    game.send(
+        2,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: true,
+            right: false,
+        }),
+    );
+    assert_eq!(paddles(&mut game, boat), Some((true, false)));
+    game.send(
+        2,
+        Serverbound::PaddleBoat(plank_protocol::packets::play::PaddleBoat {
+            left: false,
+            right: false,
+        }),
+    );
+    assert_eq!(paddles(&mut game, boat), Some((false, false)));
+}
+
+#[test]
+fn seen_advancements_opens_a_root_tab_and_clears_a_non_root_one() {
+    use plank_protocol::packets::play::SeenAdvancementsAction;
+    use plank_types::Identifier;
+
+    let (mut game, alpha, _bravo) = settled_pair();
+    let opened = |tab: &str| {
+        Serverbound::SeenAdvancements(SeenAdvancements {
+            action: SeenAdvancementsAction::OpenedTab,
+            tab: Some(Identifier::parse(tab).unwrap()),
+        })
+    };
+    let tabs = |recorder: &Recorder| {
+        decoded::<SelectAdvancementsTab>(recorder, cb::SELECT_ADVANCEMENTS_TAB)
+    };
+    assert!(tabs(&alpha).is_empty(), "a tab was selected at join");
+    let root = SelectAdvancementsTab {
+        tab: Some(Identifier::minecraft("story/root").unwrap()),
+    };
+    game.send(1, opened("minecraft:story/root"));
+    assert_eq!(tabs(&alpha), vec![root.clone()]);
+    game.send(1, opened("minecraft:story/root"));
+    assert_eq!(tabs(&alpha).len(), 1, "an unchanged tab is not resent");
+    game.send(1, opened("minecraft:story/mine_stone"));
+    assert_eq!(
+        tabs(&alpha),
+        vec![root, SelectAdvancementsTab { tab: None }],
+        "a non-root tab clears the selection"
+    );
+    game.send(
+        1,
+        Serverbound::SeenAdvancements(SeenAdvancements {
+            action: SeenAdvancementsAction::ClosedScreen,
+            tab: None,
+        }),
+    );
+    assert_eq!(tabs(&alpha).len(), 2, "closing the screen selects nothing");
+    game.send(1, opened("minecraft:no/such_tab"));
+    assert_eq!(tabs(&alpha).len(), 2, "an unknown tab selects nothing");
+}
+
+#[test]
+fn change_game_mode_needs_the_gamemaster_level() {
+    let (mut game, _alpha, bravo) = settled_pair();
+    assert_eq!(game.player(2).game_mode(), GameMode::Creative);
+    let mark = packets(&bravo).len();
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(0) }),
+    );
+    assert_eq!(
+        game.player(2).game_mode(),
+        GameMode::Creative,
+        "a non-operator changed its mode"
+    );
+    assert!(
+        packets(&bravo)[mark..]
+            .iter()
+            .all(|(id, _)| *id != cb::GAME_EVENT)
+    );
+    game.state.console_command("op Bravo");
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(0) }),
+    );
+    assert_eq!(game.player(2).game_mode(), GameMode::Survival);
+    let events: Vec<GameEvent> = packets(&bravo)[mark..]
+        .iter()
+        .filter(|(id, _)| *id == cb::GAME_EVENT)
+        .map(|(_, body)| plank_protocol::decode_exact::<GameEvent>(body).unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        vec![GameEvent {
+            event: plank_protocol::packets::play::game_event::CHANGE_GAME_MODE,
+            param: 0.0,
+        }]
+    );
+    let chats: Vec<SystemChat> = packets(&bravo)[mark..]
+        .iter()
+        .filter(|(id, _)| *id == cb::SYSTEM_CHAT)
+        .map(|(_, body)| plank_protocol::decode_exact::<SystemChat>(body).unwrap())
+        .collect();
+    assert!(
+        chats.iter().any(|chat| chat.content
+            == TextComponent::translatable(
+                "commands.gamemode.success.self",
+                vec![TextComponent::translatable("gameMode.survival", vec![])]
+            )),
+        "no success feedback: {chats:?}"
+    );
+    // An out-of-range id is survival (the by-id table's zero default).
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(1) }),
+    );
+    assert_eq!(game.player(2).game_mode(), GameMode::Creative);
+    game.send(
+        2,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(99) }),
+    );
+    assert_eq!(game.player(2).game_mode(), GameMode::Survival);
+}
+
+#[test]
+fn change_difficulty_is_ignored_and_lock_difficulty_needs_gamemaster() {
+    // Paper: a client's difficulty change never applies (per-level difficulty), even
+    // for operators; locking does apply, for gamemasters only.
+    let (mut game, alpha, bravo) = settled_pair();
+    let changes = |recorder: &Recorder, mark: usize| {
+        packets(recorder)[mark..]
+            .iter()
+            .filter(|(id, _)| *id == cb::CHANGE_DIFFICULTY)
+            .map(|(_, body)| plank_protocol::decode_exact::<ChangeDifficulty>(body).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let alpha_mark = packets(&alpha).len();
+    let bravo_mark = packets(&bravo).len();
+    game.send(
+        2,
+        Serverbound::ChangeDifficulty(ServerboundChangeDifficulty {
+            difficulty: VarInt(3),
+        }),
+    );
+    game.state.console_command("op Alpha");
+    game.send(
+        1,
+        Serverbound::ChangeDifficulty(ServerboundChangeDifficulty {
+            difficulty: VarInt(3),
+        }),
+    );
+    assert!(changes(&alpha, alpha_mark).is_empty());
+    assert!(changes(&bravo, bravo_mark).is_empty());
+    game.send(
+        2,
+        Serverbound::LockDifficulty(LockDifficulty { locked: true }),
+    );
+    assert!(
+        changes(&bravo, bravo_mark).is_empty(),
+        "a non-operator locked"
+    );
+    game.send(
+        1,
+        Serverbound::LockDifficulty(LockDifficulty { locked: true }),
+    );
+    let locked = ChangeDifficulty {
+        difficulty: VarInt(1),
+        locked: true,
+    };
+    assert_eq!(changes(&alpha, alpha_mark), vec![locked.clone()]);
+    assert_eq!(changes(&bravo, bravo_mark), vec![locked]);
+    game.send(
+        2,
+        Serverbound::LockDifficulty(LockDifficulty { locked: false }),
+    );
+    assert_eq!(
+        changes(&bravo, bravo_mark).len(),
+        1,
+        "a non-operator unlocked"
+    );
+    game.send(
+        1,
+        Serverbound::LockDifficulty(LockDifficulty { locked: false }),
+    );
+    assert_eq!(
+        changes(&alpha, alpha_mark)[1],
+        ChangeDifficulty {
+            difficulty: VarInt(1),
+            locked: false,
+        }
+    );
+}
+
+#[test]
+fn teleport_to_entity_is_for_spectators_only() {
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let bravo_id = GameProfile::offline("Bravo").id;
+    let alpha_id = GameProfile::offline("Alpha").id;
+    let own = game.player(2).pos();
+    game.send(
+        2,
+        Serverbound::TeleportToEntity(TeleportToEntity { entity: alpha_id }),
+    );
+    assert_eq!(game.player(2).pos(), own, "a non-spectator teleported");
+    game.state.console_command("op Alpha");
+    game.send(
+        1,
+        Serverbound::ChangeGameMode(ChangeGameMode { mode: VarInt(3) }),
+    );
+    assert!(game.player(1).is_spectator());
+    let before = game.player(1).pos();
+    game.send(
+        1,
+        Serverbound::TeleportToEntity(TeleportToEntity {
+            entity: uuid::Uuid::nil(),
+        }),
+    );
+    assert_eq!(game.player(1).pos(), before, "an unknown entity teleported");
+    let target = game.player(2).pos();
+    game.send(
+        1,
+        Serverbound::TeleportToEntity(TeleportToEntity { entity: bravo_id }),
+    );
+    assert_eq!(game.player(1).pos(), target);
+}
+
+#[test]
+fn play_ping_request_is_answered_with_the_same_time() {
+    use plank_protocol::packets::play::{PingRequest as PlayPingRequest, PongResponse};
+
+    let (mut game, alpha, bravo) = settled_pair();
+    let alpha_mark = packets(&alpha).len();
+    let bravo_mark = packets(&bravo).len();
+    game.send(
+        2,
+        Serverbound::PingRequest(PlayPingRequest { time: -0x1234_5678 }),
+    );
+    let pongs: Vec<PongResponse> = packets(&bravo)[bravo_mark..]
+        .iter()
+        .filter(|(id, _)| *id == cb::PONG_RESPONSE)
+        .map(|(_, body)| plank_protocol::decode_exact::<PongResponse>(body).unwrap())
+        .collect();
+    assert_eq!(pongs, vec![PongResponse { time: -0x1234_5678 }]);
+    assert!(
+        packets(&alpha)[alpha_mark..]
+            .iter()
+            .all(|(id, _)| *id != cb::PONG_RESPONSE),
+        "the pong went to another player"
+    );
+}
+
+#[test]
+fn keep_alive_goes_out_every_15_seconds_and_the_answer_rearms_it() {
+    // `ServerCommonPacketListenerImpl.keepConnectionAlive`: a challenge every
+    // 15000 ms while none is pending; an unanswered one kicks at the next due tick.
+    use plank_protocol::packets::play::{KeepAlive as KeepAliveChallenge, KeepAliveResponse};
+
+    let (mut game, alpha, bravo) = settled_pair();
+    let challenges = |recorder: &Recorder| decoded::<KeepAliveChallenge>(recorder, cb::KEEP_ALIVE);
+    assert!(challenges(&alpha).is_empty() && challenges(&bravo).is_empty());
+    let start = Instant::now();
+    game.state.tick(start + Duration::from_secs(14));
+    assert!(
+        challenges(&alpha).is_empty() && challenges(&bravo).is_empty(),
+        "a challenge before 15 seconds"
+    );
+    game.state.tick(start + Duration::from_secs(16));
+    let alpha_challenges = challenges(&alpha);
+    let bravo_challenges = challenges(&bravo);
+    assert_eq!(alpha_challenges.len(), 1, "no challenge at 16 seconds");
+    assert_eq!(bravo_challenges.len(), 1);
+    // Answered challenges rearm the interval for both players.
+    game.send(
+        1,
+        Serverbound::KeepAlive(KeepAliveResponse {
+            id: alpha_challenges[0].id,
+        }),
+    );
+    game.send(
+        2,
+        Serverbound::KeepAlive(KeepAliveResponse {
+            id: bravo_challenges[0].id,
+        }),
+    );
+    game.state.tick(start + Duration::from_secs(16 + 14));
+    assert_eq!(
+        challenges(&alpha).len(),
+        1,
+        "a challenge before the next 15 seconds"
+    );
+    game.state.tick(start + Duration::from_secs(16 + 16));
+    assert_eq!(challenges(&alpha).len(), 2);
+    assert_eq!(challenges(&bravo).len(), 2);
+}
+
+#[test]
+fn bundles_are_wrapped_in_paired_delimiters() {
+    // Every bundle a client receives opens and closes with `bundle_delimiter`
+    // (the delimiters toggle), and the pairing of a newly seen player carries its
+    // `add_entity` inside one bundle.
+    let (_game, alpha, bravo) = settled_pair();
+    for recorder in [&alpha, &bravo] {
+        let sent = packets(recorder);
+        let mut depth = 0;
+        let mut bundles = 0;
+        for (id, _) in &sent {
+            if *id == cb::BUNDLE_DELIMITER {
+                depth ^= 1;
+                if depth == 1 {
+                    bundles += 1;
+                }
+            }
+        }
+        assert_eq!(depth, 0, "an unclosed bundle in {sent:?}");
+        assert!(bundles >= 1, "no bundle at all");
+    }
+    let sent = packets(&alpha);
+    assert!(
+        sent.windows(2)
+            .any(|pair| pair[0].0 == cb::BUNDLE_DELIMITER && pair[1].0 == cb::ADD_ENTITY),
+        "no bundle opens with an add_entity"
+    );
+}
+
+#[test]
 fn sprinting_sets_the_flag_and_the_speed_modifier() {
     let (mut game, alpha, _bravo) = settled_pair();
     let mark = packets(&alpha).len();
@@ -1880,6 +2272,25 @@ fn a_needs_sync_mark_opens_the_update_in_both_versions() {
             }
             let entity = game.entity_id(2);
             game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+            // Settle the ground state first: the join echo left Bravo not on the
+            // ground, so the first pass after the walk syncs the ground change;
+            // the marked pass below must be the one that steps.
+            while !game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
+                game.tick();
+            }
+            game.tick();
+            while game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
+                game.tick();
+            }
+            // A fresh move for the marked pass to step (the settle above sent the
+            // previous one).
+            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
             game.state
                 .players
                 .get_mut(&2)
@@ -1905,7 +2316,7 @@ fn a_needs_sync_mark_opens_the_update_in_both_versions() {
             assert_eq!(steps[0].ticks, 1, "one tick since the last step");
             assert_eq!(start_immediately, modern, "{version}");
             // The mark is consumed: the next pass starts its step normally.
-            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
+            game.walk(2, Vec3::new(8.5, -60.0, -5.5), true);
             let mark = packets(&alpha).len();
             game.tick();
             let sent = about(&alpha, mark, entity);
@@ -1940,6 +2351,21 @@ fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
         game.tick();
     }
     game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+    // Settle the ground state first (the join echo left Bravo not on the ground, so
+    // the first pass after the walk syncs the ground change).
+    while !game.state.tracking.tracked[&2]
+        .tick_count
+        .is_multiple_of(UPDATE_INTERVAL)
+    {
+        game.tick();
+    }
+    game.tick();
+    while game.state.tracking.tracked[&2]
+        .tick_count
+        .is_multiple_of(UPDATE_INTERVAL)
+    {
+        game.tick();
+    }
     // The entity phase starts (latches) and a mark is set in it.
     game.state.players_common_tick();
     game.state
@@ -2179,4 +2605,401 @@ fn a_hurt_without_knockback_sends_one_motion() {
         .filter(|motion| motion.entity_id.0 == victim)
         .count();
     assert_eq!(motions, 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pairing bundles of a vehicle and its player rider (tracking review 2)
+// ---------------------------------------------------------------------------------------------
+
+/// The bundles (between delimiter pairs) among the packets recorded after `mark`.
+fn bundles_since(recorder: &Recorder, mark: usize) -> Vec<Vec<(i32, Vec<u8>)>> {
+    let mut bundles = Vec::new();
+    let mut current: Option<Vec<(i32, Vec<u8>)>> = None;
+    for packet in packets(recorder).into_iter().skip(mark) {
+        if packet.0 == cb::BUNDLE_DELIMITER {
+            match current.take() {
+                Some(bundle) => bundles.push(bundle),
+                None => current = Some(Vec::new()),
+            }
+        } else if let Some(bundle) = &mut current {
+            bundle.push(packet);
+        }
+    }
+    bundles
+}
+
+/// Whether `bundle` pairs `add_id` and names `passengers` on `vehicle` with `set_passengers`.
+fn bundle_has_passengers(
+    bundle: &[(i32, Vec<u8>)],
+    add_id: i32,
+    vehicle: i32,
+    passengers: &[i32],
+) -> bool {
+    use plank_protocol::packets::play::{AddEntity, SetPassengers};
+    let has_add = bundle.iter().any(|(id, body)| {
+        *id == cb::ADD_ENTITY
+            && plank_protocol::decode_exact::<AddEntity>(body)
+                .is_ok_and(|a| a.entity_id.0 == add_id)
+    });
+    let has_link = bundle.iter().any(|(id, body)| {
+        *id == cb::SET_PASSENGERS && {
+            let sp: SetPassengers = plank_protocol::decode_exact(body).unwrap();
+            sp.vehicle.0 == vehicle
+                && sp
+                    .passengers
+                    .iter()
+                    .map(|v| v.0)
+                    .eq(passengers.iter().copied())
+        }
+    });
+    has_add && has_link
+}
+
+#[test]
+fn a_riding_players_pairing_bundle_names_his_vehicle() {
+    let (mut game, alpha, _bravo) = settled_pair();
+    let at = game.player(1).pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 3.0, at.y, at.z),
+            None,
+        )
+        .unwrap();
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+    }
+    game.ticks(2);
+    // Alpha forgets Bravo, then sees him again: the player's own pairing must name the
+    // vehicle he rides, or the client shows him standing instead of seated (the vehicle's
+    // pairing may reach the viewer before the rider is known to it).
+    game.state
+        .tracking
+        .tracked
+        .get_mut(&2)
+        .unwrap()
+        .seen_by
+        .remove(&1);
+    let mark = packets(&alpha).len();
+    game.ticks(2);
+    let bundles = bundles_since(&alpha, mark);
+    assert!(
+        bundles
+            .iter()
+            .any(|b| bundle_has_passengers(b, bravo_id, boat, &[bravo_id])),
+        "the rider's pairing bundle names his vehicle: {bundles:?}"
+    );
+}
+
+#[test]
+fn a_vehicle_is_seen_at_its_riders_range() {
+    // View distance 10: the boat's own 64-block range would cap it long before the
+    // viewer-distance cap, so only the rider's range can keep it visible 100 blocks out.
+    let mut game = game(10);
+    let alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([108.5, -60.0, 8.5], true)), 10);
+    game.walk(1, Vec3::new(8.5, -60.0, 8.5), true);
+    game.walk(2, Vec3::new(108.5, -60.0, 8.5), true);
+    game.ticks(20);
+    assert!(
+        game.player(1).is_chunk_sent(chunk_of(game.player(2).pos())),
+        "the boat's chunk is sent to Alpha"
+    );
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_boat", Vec3::new(108.5, -60.0, 8.5), None)
+        .unwrap();
+    let boat_seen = |alpha: &Recorder| {
+        decoded::<AddEntity>(alpha, cb::ADD_ENTITY)
+            .iter()
+            .any(|a| a.entity_id.0 == boat)
+    };
+    game.ticks(3);
+    assert!(
+        !boat_seen(&alpha),
+        "an empty boat 100 blocks out is not seen"
+    );
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+    }
+    game.ticks(3);
+    assert!(
+        boat_seen(&alpha),
+        "the boat stays visible at its rider's 128-block range"
+    );
+}
+
+#[test]
+fn a_gliding_player_sends_his_motion_to_the_viewers() {
+    // Viewers see a gliding player's banking from the motion packets alone (vanilla sends
+    // the motion of a fall-flying living entity with every tracker update).
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([10.5, -40.0, 8.5], false)), 10);
+    game.walk(1, Vec3::new(8.5, -60.0, 8.5), true);
+    game.ticks(3);
+    assert_eq!(game.state.tracking.viewers(2), vec![1]);
+    let elytra = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:elytra").unwrap(),
+        1,
+    );
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set(
+            plank_game::inventory::player::SLOT_CHEST,
+            plank_items::ItemSlot::from_stack(elytra),
+        );
+    game.send(
+        2,
+        Serverbound::PlayerCommand(PlayerCommand {
+            entity_id: VarInt(game.entity_id(2)),
+            action: VarInt(player_command_action::START_FALL_FLYING),
+            data: VarInt(0),
+        }),
+    );
+    assert!(game.player(2).is_fall_flying(), "Bravo is gliding");
+    let bravo_id = game.entity_id(2);
+    let mark = packets(&alpha).len();
+    game.ticks(4);
+    let motions = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::SET_ENTITY_MOTION)
+        .map(|(_, body)| plank_protocol::decode_exact::<SetEntityMotion>(&body).unwrap())
+        .filter(|motion| motion.entity_id.0 == bravo_id)
+        .count();
+    assert!(
+        motions >= 1,
+        "the gliding player's motion reaches the viewers ({motions} packets)"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one linear riding scenario")]
+fn a_riding_player_sends_rotation_only_and_a_sync_after_dismounting() {
+    // Vanilla's passenger branch: a riding player's updates carry rotation only (its
+    // position comes from the vehicle), and the first update after dismounting is a full
+    // position sync (`wasRiding`).
+    let (mut game, alpha, _bravo) = settled_pair();
+    let at = game.player(1).pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 3.0, at.y, at.z),
+            None,
+        )
+        .unwrap();
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+    }
+    game.ticks(3);
+    // The boat (and with it Bravo) moves ten blocks; the viewers must see no position of
+    // Bravo's own, only the boat's.
+    {
+        let store = &mut game.state.block_changes.context.entities;
+        let record = store.get_mut(boat).unwrap();
+        record.base.pos = Vec3::new(
+            record.base.pos.x + 10.0,
+            record.base.pos.y,
+            record.base.pos.z,
+        );
+    }
+    let mark = packets(&alpha).len();
+    game.ticks(3);
+    game.send(
+        2,
+        Serverbound::MovePlayerRot(MovePlayerRot {
+            yaw: 90.0,
+            pitch: 0.0,
+            flags: move_flags::ON_GROUND,
+        }),
+    );
+    game.ticks(2);
+    let position_packets = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| {
+            [
+                cb::MOVE_ENTITY_POS,
+                cb::MOVE_ENTITY_POS_ROT,
+                cb::ENTITY_POSITION_SYNC,
+            ]
+            .contains(id)
+        })
+        .filter(|(id, body)| {
+            let owner = match id {
+                x if *x == cb::MOVE_ENTITY_POS => {
+                    plank_protocol::decode_exact::<MoveEntityPos>(body).map(|p| p.entity_id.0)
+                }
+                x if *x == cb::MOVE_ENTITY_POS_ROT => {
+                    plank_protocol::decode_exact::<MoveEntityPosRot>(body).map(|p| p.entity_id.0)
+                }
+                _ => {
+                    plank_protocol::decode_exact::<EntityPositionSync>(body).map(|p| p.entity_id.0)
+                }
+            };
+            owner == Ok(bravo_id)
+        })
+        .count();
+    assert_eq!(
+        position_packets, 0,
+        "a riding player sends no position of its own"
+    );
+    let rotations = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::MOVE_ENTITY_ROT)
+        .map(|(_, body)| plank_protocol::decode_exact::<MoveEntityRot>(&body).unwrap())
+        .filter(|p| p.entity_id.0 == bravo_id)
+        .count();
+    assert!(
+        rotations >= 1,
+        "the rider's turn still reaches the viewers ({rotations} rotation packets)"
+    );
+    // Dismount: the next update is a full sync.
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::dismount_player(
+            &mut world,
+            &mut players,
+            bravo_id
+        ));
+    }
+    let mark = packets(&alpha).len();
+    game.ticks(3);
+    let syncs = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::ENTITY_POSITION_SYNC)
+        .map(|(_, body)| plank_protocol::decode_exact::<EntityPositionSync>(&body).unwrap())
+        .filter(|p| p.entity_id.0 == bravo_id)
+        .count();
+    assert!(
+        syncs >= 1,
+        "the first update after dismounting is a full position sync ({syncs})"
+    );
+}
+
+#[test]
+fn a_framed_map_updates_only_the_players_tracking_the_frame() {
+    // Paper ticks a framed map for the frame's tracked players only (and skips frames
+    // nobody tracks); a far player of the same level must not become a carrier of the map.
+    use plank_game::entity::EntityKind;
+    use plank_game::map::MapData;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    let mut game = game(10);
+    let _alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([108.5, -60.0, 8.5], true)), 10);
+    game.walk(1, Vec3::new(8.5, -60.0, 8.5), true);
+    game.walk(2, Vec3::new(108.5, -60.0, 8.5), true);
+    game.ticks(10);
+    let alpha_id = game.entity_id(1);
+    let block = BlockPos::new(2, -60, 1);
+    let mut map = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    map.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    let frame = game
+        .state
+        .summon_entity("minecraft:item_frame", Vec3::new(2.5, -60.0, 1.5), None)
+        .unwrap();
+    {
+        let entity = game
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(frame)
+            .unwrap();
+        let EntityKind::Static(stored) = &mut entity.kind else {
+            panic!("a static entity");
+        };
+        stored.raw.insert("Facing", plank_nbt::Tag::Byte(3));
+        stored.raw.insert(
+            "block_pos",
+            plank_nbt::Tag::IntArray(vec![block.x, block.y, block.z]),
+        );
+        stored.set_frame_item(&map);
+    }
+    let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
+    game.state
+        .world
+        .maps
+        .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
+    game.ticks(12);
+    let viewers: Vec<u64> = game
+        .state
+        .world
+        .maps
+        .get(7)
+        .unwrap()
+        .runtime
+        .viewers()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(
+        viewers,
+        vec![u64::from(alpha_id.cast_unsigned())],
+        "only the player tracking the frame carries its map"
+    );
+}
+
+#[test]
+fn a_spectator_looking_through_another_entity_is_not_seen_by_spectators() {
+    // `ServerPlayer.broadcastToPlayer`: a spectator viewer sees a player only when that
+    // player's camera is itself; a spectator looking through another entity has no head
+    // to show the other spectators.
+    let mut game = game(2);
+    game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 10);
+    let mut spectator = stored_at([9.5, -60.0, 8.5], true);
+    spectator.game_type = Some(3);
+    game.join(2, "Bravo", Some(spectator.clone()), 10);
+    game.join(3, "Charlie", Some(spectator), 10);
+    game.ticks(10);
+    assert!(
+        game.state.tracking.viewers(2).contains(&3),
+        "with his own camera Bravo is seen by the other spectator"
+    );
+    let alpha_id = game.entity_id(1);
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .set_camera_entity(Some(alpha_id));
+    game.ticks(3);
+    assert!(
+        !game.state.tracking.viewers(2).contains(&3),
+        "spectating Alpha through his camera, Bravo is not seen by Charlie"
+    );
+    assert!(
+        game.state.tracking.viewers(1).contains(&3),
+        "Alpha's own camera is himself, so Charlie still sees Alpha"
+    );
 }

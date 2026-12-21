@@ -730,3 +730,35 @@ fn survival_ore_break_pairs_the_drop_then_the_orbs_before_the_block_update() {
         .collect();
     assert_eq!(resent, paired, "{interesting:?}");
 }
+
+/// `ItemStack.hurtAndBreak`'s break: the `broken` statistic of the tool reaches its
+/// scoreboard objective.
+#[test]
+fn a_broken_tool_reaches_its_objective() {
+    use plank_items::components::{ComponentType, ComponentValue};
+    use plank_items::{ItemId, ItemStack};
+
+    let (mut state, _storage, _channel, _recorder, _target) = setup(|_| {});
+    state.console_command(
+        "scoreboard objectives add brokenstat minecraft.broken:minecraft.wooden_pickaxe",
+    );
+    let mut pickaxe = ItemStack::of(ItemId::from_name("minecraft:wooden_pickaxe").unwrap(), 1);
+    let max = pickaxe.max_damage().unwrap();
+    pickaxe.set(ComponentType::DAMAGE, ComponentValue::Int(max - 1));
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(pickaxe)
+    );
+    state.damage_main_hand(1, 1);
+    let score = state
+        .scoreboard
+        .board
+        .score("brokenstat", "Digger")
+        .map_or(0, |score| score.value);
+    assert_eq!(score, 1, "the broken tool is mirrored");
+}

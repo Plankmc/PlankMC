@@ -384,9 +384,10 @@ fn options_needing_missing_systems() {
     assert_eq!(find("@a[tag=]", &source).len(), 4);
     assert!(find("@a[tag=vip]", &source).is_empty());
     assert_eq!(find("@a[tag=!vip]", &source).len(), 4);
-    // Parsed but inert.
+    // With no NBT, scores or progress in the snapshot: an empty compound matches nothing
+    // (there is no NBT to compare), its negation everyone; a missing score never matches.
     assert!(find("@a[nbt={}]", &source).is_empty());
-    assert!(find("@a[nbt=!{}]", &source).is_empty());
+    assert_eq!(find("@a[nbt=!{}]", &source).len(), 4);
     assert!(find("@a[scores={kills=1}]", &source).is_empty());
     assert_eq!(find("@a[scores={}]", &source).len(), 4);
     assert!(find("@a[advancements={story/root=true}]", &source).is_empty());
@@ -671,6 +672,10 @@ fn store_entities() -> Vec<EntityTargetView> {
         level: LevelId::OVERWORLD,
         tags: Vec::new(),
         alive: true,
+        team_name: String::new(),
+        scores: std::collections::BTreeMap::new(),
+        nbt: None,
+        eye_height: 0.0,
     };
     let mut orb = entity(13, "minecraft:experience_orb", "Experience Orb", 2.0);
     orb.tags = vec!["shiny".to_owned()];
@@ -765,5 +770,105 @@ fn selector_type_distance_limit_sort() {
             vec![TextComponent::text("Stone"), TextComponent::text("Dirt")],
             &TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)),
         )
+    );
+}
+
+#[test]
+fn scores_team_nbt_and_advancements_filters() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use plank_nbt::Compound;
+    use plank_types::Identifier;
+
+    use super::super::world::AdvancementProgressView;
+
+    // Alice is on red with stage=3 and a known advancement done; Bob is teamless.
+    let mut scored_world = world();
+    scored_world.players[0].team_name = "red".to_owned();
+    scored_world.players[0].scores = BTreeMap::from([("stage".to_owned(), 3)]);
+    scored_world.players[0].nbt = Some(Compound::new().with(
+        "inventory",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(
+            Compound::new().with("id", "minecraft:stone"),
+        )]),
+    ));
+    let root = Identifier::parse("minecraft:story/root").unwrap();
+    scored_world.players[0].advancements = BTreeMap::from([(
+        root.clone(),
+        AdvancementProgressView {
+            done: true,
+            done_criteria: BTreeSet::from(["crafting_table".to_owned()]),
+        },
+    )]);
+    let source = origin_console();
+    let find_scored = |input: &str| -> Vec<String> {
+        selector(input)
+            .find_entities(&source, &scored_world)
+            .unwrap_or_else(|e| panic!("{input}: {}", e.message()))
+            .into_iter()
+            .map(|p| p.name)
+            .collect()
+    };
+    assert_eq!(find_scored("@a[team=red]"), ["Alice"]);
+    assert_eq!(find_scored("@a[team=]"), ["Bob", "Carol", "Dave"]);
+    assert_eq!(find_scored("@a[team=!red]"), ["Bob", "Carol", "Dave"]);
+    assert_eq!(find_scored("@a[scores={stage=3}]"), ["Alice"]);
+    assert_eq!(find_scored("@a[scores={stage=2..}]"), ["Alice"]);
+    assert!(find_scored("@a[scores={stage=5}]").is_empty());
+    assert!(find_scored("@a[scores={missing=0}]").is_empty());
+    assert_eq!(
+        find_scored("@a[nbt={inventory:[{id:\"minecraft:stone\"}]}]"),
+        ["Alice"]
+    );
+    assert_eq!(
+        find_scored("@a[nbt=!{inventory:[{id:\"minecraft:stone\"}]}]"),
+        ["Bob", "Carol", "Dave"]
+    );
+    assert_eq!(
+        find_scored("@a[advancements={minecraft:story/root=true}]"),
+        ["Alice"]
+    );
+    assert_eq!(
+        find_scored("@a[advancements={minecraft:story/root=false}]"),
+        ["Bob", "Carol", "Dave"]
+    );
+    assert_eq!(
+        find_scored("@a[advancements={minecraft:story/root={crafting_table=true}}]"),
+        ["Alice"]
+    );
+    assert!(
+        find_scored("@a[advancements={minecraft:story/root={crafting_table=false}}]")
+            .contains(&"Bob".to_owned())
+    );
+    // A criterion the advancement does not have never matches, and neither does an
+    // advancement the manager does not know.
+    assert!(
+        find_scored("@a[advancements={minecraft:story/root={no_such_criterion=false}}]").is_empty()
+    );
+    assert!(find_scored("@a[advancements={minecraft:no/such=true}]").is_empty());
+
+    // Entities carry scores, a team and NBT too; advancements never match them.
+    let mut entities = store_entities();
+    entities[0].team_name = "blue".to_owned();
+    entities[0].scores = BTreeMap::from([("stage".to_owned(), 3)]);
+    entities[0].nbt = Some(Compound::new().with("Age", 4_i16));
+    let find_entities = |input: &str| -> Vec<String> {
+        selector(input)
+            .find_targets(&source, &scored_world, &entities)
+            .unwrap_or_else(|e| panic!("{input}: {}", e.message()))
+            .into_iter()
+            .map(|target| match target {
+                SelectorTarget::Player(player) => player.name,
+                SelectorTarget::Entity(entity) => entity.name,
+            })
+            .collect()
+    };
+    assert_eq!(find_entities("@e[team=blue]"), ["Stone"]);
+    assert_eq!(find_entities("@e[scores={stage=3}]"), ["Alice", "Stone"]);
+    assert_eq!(find_entities("@e[nbt={Age:4s}]"), ["Stone"]);
+    // `advancements` makes the selector players-only, as in vanilla.
+    assert_eq!(
+        find_entities("@e[advancements={minecraft:story/root=false}]"),
+        ["Bob", "Carol", "Dave"]
     );
 }

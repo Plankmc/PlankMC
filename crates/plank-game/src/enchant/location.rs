@@ -148,8 +148,56 @@ pub fn run_location_changed(
     level_random: &mut dyn EffectRandom,
     entity_random: &mut dyn EffectRandom,
 ) -> Vec<EnchantOutcome> {
+    run_location_changed_filtered(
+        world,
+        facts,
+        equipment,
+        None,
+        state,
+        level_random,
+        entity_random,
+    )
+}
+
+/// `EnchantmentHelper.runLocationChangedEffects(level, current, entity, slot)`
+/// (`collectEquipmentChanges`' second loop): the location effects of the one newly
+/// equipped `slot` of `equipment`, run at once instead of waiting for a block change.
+#[allow(clippy::too_many_arguments, reason = "vanilla's method shape")]
+pub fn run_location_changed_slot(
+    world: &mut dyn BlockWorld,
+    facts: &EntityFacts,
+    slot: EquipmentSlot,
+    equipment: &[ItemStack],
+    state: &mut LocationEffectState,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
+) -> Vec<EnchantOutcome> {
+    run_location_changed_filtered(
+        world,
+        facts,
+        equipment,
+        Some(slot),
+        state,
+        level_random,
+        entity_random,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "vanilla's method shape")]
+fn run_location_changed_filtered(
+    world: &mut dyn BlockWorld,
+    facts: &EntityFacts,
+    equipment: &[ItemStack],
+    only: Option<EquipmentSlot>,
+    state: &mut LocationEffectState,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
+) -> Vec<EnchantOutcome> {
     let mut out = Vec::new();
     for (slot, stack, enchantment, level) in equipment_enchantments(equipment) {
+        if only.is_some_and(|only| only != slot) {
+            continue;
+        }
         if enchantment.location_changed.is_empty() {
             continue;
         }

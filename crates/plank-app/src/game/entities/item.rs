@@ -202,6 +202,7 @@ impl ServerState {
         };
         let mut takes = Vec::new();
         let mut thrown_pickups: Vec<(plank_game::award::EntityFact, ItemStack)> = Vec::new();
+        let mut pickups: Vec<(plank_game::stat::StatKey, i32)> = Vec::new();
         for id in touching {
             // The thrower fact for `THROWN_ITEM_PICKED_UP_BY_PLAYER`, resolved now
             // while the record is only read.
@@ -259,13 +260,13 @@ impl ServerState {
             if let Some(mut stack) = picked {
                 stack.set_count(amount);
                 if !stack.is_empty() {
-                    player.stats_mut().award(
+                    pickups.push((
                         plank_game::stat::StatKey::new(
                             plank_game::stat::StatKind::PickedUp,
                             stack.item().name(),
                         ),
                         amount,
-                    );
+                    ));
                 }
                 if let Some(fact) = &thrower_fact {
                     thrown_pickups.push((fact.clone(), stack));
@@ -292,6 +293,10 @@ impl ServerState {
                 self.entities.store_tracked.swap_remove(&id);
                 self.entities.discarded.push(id);
             }
+        }
+        // `Player.touch`: the picked-up stacks' statistics, through the award path.
+        for (key, amount) in pickups {
+            self.award_stat(connection, key, amount);
         }
         let had_takes = !takes.is_empty();
         if had_takes {

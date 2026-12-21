@@ -20,8 +20,8 @@
 //!   broken tool makes the holder's break event);
 //! * the block is set with flags 11, under Paper's capture and replay like every item use
 //!   (D13); the transform's sound plays at the block for everyone but the user, then its
-//!   particle level event (scrape 3005, wax off 3004), also at the other half of a double
-//!   copper chest.
+//!   particle level event (scrape 3005, wax off 3004), then `block_change` with the new
+//!   state; a double copper chest's other half posts its change before its particle.
 //!
 //! A player using the main hand while holding a shield (anything with `blocks_attacks`) in the
 //! off hand, without sneaking, means to block: nothing is transformed.
@@ -44,6 +44,7 @@ use crate::inventory::durability::{Durability, hurt_and_break};
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, UPDATE_SHAPE_ORDER, relative};
 
 /// The registry the `block_transformer` component refers to.
@@ -621,19 +622,35 @@ pub fn transform_block_named(
     if let Some(sound) = &transform.sound {
         play_sound_except(world, pos, sound, placer.entity_id);
     }
+    // `BlockTransformer.transformBlock`: the particle, then `BLOCK_CHANGE` with the new
+    // state; a paired copper chest half posts its change before its particle.
+    let context = |affected: u16| {
+        if placer.entity_id >= 0 {
+            GameEventContext::of_entity_and_state(
+                crate::entity::EntityRef::Player(placer.entity_id),
+                affected,
+            )
+        } else {
+            GameEventContext::of_state(affected)
+        }
+    };
     if let Some(event) = transform.particle {
         level_event(world, event, pos, Some(placer.entity_id));
-        if transform.copper_chest
-            && in_tag(old, "minecraft:copper_chests")
-            && state::get(old, "type").is_some_and(|t| t != "single")
-            && let Some(connected) = super::facing::chest_connected_direction(old)
-        {
-            level_event(
-                world,
-                event,
-                relative(pos, connected),
-                Some(placer.entity_id),
-            );
+    }
+    world.post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context(shaped));
+    if transform.copper_chest
+        && in_tag(old, "minecraft:copper_chests")
+        && state::get(old, "type").is_some_and(|t| t != "single")
+        && let Some(connected) = super::facing::chest_connected_direction(old)
+    {
+        let neighbour = relative(pos, connected);
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(neighbour),
+            &context(world.state(neighbour)),
+        );
+        if let Some(event) = transform.particle {
+            level_event(world, event, neighbour, Some(placer.entity_id));
         }
     }
     Some(UseOutcome {

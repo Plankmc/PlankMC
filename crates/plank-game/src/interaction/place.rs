@@ -411,7 +411,7 @@ pub fn place_block_item(
     if same_block(placed, state) {
         let placed = apply_block_state_component(world, &mut capture, pos, placed, &held);
         data_applied = apply_block_entity_components(world, pos, &held, placer);
-        set_placed_by(world, &mut capture, pos, placed, placer);
+        set_placed_by(world, &mut capture, pos, placed, placer, &held);
     }
 
     // ADR 0022: `block.place`, on the captured writes.
@@ -579,11 +579,12 @@ fn set_placed_by(
     pos: BlockPos,
     state: u16,
     placer: &Placer,
+    held: &ItemStack,
 ) {
     let Some((other, other_state)) = double::other_half(world.as_dyn(), state, pos) else {
         world
             .behaviour()
-            .set_placed_by(world, state, pos, Some(placer));
+            .set_placed_by(world, state, pos, Some(placer), Some(held));
         return;
     };
     capture.set_block(world, other, other_state, UpdateFlags::ALL);

@@ -597,3 +597,73 @@ fn a_forwarded_gateway_resets_the_owner_fall_distance() {
         assert_eq!(forward(state, true), 0.0, "26.4: the gateway resets it");
     });
 }
+
+/// Tracking review 4: a vehicle that crosses a portal carries its passengers with it
+/// (vanilla's `teleportCrossDimension` teleports each passenger as a passenger and mounts
+/// it on the new vehicle), a mob rider and a player rider alike. A passenger also does not
+/// start a portal journey of its own (`canUsePortal` is false for passengers), so Alex
+/// arrives through the cart's journey, still riding it.
+#[test]
+fn a_boat_carries_its_riders_through_a_nether_portal() {
+    let (mut state, storage, rx, _alex) = alex_recorded(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0));
+    let at = state.players[&1].pos();
+    let passengers = plank_nbt::Compound::new().with(
+        "Passengers",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(
+            plank_nbt::Compound::new().with("id", plank_nbt::Tag::String("minecraft:pig".into())),
+        )]),
+    );
+    let cart = state
+        .summon_entity("minecraft:oak_boat", at, Some(&passengers))
+        .unwrap();
+    let alex_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            alex_id,
+            cart
+        ));
+    }
+    let cart_type = i32::from(plank_data::entities::entity_type_id("minecraft:oak_boat").unwrap());
+    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
+    let in_nether = |state: &mut ServerState| {
+        state
+            .in_level(LevelId::NETHER, false, |state| {
+                let store = &state.block_changes.context.entities;
+                let cart = store.iter().find(|e| e.base.type_id == cart_type)?;
+                let pig = store.iter().find(|e| e.base.type_id == pig_type)?;
+                Some((
+                    cart.base.id,
+                    cart.base.passenger_ids.clone(),
+                    pig.base.id,
+                    pig.base.vehicle,
+                ))
+            })
+            .flatten()
+    };
+    for _ in 0..80 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) && in_nether(&mut state).is_some() {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER), "Alex crossed");
+    let (new_cart, riders, pig, pig_vehicle) = in_nether(&mut state).expect("the cart crossed");
+    assert_eq!(
+        state.players[&1].vehicle(),
+        Some(new_cart),
+        "Alex still rides the cart that crossed"
+    );
+    assert!(
+        riders.contains(&alex_id),
+        "the new cart lists Alex as a passenger: {riders:?}"
+    );
+    assert_eq!(pig_vehicle, Some(new_cart), "the pig rides the new cart");
+    assert!(
+        riders.contains(&pig),
+        "the new cart lists the pig: {riders:?}"
+    );
+}

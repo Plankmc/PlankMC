@@ -326,6 +326,25 @@ fn command_spam_kicks_non_ops() {
 }
 
 #[test]
+fn command_spam_threshold_from_settings_kicks_at_once() {
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |s| {
+            s.command_spam_threshold_seconds = 1;
+        },
+        test_ports(),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    command(&mut state, 1, "list");
+    assert!(
+        state.players[&1].is_disconnected(),
+        "one command over a 1 s threshold kicks"
+    );
+}
+
+#[test]
 fn illegal_characters_disconnect() {
     let (mut state, storage, rx) = state(2);
     join(&mut state, &storage, &rx, 1, "Alex");
@@ -357,6 +376,55 @@ fn pending_commands_finish_on_completion() {
     assert!(state.pending_commands.is_empty());
     // A second completion for the same token is ignored.
     state.complete_command(crate::game::commands::PendingToken(1), Box::new(8_i32));
+}
+
+/// A command that suspends keeps its execution's quota: the command its continuation
+/// dispatches is charged against what the suspended execution had left, not a fresh quota.
+#[test]
+fn a_pending_continuation_stays_in_its_command_execution() {
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+
+    let (mut state, _storage, _rx) = state(2);
+    let mut registry = CommandRegistry::new();
+    let nested = literal("nested").runs(&mut registry, |_, _| {
+        RAN.fetch_add(1, AtomicOrdering::SeqCst);
+        Ok(1.into())
+    });
+    registry.register(nested);
+    let wait = literal("wait").runs(&mut registry, |_, exec| {
+        let source = exec.source().clone();
+        Ok(exec.pending(move |exec, _completion: Completion| {
+            exec.state()
+                .dispatch_command(source.clone(), "nested", None);
+            Ok(1.into())
+        }))
+    });
+    registry.register(wait);
+    registry.finish();
+    state.commands = Arc::new(registry);
+
+    // One entry: the waiting command uses the whole quota, so the command its continuation
+    // dispatches is outside what is left.
+    state
+        .set_game_rule(
+            "max_command_sequence_length",
+            crate::game::world_state::game_rules::RuleValue::Int(1),
+        )
+        .unwrap();
+    let _answer = rcon(&mut state, "wait");
+    state.complete_command(crate::game::commands::PendingToken(1), Box::new(()));
+    assert_eq!(RAN.load(AtomicOrdering::SeqCst), 0);
+
+    // With quota to spare the continuation's command runs.
+    state
+        .set_game_rule(
+            "max_command_sequence_length",
+            crate::game::world_state::game_rules::RuleValue::Int(65536),
+        )
+        .unwrap();
+    let _answer = rcon(&mut state, "wait");
+    state.complete_command(crate::game::commands::PendingToken(2), Box::new(()));
+    assert_eq!(RAN.load(AtomicOrdering::SeqCst), 1);
 }
 
 /// The body of the last `id` packet sent to `client`, as the network boundary writes it for a
@@ -613,6 +681,13 @@ fn custom_stat_objective_adds_and_reads() {
                 state.scoreboard.board.objective("blockedstat").is_some(),
                 "{version}: {answer}"
             );
+            // Unset: vanilla errors (`commands.scoreboard.players.get.null`).
+            let answer = console(&mut state, "scoreboard players get Alex blockedstat");
+            assert!(
+                answer.contains("Can't get value of blockedstat for Alex; none is set"),
+                "{version}: {answer}"
+            );
+            console(&mut state, "scoreboard players set Alex blockedstat 0");
             let answer = console(&mut state, "scoreboard players get Alex blockedstat");
             assert!(
                 answer.contains('0') && answer.contains("[blockedstat]"),
@@ -785,6 +860,98 @@ fn scoreboard_operation_sources_and_counters_follow_the_official_rules() {
                     .map(|score| score.value),
                 Some(i32::MIN),
                 "{version}: trigger add wraps"
+            );
+        });
+    }
+}
+
+/// `displayAutoUpdate` (`ScoreAccess.set`): writing a score on an objective with it
+/// on copies the holder's display name onto the score first, so a team prefix
+/// change shows on the next write even at the same value; with it off the stored
+/// display stays; a name-only holder has no display name to copy. The per-tick
+/// criteria writes follow the same rule.
+#[test]
+fn score_writes_follow_display_auto_update() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+            let plain = |state: &ServerState, objective: &str, holder: &str| {
+                state
+                    .scoreboard
+                    .board
+                    .score(objective, holder)
+                    .and_then(|score| score.display_name.clone())
+                    .map(|name| name.to_plain_string())
+            };
+            console(&mut state, "scoreboard objectives add points dummy");
+            console(
+                &mut state,
+                "scoreboard objectives modify points displayautoupdate true",
+            );
+            console(&mut state, "team add red");
+            console(&mut state, r#"team modify red prefix {"text":"A:"}"#);
+            console(&mut state, "team join red Alex");
+
+            console(&mut state, "scoreboard players set Alex points 5");
+            assert_eq!(
+                plain(&state, "points", "Alex").as_deref(),
+                Some("A:Alex"),
+                "{version}: the write copied Alex's formatted display name"
+            );
+            // Same value, new prefix: the write still refreshes the display.
+            console(&mut state, r#"team modify red prefix {"text":"B:"}"#);
+            console(&mut state, "scoreboard players set Alex points 5");
+            assert_eq!(
+                plain(&state, "points", "Alex").as_deref(),
+                Some("B:Alex"),
+                "{version}: the display followed the team prefix"
+            );
+            // A name-only holder contributes no display name.
+            console(&mut state, "scoreboard players set #fake points 5");
+            assert_eq!(
+                state
+                    .scoreboard
+                    .board
+                    .score("points", "#fake")
+                    .and_then(|score| score.display_name.clone()),
+                None,
+                "{version}: #fake has no display name to copy"
+            );
+            // With auto-update off, writes leave the stored display alone.
+            console(
+                &mut state,
+                "scoreboard objectives modify points displayautoupdate false",
+            );
+            console(&mut state, r#"team modify red prefix {"text":"C:"}"#);
+            console(&mut state, "scoreboard players set Alex points 6");
+            assert_eq!(
+                plain(&state, "points", "Alex").as_deref(),
+                Some("B:Alex"),
+                "{version}: auto-update off keeps the stored display"
+            );
+
+            // The per-tick criteria writes auto-update too, at an unchanged value.
+            console(&mut state, "scoreboard objectives add hp health");
+            console(
+                &mut state,
+                "scoreboard objectives modify hp displayautoupdate true",
+            );
+            state.update_player_criteria(1);
+            assert_eq!(
+                plain(&state, "hp", "Alex").as_deref(),
+                Some("C:Alex"),
+                "{version}: the criteria write copied the display name"
+            );
+            console(&mut state, r#"team modify red prefix {"text":"D:"}"#);
+            state.update_player_criteria(1);
+            assert_eq!(
+                plain(&state, "hp", "Alex").as_deref(),
+                Some("D:Alex"),
+                "{version}: the criteria write followed the prefix at the same health"
             );
         });
     }

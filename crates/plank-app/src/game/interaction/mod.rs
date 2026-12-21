@@ -1,6 +1,7 @@
 //! Player interaction with blocks: the `player_action` dispatch (digging here; drops, hand
 //! swaps and item release are other packages'), `use_item_on` and `use_item` (placement and block
-//! use, `use_item_on`, `use_item`), `sign_update` (`sign`) and `edit_book` (`book`).
+//! use, `use_item_on`, `use_item`), `sign_update` (`sign`), `edit_book` (`book`) and the
+//! command block editors' saves (`command_block`).
 //!
 //! The rules live in `plank_game::interaction`; this module adapts them to the server: it keeps
 //! each player's digging state and the drop random, builds the [`Digger`] view of a player,
@@ -13,6 +14,7 @@
 //! interest (D11).
 
 mod book;
+mod command_block;
 mod dig;
 pub(crate) mod limits;
 mod sign;
@@ -100,6 +102,9 @@ pub(in crate::game) struct HandOnMob<'a> {
     pub age_lock_toggled: bool,
     /// The filled bucket of a caught fish (M11b FI).
     pub caught: Option<ItemStack>,
+    /// The stew a bowl takes from a mooshroom, captured before the interaction
+    /// cleared its stored effects.
+    pub stew: Option<ItemStack>,
     /// The held saddle equipped into an unsaddled mob (M11d RD).
     pub saddle_equipped: bool,
     /// A worn item was sheared off the mob (`sheared_equipment`): the shears in hand take
@@ -249,32 +254,41 @@ impl ServerState {
             return;
         }
         let mut stack = items.main_hand_stack();
+        // The breaking hit empties the stack, so the stack before it is kept for the
+        // trigger and the award.
+        let before = stack.clone();
         let random = &mut self.interaction.random.level;
         let result = hurt_and_break(&mut stack, amount, infinite_materials, random);
         if result == Durability::Unchanged {
             return;
         }
         items.set_main_hand(stack.clone());
+        let mut worn = stack.clone();
         if result == Durability::Broke {
             self.broadcast_entity_event_and_self(connection, MAINHAND_BREAK_EVENT);
+            worn = before;
+            let max = worn.max_damage().unwrap_or(0);
+            worn.set(
+                plank_items::components::ComponentType::DAMAGE,
+                plank_items::components::ComponentValue::Int(max),
+            );
         }
         // `ItemStack.hurtAndBreak`: the `item_durability_changed` trigger with the new damage
         // value, and `onEquippedItemBroken` awards the `broken` statistic.
-        let remaining = stack
+        let remaining = worn
             .max_damage()
-            .map_or(0, |max| max.saturating_sub(stack.damage()));
-        let broken = (result == Durability::Broke).then(|| stack.item().name().to_owned());
+            .map_or(0, |max| max.saturating_sub(worn.damage()));
+        let broken = (result == Durability::Broke).then(|| worn.item().name().to_owned());
         self.trigger(
             connection,
             super::advancements::TriggerEvent::ItemDurabilityChanged {
-                item: stack,
+                item: worn,
                 durability: remaining,
             },
         );
-        if let Some(item) = broken
-            && let Some(player) = self.players.get_mut(&connection)
-        {
-            player.stats_mut().award(
+        if let Some(item) = broken {
+            self.award_stat(
+                connection,
                 plank_game::stat::StatKey::new(plank_game::stat::StatKind::Broken, item),
                 1,
             );
@@ -285,7 +299,10 @@ impl ServerState {
     /// (`before`, as it was before the use) on a mob of type `mob_type`; the game side only
     /// answers, the player port cannot change a hand:
     ///
-    /// * a cow milked with a bucket: `ItemUtils.createFilledResult` with a milk bucket;
+    /// * a cow, goat or mooshroom milked with a bucket: `ItemUtils.createFilledResult`
+    ///   with a milk bucket; a mooshroom's bowl takes its stew (`stew`, captured before
+    ///   the interaction), its shears take 1 damage, and a flower a brown adult stores
+    ///   is used up;
     /// * an armadillo brushed: the brush takes 16 damage (`hurtAndBreak`, the hand's break
     ///   event when it breaks);
     /// * a creeper ignited (M11b): an item without durability (a fire charge) is used up, even
@@ -320,6 +337,7 @@ impl ServerState {
             before,
             age_lock_toggled,
             caught,
+            stew,
             saddle_equipped,
             sheared_equipment,
             result,
@@ -328,7 +346,11 @@ impl ServerState {
         let type_name = plank_game::entity::types::type_name(mob_type).unwrap_or("");
         let name = item.name();
         let bucket_caught = caught.is_some();
-        let filled = if type_name == "minecraft:cow" && name == "minecraft:bucket" {
+        let filled = if matches!(
+            type_name,
+            "minecraft:cow" | "minecraft:goat" | "minecraft:mooshroom"
+        ) && name == "minecraft:bucket"
+        {
             plank_items::ItemId::from_name("minecraft:milk_bucket").map(|id| ItemStack::of(id, 1))
         } else if name == "minecraft:water_bucket"
             || (name == "minecraft:bucket" && type_name == "minecraft:sulfur_cube")
@@ -344,6 +366,10 @@ impl ServerState {
         {
             // NT: `AbstractNautilus.usePlayerItem` gives a water bucket for a bucket food.
             plank_items::ItemId::from_name("minecraft:water_bucket").map(|id| ItemStack::of(id, 1))
+        } else if type_name == "minecraft:mooshroom" && name == "minecraft:bowl" {
+            // `MushroomCow.mobInteract`: `createFilledResult` with the stew captured
+            // before the interaction cleared the stored effects.
+            stew
         } else {
             None
         };
@@ -355,6 +381,12 @@ impl ServerState {
             if result == InteractionResult::Success(SwingSource::Server) {
                 self.damage_hand_item(connection, hand, before, 1);
             }
+        } else if type_name == "minecraft:mooshroom"
+            && name == "minecraft:shears"
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // `MushroomCow.mobInteract`: the shearing shears take 1 damage.
+            self.damage_hand_item(connection, hand, before, 1);
         } else if sheared_equipment {
             // The generic equipment path took a worn item off: the shears take 1 damage.
             self.damage_hand_item(connection, hand, before, 1);
@@ -385,6 +417,21 @@ impl ServerState {
             && result == InteractionResult::Success(SwingSource::Server)
         {
             // M11d WF: the taming bone is used whether the roll tamed the wolf or not.
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:mooshroom"
+            && plank_game::entity::mob::kinds::mooshroom::flower_effect(item).is_some()
+            && result == InteractionResult::Success(SwingSource::Client)
+        {
+            // `MushroomCow.mobInteract`: a brown adult storing a flower's effect
+            // uses the flower (with effects already stored it answers without the
+            // item, so this plain success is the storing path).
+            self.consume_hand_item(connection, hand);
+        } else if type_name == "minecraft:parrot"
+            && plank_game::entity::mob::kinds::parrot::uses_item(item)
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // `Parrot.mobInteract`: a taming try and the poisonous cookie both use
+            // the item; the sitting toggle answers without it.
             self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:wolf"
             && plank_game::entity::mob::kinds::sheep::dye_of(item).is_some()
@@ -468,9 +515,12 @@ impl ServerState {
         } else if saddle_equipped {
             // M11d RD: the saddle went into the mob's saddle slot.
             self.consume_hand_item(connection, hand);
-        } else if plank_game::entity::mob::kinds::is_food(mob_type, item)
+        } else if (plank_game::entity::mob::kinds::is_food(mob_type, item)
+            && matches!(result, InteractionResult::Success(_)))
             || (age_lock_toggled && name == "minecraft:golden_dandelion")
         {
+            // A `SuccessWithoutItem` (the wolf and cat sitting toggles, waking a
+            // panda) used nothing, even with food in hand.
             self.consume_hand_item(connection, hand);
         }
     }
@@ -528,11 +578,13 @@ impl ServerState {
             return;
         };
         let entity_id = player.entity_id();
+        let percentage = self.settings.broadcast_range_percentage();
         let mut targets: Vec<ConnectionId> = self
             .players
             .values()
             .filter(|viewer| {
-                viewer.connection_id() == connection || super::tracking::can_see(viewer, player)
+                viewer.connection_id() == connection
+                    || super::tracking::can_see(viewer, player, percentage)
             })
             .map(super::player::Player::connection_id)
             .collect();
@@ -567,7 +619,7 @@ impl ServerState {
             conditions: DigConditions {
                 attributes: MiningAttributes::with_tool_enchantments(main_hand),
                 eyes_in_water: in_water,
-                on_ground: player.on_ground(),
+                on_ground: player.facts_on_ground(),
                 effect_factors: plank_game::living::effects::behaviour::dig_speed_factors(
                     &player.living().effects,
                 ),

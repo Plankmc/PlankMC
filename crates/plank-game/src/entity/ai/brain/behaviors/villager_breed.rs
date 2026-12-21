@@ -235,14 +235,13 @@ fn villager_type() -> i32 {
     crate::entity::types::type_id("minecraft:villager").unwrap_or(-1)
 }
 
-/// `Villager.canBreed`: enough food, awake, adult. Sleeping is not modelled yet (BA's sleep
-/// state); an awake villager is assumed.
+/// `Villager.canBreed`: enough food, awake, adult.
 fn can_breed(cx: &AiCx<'_, '_>) -> bool {
     let mob = cx.mob.mob();
     let Some(state) = villager::state(mob) else {
         return false;
     };
-    state.can_breed(false, breeding::age(mob))
+    state.can_breed(cx.mob.is_sleeping(), breeding::age(mob))
 }
 
 /// The partner's `canBreed`.
@@ -251,7 +250,9 @@ fn partner_can_breed(cx: &mut AiCx<'_, '_>, partner: EntityRef) -> bool {
         return false;
     };
     cx.mob.with_other_ai(id, |_, mob| {
-        villager::state(mob).is_some_and(|state| state.can_breed(false, breeding::age(mob)))
+        villager::state(mob).is_some_and(|state| {
+            state.can_breed(mob.mob.sleeping_pos.is_some(), breeding::age(mob))
+        })
     }) == Some(true)
 }
 

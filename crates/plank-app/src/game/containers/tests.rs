@@ -1486,7 +1486,7 @@ fn furnace_recipe_book_places_the_input() {
         .unwrap();
     let beef = manager().by_id("minecraft:cooked_beef").unwrap();
     let player = game.state.players.get_mut(&ALEX).unwrap();
-    crate::game::recipes::award(player, &[iron, beef]);
+    crate::game::recipes::award(player, &[iron, beef], true);
     game.set_item(ALEX, 0, stack("minecraft:iron_ore", 5));
     assert!(game.use_block(ALEX, pos));
     let id = game.open_id(ALEX).unwrap();
@@ -2031,4 +2031,59 @@ fn entity_container_menu_honours_a_cancelled_inventory_open() {
             .0
             > 1
     );
+}
+
+/// Opening a container block counts its statistic (and only it).
+#[test]
+fn opening_a_container_awards_its_statistic() {
+    use plank_game::award::stat;
+    use plank_game::stat::StatKey;
+
+    let cases: [(&str, Option<&str>); 12] = [
+        ("minecraft:chest", Some(stat::OPEN_CHEST)),
+        ("minecraft:trapped_chest", Some(stat::TRIGGER_TRAPPED_CHEST)),
+        ("minecraft:barrel", Some(stat::OPEN_BARREL)),
+        ("minecraft:ender_chest", Some(stat::OPEN_ENDERCHEST)),
+        ("minecraft:shulker_box", Some(stat::OPEN_SHULKER_BOX)),
+        ("minecraft:dispenser", Some(stat::INSPECT_DISPENSER)),
+        ("minecraft:dropper", Some(stat::INSPECT_DROPPER)),
+        ("minecraft:hopper", Some(stat::INSPECT_HOPPER)),
+        ("minecraft:furnace", Some(stat::INTERACT_WITH_FURNACE)),
+        ("minecraft:smoker", Some(stat::INTERACT_WITH_SMOKER)),
+        (
+            "minecraft:blast_furnace",
+            Some(stat::INTERACT_WITH_BLAST_FURNACE),
+        ),
+        (
+            "minecraft:brewing_stand",
+            Some(stat::INTERACT_WITH_BREWINGSTAND),
+        ),
+    ];
+    let all = [
+        stat::OPEN_CHEST,
+        stat::TRIGGER_TRAPPED_CHEST,
+        stat::OPEN_BARREL,
+        stat::OPEN_ENDERCHEST,
+        stat::OPEN_SHULKER_BOX,
+        stat::INSPECT_DISPENSER,
+        stat::INSPECT_DROPPER,
+        stat::INSPECT_HOPPER,
+        stat::INTERACT_WITH_FURNACE,
+        stat::INTERACT_WITH_SMOKER,
+        stat::INTERACT_WITH_BLAST_FURNACE,
+        stat::INTERACT_WITH_BREWINGSTAND,
+    ];
+    for (block, expected) in cases {
+        let mut game = Game::new();
+        let pos = game.base;
+        game.place(pos, state_of(block, &[]));
+        assert!(game.use_block(ALEX, pos), "{block}");
+        for stat in all {
+            let count = game.state.players[&ALEX]
+                .stats()
+                .get(&StatKey::custom(stat));
+            let want = i32::from(expected == Some(stat));
+            assert_eq!(count, want, "{block}: {stat}");
+        }
+    }
 }

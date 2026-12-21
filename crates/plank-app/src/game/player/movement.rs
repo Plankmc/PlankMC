@@ -19,9 +19,8 @@
 //! something", so the first move up from the ground is not counted by the flying kick.
 //!
 //! Each accepted move is recorded (M10 D25) for the fall check and the movement exhaustion
-//! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not implemented:
-//! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`) and
-//! the sneaking edge back-off (see `docs/known-differences.md`).
+//! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not
+//! implemented: the sneaking edge back-off (see `docs/known-differences.md`).
 //!
 //! M10b (design B31): a gliding player's moves are checked against 300 squared blocks a move
 //! instead of 100 (`elytra_movement_check` on), never count as floating, and its server-side
@@ -40,7 +39,7 @@ use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, GameMode, TextComponent, Vec3};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
 use super::super::ServerState;
@@ -107,6 +106,9 @@ pub(super) struct Movement {
     client_is_floating: bool,
     /// Consecutive ticks spent floating.
     above_ground_ticks: i32,
+    /// Consecutive ticks spent floating with a controlled vehicle
+    /// (`aboveGroundVehicleTickCount`).
+    above_ground_vehicle_ticks: i32,
     /// Move packets that reached the speed check, ever.
     received_move_packets: i32,
     /// `received_move_packets` at the start of the current tick.
@@ -138,6 +140,8 @@ pub(super) struct Movement {
     /// `verticalCollisionBelow` (M10 D42): the last move with a vertical part (the client's or
     /// the server-side travel's) was stopped from below; "stands on something".
     vertical_collision_below: bool,
+    /// `lastSupportedBlocksSend`: the listener tick of the last support-block resend.
+    last_supported_blocks_send: i32,
     /// The ground state the server-side travel left (`onGround` between packets); `None`
     /// once a move packet set the client's.
     travel_on_ground: Option<bool>,
@@ -188,6 +192,18 @@ pub(super) struct VehicleMove {
     last_good: Vec3,
     /// The tick of the last correction reset.
     reset_at: i32,
+    /// Set by `tickPlayer` every tick: the next controlled move first resets
+    /// `first_good`/`last_good` to the vehicle's position, so the speed check measures
+    /// from the start of the current tick (vanilla's `vehicleFirstGood*` reset), never
+    /// from where the ride began.
+    reset_pending: bool,
+    /// Whether the last accepted vehicle move left the vehicle floating
+    /// (`clientVehicleIsFloating`), `controlling` whether the player controls the
+    /// vehicle, and `max_flying_ticks` its `getMaximumFlyingTicks` (captured at the
+    /// move, where the vehicle is reachable).
+    floating: bool,
+    controlling: bool,
+    max_flying_ticks: i32,
 }
 
 /// A step sound of the server-side travel (`playStepSound`), heard by the other players.
@@ -226,6 +242,7 @@ impl Movement {
             awaiting_time: 0,
             client_is_floating: false,
             above_ground_ticks: 0,
+            above_ground_vehicle_ticks: 0,
             received_move_packets: 0,
             known_move_packets: 0,
             received_position_this_tick: false,
@@ -242,6 +259,7 @@ impl Movement {
             vitals: super::living::Vitals::default(),
             runs_normally: true,
             vertical_collision_below: false,
+            last_supported_blocks_send: 0,
             travel_on_ground: None,
             travel_due: 0,
             shift_key_down: false,
@@ -384,11 +402,10 @@ impl Player {
     /// pending or with invalid values kicks; otherwise the player is placed where the
     /// teleport put them and the echoed position is validated like a move.
     ///
-    /// Vanilla and Paper validate the echo as a move "not on the ground", but the player's
-    /// next server tick runs `travel` (gravity against the blocks below), which puts a player
-    /// standing on a block back on the ground before anything else happens: digging right
-    /// after a teleport goes at ground speed (spike S3). Plank simulates no server-side
-    /// movement, so the confirmation keeps the ground state the teleport left instead.
+    /// The echo is validated "not on the ground" (`false, false`), as official: the
+    /// next server tick's travel (gravity against the blocks below) puts a player
+    /// standing on a block back on the ground before anything else happens, so
+    /// digging right after a teleport goes at ground speed (spike S3).
     pub(super) fn handle_accept_teleport(
         &mut self,
         packet: &play::AcceptTeleportation,
@@ -412,15 +429,7 @@ impl Player {
         // `hasChangedDimension`.
         self.movement.changing_level = false;
         self.movement.awaiting = None;
-        let on_ground = self.on_ground;
-        self.position_change(
-            echoed,
-            packet.yaw,
-            packet.pitch,
-            on_ground,
-            chunks,
-            settings,
-        );
+        self.position_change(echoed, packet.yaw, packet.pitch, false, chunks, settings);
     }
 
     /// `handleClientTickEnd`.
@@ -443,8 +452,55 @@ impl Player {
         self.abilities.flying = packet.is_flying() && self.abilities.may_fly;
     }
 
-    /// `handlePlayerPositionChange` for a player that is not a passenger and not sleeping
-    /// (Plank has neither).
+    /// `forceSendPlayerSupportBlocks`: when the client claims ground but the server
+    /// knows nothing is below, resend the blocks just below the feet (the four box
+    /// corners, distinct) and their block-entity data, at most once per 200 ticks.
+    /// Corners in chunks Plank has not loaded are skipped (Plank never loads a chunk
+    /// on the spot, like the rest of its movement reads).
+    #[allow(clippy::cast_possible_truncation, reason = "block coordinates fit i32")]
+    fn force_send_player_support_blocks(&mut self, chunks: &ChunkManager, at: Vec3) {
+        if self.movement.tick_count < self.movement.last_supported_blocks_send + 200 {
+            return;
+        }
+        self.movement.last_supported_blocks_send = self.movement.tick_count;
+        info!(
+            "Player {} standing on air - force-sending blocks below",
+            self.profile.name
+        );
+        let bbox = self.pose_box(at);
+        let below = bbox[1] - 1.0e-5;
+        let corner = |x: f64, z: f64| {
+            BlockPos::new(x.floor() as i32, below.floor() as i32, z.floor() as i32)
+        };
+        let mut sent: Vec<BlockPos> = Vec::new();
+        for pos in [
+            corner(bbox[0], bbox[2]),
+            corner(bbox[3], bbox[2]),
+            corner(bbox[0], bbox[5]),
+            corner(bbox[3], bbox[5]),
+        ] {
+            if sent.contains(&pos) {
+                continue;
+            }
+            sent.push(pos);
+            let Some(chunk) = chunks.get(pos.chunk()) else {
+                continue;
+            };
+            let local = |v: i32| usize::try_from(v.rem_euclid(16)).unwrap_or(16);
+            let state = chunk.block(local(pos.x), pos.y, local(pos.z));
+            self.send(&play::BlockUpdate {
+                pos,
+                state: VarInt(i32::from(state)),
+            });
+            if let Some(packet) = super::super::broadcast::block_entity_packet(chunk, pos, state) {
+                self.send(&packet);
+            }
+        }
+    }
+
+    /// `handlePlayerPositionChange`: a passenger's position packets only snap the
+    /// rotation (Paper also resets the packet allowance); the rider follows the
+    /// vehicle. Sleeping players never reach here (`handle_move` returns first).
     #[allow(clippy::too_many_lines, reason = "vanilla's handler, step by step")]
     fn position_change(
         &mut self,
@@ -464,6 +520,12 @@ impl Player {
         );
         let target_yaw = wrap_degrees(requested_yaw);
         let target_pitch = wrap_degrees(requested_pitch);
+        if self.vehicle.is_some() {
+            self.snap_rotation(target_yaw, target_pitch);
+            self.movement.allowed_player_ticks = ALLOWED_TICKS_RESET;
+            self.update_chunk_center(settings);
+            return;
+        }
         let start = self.pos;
         let first_good = self.movement.first_good;
         let (dx, dy, dz) = (
@@ -530,6 +592,12 @@ impl Player {
             self.jump_from_ground(chunks);
         }
         let stands_on_something = self.movement.vertical_collision_below;
+        // 26.3 resends before the move (the box where the move starts); 26.4 resends
+        // after it (below, at the moved-to box).
+        let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        if !version_26_4 && on_ground && !stands_on_something {
+            self.force_send_player_support_blocks(chunks, start);
+        }
         let was_on_ground = self.on_ground;
         let world = ChunkBlocks::new(chunks, None);
         let old_box = self.pose_box(start);
@@ -566,6 +634,9 @@ impl Player {
             start.y + result.movement.y,
             start.z + result.movement.z,
         );
+        if version_26_4 && on_ground && !stands_on_something {
+            self.force_send_player_support_blocks(chunks, moved_to);
+        }
         if result.bounced {
             self.queue_game_event(
                 plank_game::world::game_event::GameEvent::BOUNCE,
@@ -580,20 +651,23 @@ impl Player {
         // lateral shortfall counts.
         let (wrong_x, wrong_z) = (target.x - moved_to.x, target.z - moved_to.z);
         let wrongly = wrong_x * wrong_x + wrong_z * wrong_z;
+        // `!isInPostImpulseGraceTime`: within the grace after a wind charge, a mace
+        // smash or a short impulse (Lunge, Wind Burst) a replay mismatch is accepted.
         let moved_wrongly = wrongly > MOVED_WRONGLY_THRESHOLD
             && self.game_mode != GameMode::Creative
-            && self.game_mode != GameMode::Spectator;
+            && self.game_mode != GameMode::Spectator
+            && self.living.impulse.grace <= 0;
         if moved_wrongly {
             warn!("{} moved wrongly!", self.profile.name);
         }
         // Paper's `hasNewCollision` after placing the player at the target: a spectator
-        // (`noPhysics`) is never refused. A wrong move is forgiven when the box it started from
-        // already collided (`!noCollision(oldAABB)`), as long as it meets nothing new.
+        // (`noPhysics`) or a sleeping player is never refused, and a wrong move is
+        // refused outright — Paper removed vanilla's escape for a box that already
+        // collided where it started.
         let no_physics = self.game_mode == GameMode::Spectator;
-        let mut allowed = no_physics
-            || !moved_wrongly
-            || !plank_game::entity::physics::collide::no_collision(&world, &old_box, &context);
-        if !no_physics && allowed {
+        let sleeping = self.sleeping.is_some();
+        let mut allowed = no_physics || sleeping || !moved_wrongly;
+        if !no_physics && !sleeping && allowed {
             let new_box = self.pose_box(target);
             #[allow(clippy::float_cmp, reason = "Paper compares the boxes exactly")]
             let box_changed = old_box != new_box;
@@ -632,6 +706,7 @@ impl Player {
             && !self.abilities.may_fly
             && !self.has_effect("minecraft:levitation")
             && !self.living.fall_flying
+            && self.living.spin_attack_ticks <= 0
             && chunks.get(feet_chunk(target)).is_some()
             && no_blocks_around(chunks, &self.pose_box(target));
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
@@ -804,6 +879,13 @@ impl Player {
     /// tick's server-side travel is due from here on ([`Player::server_travel`]).
     pub(super) fn tick_movement(&mut self) -> bool {
         self.reset_position();
+        // `tickPlayer` also resets the vehicle's good positions every tick while the
+        // player controls them; the reset lands on the next vehicle move (the vehicle
+        // itself is only reachable there). A player riding nothing forgets the vehicle.
+        self.movement.vehicle.reset_pending = true;
+        if self.vehicle.is_none() {
+            self.movement.vehicle.last = None;
+        }
         if self.movement.client_load_timer > 0 {
             self.movement.client_load_timer -= 1;
         }
@@ -828,21 +910,39 @@ impl Player {
             self.movement.client_is_floating = false;
             self.movement.above_ground_ticks = 0;
         }
+        // `tickPlayer`'s vehicle half: while the player controls its root vehicle, a
+        // floating vehicle counts up to its own maximum; otherwise the vehicle is
+        // forgotten (`lastVehicle` null) and the counters clear.
+        if self.vehicle.is_some()
+            && self.movement.vehicle.last.is_some()
+            && self.movement.vehicle.controlling
+        {
+            if self.movement.vehicle.floating {
+                self.movement.above_ground_vehicle_ticks += 1;
+                if self.movement.above_ground_vehicle_ticks > self.movement.vehicle.max_flying_ticks
+                {
+                    warn!(
+                        "{} was kicked for floating a vehicle too long!",
+                        self.profile.name
+                    );
+                    self.kick(TextComponent::translatable(FLYING, vec![]));
+                    return true;
+                }
+            } else {
+                self.movement.vehicle.floating = false;
+                self.movement.above_ground_vehicle_ticks = 0;
+            }
+        } else {
+            self.movement.vehicle.floating = false;
+            self.movement.above_ground_vehicle_ticks = 0;
+            self.movement.vehicle.last = None;
+        }
         false
     }
 
-    /// `getMaximumFlyingTicks`: `ceil(80 × max(0.08 / gravity, 1))`, unbounded without
-    /// gravity.
+    /// `getMaximumFlyingTicks` of the player.
     fn max_flying_ticks(&self) -> i32 {
-        let gravity = self.gravity();
-        if gravity < f64::from(1.0e-5_f32) {
-            return i32::MAX;
-        }
-        let modifier = 0.08 / gravity;
-        // At most 80 × 0.08 / 1e-5 = 640 000 ticks.
-        #[allow(clippy::cast_possible_truncation, reason = "bounded above")]
-        let ticks = (f64::from(MAX_FLYING_TICKS) * modifier.max(1.0)).ceil() as i32;
-        ticks
+        maximum_flying_ticks(self.gravity())
     }
 
     // -----------------------------------------------------------------------------------------
@@ -855,6 +955,13 @@ impl Player {
     pub(in crate::game) fn server_travel(&mut self, chunks: &ChunkManager) -> Vec3 {
         self.movement.travel_due = 0;
         self.travel_once(chunks, true)
+    }
+
+    /// The ground state the player facts carry: the server travel's result between
+    /// packets (vanilla's one `onGround` field, set by travel collisions alike),
+    /// else the client flag.
+    pub(in crate::game) fn facts_on_ground(&self) -> bool {
+        self.movement.travel_on_ground.unwrap_or(self.on_ground)
     }
 
     /// Runs the travel of the ticks that have not run it yet (at most
@@ -1339,6 +1446,14 @@ impl Player {
         self.movement.pose
     }
 
+    /// `getEyeHeight`: the eye height of the pose of the last entity tick, scaled by
+    /// the `minecraft:scale` attribute (a sleeping player's fixed eye height never
+    /// scales).
+    pub(in crate::game) fn eye_height(&self) -> f64 {
+        let scale = self.living.attributes.value("minecraft:scale");
+        self.pose().eye_height(scale)
+    }
+
     /// `LivingEntity.setPose(Pose.SLEEPING)` (a sleep started).
     pub(in crate::game) fn set_sleeping_pose(&mut self) {
         self.movement.pose = physics::Pose::Sleeping;
@@ -1514,6 +1629,10 @@ impl Player {
                 .living
                 .attributes
                 .value("minecraft:explosion_knockback_resistance"),
+            block_interaction_range: self
+                .living
+                .attributes
+                .value("minecraft:block_interaction_range"),
             team: None,
             entity_id: self.entity_id(),
             feet: pos,
@@ -1525,7 +1644,7 @@ impl Player {
             sneaking: crouching,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
-            on_ground: self.on_ground,
+            on_ground: self.facts_on_ground(),
             in_powder_snow: self.vitals().body.is_in_powder_snow,
             vehicle: self.vehicle(),
             // M11a: TK fills the real values.
@@ -1625,6 +1744,7 @@ impl Player {
         &mut self,
         packet: &play::MoveVehicle,
         world: &mut dyn BlockWorld,
+        settings: &ServerSettings,
     ) {
         if !packet.x.is_finite()
             || !packet.y.is_finite()
@@ -1660,6 +1780,8 @@ impl Player {
         let old = entity.base.pos;
         let motion = entity.base.motion;
         let old_box = entity.base.bounding_box();
+        // `vehicleRestsOnSomething`: the vehicle's vertical collision flag before the move.
+        let vehicle_rests = entity.base.vertical_collision_below;
         let controls = entity.base.passenger_ids.first() == Some(&player_id);
         let target = clamp_horizontal(Vec3::new(
             packet.x,
@@ -1669,21 +1791,51 @@ impl Player {
         let target_yaw = wrap_degrees(packet.yaw);
         let target_pitch = wrap_degrees(packet.pitch);
         let tick = self.movement.tick_count;
-        // Vanilla keeps these from the mount or the last reset; the first packet of a
-        // vehicle starts them at its position.
+        // `tickPlayer` resets these to the vehicle's position every tick (the reset is
+        // applied here, on the first packet of the tick); a new vehicle starts them at
+        // its position too.
         if self.movement.vehicle.last != Some(root) {
             self.movement.vehicle = VehicleMove {
                 last: Some(root),
                 first_good: old,
                 last_good: old,
                 reset_at: tick,
+                reset_pending: false,
+                floating: false,
+                controlling: controls,
+                max_flying_ticks: MAX_FLYING_TICKS,
             };
+        } else if self.movement.vehicle.reset_pending {
+            self.movement.vehicle.first_good = old;
+            self.movement.vehicle.last_good = old;
+            self.movement.vehicle.reset_pending = false;
         }
+        self.movement.vehicle.controlling = controls;
         if controls {
             let first_good = self.movement.vehicle.first_good;
-            let moved = target.distance_squared(first_good);
+            let last_good = self.movement.vehicle.last_good;
+            // Paper's "large move vectors" maxima, then its allowance: packets are
+            // counted like player moves (the wall-clock `allowedPlayerTicks`), the
+            // speed is the player's walk (or fly) speed doubled, and only a move past
+            // `max(100, (multiplier * packets * speed)^2)` is too quick.
+            let moved = target
+                .distance_squared(first_good)
+                .max(target.distance_squared(old) - 1.0)
+                .max(target.distance_squared(last_good) - 1.0);
             let expected = motion.distance_squared(Vec3::ZERO);
-            if moved - expected > 100.0 {
+            let delta_packets = self.movement.count_move_packet(wall_ticks(), moved > 0.0);
+            let speed = if self.abilities.flying {
+                self.abilities.fly_speed * 20.0
+            } else {
+                self.abilities.walk_speed * 10.0
+            } * 2.0;
+            if moved_too_quickly(
+                moved - expected,
+                delta_packets,
+                f64::from(speed),
+                settings.moved_too_quickly_multiplier,
+                METERS_PER_TICK,
+            ) {
                 warn!(
                     "{} (vehicle {root}) moved too quickly! {},{},{}",
                     self.profile.name,
@@ -1694,7 +1846,6 @@ impl Player {
                 self.send_vehicle_correction(root, world);
                 return;
             }
-            let last_good = self.movement.vehicle.last_good;
             let delta = Vec3::new(
                 target.x - last_good.x,
                 target.y - last_good.y,
@@ -1717,22 +1868,43 @@ impl Player {
                 residual.y = 0.0;
             }
             let fail = residual.distance_squared(Vec3::ZERO) > MOVED_WRONGLY_THRESHOLD;
-            let old_free = plank_game::entity::physics::collide::no_collision(
-                world.as_dyn(),
-                &old_box,
-                &CollisionContext::empty(),
-            );
-            let new_box = world
-                .context_ref()
-                .entities
-                .get(root)
-                .map_or(old_box, |e| e.base.bounding_box());
-            let new_blocked = !plank_game::entity::physics::collide::no_collision(
-                world.as_dyn(),
-                &new_box,
-                &CollisionContext::empty(),
-            );
-            if (fail && old_free) || new_blocked {
+            // Paper's `hasNewCollision` (not any collision): the box at the moved
+            // position, against the vehicle's own collision context, checked only when
+            // the move collided or the box changed. A vehicle already touching a block
+            // may move within it; only a fresh touch refuses the move.
+            #[allow(clippy::float_cmp, reason = "Paper compares exactly")]
+            let did_collide = target != after;
+            let mut teleport_back = fail;
+            if !teleport_back {
+                let new_box = world
+                    .context_ref()
+                    .entities
+                    .get(root)
+                    .map_or(old_box, |e| e.base.bounding_box());
+                #[allow(clippy::float_cmp, reason = "Paper compares the boxes exactly")]
+                let box_changed = old_box != new_box;
+                if did_collide || box_changed {
+                    let context = world.context_ref().entities.get(root).map_or_else(
+                        CollisionContext::empty,
+                        |e| {
+                            let mut context = CollisionContext::of_entity(
+                                EntityRef::Stored(root),
+                                &e.base,
+                                false,
+                            );
+                            context.stands_on_lava =
+                                plank_game::entity::mob::kinds::strider::stands_on_lava(
+                                    world.as_dyn(),
+                                    root,
+                                );
+                            context
+                        },
+                    );
+                    teleport_back =
+                        physics::has_new_collision(world.as_dyn(), &context, &old_box, &new_box);
+                }
+            }
+            if teleport_back {
                 warn!(
                     "{} (vehicle {root}) moved wrongly! {}",
                     self.profile.name,
@@ -1744,6 +1916,22 @@ impl Player {
             }
             snap_vehicle(world, root, target, target_yaw, target_pitch);
             self.movement.vehicle.last_good = target;
+            // `clientVehicleIsFloating`: the move's vertical delta from the last good
+            // position, not resting on anything before it, flight not allowed, not a
+            // flying or gravity-less vehicle, and no blocks around it.
+            let no_gravity = world
+                .context_ref()
+                .entities
+                .get(root)
+                .is_some_and(|e| e.base.no_gravity);
+            self.movement.vehicle.floating = delta.y >= -0.03125
+                && !vehicle_rests
+                && !settings.allow_flight
+                && !is_flying_vehicle(world.as_dyn(), root)
+                && !no_gravity
+                && vehicle_no_blocks_around(world.as_dyn(), root);
+            self.movement.vehicle.max_flying_ticks =
+                maximum_flying_ticks(vehicle_gravity(world.as_dyn(), root));
 
             // `handleMoveVehicle` after the move: `setOnGroundWithMovement` and
             // `doCheckFallDamage` (26.3) / `updateFallDistanceAndCheckFallDamageForClientControlledEntity`
@@ -1933,6 +2121,76 @@ impl ServerState {
     }
 }
 
+/// `getMaximumFlyingTicks(entity)`: `ceil(80 × max(0.08 / gravity, 1))`, unbounded
+/// without gravity.
+fn maximum_flying_ticks(gravity: f64) -> i32 {
+    if gravity < f64::from(1.0e-5_f32) {
+        return i32::MAX;
+    }
+    let modifier = 0.08 / gravity;
+    // At most 80 × 0.08 / 1e-5 = 640 000 ticks.
+    #[allow(clippy::cast_possible_truncation, reason = "bounded above")]
+    let ticks = (f64::from(MAX_FLYING_TICKS) * modifier.max(1.0)).ceil() as i32;
+    ticks
+}
+
+/// The gravity `getMaximumFlyingTicks` reads for a vehicle: none with `NoGravity`, a
+/// living vehicle's gravity attribute, a boat's or minecart's default 0.04, else none.
+fn vehicle_gravity(world: &dyn BlockWorld, root: i32) -> f64 {
+    let Some(entity) = world.context_ref().entities.get(root) else {
+        return 0.0;
+    };
+    if entity.base.no_gravity {
+        return 0.0;
+    }
+    match &entity.kind {
+        plank_game::entity::EntityKind::Mob(mob) => {
+            mob.living.attributes.value("minecraft:gravity")
+        }
+        plank_game::entity::EntityKind::Vehicle(_) => 0.04,
+        _ => 0.0,
+    }
+}
+
+/// `Entity.isFlyingVehicle`: an adult happy ghast and nothing else.
+fn is_flying_vehicle(world: &dyn BlockWorld, root: i32) -> bool {
+    let Some(entity) = world.context_ref().entities.get(root) else {
+        return false;
+    };
+    let flying = u16::try_from(entity.base.type_id).ok().and_then(|id| {
+        plank_data::entities::entity_type(id).map(|t| t.name == "minecraft:happy_ghast")
+    });
+    flying.is_some_and(|is_ghast| is_ghast)
+        && !matches!(&entity.kind, plank_game::entity::EntityKind::Mob(mob) if mob.is_baby())
+}
+
+/// `noBlocksAround` of a vehicle at its current box (Paper's loaded-blocks loop): every
+/// block state in the box inflated by 0.0625 and extended 0.55 down is air; a block in a
+/// chunk that is not loaded is skipped.
+fn vehicle_no_blocks_around(world: &dyn BlockWorld, root: i32) -> bool {
+    let Some(entity) = world.context_ref().entities.get(root) else {
+        return true;
+    };
+    let aabb = entity.bounding_box();
+    let min = [aabb[0] - 0.0625, aabb[1] - 0.0625 - 0.55, aabb[2] - 0.0625];
+    let max = [aabb[3] + 0.0625, aabb[4] + 0.0625, aabb[5] + 0.0625];
+    let [x0, y0, z0, x1, y1, z1] =
+        [min[0], min[1], min[2], max[0], max[1], max[2]].map(floor_block);
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            if world.chunk_at(ChunkPos::new(x >> 4, z >> 4)).is_none() {
+                continue;
+            }
+            for y in y0..=y1 {
+                if !blocks::is_air(world.state(BlockPos::new(x, y, z))) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// `containsInvalidValues`: NaN coordinates (infinite ones are clamped later) or non-finite
 /// rotation.
 fn contains_invalid_values(pos: Vec3, yaw: f32, pitch: f32) -> bool {
@@ -2113,6 +2371,25 @@ fn split_exp(text: &str) -> (String, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Pose.eye_height`: each pose's official eye height times the scale attribute,
+    /// except sleeping, whose fixed dimensions never scale.
+    #[test]
+    fn pose_eye_heights_follow_the_pose_and_scale() {
+        use physics::Pose;
+        let widened = |eye: f32, scale: f32| f64::from(eye * scale);
+        assert_eq!(Pose::Standing.eye_height(1.0), widened(1.62, 1.0));
+        assert_eq!(Pose::Crouching.eye_height(1.0), widened(1.27, 1.0));
+        assert_eq!(Pose::Swimming.eye_height(1.0), widened(0.4, 1.0));
+        assert_eq!(Pose::FallFlying.eye_height(2.0), widened(0.4, 2.0));
+        assert_eq!(Pose::SpinAttack.eye_height(2.0), widened(0.4, 2.0));
+        assert_eq!(Pose::Crouching.eye_height(2.0), widened(1.27, 2.0));
+        assert_eq!(
+            Pose::Sleeping.eye_height(3.0),
+            f64::from(0.2_f32),
+            "sleeping dimensions are fixed: the float eye height, unscaled"
+        );
+    }
 
     #[test]
     fn java_double_matches_java() {

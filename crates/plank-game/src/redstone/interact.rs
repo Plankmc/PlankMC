@@ -413,8 +413,9 @@ pub(crate) mod testing {
             state: u16,
             pos: BlockPos,
             placer: Option<&Placer>,
+            item: Option<&plank_items::ItemStack>,
         ) {
-            vanilla().set_placed_by(world, state, pos, placer);
+            vanilla().set_placed_by(world, state, pos, placer, item);
         }
 
         fn attack(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {

@@ -971,15 +971,18 @@ pub trait RaidHost: RaiderHooks + RaidRewardHooks {
     }
 
     /// Spawns wave `wave` of `raid` at `pos` (`Raid.spawnGroup`'s raider creation, riders,
-    /// captain and buffs), drawing from `random`.
+    /// captain and buffs), drawing from `random`. `group_count` is the raid's saved
+    /// `numGroups`: the bonus wave reads its table column.
     #[allow(
         clippy::needless_pass_by_value,
-        reason = "the raid's random is handed over for the whole spawn"
+        clippy::too_many_arguments,
+        reason = "the raid's random is handed over for the whole spawn, with its saved group count"
     )]
     fn spawn_group(
         &mut self,
         _world: &dyn RaidWorld,
         _raid: i32,
+        _group_count: i32,
         _wave: i32,
         _pos: BlockPos,
         _bonus: bool,
@@ -1181,6 +1184,7 @@ impl Raid<'_> {
         let spawned = tick.host.spawn_group(
             tick.world,
             self.data.id,
+            self.data.group_count,
             wave,
             pos,
             bonus,

@@ -21,8 +21,12 @@ mod tests {
     use super::{NearbyPlayers, SpawnScheduler};
 
     #[test]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the seam test pins the scheduler tick signature as written"
+    )]
     fn m11b_seam_app_types_and_tick_signature() {
-        let nearby = NearbyPlayers::new(&[]);
+        let nearby = NearbyPlayers::new(&[], 10);
         assert!(nearby.is_empty());
         let _ = SpawnScheduler::default();
         let _: fn(
@@ -30,7 +34,8 @@ mod tests {
             &mut ChunkManager,
             &mut WorldContext,
             &[PlayerFacts],
-            BlockPos,
+            i32,
+            Option<BlockPos>,
             i64,
         ) = SpawnScheduler::tick;
     }

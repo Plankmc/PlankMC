@@ -58,6 +58,7 @@ use rustc_hash::FxHashMap;
 use tracing::debug;
 
 use super::super::ServerState;
+use super::super::scoreboard::StatScoreChange;
 use super::super::tracking::LivingData;
 use super::Player;
 use plank_game::stat::{StatKey, custom};
@@ -332,7 +333,9 @@ impl<'a> PlayerCtx<'a> {
             abilities: player.living_abilities(),
             position: player.pos(),
             yaw: player.yaw(),
-            on_ground: player.on_ground(),
+            // Vanilla's one `onGround` field: the travel's landing between
+            // packets, else the client flag (see `Player::facts_on_ground`).
+            on_ground: player.facts_on_ground(),
             in_water: vitals.body.was_touching_water,
             client_loaded: player.has_client_loaded(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
@@ -625,28 +628,51 @@ impl ServerState {
         // them, before the entity phase.
         self.tracking
             .sync_players_before_phase(&mut self.players, &self.world.chunks);
-        for player in self.players.values_mut() {
+        // `ServerPlayer.doTick`: the time statistics, applied after the loop through the
+        // award path (the players are borrowed by it). TIME_SINCE_REST stays the value the
+        // phantom spawner reads (`PlayerRest`), kept in the statistics too.
+        let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
+        for (connection, player) in &mut self.players {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
-            // `ServerPlayer.doTick`: the time statistics. TIME_SINCE_REST stays the value
-            // the phantom spawner reads (`PlayerRest`), kept in the statistics too.
-            player
-                .stats_mut()
-                .award(StatKey::custom(custom::PLAY_TIME), 1);
-            player
-                .stats_mut()
-                .award(StatKey::custom(custom::TOTAL_WORLD_TIME), 1);
+            changes.push((
+                *connection,
+                StatKey::custom(custom::PLAY_TIME),
+                StatScoreChange::Add(1),
+            ));
+            changes.push((
+                *connection,
+                StatKey::custom(custom::TOTAL_WORLD_TIME),
+                StatScoreChange::Add(1),
+            ));
             if !player.is_dead() {
-                player
-                    .stats_mut()
-                    .award(StatKey::custom(custom::TIME_SINCE_DEATH), 1);
+                changes.push((
+                    *connection,
+                    StatKey::custom(custom::TIME_SINCE_DEATH),
+                    StatScoreChange::Add(1),
+                ));
             }
             if player.sleeping().is_none() {
                 player.rest.tick();
-                let ticks = player.rest.ticks();
-                player
-                    .stats_mut()
-                    .set(StatKey::custom(custom::TIME_SINCE_REST), ticks);
+                changes.push((
+                    *connection,
+                    StatKey::custom(custom::TIME_SINCE_REST),
+                    StatScoreChange::Set(player.rest.ticks()),
+                ));
+            }
+            // `doTick`: `if (isDiscrete()) awardStat(CROUCH_TIME)`.
+            if player.shift_key_down() {
+                changes.push((
+                    *connection,
+                    StatKey::custom(plank_game::award::stat::SNEAK_TIME),
+                    StatScoreChange::Add(1),
+                ));
+            }
+        }
+        for (connection, key, change) in changes {
+            match change {
+                StatScoreChange::Add(amount) => self.award_stat(connection, key, amount),
+                StatScoreChange::Set(value) => self.set_stat(connection, key, value),
             }
         }
     }
@@ -689,6 +715,8 @@ impl ServerState {
                 self.detect_equipment_updates(connection);
             }
             self.send_health(connection);
+            // `ServerPlayer`'s recorded-criteria updates ride the same per-tick pass.
+            self.update_player_criteria(connection);
             if let Some(player) = self.players.get(&connection) {
                 let data = player.living_data();
                 self.tracking.sync_living(connection, data);
@@ -824,7 +852,9 @@ impl ServerState {
                 pos.z.floor() as i32
             },
         );
-        let state = self.level_blocks().state(block);
+        // One block at the feet, straight from the chunk manager: building a whole
+        // level snapshot for it would only re-read the same chunk.
+        let state = self.block_state_at(block);
         let in_water = plank_game::fluids::state::fluid_state(state).is_water();
         if !(falling || in_water || flying || sleeping || in_powder_snow) {
             return;
@@ -986,6 +1016,7 @@ impl ServerState {
         else {
             return;
         };
+        let before = stack.clone();
         let random = self.interaction.level_random();
         let result = plank_game::inventory::durability::hurt_and_break(
             &mut stack,
@@ -995,6 +1026,28 @@ impl ServerState {
         );
         if result == plank_game::inventory::durability::Durability::Unchanged {
             return;
+        }
+        if result == plank_game::inventory::durability::Durability::Broke {
+            // `onEquippedItemBroken`: the broken stack's location-based effects stop
+            // now (their modifiers leave); the tick's equipment detect would stop them
+            // a tick later, but the break is the official trigger.
+            let stopped = plank_game::enchant::location::stop_location_based_effects(
+                slot,
+                &before,
+                &mut player.vitals_mut().body.location,
+            );
+            for outcome in stopped {
+                if let plank_game::enchant::location::EnchantOutcome::RemoveModifier {
+                    attribute,
+                    modifier,
+                } = outcome
+                {
+                    player
+                        .living_mut()
+                        .attributes
+                        .remove_modifier(&attribute, &modifier.id);
+                }
+            }
         }
         write_equipment(player, slot, stack);
         if result == plank_game::inventory::durability::Durability::Broke

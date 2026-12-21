@@ -512,11 +512,13 @@ fn get_data(
             }
         }),
         Tag::List(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+        Tag::ByteArray(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+        Tag::IntArray(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+        Tag::LongArray(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
         Tag::Compound(compound) => i32::try_from(compound.len()).unwrap_or(i32::MAX),
         Tag::String(text) => {
             i32::try_from(plank_brigadier::java::to_utf16(text).len()).unwrap_or(i32::MAX)
         }
-        _ => 0,
     };
     let message = target.query_success(&tag);
     exec.success(message, false);
@@ -752,77 +754,14 @@ fn set_entity_data(
     let SelectorTarget::Entity(view) = target else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
+    let id = view.id;
     let mut world = state.level_blocks();
-    let (id, uuid, type_id, old_phase) = {
-        let store = &mut world.context().entities;
-        let entity = store
-            .get(view.id)
-            .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
-        let old_phase = match &entity.kind {
-            plank_game::entity::EntityKind::Mob(mob) => match &mob.species {
-                plank_game::entity::mob::species::Species::EnderDragon(dragon) => {
-                    Some(dragon.phase())
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        (
-            entity.base.id,
-            entity.base.uuid,
-            entity.base.type_id,
-            old_phase,
-        )
-    };
-    let Some(name) = plank_game::entity::types::type_name(type_id) else {
-        return Err(command_error_key("commands.data.entity.invalid", vec![]));
-    };
-    // `EntityDataAccessor.setData` calls `Entity.load` with the new document: missing or
-    // unreadable fields read their load defaults, never the old values. An item entity whose
-    // stack read empty discards itself; a non-finite position or rotation refuses the load.
-    match entity_nbt::load_document(data, name) {
-        entity_nbt::LoadOutcome::Discarded => {
-            let _ = world
-                .context()
-                .entities
-                .remove(id, plank_game::entity::RemovalReason::Discarded);
+    match entity_nbt::load_into(&mut world, id, data) {
+        entity_nbt::AppliedLoad::Invalid => {
+            Err(command_error_key("commands.data.entity.invalid", vec![]))
         }
-        entity_nbt::LoadOutcome::Record(record) => {
-            // `readAdditionalSaveData` calls `setPhase`, which ends the old phase before the
-            // merged keys replace the live values. The end hook touches the world (the sitting
-            // flaming phase discards its breath cloud), so the old record changes its phase
-            // through the one entry point before it is replaced; what the new phase's begin
-            // leaves on the old record goes away with it.
-            let new_phase = match &record.kind {
-                plank_game::entity::EntityKind::Mob(mob) => match &mob.species {
-                    plank_game::entity::mob::species::Species::EnderDragon(dragon) => {
-                        Some(dragon.phase())
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let (Some(old), Some(new)) = (old_phase, new_phase)
-                && old != new
-            {
-                plank_game::entity::mob::kinds::ender_dragon::record::set_phase(
-                    &mut world, id, new,
-                );
-            }
-            let Some(entity) = world.context().entities.get_mut(id) else {
-                return Err(command_error_key("commands.data.entity.invalid", vec![]));
-            };
-            *entity = *record;
-            entity.base.id = id;
-            entity.base.uuid = uuid;
-            entity.base.type_id = type_id;
-            world.context().entities.moved(id);
-        }
-        entity_nbt::LoadOutcome::Invalid => {
-            return Err(command_error_key("commands.data.entity.invalid", vec![]));
-        }
+        entity_nbt::AppliedLoad::Kept | entity_nbt::AppliedLoad::Discarded => Ok(()),
     }
-    Ok(())
 }
 
 /// `CompoundTag.merge`: compounds merge key by key, everything else is replaced.
@@ -1183,6 +1122,81 @@ mod tests {
             record::of(&world, dragon).unwrap().phase(),
             DragonPhase::Dying
         );
+    }
+
+    /// `/data merge` reads the merged document through `Entity.load` on the SAME entity, so
+    /// runtime-only state that load never reads stays: the dragon's nearest crystal and an
+    /// ordinary mob's aggressive flag survive a merge.
+    #[test]
+    fn entity_merge_keeps_runtime_only_state() {
+        use plank_game::entity::EntityKind;
+        use plank_game::entity::mob::kinds::ender_dragon::record;
+        use plank_game::entity::mob::species::Species;
+        use plank_game::world::BlockWorld;
+
+        let mut server = server();
+        server.run("summon minecraft:ender_dragon 0 -60 0");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        server.run("summon minecraft:pig 0 -60 0");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        let (dragon, pig) = {
+            let mut world = server.state.level_blocks();
+            let mut dragon = None;
+            let mut pig = None;
+            for entity in world.context_ref().entities.iter() {
+                let EntityKind::Mob(mob) = &entity.kind else {
+                    continue;
+                };
+                match &mob.species {
+                    Species::EnderDragon(_) => dragon = Some(entity.base.id),
+                    Species::Pig(_) => pig = Some(entity.base.id),
+                    _ => {}
+                }
+            }
+            let (dragon, pig) = (dragon.expect("a dragon"), pig.expect("a pig"));
+            // The dragon's crystal link and the pig's aggressive flag are runtime state:
+            // neither is written to an entity file.
+            record::of_mut(&mut world, dragon)
+                .expect("the dragon")
+                .nearest_crystal = Some(7);
+            let pig_record = world.context().entities.get_mut(pig).expect("the pig");
+            let EntityKind::Mob(mob) = &mut pig_record.kind else {
+                panic!("the pig is a mob");
+            };
+            mob.mob.aggressive = true;
+            (dragon, pig)
+        };
+        server.run("data merge entity @e[type=minecraft:ender_dragon,limit=1] {Health:100.0f}");
+        assert_eq!(server.only_key(), "commands.data.entity.modified");
+        server.run("data merge entity @e[type=minecraft:pig,limit=1] {Health:5.0f}");
+        assert_eq!(server.only_key(), "commands.data.entity.modified");
+        let health = |world: &dyn BlockWorld, id: i32| {
+            world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(plank_game::entity::nbt::encode)
+                .and_then(|data| data.float("Health"))
+        };
+        let world = server.state.level_blocks();
+        assert_eq!(
+            record::of(&world, dragon)
+                .expect("the dragon")
+                .nearest_crystal,
+            Some(7),
+            "the dragon keeps its nearest crystal"
+        );
+        assert_eq!(
+            health(&world, dragon),
+            Some(100.0),
+            "the merged Health was read"
+        );
+        let pig_record = world.context_ref().entities.get(pig).expect("the pig");
+        let EntityKind::Mob(pig_mob) = &pig_record.kind else {
+            panic!("the pig is a mob");
+        };
+        assert!(pig_mob.mob.aggressive, "the pig keeps its aggressive flag");
+        assert_eq!(pig_mob.living.health, 5.0, "the merged Health was read");
     }
 
     /// An armor stand's pose is ordinary entity data: `/data merge` changes it and `/data get`

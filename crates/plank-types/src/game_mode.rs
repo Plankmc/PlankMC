@@ -75,6 +75,17 @@ impl Difficulty {
         self as u8
     }
 
+    /// Looks up a difficulty by protocol id.
+    pub const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::Peaceful),
+            1 => Some(Self::Easy),
+            2 => Some(Self::Normal),
+            3 => Some(Self::Hard),
+            _ => None,
+        }
+    }
+
     /// Parses the lowercase name used in `server.properties`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {

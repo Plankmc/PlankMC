@@ -477,29 +477,27 @@ impl CustomBossBar {
         }
     }
 
-    /// The progress the event broadcasts, in `[0, 1]`.
+    /// The progress the event broadcasts: the official setters store the raw value and
+    /// maximum and only clamp this quotient (`Math.clamp(value / max, 0, 1)` in float
+    /// division, so a zero maximum gives an infinity or NaN that the clamp's comparisons
+    /// pass or bound as Java's do).
     #[allow(
         clippy::cast_precision_loss,
         reason = "vanilla computes the progress as a float"
     )]
     pub fn progress(&self) -> f32 {
-        if self.max <= 0 {
-            0.0
-        } else {
-            (self.value as f32 / self.max as f32).clamp(0.0, 1.0)
-        }
+        (self.value as f32 / self.max as f32).clamp(0.0, 1.0)
     }
 
-    /// Sets the value (clamped to `[0, max]`) and broadcasts the new progress.
+    /// Sets the value as given and broadcasts the new progress.
     pub fn set_value(&mut self, value: i32) {
-        self.value = value.clamp(0, self.max.max(0));
+        self.value = value;
         self.event.set_progress(self.progress());
     }
 
-    /// Sets the maximum (at least 1), keeps the value in range and broadcasts the progress.
+    /// Sets the maximum as given and broadcasts the new progress.
     pub fn set_max(&mut self, max: i32) {
-        self.max = max.max(1);
-        self.value = self.value.clamp(0, self.max);
+        self.max = max;
         self.event.set_progress(self.progress());
     }
 }
@@ -779,6 +777,49 @@ mod tests {
             .collect();
         assert_eq!(kinds, [0, 1, 2, 3]);
         assert!(event.drain().is_empty());
+    }
+
+    #[test]
+    fn value_and_max_are_stored_without_clamps() {
+        let mut bar = CustomBossBar::new(
+            BAR,
+            TextComponent::text("Boss"),
+            BossBarColor::Purple,
+            BossBarOverlay::Progress,
+        );
+        bar.event.add_player(1);
+        bar.event.drain();
+        bar.set_value(50);
+        assert_eq!(
+            operations(&bar.event.drain()),
+            [(1, &BossBarOperation::UpdateProgress(0.5))]
+        );
+        // The official setters store the raw numbers; only the broadcast progress is clamped.
+        bar.set_value(250);
+        assert_eq!(bar.value, 250);
+        assert_eq!(bar.progress(), 1.0);
+        assert_eq!(
+            operations(&bar.event.drain()),
+            [(1, &BossBarOperation::UpdateProgress(1.0))]
+        );
+        bar.set_value(-30);
+        assert_eq!(bar.value, -30);
+        assert_eq!(bar.progress(), 0.0);
+        bar.set_max(0);
+        assert_eq!(bar.max, 0);
+        assert_eq!(
+            bar.value, -30,
+            "lowering the max does not pull the value back"
+        );
+        // -30 / 0 is -inf in float division, clamped to 0.
+        assert_eq!(bar.progress(), 0.0);
+        bar.set_value(5);
+        assert_eq!(bar.progress(), 1.0, "5 / 0 is +inf, clamped to 1");
+        bar.set_max(-10);
+        assert_eq!(bar.max, -10);
+        assert_eq!(bar.progress(), 0.0, "5 / -10 is -0.5, clamped to 0");
+        bar.set_value(-20);
+        assert_eq!(bar.progress(), 1.0, "-20 / -10 is 2, clamped to 1");
     }
 
     #[test]

@@ -92,6 +92,12 @@ pub enum InteractionResult {
     TryWithEmptyHand,
     /// Done, with an arm swing.
     Success(SwingSource),
+    /// Done, with an arm swing, without using the hand item (`SUCCESS.withoutItem`):
+    /// the application must not treat the answer as an item use. The wolf's sitting
+    /// toggle answers this officially; the cat's toggle and the panda's wake-up (both
+    /// plain `SUCCESS` officially, with no item use on those paths) take it here too,
+    /// because the application infers a plain success on food as a use.
+    SuccessWithoutItem(SwingSource),
     /// Done, without a swing (`CONSUME`).
     Consume,
 }
@@ -99,13 +105,16 @@ pub enum InteractionResult {
 impl InteractionResult {
     /// `consumesAction`.
     pub const fn consumes_action(self) -> bool {
-        matches!(self, Self::Success(_) | Self::Consume)
+        matches!(
+            self,
+            Self::Success(_) | Self::SuccessWithoutItem(_) | Self::Consume
+        )
     }
 
     /// The swing of a success.
     pub const fn swing(self) -> SwingSource {
         match self {
-            Self::Success(source) => source,
+            Self::Success(source) | Self::SuccessWithoutItem(source) => source,
             _ => SwingSource::None,
         }
     }
@@ -316,6 +325,15 @@ pub fn use_item_on(
             .award
             .item_used_on_block(placer.entity_id, pos, state, &original);
     }
+    // `ItemStack.useOn`: the item used, when the use succeeded.
+    if matches!(used.result, InteractionResult::Success(_)) {
+        world.context().award.award(
+            placer.entity_id,
+            crate::stat::StatKind::Used,
+            before.item().name(),
+            1,
+        );
+    }
     used
 }
 
@@ -381,13 +399,23 @@ fn m9b_item_use_on(
         // `BrushItem.useOn`: always consumes; the held use starts only when the
         // view ray finds a block (the application's `start_brushing`).
         "minecraft:brush" => {
-            let range = if context.placer.infinite_materials() {
-                5.0
-            } else {
-                4.5
-            };
-            let (from, to) = clip::hand_ray(context.placer, range);
-            let found = clip::clip(world.as_dyn(), from, to, ClipFluid::None).is_some();
+            // `BrushItem.useOn` starts the use only when the view ray (over the player's
+            // `block_interaction_range`, with pickable entities stopping it) finds a block.
+            let range = world
+                .players()
+                .iter()
+                .find(|player| player.entity_id == context.placer.entity_id)
+                .map_or(
+                    if context.placer.infinite_materials() {
+                        5.0
+                    } else {
+                        4.5
+                    },
+                    |player| player.block_interaction_range,
+                );
+            let found =
+                crate::block_entity::brushable::brush_hit(world.as_dyn(), context.placer, range)
+                    .is_some();
             Some(UseOutcome {
                 result: InteractionResult::Consume,
                 replies: if found {
@@ -589,6 +617,12 @@ fn m9b_block_use_item_on(
     state: u16,
     hit: Hit,
 ) -> Option<UseOutcome> {
+    // The empty flower pot first: its useItemOn is not a reactor, and a pottable block
+    // item fills it instead of being placed.
+    if let Some(outcome) = crate::blocks::flower_pot::use_item_on(world, context, stack, state, hit)
+    {
+        return Some(outcome);
+    }
     match reactor(state) {
         Reactor::Campfire => campfire::use_item_on(world, context, hand, stack, state, hit),
         Reactor::Composter => composter::use_item_on(world, context, hand, stack, state, hit),
@@ -727,6 +761,11 @@ fn block_use_without_item(
         }
         Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
         _ => {
+            if let Some(outcome) =
+                crate::blocks::flower_pot::use_without_item(world, context, state, hit)
+            {
+                return outcome;
+            }
             if let Some(outcome) = redstone::interact::use_without_item(world, context, state, hit)
             {
                 return outcome;

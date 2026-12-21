@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod eula;
 pub mod logging;
 pub mod world_copy;
 
@@ -73,6 +74,7 @@ use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator, terrain_cache_for_radius};
 use plank_worldgen::spawn::{NOISE_SPAWN_HEIGHT, initial_spawn, noise_spawn_origin};
+use plank_worldgen::structure::rings::{PrefetchedRings, prefetch_rings};
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
 
@@ -191,19 +193,23 @@ impl LaunchConfig {
         props: &ServerProperties,
         icon: Option<&[u8]>,
         server_dir: &Path,
-    ) -> Self {
+    ) -> Result<Self> {
         Self::from_parts(props, icon, server_dir, PlankConfig::default())
     }
 
     /// Maps vanilla `server.properties` and `plank.toml` onto Plank's settings. `icon` is the
     /// PNG bytes of `server-icon.png`, if present; `server_dir` is the folder the world folder
     /// (`level-name`) is relative to.
+    ///
+    /// Fails when `server-ip` is neither empty, an IP literal nor a resolvable host name:
+    /// vanilla resolves the value with a host-name lookup and refuses to start when it cannot
+    /// be resolved, instead of listening on every interface.
     pub fn from_parts(
         props: &ServerProperties,
         icon: Option<&[u8]>,
         server_dir: &Path,
         plank: PlankConfig,
-    ) -> Self {
+    ) -> Result<Self> {
         let seed = props.seed(|| {
             // A random seed: 64 bits of a v4 UUID are as good as any other source here.
             let bytes = uuid::Uuid::new_v4().into_bytes();
@@ -211,16 +217,11 @@ impl LaunchConfig {
             first.copy_from_slice(&bytes[..8]);
             i64::from_le_bytes(first)
         });
-        let ip: IpAddr = props
-            .server_ip
-            .parse()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let ip = resolve_bind_ip(&props.server_ip)
+            .with_context(|| format!("resolving server-ip `{}`", props.server_ip))?;
         // `rcon.ip` already falls back to `server-ip` when absent; an empty value is all
-        // interfaces, as in the official listener.
-        let rcon_ip: IpAddr = props
-            .rcon_ip
-            .parse()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        // interfaces, as in the official listener. An unresolvable RCON address only disables
+        // RCON (vanilla warns and continues), handled where the listener is built below.
         let settings = ServerSettings {
             motd: TextComponent::text(props.motd.clone()),
             max_players: props.max_players,
@@ -259,24 +260,23 @@ impl LaunchConfig {
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
             hide_online_players: props.hide_online_players,
+            max_world_size: props.max_world_size,
+            log_ips: props.log_ips,
+            max_tick_time_ms: props.max_tick_time,
+            pause_when_empty_seconds: props.pause_when_empty_seconds,
+            entity_broadcast_range_percentage: u32::try_from(
+                props.entity_broadcast_range_percentage,
+            )
+            .unwrap_or(100),
+            command_spam_threshold_seconds: props.command_spam_threshold_seconds,
+            chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
+            bug_report_link: validated_bug_link(&props.bug_report_link),
+            resource_pack: server_resource_pack(props),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
         let net = net_settings(props, ip, &plank);
-        // The network listens on `server-ip` (0.0.0.0 when empty); RCON listens on `rcon.ip`
-        // (which is `server-ip` when that key is absent). Both refuse port 0; an empty RCON
-        // password is refused when the listener starts.
-        let rcon = match (props.enable_rcon, props.rcon_port) {
-            (false, _) => None,
-            (true, 0) => {
-                warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
-                None
-            }
-            (true, port) => Some(RconSettings {
-                bind: SocketAddr::new(rcon_ip, port),
-                password: props.rcon_password.clone(),
-            }),
-        };
+        let rcon = rcon_settings(props);
         let world = WorldConfig {
             level_name: props.level_name.clone(),
             level_type: props.level_type.clone(),
@@ -291,7 +291,7 @@ impl LaunchConfig {
             allow_end: plank.levels.allow_end,
             ..WorldConfig::new(server_dir.join(&props.level_name))
         };
-        Self {
+        Ok(Self {
             settings,
             net,
             plank,
@@ -299,7 +299,7 @@ impl LaunchConfig {
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
             mojang_cache: None,
-        }
+        })
     }
 
     /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
@@ -312,9 +312,166 @@ impl LaunchConfig {
     /// (or mutate) the process environment.
     fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
-        let icon = std::fs::read(dir.join("server-icon.png")).ok();
+        let icon = load_status_icon(dir, &props.level_name);
         let plank = PlankConfig::load_with_env(dir, env)?;
-        Ok(Self::from_parts(&props, icon.as_deref(), dir, plank))
+        Self::from_parts(&props, icon.as_deref(), dir, plank)
+    }
+}
+
+/// Loads the status icon, as vanilla's `loadStatusIcon`: `server-icon.png` when present,
+/// else the world's `icon.png`. Only a 64×64 PNG is used; anything else logs an error and
+/// leaves the status without an icon (a bad `server-icon.png` does not fall back).
+fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
+    let server_icon = dir.join("server-icon.png");
+    let world_icon = dir.join(level_name).join("icon.png");
+    let path = if server_icon.is_file() {
+        server_icon
+    } else if world_icon.is_file() {
+        world_icon
+    } else {
+        return None;
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            error!("Couldn't load server icon: {error}");
+            return None;
+        }
+    };
+    match png_dimensions(&bytes) {
+        Some((64, 64)) => Some(bytes),
+        Some((width, height)) => {
+            error!(
+                "Couldn't load server icon: Invalid world icon size [{width}, {height}], \
+                 but expected [64, 64]"
+            );
+            None
+        }
+        None => {
+            error!("Couldn't load server icon: file is not a PNG");
+            None
+        }
+    }
+}
+
+/// The width and height from a PNG's IHDR chunk, when the bytes carry one.
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((width, height))
+}
+
+/// Resolves a `server-ip`/`rcon.ip` value to the address to bind, as vanilla's host-name
+/// lookup does: empty is every interface, an IP literal is itself, and any other text is a
+/// host name resolved through the system resolver. Java's `InetAddress.getByName` prefers
+/// IPv4 addresses by default (`java.net.preferIPv6Addresses` is false), so when the name has
+/// both families the first IPv4 address wins, whatever order the resolver returns. An
+/// unresolvable name is an error; the caller decides whether that refuses the start
+/// (`server-ip`) or only disables RCON (`rcon.ip`).
+fn resolve_bind_ip(text: &str) -> Result<IpAddr> {
+    use std::net::ToSocketAddrs;
+    resolve_bind_ip_with(text, |host, port| (host, port).to_socket_addrs())
+}
+
+/// [`resolve_bind_ip`] with an injected resolver, so tests never depend on DNS.
+fn resolve_bind_ip_with(
+    text: &str,
+    resolve: impl FnOnce(&str, u16) -> std::io::Result<std::vec::IntoIter<SocketAddr>>,
+) -> Result<IpAddr> {
+    if text.is_empty() {
+        return Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+    if let Ok(ip) = text.parse() {
+        return Ok(ip);
+    }
+    match resolve(text, 0) {
+        Ok(addrs) => {
+            let addrs: Vec<SocketAddr> = addrs.collect();
+            // Java's InetAddress.getByName prefers IPv4 by default
+            // (`java.net.preferIPv6Addresses=false`): a name with both families binds IPv4.
+            addrs
+                .iter()
+                .find(|addr| addr.is_ipv4())
+                .or_else(|| addrs.first())
+                .map(SocketAddr::ip)
+                .ok_or_else(|| anyhow!("host `{text}` resolved to no addresses"))
+        }
+        Err(error) => Err(error).with_context(|| format!("host `{text}` cannot be resolved")),
+    }
+}
+
+/// The configured server resource pack as the application setting.
+fn server_resource_pack(props: &ServerProperties) -> Option<plank_app::ServerResourcePack> {
+    props
+        .resource_pack
+        .as_ref()
+        .map(|pack| plank_app::ServerResourcePack {
+            id: pack.id,
+            url: pack.url.clone(),
+            hash: pack.hash.clone(),
+            required: pack.required,
+            prompt: pack.prompt.clone(),
+        })
+}
+
+/// The RCON listener settings: RCON listens on `rcon.ip` (which is `server-ip` when that
+/// key is absent) and refuses port 0; an empty RCON password is refused when the listener
+/// starts. An unresolvable address warns and disables RCON only.
+fn rcon_settings(props: &ServerProperties) -> Option<RconSettings> {
+    match (props.enable_rcon, props.rcon_port) {
+        (false, _) => None,
+        (true, 0) => {
+            warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
+            None
+        }
+        (true, port) => match resolve_bind_ip(&props.rcon_ip) {
+            Ok(rcon_ip) => Some(RconSettings {
+                bind: SocketAddr::new(rcon_ip, port),
+                password: props.rcon_password.clone(),
+            }),
+            Err(error) => {
+                // Vanilla resolves the RCON address inside its listener's try block: a
+                // failure warns and disables RCON, and the server still starts.
+                let shown = if props.rcon_ip.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    props.rcon_ip.as_str()
+                };
+                warn!("Unable to initialise RCON on {shown}:{port}: {error}");
+                None
+            }
+        },
+    }
+}
+
+/// Validates `bug-report-link` as vanilla's link factory does: the value must parse as a
+/// URI whose scheme is `http` or `https`. Anything else warns and offers no link.
+fn validated_bug_link(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let scheme_ok = raw.split_once(':').is_some_and(|(scheme, rest)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !rest.is_empty()
+            && rest.chars().all(|c| !c.is_control() && c != ' ')
+    });
+    if scheme_ok {
+        Some(raw.to_owned())
+    } else {
+        warn!("Failed to parse bug link {raw}");
+        None
     }
 }
 
@@ -471,18 +628,27 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 }
 
 /// Reads the game assets Plank reads from the official server jar (English translations,
-/// structure templates and registry data), downloading it into the cache when it is missing.
+/// structure templates, registry data and providers), in two phases
+/// ([`load_jar_and_registries`], then [`load_templates`]), downloading it into the cache
+/// when it is missing.
 ///
 /// Runs before the world opens: a server that cannot get the jar must not start. A jar already
-/// in the cache with the pinned SHA-1 is used without network access.
-fn load_game_assets(config: &LaunchConfig) -> Result<()> {
-    load_game_assets_with(config, true)
+/// in the cache with the pinned SHA-1 is used without network access. The jar source is
+/// chosen by the caller: downloading when `download`, otherwise only a verified jar
+/// already in the cache is used (the offline start-up test drives this variant with an
+/// empty cache).
+#[cfg(test)]
+fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
+    let assets = load_jar_and_registries(config, download)?;
+    load_templates(&assets)
 }
 
-/// [`load_game_assets`] with the jar source chosen by the caller: downloading when
-/// `download`, otherwise only a verified jar already in the cache is used (the offline
-/// start-up test drives this variant with an empty cache).
-fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
+/// The first phase of asset loading: the jar, the language subset and the
+/// synchronized registry data (both releases in the older mode). Returns the running
+/// release's assets for the template conversion ([`load_templates`]), which the
+/// fresh-start ring prefetch overlaps: building its biome source reads the installed
+/// registries, so the prefetch starts only after this phase.
+fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plank_mojang::Assets> {
     let cache = config
         .mojang_cache
         .clone()
@@ -508,6 +674,11 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
             .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
         install_registries(&jar(release)?, canonical)?;
     }
+    Ok(assets)
+}
+
+/// The second phase of asset loading: the structure template conversion.
+fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
     let tables = plank_data::worldgen::current_tables();
     let templates = assets.templates(&plank_mojang::TemplateSelection {
         features: tables.features,
@@ -518,15 +689,25 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
     Ok(())
 }
 
-/// Reads one release's synchronized registry data and dimension types from its jar and
-/// installs them (the dimension types only for the canonical release, whose tables the
-/// engine runs on).
+/// Reads one release's synchronized registry data, dimension types and providers from
+/// its jar and installs them (the dimension types only for the canonical release, whose
+/// tables the engine runs on).
 fn install_registries(
     assets: &plank_mojang::Assets,
     version: plank_data::GameVersion,
 ) -> Result<()> {
     let loaded = assets.registry_data()?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
+    plank_data::providers::install_context_providers(
+        version,
+        loaded.providers.int_providers,
+        loaded.providers.float_providers,
+        loaded.providers.predicates,
+    );
+    plank_data::enchantment_providers::install_enchantment_providers(
+        version,
+        loaded.providers.enchantment_providers,
+    );
     if version == plank_data::translation::canonical_version() {
         plank_data::dimension::install_dimension_types(loaded.dimension_types);
     }
@@ -565,6 +746,8 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
         max_connections_per_ip: usize::try_from(props.max_connections_per_ip).unwrap_or(usize::MAX),
         game_version: plank.world.game_version,
         allowed_connection_ids: props.allowed_connection_ids.clone(),
+        log_ips: props.log_ips,
+        enable_status: props.enable_status,
     }
 }
 
@@ -640,17 +823,28 @@ fn app_ports(
 /// later start (R83).
 ///
 /// Any reason to refuse the world (held lock, refused or unreadable `level.dat`, orphaned
-/// data, a storage failure during pregeneration) is an error.
+/// data, a storage failure during pregeneration) is an error, and so is a start whose EULA is
+/// not accepted ([`eula::EulaNotAccepted`], returned before anything is downloaded or opened).
 #[allow(clippy::too_many_lines, reason = "the startup sequence in order")]
 pub fn launch_cancellable(
     config: LaunchConfig,
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
+    // The official server's EULA gate comes first: no world is opened and, on a first
+    // start, the official server jar is not downloaded before the agreement.
+    if !eula::check(server_dir(&config)) {
+        return Err(anyhow::Error::new(eula::EulaNotAccepted));
+    }
     let config = apply_plank_settings(config);
+    let version = config.settings.game_version;
     // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
     plank_app::install_protocol_hooks();
     // One version per server process: every versioned data lookup reads this version.
-    plank_data::game_data::install(config.settings.game_version);
+    plank_data::game_data::install(version);
+    // The install above is first-call-wins, which a production process (one server) never
+    // notices. Tests run several in-process servers in one process, so every thread this
+    // start owns selects its own version through the thread-local override instead.
+    let _version = plank_data::game_data::select_version(version);
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
@@ -678,8 +872,16 @@ pub fn launch_cancellable(
     }
 
     let inbox = GameInbox::new();
-    load_game_assets(&config)?;
-    let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
+    let assets = load_jar_and_registries(&config, true)?;
+    // The ring positions of a world this start creates are known already now (their
+    // seed, settings and biome source are in the configuration, and the registries
+    // the biome source reads were installed above): starting them here lets the
+    // template conversion overlap the stronghold searches instead of the first
+    // terrain chunk joining them. The generator itself is still built at open time,
+    // as before: its feature and structure tables are compiled from the templates.
+    let early_rings = early_ring_prefetch(&config);
+    load_templates(&assets)?;
+    let Some(world) = prepare_world(&config, inbox.io_sink(), cancel, early_rings)? else {
         return Ok(None);
     };
     let (admin_store, lists) = match load_admin_lists(&config, inbox.io_sink()) {
@@ -732,6 +934,9 @@ pub fn launch_cancellable(
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("Netty Server IO")
+        // The network threads encode packets with version-selected item and registry data:
+        // they read this server's version, not another in-process server's.
+        .on_thread_start(move || plank_data::game_data::keep_version(version))
         .build()
         .context("creating the network runtime")?;
     let net = runtime
@@ -750,7 +955,11 @@ pub fn launch_cancellable(
     let game_thread = std::thread::Builder::new()
         .name("Server thread".into())
         .stack_size(LARGE_STACK)
-        .spawn(move || tracing::dispatcher::with_default(&dispatch, || game.run()))
+        .spawn(move || {
+            plank_data::game_data::with_version(version, || {
+                tracing::dispatcher::with_default(&dispatch, || game.run());
+            });
+        })
         .context("spawning the server thread")?;
 
     info!(
@@ -877,6 +1086,7 @@ fn prepare_world(
     config: &LaunchConfig,
     sink: Arc<dyn IoCompletionSink>,
     cancel: Arc<AtomicBool>,
+    early_rings: Option<(StoredGenerator, PrefetchedRings)>,
 ) -> Result<Option<WorldSetup>> {
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     std::thread::scope(|scope| {
@@ -884,8 +1094,10 @@ fn prepare_world(
             .name("Plank world setup".into())
             .stack_size(LARGE_STACK)
             .spawn_scoped(scope, move || {
-                tracing::dispatcher::with_default(&dispatch, || {
-                    open_and_pregenerate(config, sink, &cancel)
+                plank_data::game_data::with_version(config.settings.game_version, || {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        open_and_pregenerate(config, sink, &cancel, early_rings)
+                    })
                 })
             })
             .context("spawning the world setup thread")?;
@@ -938,6 +1150,7 @@ fn open_and_pregenerate(
     config: &LaunchConfig,
     sink: Arc<dyn IoCompletionSink>,
     cancel: &Arc<AtomicBool>,
+    early_rings: Option<(StoredGenerator, PrefetchedRings)>,
 ) -> Result<Option<WorldSetup>> {
     let world = &config.world;
     let overworld = dimension_type("minecraft:overworld")
@@ -974,11 +1187,22 @@ fn open_and_pregenerate(
     // a new world, else the persistent chunks) and "Time elapsed" ends the last one.
     let prepare_started = Instant::now();
     let mut info = opened.info().clone();
-    let generator = choose_generator(
+    // Ring positions prefetched before the assets were prepared belong to this world
+    // exactly when it was just created with the stored settings they were computed
+    // from; any other case (or none) computes them at first use, started in the
+    // background by the choice below as before.
+    let prefetched = match early_rings {
+        Some((stored, prefetched)) if info.created && stored == *info.generator() => {
+            Some(prefetched)
+        }
+        _ => None,
+    };
+    let generator = choose_generator_with_prefetched(
         info.generator(),
         overworld,
         info.seed,
         generation_radius(config, info.created),
+        prefetched,
     );
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
     if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
@@ -1162,6 +1386,21 @@ pub fn choose_generator(
     seed: i64,
     generation_radius: u32,
 ) -> Arc<dyn ChunkGenerator> {
+    choose_generator_with_prefetched(stored, dimension, seed, generation_radius, None)
+}
+
+/// [`choose_generator`] with ring positions prefetched in the background from the
+/// same seed, settings and biome source ([`prefetch_rings`]): a noise generator built
+/// here installs them and joins them on first use instead of starting its own
+/// background searches. `None` (every caller but the fresh-world start) keeps the
+/// usual background start at build time.
+fn choose_generator_with_prefetched(
+    stored: &StoredGenerator,
+    dimension: &'static DimensionType,
+    seed: i64,
+    generation_radius: u32,
+    prefetched: Option<PrefetchedRings>,
+) -> Arc<dyn ChunkGenerator> {
     match stored {
         StoredGenerator::Flat(settings) => {
             match FlatGenerator::from_settings(settings, dimension, seed) {
@@ -1169,7 +1408,9 @@ pub fn choose_generator(
                     for warning in &warnings {
                         warn!("{warning}");
                     }
-                    Arc::new(generator.unlit())
+                    let generator = Arc::new(generator.unlit());
+                    generator.start_rings_in_background();
+                    generator
                 }
                 Err(FlatSettingsError::UnknownBlock(block)) => {
                     error!(
@@ -1184,12 +1425,22 @@ pub fn choose_generator(
             biome_source,
             generate_structures,
         } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
-            Ok(generator) => Arc::new(
-                generator
+            Ok(generator) => {
+                let has_prefetched = prefetched.is_some();
+                let generator = generator
                     .with_structures(*generate_structures)
                     .with_terrain_cache(terrain_cache_for_radius(generation_radius))
-                    .unlit(),
-            ),
+                    .unlit();
+                let generator = match prefetched {
+                    Some(prefetched) => generator.with_prefetched_rings(prefetched),
+                    None => generator,
+                };
+                let generator = Arc::new(generator);
+                if !has_prefetched {
+                    generator.start_rings_in_background();
+                }
+                generator
+            }
             Err(cause) => {
                 error!("The noise generator could not be built: {cause}");
                 let kind = settings.as_deref().map_or_else(
@@ -1262,6 +1513,23 @@ fn generation_radius(config: &LaunchConfig, created: bool) -> u32 {
     }
 }
 
+/// The biome source a stored stem names, built from the built-in presets.
+fn stored_biome_source(biome_source: &StoredBiomeSource) -> Result<BiomeSource, String> {
+    match biome_source {
+        StoredBiomeSource::MultiNoise {
+            preset: Some(preset),
+        } => BiomeSource::multi_noise(preset).map_err(|cause| cause.to_string()),
+        StoredBiomeSource::Fixed { biome } => {
+            BiomeSource::fixed(biome).map_err(|cause| cause.to_string())
+        }
+        StoredBiomeSource::TheEnd => BiomeSource::the_end().map_err(|cause| cause.to_string()),
+        StoredBiomeSource::MultiNoise { preset: None } => {
+            Err("the multi-noise biomes are listed inline".to_owned())
+        }
+        StoredBiomeSource::Other { kind } => Err(format!("the biome source is {kind}")),
+    }
+}
+
 /// Vanilla's noise generator for a stored noise stem: its settings id and biome source in
 /// the level of `dimension`.
 fn noise_generator(
@@ -1271,22 +1539,9 @@ fn noise_generator(
     dimension: &'static DimensionType,
 ) -> Result<NoiseChunkGenerator, String> {
     let settings = settings.ok_or("the noise settings are inline")?;
-    let biome_source = match biome_source {
-        StoredBiomeSource::MultiNoise {
-            preset: Some(preset),
-        } => BiomeSource::multi_noise(preset).map_err(|cause| cause.to_string())?,
-        StoredBiomeSource::Fixed { biome } => {
-            BiomeSource::fixed(biome).map_err(|cause| cause.to_string())?
-        }
-        StoredBiomeSource::TheEnd => BiomeSource::the_end().map_err(|cause| cause.to_string())?,
-        StoredBiomeSource::MultiNoise { preset: None } => {
-            return Err("the multi-noise biomes are listed inline".to_owned());
-        }
-        StoredBiomeSource::Other { kind } => return Err(format!("the biome source is {kind}")),
-    };
     let spec = GeneratorSpec {
         settings: settings.to_owned(),
-        biome_source,
+        biome_source: stored_biome_source(biome_source)?,
         dimension,
     };
     NoiseChunkGenerator::new(seed, spec).map_err(|cause| cause.to_string())
@@ -1302,18 +1557,59 @@ fn new_world_game_mode(generator: &StoredGenerator, configured: GameMode) -> Gam
     }
 }
 
+/// The stored generator of the overworld a new world of `preset` gets (the overworld
+/// stem of its preset settings), before the world exists.
+fn stored_overworld_generator(preset: &WorldPreset, seed: i64) -> Option<StoredGenerator> {
+    let data = world_gen_settings_for_preset(seed, preset, true);
+    parse_world_gen_settings(&data).ok().and_then(|(_, stems)| {
+        stems
+            .into_iter()
+            .find(|(level, _)| *level == LevelId::OVERWORLD)
+            .map(|(_, generator)| generator)
+    })
+}
+
+/// The ring positions of the world this start is about to create, started in the
+/// background before the game assets are prepared so the stronghold searches (the
+/// largest single cost of a fresh start) overlap the template conversion on the main
+/// thread. Only the searches' own inputs are needed for this (seed, settings id,
+/// biome source); the generator itself is built at open time as before. The world
+/// open installs the result only when the stored generator it read back is the same
+/// one the searches were computed from; anything else (a world that already exists,
+/// whose seed and generator are only known once opened, a preset without a noise
+/// overworld with structures, unbuildable inputs) returns `None` and the rings are
+/// started at generator choice instead, as every other start does. A prefetch that
+/// turns out unusable is discarded silently: the open-time choice is what logs a
+/// generator it cannot build.
+fn early_ring_prefetch(config: &LaunchConfig) -> Option<(StoredGenerator, PrefetchedRings)> {
+    if !config.world.generate_structures || config.world.dir.join("level.dat").exists() {
+        return None;
+    }
+    let seed = config.settings.seed;
+    let preset = parse_level_type(&config.world.level_type).preset;
+    let StoredGenerator::Noise {
+        settings,
+        biome_source,
+        ..
+    } = stored_overworld_generator(&preset, seed)?
+    else {
+        return None;
+    };
+    let settings = settings?;
+    let biomes = stored_biome_source(&biome_source).ok()?;
+    let prefetched = prefetch_rings(seed, &settings, biomes).ok()?;
+    let stored = StoredGenerator::Noise {
+        settings: Some(settings),
+        biome_source,
+        generate_structures: config.world.generate_structures,
+    };
+    Some((stored, prefetched))
+}
+
 /// The Y of the spawn block of a new world of `preset`: the surface at (0, 0) of the
 /// overworld its stored generator makes, or the debug world's fixed spawn height.
 fn new_world_spawn_y(preset: &WorldPreset, seed: i64, overworld: &'static DimensionType) -> i32 {
-    let data = world_gen_settings_for_preset(seed, preset, true);
-    let stored = parse_world_gen_settings(&data)
-        .ok()
-        .and_then(|(_, stems)| {
-            stems
-                .into_iter()
-                .find(|(level, _)| *level == LevelId::OVERWORLD)
-        })
-        .map(|(_, generator)| generator);
+    let stored = stored_overworld_generator(preset, seed);
     match stored {
         Some(StoredGenerator::Flat(flat)) => FlatGenerator::from_settings(&flat, overworld, seed)
             .map_or_else(
@@ -1379,6 +1675,8 @@ mod tests {
                 max_connections_per_ip: plank_net::DEFAULT_MAX_CONNECTIONS_PER_IP,
                 game_version: plank_data::GameVersion::default(),
                 allowed_connection_ids: String::new(),
+                log_ips: true,
+                enable_status: true,
             },
             plank,
             world: WorldConfig {
@@ -1417,6 +1715,12 @@ mod tests {
         );
     }
 
+    /// [`config`] with the EULA accepted in its server folder, for tests that start a server.
+    fn accepted_config(dir: &Path) -> LaunchConfig {
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        config(dir)
+    }
+
     /// One RCON request and its single response packet.
     fn rcon_request(stream: &mut TcpStream, id: i32, kind: i32, body: &str) -> (i32, String) {
         use std::io::{Read, Write};
@@ -1441,7 +1745,7 @@ mod tests {
                 bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 password: "pw".to_owned(),
             }),
-            ..config(dir.path())
+            ..accepted_config(dir.path())
         };
         let running = launch(config).expect("launch");
         let addr = running.rcon_addr().expect("RCON runs");
@@ -1476,7 +1780,7 @@ mod tests {
     /// returning the world values the server would start with.
     fn open_world_info(config: &LaunchConfig) -> WorldInfo {
         let cancel = Arc::new(AtomicBool::new(false));
-        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel)
+        let setup = open_and_pregenerate(config, Arc::new(DropCompletions), &cancel, None)
             .unwrap()
             .unwrap();
         stop_storage(setup.storage.as_ref());
@@ -1505,6 +1809,114 @@ mod tests {
     }
 
     #[test]
+    fn server_ip_hostname_binds_the_resolved_loopback_not_every_interface() {
+        // Vanilla resolves `server-ip` as a host name (`InetAddress.getByName`): `localhost`
+        // binds loopback only, never every interface.
+        let mut props = Properties::default();
+        props.set("server-ip", "localhost");
+        let config = LaunchConfig::from_properties(
+            &ServerProperties::from_properties(&props).unwrap(),
+            None,
+            Path::new("srv"),
+        )
+        .unwrap();
+        assert!(
+            config.net.bind.ip().is_loopback(),
+            "server-ip=localhost must bind loopback, got {}",
+            config.net.bind.ip()
+        );
+    }
+
+    #[test]
+    fn bind_ip_resolution_matches_the_host_name_lookup() {
+        let no_dns = |_: &str, _: u16| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such host",
+            ))
+        };
+        let one = |_: &str, port: u16| {
+            Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))].into_iter())
+        };
+        // Empty is every interface; a literal is itself (the resolver is not consulted).
+        assert_eq!(
+            resolve_bind_ip_with("", no_dns).unwrap(),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
+        assert_eq!(
+            resolve_bind_ip_with("192.0.2.7", no_dns).unwrap(),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))
+        );
+        // A host name takes the resolver's first answer.
+        assert_eq!(
+            resolve_bind_ip_with("localhost", one).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        assert!(resolve_bind_ip_with("256.256.256.256", no_dns).is_err());
+    }
+
+    #[test]
+    fn host_name_resolution_prefers_ipv4_like_java() {
+        use std::net::Ipv6Addr;
+        // Java's InetAddress.getByName prefers IPv4 by default
+        // (`java.net.preferIPv6Addresses=false`): when a name has both families, the first
+        // IPv4 address wins, not the resolver's first answer.
+        let both_v6_first = |_: &str, port: u16| {
+            Ok(vec![
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            ]
+            .into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", both_v6_first).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "a name with both families binds IPv4, as Java does by default"
+        );
+        let both_v4_first = |_: &str, port: u16| {
+            Ok(vec![
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            ]
+            .into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", both_v4_first).unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        let only_v6 = |_: &str, port: u16| {
+            Ok(vec![SocketAddr::from((Ipv6Addr::LOCALHOST, port))].into_iter())
+        };
+        assert_eq!(
+            resolve_bind_ip_with("localhost", only_v6).unwrap(),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            "an IPv6-only name still resolves to its address"
+        );
+    }
+
+    #[test]
+    fn unresolvable_server_ip_refuses_the_start() {
+        let mut props = Properties::default();
+        props.set("server-ip", "256.256.256.256");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        assert!(LaunchConfig::from_properties(&parsed, None, Path::new("srv")).is_err());
+    }
+
+    #[test]
+    fn unresolvable_rcon_ip_only_disables_rcon() {
+        let mut props = Properties::default();
+        props.set("enable-rcon", "true");
+        props.set("rcon.password", "pw");
+        props.set("rcon.ip", "256.256.256.256");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
+        assert!(
+            config.rcon.is_none(),
+            "RCON alone is disabled, the server starts"
+        );
+    }
+
+    #[test]
     fn rcon_properties() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let mut props = Properties::default();
@@ -1514,6 +1926,7 @@ mod tests {
                 None,
                 Path::new("srv"),
             )
+            .unwrap()
         };
         assert!(parse(&props).rcon.is_none());
         assert_eq!(parse(&props).admin_dir.as_deref(), Some(Path::new("srv")));
@@ -1572,12 +1985,13 @@ mod tests {
                 None,
                 dir.path(),
             )
+            .unwrap()
             .rcon
             .expect("RCON enabled");
             assert_eq!(rcon.bind.ip(), expected, "rcon.ip={rcon_ip}");
             let running = launch(LaunchConfig {
                 rcon: Some(rcon),
-                ..config(dir.path())
+                ..accepted_config(dir.path())
             })
             .expect("launch");
             let addr = running.rcon_addr().expect("RCON runs");
@@ -1594,7 +2008,7 @@ mod tests {
     fn stop_closes_the_listener_before_stopping_the_game() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
-        let mut running = launch(config(dir.path())).expect("launch");
+        let mut running = launch(accepted_config(dir.path())).expect("launch");
         let addr = running.local_addr();
         assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(5)).is_ok());
 
@@ -1620,13 +2034,42 @@ mod tests {
     fn a_cancelled_start_returns_none_and_releases_the_lock() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
-        let config = config(dir.path());
+        let config = accepted_config(dir.path());
         let world_dir = config.world.dir.clone();
         let cancel = Arc::new(AtomicBool::new(true));
         assert!(launch_cancellable(config, cancel).unwrap().is_none());
         // The world was created (and is valid), and nothing holds its lock any more.
         assert!(world_dir.join("level.dat").is_file());
         drop(plank_anvil::SessionLock::acquire(&world_dir).expect("lock released"));
+    }
+
+    #[test]
+    fn a_start_without_an_accepted_eula_downloads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let config = LaunchConfig {
+            mojang_cache: Some(cache.path().to_path_buf()),
+            ..config(dir.path())
+        };
+        let error = launch(config).err().expect("the server must not start");
+        assert!(eula::not_accepted(&error), "{error:#}");
+        assert!(!dir.path().join("world").exists(), "the world was opened");
+        assert_eq!(
+            std::fs::read_dir(cache.path()).unwrap().count(),
+            0,
+            "the official server jar was requested before the EULA was accepted"
+        );
+    }
+
+    #[test]
+    fn a_start_without_an_accepted_eula_opens_no_world() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dir = tempfile::tempdir().unwrap();
+        let error = launch(config(dir.path()))
+            .err()
+            .expect("the server must not start");
+        assert!(eula::not_accepted(&error), "{error:#}");
+        assert!(!dir.path().join("world").exists(), "the world was opened");
     }
 
     #[test]
@@ -1639,7 +2082,7 @@ mod tests {
         props.set("generator-settings", r#"{"layers":[]}"#);
         props.set("region-file-compression", "lz4");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, server_dir);
+        let config = LaunchConfig::from_properties(&parsed, None, server_dir).unwrap();
         assert_eq!(config.world.dir, server_dir.join("my world"));
         assert_eq!(config.world.level_name, "my world");
         assert_eq!(config.world.level_type, "minecraft:flat");
@@ -1653,7 +2096,7 @@ mod tests {
         props.set("plank-pregen-radius", "4");
         props.set("region-file-compression", "bogus");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, server_dir);
+        let config = LaunchConfig::from_properties(&parsed, None, server_dir).unwrap();
         assert_eq!(config.world.pregen_radius, 4);
         assert_eq!(config.world.compression, RegionCompression::Zlib);
     }
@@ -1684,7 +2127,7 @@ mod tests {
     fn from_properties_uses_the_default_plank_config() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let parsed = ServerProperties::from_properties(&Properties::default()).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv"));
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
         assert_eq!(config.plank, PlankConfig::default());
         assert_eq!(config.settings.proxy_online_mode, parsed.online_mode);
     }
@@ -1699,7 +2142,8 @@ mod tests {
         props.set("plank-max-connections-per-ip", "3");
         let parsed = ServerProperties::from_properties(&props).unwrap();
         let plank = plank_config((true, false, "secret"), (true, false));
-        let config = LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone());
+        let config =
+            LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone()).unwrap();
         assert_eq!(config.plank, plank);
         assert!(config.net.prevent_proxy_connections);
         assert!(config.net.accepts_transfers);
@@ -1708,7 +2152,7 @@ mod tests {
         assert_eq!(config.net.max_connections, 7);
         assert_eq!(config.net.max_connections_per_ip, 3);
         let defaults = ServerProperties::from_properties(&Properties::default()).unwrap();
-        let config = LaunchConfig::from_parts(&defaults, None, Path::new("srv"), plank);
+        let config = LaunchConfig::from_parts(&defaults, None, Path::new("srv"), plank).unwrap();
         assert_eq!(
             config.net.max_connections,
             plank_net::DEFAULT_MAX_CONNECTIONS
@@ -1743,7 +2187,8 @@ mod tests {
                                     None,
                                     Path::new("srv"),
                                     plank,
-                                );
+                                )
+                                .unwrap();
                                 let effective_velocity = velocity_enabled && !secret.is_empty();
                                 let expected = online_mode
                                     || (bungee_enabled && bungee_online)
@@ -1889,6 +2334,46 @@ max-fluid-ticks = 2
         )
         .unwrap();
         assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
+    }
+
+    /// A minimal PNG: signature plus an IHDR chunk with the given dimensions.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        bytes.extend_from_slice(&[0, 0, 0, 13]);
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn only_a_64x64_icon_is_used_and_the_world_icon_is_the_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        // Neither file: no icon.
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+        // The world's icon.png is the fallback; a wrong size is refused.
+        std::fs::create_dir_all(dir.path().join("world")).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png(32, 32)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(
+            config.settings.favicon.is_none(),
+            "32x32 is not a server icon"
+        );
+        std::fs::write(dir.path().join("world/icon.png"), png(64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some(), "the world icon is used");
+        // server-icon.png wins over the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), png(64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some());
+        // A malformed server icon is refused, with no fallback to the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+        // The dimension reader itself.
+        assert_eq!(png_dimensions(&png(64, 64)), Some((64, 64)));
+        assert_eq!(png_dimensions(b"short"), None);
     }
 
     #[test]
@@ -2238,6 +2723,73 @@ max-fluid-ticks = 2
         assert!(!reopened.created);
         assert_eq!(reopened.generator(), &StoredGenerator::Flat(custom));
         assert_eq!(reopened.spawn.pos, BlockPos::new(0, -53, 0));
+    }
+
+    /// The ring prefetch starts only for a world this start creates, with a noise
+    /// overworld and structures on: an existing world (its stored seed and generator
+    /// are only known at open), structures off, and the flat/debug presets return
+    /// `None`, so a prefetch computed for another stored generator is never
+    /// installed. No templates are installed here: the prefetch runs before them.
+    #[test]
+    fn early_ring_prefetch_only_for_a_fresh_noise_world_with_structures() {
+        // The biome source the prefetch builds reads the synchronized registries
+        // (installed at start-up before the prefetch, with the jar phase); the
+        // templates it overlaps are not installed here.
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for level_type in [
+            "minecraft:normal",
+            "minecraft:large_biomes",
+            "minecraft:amplified",
+            "minecraft:single_biome_surface",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config(dir.path());
+            cfg.world.level_type = level_type.to_owned();
+            cfg.settings.seed = 42;
+            let (stored, _prefetched) =
+                early_ring_prefetch(&cfg).expect("fresh noise world prefetches");
+            let StoredGenerator::Noise {
+                settings,
+                generate_structures,
+                ..
+            } = &stored
+            else {
+                panic!("{level_type}: prefetch stored generator is not noise: {stored:?}");
+            };
+            assert!(settings.is_some(), "{level_type}: settings id present");
+            assert!(generate_structures, "{level_type}: structures on");
+
+            // The same world, now existing: no prefetch.
+            std::fs::create_dir_all(&cfg.world.dir).unwrap();
+            std::fs::write(cfg.world.dir.join("level.dat"), b"").unwrap();
+            assert!(
+                early_ring_prefetch(&cfg).is_none(),
+                "{level_type}: existing world must not prefetch"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.world.level_type = "minecraft:normal".to_owned();
+        cfg.world.generate_structures = false;
+        assert!(
+            early_ring_prefetch(&cfg).is_none(),
+            "structures off must not prefetch"
+        );
+
+        for level_type in [
+            "minecraft:flat",
+            "minecraft:flat_all_dimensions",
+            "minecraft:debug_all_block_states",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config(dir.path());
+            cfg.world.level_type = level_type.to_owned();
+            assert!(
+                early_ring_prefetch(&cfg).is_none(),
+                "{level_type}: no noise overworld, no prefetch"
+            );
+        }
     }
 
     #[test]

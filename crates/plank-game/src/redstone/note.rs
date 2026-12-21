@@ -233,6 +233,11 @@ fn custom_sound(world: &dyn BlockWorld, pos: BlockPos) -> Option<Identifier> {
 /// `attack` (note blocks): a player started digging the block, which plays it.
 pub fn attack(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {
     play_note(world, state, pos, Some(EntityRef::Player(player)));
+    // `NoteBlock.attack` awards the play statistic after the note.
+    world
+        .context()
+        .award
+        .award_stat(player, crate::award::stat::PLAY_NOTEBLOCK, 1);
 }
 
 /// `useWithoutItem` (note blocks): cycles `note` (flags 3) and plays.
@@ -246,6 +251,11 @@ pub fn use_without_item(
     let state = with_int(state, "note", if note >= MAX_NOTE { 0 } else { note + 1 });
     world.set_block_default(pos, state, UpdateFlags::ALL);
     play_note(world, state, pos, Some(EntityRef::Player(placer.entity_id)));
+    // `NoteBlock.useWithoutItem` awards the tune statistic.
+    world
+        .context()
+        .award
+        .award_stat(placer.entity_id, crate::award::stat::TUNE_NOTEBLOCK, 1);
     InteractionResult::Success(SwingSource::Client)
 }
 

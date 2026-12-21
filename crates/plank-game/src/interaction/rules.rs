@@ -168,6 +168,14 @@ pub const fn can_use_game_master_blocks(mode: GameMode, op_level: u8) -> bool {
     instabuild(mode) && op_level >= GAME_MASTER_OP_LEVEL
 }
 
+/// Whether a player may open or edit a command block or command minecart. Vanilla asks
+/// [`can_use_game_master_blocks`]; Paper adds creative players holding its
+/// `minecraft.commandblock` permission, whose default is OP, so in the default
+/// configuration any operator level in creative qualifies and a non-operator never does.
+pub const fn can_use_command_blocks(mode: GameMode, op_level: u8) -> bool {
+    can_use_game_master_blocks(mode, op_level) || (instabuild(mode) && op_level > 0)
+}
+
 /// The spawn protection settings and the player's standing (`DedicatedServer
 /// .isUnderSpawnProtection`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +374,14 @@ mod tests {
         ));
         assert!(can_use_game_master_blocks(GameMode::Creative, 2));
         assert!(!can_use_game_master_blocks(GameMode::Survival, 4));
+        // Command blocks follow Paper's extra clause: creative with the `minecraft.commandblock`
+        // permission, whose default is OP, so any operator level works there.
+        assert!(can_use_command_blocks(GameMode::Creative, 1));
+        assert!(can_use_command_blocks(GameMode::Creative, 2));
+        assert!(!can_use_command_blocks(GameMode::Creative, 0));
+        assert!(!can_use_command_blocks(GameMode::Survival, 4));
+        assert!(!can_use_command_blocks(GameMode::Spectator, 4));
+        assert!(!can_use_game_master_blocks(GameMode::Creative, 1));
     }
 
     #[test]

@@ -144,15 +144,15 @@ impl PlayerPort for GamePlayers<'_> {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
-            // M11d WF: the last attacker from the last damage source and its stamp.
-            last_hurt_by: living.last_damage.as_ref().and_then(|(source, stamp)| {
-                source
-                    .causing
-                    .or(source.direct)
-                    .map(|entity| (entity, i32::try_from(*stamp).unwrap_or(i32::MAX)))
-            }),
-            // The last mob the player attacked is not tracked by the application yet.
-            last_hurt: None,
+            // M11d WF: `lastHurtByMob` and its stamp (`resolveMobResponsibleForDamage`,
+            // remembered even for a blocked hit).
+            last_hurt_by: living
+                .last_hurt_by_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX))),
+            // `lastHurtMob` and its stamp (`setLastHurtMob`).
+            last_hurt: living
+                .last_hurt_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX))),
             knockback_resistance: living.attributes.value("minecraft:knockback_resistance"),
             #[allow(
                 clippy::cast_possible_truncation,
@@ -207,6 +207,23 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn boarding_cooldown(&self, player: i32) -> i32 {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map_or(0, super::super::player::Player::boarding_cooldown)
+    }
+
+    fn set_boarding_cooldown(&mut self, player: i32, ticks: i32) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.set_boarding_cooldown(ticks);
+        }
+    }
+
     fn jump_power(&self, player: i32) -> f32 {
         self.players
             .values()
@@ -232,6 +249,13 @@ impl PlayerPort for GamePlayers<'_> {
         {
             p.set_rider_pos(pos);
         }
+    }
+
+    fn position(&self, player: i32) -> Option<Vec3> {
+        self.players
+            .values()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+            .map(Player::pos)
     }
 
     fn teleport_rider(&mut self, player: i32) {
@@ -359,6 +383,35 @@ impl PlayerPort for GamePlayers<'_> {
     ) {
         if let Some(p) = self.players.values_mut().find(|p| p.entity_id() == player) {
             p.set_warden_tracker(tracker);
+        }
+    }
+
+    fn set_last_hurt_mob(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        target: plank_game::entity::EntityRef,
+    ) {
+        use plank_game::entity::EntityRef;
+        let living = match target {
+            EntityRef::Player(id) => self
+                .players
+                .values()
+                .any(|p| p.entity_id() == id && !p.is_disconnected()),
+            EntityRef::Stored(id) => world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|e| matches!(e.kind, plank_game::entity::EntityKind::Mob(_))),
+        };
+        let stamp = world.game_time();
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.living_mut()
+                .set_last_hurt_mob(living.then_some(target), stamp);
         }
     }
 
@@ -616,13 +669,15 @@ impl GamePlayers<'_> {
             .living()
             .attributes
             .value(plank_game::attribute::definitions::names::KNOCKBACK_RESISTANCE);
-        let (motion, on_ground) = (p.vitals().body.motion, p.on_ground());
+        let (motion, on_ground) = (p.vitals().body.motion, p.facts_on_ground());
         let random = &mut world.context().entity_random;
         let pushed = plank_game::living::knockback::knockback(
             motion, on_ground, strength, x, z, resistance, random,
         );
         let body = &mut p.vitals_mut().body;
-        if pushed != motion {
+        // Paper 26.3 syncs even at zero scaled strength (its guard is always entered).
+        let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+        if pushed != motion || paper {
             body.sync_motion = true;
             // `LivingEntity.knockback`: `needsSync`.
             body.needs_sync = true;
@@ -995,10 +1050,15 @@ impl GamePlayers<'_> {
     fn send_event(&mut self, world: &mut dyn BlockWorld, event: EntityEvent) {
         match event {
             EntityEvent::Spawned { id } => {
-                let Some((view, extras)) = world.context_ref().entities.get(id).and_then(tracked)
+                let Some((mut view, extras)) =
+                    world.context_ref().entities.get(id).and_then(tracked)
                 else {
                     return;
                 };
+                let range = super::effective_range(id, &world.context_ref().entities, self.players);
+                if range > view.range {
+                    view.range = range;
+                }
                 // The `add_entity` data of a projectile: its owner's id, any stored entity.
                 let owner_of = |uuid: u128| {
                     world
@@ -1008,9 +1068,17 @@ impl GamePlayers<'_> {
                         .find(|e| e.base.uuid == uuid && e.base.is_alive())
                         .map(plank_game::entity::Entity::id)
                 };
+                let knot_of = |pos: plank_types::BlockPos| {
+                    super::leash_knot_id(&world.context_ref().entities, pos)
+                };
                 if self.entities.store_tracked.insert(id) {
-                    self.tracking
-                        .add_entity_with(&view, &extras, self.players, &owner_of);
+                    self.tracking.add_entity_with(
+                        &view,
+                        &extras,
+                        self.players,
+                        &owner_of,
+                        &knot_of,
+                    );
                 }
             }
             EntityEvent::Removed { id, .. } => {
@@ -1198,6 +1266,8 @@ impl GamePlayers<'_> {
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::PlayerFall { .. }
             | EntityEvent::CommandBlock { .. }
+            | EntityEvent::CommandBlockRun { .. }
+            | EntityEvent::StructureBlockTrigger { .. }
             | EntityEvent::MerchantPrices { .. } => {}
         }
     }
@@ -1243,9 +1313,11 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerDied { .. }
         | EntityEvent::PlayerKilledEntity { .. }
         | EntityEvent::PlayerFall { .. }
-        // The main drain runs the command (it needs the dispatcher).
+        // The main drain runs the command (it needs the dispatcher) and refreshes the
+        // merchant's prices (it needs the game state).
         | EntityEvent::CommandBlock { .. }
-        // The main drain refreshes the merchant's prices (it needs the game state).
+        | EntityEvent::CommandBlockRun { .. }
+                | EntityEvent::StructureBlockTrigger { .. }
         | EntityEvent::MerchantPrices { .. } => false,
     }
 }

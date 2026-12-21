@@ -682,6 +682,8 @@ pub struct MemoryPlayer {
     pub vehicle: Option<i32>,
     /// The last player-input keys (M11d SK-R: the rider input of a ridden mob).
     pub ride_input: crate::entity::riding::RideInput,
+    /// `boardingCooldown`: ticks left before the player may board again.
+    pub boarding_cooldown: i32,
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R).
     pub jump_power: f32,
     /// The shoulder entities (M11d SK-M: round trip only, PR makes them live).
@@ -732,6 +734,7 @@ impl MemoryPlayers {
                 fall_flying: false,
                 vehicle: None,
                 ride_input: crate::entity::riding::RideInput::default(),
+                boarding_cooldown: 0,
                 jump_power: 0.0,
                 shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
                 shoulder_time: 0,
@@ -788,12 +791,7 @@ impl MemoryPlayers {
         let Some(player) = self.players.get_mut(&target) else {
             return HurtOutcome::default();
         };
-        // `LivingEntity.setLastHurtByMob`: the attacker and the game time, for the owner-hurt
-        // goals (M11d WF).
-        if let Some(attacker) = source.causing.or(source.direct) {
-            let stamp = i32::try_from(world.game_time()).unwrap_or(i32::MAX);
-            player.last_hurt_by = Some((attacker, stamp));
-        }
+        // The pipeline's `resolveMobResponsibleForDamage` sets the state memory itself.
         let mut ctx = MemoryLivingCtx {
             world,
             id: target,
@@ -862,8 +860,16 @@ impl PlayerPort for MemoryPlayers {
                 .values()
                 .map(|e| (e.effect, e.amplifier, e.duration))
                 .collect(),
-            last_hurt_by: player.last_hurt_by,
-            last_hurt: player.last_hurt,
+            last_hurt_by: player
+                .state
+                .last_hurt_by_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX)))
+                .or(player.last_hurt_by),
+            last_hurt: player
+                .state
+                .last_hurt_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX)))
+                .or(player.last_hurt),
             knockback_resistance: facts.knockback_resistance,
             #[allow(
                 clippy::cast_possible_truncation,
@@ -892,6 +898,28 @@ impl PlayerPort for MemoryPlayers {
 
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
         self.hurt_with(world, player, &hit.source, hit.amount, hit.knockback)
+    }
+
+    fn set_last_hurt_mob(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        target: crate::entity::EntityRef,
+    ) {
+        let living = match target {
+            crate::entity::EntityRef::Player(id) => self.players.contains_key(&id),
+            crate::entity::EntityRef::Stored(id) => world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|e| matches!(e.kind, crate::entity::EntityKind::Mob(_))),
+        };
+        let stamp = world.game_time();
+        if let Some(player) = self.players.get_mut(&player) {
+            player
+                .state
+                .set_last_hurt_mob(living.then_some(target), stamp);
+        }
     }
 
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
@@ -1009,6 +1037,18 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    fn boarding_cooldown(&self, player: i32) -> i32 {
+        self.players
+            .get(&player)
+            .map_or(0, |player| player.boarding_cooldown)
+    }
+
+    fn set_boarding_cooldown(&mut self, player: i32, ticks: i32) {
+        if let Some(target) = self.players.get_mut(&player) {
+            target.boarding_cooldown = ticks;
+        }
+    }
+
     fn jump_power(&self, player: i32) -> f32 {
         self.players
             .get(&player)
@@ -1025,6 +1065,10 @@ impl PlayerPort for MemoryPlayers {
         if let Some(target) = self.players.get_mut(&player) {
             move_facts(&mut target.facts, pos);
         }
+    }
+
+    fn position(&self, player: i32) -> Option<Vec3> {
+        self.players.get(&player).map(|player| player.facts.feet)
     }
 
     fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {

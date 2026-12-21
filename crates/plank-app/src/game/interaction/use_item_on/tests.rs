@@ -10,13 +10,14 @@ use plank_game::world::BlockWorld;
 use plank_game::world::flags::UpdateFlags;
 use plank_items::{ItemId, ItemStack};
 use plank_ports::testing::MemoryStorage;
-use plank_ports::{ConnectionId, JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_ports::{ConnectionId, JoinRequest, NameAndId, Outbound, SpawnPoint, WorldInfo};
 use plank_protocol::ids::play::clientbound as ids;
 use plank_protocol::packets::play::{
     self, AcceptTeleportation, BlockChangedAck, BlockEntityData, BlockUpdate, InteractionHand,
-    PlayerPosition, SectionBlocksUpdate, SignSide, SignUpdate, Sound, SystemChat, UseItemOn,
+    PlayerPosition, SectionBlocksUpdate, SetCommandBlock, SignSide, SignUpdate, Sound, SystemChat,
+    UseItemOn,
 };
-use plank_protocol::types::{BlockHitResult, VarInt};
+use plank_protocol::types::{BlockHitResult, BoundedString, VarInt};
 use plank_protocol::{Decode, Packet};
 use plank_types::{BlockPos, Difficulty, GameMode, GameProfile};
 
@@ -391,6 +392,313 @@ fn sign_editor_comes_first_then_text_is_broadcast() {
     // The right is used up: another update is refused and the sign is resent at once.
     sign_update(&mut state, sign, ["x", "", "", ""]);
     assert_eq!(block_ids(&recorder), [ids::BLOCK_ENTITY_DATA]);
+}
+
+fn set_command_block(
+    state: &mut ServerState,
+    pos: BlockPos,
+    command: &str,
+    mode: play::CommandBlockMode,
+    track_output: bool,
+    conditional: bool,
+    automatic: bool,
+) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::SetCommandBlock(SetCommandBlock {
+                pos,
+                command: BoundedString(command.to_owned()),
+                mode,
+                track_output,
+                conditional,
+                automatic,
+            }),
+        },
+        Instant::now(),
+    );
+}
+
+/// The translatable key and rendered first argument of the system chats recorded.
+fn chat_keys(recorder: &Recorder) -> Vec<(String, String)> {
+    use plank_types::text::{Content, TranslationArg};
+    sent::<SystemChat>(recorder)
+        .iter()
+        .filter_map(|chat| match &chat.content.content {
+            Content::Translatable { key, args, .. } => {
+                let arg = args.first().map_or_else(String::new, |arg| match arg {
+                    TranslationArg::Component(component) => match &component.content {
+                        Content::Text(text) => text.clone(),
+                        other => format!("{other:?}"),
+                    },
+                    other => format!("{other:?}"),
+                });
+                Some((key.clone(), arg))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `handleSetCommandBlock`: a creative operator edits mode, conditional and automatic
+/// through the packet; the block state follows, the fields are set, the block is sent to
+/// the viewers and the success is answered. With the rule off the answer is the disabled
+/// text, and an empty command is answered with nothing.
+/// Puts an east-facing impulse command block with command `old` at `target`.
+fn place_impulse(state: &mut ServerState, target: BlockPos) -> u16 {
+    use plank_game::blocks::command_block;
+    use plank_game::world::BlockWorld as _;
+
+    let impulse = plank_data::blocks::block("minecraft:command_block")
+        .unwrap()
+        .state_with(&[("facing", "east"), ("conditional", "false")])
+        .unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, impulse, UpdateFlags::ALL)
+    );
+    let mut world = state.level_blocks();
+    command_block::with_fields(&mut world, target, |fields| {
+        fields.command = "old".to_owned();
+        fields.success_count = 4;
+    });
+    impulse
+}
+
+#[test]
+fn set_command_block_packet_edits_the_block() {
+    use crate::game::world_state::game_rules::RuleValue;
+    use plank_game::blocks::command_block;
+    use plank_game::world::BlockWorld as _;
+
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    place_impulse(&mut state, target);
+    assert!(
+        state
+            .admin
+            .op(NameAndId::of(&GameProfile::offline("Placer")))
+    );
+    clear(&recorder);
+
+    set_command_block(
+        &mut state,
+        target,
+        "say new",
+        play::CommandBlockMode::Auto,
+        true,
+        true,
+        false,
+    );
+    state.tick(Instant::now());
+    let now = state.level_blocks().state(target);
+    assert_eq!(
+        plank_data::blocks::block_of_state(now).unwrap().name,
+        "minecraft:repeating_command_block"
+    );
+    assert_eq!(
+        plank_data::blocks::property_of(now, "conditional"),
+        Some("true")
+    );
+    assert_eq!(
+        plank_data::blocks::property_of(now, "facing"),
+        Some("east"),
+        "the facing stays"
+    );
+    let got = command_block::fields(&state.level_blocks(), target).unwrap();
+    assert_eq!(got.command, "say new");
+    assert_eq!(got.success_count, 0);
+    assert!(!got.auto);
+    assert_eq!(
+        chat_keys(&recorder),
+        [(
+            "advMode.setCommand.success".to_owned(),
+            "say new".to_owned()
+        )]
+    );
+    assert!(
+        block_ids(&recorder).contains(&ids::BLOCK_UPDATE),
+        "the updated block goes to the viewers"
+    );
+
+    // With command blocks disabled the edit still lands, answered with the disabled text.
+    state
+        .set_game_rule("command_blocks_work", RuleValue::Bool(false))
+        .unwrap();
+    clear(&recorder);
+    set_command_block(
+        &mut state,
+        target,
+        "say off",
+        play::CommandBlockMode::Redstone,
+        true,
+        false,
+        false,
+    );
+    let got = command_block::fields(&state.level_blocks(), target).unwrap();
+    assert_eq!(got.command, "say off");
+    assert_eq!(
+        chat_keys(&recorder),
+        [(
+            "advMode.setCommand.disabled".to_owned(),
+            "say off".to_owned()
+        )]
+    );
+
+    // An empty command is stored without an answer.
+    clear(&recorder);
+    set_command_block(
+        &mut state,
+        target,
+        "",
+        play::CommandBlockMode::Sequence,
+        true,
+        false,
+        false,
+    );
+    assert!(chat_keys(&recorder).is_empty());
+    assert_eq!(
+        command_block::fields(&state.level_blocks(), target)
+            .unwrap()
+            .command,
+        ""
+    );
+}
+
+/// The refusal of `handleSetCommandBlock`: a non-operator in creative, and an operator
+/// outside creative, get `advMode.notAllowed` and nothing changes.
+#[test]
+fn set_command_block_packet_refuses_without_the_rights() {
+    use plank_game::blocks::command_block;
+    use plank_game::world::BlockWorld as _;
+
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    let impulse = place_impulse(&mut state, target);
+    clear(&recorder);
+    // Creative but no operator level.
+    set_command_block(
+        &mut state,
+        target,
+        "say new",
+        play::CommandBlockMode::Auto,
+        true,
+        true,
+        false,
+    );
+    assert_eq!(
+        chat_keys(&recorder),
+        [("advMode.notAllowed".to_owned(), String::new())]
+    );
+    assert_eq!(state.level_blocks().state(target), impulse);
+    assert_eq!(
+        command_block::fields(&state.level_blocks(), target)
+            .unwrap()
+            .command,
+        "old"
+    );
+
+    // An operator outside creative is refused the same way.
+    assert!(
+        state
+            .admin
+            .op(NameAndId::of(&GameProfile::offline("Placer")))
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+    clear(&recorder);
+    set_command_block(
+        &mut state,
+        target,
+        "say new",
+        play::CommandBlockMode::Auto,
+        true,
+        true,
+        false,
+    );
+    assert_eq!(
+        chat_keys(&recorder),
+        [("advMode.notAllowed".to_owned(), String::new())]
+    );
+    assert_eq!(
+        command_block::fields(&state.level_blocks(), target)
+            .unwrap()
+            .command,
+        "old"
+    );
+}
+
+/// Opening a command block (`CommandBlock.useWithoutItem`): a creative operator gets
+/// the block entity's `saveCustomOnly` tag in a `block_entity_data` packet (the client
+/// opens its editor from it); without the rights nothing is sent.
+#[test]
+fn opening_a_command_block_sends_its_data() {
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    place_impulse(&mut state, target);
+    // Empty main hand: the block's own use runs.
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::default())
+    );
+    clear(&recorder);
+
+    // Creative but no operator level: no packet.
+    place_on_top(&mut state, target, 1);
+    assert!(
+        sent::<BlockEntityData>(&recorder).is_empty(),
+        "a non-operator opens nothing"
+    );
+
+    // A creative operator gets the saved fields.
+    assert!(
+        state
+            .admin
+            .op(NameAndId::of(&GameProfile::offline("Placer")))
+    );
+    clear(&recorder);
+    place_on_top(&mut state, target, 2);
+    let data = sent::<BlockEntityData>(&recorder);
+    assert_eq!(data.len(), 1, "one block entity packet opens the editor");
+    assert_eq!(data[0].pos, target);
+    let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .unwrap()
+        .id_of("minecraft:command_block")
+        .unwrap();
+    assert_eq!(data[0].kind.0, i32::try_from(kind).unwrap());
+    let Some(plank_nbt::Tag::Compound(tag)) = data[0].data.0.as_ref() else {
+        panic!("command block data is a compound");
+    };
+    assert_eq!(tag.string("Command"), Some("old"));
+    assert_eq!(tag.int("SuccessCount"), Some(4));
+    assert_eq!(tag.byte("TrackOutput"), Some(1));
+    assert_eq!(tag.byte("auto"), Some(0));
+    assert_eq!(tag.byte("powered"), Some(0));
+    assert_eq!(tag.byte("conditionMet"), Some(0));
+    assert!(!tag.contains_key("LastOutput"));
+    assert!(!tag.contains_key("CustomName"));
+    assert!(!tag.contains_key("id"), "saveCustomOnly has no metadata");
 }
 
 #[test]
@@ -898,7 +1206,7 @@ fn place_recipe_in_a_crafting_table_sends_the_result_then_the_grid_next_tick() {
     let manager = plank_game::recipe::manager();
     let stick = manager.by_id("minecraft:stick").unwrap();
     let display = manager.displays_of(stick)[0].id;
-    crate::game::recipes::award(setup.state.players.get_mut(&1).unwrap(), &[stick]);
+    crate::game::recipes::award(setup.state.players.get_mut(&1).unwrap(), &[stick], true);
     setup.state.tick(Instant::now());
     clear(&setup.recorder);
     let window = open_menu(&setup.state).unwrap().container_id();
@@ -1015,15 +1323,29 @@ fn sneak(state: &mut ServerState) {
 
 #[test]
 fn workstation_blocks_open_their_menu_and_the_held_block_is_not_placed() {
-    for block in [
-        "minecraft:stonecutter",
-        "minecraft:anvil",
-        "minecraft:grindstone",
-        "minecraft:loom",
-        "minecraft:smithing_table",
-        "minecraft:cartography_table",
-        "minecraft:enchanting_table",
-    ] {
+    use plank_game::award::stat;
+    use plank_game::stat::StatKey;
+
+    let cases: [(&str, Option<&str>); 8] = [
+        (
+            "minecraft:stonecutter",
+            Some(stat::INTERACT_WITH_STONECUTTER),
+        ),
+        ("minecraft:anvil", Some(stat::INTERACT_WITH_ANVIL)),
+        ("minecraft:grindstone", Some(stat::INTERACT_WITH_GRINDSTONE)),
+        ("minecraft:loom", Some(stat::INTERACT_WITH_LOOM)),
+        (
+            "minecraft:smithing_table",
+            Some(stat::INTERACT_WITH_SMITHING_TABLE),
+        ),
+        (
+            "minecraft:cartography_table",
+            Some(stat::INTERACT_WITH_CARTOGRAPHY_TABLE),
+        ),
+        ("minecraft:enchanting_table", None),
+        ("minecraft:beacon", Some(stat::INTERACT_WITH_BEACON)),
+    ];
+    for (block, expected) in cases {
         let mut setup = setup("stone");
         let target = setup.target;
         // The target floats: an anvil would fall (M10 D17), so it gets a floor.
@@ -1038,6 +1360,16 @@ fn workstation_blocks_open_their_menu_and_the_held_block_is_not_placed() {
             "{block}"
         );
         assert!(open_menu(&setup.state).is_some(), "{block}");
+        // The `interact_with_*` statistic of the block's use (the enchanting table has none).
+        if let Some(expected) = expected {
+            assert_eq!(
+                setup.state.players[&1]
+                    .stats()
+                    .get(&StatKey::custom(expected)),
+                1,
+                "{block}: its interact statistic"
+            );
+        }
     }
 }
 
@@ -1051,6 +1383,17 @@ fn sneaking_with_a_block_places_it_against_a_furnace() {
     use_on(&mut setup.state, furnace, 2, [0.5, 0.5, 0.0], 1);
     let front = BlockPos::new(furnace.x, furnace.y, furnace.z - 1);
     assert_eq!(state_name(&mut setup.state, front), "minecraft:stone");
+    setup.state.flush_awards();
+    // `ItemStack.useOn`: the placed block counts the item's use.
+    assert_eq!(
+        setup.state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                "minecraft:stone"
+            )),
+        1
+    );
 }
 
 #[test]
@@ -1082,6 +1425,15 @@ fn lecterns_consume_held_blocks_and_open_the_book_menu() {
     place_on_top(&mut setup.state, lectern, 2);
     assert_eq!(state_name(&mut setup.state, up(lectern)), "minecraft:air");
     assert!(open_menu(&setup.state).is_some());
+    // The book's menu counts the lectern interaction once; the book-less click counted none.
+    assert_eq!(
+        setup.state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::custom(
+                plank_game::award::stat::INTERACT_WITH_LECTERN
+            )),
+        1
+    );
     assert_eq!(
         menu_ids(&observer),
         [ids::SWING_ANIMATION, ids::SWING_ANIMATION]
@@ -1359,24 +1711,32 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
         );
     }
     // Game-master screens: only for a creative op (level 2) with the block entity there.
-    let command_block = state("minecraft:command_block");
+    // Command blocks leave this list: their screen data goes through BlockMenu::CommandBlock.
+    let structure_block = state("minecraft:structure_block");
     let game_master = placer(GameMode::Creative, 2);
     assert_eq!(
-        menu_outside_m7(&world, &game_master, pos, command_block),
+        menu_outside_m7(&world, &game_master, pos, structure_block),
         None
     );
-    assert!(world.set_block_default(pos, command_block, UpdateFlags::ALL));
+    assert!(world.set_block_default(pos, structure_block, UpdateFlags::ALL));
     assert_eq!(
-        menu_outside_m7(&world, &game_master, pos, command_block),
+        menu_outside_m7(&world, &game_master, pos, structure_block),
         success
     );
     assert_eq!(
-        menu_outside_m7(&world, &placer(GameMode::Creative, 1), pos, command_block),
+        menu_outside_m7(&world, &placer(GameMode::Creative, 1), pos, structure_block),
         None
     );
     assert_eq!(
-        menu_outside_m7(&world, &placer(GameMode::Survival, 4), pos, command_block),
+        menu_outside_m7(&world, &placer(GameMode::Survival, 4), pos, structure_block),
         None
+    );
+    let command_block = state("minecraft:command_block");
+    assert!(world.set_block_default(pos, command_block, UpdateFlags::ALL));
+    assert_eq!(
+        menu_outside_m7(&world, &game_master, pos, command_block),
+        None,
+        "command blocks open through their own menu"
     );
 }
 

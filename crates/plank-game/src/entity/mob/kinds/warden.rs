@@ -60,7 +60,6 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::living::effects::{INFINITE_DURATION, MobEffectInstance};
-use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::game_event::vibration::{self, PositionSource, VibrationData, VibrationUser};
@@ -273,7 +272,12 @@ pub(crate) fn finalize(
     yaw: f32,
 ) {
     let _ = (pos, yaw);
-    let triggered = fin.reason == crate::hooks::SpawnReason::Triggered;
+    // Vanilla's `TRIGGERED` finalize reason (a shrieker's warden, or an enchantment-summoned
+    // one) emerges; Paper adds the shrieker's warden with the `NATURAL` spawn reason.
+    let triggered = matches!(
+        fin.reason,
+        crate::hooks::SpawnReason::Triggered | crate::hooks::SpawnReason::Enchantment
+    );
     if let Some(brain) = fin
         .mob
         .ai
@@ -1181,8 +1185,12 @@ pub fn darkness_applies(amplifier: i32, duration: i32) -> bool {
 pub struct WardenSummoner;
 
 impl crate::world::game_event::ShriekWarden for WardenSummoner {
-    /// Vanilla's shrieker does this around level 4: 20 random offsets within 2 blocks
-    /// horizontally and 2 above/below, the first free one spawns an emerging warden. The
+    /// `SculkShriekerBlockEntity.trySummonWarden` at warning level 4:
+    /// `SpawnUtil.trySpawnMob(WARDEN, TRIGGERED, level, pos, 20, 5, 6,
+    /// ON_TOP_OF_COLLIDER, false)` through the shared spawn search (20 columns within
+    /// ±5, scanned from 6 above to 6 below for a full-collider top, the world border
+    /// checked, the warden's own obstruction — no liquid, unobstructed, no collision —
+    /// and its ambient sound after the spawn). The warden is not persistent. The
     /// warning level, the 48-block area check and the shrieker's own cooldown are the
     /// shrieker's (SC); this only refuses a level below 4.
     fn try_summon(&self, world: &mut dyn BlockWorld, pos: BlockPos, warning_level: i32) -> bool {
@@ -1192,43 +1200,19 @@ impl crate::world::game_event::ShriekWarden for WardenSummoner {
         let Some(type_id) = crate::entity::types::type_id("minecraft:warden") else {
             return false;
         };
-        for _ in 0..20 {
-            let offset = {
-                let random = &mut world.context().random;
-                (
-                    random.next_int_bounded(5) - 2,
-                    random.next_int_bounded(6) - 2,
-                    random.next_int_bounded(5) - 2,
-                )
-            };
-            let candidate = BlockPos::new(pos.x + offset.0, pos.y + offset.1, pos.z + offset.2);
-            let centre = Vec3::new(
-                f64::from(candidate.x) + 0.5,
-                f64::from(candidate.y),
-                f64::from(candidate.z) + 0.5,
-            );
-            let mut entity = super::super::spawn::create(world, type_id, centre);
-            let fits = crate::entity::physics::collide::no_collision(
-                world,
-                &entity.base.bounding_box(),
-                &crate::entity::physics::shapes::CollisionContext::empty(),
-            );
-            if !fits {
-                continue;
-            }
-            super::super::spawn::finalize_spawn(
-                world,
-                &mut entity,
-                crate::hooks::SpawnReason::Triggered,
-                &mut SpawnGroupData::default(),
-            );
-            if let EntityKind::Mob(mob) = &mut entity.kind {
-                mob.mob.persistence_required = true;
-            }
-            super::super::spawn::add_mob(world, entity, crate::hooks::SpawnReason::Triggered);
-            return true;
-        }
-        false
+        crate::entity::spawn_util::try_spawn_mob(
+            world,
+            type_id,
+            crate::hooks::SpawnReason::Triggered,
+            pos,
+            20,
+            5,
+            6,
+            crate::entity::spawn_util::Strategy::OnTopOfCollider,
+            false,
+            true,
+        )
+        .is_some()
     }
 }
 

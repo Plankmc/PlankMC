@@ -705,62 +705,98 @@ fn update_leaves(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets)
     }
 }
 
-/// The 26.3 `TreeFeature.updateLeaves`: buckets by distance, walking the lowest bucket first.
-fn update_leaves_26_3(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
-    let mut shape = Voxels::new(bounds.size());
-    for pos in sets
+/// Seeds the shape with the decoration and root cells inside the bounds, decorations first.
+fn seed_shape_with_decorations_and_roots(shape: &mut Voxels, bounds: &Bounds, sets: &TreeSets) {
+    for cell in sets
         .decorations
         .to_vec()
         .into_iter()
         .chain(sets.roots.to_vec())
     {
-        if bounds.inside(pos) {
-            let (x, y, z) = local(bounds, pos);
-            shape.fill(x, y, z);
+        if bounds.inside(cell) {
+            let (cell_x, cell_y, cell_z) = local(bounds, cell);
+            shape.fill(cell_x, cell_y, cell_z);
         }
     }
-    let mut to_check: Vec<JavaHashSet> = (0..7).map(|_| JavaHashSet::new()).collect();
-    for pos in sets.trunks.to_vec() {
-        to_check[0].insert(pos);
+}
+
+/// Offers one neighbour cell back to the distance walk: inside the bounds, not already in
+/// the shape, and carrying a leaf distance, it rejoins at the nearer of that distance and
+/// the layer after the current one, unless that lands past the last bucket. Returns the
+/// bucket it joined.
+fn queue_nearby_leaf(
+    level: &FeatureLevel<'_>,
+    bounds: &Bounds,
+    shape: &Voxels,
+    pending_by_distance: &mut [JavaHashSet],
+    current_distance: usize,
+    neighbour: BlockPos,
+) -> Option<usize> {
+    if !bounds.inside(neighbour) {
+        return None;
     }
-    let mut smallest = 0usize;
+    let (near_x, near_y, near_z) = local(bounds, neighbour);
+    if shape.is_full(near_x, near_y, near_z) {
+        return None;
+    }
+    let recorded = optional_distance(level.block(neighbour))?;
+    let joining_distance = usize::try_from(recorded)
+        .unwrap_or(7)
+        .min(current_distance + 1);
+    if joining_distance < 7 {
+        pending_by_distance[joining_distance].insert(neighbour);
+        Some(joining_distance)
+    } else {
+        None
+    }
+}
+
+/// The 26.3 `TreeFeature.updateLeaves`: buckets by distance, walking the lowest bucket first.
+fn update_leaves_26_3(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
+    let mut leaf_shape = Voxels::new(bounds.size());
+    seed_shape_with_decorations_and_roots(&mut leaf_shape, bounds, sets);
+    let mut pending_by_distance: Vec<JavaHashSet> = (0..7).map(|_| JavaHashSet::new()).collect();
+    for trunk_cell in sets.trunks.to_vec() {
+        pending_by_distance[0].insert(trunk_cell);
+    }
+    let mut lowest_pending = 0usize;
     loop {
-        while smallest >= 7 || !to_check[smallest].is_empty() {
-            if smallest >= 7 {
-                return shape;
+        while lowest_pending >= 7 || !pending_by_distance[lowest_pending].is_empty() {
+            if lowest_pending >= 7 {
+                return leaf_shape;
             }
-            let Some(pos) = to_check[smallest].pop_first() else {
+            let Some(cell) = pending_by_distance[lowest_pending].pop_first() else {
                 break;
             };
-            if !bounds.inside(pos) {
+            if !bounds.inside(cell) {
                 continue;
             }
-            if smallest != 0 {
-                let state = level.block(pos);
-                let distance = smallest.to_string();
-                level.set_block(pos, with_property(state, "distance", &distance), TREE_FLAGS);
+            if lowest_pending != 0 {
+                let state = level.block(cell);
+                let distance_text = lowest_pending.to_string();
+                level.set_block(
+                    cell,
+                    with_property(state, "distance", &distance_text),
+                    TREE_FLAGS,
+                );
             }
-            let (x, y, z) = local(bounds, pos);
-            shape.fill(x, y, z);
+            let (cell_x, cell_y, cell_z) = local(bounds, cell);
+            leaf_shape.fill(cell_x, cell_y, cell_z);
             for direction in ALL {
-                let neighbor = rel(pos, direction, 1);
-                if !bounds.inside(neighbor) {
-                    continue;
-                }
-                let (nx, ny, nz) = local(bounds, neighbor);
-                if shape.is_full(nx, ny, nz) {
-                    continue;
-                }
-                if let Some(distance) = optional_distance(level.block(neighbor)) {
-                    let next = usize::try_from(distance).unwrap_or(7).min(smallest + 1);
-                    if next < 7 {
-                        to_check[next].insert(neighbor);
-                        smallest = smallest.min(next);
-                    }
+                let side_cell = rel(cell, direction, 1);
+                if let Some(joining_distance) = queue_nearby_leaf(
+                    level,
+                    bounds,
+                    &leaf_shape,
+                    &mut pending_by_distance,
+                    lowest_pending,
+                    side_cell,
+                ) {
+                    lowest_pending = lowest_pending.min(joining_distance);
                 }
             }
         }
-        smallest += 1;
+        lowest_pending += 1;
     }
 }
 

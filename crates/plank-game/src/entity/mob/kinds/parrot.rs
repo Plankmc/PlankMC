@@ -465,7 +465,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             sync_data(type_id, &data, &mut cx.base_mut().data);
         }
         cx.mob_mut().mob.body.jumping = false;
-        return InteractionResult::Success(SwingSource::Server);
+        // The sitting toggle uses no item officially, whatever the hand holds.
+        return InteractionResult::SuccessWithoutItem(SwingSource::Server);
     }
     // `super.mobInteract`: the dispatcher's animal fallback runs the breeding core (a
     // parrot's food is never breeding food, so only the age lock there can answer).
@@ -499,6 +500,15 @@ fn tame(cx: &mut MobCtx<'_>, player: i32) {
 /// `isFood`: false for a parrot.
 pub fn is_food(_item: ItemId) -> bool {
     false
+}
+
+/// Whether `item` is used up by the parrot's interaction: a `#minecraft:parrot_food`
+/// taming try or the `#minecraft:parrot_poisonous_food` cookie, both `usePlayerItem`
+/// paths. The caller's sitting toggle answers without the item, so it never reaches
+/// this check with a used result.
+pub fn uses_item(item: ItemId) -> bool {
+    item_tagged(item, "minecraft:parrot_food")
+        || item_tagged(item, "minecraft:parrot_poisonous_food")
 }
 
 /// `calculateFlapping`: the flap counters and the fall-motion damping.

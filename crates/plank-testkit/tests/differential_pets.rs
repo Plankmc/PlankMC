@@ -31,8 +31,8 @@ use anyhow::{Result, ensure};
 use plank_types::offline_uuid;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, clear_victims, differential, is_pickup, mask, no_graze_floor, shape_only,
-    uuid_ints,
+    ALPHA, Lab, Style, clear_victims, differential, differential_with, is_pickup, mask,
+    no_graze_floor, setup, shape_only, uuid_ints,
 };
 
 /// The pet kinds of the summon grid. The axolotl stands in a pool (it dries out on land).
@@ -511,7 +511,195 @@ async fn breeding_body(lab: &mut Lab<'_>) -> Result<()> {
     ensure!(baby_tick.is_some(), "no pup was born; loves {loves:?}");
     Ok(())
 }
+// =============================================================================================
+// The owner's wolf: it attacks what the owner attacks, and its kill credits the owner
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn owner_wolf() {
+    differential("pets_owner_wolf", |lab| Box::pin(owner_wolf_body(lab)));
+}
+
+async fn owner_wolf_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+        "gamerule doMobSpawning false",
+    ])
+    .await?;
+    let wolf_nbt = format!(
+        "{{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,Tame:1b,Owner:{}}}",
+        owner()
+    );
+    lab.summon("wolf", "wolf", [2.5, -60.0, 0.5], &wolf_nbt)
+        .await?;
+    let zombie = lab
+        .summon(
+            "zombie",
+            "zombie",
+            [3.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,NoAI:1b}",
+        )
+        .await?;
+    lab.steps("settle", 3).await?;
+    // Alpha hits the zombie: its own damage event, then the wolf's bites follow.
+    let from = lab.s.records().len();
+    lab.attack("alpha hits zombie", &zombie).await?;
+    lab.steps("wolf engages", 80).await?;
+    let mut damage_events = 0;
+    for index in from..lab.s.records().len() {
+        for l in lab.record_lines(index, Style::QUIET) {
+            if l.starts_with("damage_event") && l.contains(&zombie) {
+                damage_events += 1;
+            }
+        }
+    }
+    lab.out.push(format!("wolf bites: {}", damage_events >= 2));
+    // The wolf finishes the zombie: experience orbs spawn (the owner's kill credit).
+    lab.steps("wolf finishes it", 200).await?;
+    let mut orbs = false;
+    for index in from..lab.s.records().len() {
+        for l in lab.record_lines(index, Style::QUIET) {
+            if l.starts_with("add_entity") && l.split(' ').nth(2) == Some("experience_orb") {
+                orbs = true;
+            }
+        }
+    }
+    lab.out.push(format!("xp orbs: {orbs}"));
+    Ok(())
+}
+
 /// The line with every entity label normalised (spawn order differs per server).
 fn pet_line(l: &str) -> Option<String> {
     pet_line_raw(l).map(|l| crate::differential_mobs::norm_labels(&l, "<none>"))
+}
+
+/// Alpha's main-hand stack as its client sees it (`<item> x<count>`): the hand
+/// after an interaction, read from the traced menus (the first hotbar slot the
+/// client holds something in; `give` does not always land in slot 36).
+fn hand_row(lab: &mut Lab<'_>) -> Result<String> {
+    let view = lab.s.session(ALPHA)?.menu_view()?;
+    for slot in 36..=44 {
+        let stack = view.slot(0, slot);
+        if !stack.is_empty() {
+            return Ok(format!("{} x{}", stack.item().name(), stack.count()));
+        }
+    }
+    Ok("empty".to_owned())
+}
+
+/// The hand items of the pets: a survival wolf's sitting toggle keeps its beef, a
+/// parrot's cookie is used up killing it, and a llama fed wheat caps its temper
+/// at 30 (the saved row).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn hand_items() {
+    differential("pets_hand_items", |lab| Box::pin(hand_items_body(lab)));
+}
+
+/// The same lanes on the official 26.4 server.
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn hand_items_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "pets_hand_items_26_4", |lab| {
+        Box::pin(hand_items_body(lab))
+    });
+}
+
+async fn hand_items_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+
+    // A tame, full-health wolf on its breeding cooldown: beef toggles the sit and
+    // stays in the hand (3 before and after).
+    let wolf_nbt = format!(
+        "{{Tags:[\"w\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,Tame:1b,Owner:{},Age:6000}}",
+        owner()
+    );
+    let wolf = lab
+        .summon("wolf", "wolf", [1.5, -60.0, 0.5], &wolf_nbt)
+        .await?;
+    lab.cmd("give Alpha minecraft:beef 3").await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("sit with beef", &wolf).await?;
+    lab.steps("sit tick", 3).await?;
+    {
+        let row = hand_row(lab)?;
+        lab.out.push(format!("wolf hand {row}"));
+    }
+    let saved = lab.s.saved_entity_list(&chunks()).await?;
+    for row in saved
+        .iter()
+        .filter(|e| e.string("id") == Some("minecraft:wolf"))
+        .map(|e| format!("wolf Sitting {:?}", e.boolean("Sitting")))
+    {
+        lab.out.push(row);
+    }
+    clear_victims(lab).await?;
+    lab.cmd("clear Alpha").await?;
+    lab.steps("clear", 22).await?;
+
+    // A cookie kills the parrot and is used up (2 -> 1).
+    let parrot = lab
+        .summon(
+            "parrot",
+            "parrot",
+            [1.5, -60.0, 0.5],
+            "{Tags:[\"p\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}",
+        )
+        .await?;
+    lab.cmd("give Alpha minecraft:cookie 2").await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("cookie", &parrot).await?;
+    lab.steps("cookie tick", 3).await?;
+    {
+        let row = hand_row(lab)?;
+        lab.out.push(format!("parrot hand {row}"));
+    }
+    lab.cmd("clear Alpha").await?;
+    lab.steps("clear", 22).await?;
+
+    // A llama at temper 28 fed wheat caps at 30 (and the wheat is used).
+    let llama = lab
+        .summon(
+            "llama",
+            "llama",
+            [1.5, -60.0, 0.5],
+            "{Tags:[\"l\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,Temper:28}",
+        )
+        .await?;
+    lab.cmds(&[
+        "clear Alpha",
+        "item replace entity Alpha weapon.mainhand with minecraft:wheat 3",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("feed llama", &llama).await?;
+    lab.steps("feed tick", 3).await?;
+    {
+        let row = hand_row(lab)?;
+        lab.out.push(format!("llama hand {row}"));
+    }
+    let saved = lab.s.saved_entity_list(&chunks()).await?;
+    for row in saved
+        .iter()
+        .filter(|e| e.string("id") == Some("minecraft:llama"))
+        .map(|e| format!("llama Temper {:?}", e.int("Temper")))
+    {
+        lab.out.push(row);
+    }
+    Ok(())
 }

@@ -118,6 +118,21 @@ impl StonecutterMenu {
     }
 }
 
+/// Destination for a shift-click from `clicked_index` holding `held`.
+fn destination_for_shift_click(clicked_index: usize, held: &ItemStack) -> (usize, usize, bool) {
+    if clicked_index == SLOT_RESULT {
+        (2, SLOT_COUNT, true)
+    } else if clicked_index == SLOT_INPUT {
+        (2, SLOT_COUNT, false)
+    } else if accepts_input(held) {
+        (SLOT_INPUT, SLOT_INPUT + 1, false)
+    } else if (2..29).contains(&clicked_index) {
+        (29, SLOT_COUNT, false)
+    } else {
+        (2, 29, false)
+    }
+}
+
 impl MenuLogic for StonecutterMenu {
     fn menu_type(&self) -> Option<i32> {
         stonecutter_menu_type()
@@ -125,56 +140,56 @@ impl MenuLogic for StonecutterMenu {
 
     fn quick_move_stack(
         &mut self,
-        core: &mut MenuCore,
-        access: &mut Access<'_>,
+        menu_core: &mut MenuCore,
+        slot_access: &mut Access<'_>,
         _player: &PlayerState,
-        index: usize,
-        out: &mut MenuOutput,
+        clicked_index: usize,
+        output: &mut MenuOutput,
     ) -> ItemStack {
-        let Some(slot) = core.slots.get(index).copied() else {
+        let Some(clicked_slot) = menu_core.slots.get(clicked_index).copied() else {
             return ItemStack::EMPTY;
         };
-        let Some(mut stack) = access.stack(&slot) else {
-            out.refused_locked = true;
+        let Some(mut held) = slot_access.stack(&clicked_slot) else {
+            output.refused_locked = true;
             return ItemStack::EMPTY;
         };
-        if stack.is_empty() {
+        if held.is_empty() {
             return ItemStack::EMPTY;
         }
-        let clicked = stack.clone();
-        let moved = if index == SLOT_RESULT {
-            move_item_stack_to(core, access, out, &mut stack, 2, 38, true)
-        } else if index == SLOT_INPUT {
-            move_item_stack_to(core, access, out, &mut stack, 2, 38, false)
-        } else if accepts_input(&stack) {
-            move_item_stack_to(core, access, out, &mut stack, 0, 1, false)
-        } else if (2..29).contains(&index) {
-            move_item_stack_to(core, access, out, &mut stack, 29, 38, false)
-        } else {
-            move_item_stack_to(core, access, out, &mut stack, 2, 29, false)
-        };
+        let original_held = held.clone();
+        let (target_first, target_past_last, target_backwards) =
+            destination_for_shift_click(clicked_index, &held);
+        let moved = move_item_stack_to(
+            menu_core,
+            slot_access,
+            output,
+            &mut held,
+            target_first,
+            target_past_last,
+            target_backwards,
+        );
         if !moved {
             return ItemStack::EMPTY;
         }
-        if stack.is_empty() {
-            access.put_by_player(&slot, ItemStack::EMPTY, out);
+        if held.is_empty() {
+            slot_access.put_by_player(&clicked_slot, ItemStack::EMPTY, output);
         } else {
-            access.put_in_place(&slot, stack.clone());
+            slot_access.put_in_place(&clicked_slot, held.clone());
         }
-        if stack.count() == clicked.count() {
+        if held.count() == original_held.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(core, access, index, &stack, out);
-        if index == SLOT_RESULT && !stack.is_empty() {
+        self.on_take(menu_core, slot_access, clicked_index, &held, output);
+        if clicked_index == SLOT_RESULT && !held.is_empty() {
             // Vanilla throws what did not fit at the player's feet after `onTake` (which may
             // refill the result slot), instead of leaving it to be overwritten.
-            out.push_drop(ItemDrop {
-                stack,
+            output.push_drop(ItemDrop {
+                stack: held,
                 thrown_from_hand: false,
                 predicted: true,
             });
         }
-        clicked
+        original_held
     }
 
     fn can_take_item_for_pick_all(&self, _core: &MenuCore, slot: usize) -> bool {

@@ -114,6 +114,29 @@ impl WorldPaths {
         Some(path)
     }
 
+    /// The file of the structure template `id` (`namespace:path`, `minecraft` when the
+    /// namespace is omitted) in the world's generated folder:
+    /// `generated/<namespace>/structure/<path>.nbt` (the template manager's world
+    /// source). `None` for an invalid identifier or one with an empty, `.` or `..` path
+    /// segment, so no id can name a file outside the generated folder.
+    pub fn structure_file(&self, id: &str) -> Option<PathBuf> {
+        let id = Identifier::parse(id).ok()?;
+        let safe = |segment: &str| !segment.is_empty() && segment != "." && segment != "..";
+        if !safe(id.namespace()) || !id.path().split('/').all(safe) {
+            return None;
+        }
+        let mut path = self.root.join("generated");
+        path.push(id.namespace());
+        path.push("structure");
+        let mut segments = id.path().split('/');
+        let last = segments.next_back()?;
+        for segment in segments {
+            path.push(segment);
+        }
+        path.push(format!("{last}.nbt"));
+        Some(path)
+    }
+
     /// The player data folder, `players/data` (`<uuid>.dat` and `<uuid>.dat_old`).
     pub fn players_dir(&self) -> PathBuf {
         self.root.join("players").join("data")
@@ -295,6 +318,30 @@ mod tests {
             paths.dimension_dir(LevelId(3)),
             Path::new("w/dimensions/plank/level_3")
         );
+    }
+
+    #[test]
+    fn structure_file_paths() {
+        // The template manager's world folder: `generated/<namespace>/structure/<path>.nbt`
+        // under the world root.
+        let paths = WorldPaths::new("w");
+        assert_eq!(
+            paths.structure_file("minecraft:igloo/bottom"),
+            Some(PathBuf::from(
+                "w/generated/minecraft/structure/igloo/bottom.nbt"
+            ))
+        );
+        assert_eq!(
+            paths.structure_file("test:build"),
+            Some(PathBuf::from("w/generated/test/structure/build.nbt"))
+        );
+        assert_eq!(
+            paths.structure_file("build"),
+            Some(PathBuf::from("w/generated/minecraft/structure/build.nbt"))
+        );
+        for id in ["minecraft:../x", "minecraft:a/../../x", "BAD NAME", ""] {
+            assert_eq!(paths.structure_file(id), None, "{id}");
+        }
     }
 
     #[test]

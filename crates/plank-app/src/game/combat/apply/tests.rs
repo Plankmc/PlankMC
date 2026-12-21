@@ -1124,3 +1124,157 @@ fn the_mace_smash_pushes_an_armor_stand() {
     );
     assert!(entity.base.needs_sync, "the motion goes to its viewers");
 }
+
+/// `MaceItem.hurtEnemy`: the smash sound reads the victim mob's own `onGround` — a
+/// grounded zombie smashed from a heavy fall plays `smash_ground_heavy`, not `smash_air`.
+#[test]
+fn the_mace_smash_sound_reads_the_mob_victim_on_ground() {
+    let mut arena = Arena::new(Some(stack("mace")), false);
+    let zombie = arena
+        .state
+        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    arena.ticks(3);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap();
+    assert!(entity.base.on_ground, "the zombie settled on the floor");
+    arena.take_all();
+    let mut attacker = arena.attacker(1.0);
+    attacker.fall_distance = 6.0;
+    attacker.on_ground = false;
+    let (facts, _) = arena.state.mob_facts(zombie).unwrap();
+    let bounding_box = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap()
+        .base
+        .bounding_box();
+    let target = TargetSnapshot {
+        target: EntityRef::Stored(zombie),
+        bounding_box,
+        living: true,
+        attackable: true,
+        facts: Some(facts),
+    };
+    let effects = attack::attack(&attacker, &target, &mut JavaRandom::new(5));
+    arena.state.apply_attack(ATTACKER, effects);
+    let mut names = sound_names(&arena.take(ATTACKER));
+    names.extend(sound_names(&arena.take(OBSERVER)));
+    assert!(
+        names
+            .iter()
+            .any(|name| name == "item.mace.smash_ground_heavy"),
+        "{names:?}"
+    );
+}
+
+/// 26.4 `Player.causeExtraKnockback`: the sync condition is
+/// `getControllingPassengerOrSelf() instanceof ServerPlayer`, so a ridden horse's
+/// knocked motion goes straight to its rider (with the horse's id), the hurt mark
+/// clears and the pre-attack motion is restored. On 26.3 the horse keeps the knocked
+/// motion and its trackers sync it later.
+#[test]
+fn ridden_mount_knockback_syncs_to_the_rider_on_26_4() {
+    fn run(version: plank_data::GameVersion) -> (Vec<Vec3>, Vec3, Vec3) {
+        plank_data::game_data::with_version(version, || {
+            let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+            let mut nbt = plank_nbt::Compound::new();
+            nbt.insert("NoAI", plank_nbt::Tag::Byte(1));
+            nbt.insert("PersistenceRequired", plank_nbt::Tag::Byte(1));
+            let horse = arena
+                .state
+                .summon_entity("minecraft:horse", Vec3::new(2.5, -60.0, 0.5), Some(&nbt))
+                .unwrap();
+            let rider_id = arena.entity_id(VICTIM);
+            {
+                let entity = arena
+                    .state
+                    .block_changes
+                    .context
+                    .entities
+                    .get_mut(horse)
+                    .unwrap();
+                entity.base.passenger_ids.push(rider_id);
+                let EntityKind::Mob(mob) = &mut entity.kind else {
+                    panic!("not a mob");
+                };
+                mob.mob
+                    .equipment
+                    .set(EquipmentSlot::Saddle, stack("saddle"));
+            }
+            arena
+                .state
+                .players
+                .get_mut(&VICTIM)
+                .unwrap()
+                .set_vehicle(Some(horse));
+            arena.ticks(2);
+            arena.take_all();
+            let before = arena
+                .state
+                .block_changes
+                .context
+                .entities
+                .get(horse)
+                .unwrap()
+                .base
+                .motion;
+            let attacker = arena.attacker(1.0);
+            let (facts, _) = arena.state.mob_facts(horse).unwrap();
+            let bounding_box = arena
+                .state
+                .block_changes
+                .context
+                .entities
+                .get(horse)
+                .unwrap()
+                .base
+                .bounding_box();
+            let target = TargetSnapshot {
+                target: EntityRef::Stored(horse),
+                bounding_box,
+                living: true,
+                attackable: true,
+                facts: Some(facts),
+            };
+            let effects = attack::attack(&attacker, &target, &mut JavaRandom::new(5));
+            arena.state.apply_attack(ATTACKER, effects);
+            let sent = motions(&arena.take(VICTIM), horse);
+            let after = arena
+                .state
+                .block_changes
+                .context
+                .entities
+                .get(horse)
+                .unwrap()
+                .base
+                .motion;
+            (sent, before, after)
+        })
+    }
+    let (sent, before, after) = run(plank_data::GameVersion::V26_4);
+    assert_eq!(sent.len(), 1, "the rider got the horse's knocked motion");
+    assert!(
+        sent[0].x > 0.3,
+        "knocked away from the attacker: {:?}",
+        sent[0]
+    );
+    assert!(
+        close(after, before),
+        "the mount's motion is restored: {after:?} from {before:?}"
+    );
+    let (sent, before, after) = run(plank_data::GameVersion::V26_3);
+    assert!(sent.is_empty(), "26.3 sends nothing to the rider at once");
+    assert!(
+        !close(after, before),
+        "26.3 keeps the knocked motion: {after:?}"
+    );
+}

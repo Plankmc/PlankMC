@@ -216,6 +216,89 @@ fn m11d_ll_chest_equips_on_a_tamed_adult() {
     assert_eq!(data.horse.inventory.slots().len(), 9);
 }
 
+/// A llama's temper caps at its own maximum of 30 (`Llama.getMaxTemper`), not the
+/// horse family's 100: wheat at temper 28 raises it to 30, never past.
+#[test]
+fn m11d_ll_feeding_caps_the_temper_at_thirty() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:llama", AT);
+    edit_data(&mut world, id, |data| data.horse.temper = 28);
+    let mut players = world.memory_players().clone();
+    {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        let _ = interact(&mut cx, PLAYER, Hand::Main);
+    }
+    assert_eq!(
+        data_of(&world, id).horse.temper,
+        30,
+        "wheat (+3) stops at the llama maximum"
+    );
+}
+
+/// The taming roll reads the llama maximum too: at temper 29 a roll that passes
+/// `nextInt(30) < 29` tames the llama, where `nextInt(100)` would throw the rider.
+#[test]
+fn m11d_ll_taming_roll_uses_the_llama_maximum() {
+    use crate::util::java_random::JavaRandom;
+
+    let seed = (0..100_000)
+        .find(|seed| {
+            let mut random = JavaRandom::new(*seed);
+            if random.next_int(25) != 0 {
+                return false;
+            }
+            let mut temper_roll = random.clone();
+            temper_roll.next_int(30) < 29 && random.next_int(100) >= 29
+        })
+        .expect("a seed that separates the two bounds");
+    let mut world = MemoryWorld::new();
+    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
+    let id = world.add_mob("minecraft:llama", AT);
+    edit_data(&mut world, id, |data| data.horse.temper = 29);
+    {
+        let mut players = world.memory_players().clone();
+        assert!(crate::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            PLAYER,
+            id
+        ));
+        *world.memory_players_mut() = players;
+    }
+    world.context().entity_random = JavaRandom::new(seed);
+    let mut players = world.memory_players().clone();
+    let mut ai = crate::entity::ai::MobAi::default();
+    let mut goal = super::super::horse::goals::RunAroundLikeCrazyGoal::new(1.2);
+    {
+        let mut mob = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        let mut parts = crate::entity::ai::AiParts {
+            navigation: &mut ai.navigation,
+            moves: &mut ai.moves,
+            look: &mut ai.look,
+            jump: &mut ai.jump,
+            body: &mut ai.body,
+            sensing: &mut ai.sensing,
+        };
+        let mut cx = parts.cx(&mut mob);
+        goal.tick(&mut cx);
+    }
+    assert!(
+        data_of(&world, id).horse.is_tamed(),
+        "temper 29 against a maximum of 30 tames on this roll"
+    );
+}
+
 #[test]
 fn m11d_ll_carpet_equips_in_the_body_slot() {
     let mut world = MemoryWorld::new();
@@ -289,6 +372,130 @@ fn m11d_ll_offspring_mixes_the_parents() {
     let data = data_of(&*cx.world, child);
     assert!((1..=5).contains(&data.strength));
     assert!(data.variant == 0 || data.variant == 3);
+}
+
+/// A llama baby whose player holds a golden dandelion in either hand passes to
+/// the `Animal` super (`player.isHolding`), even with food in the used hand.
+#[test]
+fn m11d_ll_a_baby_with_a_golden_dandelion_in_either_hand_passes() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    facts.hands[1] = item("minecraft:golden_dandelion");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:llama", AT);
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(id).unwrap().kind
+        && let Some(ageable) = &mut mob.mob.ageable
+    {
+        ageable.age = -2400;
+    }
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(
+        interact(&mut cx, PLAYER, Hand::Main),
+        crate::interaction::use_on::InteractionResult::Pass,
+        "the golden dandelion in the off hand sends the baby to the super"
+    );
+}
+
+/// A llama carrying a rider passes to the `Animal` super (`AbstractChestedHorse`
+/// tests `isVehicle`, having passengers): wheat does not run `fedFood`.
+#[test]
+fn m11d_ll_a_ridden_llama_passes_food_to_the_animal_super() {
+    let mut world = MemoryWorld::new();
+    let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+    facts.hands[0] = item("minecraft:wheat");
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:llama", AT);
+    edit_data(&mut world, id, |data| data.horse.temper = 0);
+    {
+        let mut players = world.memory_players().clone();
+        assert!(crate::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            PLAYER,
+            id
+        ));
+        *world.memory_players_mut() = players;
+    }
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    let result = crate::entity::mob::kinds::interact(&mut cx, PLAYER, Hand::Main);
+    assert!(result.consumes_action(), "the super answers: {result:?}");
+    assert_eq!(
+        data_of(&*cx.world, id).horse.temper,
+        0,
+        "fedFood did not run"
+    );
+}
+
+/// Two trader llamas breed a trader llama (`TraderLlama.makeNewLlama`), marked
+/// persistent; a plain llama initiating with a trader partner breeds a plain llama.
+#[test]
+fn m11d_ll_trader_parents_breed_a_trader_llama() {
+    let mut world = MemoryWorld::new();
+    let mut ids = Vec::new();
+    for x in [72.5, 74.5] {
+        let id = world.add_mob("minecraft:trader_llama", Vec3::new(x, 64.0, 72.5));
+        edit_data(&mut world, id, |data| data.horse.tame.tame = true);
+        if let crate::entity::EntityKind::Mob(mob) =
+            &mut world.context().entities.get_mut(id).unwrap().kind
+            && let Some(ageable) = &mut mob.mob.ageable
+        {
+            ageable.in_love = 600;
+        }
+        ids.push(id);
+    }
+    world.context().entity_random = crate::util::java_random::JavaRandom::new(3);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: ids[0],
+    };
+    let child = breeding::spawn_child(&mut cx, ids[1]).expect("a child");
+    let entity = cx.world.context_ref().entities.get(child).unwrap();
+    assert_eq!(
+        entity.base.type_id,
+        trader_type(),
+        "a trader llama child, not a plain llama"
+    );
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob")
+    };
+    assert!(
+        mob.mob.persistence_required,
+        "the trader child is persistent"
+    );
+}
+
+/// The breed-goal partner class is the initiating llama's own class: a trader
+/// llama searches only trader llamas, a plain llama takes any llama.
+#[test]
+fn m11d_ll_breed_class_follows_the_initiating_llama() {
+    let llama = Species::for_type(llama_type());
+    let trader = Species::for_type(trader_type());
+    assert!(crate::entity::mob::kinds::breed_class_matches(
+        &llama, &trader
+    ));
+    assert!(!crate::entity::mob::kinds::breed_class_matches(
+        &trader, &llama
+    ));
+    assert!(crate::entity::mob::kinds::breed_class_matches(
+        &trader, &trader
+    ));
+    assert!(crate::entity::mob::kinds::breed_class_matches(
+        &llama, &llama
+    ));
 }
 
 #[test]

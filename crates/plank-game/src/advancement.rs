@@ -285,13 +285,15 @@ impl AdvancementManager {
                         .get("items")
                         .and_then(Value::as_array)
                         .map_or_default(Vec::as_slice);
-                    if items.is_empty() || criterion.conditions.get("slots").is_some() {
-                        inventory_slots.push((a, c));
-                    }
-                    for predicate in items {
-                        for item in item_predicate_ids(predicate) {
+                    // `InventoryChangeTrigger.TriggerInstance.matches`: only a single item
+                    // predicate looks at the changed item; no predicate, several, or a slots
+                    // condition test the whole inventory on every change.
+                    if items.len() == 1 && criterion.conditions.get("slots").is_none() {
+                        for item in item_predicate_ids(&items[0]) {
                             inventory_by_item.entry(item).or_default().push((a, c));
                         }
+                    } else {
+                        inventory_slots.push((a, c));
                     }
                 }
                 if criterion.trigger == "minecraft:recipe_unlocked"
@@ -3065,6 +3067,47 @@ mod tests {
         assert!(!match_item_predicate(&predicate, &log));
         let predicate = serde_json::json!({"items": "minecraft:oak_log", "count": {"min": 2}});
         assert!(!match_item_predicate(&predicate, &log));
+    }
+
+    /// `InventoryChangeTrigger.TriggerInstance.matches`: with several item predicates the
+    /// whole inventory is tested on every inventory change, so the criterion is a candidate
+    /// whatever changed; with one it only reads the changed item.
+    #[test]
+    fn multi_item_inventory_criteria_are_candidates_of_every_change() {
+        let manager = AdvancementManager::vanilla();
+        let mut multi = None;
+        let mut single = None;
+        for &(a, c) in manager.trigger_criteria("minecraft:inventory_changed") {
+            let criterion = manager.criterion(a, c).unwrap();
+            let Some(items) = criterion.conditions.get("items").and_then(Value::as_array) else {
+                continue;
+            };
+            if criterion.conditions.get("slots").is_some() {
+                continue;
+            }
+            if items.len() > 1 && multi.is_none() {
+                multi = Some((a, c));
+            }
+            if items.len() == 1
+                && single.is_none()
+                && let Some(&item) = item_predicate_ids(&items[0]).first()
+            {
+                single = Some((a, c, item));
+            }
+        }
+        let multi = multi.expect("a vanilla criterion with several item predicates");
+        assert!(manager.inventory_candidates(None).any(|key| key == multi));
+        if let Some((a, c, item)) = single {
+            assert!(
+                !manager.inventory_candidates(None).any(|key| key == (a, c)),
+                "a one-predicate criterion needs the changed item"
+            );
+            assert!(
+                manager
+                    .inventory_candidates(Some(item))
+                    .any(|key| key == (a, c))
+            );
+        }
     }
 
     #[test]

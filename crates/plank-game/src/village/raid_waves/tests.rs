@@ -447,7 +447,7 @@ fn m11e_ra_spawn_group_gives_the_banner_to_the_first_able_raider() {
     let world = FakeRaidWorld::default();
     let mut host = wave_host(&checks, FakeFactory::default());
     let mut random = LegacyRandom::new(0);
-    let group = host.spawn_group(&world, 1, 1, CENTER, false, &mut random);
+    let group = host.spawn_group(&world, 1, 5, 1, CENTER, false, &mut random);
     let leaders: Vec<&SpawnedRaider> = group.raiders.iter().filter(|r| r.leader).collect();
     assert_eq!(leaders.len(), 1, "one leader per group");
     assert_eq!(host.factory().banners, [leaders[0].entity]);
@@ -469,7 +469,7 @@ fn m11e_ra_spawn_group_puts_the_normal_and_hard_riders_on_ravagers() {
     let world = FakeRaidWorld::default();
     let mut host = wave_host(&checks, FakeFactory::default());
     let mut random = LegacyRandom::new(0);
-    let group = host.spawn_group(&world, 1, 5, CENTER, false, &mut random);
+    let group = host.spawn_group(&world, 1, 5, 5, CENTER, false, &mut random);
     // Wave 5 (normal): one ravager, ridden by a pillager pushed right after it.
     let ravager = group
         .raiders
@@ -491,7 +491,7 @@ fn m11e_ra_spawn_group_puts_the_normal_and_hard_riders_on_ravagers() {
     // Wave 7 (hard): two ravagers, an evoker then a vindicator.
     let mut host = wave_host(&checks, FakeFactory::default());
     let mut random = LegacyRandom::new(0);
-    let _ = host.spawn_group(&world, 1, 7, CENTER, false, &mut random);
+    let _ = host.spawn_group(&world, 1, 5, 7, CENTER, false, &mut random);
     let riders: Vec<RaiderKind> = host
         .factory()
         .rides
@@ -507,7 +507,7 @@ fn m11e_ra_spawn_group_spawns_the_table_counts() {
     let world = FakeRaidWorld::default();
     let mut host = wave_host(&checks, FakeFactory::default());
     let mut random = LegacyRandom::new(0);
-    let group = host.spawn_group(&world, 1, 1, CENTER, false, &mut random);
+    let group = host.spawn_group(&world, 1, 5, 1, CENTER, false, &mut random);
     // Wave 1 normal: pillagers (and possibly one vindicator from the bonus draw), all at
     // their 24 health.
     let created = host.factory().created.len();
@@ -517,13 +517,62 @@ fn m11e_ra_spawn_group_spawns_the_table_counts() {
     assert_eq!(total, 24.0 * f32::from(u16::try_from(created).unwrap()));
 }
 
+/// `Raid.getDefaultNumSpawns`: the bonus wave reads the table column of the raid's saved
+/// `numGroups`, fixed at creation, not of the difficulty the level has now. (The bonus
+/// draws still use the current difficulty.) Pillagers discriminate the columns: wave 5 has
+/// four before the bonus draw, wave 7 has two, and no ravager rider is a pillager there.
+#[test]
+fn bonus_wave_uses_the_saved_group_count_not_the_current_difficulty() {
+    let pillagers = |now: i32, created_at: i32| -> usize {
+        let checks = FakeChecks::default();
+        let world = FakeRaidWorld {
+            difficulty: now,
+            ..FakeRaidWorld::default()
+        };
+        let raid = RaidData::create(1, CENTER, created_at);
+        let mut host = wave_host(&checks, FakeFactory::default());
+        let mut random = LegacyRandom::new(0);
+        let wave = raid.group_count + 1;
+        let _ = host.spawn_group(
+            &world,
+            raid.id,
+            raid.group_count,
+            wave,
+            CENTER,
+            true,
+            &mut random,
+        );
+        host.factory()
+            .created
+            .iter()
+            .filter(|kind| **kind == RaiderKind::Pillager)
+            .count()
+    };
+    // Created on hard (7 groups), now normal: column 7's two pillagers plus the normal
+    // bonus draw (0..=1); the current difficulty's column would give at least four.
+    let hard_then_normal = pillagers(2, 3);
+    assert!(
+        (2..=3).contains(&hard_then_normal),
+        "hard raid on normal: {hard_then_normal} pillagers"
+    );
+    // Created on normal (5 groups), now hard: column 5's four pillagers plus the hard
+    // bonus draw (0..=2); the current difficulty's column would give at most four total
+    // only when the draw is maximal, and at least two fewer on average -- the count
+    // assertion below uses the draw range of the saved column.
+    let normal_then_hard = pillagers(3, 2);
+    assert!(
+        normal_then_hard >= 4,
+        "normal raid on hard: {normal_then_hard} pillagers"
+    );
+}
+
 #[test]
 fn m11e_ra_wave_host_draws_the_horn_seed_when_the_horn_plays() {
     let checks = FakeChecks::default();
     let world = FakeRaidWorld::default();
     let mut host = wave_host(&checks, FakeFactory::default());
     let mut random = LegacyRandom::new(3);
-    let _ = host.spawn_group(&world, 1, 1, CENTER, false, &mut random);
+    let _ = host.spawn_group(&world, 1, 5, 1, CENTER, false, &mut random);
     assert!(host.horns().is_empty(), "the group alone plays nothing");
     host.play_sound(1, CENTER, &mut random);
     let horns = host.horns();
@@ -707,7 +756,15 @@ fn m11e_ra_wave_digest_replays_the_group_lines() {
             hex_float(enchant_odds(omen))
         )];
         for wave in 1..=raid.group_count {
-            let group = host.spawn_group(&world, raid.id, wave, CENTER, false, &mut random);
+            let group = host.spawn_group(
+                &world,
+                raid.id,
+                raid.group_count,
+                wave,
+                CENTER,
+                false,
+                &mut random,
+            );
             raid.total_health = push_group(&mut rows, host.factory(), &group, wave);
             raid.groups_spawned += 1;
             let alive = i32::try_from(rows.len()).unwrap();
@@ -724,7 +781,15 @@ fn m11e_ra_wave_digest_replays_the_group_lines() {
         lines.push("W waves cleared alive=0".to_owned());
         if omen > 1 {
             let wave = raid.group_count + 1;
-            let group = host.spawn_group(&world, raid.id, wave, CENTER, true, &mut random);
+            let group = host.spawn_group(
+                &world,
+                raid.id,
+                raid.group_count,
+                wave,
+                CENTER,
+                true,
+                &mut random,
+            );
             raid.total_health = push_group(&mut rows, host.factory(), &group, wave);
             raid.groups_spawned += 1;
             let alive = i32::try_from(rows.len()).unwrap();

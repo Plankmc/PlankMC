@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::ids::configuration::{clientbound as cb, serverbound as sb};
 use crate::packets::serverbound_enum;
 use crate::types::{BoundedRawBytes, BoundedString, Nbt, RawBytes, VarInt};
-use crate::{Decode, DecodeError, Encode, Packet};
+use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 // --- shared payloads ------------------------------------------------------------------------
 
@@ -81,6 +81,49 @@ pub struct KeepAlive {
     pub id: i64,
 }
 
+/// `minecraft:resource_pack_push` (clientbound): offer the server resource pack. The hash
+/// is capped at 40 characters, as vanilla's packet constructor enforces.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::RESOURCE_PACK_PUSH)]
+pub struct ResourcePackPush {
+    /// Pack id.
+    pub id: Uuid,
+    /// Pack URL.
+    pub url: String,
+    /// Pack SHA-1 (empty when none was configured).
+    pub hash: BoundedString<40>,
+    /// Whether declining the pack disconnects the client.
+    pub required: bool,
+    /// Prompt shown with the pack offer, when configured.
+    pub prompt: Option<TextComponent>,
+}
+
+/// The resource pack answer actions (`ServerboundResourcePackPacket.Action` ordinals).
+pub mod resource_pack_action {
+    /// The pack loaded successfully.
+    pub const SUCCESSFULLY_LOADED: i32 = 0;
+    /// The player refused the pack.
+    pub const DECLINED: i32 = 1;
+    /// The download failed.
+    pub const FAILED_DOWNLOAD: i32 = 2;
+    /// The player accepted; the download is still running (not terminal).
+    pub const ACCEPTED: i32 = 3;
+    /// The pack downloaded; applying it is still pending (not terminal).
+    pub const DOWNLOADED: i32 = 4;
+    /// The pack URL was invalid.
+    pub const INVALID_URL: i32 = 5;
+    /// Reloading with the pack failed.
+    pub const FAILED_RELOAD: i32 = 6;
+    /// The pack was discarded.
+    pub const DISCARDED: i32 = 7;
+
+    /// Whether the action ends the configuration-phase pack task: every action except
+    /// `ACCEPTED` and `DOWNLOADED`.
+    pub const fn is_terminal(action: i32) -> bool {
+        action != ACCEPTED && action != DOWNLOADED
+    }
+}
+
 /// `minecraft:registry_data` (clientbound): the entries of one synchronized registry.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
 #[packet(id = cb::REGISTRY_DATA)]
@@ -105,6 +148,59 @@ pub struct UpdateEnabledFeatures {
 pub struct UpdateTags {
     /// Tags per registry.
     pub registries: Vec<RegistryTags>,
+}
+
+/// One server link entry's type: a known link type by id, or a custom display name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerLinkType {
+    /// A known link type (`ServerLinks.KnownLinkType` id; bug report is 0).
+    Known(VarInt),
+    /// A custom link shown under this component.
+    Custom(Box<TextComponent>),
+}
+
+impl Encode for ServerLinkType {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        match self {
+            // The either codec: true is the left (known type), false the right (custom).
+            ServerLinkType::Known(id) => {
+                out.push(1);
+                id.encode(out)
+            }
+            ServerLinkType::Custom(name) => {
+                out.push(0);
+                name.encode(out)
+            }
+        }
+    }
+}
+
+impl Decode for ServerLinkType {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let known: bool = Decode::decode(input)?;
+        if known {
+            Ok(Self::Known(Decode::decode(input)?))
+        } else {
+            Ok(Self::Custom(Box::new(Decode::decode(input)?)))
+        }
+    }
+}
+
+/// One server link: its type and the (untrusted) target string.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ServerLinkEntry {
+    /// Known type or custom display name.
+    pub link_type: ServerLinkType,
+    /// The link target.
+    pub link: String,
+}
+
+/// `minecraft:server_links` (clientbound): the server links shown in the pause menu.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SERVER_LINKS)]
+pub struct ServerLinks {
+    /// The links (untrusted form: known type or custom name, plus the target string).
+    pub entries: Vec<ServerLinkEntry>,
 }
 
 /// `minecraft:select_known_packs` (clientbound): the packs the server can omit data for.
@@ -303,6 +399,54 @@ mod tests {
             decode_exact::<SelectKnownPacksResponse>(&body(100_000)),
             Err(crate::DecodeError::InvalidLength(100_000))
         );
+    }
+
+    #[test]
+    fn resource_pack_push_roundtrip() {
+        let packet = ResourcePackPush {
+            id: Uuid::from_u128(1),
+            url: "https://example.com/pack.zip".to_owned(),
+            hash: BoundedString("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            required: true,
+            prompt: Some(TextComponent::text("hi")),
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], 9); // resource_pack_push id in 26.4
+        let decoded: ResourcePackPush = decode_exact(&bytes[1..]).unwrap();
+        assert_eq!(decoded, packet);
+        // Answer actions: only accepted and downloaded are not terminal.
+        assert!(resource_pack_action::is_terminal(
+            resource_pack_action::DECLINED
+        ));
+        assert!(!resource_pack_action::is_terminal(
+            resource_pack_action::ACCEPTED
+        ));
+        assert!(!resource_pack_action::is_terminal(
+            resource_pack_action::DOWNLOADED
+        ));
+        assert!(resource_pack_action::is_terminal(
+            resource_pack_action::DISCARDED
+        ));
+    }
+
+    #[test]
+    fn server_links_roundtrip() {
+        let packet = ServerLinks {
+            entries: vec![
+                ServerLinkEntry {
+                    link_type: ServerLinkType::Known(VarInt(0)),
+                    link: "https://example.com/bugs".to_owned(),
+                },
+                ServerLinkEntry {
+                    link_type: ServerLinkType::Custom(Box::new(TextComponent::text("site"))),
+                    link: "https://example.com".to_owned(),
+                },
+            ],
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], 17); // server_links id in 26.4
+        let decoded: ServerLinks = decode_exact(&bytes[1..]).unwrap();
+        assert_eq!(decoded, packet);
     }
 
     #[test]

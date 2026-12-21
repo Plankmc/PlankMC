@@ -149,9 +149,9 @@ fn tame_wolf(h: &mut Harness) {
     }
 }
 
-/// A saddle carrying the curse of binding.
-fn bound_saddle() -> ItemStack {
-    let mut saddle = ItemStack::of(ItemId::from_name("minecraft:saddle").unwrap(), 1);
+/// An item carrying the curse of binding.
+fn bound_stack(name: &str) -> ItemStack {
+    let mut saddle = ItemStack::of(ItemId::from_name(name).unwrap(), 1);
     let mut levels = std::collections::BTreeMap::new();
     levels.insert(
         plank_items::registry::Ref::from_name("minecraft:binding_curse").unwrap(),
@@ -164,6 +164,11 @@ fn bound_saddle() -> ItemStack {
         )),
     );
     saddle
+}
+
+/// A saddle carrying the curse of binding.
+fn bound_saddle() -> ItemStack {
+    bound_stack("minecraft:saddle")
 }
 
 /// A saddled pig: the saddle comes off with its sound, the game event, the trigger and the
@@ -668,5 +673,40 @@ fn a_scaled_pig_drops_the_sheared_saddle_at_the_scaled_point() {
     assert_eq!(
         drops[0].1,
         Vec3::new(0.5, 64.0 + f64::from(0.86875_f32) * 2.0, 0.5)
+    );
+}
+
+/// The slot the application snapshots before an interaction must be the slot the shear
+/// actually takes (`Mob.shearItem` damages the shears for that slot): with a bound body
+/// item ahead of a plain saddle, a survival shear takes the saddle, not the body.
+#[test]
+fn first_shearable_slot_is_the_slot_actually_sheared() {
+    let mut h = harness("minecraft:horse");
+    equip_stack(
+        &mut h,
+        EquipmentSlot::Body,
+        bound_stack("minecraft:iron_horse_armor"),
+    );
+    equip(&mut h, EquipmentSlot::Saddle, "minecraft:saddle");
+    give(&mut h, "minecraft:shears");
+    assert_eq!(
+        super::first_shearable_slot(mob(&mut h), false),
+        Some(EquipmentSlot::Saddle),
+        "the snapshot points at the slot that will empty"
+    );
+    assert_eq!(
+        super::first_shearable_slot(mob(&mut h), true),
+        Some(EquipmentSlot::Body),
+        "a creative shear takes the bound body item first"
+    );
+    assert_eq!(
+        interact(&mut h),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert_eq!(worn(&h, EquipmentSlot::Saddle), ItemId::AIR);
+    assert_eq!(
+        worn(&h, EquipmentSlot::Body).name(),
+        "minecraft:iron_horse_armor",
+        "the bound armour stays"
     );
 }

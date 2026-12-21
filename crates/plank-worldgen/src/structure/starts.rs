@@ -25,7 +25,7 @@ use plank_game::loot::random::RandomSource;
 use plank_types::ChunkPos;
 
 use super::placement::PlacementState;
-use super::rings::RingCache;
+use super::rings::{PrefetchedRings, RingCache};
 use super::types::{Structure, StructureSelection, StructureSet, StructureStart};
 use super::{StructureEnv, large_feature_random};
 
@@ -142,6 +142,12 @@ impl StartCache {
     /// The stronghold ring cache.
     pub const fn rings(&self) -> &RingCache {
         &self.rings
+    }
+
+    /// Uses ring positions prefetched in the background ([`super::rings::prefetch_rings`])
+    /// instead of computing them on first use. Call it before generating anything.
+    pub fn install_prefetched_rings(&mut self, prefetched: PrefetchedRings) {
+        self.rings.install_prefetched(prefetched);
     }
 
     /// `possibleStructureSets`: indices of the sets with a structure whose biomes the biome
