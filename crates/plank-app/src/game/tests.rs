@@ -125,6 +125,31 @@ impl ChunkGenerator for TestGenerator {
         )
     }
 
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_jar_template_with_entities(
+            level,
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn place_structure_template(
         &self,
         template_nbt: &plank_nbt::Compound,
@@ -144,6 +169,29 @@ impl ChunkGenerator for TestGenerator {
             rotation,
             mirror,
             ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_generated_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
             integrity,
             seed,
             strict,

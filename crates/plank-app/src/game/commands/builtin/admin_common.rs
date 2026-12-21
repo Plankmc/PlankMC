@@ -57,6 +57,8 @@ pub(crate) struct SuggestionData {
     pub level_ids: Vec<(plank_types::Identifier, plank_ports::LevelId)>,
     /// The ids of the random sequences created so far, sorted.
     pub random_sequences: Vec<String>,
+    /// The structure template ids the template manager lists, sorted.
+    pub structures: Vec<String>,
 }
 
 thread_local! {
@@ -119,6 +121,7 @@ pub(crate) fn with_suggestion_data<R>(
             ids.sort();
             ids
         },
+        structures: crate::game::structure_blocks::template_ids(state),
     });
     let previous = SUGGESTION_DATA.with(|slot| slot.borrow_mut().replace(data));
     let _restore = Restore(previous);
@@ -195,6 +198,12 @@ pub(crate) fn random_sequence_names() -> Vec<String> {
             .as_ref()
             .map_or_else(Vec::new, |data| data.random_sequences.clone())
     })
+}
+
+/// The structure template ids of the current suggestion snapshot, when one is set:
+/// what the `template` argument of `/place template` suggests.
+pub(crate) fn structure_template_names() -> Option<Vec<String>> {
+    SUGGESTION_DATA.with(|slot| slot.borrow().as_ref().map(|data| data.structures.clone()))
 }
 
 /// The command storage identifiers of the current suggestion snapshot (none outside

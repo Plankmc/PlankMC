@@ -531,6 +531,266 @@ fn jigsaw_edit_generate_26_4() {
     );
 }
 
+/// A 48-block wall saved through a structure block and loaded at the east edge of chunk
+/// (0, 0), so it spans chunks (0, 0) to (3, 0): the far cells are checked by name, past
+/// the origin chunk's neighbours.
+async fn large_wall_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmds(&[
+        "fill 2 -60 2 49 -60 2 minecraft:stone",
+        "setblock 0 -60 0 minecraft:structure_block[mode=save]",
+    ])
+    .await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    "test:wall".clone_into(&mut save.name);
+    save.offset = (2, 0, 2);
+    save.size = (48, 1, 1);
+    save.ignore_entities = true;
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "fill 2 -60 2 49 -60 2 minecraft:air",
+        "setblock 14 -60 0 minecraft:structure_block[mode=load]",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let mut load = packet(BlockPos::new(14, -60, 0), StructureUpdateType::LoadArea);
+    "test:wall".clone_into(&mut load.name);
+    load.offset = (0, 0, 0);
+    load.size = (48, 1, 1);
+    structure_packet(lab, &load).await?;
+    lab.s.run_ticks("the large load", 3).await?;
+    lab.window("large wall load", from, Style::QUIET, &sb_line);
+    for (holder, x) in [
+        ("#w0", 14),
+        ("#w1", 31),
+        ("#w2", 32),
+        ("#w3", 47),
+        ("#w4", 61),
+    ] {
+        lab.cmd(&format!(
+            "execute if block {x} -60 0 minecraft:stone run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        let value = get_score(lab, holder).await?;
+        ensure!(value == 1, "{holder} at x={x} is not stone (got {value})");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn large_template_wall() {
+    differential("structure_blocks_large_template_wall", |lab| {
+        Box::pin(large_wall_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn large_template_wall_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(&setup, "structure_blocks_large_template_wall_26_4", |lab| {
+        Box::pin(large_wall_body(lab))
+    });
+}
+
+/// A build saved by a structure block places through `/place template`: the command
+/// resolves it from the world's generated folder like the block does.
+async fn place_template_generated_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:stone",
+        "setblock 3 -60 2 minecraft:dirt",
+        "setblock 0 -60 0 minecraft:structure_block[mode=save]",
+    ])
+    .await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (2, 1, 1);
+    save.ignore_entities = true;
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:air",
+        "setblock 3 -60 2 minecraft:air",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let answer = lab.cmd("place template test:build 30 -60 30").await?;
+    lab.out.push(format!("place answer = {}", answer.trim()));
+    lab.steps("placed", 1).await?;
+    lab.window("place template saved build", from, Style::QUIET, &sb_line);
+    lab.cmd("execute if block 30 -60 30 minecraft:stone run scoreboard players set #mark sbx 1")
+        .await?;
+    let value = get_score(lab, "#mark").await?;
+    ensure!(value == 1, "the saved build did not place (got {value})");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_template_generated() {
+    differential("structure_blocks_place_template_generated", |lab| {
+        Box::pin(place_template_generated_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_template_generated_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(
+        &setup,
+        "structure_blocks_place_template_generated_26_4",
+        |lab| Box::pin(place_template_generated_body(lab)),
+    );
+}
+
+/// The full extended `/place template` form (rotation, mirror, integrity, seed and
+/// `strict`) places at its explicit position, rotated, not at Alpha's position. The
+/// seed is fixed so the chest's loot seed agrees on both servers.
+async fn place_template_extended_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    build(lab).await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (3, 2, 2);
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "fill 2 -60 2 4 -59 3 minecraft:air",
+        "kill @e[type=minecraft:pig,tag=SBPlaced]",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let answer = lab
+        .cmd("place template test:build 30 -60 30 clockwise_90 none 1.0 999 strict")
+        .await?;
+    lab.out.push(format!("place answer = {}", answer.trim()));
+    lab.steps("placed", 1).await?;
+    lab.window("place template extended", from, Style::QUIET, &sb_line);
+    // Clockwise 90 maps the build's stone (0,0,0) to the origin and its dirt (1,0,0) to
+    // (0,0,1) relative to it.
+    for (holder, x, z, block) in [
+        ("#stone", 30, 30, "minecraft:stone"),
+        ("#dirt", 30, 31, "minecraft:dirt"),
+    ] {
+        lab.cmd(&format!(
+            "execute if block {x} -60 {z} {block} run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        let value = get_score(lab, holder).await?;
+        ensure!(value == 1, "{holder} check failed (got {value})");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_template_extended() {
+    differential("structure_blocks_place_template_extended", |lab| {
+        Box::pin(place_template_extended_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_template_extended_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(
+        &setup,
+        "structure_blocks_place_template_extended_26_4",
+        |lab| Box::pin(place_template_extended_body(lab)),
+    );
+}
+
+/// `/place structure` allows any biome: a desert pyramid places on the plains flat
+/// world, where natural generation would refuse it for its biome.
+async fn place_structure_desert_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    // Restart both level randoms: the pyramid's height offset and its chest loot seeds
+    // draw from the live stream, so the placements line up draw for draw.
+    lab.cmd("lockstep seed 424242").await?;
+    let state = lab.cmd("lockstep levelstate").await?;
+    lab.out.push(format!("before place: {}", state.trim()));
+    let from = lab.s.records().len();
+    lab.cmd("place structure minecraft:desert_pyramid 24 -60 24")
+        .await?;
+    lab.steps("placed", 1).await?;
+    lab.window("desert pyramid on plains", from, Style::QUIET, &sb_line);
+    let mut found = 0;
+    for (holder, x, y, z) in [
+        ("#c0", 24, -62, 24),
+        ("#c1", 24, -61, 24),
+        ("#c2", 24, -60, 24),
+        ("#c3", 24, -59, 24),
+        ("#c4", 24, -58, 24),
+    ] {
+        lab.cmd(&format!("scoreboard players set {holder} sbx 0"))
+            .await?;
+        lab.cmd(&format!(
+            "execute if block {x} {y} {z} minecraft:sandstone run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        found += i32::from(get_score(lab, holder).await? == 1);
+    }
+    ensure!(found > 0, "no sandstone of the pyramid was placed");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_structure_desert() {
+    let setup = TickSetup {
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(&setup, "structure_blocks_place_structure_desert", |lab| {
+        Box::pin(place_structure_desert_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_structure_desert_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(
+        &setup,
+        "structure_blocks_place_structure_desert_26_4",
+        |lab| Box::pin(place_structure_desert_body(lab)),
+    );
+}
+
 #[test]
 #[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
 fn save_load_detect_26_4() {

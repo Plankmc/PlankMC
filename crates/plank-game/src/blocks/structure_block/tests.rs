@@ -258,6 +258,29 @@ fn detect_size_single_corner() {
     assert_eq!(fields.size, (2, 1, 2));
 }
 
+/// A detected size past the edit limit (48) is kept whole by live actions: the limit
+/// clamp belongs to the saved-input load (and the edit packet), not to live reads, so a
+/// build wider than the limit saves at its measured size until the chunk reloads.
+#[test]
+fn detect_size_keeps_sizes_past_the_edit_limit() {
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 64, 0);
+    place_named(&mut world, pos, "save", "test:wide");
+    place_named(&mut world, p(61, 66, 61), "corner", "test:wide");
+    assert!(detect_size(&mut world, pos));
+    let fields = fields(&world, pos).unwrap();
+    assert_eq!(fields.pos, (1, 1, 1));
+    assert_eq!(
+        fields.size,
+        (60, 1, 60),
+        "the measured size, not clamped to 48"
+    );
+    // The load clamp itself is unchanged.
+    let nbt = Compound::new().with("sizeX", 60).with("posX", 60);
+    assert_eq!(Fields::decode(&nbt).size.0, 48);
+    assert_eq!(Fields::decode(&nbt).pos.0, 48);
+}
+
 /// `detectSize` fails for a thin enclosure, for corners outside the scan range, in the
 /// wrong mode, and with no corners at all.
 #[test]

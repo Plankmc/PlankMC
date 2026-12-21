@@ -23,6 +23,8 @@ struct TestPlace {
     random: LegacyRandom,
     writes: usize,
     flat_chunks: bool,
+    missing: Vec<ChunkPos>,
+    block_entity_nbt: std::collections::HashMap<BlockPos, Compound>,
 }
 
 impl TestPlace {
@@ -33,6 +35,8 @@ impl TestPlace {
             random: LegacyRandom::new(0),
             writes: 0,
             flat_chunks: false,
+            missing: Vec::new(),
+            block_entity_nbt: std::collections::HashMap::new(),
         }
     }
 
@@ -56,6 +60,9 @@ impl TestPlace {
 
 impl PlaceLevel for TestPlace {
     fn chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
+        if self.missing.contains(&pos) {
+            return None;
+        }
         let dimension = dimension_type("minecraft:overworld")?;
         if self.flat_chunks {
             use plank_ports::ChunkGenerator as _;
@@ -72,6 +79,7 @@ impl PlaceLevel for TestPlace {
     }
 
     fn set_block_entity(&mut self, pos: BlockPos, nbt: Compound) {
+        self.block_entity_nbt.insert(pos, nbt.clone());
         if let Some(entity) = self.world.block_entity_mut(pos) {
             entity.nbt = nbt;
         }
@@ -148,6 +156,222 @@ fn places_a_template_with_rotation_and_integrity() {
     assert_eq!(placed, PlaceOutcome::Placed);
     assert!(level.writes > 100, "{} writes", level.writes);
     assert!(level.filled(BlockPos::new(0, 64, 0), 12) > 100);
+}
+
+/// A 48-block stone wall template file (`size` [48, 1, 1], one stone palette entry).
+fn wall_template_nbt() -> Compound {
+    use plank_nbt::Tag;
+    let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+    let blocks: Vec<Tag> = (0..48)
+        .map(|x| {
+            Tag::Compound(
+                Compound::new()
+                    .with("pos", ints([x, 0, 0]))
+                    .with("state", 0),
+            )
+        })
+        .collect();
+    Compound::new()
+        .with("size", ints([48, 1, 1]))
+        .with(
+            "palette",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:stone"),
+            )]),
+        )
+        .with("blocks", Tag::List(blocks))
+        .with("entities", Tag::List(Vec::new()))
+        .with("DataVersion", 5023)
+}
+
+/// A template spanning more than the origin chunk and its neighbours places every
+/// block it covers: the official placement writes straight to the level, so a wall
+/// from the east edge of chunk (0, 0) to chunk (3, 0) stands whole.
+#[test]
+fn a_large_template_places_past_the_origin_neighbours() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let mut level = TestPlace::new();
+    let placed = plank_worldgen::place_structure_template(
+        &mut level,
+        &wall_template_nbt(),
+        BlockPos::new(14, 64, 0),
+        0,
+        0,
+        false,
+        1.0,
+        0,
+        false,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in [14, 31, 32, 47, 61] {
+        assert_eq!(
+            level.world.state(BlockPos::new(x, 64, 0)),
+            stone,
+            "the wall is cut off before x={x}"
+        );
+    }
+}
+
+/// A structure block's load has no loaded-chunk precheck (that check is the command's
+/// only): a one-block template on the last block of a loaded chunk places even though
+/// the next chunk is not loaded, while `/place template` of the same corner refuses.
+#[test]
+fn structure_block_loads_skip_the_loaded_chunk_precheck() {
+    use plank_nbt::Tag;
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+    let one_block = Compound::new()
+        .with("size", ints([1, 1, 1]))
+        .with(
+            "palette",
+            Tag::List(vec![Tag::Compound(
+                Compound::new().with("id", "minecraft:stone"),
+            )]),
+        )
+        .with(
+            "blocks",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("pos", ints([0, 0, 0]))
+                    .with("state", 0),
+            )]),
+        )
+        .with("entities", Tag::List(Vec::new()))
+        .with("DataVersion", 5023);
+    let pos = BlockPos::new(15, 64, 0);
+
+    let mut level = TestPlace::new();
+    level.missing.push(ChunkPos::new(1, 0));
+    let placed = plank_worldgen::place_structure_template(
+        &mut level, &one_block, pos, 0, 0, false, 1.0, 0, false,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    assert_eq!(
+        level.world.state(pos),
+        plank_data::blocks::default_state("minecraft:stone").unwrap()
+    );
+
+    // The jar-template block load skips the check too.
+    let generator = generator();
+    let mut level = TestPlace::new();
+    level.missing.push(ChunkPos::new(1, 0));
+    let placed = generator.place_jar_template(
+        "minecraft:igloo/bottom",
+        pos,
+        0,
+        0,
+        false,
+        1.0,
+        0,
+        false,
+        &mut level,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    assert!(level.writes > 0);
+
+    // The command path keeps its precheck.
+    let mut level = TestPlace::new();
+    level.missing.push(ChunkPos::new(1, 0));
+    let placed = generator.place_template(
+        "minecraft:igloo/bottom",
+        pos,
+        0,
+        0,
+        1.0,
+        0,
+        false,
+        &mut level,
+    );
+    assert_eq!(placed, PlaceOutcome::NotLoaded);
+}
+
+/// Integrity and placement draw from separate random streams seeded alike: the palette
+/// choice and the rot draws advance the integrity stream only, so a retained chest's
+/// loot seed is still the placement stream's first long.
+#[test]
+fn integrity_and_placement_randoms_are_separate_streams() {
+    use plank_nbt::Tag;
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let ints = |values: [i32; 3]| Tag::List(values.iter().map(|v| Tag::Int(*v)).collect());
+    let state = |id: &str| Tag::Compound(Compound::new().with("id", id.to_owned()));
+    let nbt = Compound::new()
+        .with("size", ints([3, 1, 1]))
+        .with(
+            "palettes",
+            Tag::List(vec![
+                Tag::List(vec![
+                    state("minecraft:stone"),
+                    state("minecraft:stone"),
+                    state("minecraft:chest"),
+                ]),
+                Tag::List(vec![
+                    state("minecraft:dirt"),
+                    state("minecraft:dirt"),
+                    state("minecraft:chest"),
+                ]),
+            ]),
+        )
+        .with(
+            "blocks",
+            Tag::List(vec![
+                Tag::Compound(
+                    Compound::new()
+                        .with("pos", ints([0, 0, 0]))
+                        .with("state", 0),
+                ),
+                Tag::Compound(
+                    Compound::new()
+                        .with("pos", ints([1, 0, 0]))
+                        .with("state", 1),
+                ),
+                Tag::Compound(
+                    Compound::new()
+                        .with("pos", ints([2, 0, 0]))
+                        .with("state", 2)
+                        .with(
+                            "nbt",
+                            Compound::new()
+                                .with("id", "minecraft:chest")
+                                .with("LootTable", "minecraft:chests/igloo_chest"),
+                        ),
+                ),
+            ]),
+        )
+        .with("entities", Tag::List(Vec::new()))
+        .with("DataVersion", 5023);
+
+    let mut level = TestPlace::new();
+    let placed = plank_worldgen::place_structure_template(
+        &mut level,
+        &nbt,
+        BlockPos::new(0, 64, 0),
+        0,
+        0,
+        false,
+        0.5,
+        7,
+        false,
+    );
+    assert_eq!(placed, PlaceOutcome::Placed);
+    let chest_pos = BlockPos::new(2, 64, 0);
+    let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    assert_eq!(
+        level.world.state(chest_pos),
+        chest_state,
+        "the chest was retained by the integrity draw"
+    );
+    let mut expected = LegacyRandom::new(7);
+    let expected_seed = expected.next_long();
+    let seed = level
+        .block_entity_nbt
+        .get(&chest_pos)
+        .and_then(|nbt| nbt.long("LootTableSeed"));
+    assert_eq!(
+        seed,
+        Some(expected_seed),
+        "the chest loot seed must be the placement stream's first long"
+    );
 }
 
 #[test]
@@ -473,6 +697,82 @@ fn places_a_structure_found_by_locate() {
         PlaceOutcome::Placed
     );
     assert!(level.writes > 0);
+}
+
+/// `/place structure` places its pieces with the live level random as it stands (and
+/// leaves it advanced by the placement draws), not with a separate stream seeded from
+/// a single drawn long.
+#[test]
+fn place_structure_draws_from_the_live_stream() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let generator = generator();
+    let initial = LegacyRandom::new(424_242).state();
+    let mut one_draw = LegacyRandom::new(424_242);
+    one_draw.next_long();
+    let one_draw_state = one_draw.state();
+
+    // Some mineshafts' placements draw nothing (a room alone); find one whose corridor
+    // draws from the placement random, from the same starting live stream each time.
+    let mut placed = None;
+    for cz in -10..=10 {
+        for cx in -10..=10 {
+            let pos = BlockPos::new(cx * 16 + 8, 64, cz * 16 + 8);
+            let mut level = TestPlace::new();
+            level.random = LegacyRandom::new(424_242);
+            let outcome =
+                ChunkGenerator::place_structure(&generator, "minecraft:mineshaft", pos, &mut level);
+            if outcome == PlaceOutcome::Placed
+                && level.writes > 0
+                && level.random.state() != one_draw_state
+            {
+                assert_ne!(
+                    level.random.state(),
+                    initial,
+                    "the live random did not advance"
+                );
+                placed = Some(pos);
+                break;
+            }
+        }
+        if placed.is_some() {
+            break;
+        }
+    }
+    assert!(
+        placed.is_some(),
+        "no mineshaft placement drew from the live stream (every one left it after a \
+         single draw or untouched)"
+    );
+}
+
+/// `/place structure` allows any biome: a desert pyramid places on a plains flat
+/// world, where natural generation would refuse it for its biome.
+#[test]
+fn place_structure_allows_any_biome() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    // The classic flat preset is a plains world.
+    let flat = plank_worldgen::FlatGenerator::classic();
+    let mut level = TestPlace::new();
+    let outcome = ChunkGenerator::place_structure(
+        &flat,
+        "minecraft:desert_pyramid",
+        BlockPos::new(8, -60, 8),
+        &mut level,
+    );
+    assert_eq!(outcome, PlaceOutcome::Placed);
+    assert!(level.writes > 0, "the pyramid placed nothing");
+    let sandstone = plank_data::blocks::default_state("minecraft:sandstone").unwrap();
+    let mut found = 0;
+    for y in -62..-40 {
+        for x in -5..25 {
+            for z in -5..25 {
+                if level.world.state(BlockPos::new(x, y, z)) == sandstone {
+                    found += 1;
+                }
+            }
+        }
+    }
+    assert!(found > 0, "no sandstone of the pyramid was placed");
 }
 
 /// A level filled with water of `level` (0 is a source) around the origin.

@@ -34,6 +34,11 @@ pub(crate) enum SettingsRandom {
     /// No random set: `RandomSource.create(Mth.getSeed(pos))` per call (structures).
     #[default]
     Positional,
+    /// `setRandom(createRandom(seed))` (a template command or structure block load with
+    /// partial integrity): a stream of its own, seeded like the placement stream but
+    /// advanced independently of it, so palette and integrity draws never move the
+    /// placement draws (loot seeds).
+    Seeded(i64),
 }
 
 /// What a processor reads besides the block: the level, the template position, the start's
@@ -45,6 +50,8 @@ pub(crate) struct ProcessContext<'c, 'a> {
     /// `referencePos` of `placeInWorld`.
     pub(crate) reference: BlockPos,
     pub(crate) settings_random: SettingsRandom,
+    /// The settings' own stream (`SettingsRandom::Seeded`), when the placement started one.
+    pub(crate) settings_stream: Option<&'c mut Random>,
     /// The placement random (used when the settings carry it).
     pub(crate) random: &'c mut Random,
 }
@@ -52,8 +59,11 @@ pub(crate) struct ProcessContext<'c, 'a> {
 impl ProcessContext<'_, '_> {
     /// Runs `draw` with `settings.getRandom(pos)`.
     fn with_random<T>(&mut self, pos: BlockPos, draw: impl FnOnce(&mut Random) -> T) -> T {
+        if let Some(stream) = self.settings_stream.as_deref_mut() {
+            return draw(stream);
+        }
         match self.settings_random {
-            SettingsRandom::Placement => draw(self.random),
+            SettingsRandom::Placement | SettingsRandom::Seeded(_) => draw(self.random),
             SettingsRandom::Positional => {
                 draw(&mut Random::legacy(positional_seed(pos.x, pos.y, pos.z)))
             }
