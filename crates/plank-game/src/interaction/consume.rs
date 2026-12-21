@@ -215,13 +215,15 @@ fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable, stack: &ItemStac
         }),
         HeldSound::Direct(sound) => {
             let pos = ctx.position();
+            let source = ctx.sound_source();
             ctx.events().push(LivingEvent::DirectSound {
                 sound,
-                source: crate::world::events::SoundSource::Players,
+                source,
                 pos,
                 volume,
                 pitch,
                 except_self: true,
+                level_played: false,
             });
         }
     }
@@ -388,6 +390,7 @@ fn eat_food(
                             volume: 1.0,
                             pitch,
                             except_self: false,
+                            level_played: false,
                         });
                     }
                 } else {
@@ -398,6 +401,7 @@ fn eat_food(
                         volume: 1.0,
                         pitch,
                         except_self: false,
+                        level_played: true,
                     });
                 }
             }

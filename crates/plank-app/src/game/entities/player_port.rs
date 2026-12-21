@@ -855,6 +855,7 @@ impl GamePlayers<'_> {
                     volume,
                     pitch,
                     except_self,
+                    ..
                 } => {
                     let except = except_self.then_some(entity_id);
                     let holder = SoundEventRef::Direct {

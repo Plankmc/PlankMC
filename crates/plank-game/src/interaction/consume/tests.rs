@@ -964,3 +964,65 @@ fn inline_consumable_sound_keeps_its_range() {
         });
     }
 }
+
+/// An inline food sound keeps its event's source and position under the registry rule:
+/// 26.3 plays it through the level (neutral, even for a silent user), 26.4 through the user
+/// (its own source, nothing when silent).
+#[test]
+fn inline_food_sound_follows_the_registry_rule() {
+    use plank_data::{GameVersion, game_data};
+    use plank_items::components::records::SoundEventDirect;
+    use plank_items::registry::Holder;
+
+    let apple = stack("apple", 1);
+    let mut component = consumable(&apple).unwrap().as_ref().clone();
+    let location = plank_types::Identifier::parse("plank:custom.eat").unwrap();
+    component.sound = Some(Holder::Direct(Box::new(SoundEventDirect {
+        sound_id: location.clone(),
+        range: Some(4.0),
+    })));
+    let food = food(&apple).unwrap().as_ref().clone();
+    let run = |version: GameVersion, silent: bool| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.context().entity_random = JavaRandom::new(7);
+            let mut ctx = Ctx {
+                world: &mut world,
+                main: apple.clone(),
+                off: ItemStack::EMPTY,
+                empty: ItemStack::EMPTY,
+                abilities: Abilities::default(),
+                events: LivingEvents::new(),
+                silent,
+                kind: "minecraft:player",
+            };
+            let mut state = hungry();
+            eat_food(&mut state, &mut ctx, &component, &food);
+            ctx.events.take()
+        })
+    };
+    let direct = |events: &[LivingEvent]| {
+        events.iter().find_map(|event| match event {
+            LivingEvent::DirectSound {
+                sound,
+                source,
+                pos,
+                level_played,
+                ..
+            } => Some((sound.location.clone(), *source, *pos, *level_played)),
+            _ => None,
+        })
+    };
+    use crate::world::events::SoundSource;
+    // 26.3: the level plays it, neutral, for a silent user too.
+    assert_eq!(
+        direct(&run(GameVersion::V26_3, true)),
+        Some((location.clone(), SoundSource::Neutral, Vec3::ZERO, true))
+    );
+    // 26.4: the user plays it, nothing when silent.
+    assert_eq!(direct(&run(GameVersion::V26_4, true)), None);
+    assert_eq!(
+        direct(&run(GameVersion::V26_4, false)),
+        Some((location, SoundSource::Players, Vec3::ZERO, false))
+    );
+}

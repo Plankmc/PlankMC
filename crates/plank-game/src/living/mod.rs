@@ -415,6 +415,9 @@ pub enum LivingEvent {
         pitch: f32,
         /// The entity itself does not hear it.
         except_self: bool,
+        /// Played by the level (`level.playSound`, like [`LivingEvent::LevelSound`]) rather
+        /// than by the entity: a silent entity plays it too.
+        level_played: bool,
     },
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).

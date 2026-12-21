@@ -83,3 +83,57 @@ fn a_scale_change_refreshes_the_box_at_once() {
     });
     assert_eq!(box_of(&world, pig), (1.8, 1.8));
 }
+
+/// A level-played inline sound reaches a silent mob (like `LevelSound`), an entity-played
+/// one does not; both keep the event's source and position.
+#[test]
+fn inline_sounds_follow_the_registry_silent_rule() {
+    use crate::entity::events::EntityEvent;
+    use crate::living::LivingEvent;
+    use crate::world::events::{DirectSound, SoundSource};
+
+    let mut world = world();
+    let zombie = add_mob(&mut world, "zombie");
+    let _ = world.context().events.entities.take();
+    world
+        .context()
+        .entities
+        .get_mut(zombie)
+        .unwrap()
+        .base
+        .silent = true;
+    let sound = DirectSound {
+        location: plank_types::Identifier::parse("plank:custom.eat").unwrap(),
+        fixed_range: Some(4.0),
+    };
+    let at = Vec3::new(1.5, 64.0, 2.5);
+    let event = |level_played| LivingEvent::DirectSound {
+        sound: sound.clone(),
+        source: SoundSource::Neutral,
+        pos: at,
+        volume: 1.0,
+        pitch: 1.0,
+        except_self: false,
+        level_played,
+    };
+    super::dispatch(&mut world, zombie, vec![event(true)], false);
+    let events = world.context().events.entities.take();
+    let [
+        EntityEvent::DirectSound {
+            sound: played,
+            source,
+            pos,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("a level-played sound ignores silence: {events:?}");
+    };
+    assert_eq!(played.location, sound.location);
+    assert_eq!((*source, *pos), (SoundSource::Neutral, at));
+    super::dispatch(&mut world, zombie, vec![event(false)], false);
+    assert!(
+        world.context().events.entities.take().is_empty(),
+        "an entity-played sound respects silence"
+    );
+}

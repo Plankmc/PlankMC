@@ -1107,6 +1107,7 @@ fn inline_block_sounds_keep_their_fixed_range() {
             volume,
             pitch,
             except_self,
+            ..
         },
     ] = events.as_slice()
     else {

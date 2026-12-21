@@ -560,13 +560,18 @@ fn apply_event(
         }
         LivingEvent::DirectSound {
             ref sound,
+            source,
+            pos,
             volume,
             pitch,
+            level_played,
             ..
         } => {
-            return (!silent).then_some(EntityEvent::DirectSound {
+            // The event's category and position; a level-played sound ignores silence
+            // (like `LevelSound`), an entity-played one does not.
+            return (level_played || !silent).then_some(EntityEvent::DirectSound {
                 sound: sound.clone(),
-                source: category,
+                source,
                 pos,
                 volume,
                 pitch,

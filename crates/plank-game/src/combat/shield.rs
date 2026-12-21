@@ -481,6 +481,7 @@ fn play_at_entity(ctx: &mut dyn LivingCtx, sound: &SoundHolder, volume: f32) {
             volume,
             pitch,
             except_self: false,
+            level_played: false,
         }),
     }
 }

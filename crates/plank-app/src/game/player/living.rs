@@ -1385,6 +1385,7 @@ impl ServerState {
                 volume,
                 pitch,
                 except_self,
+                ..
             } => {
                 let except = except_self.then_some(connection);
                 self.send_direct_sound_near(except, sound, *source, *pos, *volume, *pitch);
