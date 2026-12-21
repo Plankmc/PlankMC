@@ -130,20 +130,32 @@ pub fn guard_before_start(
     // A level name given on the command line points every start at the same original world,
     // so a copy made for it earlier would be made again and its progress abandoned. Refuse
     // and name the copy instead; the copy's marker records which world it came from.
-    if config.level_name_from_cli
-        && let Some(copy) = existing_copy(&config.world.dir)
-    {
-        let copy_name = copy
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        return Err(anyhow!(
-            "stopping the server: the world \"{}\" was already copied to \"{}\"; start that \
-             copy with --world {} (or remove the copy to copy again). The original was not \
-             modified",
-            config.world.level_name,
-            copy.display(),
-            renamed_level_name(&config.world.level_name, &copy_name)
-        ));
+    if config.level_name_from_cli {
+        match existing_copy(&config.world.dir) {
+            ExistingCopy::None => {}
+            ExistingCopy::Found(copy) => {
+                let copy_name = copy
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                return Err(anyhow!(
+                    "stopping the server: the world \"{}\" was already copied to \"{}\"; start \
+                     that copy with --world {} (or remove the copy to copy again). The original \
+                     was not modified",
+                    config.world.level_name,
+                    copy.display(),
+                    renamed_level_name(&config.world.level_name, &copy_name)
+                ));
+            }
+            ExistingCopy::Unreadable(folder) => {
+                return Err(anyhow!(
+                    "stopping the server: the copy marker in \"{}\" cannot be read, so Plank \
+                     cannot tell whether \"{}\" was copied already; repair or remove the marker \
+                     to start. The original was not modified",
+                    folder.display(),
+                    config.world.level_name
+                ));
+            }
+        }
     }
     if let Incompatibility::GameVersion(version) = &reason {
         return guard_game_version(config, flag, prompt, *version);
@@ -386,46 +398,84 @@ fn server_dir(config: &LaunchConfig) -> Option<PathBuf> {
         .or_else(|| config.world.dir.parent().map(Path::to_path_buf))
 }
 
-/// The marker file a copied world carries: the world directory it was copied from. A later
-/// start that names the original on the command line finds the copy through it instead of
-/// copying the original again.
+/// The marker file a copied world carries: the name of the world folder it was copied from.
+/// A copy is always a sibling of its original, so the name inside the same parent identifies
+/// it however the path was spelled or wherever the server folder moved.
 const COPY_MARKER: &str = ".plank-copy";
 
-/// Records in `target` which world it was copied from.
+/// What a scan of a world folder's parent found.
+#[derive(Debug, PartialEq, Eq)]
+enum ExistingCopy {
+    /// No copy of the world is on disk.
+    None,
+    /// A completed copy at this folder.
+    Found(PathBuf),
+    /// A folder whose copy marker exists but cannot be read: whether it is a copy of the
+    /// world is unknown, so a new copy must not be made silently.
+    Unreadable(PathBuf),
+}
+
+/// Records in `target` which world it was copied from: the folder name, not a path (the
+/// parent folder is the same for both, and a path may be relative or the folder may move).
 fn record_copy(target: &Path, from: &Path) -> Result<()> {
-    std::fs::write(
-        target.join(COPY_MARKER),
-        format!("from={}\n", from.display()),
-    )
-    .with_context(|| format!("recording the copy in {}", target.display()))
+    let name = from
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    std::fs::write(target.join(COPY_MARKER), format!("from={name}\n"))
+        .with_context(|| format!("recording the copy in {}", target.display()))
 }
 
 /// The completed copy of `world_dir` already on disk, if any: a sibling folder whose copy
-/// marker names it. Paths are compared after resolving them, so a different spelling of the
-/// same directory still matches.
-fn existing_copy(world_dir: &Path) -> Option<PathBuf> {
-    let parent = world_dir.parent()?;
-    let wanted = std::fs::canonicalize(world_dir).ok();
-    let mut copies: Vec<PathBuf> = std::fs::read_dir(parent)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .filter(|path| {
-            let Ok(marker) = std::fs::read_to_string(path.join(COPY_MARKER)) else {
-                return false;
-            };
-            let Some(from) = marker.lines().find_map(|line| line.strip_prefix("from=")) else {
-                return false;
-            };
-            match (&wanted, std::fs::canonicalize(from)) {
-                (Some(wanted), Ok(from)) => &from == wanted,
-                _ => Path::new(from) == world_dir,
-            }
-        })
-        .collect();
-    copies.sort();
-    copies.into_iter().next()
+/// marker names the world folder. An unreadable or malformed marker is reported instead of
+/// being skipped, so it can never lead to a silent new copy.
+fn existing_copy(world_dir: &Path) -> ExistingCopy {
+    let Some(parent) = world_dir.parent() else {
+        return ExistingCopy::None;
+    };
+    let Some(wanted_name) = world_dir.file_name() else {
+        return ExistingCopy::None;
+    };
+    let wanted_name = wanted_name.to_string_lossy();
+    let wanted_path = std::fs::canonicalize(world_dir).ok();
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return ExistingCopy::None;
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut unreadable: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        // The world itself is never its own copy.
+        if wanted_path
+            .as_ref()
+            .is_some_and(|wanted| std::fs::canonicalize(&path).is_ok_and(|path| &path == wanted))
+        {
+            continue;
+        }
+        match std::fs::read_to_string(path.join(COPY_MARKER)) {
+            Ok(marker) => match marker.lines().find_map(|line| line.strip_prefix("from=")) {
+                Some(from) if !from.is_empty() => {
+                    if wanted_name.as_ref() == from {
+                        found.push(path);
+                    }
+                }
+                _ => unreadable.push(path),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => unreadable.push(path),
+        }
+    }
+    found.sort();
+    if let Some(copy) = found.into_iter().next() {
+        return ExistingCopy::Found(copy);
+    }
+    unreadable.sort();
+    unreadable
+        .into_iter()
+        .next()
+        .map_or(ExistingCopy::None, ExistingCopy::Unreadable)
 }
 
 /// The free copy name and path for the world: the level folder's name, numbered from v2, and
@@ -721,6 +771,55 @@ mod tests {
             b"played",
             "the copy's progress stays"
         );
+    }
+
+    /// The marker is a folder name inside the original's parent, not a path: a server folder
+    /// that was moved or renamed between two starts still finds its copy.
+    #[test]
+    fn a_renamed_server_folder_still_finds_its_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let server = root.path().join("server");
+        fs::create_dir(&server).unwrap();
+        write_world(&server);
+        let mut first = config(&server);
+        first.set_world_location(None, Some("world".to_owned()));
+        let mut prompt = FakePrompt::new(vec![]);
+        guard_before_start(&mut first, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        fs::write(server.join("world_v2/progress.dat"), b"played").unwrap();
+
+        let renamed = root.path().join("renamed");
+        fs::rename(&server, &renamed).unwrap();
+        let mut second = config(&renamed);
+        second.set_world_location(None, Some("world".to_owned()));
+        let error =
+            guard_before_start(&mut second, Some(WorldCopyFlag::Yes), &mut prompt).unwrap_err();
+        assert!(error.to_string().contains("world_v2"), "{error}");
+        assert_eq!(
+            fs::read(renamed.join("world_v2/progress.dat")).unwrap(),
+            b"played",
+            "the copy is still the one that was played"
+        );
+    }
+
+    /// A marker that cannot be read leaves it unknown whether the folder is a copy, so the
+    /// start stops instead of silently copying the original again.
+    #[test]
+    fn an_unreadable_copy_marker_stops_instead_of_copying_again() {
+        let dir = tempfile::tempdir().unwrap();
+        write_world(dir.path());
+        let copy = dir.path().join("world_v2");
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join(COPY_MARKER), b"\xff\xfe not utf-8").unwrap();
+
+        let mut world = config(dir.path());
+        world.set_world_location(None, Some("world".to_owned()));
+        let mut prompt = FakePrompt::new(vec![]);
+        let error =
+            guard_before_start(&mut world, Some(WorldCopyFlag::Yes), &mut prompt).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("world_v2"), "{text}");
+        assert!(text.contains("cannot be read"), "{text}");
+        assert!(!dir.path().join("world_v3").exists(), "no silent new copy");
     }
 
     #[test]
