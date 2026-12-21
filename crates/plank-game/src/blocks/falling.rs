@@ -314,6 +314,11 @@ pub fn teleport_egg(
         let dz = next(world, 16) - next(world, 16);
         let target = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
         if target.y >= min_y && target.y < max_y && state::is_air(world.state(target)) {
+            // `level.levelEvent(2015, pos, BlockUtil.packDifferenceInPosition(pos, testPos,
+            // 16, 8, 16))`: the old cell and the displacement packed with its radii, before
+            // the move.
+            let packed = ((dx + 16) & 0xFF) << 16 | ((dy + 8) & 0xFF) << 8 | ((dz + 16) & 0xFF);
+            level_event(world, 2015, pos, packed);
             world.set_block_default(target, state, UpdateFlags::CLIENTS);
             remove_block(world, pos, false);
             return Some(target);
@@ -386,5 +391,36 @@ mod tests {
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
             assert_eq!(landing_events("icicle"), [1055]);
         });
+    }
+
+    /// `DragonEggBlock.teleport`: level event 2015 at the old cell, with
+    /// `BlockUtil.packDifferenceInPosition(pos, testPos, 16, 8, 16)` as its data, before the
+    /// egg moves.
+    #[test]
+    fn dragon_egg_teleport_sends_the_directional_event() {
+        let mut world = MemoryWorld::new();
+        let egg = plank_data::blocks::default_state("minecraft:dragon_egg").unwrap();
+        let pos = BlockPos::new(0, 64, 0);
+        world.set_block_default(pos, egg, UpdateFlags::CLIENTS);
+        // dx = 8 − 0, dy = 0 − 0, dz = 0 − 8.
+        let mut draws = [8, 0, 0, 0, 0, 8].into_iter();
+        let target = teleport_egg(&mut world, egg, pos, &mut |_, _| draws.next().unwrap())
+            .expect("the first try finds air");
+        assert_eq!(target, BlockPos::new(8, 64, -8));
+        let events: Vec<(i32, BlockPos, i32)> = world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                EntityEvent::LevelEvent { event, pos, data } => Some((*event, *pos, *data)),
+                _ => None,
+            })
+            .collect();
+        let packed = ((8 + 16) << 16) | ((0 + 8) << 8) | (-8 + 16);
+        assert_eq!(events, [(2015, pos, packed)]);
+        assert_eq!(world.state(target), egg);
+        assert!(world.state(pos) != egg);
     }
 }
