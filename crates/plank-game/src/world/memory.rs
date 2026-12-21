@@ -101,6 +101,9 @@ pub struct MemoryWorld {
     game_event_deliveries: Vec<super::game_event::Delivery>,
     /// The game events posted to this world, for the emitters' tests (M11c2 GX).
     game_event_records: Vec<GameEventPost>,
+    /// The world border a test installs ([`MemoryWorld::set_world_border`]); the default
+    /// border otherwise.
+    world_border: Option<super::WorldBorder>,
 }
 
 impl Default for MemoryWorld {
@@ -145,7 +148,13 @@ impl MemoryWorld {
             raids_dirty: false,
             game_event_deliveries: Vec::new(),
             game_event_records: Vec::new(),
+            world_border: None,
         }
+    }
+
+    /// Installs a world border for this world (the teleport bounds, the movement checks).
+    pub fn set_world_border(&mut self, border: super::WorldBorder) {
+        self.world_border = Some(border);
     }
 
     /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
@@ -1296,6 +1305,10 @@ impl crate::village::raid_store::RaidLevel for MemoryWorld {
 impl BlockWorld for MemoryWorld {
     fn as_dyn(&self) -> &dyn BlockWorld {
         self
+    }
+
+    fn world_border(&self) -> super::WorldBorder {
+        self.world_border.unwrap_or_default()
     }
 
     fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {

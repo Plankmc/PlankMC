@@ -297,9 +297,10 @@ fn floor(value: f64) -> i32 {
 // =============================================================================================
 
 /// `DragonEggBlock.teleport`: up to 1000 tries of a random offset (±15 laterally, ±7
-/// vertically, each the difference of two draws) for an air cell inside the build height;
-/// the first one gets the egg (flags 2) and the egg's cell is removed. `next(world, bound)`
-/// is the level random's `nextInt(bound)`. Returns the new position.
+/// vertically, each the difference of two draws) for an air cell with a non-air block below,
+/// inside the build height and the world border; the first one gets the egg (flags 2), with
+/// level event 2015 at the old cell, and the egg's cell is removed. `next(world, bound)` is
+/// the level random's `nextInt(bound)`. Returns the new position.
 pub fn teleport_egg(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -313,7 +314,15 @@ pub fn teleport_egg(
         let dy = next(world, 8) - next(world, 8);
         let dz = next(world, 16) - next(world, 16);
         let target = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-        if target.y >= min_y && target.y < max_y && state::is_air(world.state(target)) {
+        let below = BlockPos::new(target.x, target.y - 1, target.z);
+        // `getBlockState(testPos).isAir() && !getBlockState(testPos.below()).isAir() &&
+        // worldBorder.isWithinBounds(testPos) && level.isInsideBuildHeight(testPos)`.
+        if target.y >= min_y
+            && target.y < max_y
+            && state::is_air(world.state(target))
+            && !state::is_air(world.state(below))
+            && world.world_border().is_within_bounds_block(target)
+        {
             // `level.levelEvent(2015, pos, BlockUtil.packDifferenceInPosition(pos, testPos,
             // 16, 8, 16))`: the old cell and the displacement packed with its radii, before
             // the move.
@@ -393,20 +402,27 @@ mod tests {
         });
     }
 
-    /// `DragonEggBlock.teleport`: level event 2015 at the old cell, with
-    /// `BlockUtil.packDifferenceInPosition(pos, testPos, 16, 8, 16)` as its data, before the
-    /// egg moves.
+    /// `DragonEggBlock.teleport`: a target needs air, a non-air block below, the build
+    /// height and the world border; the accepted one sends level event 2015 at the old cell
+    /// with `BlockUtil.packDifferenceInPosition(pos, testPos, 16, 8, 16)` before the egg moves.
     #[test]
     fn dragon_egg_teleport_sends_the_directional_event() {
         let mut world = MemoryWorld::new();
         let egg = plank_data::blocks::default_state("minecraft:dragon_egg").unwrap();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
         let pos = BlockPos::new(0, 64, 0);
         world.set_block_default(pos, egg, UpdateFlags::CLIENTS);
-        // dx = 8 − 0, dy = 0 − 0, dz = 0 − 8.
-        let mut draws = [8, 0, 0, 0, 0, 8].into_iter();
+        let mut border = crate::world::WorldBorder::new();
+        let _ = border.set_size(8.0);
+        world.set_world_border(border);
+        // The first try's cell has nothing below it, the second's is outside the border
+        // (it has a floor), the third is accepted.
+        world.set_block_default(BlockPos::new(10, 63, 0), stone, UpdateFlags::CLIENTS);
+        world.set_block_default(BlockPos::new(3, 63, 3), stone, UpdateFlags::CLIENTS);
+        let mut draws = [2, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 3, 0, 0, 0, 3, 0].into_iter();
         let target = teleport_egg(&mut world, egg, pos, &mut |_, _| draws.next().unwrap())
-            .expect("the first try finds air");
-        assert_eq!(target, BlockPos::new(8, 64, -8));
+            .expect("the third try is accepted");
+        assert_eq!(target, BlockPos::new(3, 64, 3));
         let events: Vec<(i32, BlockPos, i32)> = world
             .context_ref()
             .events
@@ -418,7 +434,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let packed = ((8 + 16) << 16) | ((0 + 8) << 8) | (-8 + 16);
+        let packed = ((3 + 16) << 16) | ((0 + 8) << 8) | (3 + 16);
         assert_eq!(events, [(2015, pos, packed)]);
         assert_eq!(world.state(target), egg);
         assert!(world.state(pos) != egg);
