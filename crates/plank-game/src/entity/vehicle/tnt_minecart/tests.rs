@@ -130,6 +130,45 @@ fn a_plain_hit_above_forty_drops_it() {
     assert!(fuse(&world, id) == DEFAULT_FUSE, "nothing to prime");
 }
 
+/// At the speed threshold a non-igniting source still primes the cart: the threshold is the
+/// float 0.01 widened, the priming happens before the two twenty-bound fuse draws, and the
+/// draws are summed in order from the entity random.
+#[test]
+fn destroy_primes_at_the_speed_threshold() {
+    use crate::util::java_random::JavaRandom;
+    let mut world = MemoryWorld::new();
+    let id = cart(
+        &mut world,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::new(0.1, 0.0, 0.0),
+    );
+    let mut expected = JavaRandom::new(4242).with_float_double();
+    let wanted = expected.next_int(20) + expected.next_int(20);
+    world.context().entity_random = JavaRandom::new(4242).with_float_double();
+    let plain = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    destroy(&mut world, id, &plain);
+    assert!(
+        world.context_ref().entities.get(id).is_some(),
+        "primed, not destroyed"
+    );
+    assert_eq!(fuse(&world, id), wanted);
+}
+
+/// Below the threshold a non-igniting source destroys the cart normally.
+#[test]
+fn destroy_below_the_threshold_removes_the_cart() {
+    let mut world = MemoryWorld::new();
+    let id = cart(
+        &mut world,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::new(0.09, 0.0, 0.0),
+    );
+    let plain = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    destroy(&mut world, id, &plain);
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert_eq!(fuse(&world, id), DEFAULT_FUSE);
+}
+
 /// Adds an arrow projectile with `fire_ticks` fire ticks and `motion`.
 fn arrow(world: &mut MemoryWorld, motion: Vec3, fire_ticks: i32) -> i32 {
     let projectile =

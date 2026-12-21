@@ -576,6 +576,71 @@ fn the_offset_lookup_moves_along_the_track() {
     );
 }
 
+/// A slope snaps onto the line between its exits with the doubled rise: rising adds half
+/// a block after the interpolation, falling adds a full block.
+#[test]
+fn the_cart_snaps_onto_a_slope() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_east")]),
+    );
+    assert_eq!(
+        rail::get_pos(&world, Vec3::new(0.75, 64.5, 0.5)),
+        Some(Vec3::new(0.75, 64.8125, 0.5))
+    );
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_west")]),
+    );
+    assert_eq!(
+        rail::get_pos(&world, Vec3::new(0.5, 64.5, 0.5)),
+        Some(Vec3::new(0.5, 64.5625, 0.5))
+    );
+}
+
+/// On a diagonal rail (both direction differences nonzero) the progress is the doubled
+/// projection of the offset from the first exit centre.
+#[test]
+fn the_cart_snaps_onto_a_diagonal() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "south_east")]),
+    );
+    assert_eq!(
+        rail::get_pos(&world, Vec3::new(0.75, 64.5, 0.75)),
+        Some(Vec3::new(0.75, 64.0625, 0.75))
+    );
+}
+
+/// The offset lookup on a slope starts one block higher and then snaps; moving onto the
+/// lower exit's cell lowers the lookup height by that exit's drop before the final lookup.
+#[test]
+fn the_offset_lookup_on_a_slope() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_east")]),
+    );
+    assert_eq!(
+        rail::get_pos_offs(&world, Vec3::new(0.5, 64.5, 0.5), 0.25),
+        Some(Vec3::new(0.75, 64.8125, 0.5))
+    );
+    // Onto the lower (second) exit cell of an ascending-west rail: the height drops by one
+    // and there is no rail at the lowered cell, so there is no position.
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_west")]),
+    );
+    assert_eq!(
+        rail::get_pos_offs(&world, Vec3::new(0.5, 64.5, 0.5), 0.75),
+        None
+    );
+}
+
 /// A minecart item clicked on a rail spawns its cart at the rail's centre (half a block
 /// higher on a slope) and is used; on anything else the use fails.
 #[test]
