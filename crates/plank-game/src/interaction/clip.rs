@@ -678,6 +678,30 @@ mod tests {
     }
 
     #[test]
+    fn approximate_nearest_ties_threshold_and_narrowing() {
+        // Ties keep the earliest face in the iteration order: up before east
+        // and south, south before east.
+        assert_eq!(approximate_nearest(1.0, 1.0, 0.0), Direction::Up);
+        assert_eq!(approximate_nearest(0.0, 1.0, 1.0), Direction::Up);
+        assert_eq!(approximate_nearest(1.0, 0.0, 1.0), Direction::South);
+        assert_eq!(approximate_nearest(-1.0, -1.0, -1.0), Direction::Down);
+        // The bar starts at the smallest positive float: a dot equal to it
+        // does not win, one step above it does.
+        let smallest = f64::from(f32::from_bits(1));
+        assert_eq!(approximate_nearest(smallest, 0.0, 0.0), Direction::North);
+        assert_eq!(
+            approximate_nearest(f64::from(f32::from_bits(2)), 0.0, 0.0),
+            Direction::East
+        );
+        // Inputs narrow to single precision first: a difference below the
+        // float spacing at 1.0 ties (so up, visited earlier, wins), and a
+        // value below the smallest float becomes zero and wins nothing.
+        let just_above_one = 1.0 + 1.0 / 33_554_432.0;
+        assert_eq!(approximate_nearest(just_above_one, 1.0, 0.0), Direction::Up);
+        assert_eq!(approximate_nearest(1.0e-50, 0.0, 0.0), Direction::North);
+    }
+
+    #[test]
     fn clip_modes_against_hand_rays() {
         let mut world = MemoryWorld::new();
         for x in -2..=2 {

@@ -603,6 +603,25 @@ mod tests {
         assert!((pos_of(&world, item).x - 0.925).abs() < 1e-9);
     }
 
+    /// An entity clear of the base cell is not moved at all: the intersection
+    /// test runs before any movement distance is considered.
+    #[test]
+    fn fix_entity_within_piston_base_leaves_clear_entities() {
+        let mut world = MemoryWorld::new();
+        let item = item_at(&mut world, Vec3::new(5.5, 64.0, 0.5));
+        fix_entity_within_piston_base(
+            &mut world,
+            p(0, 64, 0),
+            IndexEntry::Entity(item),
+            Direction::East,
+            0.5,
+        );
+        let moved = pos_of(&world, item);
+        assert!((moved.x - 5.5).abs() < 1e-9, "{moved:?}");
+        assert!((moved.y - 64.0).abs() < 1e-9, "{moved:?}");
+        assert!((moved.z - 0.5).abs() < 1e-9, "{moved:?}");
+    }
+
     /// D40: a moving slime block sets the motion on its axis (not for players); a moving honey
     /// block drags the entities standing on it sideways; a stone block drags nothing.
     #[test]
