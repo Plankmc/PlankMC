@@ -552,6 +552,88 @@ fn an_interrupted_move_to_an_external_file_leaves_a_valid_copy() {
 }
 
 #[test]
+fn an_interrupted_external_rewrite_with_a_new_compression_keeps_a_readable_copy() {
+    let pos = ChunkPos::new(6, 7);
+    let old_raw = xorshift32(1_100_000, 11);
+    let new_raw = xorshift32(1_100_000, 23);
+    // The old copy is external and LZ4; the rewrite arrives deflated. The stub in the
+    // header names the compression, so the payload in the `.mcc` must stay readable
+    // under the old stub at every stopping point.
+    let old_packed = RegionCompression::Lz4.compress(&old_raw).unwrap();
+    let new_packed = RegionCompression::Zlib.compress(&new_raw).unwrap();
+    let raw_of = |record: &RawRecord| {
+        let compression = RegionCompression::from_id(record.compression).unwrap();
+        let (raw, error) = compression.decompress_prefix(&record.bytes, MAX_DECOMPRESSED_BYTES);
+        assert!(
+            error.is_none(),
+            "payload does not decode as {compression:?}"
+        );
+        raw
+    };
+
+    for (step, survivor_is_new) in [
+        (WriteStep::RecordWritten, false),
+        (WriteStep::ExternalCommitted, true),
+        (WriteStep::HeaderWritten, true),
+    ] {
+        let (dir, path) = temp_region();
+        let mut region = open_rw(&path);
+        region
+            .write(pos, RegionCompression::Lz4, &old_packed, TIME)
+            .unwrap();
+        region.close().unwrap();
+
+        open_rw(&path)
+            .crash_during_write(pos, RegionCompression::Zlib, &new_packed, TIME + 1, step)
+            .unwrap();
+
+        let mut region = open_ro(&path);
+        let record = region.read(pos).unwrap().unwrap();
+        assert!(record.external, "{step:?}");
+        let expected = if survivor_is_new { &new_raw } else { &old_raw };
+        assert_eq!(raw_of(&record).as_slice(), expected.as_slice(), "{step:?}");
+        drop(region);
+        assert!(dir.path().join("c.6.7.mcc").exists(), "{step:?}");
+    }
+
+    // A completed rewrite keeps the compression the stub already names: while the chunk
+    // stays external the payload and the marker can never be paired across a codec
+    // change, so no stopping point can misread it.
+    let (_dir, path) = temp_region();
+    let mut region = open_rw(&path);
+    region
+        .write(pos, RegionCompression::Lz4, &old_packed, TIME)
+        .unwrap();
+    region
+        .write(pos, RegionCompression::Zlib, &new_packed, TIME + 1)
+        .unwrap();
+    let record = region.read(pos).unwrap().unwrap();
+    assert!(record.external);
+    assert_eq!(record.compression, RegionCompression::Lz4.id());
+    assert_eq!(raw_of(&record), new_raw);
+    region.close().unwrap();
+
+    // Internal to external is the safe direction for a codec change: the old header
+    // ignores the `.mcc` until it points at the new stub.
+    let (_dir, path) = temp_region();
+    let mut region = open_rw(&path);
+    let small_packed = RegionCompression::Zlib
+        .compress(&chunk_nbt(pos, 5))
+        .unwrap();
+    region
+        .write(pos, RegionCompression::Zlib, &small_packed, TIME)
+        .unwrap();
+    region
+        .write(pos, RegionCompression::Lz4, &old_packed, TIME + 1)
+        .unwrap();
+    let record = region.read(pos).unwrap().unwrap();
+    assert!(record.external);
+    assert_eq!(record.compression, RegionCompression::Lz4.id());
+    assert_eq!(raw_of(&record), old_raw);
+    region.close().unwrap();
+}
+
+#[test]
 fn an_interrupted_internal_write_keeps_a_valid_copy() {
     let pos = ChunkPos::new(2, 3);
     let old = chunk_nbt(pos, 60);

@@ -783,6 +783,9 @@ impl LevelDocuments {
     /// Every file is attempted even if an earlier one fails (one unwritable file must not stop
     /// the others from being saved); the first error is returned. The other levels' files
     /// follow, for each level saved this session.
+    // The shutdown retry writes per level (`write_level`); this all-levels form is the
+    // unit tests' entry point.
+    #[allow(dead_code)]
     pub(crate) fn write(&self) -> Result<(), NbtFileError> {
         let overworld = self.write_overworld();
         let mut first_error = overworld.err();
