@@ -84,6 +84,59 @@ fn a_prepared_join_waits_for_its_spawn_area_then_places_at_once() {
     assert_eq!(client.packet_ids().first(), Some(&cb::LOGIN));
 }
 
+/// The gate waits for the spawn area to be *lit*, not only `Ready`: with one chunk lit per
+/// tick the 7×7 square is all `Ready` long before it is all lit, and the gate stays shut
+/// until every chunk of the square is lit (official `FULL`, which follows lighting).
+#[test]
+fn a_prepared_join_waits_for_the_spawn_area_to_be_lit() {
+    let (mut state, storage, rx) = state_full(
+        2,
+        |_| {},
+        info(),
+        |settings| settings.light.chunks_per_tick = 1,
+        test_ports(),
+    );
+    let gate = request_prepare(&mut state, 1, "Alex");
+    pump(&mut state, &storage, &rx);
+    storage.complete_next();
+    deliver(&mut state, &rx);
+
+    // Tick until the whole square is Ready; lighting (one a tick) cannot be done by then.
+    let mut ticks = 0;
+    while !spawn_square(ChunkPos::new(0, 0)).all(|pos| state.world.chunks.is_ready(pos)) {
+        assert!(ticks < 40, "the square never became ready");
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+        ticks += 1;
+    }
+    let unlit = spawn_square(ChunkPos::new(0, 0))
+        .filter(|pos| !state.world.chunks.is_lit(*pos))
+        .count();
+    assert!(unlit > 0, "lighting is backlogged, as set up");
+    assert!(
+        gate.try_recv().is_err(),
+        "the gate stays shut while part of the spawn area awaits lighting"
+    );
+
+    // It opens once the last chunk is lit.
+    let opened = loop {
+        if let Ok(outcome) = gate.try_recv() {
+            break outcome;
+        }
+        assert!(ticks < 200, "the gate never opened");
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+        ticks += 1;
+    };
+    assert_eq!(opened, SpawnGate::Ready);
+    for pos in spawn_square(ChunkPos::new(0, 0)) {
+        assert!(
+            state.world.chunks.is_lit(pos),
+            "{pos:?} is lit when the gate opens"
+        );
+    }
+}
+
 /// A preparation waits as long as its chunks take (no load timeout once the data arrived),
 /// keeps its ticket fresh, and a connection that leaves meanwhile is forgotten: no player, a
 /// closed gate, and the spawn ticket runs out.

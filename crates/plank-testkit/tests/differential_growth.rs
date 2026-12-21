@@ -19,7 +19,7 @@
 //!   block light, farmland moisture, freezing and snow patterns of S7, eyeblossoms by time), by
 //!   invariant where it is not (one fruit beside each stem, cactus and bamboo heights, chorus
 //!   flowers dead and plants supported, mushrooms stopping at five).
-//! * **statistical** ([`growth_statistics`]): each server against the analytic expectation,
+//! * **statistical** ([`growth_statistics`], [`growth_forceload`]): each server against the analytic expectation,
 //!   never against the other (D3 amended after S5): 256 wheat on hydrated farmland in isolated
 //!   rows (1/3 per random tick) and 256 in a dry field (1/13), `random_tick_speed` 1024, one
 //!   `tick step 20` from age 0 and one save, sums within 4σ of `min(7, Binomial)`, twice; 256
@@ -1837,6 +1837,84 @@ async fn statistics_script(server: &TickServer) -> Result<Report> {
 fn growth_statistics() {
     let setup = TickSetup::default().with_distances(4, 4);
     differential("growth_statistics", &setup, statistics);
+}
+
+// =============================================================================================
+// growth_forceload
+// =============================================================================================
+
+/// A `forceload` chunk far from every player random-ticks: its centre is entity ticking on
+/// the forced ticket alone (official simulation tracker; Paper's entity-ticking list), so
+/// wheat planted there grows with nobody near. One chunk at (20, 0), view and simulation
+/// distance 2: moisture-7 farmland with water lines every four blocks (every wheat row
+/// within two of water, so the farmland stays wet), continuous wheat rows (a wheat neighbour
+/// on every side halves the growth speed: 1/6 per random tick), the nine interior rows
+/// counted, one run of 20 ticks at speed 1024 from age 0: the age sum against
+/// `min(7, Binomial(20 · 1024, (1/6) / 4096))` per block, on each server against the
+/// expectation (growth draws are unseeded on both).
+fn forceload_script(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(forceload_run(server))
+}
+
+async fn forceload_run(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    // Chunk (20, 0): blocks x 320..=335, z 0..=15, far beyond Alpha's view and simulation.
+    cmd(&mut s, "forceload add 320 0 335 15").await?;
+    // Let the forced square load, generate and light before planting.
+    s.run_ticks(&format!("{RAW}forceload load"), 60).await?;
+    let mut commands = vec![fill(
+        p(320, -61, 0),
+        p(335, -61, 15),
+        "farmland[moisture=7]",
+    )];
+    for z in [2, 6, 10, 14] {
+        commands.push(fill(p(320, -61, z), p(335, -61, z), "water"));
+    }
+    commands.push(fill(p(320, -60, 0), p(335, -60, 15), "wheat"));
+    build(&mut s, &commands).await?;
+    settle_light(&mut s).await?;
+    bulk(
+        &mut s,
+        "forceload wheat",
+        STAT_SPEED as u32,
+        STAT_STEPS as u32,
+    )
+    .await?;
+    // The nine interior rows: every counted block has wheat on all four sides.
+    let wheat: Vec<BlockPos> = [3, 4, 5, 7, 8, 9, 11, 12, 13]
+        .into_iter()
+        .flat_map(|z| (320..=335).map(move |x| p(x, -60, z)))
+        .collect();
+    let states = s.saved_states(&wheat).await?;
+    let field_ages = ages(&states, &wheat);
+    let total: u64 = field_ages.iter().sum();
+    let n = STAT_STEPS * STAT_SPEED;
+    let (ok, line) = capped_sum_within(
+        &format!("{:?} forceload wheat", s.kind()),
+        total,
+        wheat.len(),
+        n,
+        (1.0 / 6.0) / 4096.0,
+        7,
+    );
+    println!("{line}; ages {}", histogram_of_numbers(&field_ages));
+    s.put(
+        format!("{CHECK}forceload wheat: the age sum within 4σ of the expectation"),
+        ok.to_string(),
+    );
+    s.put(
+        format!("{CHECK}forceload wheat: some wheat grew with no player near"),
+        (total > 0).to_string(),
+    );
+    finish(s).await
+}
+
+/// The far forced chunk grows on its ticket alone (see above).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn growth_forceload() {
+    let setup = TickSetup::default().with_distances(2, 2);
+    differential("growth_forceload", &setup, forceload_script);
 }
 
 // =============================================================================================

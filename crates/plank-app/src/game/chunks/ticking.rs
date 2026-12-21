@@ -23,8 +23,14 @@
 //! Euclidean distance between a chunk and the player's chunk, so the chunks around a player
 //! join its list from the centre outwards (ties in packed-key order). Natural spawning walks
 //! the list in that order under per-player caps, so the order decides where mobs appear.
-//! Random ticks and the precipitation trigger walk the list (step 5c);
-//! item entities tick in entity-ticking chunks (this replaces M7's "3×3 Ready" rule). Block
+//! Random ticks and the precipitation trigger walk the whole list (step 5c): the official
+//! `tickChunks` runs `tickChunk` (precipitation, then block and fluid random ticks) over every
+//! entity-ticking chunk of the simulation tracker, whatever ticket holds it there — player's,
+//! `forced`, `portal`, `ender_pearl` or `dragon` — and Paper walks its entity-ticking
+//! reference list the same way. Natural spawning is the exception: the official pass collects
+//! only chunks a player is close enough to spawn at, and Plank's scheduler keeps that
+//! player gate over the same list.
+//! Item entities tick in entity-ticking chunks (this replaces M7's "3×3 Ready" rule). Block
 //! ticking gates scheduled ticks, block events and block-entity tickers.
 //!
 //! The levels are recomputed at step 5b ([`ChunkManager::update_ticking`]) when a player
@@ -34,13 +40,14 @@
 //! one-tick delayed release of tick tickets is not modelled: a chunk stops ticking at the update
 //! after the player leaves (known difference).
 //!
-//! M10b (design B22): an `ender_pearl` ticket simulates its centre like vanilla's ticket level
-//! 31: the centre chunk is entity ticking once its 5×5 neighbourhood (the ticket's own load
-//! square) is `Ready` and lit, and block ticking spreads one ring out from it, the same rule
-//! as a player's with distance 0. Those centres are not in the entity-ticking list, so random
-//! ticks and the precipitation trigger stay where players are (Paper ticks them only in the
-//! players' ticking chunks). The ticket centres are part of the update's inputs, so a ticket
-//! that appears or expires recomputes the levels.
+//! M10b (design B22), corrected to the official simulation tracker: an `ender_pearl` or
+//! `forced` ticket (ticket level 31) simulates its centre like a player's with distance 0 —
+//! the centre chunk is entity ticking once its 5×5 neighbourhood (the ticket's own load
+//! square) is `Ready` and lit, and block ticking spreads one ring out from it — and a
+//! `portal` ticket (level 30) simulates its centre and ring. Those chunks are in the one
+//! entity-ticking list above, so random ticks and the precipitation trigger walk them too.
+//! The ticket centres are part of the update's inputs, so a ticket that appears or expires
+//! recomputes the levels.
 
 use plank_ports::ConnectionId;
 use plank_types::ChunkPos;
@@ -53,17 +60,22 @@ use super::holder::ChunkHolder;
 /// entity-ticking ticket level 31 is two levels below FULL, 33).
 const NEIGHBOURHOOD: i32 = 2;
 
-/// The inputs of a ticking update: the tick distance, the player centres, the `ender_pearl`
-/// and the `portal` ticket centres.
-type TickingInputs = (i32, Vec<ChunkPos>, Vec<ChunkPos>, Vec<ChunkPos>);
+/// The inputs of a ticking update: the tick distance, the player centres, the level-31 ticket
+/// centres (`ender_pearl` and `forced`), the level-30 `portal` centres and the `dragon`
+/// centre.
+type TickingInputs = (
+    i32,
+    Vec<ChunkPos>,
+    Vec<ChunkPos>,
+    Vec<ChunkPos>,
+    Vec<ChunkPos>,
+);
 
 /// The ticking levels of one level's chunks; see the module documentation.
 #[derive(Debug, Default)]
 pub(crate) struct TickingAreas {
-    /// The entity-ticking chunks around players, in Paper's list order.
+    /// Every entity-ticking chunk (player and ticket centres alike), in Paper's list order.
     entity_ticking: Vec<ChunkPos>,
-    /// The entity-ticking centres of `ender_pearl` tickets that are not in the list (B22).
-    ticket_entity: FxHashSet<ChunkPos>,
     /// The index of each entity-ticking chunk in [`TickingAreas::entity_ticking`].
     entity_index: FxHashMap<ChunkPos, usize>,
     /// The block-ticking chunks (entity ticking included).
@@ -77,8 +89,7 @@ pub(crate) struct TickingAreas {
 }
 
 impl TickingAreas {
-    /// The entity-ticking chunks around players, in list order (random ticks walk them in this
-    /// order).
+    /// Every entity-ticking chunk, in list order (random ticks walk them in this order).
     pub fn entity_ticking(&self) -> &[ChunkPos] {
         &self.entity_ticking
     }
@@ -100,8 +111,7 @@ impl TickingAreas {
         holders: &FxHashMap<ChunkPos, ChunkHolder>,
         pos: ChunkPos,
     ) -> bool {
-        (self.entity_index.contains_key(&pos) || self.ticket_entity.contains(&pos))
-            && is_ready(holders, pos)
+        self.entity_index.contains_key(&pos) && is_ready(holders, pos)
     }
 
     /// The holder at `pos` unloaded: when the chunk is loaded again, its saved ticks unpack the
@@ -123,33 +133,49 @@ impl TickingAreas {
         changed: bool,
         lit: impl Fn(ChunkPos) -> bool,
     ) -> Vec<ChunkPos> {
-        self.update_with_tickets(centers, (Vec::new(), Vec::new()), distance, changed, lit)
+        self.update_with_tickets(
+            centers,
+            (Vec::new(), Vec::new(), Vec::new()),
+            distance,
+            changed,
+            lit,
+        )
     }
 
-    /// [`TickingAreas::update`] with the centres of the `ender_pearl` tickets (`tickets.0`, in
-    /// packed-key order), each simulated with distance 0 (B22), and of the `portal` tickets
-    /// (`tickets.1`), each simulated with distance 1 (ticket level 30, M12 Q2).
+    /// [`TickingAreas::update`] with the centres of the level-31 tickets (`tickets.0`:
+    /// `ender_pearl` and `forced`, packed-key order), each simulated with distance 0 (B22),
+    /// of the `portal` tickets (`tickets.1`), each simulated with distance 1 (ticket level
+    /// 30, M12 Q2), and of the `dragon` ticket (`tickets.2`), simulated with distance 7
+    /// (ticket level 24, radius 9).
     pub fn update_with_tickets(
         &mut self,
         centers: Vec<ChunkPos>,
-        tickets: (Vec<ChunkPos>, Vec<ChunkPos>),
+        tickets: (Vec<ChunkPos>, Vec<ChunkPos>, Vec<ChunkPos>),
         distance: i32,
         changed: bool,
         lit: impl Fn(ChunkPos) -> bool,
     ) -> Vec<ChunkPos> {
-        let inputs = (distance, centers, tickets.0, tickets.1);
+        let inputs = (distance, centers, tickets.0, tickets.1, tickets.2);
         if !changed && self.inputs.as_ref() == Some(&inputs) {
             return Vec::new();
         }
-        let entity = entity_ticking_set(&inputs.1, distance, &lit);
-        let mut ticket_entity = entity_ticking_set(&inputs.2, 0, &lit);
-        ticket_entity.extend(entity_ticking_set(&inputs.3, 1, &lit));
-        ticket_entity.retain(|pos| !entity.contains(pos));
-        let mut simulated = entity.clone();
-        simulated.extend(ticket_entity.iter().copied());
-        self.block_ticking = block_ticking_set(&simulated);
-        self.update_entity_list(&entity, &inputs.1);
-        self.ticket_entity = ticket_entity;
+        // One simulation set, whatever ticket holds a chunk there: the players' squares and
+        // the ticket squares (level 31 centres, level 30 portal centre and ring) join the one
+        // list random ticks walk.
+        let mut entity = entity_ticking_set(&inputs.1, distance, &lit);
+        entity.extend(entity_ticking_set(&inputs.2, 0, &lit));
+        entity.extend(entity_ticking_set(&inputs.3, 1, &lit));
+        entity.extend(entity_ticking_set(
+            &inputs.4,
+            super::tickets::DRAGON_TICKET_ENTITY_DISTANCE,
+            &lit,
+        ));
+        self.block_ticking = block_ticking_set(&entity);
+        let mut centres = inputs.1.clone();
+        centres.extend(inputs.2.iter().copied());
+        centres.extend(inputs.3.iter().copied());
+        centres.extend(inputs.4.iter().copied());
+        self.update_entity_list(&entity, &centres);
         self.inputs = Some(inputs);
         let mut started: Vec<ChunkPos> = self
             .block_ticking
@@ -164,8 +190,9 @@ impl TickingAreas {
 
     /// Brings the entity-ticking list to `entity`: the chunks that left are swap-removed in
     /// ascending packed-key order, then the new ones appended in the order of their squared
-    /// Euclidean distance to the nearest player centre in `centers` (Paper's loader queue
-    /// order), ties in ascending packed-key order.
+    /// Euclidean distance to the nearest simulation centre in `centers` (a player centre or
+    /// a ticket centre; Paper's loader queue order for player chunks), ties in ascending
+    /// packed-key order.
     fn update_entity_list(&mut self, entity: &FxHashSet<ChunkPos>, centers: &[ChunkPos]) {
         let mut left: Vec<ChunkPos> = self
             .entity_ticking
@@ -334,13 +361,18 @@ impl ChunkManager {
             .filter(|(connection, _)| simulates(**connection))
             .map(|(_, p)| p.center)
             .collect();
-        // Pearls and forced chunks simulate their centre (ticket level 31); portal tickets
-        // their centre and ring (level 30).
+        // Pearls (vanilla tickets and Paper's keep-alive tickets) and forced chunks simulate
+        // their centre (ticket level 31); portal tickets their centre and ring (level 30).
         let mut zero_distance = self.pearl_ticket_centres();
+        zero_distance.extend(self.pearl_ticker_centres());
         zero_distance.extend(self.forced_chunk_centres());
         zero_distance.sort_unstable_by_key(|pos| pos.pack());
         zero_distance.dedup();
-        let tickets = (zero_distance, self.portal_ticket_centres());
+        let tickets = (
+            zero_distance,
+            self.portal_ticket_centres(),
+            self.dragon_ticket_centres(),
+        );
         let holders = &self.holders;
         self.ticking
             .update_with_tickets(centers, tickets, distance, changed, |pos| {
@@ -859,7 +891,10 @@ mod tests {
 
     /// An `ender_pearl` ticket far from the players simulates its centre (M10b B22): the centre
     /// is entity ticking once its 5×5 square is Ready and lit, its ring block ticking, nothing
-    /// further; it stays out of the random-tick list; when the ticket expires it stops.
+    /// further; the centre is in the entity-ticking list itself, so random ticks and the
+    /// precipitation trigger walk it like any other entity-ticking chunk (official
+    /// `forEachEntityTickingChunk` over the simulation tracker, Paper's entity-ticking list);
+    /// when the ticket expires it stops.
     #[test]
     fn pearl_ticket_centre_entity_ticking() {
         let (mut chunks, storage) = manager();
@@ -899,15 +934,9 @@ mod tests {
             assert_eq!(chunks.is_entity_ticking(pos), d == 0, "{pos}");
             assert_eq!(chunks.is_block_ticking(pos), d <= 1, "{pos}");
         }
-        assert!(
-            !chunks.ticking.entity_ticking().contains(&center),
-            "no random ticks"
-        );
-        assert_eq!(
-            chunks.ticking.entity_ticking().len(),
-            0,
-            "the player's area is not loaded"
-        );
+        // The centre is in the entity-ticking list (the list random ticks walk): the player's
+        // own area is not loaded, so the pearl centre is its only entry.
+        assert_eq!(chunks.ticking.entity_ticking(), [center].as_slice());
 
         // The ticket runs out: the next update recomputes (its inputs changed).
         for now in 3..=43 {
@@ -917,5 +946,96 @@ mod tests {
         chunks.update_ticking(1, false);
         assert!(!chunks.is_entity_ticking(center));
         assert!(!chunks.is_block_ticking(center));
+        assert!(
+            chunks.ticking.entity_ticking().is_empty(),
+            "the expired centre leaves the list"
+        );
+    }
+
+    /// Ticket-only chunks (a `forced` centre, a `portal` centre and its ring) are in the one
+    /// entity-ticking list random ticks walk, nearest their simulation centres first; no
+    /// player chunk joins because the player's loads never complete here.
+    #[test]
+    fn ticket_chunks_join_the_entity_ticking_list() {
+        let (mut chunks, storage) = manager();
+        let forced = ChunkPos::new(30, 0);
+        let portal = ChunkPos::new(40, 0);
+        chunks.restore_forced_chunk(forced);
+        chunks.add_portal_ticket(portal);
+        chunks.issue_loads(&storage);
+        for pos in square(forced, 2).into_iter().chain(square(portal, 3)) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        chunks.update_ticking(1, true);
+        let list = chunks.ticking.entity_ticking();
+        assert!(list.contains(&forced), "the forced centre random-ticks");
+        assert!(list.contains(&portal), "the portal centre random-ticks");
+        for pos in square(portal, 1) {
+            assert!(list.contains(&pos), "{pos} (the portal ring) random-ticks");
+        }
+        assert_eq!(
+            list.len(),
+            1 + 9,
+            "forced centre + portal 3×3, nothing else"
+        );
+        // Both centres (distance 0 from their ticket) precede the portal ring (distance 1).
+        let centre_at = |pos: ChunkPos| list.iter().position(|p| *p == pos).unwrap();
+        assert!(centre_at(forced) < centre_at(ChunkPos::new(41, 1)));
+        assert!(centre_at(portal) < centre_at(ChunkPos::new(41, 1)));
+        assert!(centre_at(forced) < centre_at(ChunkPos::new(39, -1)));
+
+        // The forced ticket goes: its centre leaves the list at the next update.
+        assert!(chunks.set_chunk_forced(forced, false, 2));
+        chunks.update_ticking(1, true);
+        assert!(!chunks.ticking.entity_ticking().contains(&forced));
+        assert!(chunks.ticking.entity_ticking().contains(&portal));
+    }
+
+    /// The end's `dragon` ticket (radius 9 at the origin, ticket level 33 − 9 = 24) simulates:
+    /// entity ticking reaches Chebyshev 7 (level 31) and block ticking Chebyshev 8 (level 32),
+    /// so the outer arena keeps simulating with no player ticket reaching it, and the chunks
+    /// random-tick. Releasing the ticket ends it.
+    #[test]
+    fn dragon_ticket_simulates_the_arena() {
+        let (mut chunks, storage) = manager();
+        let origin = ChunkPos::new(0, 0);
+        chunks.set_dragon_ticket(true, 1);
+        chunks.issue_loads(&storage);
+        for pos in square(origin, 9) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        // Player tick distance 0: only the dragon ticket can simulate past the centre.
+        chunks.update_ticking(0, true);
+        for pos in [
+            ChunkPos::new(7, 0),
+            ChunkPos::new(0, 7),
+            ChunkPos::new(7, 7),
+            ChunkPos::new(-7, -7),
+        ] {
+            assert!(
+                chunks.is_entity_ticking(pos),
+                "{pos} entity-ticks on the dragon ticket"
+            );
+            assert!(
+                chunks.ticking.entity_ticking().contains(&pos),
+                "{pos} random-ticks"
+            );
+        }
+        assert!(!chunks.is_entity_ticking(ChunkPos::new(8, 0)));
+        assert!(chunks.is_block_ticking(ChunkPos::new(8, 0)));
+        assert!(chunks.is_block_ticking(ChunkPos::new(8, 8)));
+        assert!(!chunks.is_block_ticking(ChunkPos::new(9, 0)));
+
+        chunks.set_dragon_ticket(false, 2);
+        chunks.update_ticking(0, true);
+        assert!(!chunks.is_entity_ticking(ChunkPos::new(7, 7)));
+        assert!(
+            !chunks
+                .ticking
+                .entity_ticking()
+                .contains(&ChunkPos::new(7, 7))
+        );
     }
 }

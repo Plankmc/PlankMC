@@ -18,7 +18,8 @@
 //!    `chunks::tickets`); its chunks load and generate through the level's usual chunk work,
 //!    generation running on the generation workers.
 //! 3. Every tick ([`ServerState::tick_spawn_preparations`], step 4) refreshes the ticket (the
-//!    task's `keepAlive`) and checks the 7×7 square; once every chunk is `Ready` the gate opens
+//!    task's `keepAlive`) and checks the 7×7 square; once every chunk is `Ready` and lit (the
+//!    official `FULL` the range future waits for) the gate opens
 //!    ([`plank_ports::SpawnGate::Ready`]) and the adapter sends `finish_configuration`.
 //! 4. The client's acknowledgement becomes the ordinary join ([`plank_ports::JoinRequest`]),
 //!    which places the player at once with the prepared spawn (`ServerState::join`).

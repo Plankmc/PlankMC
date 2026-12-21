@@ -197,6 +197,24 @@ impl ServerState {
         self.world.chunks.add_pearl_ticket(chunk);
     }
 
+    /// Syncs Paper's ender-pearl keep-alive tickets with the store's live pearls (Paper's
+    /// default behaviour): every live pearl, ownerless included, holds a level-31 ticket on
+    /// its chunk while it exists, so it keeps ticking after the players leave; the ticket
+    /// goes with the pearl. Called at step 5b, before the ticking levels are recomputed.
+    pub(in crate::game) fn sync_pearl_tickers(&mut self) {
+        let mut centres: Vec<ChunkPos> = Vec::new();
+        for entity in self.block_changes.context.entities.iter() {
+            if entity.base.is_alive()
+                && matches!(&entity.kind, EntityKind::Projectile(p)
+                    if matches!(p.kind, ProjectileKind::EnderPearl(_)))
+            {
+                centres.push(entity.base.block_pos().chunk());
+            }
+        }
+        let now = self.tick_count;
+        self.world.chunks.sync_pearl_ticker_centres(&centres, now);
+    }
+
     /// A live pearl of the player `owner` asks for an `ender_pearl` ticket at `chunk` (the
     /// entity outbox's `PearlTicket`): applied when the owner is an online player, in any
     /// level (`registerAndUpdateEnderPearlTicket`; M12 Q3).
