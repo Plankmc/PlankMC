@@ -212,8 +212,7 @@ impl ServerState {
         let events = self
             .players
             .get_mut(&connection)
-            .map(|player| player.living.use_state.take_pending_vibrations())
-            .unwrap_or_default();
+            .map_or_default(|player| player.living.use_state.take_pending_vibrations());
         if events.is_empty() {
             return;
         }
