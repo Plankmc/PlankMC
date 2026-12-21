@@ -380,8 +380,9 @@ fn within_pick_range(eye: [f64; 3], pos: BlockPos, creative: bool) -> bool {
     distance_sqr < range * range
 }
 
-/// `handlePickItemFromBlock` with the probe's clone items (D25). Copying block entity data
-/// (`includeData`) is not done yet.
+/// `handlePickItemFromBlock` with the probe's clone items (D25), plus the block entity's
+/// implicit components (`AbstractBannerBlock.getCloneItemStack` reads a banner's patterns
+/// and name). Copying block entity data (`includeData`) is not done yet.
 fn pick_item_from_block(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -409,7 +410,18 @@ fn pick_item_from_block(
     else {
         return;
     };
-    try_pick_item(state, connection, ItemStack::of(item, 1));
+    let mut stack = ItemStack::of(item, 1);
+    // `AbstractBannerBlock.getCloneItemStack` reads the block entity even when the client
+    // asked for no block data: a picked banner keeps its patterns and its name.
+    {
+        let blocks = state.level_blocks();
+        if let Some(entity) = blocks.block_entity(packet.pos) {
+            plank_game::blocks::families::block_entity::apply_implicit_components(
+                entity, &mut stack,
+            );
+        }
+    }
+    try_pick_item(state, connection, stack);
 }
 
 /// `tryPickItem`: select the matching hotbar slot, swap a matching inventory slot into the
