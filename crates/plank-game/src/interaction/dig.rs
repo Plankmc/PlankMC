@@ -551,30 +551,8 @@ pub fn destroy_block(
         return true;
     }
     let tool = digger.main_hand.clone();
-    let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
-    // `ItemStack.mineBlock`: a tool that mined a block counts its use (the damage follows).
-    if tool_of(&tool).is_some() {
-        world.context().award.award(
-            digger.entity_id,
-            crate::stat::StatKind::Used,
-            tool.item().name(),
-            1,
-        );
-    }
-    out.tool_damage += mine_block_damage(&tool, adjusted);
+    let can_destroy = award_mined(world, digger, &tool, adjusted, state, changed, out);
     if changed && can_destroy {
-        // `Block.playerDestroy`: `Player.awardStat(Stats.BLOCK_MINED.get(block))`.
-        if let Some(block) = plank_data::blocks::block_of_state(state) {
-            world.context().award.award(
-                digger.entity_id,
-                crate::stat::StatKind::Mined,
-                block.name,
-                1,
-            );
-        }
-        // `Block.playerDestroy`: 0.005 of food exhaustion on this path (the correct tool,
-        // drops not prevented), reported to the application.
-        out.exhaustion += 0.005;
         let digger = Digger {
             block_drops,
             ..*digger
@@ -592,6 +570,43 @@ pub fn destroy_block(
     }
     out.broke = changed;
     true
+}
+
+/// `ItemStack.mineBlock`'s use count and the mined statistic of `Block.playerDestroy`:
+/// a tool that mined a block counts its use (the damage follows as its own outcome), and
+/// a block destroyed with the correct tool awards the mined statistic and 0.005 of food
+/// exhaustion. Returns whether the tool is correct for drops.
+fn award_mined(
+    world: &mut dyn BlockWorld,
+    digger: &Digger<'_>,
+    tool: &ItemStack,
+    adjusted: u16,
+    state: u16,
+    changed: bool,
+    out: &mut DigOutcome,
+) -> bool {
+    let can_destroy = has_correct_tool_for_drops(tool, adjusted);
+    if tool_of(tool).is_some() {
+        world.context().award.award(
+            digger.entity_id,
+            crate::stat::StatKind::Used,
+            tool.item().name(),
+            1,
+        );
+    }
+    out.tool_damage += mine_block_damage(tool, adjusted);
+    if changed && can_destroy {
+        if let Some(block) = plank_data::blocks::block_of_state(state) {
+            world.context().award.award(
+                digger.entity_id,
+                crate::stat::StatKind::Mined,
+                block.name,
+                1,
+            );
+        }
+        out.exhaustion += 0.005;
+    }
+    can_destroy
 }
 
 /// `DebugStickItem.canDestroyBlock`: the stick never breaks a block; a left-click selects
