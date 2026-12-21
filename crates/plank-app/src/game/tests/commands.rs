@@ -919,6 +919,30 @@ fn the_armor_criterion_rounds_down() {
     );
 }
 
+/// Enabling a trigger score creates it (zero, locked) through the scoreboard, which sends
+/// the new score to the viewers of its objective (`ScoreAccess.setLocked` with
+/// `requiresSync`).
+#[test]
+fn enabling_a_trigger_score_sends_it_to_the_sidebar() {
+    use plank_protocol::packets::play::SetScore;
+
+    let (mut state, storage, rx) = state(2);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    console(&mut state, "scoreboard objectives add t trigger");
+    console(&mut state, "scoreboard objectives setdisplay sidebar t");
+    alex.0.lock().unwrap().clear();
+    console(&mut state, "scoreboard players enable Alex t");
+    let sent: Vec<SetScore> = packets(&alex)
+        .into_iter()
+        .filter(|(id, _)| *id == cb::SET_SCORE)
+        .filter_map(|(_, body)| SetScore::decode(&mut body.as_slice()).ok())
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].owner, "Alex");
+    assert_eq!(sent[0].objective, "t");
+    assert_eq!(sent[0].value.0, 0);
+}
+
 /// `displayAutoUpdate` (`ScoreAccess.set`): writing a score on an objective with it
 /// on copies the holder's display name onto the score first, so a team prefix
 /// change shows on the next write even at the same value; with it off the stored
