@@ -664,9 +664,16 @@ impl TeamRules {
         }
     }
 
-    /// Whether a pusher of team `pusher` may push a pushed entity of team `pushed`, under the
-    /// pushed one's collision rule.
+    /// Whether a pusher of team `pusher` may push a pushed entity of team `pushed`:
+    /// `EntitySelector.pushableBy` refuses when either side's collision rule is `never`,
+    /// and the pushed one's rule decides the `push_own_team`/`push_other_teams` cases.
     pub fn can_collide_ids(&self, pusher: Option<u16>, pushed: Option<u16>) -> bool {
+        let pusher_rule = self
+            .settings_of(pusher)
+            .map_or(CollisionRule::Always, |settings| settings.collision_rule);
+        if pusher_rule == CollisionRule::Never {
+            return false;
+        }
         let rule = self
             .settings_of(pushed)
             .map_or(CollisionRule::Always, |settings| settings.collision_rule);
@@ -1001,8 +1008,15 @@ impl Scoreboard {
         }
     }
 
-    /// Whether `pusher` may push `pushed` under the pushed player's collision rule.
+    /// Whether `pusher` may push `pushed`: a `never` rule on either side refuses, and the
+    /// pushed player's rule decides the `push_own_team`/`push_other_teams` cases.
     pub fn can_collide(&self, pusher: &str, pushed: &str) -> bool {
+        if self
+            .player_team(pusher)
+            .is_some_and(|team| team.collision_rule == CollisionRule::Never)
+        {
+            return false;
+        }
         let rule = self
             .player_team(pushed)
             .map_or(CollisionRule::Always, |team| team.collision_rule);
@@ -1110,6 +1124,28 @@ mod tests {
         assert!(board.can_collide("Herobrine", "Alex"));
         board.team_mut("red").unwrap().collision_rule = CollisionRule::Never;
         assert!(!board.can_collide("Herobrine", "Alex"));
+    }
+
+    #[test]
+    fn a_never_collision_rule_stops_the_pusher_too() {
+        // Official `EntitySelector.pushableBy` reads the pusher's rule first: a pusher on
+        // a `never` team pushes nothing, whatever the pushed entity's team says.
+        let mut board = Scoreboard::new();
+        board.add_team(Team::new("red"));
+        board.add_team(Team::new("blue"));
+        board.join_team("Alex", "red");
+        board.join_team("Herobrine", "blue");
+        board.team_mut("red").unwrap().collision_rule = CollisionRule::Never;
+        assert!(!board.can_collide("Alex", "Herobrine"));
+        assert!(!board.can_collide("Alex", "Nobody"));
+        let rules = TeamRules::from_scoreboard(&board);
+        let alex = rules.member_id("Alex");
+        assert!(!rules.can_collide_ids(alex, None));
+        assert!(!rules.can_collide_ids(alex, rules.member_id("Herobrine")));
+        // The other side's rule still decides when the pusher is teamless.
+        board.team_mut("blue").unwrap().collision_rule = CollisionRule::Never;
+        let rules = TeamRules::from_scoreboard(&board);
+        assert!(!rules.can_collide_ids(None, rules.member_id("Herobrine")));
     }
 
     #[test]

@@ -122,7 +122,7 @@ fn a_player_pushes_the_mobs_it_overlaps() {
     let cow = cow_at(&mut world, 0.5);
     let feet = Vec3::new(0.0, 64.0, 0.5);
     let player_box = [-0.3, 64.0, 0.2, 0.3, 65.8, 0.8];
-    pushed_by_player(&mut world, feet, &player_box);
+    pushed_by_player(&mut world, feet, &player_box, None);
     let pushed = motion(&world, cow);
     assert_eq!(
         pushed,
@@ -131,8 +131,29 @@ fn a_player_pushes_the_mobs_it_overlaps() {
     assert!(pushed.x > 0.0);
     // Out of the box: nothing.
     let far = cow_at(&mut world, 5.0);
-    pushed_by_player(&mut world, feet, &player_box);
+    pushed_by_player(&mut world, feet, &player_box, None);
     assert_eq!(motion(&world, far), Vec3::new(0.0, 0.0, 0.0));
+}
+
+/// A player on a team with collision rule `never` pushes no mob (`EntitySelector.pushableBy`
+/// refuses on the pusher's rule before selecting any target).
+#[test]
+fn a_player_on_a_never_team_pushes_nothing() {
+    use crate::scoreboard::{CollisionRule, Scoreboard, Team, TeamRules};
+
+    let mut world = MemoryWorld::new();
+    let cow = cow_at(&mut world, 0.5);
+    let feet = Vec3::new(0.0, 64.0, 0.5);
+    let player_box = [-0.3, 64.0, 0.2, 0.3, 65.8, 0.8];
+    let mut board = Scoreboard::new();
+    board.add_team(Team::new("red"));
+    board.join_team("Alex", "red");
+    board.team_mut("red").unwrap().collision_rule = CollisionRule::Never;
+    let rules = TeamRules::from_scoreboard(&board);
+    let team = rules.member_id("Alex");
+    world.context().teams = rules;
+    assert!(!pushed_by_player(&mut world, feet, &player_box, team));
+    assert_eq!(motion(&world, cow), Vec3::new(0.0, 0.0, 0.0));
 }
 
 /// `AbstractMinecart.push(mob)`: a mob's `pushEntities` pushes a cart it overlaps by the

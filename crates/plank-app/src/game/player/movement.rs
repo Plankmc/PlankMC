@@ -2022,6 +2022,8 @@ impl ServerState {
             }
             let id = player.entity_id();
             let own = player.pose_box(moved_to);
+            // The pusher's own collision rule: a `never` team pushes no mob.
+            let pusher_team = self.block_changes.context.teams.member_id(player.name());
             let others: Vec<(i32, Aabb)> = facts
                 .iter()
                 .filter(|f| f.entity_id != id && !f.spectator)
@@ -2038,6 +2040,7 @@ impl ServerState {
                 &mut self.level_blocks(),
                 moved_to,
                 &own,
+                pusher_team,
             );
         }
         if pushed_mobs {
