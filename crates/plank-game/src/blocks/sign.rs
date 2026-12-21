@@ -151,6 +151,16 @@ impl SignEditors {
         self.editors.remove(&pos);
     }
 
+    /// Whether no sign has an editor.
+    pub fn is_empty(&self) -> bool {
+        self.editors.is_empty()
+    }
+
+    /// Keeps the claims `keep` accepts (`SignBlockEntity.tick` clearing a stale editor).
+    pub fn retain(&mut self, mut keep: impl FnMut(BlockPos, u128) -> bool) {
+        self.editors.retain(|pos, player| keep(*pos, *player));
+    }
+
     /// `getPlayerWhoMayEdit`.
     pub fn editor(&self, pos: BlockPos) -> Option<u128> {
         self.editors.get(&pos).copied()

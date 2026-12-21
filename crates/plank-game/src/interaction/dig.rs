@@ -615,18 +615,22 @@ fn player_will_destroy(
         instabuild(digger.mode),
         has_correct_tool_for_drops(digger.main_hand, state),
     );
-    world
-        .behaviour()
-        .player_will_destroy(world, state, pos, digger.entity_id);
+    let adjusted = world.behaviour().player_will_destroy(
+        world,
+        state,
+        pos,
+        digger.entity_id,
+        digger.main_hand,
+    );
     // M11c1 (design 3.9): `Block.playerWillDestroy` angers the piglins guarding the block.
-    if crate::entity::mob::kinds::piglin::is_guarded(state) {
+    if crate::entity::mob::kinds::piglin::is_guarded(adjusted) {
         crate::entity::mob::kinds::piglin::anger_nearby_piglins(world, digger.entity_id, false);
     }
-    if fire::place::spawns_destroy_particles(state) {
+    if fire::place::spawns_destroy_particles(adjusted) {
         world.context().events.push(WorldEvent::LevelEvent {
             event: LEVEL_EVENT_DESTROY_BLOCK,
             pos,
-            data: i32::from(state),
+            data: i32::from(adjusted),
             global: false,
             except: Some(digger.entity_id),
         });
@@ -635,9 +639,9 @@ fn player_will_destroy(
     world.post_game_event(
         GameEvent::BLOCK_DESTROY,
         block_center(pos),
-        &GameEventContext::of_entity_and_state(EntityRef::Player(digger.entity_id), state),
+        &GameEventContext::of_entity_and_state(EntityRef::Player(digger.entity_id), adjusted),
     );
-    state
+    adjusted
 }
 
 /// `ItemStack.mineBlock`: durability lost by a tool (an item with a `tool` component)

@@ -207,6 +207,9 @@ pub struct ExplosionDamage {
     /// A TNT that went through a portal (`PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`): the
     /// Nether portal block neither resists the blast nor breaks.
     pub used_portal: bool,
+    /// A position whose resistance is fixed whatever is there (the respawn anchor's own cell
+    /// when water would flow into it: `Blocks.WATER.getExplosionResistance()`).
+    pub resistance_override: Option<(BlockPos, f32)>,
 }
 
 impl ExplosionDamage {
@@ -217,6 +220,7 @@ impl ExplosionDamage {
         immune_blocks: None,
         spares_flying_players: false,
         used_portal: false,
+        resistance_override: None,
     };
 
     /// A thrown or summoned wind charge's calculator (`WindCharge`): no damage, knockback ×
@@ -227,6 +231,7 @@ impl ExplosionDamage {
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
         used_portal: false,
+        resistance_override: None,
     };
 
     /// `AbstractWindCharge`'s calculator (breeze charges, the wind charged effect's burst): no
@@ -237,6 +242,7 @@ impl ExplosionDamage {
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
         used_portal: false,
+        resistance_override: None,
     };
 
     /// `PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`: the TNT went through a portal, so Nether
@@ -282,6 +288,15 @@ impl ExplosionDamage {
     /// block is not added to the blast's set).
     pub fn should_block_explode(&self, state: u16) -> bool {
         !(self.used_portal && is_nether_portal(state))
+    }
+
+    /// [`ExplosionDamage::resistance`] with the position known: a fixed resistance at the
+    /// override position wins (the respawn anchor's cell in water), whatever is there.
+    pub fn resistance_at(&self, pos: BlockPos, state: u16) -> Option<f32> {
+        match self.resistance_override {
+            Some((at, resistance)) if at == pos => Some(resistance),
+            _ => self.resistance(state),
+        }
     }
 
     /// `getKnockbackMultiplier` for an entity (`flying`: a player flying with its abilities).
@@ -613,7 +628,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                         break;
                     }
                     let state = world.state(pos);
-                    if let Some(resistance) = params.damage.resistance(state) {
+                    if let Some(resistance) = params.damage.resistance_at(pos, state) {
                         power -= (resistance + 0.3) * 0.3;
                     }
                     if power > 0.0

@@ -226,6 +226,72 @@ fn breaking_with_the_correct_tool_costs_exhaustion() {
     assert_eq!(out.exhaustion, 0.0);
 }
 
+/// `DecoratedPotBlock.playerWillDestroy`: a main-hand tool of `#breaks_decorated_pots`
+/// cracks the pot before it breaks, so its loot table drops the sherds; a bare hand, or
+/// silk touch, keeps the pot intact.
+#[test]
+fn a_tool_shatters_a_decorated_pot() {
+    use plank_nbt::{Compound, Tag};
+
+    fn pot_session() -> Session {
+        let mut world = world_with("minecraft:decorated_pot");
+        let kind =
+            plank_items::registry::id_of("minecraft:block_entity_type", "minecraft:decorated_pot")
+                .unwrap();
+        let mut entity = plank_world::BlockEntity::new_at(kind, POS.x, POS.y, POS.z).unwrap();
+        entity.nbt.insert(
+            "sherds",
+            Tag::Compound(
+                Compound::new()
+                    .with("front", "minecraft:brick")
+                    .with("left", "minecraft:angler_pottery_sherd"),
+            ),
+        );
+        world.put_block_entity(POS, entity);
+        Session {
+            world,
+            random: DropRandom::new(1, 1),
+            dig: DigState::new(START),
+        }
+    }
+
+    fn drops(hand: &ItemStack) -> Vec<(&'static str, i32)> {
+        let mut s = pot_session();
+        let out = s.act(&digger(GameMode::Survival, hand), DigAction::Start);
+        assert!(out.broke, "the pot has no hardness");
+        spawned(&events(&mut s.world))
+    }
+
+    // The pickaxe is in the tag: left, then front (the dynamic drop's order).
+    let pickaxe = stack("minecraft:diamond_pickaxe");
+    assert_eq!(
+        drops(&pickaxe),
+        [
+            ("minecraft:angler_pottery_sherd", 1),
+            ("minecraft:brick", 1)
+        ]
+    );
+    // A bare hand is not in the tag: the intact pot drops.
+    assert_eq!(drops(&ItemStack::EMPTY), [("minecraft:decorated_pot", 1)]);
+    // Silk touch prevents the shattering.
+    let mut silk = stack("minecraft:diamond_pickaxe");
+    {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        let levels = BTreeMap::from([(
+            plank_items::registry::Ref::from_name("minecraft:silk_touch").unwrap(),
+            1,
+        )]);
+        silk.set(
+            plank_items::ComponentType::ENCHANTMENTS,
+            plank_items::ComponentValue::Enchantments(Arc::new(
+                plank_items::components::records::Enchantments { levels },
+            )),
+        );
+    }
+    assert_eq!(drops(&silk), [("minecraft:decorated_pot", 1)]);
+}
+
 /// A silk-touch pickaxe breaking a full bee nest fires `bee_nest_destroyed` with the
 /// tool and the occupant count from before the break.
 #[test]

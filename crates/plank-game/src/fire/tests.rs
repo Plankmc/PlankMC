@@ -1267,9 +1267,13 @@ fn breaking_fire_1009() {
     for fire in [fire_age(5), soul_fire_default()] {
         let mut world = fire_world();
         world.put(F, fire);
-        world
-            .behaviour()
-            .player_will_destroy(&mut world, fire, F, 7);
+        world.behaviour().player_will_destroy(
+            &mut world,
+            fire,
+            F,
+            7,
+            &plank_items::ItemStack::EMPTY,
+        );
         let events: Vec<&WorldEvent> = world.context_ref().events.events().iter().collect();
         assert_eq!(
             events,
@@ -1286,17 +1290,25 @@ fn breaking_fire_1009() {
     plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
         let mut world = fire_world();
         world.put(F, fire_age(5));
-        world
-            .behaviour()
-            .player_will_destroy(&mut world, fire_age(5), F, 7);
+        world.behaviour().player_will_destroy(
+            &mut world,
+            fire_age(5),
+            F,
+            7,
+            &plank_items::ItemStack::EMPTY,
+        );
         assert!(world.context_ref().events.events().is_empty());
     });
     // Other blocks: no 1009.
     let mut world = fire_world();
     world.put(F, s("stone"));
-    world
-        .behaviour()
-        .player_will_destroy(&mut world, s("stone"), F, 7);
+    world.behaviour().player_will_destroy(
+        &mut world,
+        s("stone"),
+        F,
+        7,
+        &plank_items::ItemStack::EMPTY,
+    );
     assert!(world.context_ref().events.events().is_empty());
 }
 

@@ -2159,6 +2159,8 @@ impl ServerState {
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
+        // 6b. The carried compasses' inventory tick (a lost lodestone clears the target).
+        inventory::tick_compasses(self);
         // 6b. Maps: the carried decorations, the colour scan of maps in hand and their update
         // packets (vanilla's inventory tick and `synchronizeSpecialItemUpdates`).
         self.tick_maps();
@@ -2177,6 +2179,8 @@ impl ServerState {
         if runs {
             let mark = self.outbox_len();
             self.tick_block_entities();
+            // `SignBlockEntity.tick`: a sign's editor right dies with its editor's presence.
+            self.tick_sign_editors();
             // The trial spawners' omen conversions of players, in the tick they saw them.
             self.drain_omen_updates();
             // A dispenser's equipment onto a player, in the tick it dispensed.

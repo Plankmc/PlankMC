@@ -518,6 +518,7 @@ fn shovel_flattens_dirt_and_douses_lit_campfires() {
 
     // A lit campfire: the campfire's own use puts it out, for everyone to hear.
     world.put(p(2, 0, 0), s("campfire"));
+    world.listen(p(2, 0, 0), 16);
     assert!(get_bool(world.state(p(2, 0, 0)), "lit"));
     let out = use_main(
         &mut world,
@@ -530,6 +531,22 @@ fn shovel_flattens_dirt_and_douses_lit_campfires() {
     assert!(!get_bool(world.state(p(2, 0, 0)), "lit"));
     let (_, events) = drain(&mut world);
     assert_eq!(events, [(1009, p(2, 0, 0), None)]);
+    // The douse posts `block_change` with the player as source.
+    let posts: Vec<crate::world::memory::GameEventPost> = world
+        .take_game_events()
+        .into_iter()
+        .filter(|post| post.origin == Vec3::new(2.5, 0.5, 0.5))
+        .collect();
+    assert_eq!(
+        posts,
+        [crate::world::memory::GameEventPost {
+            event: crate::world::game_event::GameEvent::BLOCK_CHANGE,
+            origin: Vec3::new(2.5, 0.5, 0.5),
+            context: crate::world::game_event::GameEventContext::of(
+                crate::entity::EntityRef::Player(USER)
+            ),
+        }]
+    );
     assert_eq!(shovel.damage(), 2);
     // Out already: nothing to douse, and campfires do not flatten.
     let out = use_main(

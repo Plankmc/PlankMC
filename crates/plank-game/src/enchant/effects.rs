@@ -856,6 +856,7 @@ impl ExplodeEffect {
                 immune_blocks: self.immune_blocks,
                 spares_flying_players: true,
                 used_portal: false,
+                resistance_override: None,
             },
             particles: self.visuals,
             sets_impulse: false,
