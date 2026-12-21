@@ -26,39 +26,42 @@ pub struct CraftingInput {
 impl CraftingInput {
     /// `CraftingInput.ofPositioned(gridWidth, gridHeight, items)`; an empty grid gives the
     /// empty input (0×0 at 0, 0).
-    pub fn of_grid(grid_width: usize, grid_height: usize, grid: &[ItemStack]) -> Self {
-        let filled =
-            |x: usize, y: usize| grid.get(x + y * grid_width).is_some_and(|s| !s.is_empty());
-        let (mut left, mut top) = (usize::MAX, usize::MAX);
-        let (mut right, mut bottom) = (0, 0);
-        for y in 0..grid_height {
-            for x in 0..grid_width {
-                if filled(x, y) {
-                    left = left.min(x);
-                    right = right.max(x);
-                    top = top.min(y);
-                    bottom = bottom.max(y);
+    pub fn of_grid(columns: usize, rows: usize, cells: &[ItemStack]) -> Self {
+        let occupied = |column: usize, row: usize| {
+            cells
+                .get(column + row * columns)
+                .is_some_and(|stack| !stack.is_empty())
+        };
+        let (mut first_column, mut first_row) = (usize::MAX, usize::MAX);
+        let (mut last_column, mut last_row) = (0, 0);
+        for row in 0..rows {
+            for column in 0..columns {
+                if occupied(column, row) {
+                    first_column = first_column.min(column);
+                    last_column = last_column.max(column);
+                    first_row = first_row.min(row);
+                    last_row = last_row.max(row);
                 }
             }
         }
-        if left == usize::MAX {
+        if first_column == usize::MAX {
             return Self::default();
         }
-        let (width, height) = (right - left + 1, bottom - top + 1);
-        let mut items = Vec::with_capacity(width * height);
-        for y in top..=bottom {
-            for x in left..=right {
-                items.push(grid[x + y * grid_width].clone());
+        let (box_width, box_height) = (last_column - first_column + 1, last_row - first_row + 1);
+        let mut trimmed = Vec::with_capacity(box_width * box_height);
+        for row in first_row..=last_row {
+            for column in first_column..=last_column {
+                trimmed.push(cells[column + row * columns].clone());
             }
         }
-        let ingredient_count = items.iter().filter(|s| !s.is_empty()).count();
+        let filled_count = trimmed.iter().filter(|stack| !stack.is_empty()).count();
         Self {
-            width,
-            height,
-            items,
-            ingredient_count,
-            left,
-            top,
+            width: box_width,
+            height: box_height,
+            items: trimmed,
+            ingredient_count: filled_count,
+            left: first_column,
+            top: first_row,
             map_scale: None,
         }
     }

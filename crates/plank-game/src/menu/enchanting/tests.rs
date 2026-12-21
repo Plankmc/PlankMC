@@ -114,6 +114,16 @@ fn cost_draws_are_capped_before_the_second_draw_in_order() {
 }
 
 #[test]
+fn a_button_past_the_third_uses_the_third_cost_case() {
+    let mut third = JavaRandom::new(42);
+    let mut past_third = JavaRandom::new(42);
+    assert_eq!(
+        enchantment_cost(&mut past_third, 7, 15, true),
+        enchantment_cost(&mut third, 2, 15, true)
+    );
+}
+
+#[test]
 fn offers_need_an_enchantable_item() {
     let mut h = harness(30, 1234, 15);
     assert_eq!(costs(&mut h), vec![0, 0, 0]);

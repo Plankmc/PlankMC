@@ -100,26 +100,27 @@ impl StackedContents {
 
     /// `tryPickAll(ingredients, maxSize)`: the largest amount every ingredient can take (a
     /// binary search like vanilla's) and the items chosen for it.
-    pub fn try_pick_all(&self, ingredients: &[&Ingredient], max_size: i32) -> (i32, Vec<ItemId>) {
-        let mut low = 0;
-        let mut high = max_size
+    pub fn try_pick_all(
+        &self,
+        ingredients: &[&Ingredient],
+        amount_limit: i32,
+    ) -> (i32, Vec<ItemId>) {
+        // `known_feasible` can be picked; `first_unproven` is one past the largest amount
+        // that could still work, so each trial amount is the midpoint of the two.
+        let mut known_feasible = 0;
+        let mut first_unproven = amount_limit
             .min(self.upper_bound(ingredients))
             .saturating_add(1);
         loop {
-            let mid = i32::midpoint(low, high);
-            if self.try_pick(ingredients, mid).is_some() {
-                if high - low <= 1 {
-                    let picked = if mid > 0 {
-                        self.try_pick(ingredients, mid).unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
-                    return (mid, picked);
-                }
-                low = mid;
-            } else {
-                high = mid;
+            let trial_amount = i32::midpoint(known_feasible, first_unproven);
+            let Some(chosen_items) = self.try_pick(ingredients, trial_amount) else {
+                first_unproven = trial_amount;
+                continue;
+            };
+            if first_unproven - known_feasible <= 1 {
+                return (trial_amount, chosen_items);
             }
+            known_feasible = trial_amount;
         }
     }
 }

@@ -240,6 +240,66 @@ fn shapeless_needs_a_bipartite_assignment() {
 }
 
 #[test]
+fn of_grid_trims_to_the_filled_box() {
+    // A 4 by 3 grid with stacks at (1, 1) and (3, 2): the box is 3 by 2 at offset (1, 1),
+    // its cells row by row including the empty ones inside the box.
+    let mut cells = vec![ItemStack::EMPTY; 12];
+    assert!(CraftingInput::of_grid(4, 3, &cells).is_empty());
+    cells[1 + 4] = item("oak_planks", 1);
+    cells[3 + 8] = item("birch_planks", 2);
+    let input = CraftingInput::of_grid(4, 3, &cells);
+    assert_eq!(
+        (input.left, input.top, input.width, input.height),
+        (1, 1, 3, 2)
+    );
+    assert_eq!(input.ingredient_count, 2);
+    assert_eq!(
+        input.items,
+        vec![
+            cells[5].clone(),
+            ItemStack::EMPTY,
+            ItemStack::EMPTY,
+            ItemStack::EMPTY,
+            ItemStack::EMPTY,
+            cells[11].clone(),
+        ]
+    );
+    assert_eq!(input.get(2, 1), Some(&cells[11]));
+    assert_eq!(input.get(3, 0), None);
+}
+
+#[test]
+fn try_pick_all_returns_the_largest_amount_and_its_pick() {
+    let a = id("coal");
+    let b = id("charcoal");
+    let either = Ingredient::Items(vec![a, b]);
+    let only_a = Ingredient::of(a);
+    // The bipartite pick for one unit: the first ingredient takes the other item.
+    let mut scarce = StackedContents::new();
+    scarce.account(a, 1);
+    scarce.account(b, 1);
+    assert_eq!(
+        scarce.try_pick_all(&[&either, &only_a], 64),
+        (1, vec![b, a])
+    );
+    // With more stock the largest amount both ingredients can take is two, picked from `a`.
+    let mut plenty = StackedContents::new();
+    plenty.account(a, 4);
+    plenty.account(b, 2);
+    assert_eq!(
+        plenty.try_pick_all(&[&either, &either], 64),
+        (2, vec![a, a])
+    );
+    // The caller's cap bounds the search even when more could be taken.
+    assert_eq!(plenty.try_pick_all(&[&either, &either], 1), (1, vec![a, a]));
+    // Nothing to take: amount zero and no pick.
+    assert_eq!(
+        StackedContents::new().try_pick_all(&[&only_a], 64),
+        (0, Vec::new())
+    );
+}
+
+#[test]
 fn transmute_keeps_components_and_refuses_no_change() {
     plank_mojang::testing::install_registries().expect("official server jar");
     // Dyeing a shulker box keeps its components.
@@ -448,6 +508,26 @@ fn place_recipe_amounts_and_centering() {
         place_sticks(&mut inv, &mut g, false),
         PostPlace::PlaceGhostRecipe
     );
+}
+
+#[test]
+fn place_cells_stops_at_the_entry_count_and_skips_row_tails() {
+    let cells = |w: usize, h: usize, rw: usize, rh: usize, n: usize| {
+        let mut out = Vec::new();
+        place_cells(w, h, rw, rh, n, |entry, cell| out.push((entry, cell)));
+        out
+    };
+    // Filling stops as soon as the entry count is consumed, mid-row.
+    assert_eq!(cells(3, 3, 2, 2, 2), [(0, 0), (1, 1)]);
+    assert_eq!(cells(2, 2, 1, 1, 1), [(0, 0)]);
+    // A centred 1 by 1 recipe in a 3 by 2 grid lands in the middle column of each row;
+    // the row tail past the recipe is skipped, not visited.
+    assert_eq!(cells(3, 2, 1, 1, 2), [(0, 1), (1, 4)]);
+    // Centred in both directions, one entry per visited row: the third entry is never
+    // reached because the walk ends after the last row.
+    assert_eq!(cells(3, 3, 1, 1, 3), [(0, 4), (1, 7)]);
+    // A full-size recipe fills row by row without any skipping.
+    assert_eq!(cells(3, 3, 3, 3, 4), [(0, 0), (1, 1), (2, 2), (3, 3)]);
 }
 
 #[test]
