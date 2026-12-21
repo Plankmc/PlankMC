@@ -736,14 +736,16 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
     mob.mob.body.old_head_yaw = rotation.0;
     mob.mob.body.old_body_yaw = rotation.0;
     let on_ground = cx.base().on_ground;
-    // 26.4's server-player branch: the rider's client input resets the gallop counter too.
+    // 26.4's server branch (`AbstractHorse.tickRidden`): the rider's last client input
+    // resets the gallop counter (not forward, or backward). 26.3's reset runs only on the
+    // authoritative side, which is the rider's client, never the server.
     let client_reset = plank_data::game_data::current() == plank_data::GameVersion::V26_4 && {
         let ride = cx.players.ride_input(rider);
         !ride.forward || ride.backward
     };
     let mut jump = None;
     if let Some(horse) = horse_of_mut(cx.mob_mut()) {
-        if input.z <= 0.0 || client_reset {
+        if client_reset {
             horse.gallop_sound_counter = 0;
         }
         if on_ground {

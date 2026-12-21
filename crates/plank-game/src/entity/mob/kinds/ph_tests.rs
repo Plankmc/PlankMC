@@ -954,3 +954,39 @@ fn m11c1_ph_trace_matches_the_oracle() {
         .find(|(tick, line)| fixture::sha16(line) != expected[&format!("c1t_flat:5:{tick}")]);
     assert_eq!(first, None, "the first tick that differs");
 }
+
+/// 26.4 `PhantomSweepAttackGoal.tick`: the phase turns to circling first, then the hit and
+/// the 1039 level event need line of sight to the target; 26.3 hits without it.
+#[test]
+fn the_sweep_needs_line_of_sight_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    for (version, hits) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+        game_data::with_version(version, || {
+            let mut h = harness();
+            add_player(&mut h.world, 1, AT);
+            // A stone block between the phantom's eye and the player's eye.
+            h.world.put(
+                BlockPos::new(0, 101, 0),
+                plank_data::blocks::default_state("minecraft:stone").unwrap(),
+            );
+            mob(&mut h.world, h.id).mob.target = Some(EntityRef::Player(1));
+            fields(&mut h.world, h.id).phase = AttackPhase::Swoop;
+            let mut goal = PhantomGoal::SweepAttack {
+                is_scared_of_cat: false,
+                cat_search_tick: 0,
+            };
+            h.run(|cx| goal.tick(cx));
+            assert_eq!(
+                fields(&mut h.world, h.id).phase,
+                AttackPhase::Circle,
+                "{version:?}: the phase turns either way"
+            );
+            let events = h.world.context().events.take_level_events_from(0);
+            let played = events
+                .iter()
+                .any(|(event, _, _)| *event == phantom::SWOOP_HIT_LEVEL_EVENT);
+            assert_eq!(played, hits, "{version:?} {events:?}");
+        });
+    }
+}

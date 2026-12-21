@@ -707,6 +707,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     body.is_in_powder_snow = contact.in_powder_snow;
     body.stuck_speed = contact.stuck_speed_multiplier;
     body.was_touching_water = contact.in_water;
+    body.fluid_heights = contact.fluid_heights;
     body.extinguish_sound_cooldown = contact.extinguish_sound_cooldown;
     body.fluid_heights = contact.fluid_heights;
 }

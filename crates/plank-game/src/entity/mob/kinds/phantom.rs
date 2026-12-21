@@ -1087,22 +1087,29 @@ impl PhantomGoal {
             && mine[2] < theirs[5]
             && mine[5] > theirs[2];
         if intersects {
-            crate::entity::mob::attack::do_hurt_target(cx.mob, target);
-            if cx.mob.entity().is_none() {
-                return;
-            }
-            if let Some(fields) = phantom_of(cx.mob) {
+            let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+            // 26.4 sets the circle phase first, then hits and sounds only what it sees.
+            if in_26_4 && let Some(fields) = phantom_of(cx.mob) {
                 fields.phase = AttackPhase::Circle;
             }
-            if !cx.mob.base().silent {
-                let pos = cx.mob.base().block_pos();
-                cx.mob.world.context().events.push(WorldEvent::LevelEvent {
-                    event: SWOOP_HIT_LEVEL_EVENT,
-                    pos,
-                    data: 0,
-                    global: false,
-                    except: None,
-                });
+            if !in_26_4 || cx.sensing.has_line_of_sight(cx.mob, target) {
+                crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+                if cx.mob.entity().is_none() {
+                    return;
+                }
+                if !in_26_4 && let Some(fields) = phantom_of(cx.mob) {
+                    fields.phase = AttackPhase::Circle;
+                }
+                if !cx.mob.base().silent {
+                    let pos = cx.mob.base().block_pos();
+                    cx.mob.world.context().events.push(WorldEvent::LevelEvent {
+                        event: SWOOP_HIT_LEVEL_EVENT,
+                        pos,
+                        data: 0,
+                        global: false,
+                        except: None,
+                    });
+                }
             }
         } else if (cx.mob.base().horizontal_collision || cx.mob.mob().living.hurt_time > 0)
             && let Some(fields) = phantom_of(cx.mob)
