@@ -147,4 +147,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `pause-when-empty-seconds`, the broadcast percentage and the spam thresholds.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
-  implemented; their remaining per-system differences are in the known differences.
+  implemented; their remaining per-system differences are in the known differences. In 26.4
+  a dispenser's chain comes from the chosen stack's `dispense_behavior` component (registry
+  reference or inline list, every behaviour type; without the component the official empty
+  chain runs out and keeps the item), with the built-in table kept for 26.3.

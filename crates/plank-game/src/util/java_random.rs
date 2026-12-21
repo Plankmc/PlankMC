@@ -182,6 +182,10 @@ impl crate::loot::random::RandomSource for JavaRandom {
     fn next_double(&mut self) -> f64 {
         Self::next_double(self)
     }
+
+    fn next_gaussian(&mut self) -> f64 {
+        Self::next_gaussian(self)
+    }
 }
 
 #[cfg(test)]

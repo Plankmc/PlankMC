@@ -20,9 +20,9 @@ use plank_protocol::State;
 use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnabledFeatures};
 use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::play::{
-    AddEntity, BlockUpdate, ChunksBiomes, ClickType, InteractionHand, LevelChunkWithLight, Login,
-    OpenScreen, PlayerPosition, Respawn, SetEntityLink, SetHealth, SetPassengers,
-    UpdateAdvancements, UseItem,
+    AddEntity, BlockUpdate, ChunksBiomes, ClickType, InteractionHand, LevelChunkWithLight,
+    LevelEvent, Login, OpenScreen, PlayerPosition, Respawn, SetEntityLink, SetHealth,
+    SetPassengers, Sound, UpdateAdvancements, UseItem,
 };
 use plank_protocol::types::{VarInt, direction};
 use plank_testkit::client::{
@@ -366,6 +366,188 @@ fn straw_bed_sleep_matches_the_vanilla_26_4_server() {
         plank_facts.contains("slept pose: true"),
         "the player actually slept: {plank_facts:?}"
     );
+}
+
+/// What one 26.4 server did with a dispenser firing a snowball that carries a custom
+/// inline `dispense_behavior` shoot (power 2, no spread, a configured launch sound):
+/// the stack comes from `/give`, is copied into the dispenser, and a redstone block
+/// fires it. The facts are the level events at the dispenser, the launch sound at its
+/// face, the spawned snowball and whether the dispenser slot is empty afterwards.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear session script, step by step"
+)]
+async fn custom_dispense_facts(
+    addr: SocketAddr,
+    rcon: &mut Rcon,
+) -> anyhow::Result<BTreeSet<String>> {
+    rcon.command("gamerule random_tick_speed 0")?;
+    let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    let mut session = Session::join_with_login(addr, "Alpha", KnownPacks::Echo, &options).await?;
+    session.wait_ready().await?;
+    session.pump_for(Duration::from_millis(500)).await?;
+    session
+        .pump_until(Duration::from_secs(30), &mut |trace| {
+            chunk_positions(trace).contains(&(0, 0))
+        })
+        .await?;
+    rcon.command("tp Alpha 2.5 -60 2.5")?;
+    session.pump_for(Duration::from_secs(1)).await?;
+    let dispenser = BlockPos::new(0, -60, 0);
+    let mut setup_answers = Vec::new();
+    for command in [
+        "setblock 0 -60 0 minecraft:dispenser[facing=east]",
+        "give Alpha minecraft:snowball[minecraft:dispense_behavior=[{type:\"minecraft:shoot_projectile\",offset:[0.0,0.0,0.0],scale:1.0,uncertainty:0.0,power:2.0,sound:{sound:\"minecraft:entity.firework_rocket.launch\",volume:0.5,pitch:1.0}}]] 1",
+        "item replace block 0 -60 0 container.0 from entity Alpha hotbar.0",
+    ] {
+        setup_answers.push(rcon.command(command)?);
+    }
+    // A refused setup command (a parse error on either server) fails here, with its answer.
+    for answer in &setup_answers {
+        let lower = answer.to_ascii_lowercase();
+        assert!(
+            !lower.contains("unknown")
+                && !lower.contains("invalid")
+                && !lower.contains("expected")
+                && !lower.contains("failed"),
+            "setup refused: {setup_answers:?}"
+        );
+    }
+    session.pump_for(Duration::from_millis(500)).await?;
+    let mark = session.mark();
+    rcon.command("setblock -1 -60 0 minecraft:redstone_block")?;
+    // The launch sound at the dispenser's face (fixed point (8, -476, 4)) is the firing.
+    let fired = session
+        .pump_until(Duration::from_secs(15), &mut |trace| {
+            trace
+                .play_since_name(mark, "minecraft:sound")
+                .filter_map(|packet| {
+                    decode_in::<Sound>(plank_data::GameVersion::V26_4, packet).ok()
+                })
+                .any(|sound| (sound.x, sound.y, sound.z) == (8, -476, 4))
+        })
+        .await?;
+    assert!(fired, "the launch sound never arrived");
+    session.pump_for(Duration::from_millis(300)).await?;
+
+    let mut facts = BTreeSet::new();
+    let trace = session.trace();
+    for packet in trace.play_since_name(mark, "minecraft:level_event") {
+        if let Ok(event) = decode_in::<LevelEvent>(plank_data::GameVersion::V26_4, packet)
+            && event.pos == dispenser
+        {
+            facts.insert(format!("level_event {} data {}", event.event, event.data));
+        }
+    }
+    for packet in trace.play_since_name(mark, "minecraft:sound") {
+        if let Ok(sound) = decode_in::<Sound>(plank_data::GameVersion::V26_4, packet)
+            && (sound.x, sound.y, sound.z) == (8, -476, 4)
+        {
+            let name = match &sound.sound {
+                plank_protocol::packets::play::SoundEventRef::Registry(id) => u32::try_from(*id)
+                    .ok()
+                    .and_then(|id| plank_items::registry::entry_of("minecraft:sound_event", id))
+                    .map_or_else(|| format!("#{id}"), str::to_owned),
+                plank_protocol::packets::play::SoundEventRef::Direct { location, .. } => {
+                    location.to_string()
+                }
+            };
+            facts.insert(format!(
+                "sound {name} source{} at ({}, {}, {}) volume {} pitch {}",
+                sound.source.0,
+                f64::from(sound.x) / 8.0,
+                f64::from(sound.y) / 8.0,
+                f64::from(sound.z) / 8.0,
+                sound.volume,
+                sound.pitch,
+            ));
+        }
+    }
+    for packet in trace.play_since_name(mark, "minecraft:add_entity") {
+        if let Ok(entity) = decode_in::<AddEntity>(plank_data::GameVersion::V26_4, packet)
+            && let Some(name) = u32::try_from(entity.entity_type.0)
+                .ok()
+                .and_then(|id| plank_items::registry::entry_of("minecraft:entity_type", id))
+            && name == "minecraft:snowball"
+        {
+            facts.insert(format!(
+                "add_entity {name} at ({}, {}, {})",
+                entity.x, entity.y, entity.z
+            ));
+        }
+    }
+    // The dispenser is empty now: open it with an empty main hand and read slot 0.
+    rcon.command("item replace entity Alpha weapon.mainhand with minecraft:air")?;
+    session.pump_for(Duration::from_millis(300)).await?;
+    let open_mark = session.mark();
+    session
+        .use_item_on(
+            InteractionHand::MainHand,
+            dispenser,
+            direction::UP,
+            [0.5, 1.0, 0.5],
+        )
+        .await?;
+    let opened = session
+        .pump_until(Duration::from_secs(15), &mut |trace| {
+            trace
+                .play_since_name(open_mark, "minecraft:open_screen")
+                .next()
+                .is_some()
+        })
+        .await?;
+    assert!(opened, "the dispenser never opened");
+    let open: OpenScreen = decode(
+        session
+            .trace()
+            .play_since_name(open_mark, "minecraft:open_screen")
+            .next()
+            .expect("the dispenser opened"),
+    )
+    .unwrap();
+    session.pump_for(Duration::from_millis(300)).await?;
+    let slot0 = session.menu_view().unwrap().slot(open.container_id.0, 0);
+    facts.insert(format!("slot0 empty: {}", slot0.is_empty()));
+    session.close(open.container_id.0).await?;
+    session.disconnect().await?;
+    Ok(facts)
+}
+
+/// A custom inline `dispense_behavior` shot from a dispenser (26.4 only) against the
+/// official 26.4 server: the configured launch sound and the snowball a block out with
+/// power 2, and the dispenser slot emptied.
+#[test]
+fn custom_dispense_behavior_matches_the_vanilla_26_4_server() {
+    let runtime = runtime();
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
+    let world = TempWorld::empty().unwrap();
+    let props = PaperProps::flat(4).with_vanilla(&dir, &jar);
+    let vanilla = ThrowawayPaper::start(world.path(), &props).expect("start vanilla 26.4");
+    let mut vanilla_rcon = vanilla
+        .rcon_target()
+        .wait_ready(Duration::from_secs(60))
+        .expect("vanilla RCON");
+    let vanilla_facts = runtime.block_on(custom_dispense_facts(vanilla.addr(), &mut vanilla_rcon));
+    drop(vanilla);
+
+    let (plank, mut plank_rcon) = start_plank_26_4(4);
+    let plank_facts = runtime.block_on(custom_dispense_facts(plank.local_addr(), &mut plank_rcon));
+    plank.shutdown();
+
+    let vanilla_facts = vanilla_facts.expect("the vanilla custom dispense");
+    let plank_facts = plank_facts.expect("the Plank custom dispense");
+    println!("vanilla facts: {vanilla_facts:?}\nplank facts: {plank_facts:?}");
+    assert!(
+        vanilla_facts.contains(
+            "sound minecraft:entity.firework_rocket.launch source4 at (1, -59.5, 0.5) volume 0.5 pitch 1"
+        ),
+        "the configured launch sound fired: {vanilla_facts:?}"
+    );
+    assert!(
+        vanilla_facts.contains("add_entity minecraft:snowball at (1.5, -59.5, 0.5)"),
+        "the snowball spawned a block out: {vanilla_facts:?}"
+    );
+    assert_eq!(plank_facts, vanilla_facts, "custom dispense facts");
 }
 
 /// The position a dead player respawns at on a 26.4 server whose default game mode is
