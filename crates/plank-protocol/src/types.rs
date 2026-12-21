@@ -523,24 +523,26 @@ impl Encode for LpVec3 {
 
 impl Decode for LpVec3 {
     #[allow(clippy::cast_precision_loss)]
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        let lowest = u8::decode(input)?;
-        if lowest == 0 {
+    fn decode(bytes: &mut &[u8]) -> Result<Self, DecodeError> {
+        // Wire order: the low byte, the next byte, then the upper word.
+        let first_byte = u8::decode(bytes)?;
+        if first_byte == 0 {
             return Ok(Self::ZERO);
         }
-        let middle = u8::decode(input)?;
-        let highest = u32::decode(input)?;
-        let buffer = u64::from(highest) << 16 | u64::from(middle) << 8 | u64::from(lowest);
-        let mut scale = u64::from(lowest & 3);
-        if lowest & 4 != 0 {
-            scale |= u64::from(VarInt::decode(input)?.0.cast_unsigned()) << 2;
-        }
-        let scale = scale as f64;
-        Ok(Self(Vec3::new(
-            Self::unpack(buffer >> 3) * scale,
-            Self::unpack(buffer >> 18) * scale,
-            Self::unpack(buffer >> 33) * scale,
-        )))
+        let second_byte = u8::decode(bytes)?;
+        let upper_word = u32::decode(bytes)?;
+        let packed_components =
+            u64::from(upper_word) << 16 | u64::from(second_byte) << 8 | u64::from(first_byte);
+        let extra_scale_bits = if first_byte & 4 != 0 {
+            u64::from(VarInt::decode(bytes)?.0.cast_unsigned()) << 2
+        } else {
+            0
+        };
+        let whole_scale = (u64::from(first_byte & 3) | extra_scale_bits) as f64;
+        let scaled_x = Self::unpack(packed_components >> 3) * whole_scale;
+        let scaled_y = Self::unpack(packed_components >> 18) * whole_scale;
+        let scaled_z = Self::unpack(packed_components >> 33) * whole_scale;
+        Ok(Self(Vec3::new(scaled_x, scaled_y, scaled_z)))
     }
 }
 
