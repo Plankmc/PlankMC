@@ -277,6 +277,7 @@ pub fn use_on(
             crate::entity::EntityRef::Player(placer.entity_id),
             placer.feet,
             placer.mode == plank_types::GameMode::Spectator,
+            placer.secondary_use,
             stack,
             crate::world::game_event::GameEvent::ITEM_INTERACT_FINISH,
         );

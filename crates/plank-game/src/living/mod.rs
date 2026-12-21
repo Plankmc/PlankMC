@@ -98,6 +98,12 @@ pub trait LivingCtx {
     fn is_silent(&self) -> bool {
         false
     }
+    /// Whether the living entity is sneaking (`Entity.isSteppingCarefully`, the shift
+    /// key for a player): game events in `#ignore_vibrations_sneaking` carry it so
+    /// listeners do not hear them.
+    fn sneaking(&self) -> bool {
+        false
+    }
     /// `Entity.getSoundSource`: the players category by default; a mob overrides it with its
     /// own category.
     fn sound_source(&self) -> crate::world::events::SoundSource {

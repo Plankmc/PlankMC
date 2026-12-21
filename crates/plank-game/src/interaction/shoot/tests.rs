@@ -65,6 +65,7 @@ struct Body {
     inventory: Vec<ItemStack>,
     creative: bool,
     in_water: bool,
+    sneaking: bool,
     state: LivingState,
 }
 
@@ -80,6 +81,7 @@ impl Body {
             inventory: vec![ItemStack::EMPTY; 36],
             creative: false,
             in_water: false,
+            sneaking: false,
             state: LivingState::new_player(),
         }
     }
@@ -180,6 +182,10 @@ impl LivingCtx for Ctx<'_> {
 
     fn in_water(&self) -> bool {
         self.body.in_water
+    }
+
+    fn sneaking(&self) -> bool {
+        self.body.sneaking
     }
 
     fn set_equipment(&mut self, slot: EquipmentSlot, stack: ItemStack) {
@@ -1400,6 +1406,31 @@ fn item_use_boundary_vibrations() {
     assert!(world.take_game_events().is_empty(), "a spear stays silent");
     spear.release_after(&mut world, 1);
     assert!(world.take_game_events().is_empty(), "a spear stays silent");
+
+    // Sneaking: both boundary posts carry the stepping-carefully flag (the events are
+    // in `#ignore_vibrations_sneaking`, so listeners do not hear a sneaking player).
+    let mut sneak_shield = Body::new(stack("minecraft:shield", 1));
+    sneak_shield.sneaking = true;
+    assert_eq!(sneak_shield.start(&mut world), UseStart::Started);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_START]
+    );
+    assert!(
+        posts[0].context.source_flags.stepping_carefully,
+        "the sneaking start is marked"
+    );
+    sneak_shield.release_after(&mut world, 1);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_FINISH]
+    );
+    assert!(
+        posts[0].context.source_flags.stepping_carefully,
+        "the sneaking finish is marked"
+    );
 
     let mut eater = Body::new(stack("minecraft:bread", 2));
     eater.state.food.food_level = 10;

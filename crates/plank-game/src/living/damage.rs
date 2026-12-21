@@ -1814,11 +1814,6 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
         let protection_item = stack.clone();
         stack.shrink(1);
         ctx.set_equipment(slot, stack);
-        // `ItemStack.causeUseVibration`: the item's use effects gate the event.
-        let vibrates = matches!(
-            protection_item.get(ComponentType::USE_EFFECTS),
-            Some(ComponentValue::UseEffects(effects)) if effects.interact_vibrations
-        );
         if ctx.is_player() {
             let player = ctx.entity_id();
             let award = &mut ctx.world().context().award;
@@ -1830,13 +1825,20 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
             );
             award.trigger_item(player, crate::award::trigger::USED_TOTEM, &protection_item);
         }
-        if ctx.is_player() && vibrates {
+        if ctx.is_player() {
+            // `protectionItem.causeUseVibration` on the pre-shrink copy (vanilla copies
+            // it before shrinking, so even the last totem vibrates), with the player's
+            // sneaking flag.
             let reference = EntityRef::Player(ctx.entity_id());
-            crate::world::game_event::post_entity_game_event(
+            let (pos, spectator, sneaking) = (ctx.position(), ctx.is_spectator(), ctx.sneaking());
+            crate::inventory::use_state::cause_use_vibration(
                 ctx.world(),
-                crate::world::game_event::GameEvent::ITEM_INTERACT_FINISH,
                 reference,
-                crate::world::game_event::GameEventContext::of(reference),
+                pos,
+                spectator,
+                sneaking,
+                &protection_item,
+                crate::world::game_event::GameEvent::ITEM_INTERACT_FINISH,
             );
         }
         set_health(state, ctx, 1.0);
@@ -3173,6 +3175,7 @@ mod tests {
             VICTIM,
             Vec3::new(3.5, 0.5, 0.5),
         ));
+        ctx.position = Vec3::new(3.5, 0.5, 0.5);
         assert_eq!(
             crate::blocks::sculk::sensor::back_signal(&ctx.world, pos, sensor),
             3,

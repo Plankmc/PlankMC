@@ -60,6 +60,7 @@ pub(super) fn use_rod(
             player,
             placer.feet,
             placer.mode == plank_types::GameMode::Spectator,
+            placer.secondary_use,
             stack,
             GameEvent::ITEM_INTERACT_FINISH,
         );
@@ -94,6 +95,7 @@ pub(super) fn use_rod(
             player,
             placer.feet,
             placer.mode == plank_types::GameMode::Spectator,
+            placer.secondary_use,
             stack,
             GameEvent::ITEM_INTERACT_START,
         );

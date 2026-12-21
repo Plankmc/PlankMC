@@ -208,6 +208,7 @@ impl ServerState {
         let entity_id = player.entity_id();
         let pos = player.pos();
         let spectator = player.game_mode() == GameMode::Spectator;
+        let sneaking = player.shift_key_down();
         let events = self
             .players
             .get_mut(&connection)
@@ -219,7 +220,7 @@ impl ServerState {
         let source = plank_game::entity::EntityRef::Player(entity_id);
         let flags = plank_game::world::game_event::SourceFlags {
             spectator,
-            stepping_carefully: false,
+            stepping_carefully: sneaking,
             dampens_vibrations: false,
         };
         let context = plank_game::world::game_event::GameEventContext::of(source).with_flags(flags);

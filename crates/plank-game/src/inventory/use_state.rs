@@ -93,19 +93,23 @@ pub fn vibrates_on_use(stack: &ItemStack) -> bool {
 }
 
 /// `ItemStack.causeUseVibration`: when `stack` vibrates on use, posts `event` at `origin`
-/// with `source` (at the source's feet in vanilla).
+/// with `source` (at the source's feet in vanilla), carrying the source's spectator and
+/// sneaking facts (`item_interact_start`/`finish` are in
+/// `#ignore_vibrations_sneaking`, so a sneaking source is not heard).
 pub fn cause_use_vibration(
     world: &mut dyn BlockWorld,
     source: EntityRef,
     origin: Vec3,
     spectator: bool,
+    sneaking: bool,
     stack: &ItemStack,
     event: GameEvent,
 ) {
     if vibrates_on_use(stack) {
         let flags = SourceFlags {
             spectator,
-            ..SourceFlags::default()
+            stepping_carefully: sneaking,
+            dampens_vibrations: false,
         };
         post_game_event(
             world,
@@ -123,11 +127,13 @@ pub fn flush_use_vibrations(
     source: EntityRef,
     origin: Vec3,
     spectator: bool,
+    sneaking: bool,
     use_state: &mut UseState,
 ) {
     let flags = SourceFlags {
         spectator,
-        ..SourceFlags::default()
+        stepping_carefully: sneaking,
+        dampens_vibrations: false,
     };
     let context = GameEventContext::of(source).with_flags(flags);
     for event in std::mem::take(&mut use_state.pending_vibrations) {
@@ -145,7 +151,15 @@ pub fn flush_use_vibrations_ctx(state: &mut LivingState, ctx: &mut dyn LivingCtx
     };
     let origin = ctx.position();
     let spectator = ctx.is_spectator();
-    flush_use_vibrations(ctx.world(), source, origin, spectator, &mut state.use_state);
+    let sneaking = ctx.sneaking();
+    flush_use_vibrations(
+        ctx.world(),
+        source,
+        origin,
+        spectator,
+        sneaking,
+        &mut state.use_state,
+    );
 }
 
 impl UseState {
