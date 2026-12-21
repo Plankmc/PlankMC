@@ -296,45 +296,48 @@ const fn can_connect(blocks: usize, chain_length: usize) -> bool {
 /// most [`MAX_CHAIN_LENGTH`] long.
 fn update_self_and_neighbors_on_powering_up(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    state: u16,
-    old_state: u16,
+    cell: BlockPos,
+    shelf_state: u16,
+    previous_state: u16,
 ) {
-    if !is_connectable(state) {
+    if !is_connectable(shelf_state) {
         return;
     }
-    // `isBeingUpdatedByNeighbor`.
-    let connected = Part::of(state).is_some_and(Part::is_connected);
-    let was_connected =
-        is_connectable(old_state) && Part::of(old_state).is_some_and(Part::is_connected);
-    if connected || was_connected {
+    // A shelf a neighbour already joined (in its new or its previous state) takes no
+    // part here: joining chains is work for the shelf that just powered up.
+    let neighbour_joined_it = Part::of(shelf_state).is_some_and(Part::is_connected);
+    let was_joined_before =
+        is_connectable(previous_state) && Part::of(previous_state).is_some_and(Part::is_connected);
+    if neighbour_joined_it || was_joined_before {
         return;
     }
-    let mut neighbors = Neighbors::new(pos, facing(state));
-    let left = neighbors.left(world.as_dyn(), 1);
-    let right = neighbors.right(world.as_dyn(), 1);
-    let existing_left = if left.is_connectable() {
-        connected_to(world.as_dyn(), left.pos).len()
+    let mut side_shelves = Neighbors::new(cell, facing(shelf_state));
+    let left_shelf = side_shelves.left(world.as_dyn(), 1);
+    let right_shelf = side_shelves.right(world.as_dyn(), 1);
+    // Both chains are measured before either side is joined, so the left joining
+    // below cannot change what the right side was counted as.
+    let shelves_in_the_left_chain = if left_shelf.is_connectable() {
+        connected_to(world.as_dyn(), left_shelf.pos).len()
     } else {
         0
     };
-    let existing_right = if right.is_connectable() {
-        connected_to(world.as_dyn(), right.pos).len()
+    let shelves_in_the_right_chain = if right_shelf.is_connectable() {
+        connected_to(world.as_dyn(), right_shelf.pos).len()
     } else {
         0
     };
-    let mut part = Part::Unconnected;
-    let mut chain_length = 1;
-    if can_connect(existing_left, chain_length) {
-        part = part.when_connected_to_the_left();
-        left.connect_to_the_right(world);
-        chain_length += existing_left;
+    let mut own_chain_part = Part::Unconnected;
+    let mut joined_so_far = 1;
+    if can_connect(shelves_in_the_left_chain, joined_so_far) {
+        own_chain_part = own_chain_part.when_connected_to_the_left();
+        left_shelf.connect_to_the_right(world);
+        joined_so_far += shelves_in_the_left_chain;
     }
-    if can_connect(existing_right, chain_length) {
-        part = part.when_connected_to_the_right();
-        right.connect_to_the_left(world);
+    if can_connect(shelves_in_the_right_chain, joined_so_far) {
+        own_chain_part = own_chain_part.when_connected_to_the_right();
+        right_shelf.connect_to_the_left(world);
     }
-    set_part(world, pos, part);
+    set_part(world, cell, own_chain_part);
 }
 
 /// `getStateForPlacement` (`state` is the default state, waterlogged in a water source):
