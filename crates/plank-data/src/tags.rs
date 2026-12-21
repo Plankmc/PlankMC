@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::OnceLock;
 
 /// A tag: a name and the network ids of its (fully resolved) entries.
 #[derive(Debug)]
@@ -30,6 +31,186 @@ pub struct RegistryTags {
     pub registry: &'static str,
     /// Tags of the registry, sorted by name.
     pub tags: &'static [Tag],
+}
+
+/// One tag whose entries are named (not network ids). The registries whose tags are not sent
+/// to clients and are not structure tags keep their resolved entry names in this form.
+#[derive(Debug)]
+pub struct NamedTag {
+    /// Tag identifier without `#`, e.g. `minecraft:can_spawn_from_bone_meal`.
+    pub name: &'static str,
+    /// Entry identifiers, in the tag's order.
+    pub entries: &'static [&'static str],
+}
+
+/// All named tags of one registry.
+#[derive(Debug)]
+pub struct RegistryNamedTags {
+    /// Registry identifier, e.g. `minecraft:villager_trade`.
+    pub registry: &'static str,
+    /// Tags of the registry, sorted by name.
+    pub tags: &'static [NamedTag],
+}
+
+/// The tags read from the official server jar, installed at startup, one set per version:
+/// the network tags (numeric ids), the structure tags (indices into the structure table),
+/// and the remaining registries' resolved tags by entry name, which nothing consumes yet.
+#[derive(Debug)]
+pub struct InstalledTags {
+    /// Tags sent to clients, per registry.
+    pub network: &'static [RegistryTags],
+    /// Structure tags (not sent to clients).
+    pub structure: &'static [Tag],
+    /// Resolved tags of the registries that are neither network nor structure tags, by entry
+    /// name.
+    pub other: &'static [RegistryNamedTags],
+}
+
+/// One tag as read from the official server jar, before installation: a name and the network
+/// ids (or structure table indices) of its resolved entries, in tag order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagData {
+    /// Tag identifier without `#`.
+    pub name: String,
+    /// Entry ids, in tag order.
+    pub ids: Vec<u32>,
+}
+
+/// All tags of one registry as read from the official server jar, before installation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryTagsData {
+    /// Registry identifier.
+    pub registry: String,
+    /// Tags of the registry, sorted by name.
+    pub tags: Vec<TagData>,
+}
+
+/// One named tag as read from the official server jar, before installation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedTagData {
+    /// Tag identifier without `#`.
+    pub name: String,
+    /// Entry identifiers, in tag order.
+    pub entries: Vec<String>,
+}
+
+/// All named tags of one registry as read from the official server jar, before installation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryNamedTagsData {
+    /// Registry identifier.
+    pub registry: String,
+    /// Tags of the registry, sorted by name.
+    pub tags: Vec<NamedTagData>,
+}
+
+/// The tags of one release as read from its official server jar, before installation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagsData {
+    /// Tags sent to clients, per registry.
+    pub network: Vec<RegistryTagsData>,
+    /// Structure tags (not sent to clients).
+    pub structure: Vec<TagData>,
+    /// Resolved tags of the remaining registries, by entry name.
+    pub other: Vec<RegistryNamedTagsData>,
+}
+
+/// The tag tables read from the official server jar, one slot per version.
+static INSTALLED: [OnceLock<InstalledTags>; 2] = [OnceLock::new(), OnceLock::new()];
+
+fn installed_slot(version: crate::GameVersion) -> &'static OnceLock<InstalledTags> {
+    match version {
+        crate::GameVersion::V26_3 => &INSTALLED[0],
+        crate::GameVersion::V26_4 => &INSTALLED[1],
+    }
+}
+
+fn leak_tags(tags: Vec<TagData>) -> &'static [Tag] {
+    let tags: Vec<Tag> = tags
+        .into_iter()
+        .map(|tag| Tag {
+            name: Box::leak(tag.name.into_boxed_str()),
+            ids: Box::leak(tag.ids.into_boxed_slice()),
+        })
+        .collect();
+    Box::leak(tags.into_boxed_slice())
+}
+
+/// Installs the tags of `version` read from its official server jar. Idempotent: the first
+/// install wins. Returns whether this call installed them.
+pub fn install_tags(version: crate::GameVersion, tags: TagsData) -> bool {
+    let network: Vec<RegistryTags> = tags
+        .network
+        .into_iter()
+        .map(|registry| RegistryTags {
+            registry: Box::leak(registry.registry.into_boxed_str()),
+            tags: leak_tags(registry.tags),
+        })
+        .collect();
+    let other: Vec<RegistryNamedTags> = tags
+        .other
+        .into_iter()
+        .map(|registry| {
+            let tags: Vec<NamedTag> = registry
+                .tags
+                .into_iter()
+                .map(|tag| NamedTag {
+                    name: Box::leak(tag.name.into_boxed_str()),
+                    entries: Box::leak(
+                        tag.entries
+                            .into_iter()
+                            .map(|entry| Box::leak(entry.into_boxed_str()) as &'static str)
+                            .collect::<Vec<_>>()
+                            .into_boxed_slice(),
+                    ),
+                })
+                .collect();
+            RegistryNamedTags {
+                registry: Box::leak(registry.registry.into_boxed_str()),
+                tags: Box::leak(tags.into_boxed_slice()),
+            }
+        })
+        .collect();
+    let installed = InstalledTags {
+        network: Box::leak(network.into_boxed_slice()),
+        structure: leak_tags(tags.structure),
+        other: Box::leak(other.into_boxed_slice()),
+    };
+    installed_slot(version).set(installed).is_ok()
+}
+
+/// The tags installed for `version`, if the jar data has been installed.
+pub fn installed_tags(version: crate::GameVersion) -> Option<&'static InstalledTags> {
+    installed_slot(version).get()
+}
+
+/// The resolved tags of `version`'s registries that are neither sent to clients nor structure
+/// tags, by entry name. Nothing consumes them yet; they are kept so later work needs no
+/// second source for them.
+///
+/// # Panics
+/// Panics when `version`'s tag data has not been installed yet.
+pub fn other_tags(version: crate::GameVersion) -> &'static [RegistryNamedTags] {
+    installed_tags(version)
+        .unwrap_or_else(|| {
+            crate::registry::panic_not_installed(&format!("the tags of {}", version.name()))
+        })
+        .other
+}
+
+/// The named tag `tag` of `registry` in `version` (see [`other_tags`]).
+pub fn other_tag(
+    version: crate::GameVersion,
+    registry: &str,
+    tag: &str,
+) -> Option<&'static NamedTag> {
+    let registries = other_tags(version);
+    let at = registries
+        .binary_search_by(|r| r.registry.cmp(registry))
+        .ok()?;
+    let tags = registries[at].tags;
+    tags.binary_search_by(|t| t.name.cmp(tag))
+        .ok()
+        .map(|index| &tags[index])
 }
 
 #[rustfmt::skip]
@@ -332,8 +513,9 @@ impl Hasher for Fx {
 mod tests {
     use super::*;
 
-    /// Installs both releases' synchronized entry lists read from the official server jars
-    /// into this copy of the crate (see the lang tests for why the install is local).
+    /// Installs both releases' synchronized entry lists and tags read from the official
+    /// server jars into this copy of the crate (see the lang tests for why the install is
+    /// local).
     fn install() {
         for version in crate::game_version::ALL {
             let release = plank_mojang::game_version(version.name()).expect("a listed release");
@@ -342,6 +524,53 @@ mod tests {
                 .registry_data()
                 .expect("registry data");
             crate::registry::install_synced_registries(version, loaded.synced);
+            // The loaded tags are of the other copy's type; take them field by field.
+            install_tags(
+                version,
+                TagsData {
+                    network: loaded
+                        .tags
+                        .network
+                        .into_iter()
+                        .map(|registry| RegistryTagsData {
+                            registry: registry.registry,
+                            tags: registry
+                                .tags
+                                .into_iter()
+                                .map(|tag| TagData {
+                                    name: tag.name,
+                                    ids: tag.ids,
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                    structure: loaded
+                        .tags
+                        .structure
+                        .into_iter()
+                        .map(|tag| TagData {
+                            name: tag.name,
+                            ids: tag.ids,
+                        })
+                        .collect(),
+                    other: loaded
+                        .tags
+                        .other
+                        .into_iter()
+                        .map(|registry| RegistryNamedTagsData {
+                            registry: registry.registry,
+                            tags: registry
+                                .tags
+                                .into_iter()
+                                .map(|tag| NamedTagData {
+                                    name: tag.name,
+                                    entries: tag.entries,
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                },
+            );
         }
     }
 
@@ -352,6 +581,88 @@ mod tests {
         assert!(names.contains(&"minecraft:worldgen/biome"));
         // Data-driven but not synchronized: never sent.
         assert!(!names.contains(&"minecraft:worldgen/structure"));
+    }
+
+    /// The tags read from the official server jars equal the committed tables exhaustively:
+    /// every network registry and tag in order, every id in order, every structure tag, and
+    /// the canonical result in 26.3 mode built from the installed 26.3 tags.
+    #[test]
+    fn installed_tags_equal_the_committed_tables() {
+        install();
+        for version in crate::game_version::ALL {
+            let installed = installed_tags(version).expect("tags installed");
+            let committed = network_tags(version);
+            assert_eq!(
+                installed.network.len(),
+                committed.len(),
+                "{version} network registries"
+            );
+            for (have, want) in installed.network.iter().zip(committed) {
+                assert_eq!(have.registry, want.registry, "{version}");
+                assert_eq!(
+                    have.tags.len(),
+                    want.tags.len(),
+                    "{version} {} tags",
+                    want.registry
+                );
+                for (have_tag, want_tag) in have.tags.iter().zip(want.tags) {
+                    assert_eq!(have_tag.name, want_tag.name, "{version} {}", want.registry);
+                    assert_eq!(
+                        have_tag.ids, want_tag.ids,
+                        "{version} {} #{}",
+                        want.registry, want_tag.name
+                    );
+                }
+            }
+            let committed_structure = structure_tags(version);
+            assert_eq!(
+                installed.structure.len(),
+                committed_structure.len(),
+                "{version} structure tags"
+            );
+            for (have, want) in installed.structure.iter().zip(committed_structure) {
+                assert_eq!(have.name, want.name, "{version}");
+                assert_eq!(have.ids, want.ids, "{version} #{}", want.name);
+            }
+            let other: Vec<&str> = installed.other.iter().map(|r| r.registry).collect();
+            assert_eq!(
+                other,
+                [
+                    "minecraft:villager_trade",
+                    "minecraft:worldgen/feature",
+                    "minecraft:worldgen/flat_level_generator_preset",
+                    "minecraft:worldgen/world_preset",
+                ],
+                "{version} other registries"
+            );
+            let counts: Vec<usize> = installed.other.iter().map(|r| r.tags.len()).collect();
+            assert_eq!(counts, [73, 1, 1, 2], "{version} other tag counts");
+        }
+        // In 26.3 mode the canonical tags translated from the installed 26.3 tables are the
+        // ones `canonical_network_tags` gives.
+        let version = crate::GameVersion::V26_3;
+        let installed = installed_tags(version).unwrap();
+        let canonical = crate::translation::canonical_version();
+        let actual = canonical_network_tags(version);
+        assert_eq!(actual.len(), installed.network.len());
+        for (registry, want) in installed.network.iter().zip(actual) {
+            assert_eq!(registry.registry, want.registry);
+            assert_eq!(registry.tags.len(), want.tags.len());
+            for (tag, want) in registry.tags.iter().zip(want.tags) {
+                assert_eq!(tag.name, want.name);
+                let expected: Vec<u32> = tag
+                    .ids
+                    .iter()
+                    .filter_map(|&id| {
+                        let id = i32::try_from(id).ok()?;
+                        let mapped =
+                            crate::translation::map_id(registry.registry, id, version, canonical)?;
+                        u32::try_from(mapped).ok()
+                    })
+                    .collect();
+                assert_eq!(expected.as_slice(), want.ids, "#{}", want.name);
+            }
+        }
     }
 
     #[test]

@@ -698,6 +698,7 @@ fn install_registries(
 ) -> Result<()> {
     let loaded = assets.registry_data()?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
+    plank_data::tags::install_tags(version, loaded.tags);
     plank_data::providers::install_context_providers(
         version,
         loaded.providers.int_providers,
