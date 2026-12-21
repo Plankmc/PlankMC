@@ -939,14 +939,16 @@ impl ServerState {
         let name = player.name().to_owned();
         let living = player.living();
         let ceil = |value: f32| value.ceil() as i32;
+        // `getArmorValue` is `Mth.floor` of the attribute, and `doTick` scores
+        // `Mth.ceil` of that int: a fractional armor attribute rounds down.
         let armor = living
             .attributes
-            .value(plank_game::attribute::definitions::names::ARMOR) as f32;
+            .value(plank_game::attribute::definitions::names::ARMOR);
         let values = [
             ("health", ceil(living.health + living.absorption)),
             ("food", living.food.food_level),
             ("air", living.air),
-            ("armor", ceil(armor)),
+            ("armor", armor.floor() as i32),
             ("xp", living.experience.total),
             ("level", living.experience.level),
         ];
