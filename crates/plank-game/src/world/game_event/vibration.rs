@@ -1046,6 +1046,7 @@ mod tests {
 
     #[test]
     fn acceptance_follows_tags_and_flags() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let user = TestUser::new(PositionSource::Block(BlockPos::new(0, 0, 0)));
         assert!(user.is_valid_vibration(GameEvent::STEP, &GameEventContext::default()));
         assert!(!user.is_valid_vibration(GameEvent::SHRIEK, &GameEventContext::default()));

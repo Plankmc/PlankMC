@@ -837,6 +837,7 @@ mod tests {
 
     #[test]
     fn pathfindable_modes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let slab = state("oak_slab[type=bottom,waterlogged=true]");
         assert!(!is_pathfindable(slab, PathMode::Land));
         assert!(is_pathfindable(slab, PathMode::Water));
@@ -853,6 +854,7 @@ mod tests {
 
     #[test]
     fn raw_types() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(raw_type_of_state(state("air")), PathType::Open);
         assert_eq!(raw_type_of_state(state("stone")), PathType::Blocked);
         assert_eq!(raw_type_of_state(state("water")), PathType::Water);
@@ -914,6 +916,7 @@ mod tests {
     #[test]
     fn v26_4_path_types_come_from_the_pathfinding_tags() {
         use plank_data::GameVersion;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         plank_data::game_data::with_version(GameVersion::V26_4, || {
             for (text, expected) in [

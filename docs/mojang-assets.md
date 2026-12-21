@@ -15,9 +15,11 @@ Two things the server needs are Mojang's:
   `data/minecraft/context_float_provider/**/*.json`,
   `data/minecraft/enchantment_provider/**/*.json`, plus the `data/minecraft/predicate/`
   entries the context providers name by id), which compute fuel times, compost chances and
-  brewing fuel and enchant mob spawn equipment and raid weapons.
+  brewing fuel and enchant mob spawn equipment and raid weapons;
+- the resolved tags (`data/minecraft/tags/**/*.json`), expanded and turned into the
+  network ids the server sends in its Update Tags packet.
 
-Everything else Plank reads from the game is a fact (block states, packets, tags, loot tables,
+Everything else Plank reads from the game is a fact (block states, packets, loot tables,
 recipes, world generation JSON) and stays committed under `data/<version>/`.
 
 ## Runtime
@@ -49,8 +51,8 @@ EULA in order to run the server. Go to eula.txt for more info." until the file s
 same (the property is read from the environment), and its check runs **before** the download:
 a start whose EULA is not accepted makes no network call and writes no jar.
 
-`plank_data::lang::install`, `plank_data::worldgen::install_structure_templates` and the
-registry installers receive the data; all are idempotent. The dense template JSON is the same
+`plank_data::lang::install`, `plank_data::worldgen::install_structure_templates`, the
+registry installers and `plank_data::tags::install_tags` receive the data; all are idempotent. The dense template JSON is the same
 format as before, so world generation behaviour is unchanged. A server running the older
 release also reads the canonical release's jar at startup, because the engine runs on the
 canonical tables while serving the older one.
@@ -94,6 +96,11 @@ crates/plank-data/src/generated/context_providers_26_3.rs
 crates/plank-data/src/generated/context_providers_26_4.rs
 crates/plank-data/src/generated/enchantment_providers_26_3.rs
 crates/plank-data/src/generated/enchantment_providers_26_4.rs
+data/26.3/tags.json
+data/26.4/tags.json
+crates/plank-data/src/generated/tags.rs
+crates/plank-data/src/generated/tags_26_3.rs
+crates/plank-data/src/generated/tags_26_4.rs
 ```
 
 `crates/plank-data/src/generated/worldgen.rs` and its per-version successors

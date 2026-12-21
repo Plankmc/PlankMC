@@ -193,6 +193,7 @@ fn m11d_ha_food_values_and_temper() {
 
 #[test]
 fn m11d_ha_food_tag_is_the_horse_food_tag() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     assert!(abstract_horse::is_food(item("minecraft:wheat")));
     assert!(abstract_horse::is_food(item("minecraft:golden_apple")));
     assert!(!abstract_horse::is_food(item("minecraft:stone")));

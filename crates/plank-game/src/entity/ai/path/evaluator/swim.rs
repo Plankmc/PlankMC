@@ -702,6 +702,7 @@ mod tests {
 
     #[test]
     fn swim_cell_classifies_water_air_and_solid() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let water = st("water");
         let stone = st("stone");
         let air = st("air");

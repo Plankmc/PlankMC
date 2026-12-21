@@ -213,28 +213,91 @@ pub fn other_tag(
         .map(|index| &tags[index])
 }
 
-#[rustfmt::skip]
-#[path = "generated/tags.rs"]
-mod generated;
+/// The installed tags of `version`, failing loudly when they have not been installed yet.
+fn required_tags(version: crate::GameVersion) -> &'static InstalledTags {
+    installed_tags(version).unwrap_or_else(|| {
+        crate::registry::panic_not_installed(&format!("the tags of {}", version.name()))
+    })
+}
 
-#[rustfmt::skip]
-#[path = "generated/tags_26_3.rs"]
-mod tags_26_3;
+/// The canonical network tags, read from the official server jar at startup and installed
+/// with [`install_tags`]. Dereferences to the installed tables, so the name keeps serving
+/// the canonical list as before; reading it before the install panics (see
+/// [`network_tags`]).
+#[derive(Debug, Clone, Copy)]
+pub struct NetworkTags;
 
-#[rustfmt::skip]
-#[path = "generated/tags_26_4.rs"]
-mod tags_26_4;
+impl std::ops::Deref for NetworkTags {
+    type Target = [RegistryTags];
 
-pub use generated::NETWORK_TAGS;
-pub use generated::STRUCTURE_TAGS;
+    fn deref(&self) -> &Self::Target {
+        network_tags(crate::translation::canonical_version())
+    }
+}
+
+impl IntoIterator for NetworkTags {
+    type Item = &'static RegistryTags;
+    type IntoIter = std::slice::Iter<'static, RegistryTags>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        network_tags(crate::translation::canonical_version()).iter()
+    }
+}
+
+impl IntoIterator for &NetworkTags {
+    type Item = &'static RegistryTags;
+    type IntoIter = std::slice::Iter<'static, RegistryTags>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        network_tags(crate::translation::canonical_version()).iter()
+    }
+}
+
+/// The canonical network tags (see [`NetworkTags`]).
+pub static NETWORK_TAGS: NetworkTags = NetworkTags;
+
+/// The canonical structure tags, read from the official server jar at startup and installed
+/// with [`install_tags`]. Dereferences to the installed tables; reading it before the
+/// install panics (see [`structure_tags`]).
+#[derive(Debug, Clone, Copy)]
+pub struct StructureTags;
+
+impl std::ops::Deref for StructureTags {
+    type Target = [Tag];
+
+    fn deref(&self) -> &Self::Target {
+        structure_tags(crate::translation::canonical_version())
+    }
+}
+
+impl IntoIterator for StructureTags {
+    type Item = &'static Tag;
+    type IntoIter = std::slice::Iter<'static, Tag>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        structure_tags(crate::translation::canonical_version()).iter()
+    }
+}
+
+impl IntoIterator for &StructureTags {
+    type Item = &'static Tag;
+    type IntoIter = std::slice::Iter<'static, Tag>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        structure_tags(crate::translation::canonical_version()).iter()
+    }
+}
+
+/// The canonical structure tags (see [`StructureTags`]).
+pub static STRUCTURE_TAGS: StructureTags = StructureTags;
 
 /// The structure tags of `version` (not sent to clients), e.g. `minecraft:on_treasure_maps`:
 /// the exploration-map destinations.
+///
+/// # Panics
+/// Panics when `version`'s tag data has not been installed yet.
 pub fn structure_tags(version: crate::GameVersion) -> &'static [Tag] {
-    match version {
-        crate::GameVersion::V26_3 => tags_26_3::STRUCTURE_TAGS,
-        crate::GameVersion::V26_4 => tags_26_4::STRUCTURE_TAGS,
-    }
+    required_tags(version).structure
 }
 
 /// Looks up a structure tag in `version`'s structure tags.
@@ -245,11 +308,11 @@ pub fn structure_tag(version: crate::GameVersion, tag: &str) -> Option<&'static 
 }
 
 /// The tags of `version`, with ids in that version's registry space.
+///
+/// # Panics
+/// Panics when `version`'s tag data has not been installed yet.
 pub fn network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
-    match version {
-        crate::GameVersion::V26_3 => tags_26_3::NETWORK_TAGS,
-        crate::GameVersion::V26_4 => tags_26_4::NETWORK_TAGS,
-    }
+    required_tags(version).network
 }
 
 /// Whether the canonical tag tables of `version` can be built correctly now: the canonical
@@ -271,7 +334,7 @@ pub fn canonical_network_tags(version: crate::GameVersion) -> &'static [Registry
         [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
     let canonical = crate::translation::canonical_version();
     if version == canonical {
-        return NETWORK_TAGS;
+        return &NETWORK_TAGS;
     }
     if !canonical_ready(version) {
         crate::registry::panic_not_installed(&format!(
@@ -576,6 +639,7 @@ mod tests {
 
     #[test]
     fn sends_tags_for_static_and_synced_registries() {
+        install();
         let names: Vec<&str> = NETWORK_TAGS.iter().map(|r| r.registry).collect();
         assert!(names.contains(&"minecraft:block"));
         assert!(names.contains(&"minecraft:worldgen/biome"));
@@ -583,90 +647,155 @@ mod tests {
         assert!(!names.contains(&"minecraft:worldgen/structure"));
     }
 
-    /// The tags read from the official server jars equal the committed tables exhaustively:
-    /// every network registry and tag in order, every id in order, every structure tag, and
-    /// the canonical result in 26.3 mode built from the installed 26.3 tags.
+    /// The installed tags come from the official server jars: the network registries and
+    /// their tag counts in order, tags in order inside each registry, the remaining
+    /// registries' resolved tags by entry name, and the canonical table in 26.3 mode.
+    /// (The loader's own unit tests cover the required-entry and cycle cases, which no
+    /// shipped tag file exercises.)
     #[test]
-    fn installed_tags_equal_the_committed_tables() {
+    fn installed_tags_come_from_the_jar() {
         install();
         for version in crate::game_version::ALL {
-            let installed = installed_tags(version).expect("tags installed");
-            let committed = network_tags(version);
-            assert_eq!(
-                installed.network.len(),
-                committed.len(),
-                "{version} network registries"
-            );
-            for (have, want) in installed.network.iter().zip(committed) {
-                assert_eq!(have.registry, want.registry, "{version}");
-                assert_eq!(
-                    have.tags.len(),
-                    want.tags.len(),
-                    "{version} {} tags",
-                    want.registry
-                );
-                for (have_tag, want_tag) in have.tags.iter().zip(want.tags) {
-                    assert_eq!(have_tag.name, want_tag.name, "{version} {}", want.registry);
-                    assert_eq!(
-                        have_tag.ids, want_tag.ids,
-                        "{version} {} #{}",
-                        want.registry, want_tag.name
-                    );
-                }
-            }
-            let committed_structure = structure_tags(version);
-            assert_eq!(
-                installed.structure.len(),
-                committed_structure.len(),
-                "{version} structure tags"
-            );
-            for (have, want) in installed.structure.iter().zip(committed_structure) {
-                assert_eq!(have.name, want.name, "{version}");
-                assert_eq!(have.ids, want.ids, "{version} #{}", want.name);
-            }
-            let other: Vec<&str> = installed.other.iter().map(|r| r.registry).collect();
-            assert_eq!(
-                other,
-                [
-                    "minecraft:villager_trade",
-                    "minecraft:worldgen/feature",
-                    "minecraft:worldgen/flat_level_generator_preset",
-                    "minecraft:worldgen/world_preset",
-                ],
-                "{version} other registries"
-            );
-            let counts: Vec<usize> = installed.other.iter().map(|r| r.tags.len()).collect();
-            assert_eq!(counts, [73, 1, 1, 2], "{version} other tag counts");
+            assert_installed_tags(version);
         }
-        // In 26.3 mode the canonical tags translated from the installed 26.3 tables are the
-        // ones `canonical_network_tags` gives.
-        let version = crate::GameVersion::V26_3;
-        let installed = installed_tags(version).unwrap();
-        let canonical = crate::translation::canonical_version();
-        let actual = canonical_network_tags(version);
-        assert_eq!(actual.len(), installed.network.len());
-        for (registry, want) in installed.network.iter().zip(actual) {
-            assert_eq!(registry.registry, want.registry);
-            assert_eq!(registry.tags.len(), want.tags.len());
-            for (tag, want) in registry.tags.iter().zip(want.tags) {
-                assert_eq!(tag.name, want.name);
-                let expected: Vec<u32> = tag
-                    .ids
-                    .iter()
-                    .filter_map(|&id| {
-                        let id = i32::try_from(id).ok()?;
-                        let mapped =
-                            crate::translation::map_id(registry.registry, id, version, canonical)?;
-                        u32::try_from(mapped).ok()
-                    })
-                    .collect();
-                assert_eq!(expected.as_slice(), want.ids, "#{}", want.name);
-            }
+        // In 26.3 mode the canonical biome tags carry canonical ids.
+        let biomes = crate::registry::synced_registry_for(
+            crate::GameVersion::V26_4,
+            "minecraft:worldgen/biome",
+        )
+        .unwrap();
+        let warm_ocean = biomes.id_of("minecraft:warm_ocean").unwrap();
+        let canonical = canonical_network_tags(crate::GameVersion::V26_3);
+        let oceans = canonical
+            .iter()
+            .find(|r| r.registry == "minecraft:worldgen/biome")
+            .and_then(|r| r.tags.iter().find(|t| t.name == "minecraft:is_ocean"))
+            .unwrap();
+        assert!(
+            oceans.contains(warm_ocean),
+            "canonical is_ocean contains warm_ocean"
+        );
+    }
+
+    fn assert_installed_tags(version: crate::GameVersion) {
+        let installed = installed_tags(version).expect("tags installed");
+        let counts: Vec<(&str, usize)> = installed
+            .network
+            .iter()
+            .map(|r| (r.registry, r.tags.len()))
+            .collect();
+        let expected: &[(&str, usize)] = match version {
+            crate::GameVersion::V26_3 => &[
+                ("minecraft:banner_pattern", 11),
+                ("minecraft:block", 300),
+                ("minecraft:damage_type", 36),
+                ("minecraft:dialog", 2),
+                ("minecraft:enchantment", 22),
+                ("minecraft:entity_type", 49),
+                ("minecraft:fluid", 10),
+                ("minecraft:game_event", 5),
+                ("minecraft:instrument", 3),
+                ("minecraft:item", 236),
+                ("minecraft:painting_variant", 1),
+                ("minecraft:point_of_interest_type", 3),
+                ("minecraft:potion", 5),
+                ("minecraft:timeline", 4),
+                ("minecraft:worldgen/biome", 86),
+            ],
+            crate::GameVersion::V26_4 => &[
+                ("minecraft:banner_pattern", 11),
+                ("minecraft:block", 318),
+                ("minecraft:block_sound_set", 1),
+                ("minecraft:damage_type", 38),
+                ("minecraft:dialog", 2),
+                ("minecraft:enchantment", 22),
+                ("minecraft:entity_type", 53),
+                ("minecraft:fluid", 11),
+                ("minecraft:game_event", 5),
+                ("minecraft:instrument", 3),
+                ("minecraft:item", 241),
+                ("minecraft:painting_variant", 1),
+                ("minecraft:point_of_interest_type", 3),
+                ("minecraft:potion", 5),
+                ("minecraft:timeline", 4),
+                ("minecraft:worldgen/biome", 89),
+            ],
+        };
+        assert_eq!(
+            counts, expected,
+            "{version} network registries and tag counts"
+        );
+        assert!(
+            installed
+                .network
+                .windows(2)
+                .all(|w| w[0].registry < w[1].registry),
+            "{version} registries are sorted"
+        );
+        for registry in installed.network {
+            assert!(
+                registry.tags.windows(2).all(|w| w[0].name < w[1].name),
+                "{version} {} tags are sorted",
+                registry.registry
+            );
         }
+        // A tag's ids name its entries in file order (the acacia log family).
+        let blocks = crate::registry::static_registry_for(version, "minecraft:block").unwrap();
+        let tag = registry_tag_for(version, "minecraft:block", "minecraft:acacia_logs").unwrap();
+        let names: Vec<&str> = tag
+            .ids
+            .iter()
+            .map(|&id| blocks.entry(id).unwrap_or_else(|| panic!("block id {id}")))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "minecraft:acacia_log",
+                "minecraft:acacia_wood",
+                "minecraft:stripped_acacia_log",
+                "minecraft:stripped_acacia_wood",
+            ],
+            "{version} acacia_logs order"
+        );
+        assert_other_tags(version);
+    }
+
+    fn assert_other_tags(version: crate::GameVersion) {
+        // The registries that are neither network nor structure tags keep their
+        // resolved tags by entry name (nothing consumes them yet).
+        let installed = installed_tags(version).expect("tags installed");
+        let other: Vec<(&str, usize)> = installed
+            .other
+            .iter()
+            .map(|r| (r.registry, r.tags.len()))
+            .collect();
+        assert_eq!(
+            other,
+            [
+                ("minecraft:villager_trade", 73),
+                ("minecraft:worldgen/feature", 1),
+                ("minecraft:worldgen/flat_level_generator_preset", 1),
+                ("minecraft:worldgen/world_preset", 2),
+            ],
+            "{version} other registries"
+        );
+        let flowers = other_tag(
+            version,
+            "minecraft:worldgen/feature",
+            "minecraft:can_spawn_from_bone_meal",
+        )
+        .unwrap();
+        assert_eq!(flowers.entries.len(), 8, "{version}");
+        assert_eq!(flowers.entries[0], "minecraft:flower_default", "{version}");
+        assert_eq!(
+            flowers.entries[7], "minecraft:flower_pale_garden",
+            "{version}"
+        );
     }
 
     #[test]
     fn tags_are_sorted_for_binary_search() {
+        install();
         for registry in NETWORK_TAGS {
             assert!(
                 registry.tags.windows(2).all(|w| w[0].name < w[1].name),
@@ -687,7 +816,7 @@ mod tests {
                 for &id in tag.ids {
                     assert!(
                         usize::try_from(id).is_ok_and(|id| id < registry.len()),
-                        "{} #{}: id {id} is not an entry of the {} the tags were generated from",
+                        "{} #{}: id {id} is not an entry of the {} the tags were read with",
                         registry_tags.registry,
                         tag.name,
                         registry.len()
@@ -760,6 +889,7 @@ mod tests {
     /// members (the nested `dolphin_located` already resolved).
     #[test]
     fn structure_tags_match_the_official_lists_in_both_versions() {
+        install();
         let expected_names = [
             "minecraft:abandoned_camp",
             "minecraft:cats_spawn_as_black",

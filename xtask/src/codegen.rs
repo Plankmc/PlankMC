@@ -1,10 +1,10 @@
 //! `cargo xtask codegen`: turn `data/<version>/*.json` into committed Rust tables.
 //!
 //! Output (all files start with an `@generated` header and are skipped by rustfmt):
-//! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static registries,
-//!   network tags (their synchronized ids read from the server jar) and the version
-//!   translation of the built-in registries. The synchronized registry data, the dimension
-//!   types and their translations are read from the server jar at startup instead.
+//! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static registries
+//!   and the version translation of the built-in registries. The synchronized registry
+//!   data, the dimension types, their translations and the resolved tags are read from
+//!   the server jar at startup instead.
 //! * `crates/plank-data/src/generated/{block_physics,shapes,light,items,sound_types}.rs`: the
 //!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
 //! * `crates/plank-data/src/generated/{attributes,entity_types,entity_data,mob_data,mob_effects,potions}.rs`:
@@ -74,7 +74,6 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
 
     let version = read(data, "version.json")?;
     let static_registries = read(data, "registries.json")?;
-    let tags = read(data, "tags.json")?;
 
     let mut files = vec![
         (data_out.join("version.rs"), gen_version(&version)?),
@@ -85,10 +84,6 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         (
             data_out.join("registries.rs"),
             gen_static_registries(&static_registries, TARGET_VERSION)?,
-        ),
-        (
-            data_out.join("tags.rs"),
-            gen_tags(&tags, &static_registries, data, TARGET_VERSION)?,
         ),
         (
             protocol_out.join("packet_ids.rs"),
@@ -138,10 +133,6 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
         (
             data_out.join(format!("registries_{tag}.rs")),
             gen_static_registries(&registries, version)?,
-        ),
-        (
-            data_out.join(format!("tags_{tag}.rs")),
-            gen_tags(&read(&data, "tags.json")?, &registries, &data, version)?,
         ),
         (
             data_out.join(format!("worldgen_{tag}.rs")),
@@ -375,127 +366,6 @@ fn gen_static_registries(registries: &Value, version: &str) -> Result<String> {
         );
     }
     out.push_str("];\n");
-    Ok(out)
-}
-
-/// The synchronized registries' entry lists of `version`, read from its official server jar
-/// through the same loader the server uses at startup, so the generated tag ids follow the
-/// network order the running server assigns. Downloads the jar into the test cache on first
-/// use, like the tests.
-fn synced_lists(version: &str) -> Result<Vec<(String, Vec<String>)>> {
-    let release = plank_mojang::game_version(version)
-        .with_context(|| format!("{version} is not a supported release"))?;
-    let loaded = plank_mojang::testing::assets_for(release)?.registry_data()?;
-    Ok(loaded
-        .synced
-        .into_iter()
-        .map(|(name, entries)| (name, entries.into_iter().map(|(id, _)| id).collect()))
-        .collect())
-}
-
-/// Tags sent in Update Tags: every synchronized registry plus every static registry, keeping
-/// only registries that have at least one tag. Entry names are resolved to network ids (the
-/// synchronized registries' ids from the server jar, the structure registry's from the
-/// committed world generation tables).
-fn gen_tags(tags: &Value, static_registries: &Value, data: &Path, version: &str) -> Result<String> {
-    let mut out = header_for(version, "tags.json");
-    out.push_str("use crate::tags::{RegistryTags, Tag};\n\n");
-
-    let synced = synced_lists(version)?;
-    let mut ids: IndexMap<&str, IndexMap<&str, usize>> = IndexMap::new();
-    for (name, registry) in static_registries.as_object().context("registries root")? {
-        let map = entries_of(&registry["entries"])?
-            .into_iter()
-            .enumerate()
-            .map(|(i, e)| (e, i))
-            .collect();
-        ids.insert(name, map);
-    }
-    for (name, entries) in &synced {
-        let map = entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.as_str(), i))
-            .collect();
-        ids.insert(name, map);
-    }
-
-    let _ = writeln!(
-        out,
-        "/// Tags sent to clients, per registry. Ids are network ids."
-    );
-    let _ = writeln!(out, "pub static NETWORK_TAGS: &[RegistryTags] = &[");
-    for (registry, registry_tags) in tags.as_object().context("tags root")? {
-        let Some(entry_ids) = ids.get(registry.as_str()) else {
-            continue; // data-driven but not synchronized: not sent
-        };
-        let _ = writeln!(
-            out,
-            "    RegistryTags {{ registry: {}, tags: &[",
-            lit(registry)
-        );
-        for (tag, entries) in registry_tags.as_object().context("registry tags")? {
-            let resolved = entries_of(entries)?
-                .into_iter()
-                .map(|e| {
-                    entry_ids
-                        .get(e)
-                        .map(ToString::to_string)
-                        .with_context(|| format!("{registry} tag {tag}: unknown entry {e}"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let _ = writeln!(
-                out,
-                "        Tag {{ name: {}, ids: &[{}] }},",
-                lit(tag),
-                resolved.join(", ")
-            );
-        }
-        out.push_str("    ] },\n");
-    }
-    out.push_str("];\n");
-    // Structure tags are not sent to clients, but the exploration-map functions resolve
-    // their destinations through them. The structure ids are the positions in the committed
-    // world generation structure table's registry order (vanilla identifier order).
-    if let Some(structure_tags) = tags.get("minecraft:worldgen/structure") {
-        let structures = read(&data.join("worldgen"), "structure.json")?;
-        let mut structure_names: Vec<&str> = structures
-            .as_object()
-            .context("structure.json root")?
-            .keys()
-            .map(String::as_str)
-            .collect();
-        structure_names.sort_by(|a, b| {
-            crate::extract::vanilla_identifier_order(&format!("{a}.json"), &format!("{b}.json"))
-        });
-        let structure_ids: IndexMap<&str, usize> = structure_names
-            .into_iter()
-            .enumerate()
-            .map(|(index, entry)| (entry, index))
-            .collect();
-        out.push_str(
-            "\n/// Structure tags (not sent to clients): the exploration-map destinations.\n",
-        );
-        out.push_str("pub static STRUCTURE_TAGS: &[Tag] = &[\n");
-        for (tag, entries) in structure_tags.as_object().context("structure tags")? {
-            let resolved = entries_of(entries)?
-                .into_iter()
-                .map(|entry| {
-                    structure_ids
-                        .get(entry)
-                        .map(ToString::to_string)
-                        .with_context(|| format!("structure tag {tag}: unknown entry {entry}"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let _ = writeln!(
-                out,
-                "    Tag {{ name: {}, ids: &[{}] }},",
-                lit(tag),
-                resolved.join(", ")
-            );
-        }
-        out.push_str("];\n");
-    }
     Ok(out)
 }
 

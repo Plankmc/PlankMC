@@ -186,6 +186,7 @@ fn join_packets_follow_spike_s7() {
 
 #[test]
 fn update_recipes_matches_paper() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut encoded: &[u8] = super::update_recipes_packet();
     assert_eq!(VarInt::decode(&mut encoded).unwrap().0, cb::UPDATE_RECIPES);
     let ours = UpdateRecipes::decode(&mut encoded).unwrap();

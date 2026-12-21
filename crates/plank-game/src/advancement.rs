@@ -3150,6 +3150,7 @@ mod tests {
         reason = "one table of predicate forms in two versions"
     )]
     fn fluid_predicates_match_the_fluid_state() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let state = |name: &str, props: &[(&str, &str)]| {
             plank_data::blocks::block(name)
                 .unwrap()

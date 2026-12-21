@@ -394,6 +394,7 @@ fn oozing_respects_entity_cramming() {
 /// the `archetype(speed, bounce, friction, drag)` ones.
 #[test]
 fn archetypes_are_selected_by_item_tags() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for archetype in &ARCHETYPES {
         if archetype.name == "cold" {
             // 26.4 only: its tag exists in the 26.4 table, not in 26.3's.
@@ -1092,6 +1093,7 @@ fn sulfur_experience() {
 /// The look control's yaw rule and the tempt goal's items.
 #[test]
 fn small_rules() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     assert_eq!(wrap_degrees_90(100.0), 10.0);
     assert_eq!(wrap_degrees_90(50.0), -40.0);
     assert_eq!(wrap_degrees_90(-50.0), 40.0);
