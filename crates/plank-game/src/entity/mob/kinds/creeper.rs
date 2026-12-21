@@ -334,6 +334,7 @@ pub fn explode(cx: &mut MobCtx<'_>) -> bool {
         damage: ExplosionDamage::DEFAULT,
         particles: ExplosionVisuals::DEFAULT,
         sets_impulse: false,
+        indirect_source: None,
     };
     explosion::explode(cx.world, params);
     spawn_lingering_cloud(cx);

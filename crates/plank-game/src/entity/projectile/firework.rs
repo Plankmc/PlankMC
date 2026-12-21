@@ -70,6 +70,7 @@ use crate::living::damage::DamageSource;
 use crate::util::java_random::JavaRandom;
 use crate::util::uuid::insecure_uuid;
 use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 use crate::world::{BlockWorld, Direction};
 
 /// The entity event of a rocket's explosion (`FIREWORKS_EXPLODE`).
@@ -427,12 +428,13 @@ fn play_launch_sound(world: &mut dyn BlockWorld, pos: Vec3) {
     }
 }
 
-/// `FireworkRocketEntity.explode` of rocket `id`: entity event 17, the explosion damage, then
-/// the discard; see the module documentation.
+/// `FireworkRocketEntity.explode` of rocket `id`: entity event 17, the `EXPLODE` game event at
+/// the rocket (its owner the context), the explosion damage, then the discard; see the module
+/// documentation.
 pub fn explode(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
-    if rocket(world.as_dyn(), id).is_none() {
+    let Some(pos) = rocket(world.as_dyn(), id).map(|(base, _)| base.pos) else {
         return;
-    }
+    };
     world
         .context()
         .events
@@ -441,6 +443,9 @@ pub fn explode(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
             id,
             event: EXPLODE_EVENT,
         });
+    let context = owner(world.as_dyn(), &*players, id)
+        .map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(GameEvent::EXPLODE, pos, &context);
     deal_explosion_damage(world, players, id);
     remove_entity(world, id, RemovalReason::Discarded);
 }

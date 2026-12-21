@@ -117,7 +117,7 @@ impl Harness {
             } => {
                 let entities = plank_ports::EntityLoadResult::Missing;
                 self.chunks
-                    .on_loaded_with_records(key.pos, result, entities, poi, self.now);
+                    .on_loaded_with_records(key.pos, result, entities, poi, self.now, true);
             }
             IoCompletion::ChunkSaveFailed {
                 key,

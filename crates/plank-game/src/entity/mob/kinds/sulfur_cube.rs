@@ -938,6 +938,7 @@ fn explode(cx: &mut MobCtx<'_>, explosion: ExplosionData) -> bool {
             damage: ExplosionDamage::DEFAULT,
             particles: ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: None,
         };
         let mut source = explosion::damage_source(cx.world.as_dyn(), &params);
         source.position = Some(feet);

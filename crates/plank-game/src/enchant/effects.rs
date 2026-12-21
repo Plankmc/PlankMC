@@ -860,6 +860,7 @@ impl ExplodeEffect {
             },
             particles: self.visuals,
             sets_impulse: false,
+            indirect_source: None,
         }
     }
 }

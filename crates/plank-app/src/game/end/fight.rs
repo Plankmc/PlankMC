@@ -771,6 +771,7 @@ impl ServerState {
                     damage: ExplosionDamage::DEFAULT,
                     particles: ExplosionVisuals::DEFAULT,
                     sets_impulse: false,
+                    indirect_source: None,
                 },
             );
         }
@@ -812,6 +813,7 @@ impl ServerState {
                 damage: ExplosionDamage::DEFAULT,
                 particles: ExplosionVisuals::DEFAULT,
                 sets_impulse: false,
+                indirect_source: None,
             },
         );
         plank_game::entity::remove_entity(&mut world, id, RemovalReason::Discarded);

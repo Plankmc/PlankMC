@@ -1223,10 +1223,16 @@ impl ServerState {
                 entities,
                 poi,
             } => {
+                let mob_griefing = self.block_changes.context.rules.mob_griefing;
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world
-                        .chunks
-                        .on_loaded_with_records(key.pos, result, entities, poi, now_tick);
+                    world.chunks.on_loaded_with_records(
+                        key.pos,
+                        result,
+                        entities,
+                        poi,
+                        now_tick,
+                        mob_griefing,
+                    );
                 }
             }
             IoCompletion::ChunkGenerated {

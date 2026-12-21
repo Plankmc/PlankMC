@@ -562,6 +562,7 @@ pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, bod
                     damage: crate::world::explosion::ExplosionDamage::WIND,
                     particles: crate::world::explosion::ExplosionVisuals::BREEZE,
                     sets_impulse: false,
+                    indirect_source: None,
                 },
             );
         }
@@ -694,12 +695,13 @@ pub(super) fn sound_on_added(ctx: &mut dyn LivingCtx, effect: u32) {
 mod wind_charged_tests {
     use std::sync::OnceLock;
 
-    use plank_items::ItemStack;
     use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ItemId, ItemStack};
     use plank_types::{BlockPos, Vec3};
 
     use super::{Body, on_mob_removed};
     use crate::entity::events::EntityEvent;
+    use crate::entity::item::SpawnSpec;
     use crate::living::effects::{MobEffectInstance, effect_id};
     use crate::living::{Abilities, LivingCtx, LivingEvents};
     use crate::world::explosion::{ExplosionDamage, ExplosionVisuals};
@@ -795,5 +797,50 @@ mod wind_charged_tests {
             plank_data::blocks::default_state("minecraft:candle").unwrap()
         );
         assert_eq!(ExplosionDamage::WIND.knockback_multiplier, 1.0);
+    }
+
+    /// `ServerExplosion.shouldAffectBlocklikeEntities`: the body is not a wind charge, so
+    /// with `mob_griefing` on its burst pushes a dropped item; with the rule off it does not.
+    #[test]
+    fn wind_charged_death_burst_moves_items() {
+        fn burst(mob_griefing: bool) -> Vec3 {
+            let mut ctx = Ctx {
+                world: MemoryWorld::new(),
+                events: LivingEvents::new(),
+            };
+            ctx.world.context().rules.mob_griefing = mob_griefing;
+            let stack = ItemStack::of(ItemId::from_name("minecraft:dirt").unwrap(), 1);
+            let spec = |pos: [f64; 3]| SpawnSpec {
+                pos,
+                motion: [0.0; 3],
+                pickup_delay: 10,
+                thrower: None,
+            };
+            // The body's id is 1: a far entity made first keeps the item's id different
+            // from the source's.
+            crate::entity::item::spawn(&mut ctx.world, stack.clone(), &spec([1000.0; 3])).unwrap();
+            let item =
+                crate::entity::item::spawn(&mut ctx.world, stack, &spec([2.0, 0.0, 0.5])).unwrap();
+            let effect = MobEffectInstance::new(effect_id("minecraft:wind_charged"), 100, 0);
+            on_mob_removed(
+                &mut ctx,
+                &effect,
+                Body {
+                    feet: Vec3::new(0.5, 0.0, 0.5),
+                    height: 1.8,
+                    player: true,
+                },
+            );
+            ctx.world
+                .context_ref()
+                .entities
+                .get(item)
+                .unwrap()
+                .base
+                .motion
+        }
+        let pushed = burst(true);
+        assert!(pushed.distance_squared(Vec3::ZERO) > 0.0, "{pushed:?}");
+        assert_eq!(burst(false), Vec3::ZERO);
     }
 }

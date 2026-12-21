@@ -555,6 +555,7 @@ impl ChunkManager {
             EntityLoadResult::Missing,
             PoiLoadResult::Missing,
             now,
+            true,
         );
     }
 
@@ -573,6 +574,7 @@ impl ChunkManager {
         entities: EntityLoadResult,
         poi: PoiLoadResult,
         now: u64,
+        mob_griefing: bool,
     ) {
         // A blocking ensured read already handled this load: its result is stale now.
         if self.consumed_loads.remove(&pos) {
@@ -754,7 +756,7 @@ impl ChunkManager {
                 None,
             ),
         };
-        holder.entities = Some(EntitySlot::from_load(entities));
+        holder.entities = Some(EntitySlot::from_load(entities, mob_griefing));
         if let Some(slot) = holder.entities.as_mut() {
             slot.adopt_generated(generated);
         }

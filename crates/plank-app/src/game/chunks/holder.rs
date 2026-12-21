@@ -184,7 +184,7 @@ impl EntitySlot {
     /// The slot of a completed load: every compound the entity codecs decode into a record of
     /// the store (items whose `Item` decodes, M7, and the other simulated kinds, M10 D9);
     /// everything else stays opaque, in disk order (D19, D27).
-    pub fn from_load(result: EntityLoadResult) -> Self {
+    pub fn from_load(result: EntityLoadResult, mob_griefing: bool) -> Self {
         let writable = result.is_writable();
         let (entities, raw) = match result {
             EntityLoadResult::Loaded(stored) => (stored.entities, Some(stored.raw)),
@@ -195,7 +195,15 @@ impl EntitySlot {
         let mut pending_records = Vec::new();
         for entity in entities {
             match nbt::decode(&entity) {
-                Decoded::Record(record) => pending_records.push(*record),
+                Decoded::Record(mut record) => {
+                    // Paper's constructor of a loaded fireball: a large one reads
+                    // mob_griefing, a small one keeps the abstract default true.
+                    if let plank_game::entity::EntityKind::Projectile(projectile) = &mut record.kind
+                    {
+                        projectile.on_constructed(mob_griefing);
+                    }
+                    pending_records.push(*record);
+                }
                 Decoded::Opaque(stored) => opaque.push(stored),
             }
         }

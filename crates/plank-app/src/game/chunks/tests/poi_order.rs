@@ -86,7 +86,7 @@ fn deliver(h: &mut Harness, completion: IoCompletion) {
     {
         let entities = plank_ports::EntityLoadResult::Missing;
         h.chunks
-            .on_loaded_with_records(key.pos, result, entities, poi, h.now);
+            .on_loaded_with_records(key.pos, result, entities, poi, h.now, true);
     }
 }
 

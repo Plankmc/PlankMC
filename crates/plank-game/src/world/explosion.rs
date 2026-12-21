@@ -133,6 +133,10 @@ pub struct ExplosionParams {
     pub interaction: BlockInteraction,
     /// The exploding entity (excluded from the victims), if any.
     pub source: Option<EntityRef>,
+    /// The indirect source when the caller resolved it (a projectile's living owner):
+    /// [`indirect_source`] answers it before the source entity's own rules. `None` when the
+    /// caller knows none.
+    pub indirect_source: Option<EntityRef>,
     /// The damage source (`None`: `explosion` from the source entity, or a block explosion).
     pub damage_source: Option<DamageSource>,
     /// The damage calculator's settings (M10b B28).
@@ -160,6 +164,7 @@ impl ExplosionParams {
             damage: ExplosionDamage::WIND_CHARGE,
             particles: ExplosionVisuals::WIND,
             sets_impulse: true,
+            indirect_source: None,
         }
     }
 
@@ -177,6 +182,7 @@ impl ExplosionParams {
             damage: ExplosionDamage::WIND,
             particles: ExplosionVisuals::BREEZE,
             sets_impulse: false,
+            indirect_source: None,
         }
     }
 }
@@ -452,13 +458,19 @@ pub const fn mob_interaction(rules: &Rules) -> BlockInteraction {
     }
 }
 
-/// `Explosion.getIndirectSourceEntity`: a TNT's owner, a player itself, otherwise nobody (no
-/// living records or projectiles in M10).
+/// `Explosion.getIndirectSourceEntity`: the caller's resolved owner (a projectile's living
+/// owner), else a TNT's owner, a living source itself (a mob's or a player's), otherwise
+/// nobody.
 pub fn indirect_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> Option<EntityRef> {
+    if let Some(source) = explosion.indirect_source {
+        return Some(source);
+    }
     match explosion.source? {
         player @ EntityRef::Player(_) => Some(player),
         EntityRef::Stored(id) => match &world.context_ref().entities.get(id)?.kind {
             EntityKind::PrimedTnt(tnt) => tnt.owner_ref,
+            // `case LivingEntity livingEntity -> livingEntity`.
+            EntityKind::Mob(_) => Some(EntityRef::Stored(id)),
             _ => None,
         },
     }
@@ -675,15 +687,45 @@ fn headless_piston_base(
 // Entities
 // =============================================================================================
 
+/// What an explosion's source is, as the wind rules see it: `EntityTypes.WIND_CHARGE` or
+/// `EntityTypes.BREEZE_WIND_CHARGE` (`canTriggerBlocks` tests the breeze one,
+/// `shouldAffectBlocklikeEntities` both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindSource {
+    /// No wind charge (any other entity, or none).
+    Other,
+    /// A thrown or summoned wind charge.
+    WindCharge,
+    /// A breeze's wind charge.
+    BreezeWindCharge,
+}
+
+/// The [`WindSource`] of an explosion's source entity.
+pub fn wind_source(world: &dyn BlockWorld, source: Option<EntityRef>) -> WindSource {
+    let Some(EntityRef::Stored(id)) = source else {
+        return WindSource::Other;
+    };
+    match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Projectile(projectile)) => match &projectile.kind {
+            ProjectileKind::WindCharge(charge) if charge.breeze => WindSource::BreezeWindCharge,
+            ProjectileKind::WindCharge(_) => WindSource::WindCharge,
+            _ => WindSource::Other,
+        },
+        _ => WindSource::Other,
+    }
+}
+
 /// `ServerExplosion.shouldAffectBlocklikeEntities`: with `mob_griefing`, every explosion but a
-/// wind charge's (the TRIGGER interaction); without, only the destroying interactions.
-pub fn affects_blocklike_entities(rules: &Rules, interaction: BlockInteraction) -> bool {
-    let not_wind = interaction != BlockInteraction::TriggerBlock;
+/// wind charge's; without, only the destroying interactions. Both wind charge kinds count as
+/// wind; any other source (a living body's Wind Charged burst, TNT, a fireball) does not.
+pub fn affects_blocklike_entities(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
+    let rules = &world.context_ref().rules;
+    let not_wind = wind_source(world, params.source) == WindSource::Other;
     if rules.mob_griefing {
         not_wind
     } else {
         matches!(
-            interaction,
+            params.interaction,
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
         ) && not_wind
     }
@@ -740,7 +782,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         f64::from(floor(c.y + reach + 1.0)),
         f64::from(floor(c.z + reach + 1.0)),
     ];
-    let blocklike = affects_blocklike_entities(&world.context_ref().rules, params.interaction);
+    let blocklike = affects_blocklike_entities(world.as_dyn(), params);
     let entities = &world.context_ref().entities;
     let source = params.source.map(EntityRef::id);
     let mut out = Vec::new();
@@ -1106,6 +1148,12 @@ pub(crate) fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSo
     // its parent with the part's rule.
     if world.context_ref().entities.is_part(id) {
         crate::entity::mob::living::hurt_stored(world, id, source, amount);
+        return;
+    }
+    // A shulker bullet's own hurtServer destroys it (with its hurt sound) whatever the source:
+    // the generic projectile branch below would only mark its velocity for a sync.
+    if crate::entity::projectile::shulker_bullet::is_bullet(world.as_dyn(), id) {
+        crate::entity::projectile::shulker_bullet::hurt_server(world, id);
         return;
     }
     let Some(entity) = world.context().entities.get_mut(id) else {

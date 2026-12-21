@@ -805,6 +805,7 @@ mod tests {
             damage: ExplosionDamage::DEFAULT,
             particles: ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: None,
         };
         explode(&mut world, params);
         let amount = damage_amount(0.5, 0.0, 1.0);

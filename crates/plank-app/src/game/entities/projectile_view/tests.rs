@@ -648,13 +648,29 @@ fn projectiles_saved_and_reloaded_with_chunk_26_4() {
         assert!(back.contains_key("Pos"), "{name}");
     }
 
-    // Reloading the save gives the same records.
-    let reloaded = EntitySlot::from_load(EntityLoadResult::Loaded(Box::new(StoredEntities {
-        entities: saved.entities.clone(),
-        raw: saved.raw.clone().unwrap(),
-    })));
+    // Reloading the save gives the same records; a loaded fireball's constructor stores the
+    // fire permission (a large one reads mob_griefing, a small one keeps the default true).
+    let reloaded = EntitySlot::from_load(
+        EntityLoadResult::Loaded(Box::new(StoredEntities {
+            entities: saved.entities.clone(),
+            raw: saved.raw.clone().unwrap(),
+        })),
+        false,
+    );
     assert!(reloaded.opaque.is_empty());
     assert_eq!(reloaded.pending_records.len(), names.len());
+    let mut fireballs = (None, None);
+    for record in &reloaded.pending_records {
+        let EntityKind::Projectile(projectile) = &record.kind else {
+            continue;
+        };
+        match &projectile.kind {
+            ProjectileKind::LargeFireball(fireball) => fireballs.0 = Some(fireball.is_incendiary),
+            ProjectileKind::SmallFireball(fireball) => fireballs.1 = Some(fireball.is_incendiary),
+            _ => {}
+        }
+    }
+    assert_eq!(fireballs, (Some(false), Some(true)));
 }
 
 #[test]
@@ -690,6 +706,27 @@ fn summon_every_projectile_kind_26_4() {
             "{name}"
         );
         assert_eq!(add.data.0, 0, "{name}");
+    }
+    // Paper's constructors store the fire permission: a summoned large fireball reads
+    // mob_griefing now, a small one keeps the abstract default true.
+    state.block_changes.context.rules.mob_griefing = false;
+    let pos = Vec3::new(0.5, -50.0, 0.5);
+    for (name, expected) in [
+        ("minecraft:fireball", false),
+        ("minecraft:small_fireball", true),
+    ] {
+        let id = state.summon_entity(name, pos, None).unwrap();
+        let entity = state.block_changes.context.entities.get(id).unwrap();
+        let EntityKind::Projectile(projectile) = &entity.kind else {
+            panic!("{name}")
+        };
+        let incendiary = match &projectile.kind {
+            ProjectileKind::LargeFireball(fireball) | ProjectileKind::SmallFireball(fireball) => {
+                fireball.is_incendiary
+            }
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(incendiary, expected, "{name}");
     }
 }
 

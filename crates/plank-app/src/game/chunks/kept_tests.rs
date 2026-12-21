@@ -178,7 +178,7 @@ fn run_with(
                     result,
                     entities,
                     poi,
-                } => chunks.on_loaded_with_records(key.pos, result, entities, poi, *now),
+                } => chunks.on_loaded_with_records(key.pos, result, entities, poi, *now, true),
                 IoCompletion::ChunkGenerated {
                     key,
                     request,

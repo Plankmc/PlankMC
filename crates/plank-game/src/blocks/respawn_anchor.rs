@@ -184,6 +184,7 @@ fn bad_respawn_point_explosion_at(
             },
             particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: None,
         },
     );
 }

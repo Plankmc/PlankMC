@@ -236,6 +236,7 @@ pub fn explode_with(
         damage: crate::world::explosion::ExplosionDamage::DEFAULT,
         particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
         sets_impulse: false,
+        indirect_source: None,
     };
     params.damage_source = ignition
         .cloned()
