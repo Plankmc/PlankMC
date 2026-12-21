@@ -1173,6 +1173,7 @@ mod tests {
 
     #[test]
     fn generator_settings_json_defaults_and_a_single_override() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let parsed = parse_flat_settings_json(
             r#"{"layers":[{"block":"stone","height":2}],"structure_overrides":"minecraft:villages"}"#,
         )
