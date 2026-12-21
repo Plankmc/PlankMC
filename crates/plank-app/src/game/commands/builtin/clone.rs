@@ -94,35 +94,24 @@ impl Dimension {
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let plain = begin_end(registry, Dimension::Source, Dimension::Source);
-    let from = begin_end(
-        registry,
-        Dimension::Named("sourceDimension"),
-        Dimension::Source,
-    );
-    let from_to = begin_end(
-        registry,
-        Dimension::Named("sourceDimension"),
-        Dimension::Named("targetDimension"),
-    );
+    let plain = begin_end(registry, Dimension::Source);
+    let from = begin_end(registry, Dimension::Named("sourceDimension"));
     let node = literal("clone")
         .requires(Requirement::Level(LEVEL))
         .then(plain)
-        .then(
-            literal("from").then(
-                argument("sourceDimension", DimensionArgument)
-                    .then(from)
-                    .then(from_to),
-            ),
-        );
+        .then(literal("from").then(argument("sourceDimension", DimensionArgument).then(from)));
     registry.register(node);
 }
 
 /// `<begin> <end> <destination> [modes]`, and the `to <dimension>` alternative.
-fn begin_end(registry: &mut CommandRegistry, from: Dimension, to: Dimension) -> Builder {
+///
+/// One tree: the plain destination is in the command source's level, the `to` branch names
+/// its own. Two trees under one argument would merge, the later one's destination winning
+/// even when no `to` was typed.
+fn begin_end(registry: &mut CommandRegistry, from: Dimension) -> Builder {
     argument("begin", BlockPosArgument).then(
         argument("end", BlockPosArgument)
-            .then(destination(registry, from, to))
+            .then(destination(registry, from, Dimension::Source))
             .then(
                 literal("to").then(argument("targetDimension", DimensionArgument).then(
                     destination(registry, from, Dimension::Named("targetDimension")),
@@ -648,6 +637,32 @@ mod tests {
 
     use super::super::setblock::test_support::{args, key, server, state_of};
 
+    /// The system chat components a recorder received, then clears the recording.
+    fn chats(recorder: &crate::game::tests::Recorder) -> Vec<plank_types::TextComponent> {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode;
+        use plank_protocol::packets::play::SystemChat;
+        use plank_protocol::types::VarInt;
+
+        let mut recorded = recorder.0.lock().unwrap();
+        let chats = recorded
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    (id == plank_protocol::ids::play::clientbound::SYSTEM_CHAT)
+                        .then(|| SystemChat::decode(&mut body).ok())
+                        .flatten()
+                        .map(|chat| chat.content)
+                }
+                _ => None,
+            })
+            .collect();
+        recorded.clear();
+        chats
+    }
+
     #[test]
     fn clones_a_region_and_reports_the_count() {
         let mut server = server();
@@ -787,6 +802,91 @@ mod tests {
         assert_eq!(copied.trigger_tick, source_tick.trigger_tick);
         // The copied set is moved above every sub-tick it had: one tick becomes `sub + 1`.
         assert_eq!(copied.sub_tick_order, source_tick.sub_tick_order + 1);
+    }
+
+    /// `clone from <dimension>` without `to` writes into the command source's level, not the
+    /// source dimension; `to` names its own, and a mode works on both. The tree is one chain
+    /// (two merged trees made the second destination win even without `to`).
+    #[test]
+    fn from_dimension_defaults_to_the_command_source_level() {
+        use plank_ports::{LevelId, NameAndId};
+        use plank_types::GameProfile;
+
+        use crate::game::commands::builtin::setblock::test_support::join;
+        use crate::game::tests::levels::{run, saved_in, state_with_levels, three_levels};
+
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(GameProfile::offline("Alex").id, saved_in(1));
+        let alex = join(&mut state, &storage, &channel, 1, "Alex");
+        state.admin.op(NameAndId::of(&GameProfile::offline("Alex")));
+        run(&mut state, &storage, &channel, 8);
+        state.player_command(1, "execute in minecraft:the_nether run forceload add 0 0");
+        // The forced chunk loads during the level tick.
+        run(&mut state, &storage, &channel, 4);
+        state.player_command(
+            1,
+            "execute in minecraft:the_nether run setblock 0 64 0 stone",
+        );
+        state.player_command(1, "setblock 0 64 0 stone");
+        run(&mut state, &storage, &channel, 1);
+        let stone = state_of("minecraft:stone");
+        let block = |state: &mut crate::game::ServerState, level, pos| {
+            state
+                .in_level(level, false, |state| state.level_blocks().state(pos))
+                .unwrap()
+        };
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(0, 64, 0)),
+            stone,
+            "the source block was placed"
+        );
+        // No `to`: the destination is in the overworld, the command source's level.
+        state.player_command(1, "clone from minecraft:the_nether 0 64 0 0 64 0 5 64 5");
+        run(&mut state, &storage, &channel, 1);
+        assert_eq!(
+            chats(&alex).iter().map(key).next_back().as_deref(),
+            Some("commands.clone.success")
+        );
+        assert_eq!(
+            block(&mut state, LevelId::OVERWORLD, BlockPos::new(5, 64, 5)),
+            stone
+        );
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(5, 64, 5)),
+            0
+        );
+        // `to` picks the destination level instead.
+        state.player_command(
+            1,
+            "clone from minecraft:overworld 0 64 0 0 64 0 to minecraft:the_nether 8 64 8",
+        );
+        run(&mut state, &storage, &channel, 1);
+        assert_eq!(
+            chats(&alex).iter().map(key).next_back().as_deref(),
+            Some("commands.clone.success")
+        );
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(8, 64, 8)),
+            stone
+        );
+        assert_ne!(
+            block(&mut state, LevelId::OVERWORLD, BlockPos::new(8, 64, 8)),
+            stone
+        );
+        // A mode on the plain destination: `move` clears the source in the nether.
+        state.player_command(
+            1,
+            "clone from minecraft:the_nether 0 64 0 0 64 0 10 64 10 replace move",
+        );
+        run(&mut state, &storage, &channel, 1);
+        assert_eq!(
+            block(&mut state, LevelId::OVERWORLD, BlockPos::new(10, 64, 10)),
+            stone
+        );
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(0, 64, 0)),
+            0
+        );
     }
 
     #[test]
