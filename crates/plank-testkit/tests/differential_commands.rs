@@ -4291,7 +4291,16 @@ async fn scoreboard_script(server: &Server) -> Report {
         .unwrap();
     s.settle().await;
     // Criteria: read-only refusal, then a death: deathCount, kills, player kills, team kills.
+    // The health read below must not depend on how many game ticks ran while the eye
+    // stones suffocated Alpha (that count is wall-clock on both servers): clear the
+    // stones, stand him back on the flat floor, let the heal tick and settle, then
+    // read the whole 20 both servers hold at that tick.
+    s.quietly("setblock 20 -59 20 minecraft:air");
+    s.quietly("setblock 20 -60 20 minecraft:air");
+    s.quietly("tp Alpha 0.5 -60 0.5");
+    s.settle().await;
     s.quietly("effect give @a minecraft:instant_health 1 10");
+    s.settle().await;
     s.rcon("scoreboard players set Alpha hp 3").await;
     s.rcon("execute store result score Alpha hp run setblock 2 -60 2 minecraft:stone")
         .await;
