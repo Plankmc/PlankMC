@@ -223,29 +223,34 @@ pub fn move_up_out_of_solid(
 /// `RandomPos.generateRandomPosTowardDirection(mob, xzDist, random, direction)`: the
 /// direction from the mob, pulled towards its home by two draws when it has one and
 /// `xz_dist > 1`.
-pub fn pos_toward_direction(cx: &mut MobCtx<'_>, xz_dist: f64, direction: BlockPos) -> BlockPos {
-    let pos = cx.base().pos;
-    let mut x = f64::from(direction.x);
-    let mut z = f64::from(direction.z);
-    if let Some((home, _)) = cx.mob().mob.home
-        && xz_dist > 1.0
+pub fn pos_toward_direction(cx: &mut MobCtx<'_>, reach: f64, heading: BlockPos) -> BlockPos {
+    let mob_pos = cx.base().pos;
+    let mob_x = mob_pos.x;
+    let mob_z = mob_pos.z;
+    let mut east_offset = f64::from(heading.x);
+    let mut south_offset = f64::from(heading.z);
+    if let Some((home_base, _home_radius)) = cx.mob().mob.home
+        && reach > 1.0
     {
-        let e = cx.e();
-        if pos.x > f64::from(home.x) {
-            x -= e.next_double() * xz_dist / 2.0;
-        } else {
-            x += e.next_double() * xz_dist / 2.0;
-        }
-        if pos.z > f64::from(home.z) {
-            z -= e.next_double() * xz_dist / 2.0;
-        } else {
-            z += e.next_double() * xz_dist / 2.0;
-        }
+        // Draw order matters: the east pull draws before the south pull,
+        // and only inside this gate. A mob strictly past the home
+        // coordinate on an axis is pulled back; otherwise it is pulled
+        // forward on that axis.
+        let mut pull_toward_home = |mob_coord: f64, home_coord: i32, offset: &mut f64| {
+            let pull_amount = cx.e().next_double() * reach / 2.0;
+            if mob_coord > f64::from(home_coord) {
+                *offset -= pull_amount;
+            } else {
+                *offset += pull_amount;
+            }
+        };
+        pull_toward_home(mob_x, home_base.x, &mut east_offset);
+        pull_toward_home(mob_z, home_base.z, &mut south_offset);
     }
     containing(Vec3::new(
-        x + pos.x,
-        f64::from(direction.y) + pos.y,
-        z + pos.z,
+        east_offset + mob_pos.x,
+        f64::from(heading.y) + mob_pos.y,
+        south_offset + mob_pos.z,
     ))
 }
 
