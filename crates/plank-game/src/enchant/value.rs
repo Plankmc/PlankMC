@@ -284,26 +284,44 @@ impl ValueEffect {
     }
 }
 
-/// `RemoveBinomial.process`: each of the `n` points is removed with chance `p`, one
-/// `nextFloat` per point; above 128 points, when both `n p` and `n (1 − p)` reach 20, a normal
-/// approximation (`round(floor(n p) + gaussian × sqrt(n p (1 − p)))`, clamped to `0..=n`).
-fn remove_binomial(p: f32, random: &mut dyn EffectRandom, n: f32) -> f32 {
-    let mut drop: i32 = 0;
-    if n > 128.0 && n * p >= 20.0 && n * (1.0 - p) >= 20.0 {
-        let miu = f64::from(n * p).floor();
-        let sigma = f64::from(n * p * (1.0 - p)).sqrt();
-        let drawn = (miu + random.next_gaussian() * sigma).round();
-        drop = double_to_int(drawn).clamp(0, float_to_int(n).max(0));
-    } else {
-        let mut point = 0.0_f32;
-        while point < n {
-            if random.next_float() < p {
-                drop += 1;
-            }
-            point += 1.0;
-        }
+/// The point count above which the normal approximation may replace per-point trials.
+const APPROXIMATION_FROM_POINTS: f32 = 128.0;
+/// The smaller expected tail (removed or kept) the approximation needs on both sides.
+const APPROXIMATION_MIN_EXPECTED_TAIL: f32 = 20.0;
+
+/// `RemoveBinomial.process`: each point is removed independently with the given chance.
+/// Small counts draw one float per point; large counts with both expected tails large enough
+/// draw a single gaussian instead and round/clamp its estimate. The kept count is points
+/// minus removed, with the subtraction in single precision.
+fn remove_binomial(removal_chance: f32, draws: &mut dyn EffectRandom, point_count: f32) -> f32 {
+    // Both products stay single-precision: the tail checks, the floored centre and the spread
+    // all narrow through f32 first, exactly as the count arithmetic elsewhere.
+    let expected_removed = point_count * removal_chance;
+    let expected_kept = point_count * (1.0 - removal_chance);
+    if point_count > APPROXIMATION_FROM_POINTS
+        && expected_removed >= APPROXIMATION_MIN_EXPECTED_TAIL
+        && expected_kept >= APPROXIMATION_MIN_EXPECTED_TAIL
+    {
+        // Draw order matters: this path draws one gaussian and no per-point floats. The
+        // spread and centre are both pure arithmetic on the expected tails, settled before
+        // that draw.
+        let spread = f64::from(expected_removed * (1.0 - removal_chance)).sqrt();
+        let centre = f64::from(expected_removed).floor();
+        let estimate = (centre + draws.next_gaussian() * spread).round();
+        let removed = double_to_int(estimate).clamp(0, float_to_int(point_count).max(0));
+        return point_count - int_to_float(removed);
     }
-    n - int_to_float(drop)
+    // Draw order matters: trials run in point order, one float each, until the floating
+    // counter reaches the (possibly fractional) count.
+    let mut removed_points: i32 = 0;
+    let mut next_point = 0.0_f32;
+    while next_point < point_count {
+        if draws.next_float() < removal_chance {
+            removed_points += 1;
+        }
+        next_point += 1.0;
+    }
+    point_count - int_to_float(removed_points)
 }
 
 /// The `type` key of a typed object.
