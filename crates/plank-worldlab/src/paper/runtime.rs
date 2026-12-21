@@ -19,6 +19,11 @@
 //! `--paper-build` other than the cached build, or when Chunky cannot be fetched, the container
 //! downloads Paper (and Chunky) itself as before (`TYPE=PAPER`, `MODRINTH_PROJECTS=chunky`).
 //!
+//! 26.4 comes from its own reference container: [`runtime_cache`] starts it with
+//! `ensure_paper_26_4` when needed and copies its runtime with `RuntimeCache::ensure_from`.
+//! 26.3 keeps the default reference (`RuntimeCache::ensure`), and the version and build
+//! checks below still refuse any other runtime.
+//!
 //! **Owner: WP-A.**
 
 use std::fs;
@@ -67,7 +72,23 @@ impl Source {
     /// The source of a container: the runtime cache when it can serve `options` (and Chunky,
     /// if `with_chunky`), else a download. Why a download is used is printed.
     pub fn choose(options: &PaperOptions, with_chunky: bool) -> Self {
-        let cache = match RuntimeCache::ensure() {
+        Self::choose_with(
+            options,
+            with_chunky,
+            runtime_cache(&options.version),
+            chunky_jar,
+        )
+    }
+
+    /// [`Source::choose`] with the runtime cache and the Chunky jar looked up by the caller,
+    /// so the choice can be tested without Docker or a download.
+    fn choose_with(
+        options: &PaperOptions,
+        with_chunky: bool,
+        cache: Result<RuntimeCache>,
+        chunky: impl FnOnce() -> Result<PathBuf>,
+    ) -> Self {
+        let cache = match cache {
             Ok(cache) => cache,
             Err(e) => {
                 println!("[paper] no Paper runtime cache ({e:#}); the container downloads Paper");
@@ -91,7 +112,7 @@ impl Source {
             return Self::Download;
         }
         let chunky = if with_chunky {
-            match chunky_jar() {
+            match chunky() {
                 Ok(jar) => Some(jar),
                 Err(e) => {
                     println!(
@@ -140,6 +161,24 @@ impl Source {
         }
         Ok(Some(plan))
     }
+}
+
+/// The runtime cache of `version`: the 26.4 reference's for 26.4 (started first when needed),
+/// the default reference's otherwise.
+fn runtime_cache(version: &str) -> Result<RuntimeCache> {
+    match reference_container(version) {
+        Some(container) => {
+            plank_testkit::harness::ensure_paper_26_4()
+                .context("starting the Paper 26.4 reference container")?;
+            RuntimeCache::ensure_from(container)
+        }
+        None => RuntimeCache::ensure(),
+    }
+}
+
+/// The reference container a version's runtime comes from, when it is not the default one.
+fn reference_container(version: &str) -> Option<&'static str> {
+    (version == "26.4").then_some(plank_testkit::harness::PAPER_26_4_CONTAINER)
 }
 
 /// The build number of a cache's jar (`paper-26.3-256.jar` -> `256`).
@@ -232,7 +271,84 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::anyhow;
+
     use super::*;
+
+    fn cache(jar: &str) -> RuntimeCache {
+        RuntimeCache {
+            dir: PathBuf::from("/nonexistent"),
+            jar: jar.to_owned(),
+        }
+    }
+
+    #[test]
+    fn version_26_4_comes_from_the_26_4_reference() {
+        assert_eq!(
+            reference_container("26.4"),
+            Some(plank_testkit::harness::PAPER_26_4_CONTAINER)
+        );
+        assert_eq!(reference_container("26.3"), None);
+        assert_eq!(reference_container("27.0"), None);
+    }
+
+    #[test]
+    fn the_choice_never_takes_another_version_or_build() {
+        let chosen = |options: &PaperOptions, cache: Result<RuntimeCache>| {
+            Source::choose_with(options, false, cache, || Ok(PathBuf::from("chunky.jar")))
+        };
+        // The right version and build: the runtime is used.
+        assert!(matches!(
+            chosen(&PaperOptions::for_version("26.4"), Ok(cache("paper-26.4-67.jar"))),
+            Source::Cache { cache, chunky: None } if cache.jar == "paper-26.4-67.jar"
+        ));
+        // Another version's runtime: a download, never the wrong runtime.
+        assert!(matches!(
+            chosen(
+                &PaperOptions::for_version("26.4"),
+                Ok(cache("paper-26.3-259.jar"))
+            ),
+            Source::Download
+        ));
+        assert!(matches!(
+            chosen(
+                &PaperOptions::for_version("26.3"),
+                Ok(cache("paper-26.4-67.jar"))
+            ),
+            Source::Download
+        ));
+        // Another build of the same version: a download too.
+        let other_build = PaperOptions {
+            paper_build: Some("66".to_owned()),
+            ..PaperOptions::for_version("26.4")
+        };
+        assert!(matches!(
+            chosen(&other_build, Ok(cache("paper-26.4-67.jar"))),
+            Source::Download
+        ));
+        // No runtime at all: a download.
+        assert!(matches!(
+            chosen(&PaperOptions::for_version("26.4"), Err(anyhow!("no cache"))),
+            Source::Download
+        ));
+    }
+
+    #[test]
+    fn chunky_decides_between_cache_and_download() {
+        let options = PaperOptions::for_version("26.4");
+        assert!(matches!(
+            Source::choose_with(&options, true, Ok(cache("paper-26.4-67.jar")), || Ok(
+                PathBuf::from("chunky.jar")
+            )),
+            Source::Cache { chunky: Some(jar), .. } if jar.as_path() == Path::new("chunky.jar")
+        ));
+        assert!(matches!(
+            Source::choose_with(&options, true, Ok(cache("paper-26.4-67.jar")), || Err(
+                anyhow!("no chunky")
+            )),
+            Source::Download
+        ));
+    }
 
     #[test]
     fn cached_containers_get_the_runtime_without_config_and_chunky() {
