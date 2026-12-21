@@ -1109,19 +1109,15 @@ impl ServerState {
             let new_id = view.context().entity_ids.next();
             copy.base.id = new_id;
             add_fresh_entity(&mut view, *copy);
+            // No `performTeleport` motion/on-ground tail on the copy: official 26.3 and
+            // 26.4 run it on the removed original. A static record's stored keys follow
+            // its new block.
             if command_tail
                 && let Some(entity) = state.block_changes.context.entities.get_mut(new_id)
+                && let EntityKind::Static(stored) = &mut entity.kind
             {
-                let plank_game::entity::Entity { base, kind } = entity;
-                let fall_flying = matches!(kind, EntityKind::Mob(mob) if mob.living.fall_flying);
-                if !fall_flying {
-                    base.motion.y = 0.0;
-                    base.on_ground = true;
-                }
-                if let EntityKind::Static(stored) = kind {
-                    let block = stored.block_pos();
-                    stored.write_base(base, block);
-                }
+                let block = stored.block_pos();
+                stored.write_base(&entity.base, block);
             }
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);

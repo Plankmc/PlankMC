@@ -747,6 +747,29 @@ fn spreadplayers_moves_targets_into_the_source_level() {
     );
 }
 
+/// A cross-level `/tp` with `~` on Y keeps the entity's vertical motion and on-ground
+/// state on the copy: official `performTeleport`'s tail runs on the removed original.
+#[test]
+fn tp_across_levels_keeps_the_copys_vertical_motion() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    state.console_command("summon minecraft:cow 0.5 -59.5 0.5 {Motion:[0.0,0.5,0.0],OnGround:0b}");
+    state
+        .console_command("execute in minecraft:the_nether run tp @e[type=minecraft:cow] 0.5 ~ 0.5");
+    let moved = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state.block_changes.context.entities.iter().find_map(|e| {
+                (plank_game::entity::types::type_name(e.base.type_id) == Some("minecraft:cow"))
+                    .then_some((e.base.motion.y, e.base.on_ground))
+            })
+        })
+        .flatten()
+        .expect("the cow is in the nether");
+    assert_eq!(moved.0, 0.5, "the copy keeps its vertical motion");
+    assert!(!moved.1, "the copy keeps its on-ground state");
+}
+
 /// `/give` drops what does not fit at a player in the nether, in the nether.
 #[test]
 fn console_give_overflow_drops_in_the_players_level() {
