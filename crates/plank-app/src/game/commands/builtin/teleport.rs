@@ -515,6 +515,9 @@ impl ServerState {
             Some(before),
             &mut self.players,
         );
+        // `ChunkMap.move(player)`: the teleport re-tests every tracked entity's viewers
+        // at once, not at the next tracker pass.
+        self.refresh_store_viewers_after_move();
     }
 
     /// Teleports the store's entity `id` for a command (`Entity.teleportTo` in the same

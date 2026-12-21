@@ -1327,6 +1327,38 @@ impl ServerState {
         }
     }
 
+    /// `ChunkMap.move(player)` at a teleport: every tracked store entity re-tests its
+    /// viewers now (pairing or unpairing them), instead of waiting for the next tracker
+    /// pass, so a between-ticks broadcast reaches the viewers the teleport just gained.
+    pub(crate) fn refresh_store_viewers_after_move(&mut self) {
+        let store = &self.block_changes.context.entities;
+        let mut views: Vec<EntityView> = Vec::new();
+        for entity in store.iter() {
+            if !self.entities.store_tracked.contains(&entity.base.id) {
+                continue;
+            }
+            let Some((mut view, _)) = tracked(entity) else {
+                continue;
+            };
+            let range = effective_range(entity.base.id, store, &self.players);
+            if range > view.range {
+                view.range = range;
+            }
+            views.push(view);
+        }
+        let owner_of = |uuid: u128| {
+            store
+                .iter()
+                .find(|e| e.base.uuid == uuid && e.base.is_alive())
+                .map(Entity::id)
+        };
+        let knot_of = |pos: BlockPos| leash_knot_id(store, pos);
+        for view in &views {
+            self.tracking
+                .refresh_entity_viewers(view, &mut self.players, &owner_of, &knot_of);
+        }
+    }
+
     /// Drains the entity outbox in order (D5, D23): spawns, removals, syncs and sounds go to
     /// the trackers; player requests run the player's pipeline; explosions send their packet
     /// work. Then the disk form of the store's records is refreshed (D9).

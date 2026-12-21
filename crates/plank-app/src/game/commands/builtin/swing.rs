@@ -402,6 +402,55 @@ mod tests {
         );
     }
 
+    /// `ChunkMap.move(player)`: a teleport re-tests every tracked entity's viewers at
+    /// once, so a mob swing commanded between the teleport back and the next tick still
+    /// reaches the viewer (the tracker pass alone would pair him a tick late).
+    #[test]
+    fn mob_swing_reaches_viewer_who_just_teleported_back() {
+        let mut server = server();
+        server.run("summon minecraft:cow 0 -60 0");
+        for _ in 0..4 {
+            tick(&mut server);
+        }
+        server.chats();
+        let cow = server
+            .state
+            .command_entities()
+            .into_iter()
+            .find(|e| e.type_id.to_string() == "minecraft:cow")
+            .map(|e| e.id)
+            .unwrap();
+        assert_eq!(
+            server.state.tracking.entity_viewers(cow),
+            vec![1],
+            "paired at the origin"
+        );
+        // Away until the cow is out of sight, then back without a tick in between.
+        server.run("tp Alex 200 -60 200");
+        for _ in 0..4 {
+            tick(&mut server);
+        }
+        assert!(
+            server.state.tracking.entity_viewers(cow).is_empty(),
+            "unpaired while away"
+        );
+        server.run("tp Alex 0 -60 0");
+        assert_eq!(
+            server.state.tracking.entity_viewers(cow),
+            vec![1],
+            "the teleport itself re-pairs the cow"
+        );
+        clear(&server.alex);
+        server.run("swing @e[type=minecraft:cow,limit=1] mainhand whack 3");
+        let swings = decoded::<SwingAnimation>(&server.alex);
+        assert!(
+            swings
+                .iter()
+                .any(|s| s.entity_id.0 == cow && packet(s) == (0, 1, 3)),
+            "the cow's swing reached Alex before any tick: {swings:?}"
+        );
+    }
+
     /// A mob swings for its viewers; a boat (not living) brings the failure.
     #[test]
     fn mob_swings_and_boat_fails() {

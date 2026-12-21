@@ -870,6 +870,22 @@ impl Tracking {
         tracker.send_changes(view, extras, players)
     }
 
+    /// `ChunkMap.move(player)`: a teleported player's pairing refresh at once (every
+    /// tracked entity re-tests that one viewer now, pairing or unpairing it), instead of
+    /// waiting for the next tracker pass. Without it a between-ticks broadcast (a
+    /// `/swing` of a mob the player just teleported back towards) reaches nobody.
+    pub(in crate::game) fn refresh_entity_viewers(
+        &mut self,
+        view: &EntityView,
+        players: &mut FxHashMap<ConnectionId, Player>,
+        owner_of: &dyn Fn(u128) -> Option<i32>,
+        knot_of: &dyn Fn(BlockPos) -> Option<i32>,
+    ) {
+        if let Some(tracker) = self.entities.get_mut(&view.id) {
+            tracker.update_viewers(view, players, owner_of, knot_of);
+        }
+    }
+
     /// `ClientboundTeleportEntityPacket.teleport` of an entity moved by a command (`/tp`,
     /// `Entity.sendTeleportTransitionToPlayers`): its new position, motion and rotation, no
     /// relative parts, to its viewers at once. The tracker's base is not moved, so its next
