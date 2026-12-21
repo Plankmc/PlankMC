@@ -708,6 +708,35 @@ fn m11c1_hg_hoglin_zombifies_outside_the_nether() {
     assert_eq!(data.time_in_overworld, 0);
 }
 
+/// `ConversionType.convertCommon`: a baby hoglin becomes a baby zoglin (the baby flag
+/// reaches the target even though only the hoglin is ageable).
+#[test]
+fn a_baby_hoglin_zombifies_into_a_baby_zoglin() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    let id = world.add_mob("minecraft:hoglin", Vec3::new(0.5, 64.0, 0.5));
+    mob_in(&mut world, id).mob.ageable.as_mut().unwrap().age = -24000;
+    if let Species::Hoglin(data) = &mut mob_in(&mut world, id).species {
+        data.time_in_overworld = super::CONVERSION_TIME;
+    }
+    world.step(1);
+    assert!(
+        world.context_ref().entities.get(id).is_none(),
+        "the hoglin left"
+    );
+    let zoglin = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|e| e.base.type_id == type_of("zoglin"))
+        .map(|e| e.base.id)
+        .expect("a zoglin");
+    assert!(
+        mob_in(&mut world, zoglin).is_baby(),
+        "the zoglin keeps the baby flag"
+    );
+}
+
 // =============================================================================================
 // The zoglin
 // =============================================================================================

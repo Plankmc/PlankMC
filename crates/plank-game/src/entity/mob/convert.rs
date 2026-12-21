@@ -308,19 +308,70 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
     if old_mob.mob.persistence_required {
         mob.mob.persistence_required = true;
     }
-    if let Some(ageable) = (mob.mob.ageable.as_mut()).zip(old_mob.mob.ageable) {
-        ageable.0.age = ageable.1.age;
-        ageable.0.forced_age = ageable.1.forced_age;
-        ageable.0.forced_age_timer = ageable.1.forced_age_timer;
-    }
     copy_angry_at(mob, angry_at);
     if doors && let Some(zombie) = mob.species.zombie_mut() {
         zombie.can_break_doors = true;
     }
+    let old_ageable = old_mob.mob.ageable;
+    // `convertCommon`: the baby flag first (`Mob.setBaby(true)` on the target, even when
+    // only one side is ageable), then the age fields when both sides are ageable.
     if baby {
-        super::kinds::zombie::set_baby(converted, true);
+        set_baby_true(converted);
+    }
+    let EntityKind::Mob(mob) = &mut converted.kind else {
+        return;
+    };
+    if let Some(ageable) = (mob.mob.ageable.as_mut()).zip(old_ageable) {
+        ageable.0.age = ageable.1.age;
+        ageable.0.forced_age = ageable.1.forced_age;
+        ageable.0.forced_age_timer = ageable.1.forced_age_timer;
     }
     spawn::sync_data(converted);
+}
+
+/// `Mob.setBaby(true)` of the converted mob (`convertCommon`): the zombie family's flag and
+/// speed bonus, the piglin's and the zoglin's own flags, or an ageable target's baby age
+/// (the sniffer's longer childhood; a target that cannot be a baby keeps its age).
+fn set_baby_true(converted: &mut Entity) {
+    enum Target {
+        Zombie,
+        Piglin,
+        Zoglin,
+        Ageable(i32),
+        None,
+    }
+    let target = {
+        let EntityKind::Mob(mob) = &converted.kind else {
+            return;
+        };
+        if mob.species.zombie().is_some() {
+            Target::Zombie
+        } else if matches!(mob.species, Species::Piglin(_)) {
+            Target::Piglin
+        } else if matches!(mob.species, Species::Zoglin(_)) {
+            Target::Zoglin
+        } else if mob.species.can_be_a_baby() && mob.mob.ageable.is_some() {
+            Target::Ageable(if matches!(mob.species, Species::Sniffer(_)) {
+                -48_000
+            } else {
+                super::breeding::BABY_START_AGE
+            })
+        } else {
+            Target::None
+        }
+    };
+    match target {
+        Target::Zombie => super::kinds::zombie::set_baby(converted, true),
+        Target::Piglin => super::kinds::piglin::set_baby(converted, true),
+        Target::Zoglin => {
+            let EntityKind::Mob(mob) = &mut converted.kind else {
+                return;
+            };
+            super::kinds::zoglin::set_baby(mob, true);
+        }
+        Target::Ageable(start) => super::breeding::set_age_of(converted, start),
+        Target::None => {}
+    }
 }
 
 /// `ConversionType`'s `angry_at` copy onto the converted mob: set without an expiry when its
