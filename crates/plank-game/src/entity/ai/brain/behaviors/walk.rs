@@ -184,10 +184,16 @@ impl MoveToTargetSink {
     /// `stop`: a stuck stop short of the target draws the retry cooldown from `L`; then the
     /// navigation stops and the walk target and path are forgotten.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, _: i64) {
-        if let Some(walk) = walk_target(memories)
-            && !reached_target(cx, &walk)
-            && cx.nav.is_stuck()
+        // Draw order matters: the retry cooldown is drawn before the navigation
+        // stop below, and only when a walk target is present, not yet reached
+        // and the navigation is stuck; the three tests run in that order.
+        let mut stuck_short_of_target = false;
+        if let Some(current_walk) = walk_target(memories)
+            && !reached_target(cx, &current_walk)
         {
+            stuck_short_of_target = cx.nav.is_stuck();
+        }
+        if stuck_short_of_target {
             self.remaining_cooldown = cx.mob.l().next_int_bounded(MAX_COOLDOWN_BEFORE_RETRYING);
         }
         cx.nav.stop();
