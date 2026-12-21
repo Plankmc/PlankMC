@@ -747,6 +747,35 @@ fn spreadplayers_moves_targets_into_the_source_level() {
     );
 }
 
+/// A cross-level `/tp` that selects a vehicle and its passenger goes on after the
+/// vehicle's move recreates the passenger (official `Entity.teleport` returns null for a
+/// removed entity and `performTeleport` skips it silently).
+#[test]
+fn tp_across_levels_skips_a_target_its_vehicle_already_moved() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    state.console_command(
+        "summon minecraft:minecart 0.5 -59.5 0.5 {Passengers:[{id:\"minecraft:pig\"}]}",
+    );
+    state.console_command("summon minecraft:cow 2.5 -59.5 2.5");
+    let count = |state: &mut ServerState, level: LevelId| {
+        state
+            .in_level(level, false, |state| {
+                state.block_changes.context.entities.iter().count()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(count(&mut state, LevelId::OVERWORLD), 3);
+    state.console_command("execute in minecraft:the_nether run tp @e[type=!player] 0 80 0");
+    assert_eq!(
+        count(&mut state, LevelId::NETHER),
+        3,
+        "every target moved, the recreated passenger included"
+    );
+    assert_eq!(count(&mut state, LevelId::OVERWORLD), 0);
+}
+
 /// A cross-level `/tp` with `~` on Y keeps the entity's vertical motion and on-ground
 /// state on the copy: official `performTeleport`'s tail runs on the removed original.
 #[test]
