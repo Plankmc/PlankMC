@@ -153,24 +153,19 @@ impl FaceSet {
     reason = "vanilla works in floats and truncates the penalty"
 )]
 pub fn decay_penalty(
-    rules: &SculkSpreader,
-    cell: BlockPos,
-    catalyst_pos: BlockPos,
-    charge_amount: i32,
+    spreader: &SculkSpreader,
+    pos: BlockPos,
+    origin: BlockPos,
+    charge: i32,
 ) -> i32 {
-    // The widest reach is settled first: it only reads the calm radius. The
-    // float order below is pinned: the double root is narrowed to f32 before
-    // the calm radius comes off, both parts are squared, and the capped
-    // share then scales the charge before truncation.
-    let calm_radius = rules.no_growth_radius;
-    let widest_reach = (MAX_GROWTH_RATE_RADIUS - calm_radius) as f32;
-    let widest_reach_sq = widest_reach * widest_reach;
-    let distance_from_catalyst = (dist_sqr(cell, catalyst_pos) as f64).sqrt() as f32;
-    let past_calm = distance_from_catalyst - calm_radius as f32;
-    let past_calm_sq = past_calm * past_calm;
-    let capped_share = (past_calm_sq / widest_reach_sq).min(1.0);
-    let charge_lost = (charge_amount as f32 * capped_share * MAX_DECAY_FACTOR) as i32;
-    charge_lost.max(1)
+    let no_growth_radius = spreader.no_growth_radius;
+    let outer = f64::from(dist_sqr(pos, origin)).sqrt() as f32 - no_growth_radius as f32;
+    let outer_distance_squared = outer * outer;
+    let max_reach = (MAX_GROWTH_RATE_RADIUS - no_growth_radius) as f32;
+    let max_reach_squared = max_reach * max_reach;
+    let distance_factor = (outer_distance_squared / max_reach_squared).min(1.0);
+    let penalty = (charge as f32 * distance_factor * MAX_DECAY_FACTOR) as i32;
+    penalty.max(1)
 }
 
 /// `SculkSpreader`.
