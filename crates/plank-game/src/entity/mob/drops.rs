@@ -68,8 +68,9 @@ struct Dying {
     table: Option<(String, i64)>,
     /// `lastHurtByPlayerMemoryTime > 0`: experience and the equipment gate.
     recent_player: bool,
-    /// The attacker's identity is known on top of the timer (an identity-less credit,
-    /// as a conversion carries, has none): the loot table's `killed_by_player`.
+    /// The attacker's identity is known on top of the timer (a filled UUID or a
+    /// player reference; an identity-less credit, as a conversion carries, has
+    /// neither): the loot table's `killed_by_player`.
     player_identified: bool,
     origin: Vec3,
 }
@@ -117,7 +118,7 @@ impl Dying {
             player_identified: mob
                 .mob
                 .last_hurt_by_player
-                .is_some_and(|(uuid, _, time)| uuid != 0 && time > 0),
+                .is_some_and(|(uuid, attacker, time)| time > 0 && (uuid != 0 || attacker >= 0)),
             origin: entity.base.pos,
         })
     }
