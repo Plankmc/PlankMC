@@ -865,6 +865,60 @@ fn scoreboard_operation_sources_and_counters_follow_the_official_rules() {
     }
 }
 
+/// The live criteria update is gated by the player's recorded values
+/// (`ServerPlayer.lastRecorded*`): an objective added after the value was recorded stays
+/// unset until the value changes.
+#[test]
+fn a_new_criteria_objective_waits_for_a_value_change() {
+    let (mut state, storage, rx) = state(2);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    // The first update records Alex's values.
+    state.update_player_criteria(1);
+    console(&mut state, "scoreboard objectives add hp health");
+    state.update_player_criteria(1);
+    assert_eq!(
+        state
+            .scoreboard
+            .board
+            .score("hp", "Alex")
+            .map(|score| score.value),
+        None,
+        "no score while the recorded health is unchanged"
+    );
+    state.players.get_mut(&1).unwrap().living_mut().health -= 1.0;
+    state.update_player_criteria(1);
+    assert_eq!(
+        state
+            .scoreboard
+            .board
+            .score("hp", "Alex")
+            .map(|score| score.value),
+        Some(19)
+    );
+}
+
+/// `ServerPlayer.doTick` scores `Mth.ceil(getArmorValue())`, and `getArmorValue` is
+/// `Mth.floor` of the armor attribute: 2.5 records 2.
+#[test]
+fn the_armor_criterion_rounds_down() {
+    if plank_data::registry::static_registry("minecraft:attribute").is_none() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+    }
+    let (mut state, storage, rx) = state(2);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    console(&mut state, "scoreboard objectives add armor armor");
+    console(&mut state, "attribute Alex minecraft:armor base set 2.5");
+    state.update_player_criteria(1);
+    assert_eq!(
+        state
+            .scoreboard
+            .board
+            .score("armor", "Alex")
+            .map(|score| score.value),
+        Some(2)
+    );
+}
+
 /// `displayAutoUpdate` (`ScoreAccess.set`): writing a score on an objective with it
 /// on copies the holder's display name onto the score first, so a team prefix
 /// change shows on the next write even at the same value; with it off the stored
