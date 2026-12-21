@@ -264,6 +264,48 @@ impl ServerState {
         self.block_changes.context.events.prepend(earlier);
     }
 
+    /// The player living tick's drain of what its own tick pushed since `mark`.
+    ///
+    /// Measured against the reference servers, their pairing of a just-dropped
+    /// item differs by version: on 26.3 the item (and its data) goes out at its
+    /// place in the event order, before the level event the same completion
+    /// fires; on 26.4 the pairing waits until the tick's packet events have
+    /// gone out, so the level event comes first. On 26.3 the segment therefore
+    /// drains one event at a time, spawning each item where it was pushed; on
+    /// 26.4 it drains as [`ServerState::drain_phase_outbox`] does.
+    pub(super) fn drain_living_outbox(&mut self, mark: usize) {
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_3 {
+            self.drain_phase_outbox(mark);
+            return;
+        }
+        if self.outbox_len() <= mark {
+            return;
+        }
+        let earlier = self.block_changes.context.events.split_off_front(mark);
+        let segment: Vec<plank_game::world::events::WorldEvent> =
+            self.block_changes.context.events.drain().collect();
+        self.prepare_world_outbox();
+        for event in segment {
+            match event {
+                item @ (plank_game::world::events::WorldEvent::SpawnItem { .. }
+                | plank_game::world::events::WorldEvent::DropResources { .. }
+                | plank_game::world::events::WorldEvent::AwardExperience { .. }) => {
+                    self.spawn_from_events(vec![item]);
+                }
+                packet => {
+                    self.block_changes.context.events.push(packet);
+                    let items = broadcast::dispatch_events(
+                        &mut self.block_changes,
+                        &mut self.players,
+                        self.world.level,
+                    );
+                    self.spawn_from_events(items);
+                }
+            }
+        }
+        self.block_changes.context.events.prepend(earlier);
+    }
+
     /// Test bookkeeping: `phase` ran; the side effects a test queued for it are pushed now, as
     /// if the phase's rules had pushed them.
     #[cfg(test)]

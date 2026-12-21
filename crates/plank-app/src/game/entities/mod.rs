@@ -24,7 +24,8 @@
 //!   (`plank_game::world::level::entities`, items included), then drain 2b (the phase's world
 //!   side effects and the entity outbox, [`ServerState::drain_entity_events`]).
 //! * Step 6b″: the player's touch of items ([`ServerState::touch_items`]); the picked-up items'
-//!   `remove_entities` go out after the next menu step ([`ServerState::sync_items`]).
+//!   `remove_entities` go out after the menu step ([`ServerState::sync_items`]); the living
+//!   ticks run inside this phase on 26.3 and after the block-entity tickers on 26.4.
 //! * The entity outbox: spawns pair at once (`add_entity` bundle inside the spawning tick),
 //!   removals unpair, `take_item_entity`, `entity_event`, sounds, level events,
 //!   `add_transient_block` and `teleport_entity` go out at once, motion and position syncs mark

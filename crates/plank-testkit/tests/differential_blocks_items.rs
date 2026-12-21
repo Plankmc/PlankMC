@@ -214,6 +214,10 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
             block_entity_text(entity),
         );
     }
+    // Let the first brush's cooldown expire well before the next use (its
+    // reset time is 40 ticks after it, the count still held): the first
+    // attempt of the next use then never sits on the cooldown boundary.
+    s.steps("brush cooldown", 15).await?;
     s.use_run("brush complete", ALPHA, SAND, SOUTH, 120).await?;
     // Release the use.
     let marks = s.begin();

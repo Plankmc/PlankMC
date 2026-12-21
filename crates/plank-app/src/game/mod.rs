@@ -2086,6 +2086,12 @@ impl ServerState {
             .tick(&mut self.players, &self.world.chunks, &mob_waypoints);
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
+        // 6b″ (M10 D8, D33). The player living ticks, in connection order: on
+        // 26.3 they run here, inside the entity phase after the tracker pass
+        // and before the menu pass, so a use that completes this tick sends
+        // its slots before the next tick's block broadcast (see
+        // `living_tick_in_entity_phase`); on 26.4 they run at the end below.
+        self.tick_players_living_placed(true);
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
         // 6b. Maps: the carried decorations, the colour scan of maps in hand and their update
@@ -2116,8 +2122,10 @@ impl ServerState {
         // Spigot's `max-tnt-per-tick` counter (M10 D18).
         self.block_changes.context.entities.reset_tnt_counter();
 
-        // 6b″ (M10 D8, D33). The player living ticks, in connection order.
-        self.tick_players_living();
+        // 6b″ (M10 D8, D33). The player living ticks on 26.4, in connection
+        // order, after the passes above (on 26.3 they ran after the tracker
+        // pass, above).
+        self.tick_players_living_placed(false);
         // M10 D42: the server-side travel of every player, after the living ticks.
         self.players_server_travel();
 
@@ -2126,6 +2134,14 @@ impl ServerState {
         let work = self.block_changes.context.events.take_light_work();
         light::pass(&mut self.world.chunks, work);
         self.lockstep_tick_end(runs);
+    }
+
+    /// The player living ticks at their place in `tick_level`: after the
+    /// tracker pass when `after_tracker` (26.3), at the end otherwise (26.4).
+    fn tick_players_living_placed(&mut self, after_tracker: bool) {
+        if Self::living_tick_in_entity_phase() == after_tracker {
+            self.tick_players_living();
+        }
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their
