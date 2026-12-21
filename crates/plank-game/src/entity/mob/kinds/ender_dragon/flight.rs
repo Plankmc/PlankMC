@@ -358,20 +358,24 @@ impl DragonNodes {
     }
 
     /// `reconstructPath(from, to)`.
-    fn reconstruct(&self, from: usize, to: usize) -> DragonPath {
-        let mut nodes = Vec::new();
-        let mut node = to;
-        nodes.insert(0, self.nodes[node].clone());
-        while let Some(previous) = self.nodes[node].came_from {
-            node = previous;
-            nodes.insert(0, self.nodes[node].clone());
+    fn reconstruct(&self, origin_slot: usize, destination_slot: usize) -> DragonPath {
+        let mut flown_route = Vec::new();
+        let mut walking_slot = destination_slot;
+        flown_route.insert(0, self.nodes[walking_slot].clone());
+        while let Some(predecessor_slot) = self.nodes[walking_slot].came_from {
+            walking_slot = predecessor_slot;
+            flown_route.insert(0, self.nodes[walking_slot].clone());
         }
-        let _ = from;
-        let target = (self.nodes[to].x, self.nodes[to].y, self.nodes[to].z);
+        let _ = origin_slot;
+        let destination = (
+            self.nodes[destination_slot].x,
+            self.nodes[destination_slot].y,
+            self.nodes[destination_slot].z,
+        );
         DragonPath {
-            nodes,
+            nodes: flown_route,
             next: 0,
-            target,
+            target: destination,
         }
     }
 

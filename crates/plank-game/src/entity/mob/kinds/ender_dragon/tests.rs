@@ -1546,6 +1546,33 @@ fn m11c2_de_strafe_path_ends_at_the_player() {
     assert_eq!(path.target, (0, -61, 0));
 }
 
+/// The strafe endpoint's height offset grows with the horizontal distance to the
+/// player's block: at about eighty blocks the offset is positive, so the endpoint
+/// sits on the player's own Y instead of one below it.
+#[test]
+fn strafe_endpoint_height_offset_grows_with_distance() {
+    let mut h = PhaseHarness::new(Vec3::new(0.5, -48.0, 0.5));
+    h.world.add_player(crate::world::PlayerFacts::standing(
+        0,
+        Vec3::new(80.5, -60.0, 0.5),
+    ));
+    let mut phase = phases::combat::StrafePhase::default();
+    {
+        let mut cx = phases::PhaseCx {
+            world: &mut h.world,
+            id: 0,
+            body: &mut h.body,
+            history: &h.history,
+            nodes: &mut h.nodes,
+            fight: None,
+            fight_origin: (0, 0, 0),
+        };
+        phase.set_target(&mut cx, EntityRef::Player(0));
+    }
+    let path = phase.path.as_ref().expect("a path to the player");
+    assert_eq!(path.target, (80, -60, 0));
+}
+
 /// `DragonStrafePlayerPhase.doServerTick`: the fireball charge rises only while the dragon
 /// has line of sight to its target; without sight it falls by one per tick.
 #[test]
