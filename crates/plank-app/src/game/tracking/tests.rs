@@ -3047,13 +3047,11 @@ fn a_framed_map_updates_only_the_players_tracking_the_frame() {
     }
     let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
     game.state
-        .world
         .maps
         .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
     game.ticks(12);
     let viewers: Vec<u64> = game
         .state
-        .world
         .maps
         .get(7)
         .unwrap()

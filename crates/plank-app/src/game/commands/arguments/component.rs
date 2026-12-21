@@ -354,7 +354,7 @@ fn resolve_score(
         // `ScoreContents.resolve`: the wildcard holder is the entity the command
         // resolves for (the title recipient), every other name is used as written.
         ScoreName::Plain(name) if name == "*" => {
-            score_entity.map_or_else(|| name.clone(), |entity| entity.to_owned())
+            score_entity.map_or_else(|| name.clone(), std::borrow::ToOwned::to_owned)
         }
         ScoreName::Plain(name) => name.clone(),
         ScoreName::Selector { pattern, selector } => {
