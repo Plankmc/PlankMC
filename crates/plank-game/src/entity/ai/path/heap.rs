@@ -35,17 +35,19 @@ impl BinaryHeap {
     }
 
     /// `changeCost(node, f)`: up when cheaper, otherwise down.
-    pub fn change_cost(&mut self, arena: &mut NodeArena, node: NodeId, f: f32) {
-        let old = arena.node(node).f;
-        arena.node_mut(node).f = f;
-        let Ok(idx) = usize::try_from(arena.node(node).heap_idx) else {
+    pub fn change_cost(&mut self, node_table: &mut NodeArena, path_node: NodeId, new_score: f32) {
+        // The stored score is replaced first, even for a node that is not
+        // in the heap; only a slotted node then travels to its new level.
+        let previous_score = node_table.node(path_node).f;
+        node_table.node_mut(path_node).f = new_score;
+        let Ok(slot) = usize::try_from(node_table.node(path_node).heap_idx) else {
             return;
         };
-        if f < old {
-            self.up_heap(arena, idx);
-        } else {
-            self.down_heap(arena, idx);
+        if new_score < previous_score {
+            self.up_heap(node_table, slot);
+            return;
         }
+        self.down_heap(node_table, slot);
     }
 
     /// `isEmpty()`.
