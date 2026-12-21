@@ -499,6 +499,8 @@ pub(crate) fn handle_chat(
     is_op: bool,
     hooks: &dyn GameHooks,
     scope: Scope,
+    // The sender's `Player.getDisplayName` (with its team decoration), when known.
+    sender_name: Option<TextComponent>,
 ) {
     let Some(player) = players.get_mut(&sender) else {
         return;
@@ -610,10 +612,14 @@ pub(crate) fn handle_chat(
             .as_ref()
             .map(|text| TextComponent::text(text.clone())),
         filter_mask: FilterMask::PassThrough,
-        // Paper binds the chat type to `CraftPlayer.displayName()`: the plain name.
         chat_type: ChatTypeBound {
             chat_type: CHAT_TYPE_CHAT,
-            name: TextComponent::text(name),
+            // `ChatType.bind(CHAT, player)` uses `Player.getDisplayName`: the team's
+            // prefix, the name and its suffix, coloured by the team
+            // (`PlayerTeam.formatNameForTeam`). Paper's default display name skips the
+            // decoration (its vanilla-colouring option is off), so this follows the
+            // official server.
+            name: sender_name.unwrap_or_else(|| TextComponent::text(name)),
             target_name: None,
         },
     };

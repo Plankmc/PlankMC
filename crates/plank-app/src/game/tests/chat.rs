@@ -453,6 +453,37 @@ fn chat_is_relayed_unsigned_to_everyone_with_per_receiver_indexes() {
     assert_eq!(chats(&late)[0].chat_type.name, TextComponent::text("Alpha"));
 }
 
+/// Ordinary chat's bound sender name is `Player.getDisplayName`: the team's prefix, the
+/// name and the suffix, coloured by the team (`PlayerTeam.formatNameForTeam`).
+#[test]
+fn a_team_member_chats_with_the_team_decoration() {
+    use plank_game::scoreboard::{Team, TeamColor};
+    use plank_types::text::{NamedColor, TextColor};
+
+    let (mut state, storage, rx) = state(2);
+    let _alpha = join_full(&mut state, &storage, &rx, 1, "Alpha");
+    let bravo = join_full(&mut state, &storage, &rx, 2, "Bravo");
+    {
+        let board = state.scoreboard_change();
+        board.add_team(Team::new("red"));
+        board.join_team("Alpha", "red");
+        let team = board.team_mut("red").unwrap();
+        team.prefix = TextComponent::text("[P] ");
+        team.suffix = TextComponent::text(" [S]");
+        team.color = Some(TeamColor::Red);
+    }
+    say(&mut state, 1, "hello", 0);
+    let received = chats(&bravo);
+    assert_eq!(received.len(), 1);
+    let name = &received[0].chat_type.name;
+    assert_eq!(name.to_plain_string(), "[P] Alpha [S]");
+    assert_eq!(
+        name.style.color,
+        Some(TextColor::Named(NamedColor::Red)),
+        "the team colour is on the root: {name:?}"
+    );
+}
+
 #[test]
 fn senders_with_reduced_chat_get_red_notices() {
     let (mut state, storage, rx) = state(2);
