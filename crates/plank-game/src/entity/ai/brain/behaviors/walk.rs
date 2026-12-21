@@ -187,15 +187,14 @@ impl MoveToTargetSink {
         // Draw order matters: the retry cooldown is drawn before the navigation
         // stop below, and only when a walk target is present, not yet reached
         // and the navigation is stuck; the three tests run in that order.
-        let mut retry_cooldown = || {
-            let current_walk = walk_target(memories)?;
-            if reached_target(cx, &current_walk) || !cx.nav.is_stuck() {
-                return None;
-            }
-            Some(cx.mob.l().next_int_bounded(MAX_COOLDOWN_BEFORE_RETRYING))
-        };
-        if let Some(cooldown) = retry_cooldown() {
-            self.remaining_cooldown = cooldown;
+        let mut stuck_short_of_target = false;
+        if let Some(current_walk) = walk_target(memories)
+            && !reached_target(cx, &current_walk)
+        {
+            stuck_short_of_target = cx.nav.is_stuck();
+        }
+        if stuck_short_of_target {
+            self.remaining_cooldown = cx.mob.l().next_int_bounded(MAX_COOLDOWN_BEFORE_RETRYING);
         }
         cx.nav.stop();
         memories.erase(MemoryId::WalkTarget);
