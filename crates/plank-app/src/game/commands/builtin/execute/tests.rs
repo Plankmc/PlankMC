@@ -766,11 +766,11 @@ fn store_writes_data_and_bossbars() {
         Some(&plank_nbt::Tag::Double(0.5)),
         "{answer}"
     );
-    levels.rcon("setblock 0 -59 0 chest");
+    levels.rcon("setblock 0 -59 0 command_block");
     levels.rcon(
-        "execute store result block 0 -59 0 CustomName int 3 run setblock 5 64 5 minecraft:stone",
+        "execute store result block 0 -59 0 SuccessCount int 3 run setblock 5 64 5 minecraft:stone",
     );
-    let answer = levels.rcon("data get block 0 -59 0 CustomName");
+    let answer = levels.rcon("data get block 0 -59 0 SuccessCount");
     assert!(answer.contains('3'), "{answer}");
     levels.rcon("bossbar add test:bar Test");
     levels.rcon("execute store result bossbar test:bar value run setblock 7 64 7 minecraft:stone");

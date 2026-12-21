@@ -27,7 +27,7 @@ use plank_types::{BlockPos, Identifier};
 use super::setblock::loaded_block_pos;
 use crate::game::commands::arguments::{
     BlockPosArgument, CompoundTagArgument, EntityArgument, EntitySelector, NbtPath,
-    NbtPathArgument, NbtTagArgument, StorageArgument, is_too_deep, to_pretty_component,
+    NbtPathArgument, NbtTagArgument, Selected, StorageArgument, is_too_deep, to_pretty_component,
 };
 use crate::game::commands::level_change::target_level;
 use crate::game::commands::{
@@ -226,6 +226,11 @@ impl Op {
                     let targets =
                         path.get_or_create(&mut root, &|| Tag::Compound(Compound::new()))?;
                     for tag in targets {
+                        let tag = match tag {
+                            Selected::Live(tag) => tag,
+                            // A boxed array element is no compound.
+                            Selected::Copy(tag) => return Err(expected_object(&tag)),
+                        };
                         let Tag::Compound(object) = tag else {
                             return Err(expected_object(tag));
                         };
@@ -542,10 +547,17 @@ impl Target {
         match self {
             Self::Block(pos) => {
                 let world = state.level_blocks();
-                world
+                let entity = world
                     .block_entity(*pos)
-                    .map(|entity| entity.nbt.clone())
-                    .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))
+                    .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
+                // `BlockDataAccessor.getData`: `saveWithFullMetadata` of the loaded entity,
+                // i.e. only the fields its type knows. The same load-and-save round trip the
+                // template placement uses writes them.
+                Ok(plank_game::block_entity::template::saved_template_entity(
+                    entity.kind,
+                    &entity.nbt,
+                    *pos,
+                ))
             }
             Self::Storage(id) => Ok(state.command_storage().get(id)),
             Self::Entity(target) => {
@@ -572,7 +584,11 @@ impl Target {
                 let entity = world
                     .block_entity_mut(*pos)
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
-                entity.nbt = data;
+                let kind = entity.kind;
+                // `BlockDataAccessor.setData`: `loadWithComponents(tag)` on the live entity;
+                // its save then writes only what the type reads back.
+                entity.nbt =
+                    plank_game::block_entity::template::saved_template_entity(kind, &data, *pos);
                 world.block_changed(*pos);
                 Ok(())
             }
@@ -1111,6 +1127,25 @@ mod tests {
         // Unloaded position.
         server.run("data get block 10000 -60 0 Items");
         assert_eq!(server.only_key(), "argument.pos.unloaded");
+    }
+
+    /// A block entity is reloaded and saved around `/data` (vanilla's `loadWithComponents`
+    /// then `saveWithFullMetadata`): a field its type does not read is gone at once, a field
+    /// it knows stays.
+    #[test]
+    fn block_data_round_trips_only_known_fields() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 chest");
+        server.chats();
+        server.run("data merge block 0 -60 0 {AuditFlag:1}");
+        assert_eq!(server.only_key(), "commands.data.block.modified");
+        server.run("data get block 0 -60 0 AuditFlag");
+        assert_eq!(server.only_key(), "arguments.nbtpath.nothing_found");
+        // A known field survives the round trip.
+        server.run("data merge block 0 -60 0 {CustomName:\"Box\"}");
+        server.chats();
+        server.run("data get block 0 -60 0 CustomName");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"Box\"");
     }
 
     #[test]
