@@ -225,19 +225,20 @@ pub fn can_spread_from(state: u16, face: Direction) -> bool {
 /// `MultifaceBlock.isValidStateForPlacement`.
 pub fn is_valid_state_for_placement(
     world: &dyn BlockWorld,
-    existing: u16,
-    cell: BlockPos,
-    face: Direction,
+    block_at_cell: u16,
+    placement_cell: BlockPos,
+    placement_face: Direction,
 ) -> bool {
-    // The support cell is settled first (pure offset arithmetic); a vein that already
-    // carries this face refuses a second one, and only then is the supporting
-    // neighbour read for the attach test.
-    let support_pos = relative(cell, face);
-    let face_taken = state::same_block(existing, default_vein_state()) && has_face(existing, face);
-    if face_taken {
+    // A vein that already carries this face refuses a second one before any
+    // neighbour is read; only then is the block behind the placement (in the
+    // placement direction) read for the attach test.
+    let face_already_present = state::same_block(block_at_cell, default_vein_state())
+        && has_face(block_at_cell, placement_face);
+    if face_already_present {
         return false;
     }
-    tier2_multiface::can_attach_to(world.state(support_pos), face)
+    let support_cell = relative(placement_cell, placement_face);
+    tier2_multiface::can_attach_to(world.state(support_cell), placement_face)
 }
 
 /// `MultifaceBlock.getStateForPlacement(oldState, level, placementPos, placementDirection)`.
