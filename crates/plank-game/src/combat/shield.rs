@@ -438,6 +438,8 @@ pub fn disable(state: &mut LivingState, ctx: &mut dyn LivingCtx, seconds: f32) {
         });
     }
     state.use_state.stop();
+    // `BlocksAttacks.disable`'s `stopUsingItem`: its finish vibration goes with the stop.
+    crate::inventory::use_state::flush_use_vibrations_ctx(state, ctx);
     ctx.events().push(LivingEvent::StopUsingItem);
     if let Some(sound) = component.disabled_sound.as_ref() {
         play_at_entity(ctx, sound, DISABLED_SOUND_VOLUME);

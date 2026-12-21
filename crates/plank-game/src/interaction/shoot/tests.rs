@@ -1366,3 +1366,62 @@ fn spin_attack_hits_player() {
     body.run(&mut world, spin_attack_tick);
     assert!(world.context().events.entities.take().is_empty());
 }
+
+/// Item-use boundary vibrations: a started shield use posts `item_interact_start` at the
+/// player's feet and its release posts `item_interact_finish`; a spear (its use effects
+/// disable interaction vibrations) posts neither. A consumable that runs to completion
+/// posts start, then the eat event, then finish.
+#[test]
+fn item_use_boundary_vibrations() {
+    use crate::interaction::consume;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+
+    let mut shield = Body::new(stack("minecraft:shield", 1));
+    assert_eq!(shield.start(&mut world), UseStart::Started);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_START]
+    );
+    assert_eq!(posts[0].origin, FEET);
+    shield.release_after(&mut world, 1);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_FINISH]
+    );
+    assert_eq!(posts[0].origin, FEET);
+
+    let mut spear = Body::new(stack("minecraft:iron_spear", 1));
+    assert_eq!(spear.start(&mut world), UseStart::Started);
+    assert!(world.take_game_events().is_empty(), "a spear stays silent");
+    spear.release_after(&mut world, 1);
+    assert!(world.take_game_events().is_empty(), "a spear stays silent");
+
+    let mut eater = Body::new(stack("minecraft:bread", 2));
+    eater.state.food.food_level = 10;
+    let held = eater.main.clone();
+    let started = eater.run(&mut world, |state, _ctx| {
+        consume::start_consuming(state, Hand::Main, &held, false)
+    });
+    assert_eq!(
+        started.0,
+        consume::ConsumeStart::Started(32),
+        "bread starts its 32-tick use"
+    );
+    for _ in 0..32 {
+        eater.use_tick(&mut world);
+    }
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [
+            GameEvent::ITEM_INTERACT_START,
+            GameEvent::EAT,
+            GameEvent::ITEM_INTERACT_FINISH
+        ]
+    );
+}

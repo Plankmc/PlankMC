@@ -188,6 +188,15 @@ pub fn start(
                 // `InstrumentItem.use`: a horn without an instrument fails.
                 return UseStart::Refused;
             };
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla's (int) cast of the tick count"
+            )]
+            let ticks = (instrument.use_duration * 20.0).floor() as i32;
+            // `InstrumentItem.use` starts the use before it plays: the start vibration
+            // precedes the instrument-play event (the tail's start then does nothing).
+            state.use_state.start(hand, stack.clone(), ticks);
+            crate::inventory::use_state::flush_use_vibrations_ctx(state, ctx);
             if let Some(sound) = instrument::sound_id(&instrument.sound) {
                 ctx.events().push(LivingEvent::SourcedSound {
                     sound,
@@ -216,11 +225,6 @@ pub fn start(
                     ctx.set_equipment(slot_of(hand), damaged);
                 }
             }
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "vanilla's (int) cast of the tick count"
-            )]
-            let ticks = (instrument.use_duration * 20.0).floor() as i32;
             ctx.events().push(LivingEvent::ItemCooldown {
                 group: cooldowns::group_of(stack),
                 ticks,
@@ -238,6 +242,8 @@ pub fn start(
     state
         .use_state
         .start(hand, stack.clone(), use_duration(stack).unwrap_or(LONG_USE));
+    // `startUsingItem`'s vibration goes out with the start (`causeUseVibration`).
+    crate::inventory::use_state::flush_use_vibrations_ctx(state, ctx);
     if kind == UseKind::Spear {
         crate::combat::spear::use_start(ctx, stack);
     }
@@ -453,6 +459,19 @@ mod use_start_tests {
             [LivingEvent::SourcedSound { .. }]
         ));
         state.use_state.release();
+        // The spyglass use's boundary vibrations: start at its start, finish at the stop.
+        crate::inventory::use_state::flush_use_vibrations_ctx(&mut state, &mut ctx);
+        assert_eq!(
+            ctx.world
+                .take_game_events()
+                .iter()
+                .map(|post| post.event)
+                .collect::<Vec<_>>(),
+            [
+                GameEvent::ITEM_INTERACT_START,
+                GameEvent::ITEM_INTERACT_FINISH
+            ]
+        );
 
         // The goat horn: a 140-tick use, its instrument sound at range/16, the
         // instrument_play game event, a 140-tick cooldown and the item use.
@@ -483,8 +502,10 @@ mod use_start_tests {
         );
         assert!(logged(&awards).contains(&"award:5:Used:minecraft:goat_horn:1".to_owned()));
         let posts = ctx.world.take_game_events();
-        assert_eq!(posts.len(), 1);
-        assert_eq!(posts[0].event, GameEvent::INSTRUMENT_PLAY);
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::ITEM_INTERACT_START, GameEvent::INSTRUMENT_PLAY]
+        );
         assert_eq!(
             posts[0].context.source,
             Some(crate::entity::EntityRef::Player(ID))

@@ -13,9 +13,10 @@ use super::super::use_on::{
 use crate::entity::EntityRef;
 use crate::entity::projectile::fishing_hook::{self, Caster, Fisher, RETRIEVE_SOUND, THROW_SOUND};
 use crate::inventory::durability::{Durability, hurt_and_break};
+use crate::inventory::use_state::cause_use_vibration;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
-use crate::world::game_event::{GameEvent, GameEventContext, post_entity_game_event};
+use crate::world::game_event::GameEvent;
 
 /// The sound pitch: `0.4 / (random.nextFloat() * 0.4 + 0.8)`.
 fn pitch(context: &mut UseContext<'_, '_>) -> f32 {
@@ -54,11 +55,13 @@ pub(super) fn use_rod(
             1.0,
             pitch,
         );
-        post_entity_game_event(
+        cause_use_vibration(
             world,
-            GameEvent::ITEM_INTERACT_FINISH,
             player,
-            GameEventContext::of(player),
+            placer.feet,
+            placer.mode == plank_types::GameMode::Spectator,
+            stack,
+            GameEvent::ITEM_INTERACT_FINISH,
         );
     } else {
         let pitch = pitch(context);
@@ -86,11 +89,13 @@ pub(super) fn use_rod(
             stack.item().name(),
             1,
         );
-        post_entity_game_event(
+        cause_use_vibration(
             world,
-            GameEvent::ITEM_INTERACT_START,
             player,
-            GameEventContext::of(player),
+            placer.feet,
+            placer.mode == plank_types::GameMode::Spectator,
+            stack,
+            GameEvent::ITEM_INTERACT_START,
         );
     }
     outcome

@@ -249,7 +249,7 @@ pub fn use_on(
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
-    let _ = (context, hand);
+    let _ = hand;
     let pos = hit.pos;
     let mut capture = Captured::new(world);
     let result = if grow_crop(&mut capture, stack, pos) {
@@ -267,6 +267,20 @@ pub fn use_on(
     };
     let entries = capture.finish();
     replay(world, entries, pos);
+    if result.is_some() {
+        // `BoneMealItem.useOn` on success (both branches): `causeUseVibration` with the
+        // finish event at the player. Paper guards a missing player; this path always
+        // has one (the dispenser's meal goes through [`dispense`] and posts nothing).
+        let placer = context.placer;
+        crate::inventory::use_state::cause_use_vibration(
+            world,
+            crate::entity::EntityRef::Player(placer.entity_id),
+            placer.feet,
+            placer.mode == plank_types::GameMode::Spectator,
+            stack,
+            crate::world::game_event::GameEvent::ITEM_INTERACT_FINISH,
+        );
+    }
     result.map(UseOutcome::of)
 }
 
