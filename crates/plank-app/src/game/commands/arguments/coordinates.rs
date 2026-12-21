@@ -29,6 +29,17 @@ fn error(key: &'static str, reader: &StringReader) -> CommandSyntaxError {
     command_error(key, Vec::new()).with_context(reader)
 }
 
+/// Guards one world coordinate's start: a caret is rejected, then missing input.
+fn guard_start(reader: &mut StringReader, missing: &'static str) -> Result<(), CommandSyntaxError> {
+    if reader.can_read() && reader.peek() == CARET {
+        return Err(error("argument.pos.mixed", reader));
+    }
+    if !reader.can_read() {
+        return Err(error(missing, reader));
+    }
+    Ok(())
+}
+
 /// One world coordinate: absolute or relative (`~`) to the source.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldCoordinate {
@@ -75,30 +86,33 @@ impl WorldCoordinate {
 
     /// `WorldCoordinate.parseDouble`.
     pub fn parse_double(
-        reader: &mut StringReader,
-        center: bool,
+        input: &mut StringReader,
+        apply_centering: bool,
     ) -> Result<Self, CommandSyntaxError> {
-        if reader.can_read() && reader.peek() == CARET {
-            return Err(error("argument.pos.mixed", reader));
-        }
-        if !reader.can_read() {
-            return Err(error("argument.pos.missing.double", reader));
-        }
-        let relative = Self::is_relative(reader);
-        let start = reader.cursor();
-        let mut value = if reader.can_read() && reader.peek() != SPACE {
-            reader.read_double()?
-        } else {
-            0.0
+        guard_start(input, "argument.pos.missing.double")?;
+        let from_source = Self::is_relative(input);
+        let digits_begin = input.cursor();
+        let read_amount = |input: &mut StringReader| -> Result<f64, CommandSyntaxError> {
+            if input.can_read() && input.peek() != SPACE {
+                input.read_double()
+            } else {
+                Ok(0.0)
+            }
         };
-        let number = reader.substring(start, reader.cursor());
-        if relative && number.is_empty() {
+        let mut amount = read_amount(input)?;
+        let written = input.substring(digits_begin, input.cursor());
+        if from_source && written.is_empty() {
             return Ok(Self::relative(0.0));
         }
-        if !number.contains('.') && !relative && center {
-            value += 0.5;
+        if !written.contains('.') && !from_source && apply_centering {
+            amount += 0.5;
         }
-        Ok(Self { relative, value })
+        let parsed = if from_source {
+            Self::relative(amount)
+        } else {
+            Self::absolute(amount)
+        };
+        Ok(parsed)
     }
 
     /// `WorldCoordinate.parseInt`.
