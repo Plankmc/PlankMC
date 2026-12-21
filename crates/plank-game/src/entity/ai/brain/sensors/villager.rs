@@ -397,4 +397,40 @@ mod tests {
         h.run(|cx| scan_bed(&mut search, cx, &mut m));
         assert_eq!(search.cache.len(), 1, "the cache is untouched");
     }
+
+    #[test]
+    fn m11e_ba_bed_sensor_rejects_the_fifth_fresh_candidate_and_cleans_up_only_below_five() {
+        let mut h = harness();
+        set_age(&mut h, -24000);
+        let mut m = Memories::default();
+        m.register(MemoryId::NearestBed);
+        // With few tries and no path, the expired cache entries are dropped.
+        let mut search = BedSearch::default();
+        search.put(123_456_789, -100);
+        h.run(|cx| scan_bed(&mut search, cx, &mut m));
+        assert_eq!(search.tried, 0);
+        assert!(search.cache.is_empty(), "the expired entry was cleaned up");
+        // Six fresh beds: the fifth candidate is counted but neither cached nor
+        // returned, and with five or more tries the expired entries stay.
+        for i in 0..6 {
+            h.world.add_poi(BlockPos::new(3 + i, 64, 3), PoiKind::Home);
+        }
+        let mut search = BedSearch::default();
+        search.put(123_456_789, -100);
+        h.run(|cx| scan_bed(&mut search, cx, &mut m));
+        assert!(
+            search.tried >= 5,
+            "every fresh candidate counts: {}",
+            search.tried
+        );
+        assert_eq!(
+            search.cache.len(),
+            5,
+            "the expired entry plus four cached candidates"
+        );
+        assert!(
+            search.cache.iter().any(|&(key, _)| key == 123_456_789),
+            "no cleanup at five or more tries"
+        );
+    }
 }
