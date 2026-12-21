@@ -236,6 +236,41 @@ fn pickup_owner_delay_and_partial() {
     assert_eq!(try_pickup(record, 2, &mut room), None, "full");
 }
 
+/// A target that takes part of the stack and then reports no progress, like `Inventory.add`
+/// when the inventory fills up in the middle of a stack: the last round inserted nothing.
+struct LastRoundNoProgress {
+    room: i32,
+    taken: Vec<ItemStack>,
+}
+
+impl PickupTarget for LastRoundNoProgress {
+    fn add_item(&mut self, stack: &mut ItemStack) -> bool {
+        let moved = stack.count().min(self.room);
+        if moved == 0 {
+            return false;
+        }
+        self.room -= moved;
+        self.taken.push(stack.split(moved));
+        false
+    }
+}
+
+#[test]
+fn pickup_keeps_the_remainder_when_the_last_round_makes_no_progress() {
+    let mut world = floor_world();
+    let id = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], stone(12), 0);
+    let mut room = LastRoundNoProgress {
+        room: 5,
+        taken: Vec::new(),
+    };
+    let record = world.context().entities.get_mut(id).unwrap();
+    // The source reports a pickup only when `add` returns true; the world stack keeps what
+    // did not fit anyway (vanilla passes the live stack).
+    assert_eq!(try_pickup(record, 1, &mut room), None);
+    assert_eq!(room.taken, vec![stone(5)]);
+    assert_eq!(count(&world, id), 7);
+}
+
 // =============================================================================================
 // The tick
 // =============================================================================================

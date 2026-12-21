@@ -998,9 +998,12 @@ pub fn pickup_ready(entity: &Entity, collector: u128) -> Option<&ItemStack> {
 
 /// `ItemEntity.playerTouch` (Paper with no plugins) on the record `entity`: when the delay is
 /// over and the owner rule allows `collector`, offers the stack to `target`. Returns the count
-/// to report in `take_item_entity` (the count **before** the pickup, like vanilla) when
-/// anything was taken; the stack is then empty (the caller removes the item) when everything
-/// was. The stack shrinks in place: its synched value is not marked dirty.
+/// to report in `take_item_entity` (the count **before** the pickup, like vanilla) when the
+/// source reports the pickup; the stack is then empty (the caller removes the item) when
+/// everything was. The offered stack is the live one, as in vanilla: whatever `target` kept
+/// stays on the ground even when it reports no progress in its last round (a partial
+/// insertion returns false). The stack shrinks in place: its synched value is not marked
+/// dirty.
 pub fn try_pickup(
     entity: &mut Entity,
     collector: u128,
@@ -1012,10 +1015,11 @@ pub fn try_pickup(
     };
     let original = item.stack.count();
     let mut stack = item.stack.clone();
-    if !target.add_item(&mut stack) {
+    let added = target.add_item(&mut stack);
+    item.stack = stack;
+    if !added {
         return None;
     }
-    item.stack = stack;
     Some(original)
 }
 

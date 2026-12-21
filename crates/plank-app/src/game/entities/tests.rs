@@ -540,6 +540,43 @@ fn pickup_goes_into_the_inventory_in_paper_order() {
     assert_eq!((take.item_id, take.amount), (VarInt(id), VarInt(10)));
 }
 
+/// `ItemEntity.playerTouch` when the inventory takes only part of the stack: the real
+/// `Inventory.add` inserts into the last free room, the next round makes no progress and
+/// returns false. The ground item keeps only what did not fit, and the source reports a
+/// pickup only when `add` returns true, so no take packet goes out for that part.
+#[test]
+fn a_partial_pickup_keeps_only_the_remainder_on_the_ground() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    give(&mut state, 0, stone(60));
+    for index in 1..36 {
+        give(&mut state, index, stone(64));
+    }
+    state.tick(Instant::now());
+    recorder.0.lock().unwrap().clear();
+    let id = item_at_player(&mut state, stone(10), None);
+    state.tick(Instant::now());
+    // Four fit in slot 0; the remaining six have nowhere to go.
+    assert_eq!(
+        state.players[&1].inventory().items.stack(0),
+        Some(stone(64))
+    );
+    assert_eq!(state.item_mut(id).unwrap().1.stack(), &stone(6));
+    assert_eq!(state.item_count(), 1);
+    assert!(!ids(&recorder).contains(&cb::TAKE_ITEM_ENTITY));
+    // A freed slot takes the remainder, reported as the six that were still there.
+    give(&mut state, 1, stone(0));
+    recorder.0.lock().unwrap().clear();
+    state.tick(Instant::now());
+    assert_eq!(state.players[&1].inventory().items.stack(1), Some(stone(6)));
+    assert_eq!(state.item_count(), 0);
+    let take = packets(&recorder)
+        .into_iter()
+        .find(|(k, _)| *k == cb::TAKE_ITEM_ENTITY)
+        .unwrap();
+    let take: play::TakeItemEntity = decode(&take.1);
+    assert_eq!((take.item_id, take.amount), (VarInt(id), VarInt(6)));
+}
+
 #[test]
 fn a_full_inventory_leaves_the_item_and_an_owner_keeps_it() {
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});
