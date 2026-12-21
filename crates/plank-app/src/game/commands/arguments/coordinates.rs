@@ -92,14 +92,10 @@ impl WorldCoordinate {
         guard_start(input, "argument.pos.missing.double")?;
         let from_source = Self::is_relative(input);
         let digits_begin = input.cursor();
-        let read_amount = |input: &mut StringReader| -> Result<f64, CommandSyntaxError> {
-            if input.can_read() && input.peek() != SPACE {
-                input.read_double()
-            } else {
-                Ok(0.0)
-            }
-        };
-        let mut amount = read_amount(input)?;
+        let mut amount = 0.0;
+        if input.can_read() && input.peek() != SPACE {
+            amount = input.read_double()?;
+        }
         let written = input.substring(digits_begin, input.cursor());
         if from_source && written.is_empty() {
             return Ok(Self::relative(0.0));
