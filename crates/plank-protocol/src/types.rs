@@ -491,28 +491,31 @@ impl Encode for LpVec3 {
         clippy::cast_precision_loss
     )]
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        let x = Self::sanitize(self.0.x);
-        let y = Self::sanitize(self.0.y);
-        let z = Self::sanitize(self.0.z);
-        let max = x.abs().max(y.abs()).max(z.abs());
-        if max < Self::ABS_MIN_VALUE {
+        let clean_x = Self::sanitize(self.0.x);
+        let clean_y = Self::sanitize(self.0.y);
+        let clean_z = Self::sanitize(self.0.z);
+        let largest_component = clean_x.abs().max(clean_y.abs()).max(clean_z.abs());
+        if largest_component < Self::ABS_MIN_VALUE {
             out.push(0);
             return Ok(());
         }
-        // `Mth.ceilLong`; `max` is at most ABS_MAX_VALUE, so it fits.
-        let scale = max.ceil() as u64;
-        let partial = scale & 3 != scale;
-        let markers = if partial { scale & 3 | 4 } else { scale };
-        let scale_f = scale as f64;
-        let buffer = markers
-            | Self::pack(x / scale_f) << 3
-            | Self::pack(y / scale_f) << 18
-            | Self::pack(z / scale_f) << 33;
-        out.push(buffer as u8);
-        out.push((buffer >> 8) as u8);
-        out.extend_from_slice(&((buffer >> 16) as u32).to_be_bytes());
-        if partial {
-            VarInt((scale >> 2) as i32).encode(out)?;
+        // The scale is the ceiling of the largest component; it is at most
+        // ABS_MAX_VALUE, so the conversion cannot overflow.
+        let whole_scale = largest_component.ceil() as u64;
+        let split_scale = whole_scale & 3 != whole_scale;
+        let low_bits = if split_scale {
+            whole_scale & 3 | 4
+        } else {
+            whole_scale
+        };
+        let scale_factor = whole_scale as f64;
+        let packed = low_bits
+            | Self::pack(clean_x / scale_factor) << 3
+            | Self::pack(clean_y / scale_factor) << 18
+            | Self::pack(clean_z / scale_factor) << 33;
+        out.extend_from_slice(&packed.to_be_bytes()[2..]);
+        if split_scale {
+            VarInt((whole_scale >> 2) as i32).encode(out)?;
         }
         Ok(())
     }
