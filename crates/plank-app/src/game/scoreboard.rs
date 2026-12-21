@@ -25,6 +25,19 @@ use plank_types::TextComponent;
 use super::Player;
 use super::ServerState;
 
+/// The criteria values a player last recorded (`ServerPlayer.lastRecorded*`): a live
+/// criterion writes only when its value changes, and an objective added later waits for the
+/// next change (`None` is the first tick's sentinel, like vanilla's `MIN_VALUE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct RecordedCriteria {
+    health: Option<f32>,
+    food: Option<i32>,
+    air: Option<i32>,
+    armor: Option<i32>,
+    experience: Option<i32>,
+    level: Option<i32>,
+}
+
 /// `ComponentUtils.formatList`: an empty component for an empty list, the only component
 /// itself for one, or an empty root joining them with the gray `, ` separator
 /// (`ComponentUtils.DEFAULT_SEPARATOR`).
@@ -923,48 +936,87 @@ impl ServerState {
 
     /// The per-tick criteria of one player (`ServerPlayer`'s recorded health+absorption,
     /// food, air, armor, total experience and level, each `Mth.ceil`ed): objectives with
-    /// those criteria are set to the current values, broadcasting only changes.
+    /// those criteria are set to the current values, broadcasting only changes. Like
+    /// `doTick`, each value is compared with the player's recorded one, so a value that did
+    /// not change writes nothing (an objective added later waits for a change).
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
-        reason = "Mth.ceil narrows the float values to ints"
+        clippy::float_cmp,
+        reason = "Mth.ceil narrows the float values to ints; vanilla compares the floats exactly"
     )]
     pub(in crate::game) fn update_player_criteria(
         &mut self,
         connection: plank_ports::ConnectionId,
     ) {
-        let Some(player) = self.players.get(&connection) else {
+        let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
         let name = player.name().to_owned();
-        let living = player.living();
         let ceil = |value: f32| value.ceil() as i32;
-        let armor = living
-            .attributes
-            .value(plank_game::attribute::definitions::names::ARMOR) as f32;
+        let (health, food, air, armor, experience, level) = {
+            let living = player.living();
+            // `getArmorValue` is `Mth.floor` of the attribute, and `doTick` scores
+            // `Mth.ceil` of that int: a fractional armor attribute rounds down.
+            let armor = living
+                .attributes
+                .value(plank_game::attribute::definitions::names::ARMOR);
+            (
+                living.health + living.absorption,
+                living.food.food_level,
+                living.air,
+                armor.floor() as i32,
+                living.experience.total,
+                living.experience.level,
+            )
+        };
+        let recorded = player.recorded_criteria_mut();
+        let health_changed = recorded.health != Some(health);
+        if health_changed {
+            recorded.health = Some(health);
+        }
+        let food_changed = recorded.food != Some(food);
+        if food_changed {
+            recorded.food = Some(food);
+        }
+        let air_changed = recorded.air != Some(air);
+        if air_changed {
+            recorded.air = Some(air);
+        }
+        let armor_changed = recorded.armor != Some(armor);
+        if armor_changed {
+            recorded.armor = Some(armor);
+        }
+        let experience_changed = recorded.experience != Some(experience);
+        if experience_changed {
+            recorded.experience = Some(experience);
+        }
+        let level_changed = recorded.level != Some(level);
+        if level_changed {
+            recorded.level = Some(level);
+        }
         let values = [
-            ("health", ceil(living.health + living.absorption)),
-            ("food", living.food.food_level),
-            ("air", living.air),
-            ("armor", ceil(armor)),
-            ("xp", living.experience.total),
-            ("level", living.experience.level),
+            ("health", ceil(health), health_changed),
+            ("food", food, food_changed),
+            ("air", air, air_changed),
+            ("armor", armor, armor_changed),
+            ("xp", experience, experience_changed),
+            ("level", level, level_changed),
         ];
         let display = self.holder_display_name(&name);
         let mut updates: Vec<(String, i32)> = Vec::new();
         {
             let board = &self.scoreboard.board;
-            for (criteria, value) in values {
+            for (criteria, value, value_changed) in values {
                 for objective in board
                     .objective_names()
                     .filter(|n| board.objective(n).is_some_and(|o| o.criteria == criteria))
                 {
                     let entry = board.objective(objective);
-                    let changed = board
-                        .score(objective, &name)
-                        .is_none_or(|s| s.value != value)
+                    let score = board.score(objective, &name);
+                    let changed = value_changed && score.is_none_or(|s| s.value != value)
                         || entry.is_some_and(|o| o.display_auto_update)
-                            && board.score(objective, &name).is_some_and(|s| {
+                            && score.is_some_and(|s| {
                                 display.is_some() && s.display_name.as_ref() != display.as_ref()
                             });
                     if changed {

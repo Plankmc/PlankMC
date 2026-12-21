@@ -1668,6 +1668,7 @@ impl Player {
                 .value("minecraft:block_interaction_range"),
             team: None,
             entity_id: self.entity_id(),
+            view_distance: 10,
             feet: pos,
             bounding_box: self.pose_box(pos),
             eyes: Vec3::new(pos.x, pos.y + self.box_pose().eye_height(scale), pos.z),
@@ -2058,6 +2059,8 @@ impl ServerState {
             }
             let id = player.entity_id();
             let own = player.pose_box(moved_to);
+            // The pusher's own collision rule: a `never` team pushes no mob.
+            let pusher_team = self.block_changes.context.teams.member_id(player.name());
             let others: Vec<(i32, Aabb)> = facts
                 .iter()
                 .filter(|f| f.entity_id != id && !f.spectator)
@@ -2074,6 +2077,7 @@ impl ServerState {
                 &mut self.level_blocks(),
                 moved_to,
                 &own,
+                pusher_team,
             );
         }
         if pushed_mobs {

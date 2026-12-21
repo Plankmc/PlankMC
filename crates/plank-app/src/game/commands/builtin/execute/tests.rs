@@ -1499,16 +1499,24 @@ fn builtin_criteria_update_and_read_only_objectives_refuse_writes() {
     ] {
         levels.rcon(command);
     }
-    // The per-tick criteria follow the player: full health at first sight, then the hurt.
+    // The per-tick criteria follow the player's recorded values: an objective added after
+    // the value was recorded waits for a change, then writes it.
     levels.state.tick(Instant::now());
-    assert_eq!(score(&levels, "hp", "Alex"), Some(20));
+    assert_eq!(
+        score(&levels, "hp", "Alex"),
+        None,
+        "an unchanged value writes nothing"
+    );
+    levels.rcon("damage Alex 1 minecraft:generic");
+    levels.state.tick(Instant::now());
+    assert_eq!(score(&levels, "hp", "Alex"), Some(19));
     levels.rcon("xp add Alex 5 levels");
     levels.state.tick(Instant::now());
     assert_eq!(score(&levels, "lvl", "Alex"), Some(5));
     // A read-only objective refuses player writes and keeps its value.
     let answer = levels.rcon("scoreboard players set Alex hp 3");
     assert!(answer.contains("read-only"), "readonly answer: {answer}");
-    assert_eq!(score(&levels, "hp", "Alex"), Some(20));
+    assert_eq!(score(&levels, "hp", "Alex"), Some(19));
     // A death counts for the victim; the killer's kill counts (total, player and team) follow.
     levels.rcon("team add red");
     levels.rcon("team modify red color red");

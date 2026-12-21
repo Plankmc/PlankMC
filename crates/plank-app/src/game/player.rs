@@ -190,6 +190,9 @@ pub(crate) struct Player {
     main_hand: i32,
     /// The living state (M10 D22), loaded from the player's file and saved back.
     living: plank_game::living::LivingState,
+    /// The live scoreboard criteria values last written for this player
+    /// (`ServerPlayer.lastRecorded*`).
+    recorded_criteria: super::scoreboard::RecordedCriteria,
     /// The ender pearls the player owns (M10b B22, `player/pearls.rs`).
     pearls: pearls::PlayerPearls,
     /// The time since rest (M11c1 PH, decision L4; `player/rest.rs`).
@@ -350,6 +353,7 @@ impl Player {
             disconnected: false,
             main_hand,
             living: plank_game::living::LivingState::new_player(),
+            recorded_criteria: super::scoreboard::RecordedCriteria::default(),
             pearls: pearls::PlayerPearls::default(),
             rest: rest::PlayerRest::seeded(spawn.time_since_rest),
             warden_tracker,
@@ -438,6 +442,12 @@ impl Player {
     }
 
     /// The living state, mutable (M10 D22).
+    /// The live criteria values last written for this player
+    /// (`ServerPlayer.lastRecorded*`).
+    pub fn recorded_criteria_mut(&mut self) -> &mut super::scoreboard::RecordedCriteria {
+        &mut self.recorded_criteria
+    }
+
     pub fn living_mut(&mut self) -> &mut plank_game::living::LivingState {
         &mut self.living
     }

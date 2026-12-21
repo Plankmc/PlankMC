@@ -664,9 +664,16 @@ impl TeamRules {
         }
     }
 
-    /// Whether a pusher of team `pusher` may push a pushed entity of team `pushed`, under the
-    /// pushed one's collision rule.
+    /// Whether a pusher of team `pusher` may push a pushed entity of team `pushed`:
+    /// `EntitySelector.pushableBy` refuses when either side's collision rule is `never`,
+    /// and the pushed one's rule decides the `push_own_team`/`push_other_teams` cases.
     pub fn can_collide_ids(&self, pusher: Option<u16>, pushed: Option<u16>) -> bool {
+        let pusher_rule = self
+            .settings_of(pusher)
+            .map_or(CollisionRule::Always, |settings| settings.collision_rule);
+        if pusher_rule == CollisionRule::Never {
+            return false;
+        }
         let rule = self
             .settings_of(pushed)
             .map_or(CollisionRule::Always, |settings| settings.collision_rule);
@@ -755,6 +762,12 @@ impl TeamRules {
         let rule = self
             .of(subject)
             .map_or(Visibility::Always, |m| m.death_message_visibility);
+        if viewer == subject {
+            // The victim always gets the death screen; its chat copy goes out under
+            // `ALWAYS` only (`ServerPlayer.die`; `broadcastSystemToTeam` skips the dying
+            // player and the all-except-team branch never reaches its own team).
+            return rule == Visibility::Always;
+        }
         rule.visible(
             self.of(viewer).map(|m| m.team.as_str()),
             self.of(subject).map(|m| m.team.as_str()),
@@ -1001,8 +1014,15 @@ impl Scoreboard {
         }
     }
 
-    /// Whether `pusher` may push `pushed` under the pushed player's collision rule.
+    /// Whether `pusher` may push `pushed`: a `never` rule on either side refuses, and the
+    /// pushed player's rule decides the `push_own_team`/`push_other_teams` cases.
     pub fn can_collide(&self, pusher: &str, pushed: &str) -> bool {
+        if self
+            .player_team(pusher)
+            .is_some_and(|team| team.collision_rule == CollisionRule::Never)
+        {
+            return false;
+        }
         let rule = self
             .player_team(pushed)
             .map_or(CollisionRule::Always, |team| team.collision_rule);
@@ -1110,6 +1130,51 @@ mod tests {
         assert!(board.can_collide("Herobrine", "Alex"));
         board.team_mut("red").unwrap().collision_rule = CollisionRule::Never;
         assert!(!board.can_collide("Herobrine", "Alex"));
+    }
+
+    #[test]
+    fn a_death_message_chat_copy_skips_the_dying_player() {
+        // `ServerPlayer.die` sends the death screen to the victim and
+        // `PlayerList.broadcastSystemToTeam` copies the chat message only to the other team
+        // members; the other visibility rules never copy it to the victim either.
+        let mut board = Scoreboard::new();
+        board.add_team(Team::new("red"));
+        board.join_team("Alex", "red");
+        board.join_team("Steve", "red");
+        board.team_mut("red").unwrap().death_message_visibility = Visibility::HideForOtherTeams;
+        let rules = TeamRules::from_scoreboard(&board);
+        assert!(
+            !rules.death_message_visible("Alex", "Alex"),
+            "the victim reads the death screen, not the chat copy"
+        );
+        assert!(rules.death_message_visible("Steve", "Alex"));
+        assert!(!rules.death_message_visible("Herobrine", "Alex"));
+        // Under `always` the chat copy goes to everyone, the victim included.
+        board.team_mut("red").unwrap().death_message_visibility = Visibility::Always;
+        let rules = TeamRules::from_scoreboard(&board);
+        assert!(rules.death_message_visible("Alex", "Alex"));
+    }
+
+    #[test]
+    fn a_never_collision_rule_stops_the_pusher_too() {
+        // Official `EntitySelector.pushableBy` reads the pusher's rule first: a pusher on
+        // a `never` team pushes nothing, whatever the pushed entity's team says.
+        let mut board = Scoreboard::new();
+        board.add_team(Team::new("red"));
+        board.add_team(Team::new("blue"));
+        board.join_team("Alex", "red");
+        board.join_team("Herobrine", "blue");
+        board.team_mut("red").unwrap().collision_rule = CollisionRule::Never;
+        assert!(!board.can_collide("Alex", "Herobrine"));
+        assert!(!board.can_collide("Alex", "Nobody"));
+        let rules = TeamRules::from_scoreboard(&board);
+        let alex = rules.member_id("Alex");
+        assert!(!rules.can_collide_ids(alex, None));
+        assert!(!rules.can_collide_ids(alex, rules.member_id("Herobrine")));
+        // The other side's rule still decides when the pusher is teamless.
+        board.team_mut("blue").unwrap().collision_rule = CollisionRule::Never;
+        let rules = TeamRules::from_scoreboard(&board);
+        assert!(!rules.can_collide_ids(None, rules.member_id("Herobrine")));
     }
 
     #[test]

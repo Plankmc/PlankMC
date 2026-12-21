@@ -625,7 +625,12 @@ pub fn can_destroy(state: u16) -> bool {
         && !crate::blocks::families::state::in_tag(state, "minecraft:wither_immune")
 }
 
-/// The players within 192 blocks as the bar's viewers, with the bar's name.
+/// Spigot's `entity-tracking-range.monsters` default, in blocks: the furthest a player can
+/// track a monster (the entity tracker pairs viewers by this range and their view distance).
+const MONSTER_TRACKING_RANGE: i32 = 96;
+
+/// The players tracking the wither as the bar's viewers, with the bar's name
+/// (`WitherBoss.startSeenByPlayer`/`stopSeenByPlayer` run from the entity tracker).
 fn boss_players(world: &mut dyn BlockWorld, id: i32) {
     let (pos, name) = {
         let Some(entity) = world.context_ref().entities.get(id) else {
@@ -644,12 +649,12 @@ fn boss_players(world: &mut dyn BlockWorld, id: i32) {
         .iter()
         .filter(|player| player.alive && !player.spectator)
         .filter(|player| {
-            let (dx, dy, dz) = (
-                player.feet.x - pos.x,
-                player.feet.y - pos.y,
-                player.feet.z - pos.z,
-            );
-            dx * dx + dy * dy + dz * dz <= 192.0 * 192.0
+            // The entity tracker's range: the monster tracking range capped by the
+            // player's view distance, horizontal like `ChunkMap.TrackedEntity`.
+            let range =
+                f64::from(MONSTER_TRACKING_RANGE.min(player.view_distance.saturating_mul(16)));
+            let (dx, dz) = (player.feet.x - pos.x, player.feet.z - pos.z);
+            dx * dx + dz * dz <= range * range
         })
         .map(|player| player.entity_id)
         .collect();

@@ -4500,28 +4500,6 @@ const KNOWN_SB: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
-        label: "rcon: execute store result storage test:store hp int 1 run scoreboard players get Bravo hp answer",
-        paper: Expect::Has("none is set"),
-        plank: Expect::Has("20 [hp]"),
-        why: "Paper leaves Bravo's health-criteria score unset at this point (its criteria \
-              updates go through the Bukkit scoreboard manager and never land in the main \
-              board for the second player); the official server sets it on the first tick, \
-              as Plank does",
-    },
-    Known {
-        label: "rcon: data get storage test:store hp answer",
-        paper: Expect::Has("contents: 0"),
-        plank: Expect::Has("contents: 20"),
-        why: "as above: the failed get stored 0 on Paper, Bravo's 20 on Plank",
-    },
-    Known {
-        label: "rcon: scoreboard players reset * answer",
-        paper: Expect::Has("3 entities"),
-        plank: Expect::Has("4 entities"),
-        why: "as above: without Bravo's health score Paper tracks three holders here, \
-              the official server (and Plank) four",
-    },
-    Known {
         label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Alpha",
         paper: Expect::Has("notrooted"),
         plank: Expect::Has("notrooted"),

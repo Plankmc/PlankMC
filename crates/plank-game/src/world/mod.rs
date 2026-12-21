@@ -824,6 +824,9 @@ pub struct PlayerFacts {
     pub armor: [plank_items::ItemId; 4],
     /// The player's UUID (M11b: trial spawners save the players they detected).
     pub uuid: u128,
+    /// The player's effective view distance in chunks (the chunk view's radius): entity
+    /// tracking, and the boss bars of tracked bosses, stop at it.
+    pub view_distance: i32,
     /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH: the phantom spawner's insomnia).
     pub time_since_rest: i32,
     /// The player's warden spawn tracker (M11c2 SC: the shrieker's warning levels).
@@ -879,6 +882,7 @@ impl PlayerFacts {
             head: plank_items::ItemId::AIR,
             armor: [plank_items::ItemId::AIR; 4],
             uuid: u128::from(entity_id.cast_unsigned()),
+            view_distance: 10,
             time_since_rest: 0,
             warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
             bad_omen: None,

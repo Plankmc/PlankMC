@@ -372,6 +372,10 @@ impl ServerState {
         fight
             .boss
             .set_progress(boss::progress(mob.living.health, mob.living.max_health()));
+        // `if (dragon.hasCustomName()) dragonEvent.setName(dragon.getDisplayName())`.
+        if let Some(name) = boss::custom_name(&entity.base) {
+            fight.boss.set_name(name);
+        }
         // The link the phases read: the crystals still alive and the previous kill.
         if let Some(data) = record::of_mut(&mut self.level_blocks(), dragon) {
             data.fight = Some(DragonFightLink {
