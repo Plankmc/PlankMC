@@ -264,9 +264,10 @@ impl Movement {
         }
     }
 
-    /// Paper's sprint-jump interval: a jump (sprinting or not) refreshes the stamp, and the
-    /// forward boost is granted only when more than 250 ms of real time passed since the
-    /// last granted jump. Returns whether this jump's boost is granted.
+    /// Paper's sprint-jump interval: the stamp is set only when a jump's boost is granted,
+    /// i.e. when more than 250 ms of real time passed since the stamp (a jump inside the
+    /// interval leaves the stamp alone, sprinting or not). Returns whether this jump's
+    /// boost is granted.
     fn take_sprint_jump_boost(&mut self, now: Instant) -> bool {
         const MIN_INTERVAL: Duration = Duration::from_millis(250);
         let allowed = self.last_sprint_jump.is_none_or(|stamp| {
@@ -1204,8 +1205,8 @@ impl Player {
             return;
         }
         let sprinting = self.movement.sprinting;
-        // Paper refreshes the sprint-jump stamp on every jump; the boost itself is granted
-        // at most once per 250 ms.
+        // Paper stamps a jump only when its boost is granted (more than 250 ms since the
+        // stamp); a jump inside the interval does not move the stamp.
         let sprint_boost = self.movement.take_sprint_jump_boost(Instant::now());
         let angle = self.yaw * (std::f32::consts::PI / 180.0);
         let body = &mut self.movement.vitals.body;
