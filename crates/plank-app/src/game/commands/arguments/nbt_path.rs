@@ -23,6 +23,8 @@
 //! as collections too: their elements read as `Byte`, `Int` and `Long` tags, and a write
 //! converts the tag it is given to the array's element type (a non-numeric tag is ignored).
 
+use std::borrow::Cow;
+
 use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandSyntaxError, StringReader,
 };
@@ -234,31 +236,47 @@ impl Node {
     ///
     /// A typed array's elements are copies (`IntTag.valueOf` and the like in vanilla): later
     /// nodes can read them but never write back into the array.
-    fn get(&self, parent: &Tag, out: &mut Vec<Tag>) {
+    fn get<'a>(&self, parent: &'a Tag, out: &mut Vec<Cow<'a, Tag>>) {
         match self {
             Self::AllElements => match parent {
-                Tag::List(items) => out.extend(items.iter().cloned()),
-                Tag::ByteArray(items) => out.extend(items.iter().map(|value| Tag::Byte(*value))),
-                Tag::IntArray(items) => out.extend(items.iter().map(|value| Tag::Int(*value))),
-                Tag::LongArray(items) => out.extend(items.iter().map(|value| Tag::Long(*value))),
+                Tag::List(items) => out.extend(items.iter().map(Cow::Borrowed)),
+                // A typed array's elements are boxed copies, the only values copied here.
+                Tag::ByteArray(items) => {
+                    out.extend(items.iter().map(|value| Cow::Owned(Tag::Byte(*value))));
+                }
+                Tag::IntArray(items) => {
+                    out.extend(items.iter().map(|value| Cow::Owned(Tag::Int(*value))));
+                }
+                Tag::LongArray(items) => {
+                    out.extend(items.iter().map(|value| Cow::Owned(Tag::Long(*value))));
+                }
                 _ => {}
             },
             Self::CompoundChild(name) => {
                 if let Tag::Compound(compound) = parent
                     && let Some(value) = compound.get(name)
                 {
-                    out.push(value.clone());
+                    out.push(Cow::Borrowed(value));
                 }
             }
             Self::IndexedElement(index) => {
-                if let Some(element) = collection_get(parent, *index) {
-                    out.push(element);
+                if let Tag::List(items) = parent {
+                    if let Some(actual) = element_index(*index, items.len()) {
+                        out.push(Cow::Borrowed(&items[actual]));
+                    }
+                } else if let Some(element) = collection_get(parent, *index) {
+                    out.push(Cow::Owned(element));
                 }
             }
             Self::MatchElement(pattern) => {
                 if let Tag::List(items) = parent {
                     let pattern = Tag::Compound(pattern.clone());
-                    out.extend(items.iter().filter(|item| matches(&pattern, item)).cloned());
+                    out.extend(
+                        items
+                            .iter()
+                            .filter(|item| matches(&pattern, item))
+                            .map(Cow::Borrowed),
+                    );
                 }
             }
             Self::MatchObject(name, pattern) => {
@@ -266,12 +284,12 @@ impl Node {
                     && let Some(value) = compound.get(name)
                     && matches(&Tag::Compound(pattern.clone()), value)
                 {
-                    out.push(value.clone());
+                    out.push(Cow::Borrowed(value));
                 }
             }
             Self::MatchRootObject(pattern) => {
                 if matches(&Tag::Compound(pattern.clone()), parent) {
-                    out.push(parent.clone());
+                    out.push(Cow::Borrowed(parent));
                 }
             }
         }
@@ -619,28 +637,37 @@ impl NbtPath {
 
     /// `get`: every value the path selects from `tag`.
     pub fn get(&self, tag: &Tag) -> Result<Vec<Tag>, CommandSyntaxError> {
-        let mut current: Vec<Tag> = vec![tag.clone()];
+        let mut current: Vec<Cow<'_, Tag>> = vec![Cow::Borrowed(tag)];
         for (index, node) in self.nodes.iter().enumerate() {
             let mut next = Vec::new();
             for parent in &current {
-                node.get(parent, &mut next);
+                // A boxed array element is a primitive: no node selects anything under it
+                // (vanilla's `getTag` checks the concrete tag), so only real values walk on.
+                let Cow::Borrowed(tag) = parent else {
+                    continue;
+                };
+                node.get(tag, &mut next);
             }
             if next.is_empty() {
                 return Err(self.not_found(index));
             }
             current = next;
         }
-        Ok(current)
+        // Only the result is copied out; the walk borrowed the tree.
+        Ok(current.into_iter().map(Cow::into_owned).collect())
     }
 
     /// `countMatching`: how many values the path selects, 0 when none.
     #[allow(dead_code, reason = "vanilla API; no command needs it yet")]
     pub fn count_matching(&self, tag: &Tag) -> usize {
-        let mut current: Vec<Tag> = vec![tag.clone()];
+        let mut current: Vec<Cow<'_, Tag>> = vec![Cow::Borrowed(tag)];
         for node in &self.nodes {
             let mut next = Vec::new();
             for parent in &current {
-                node.get(parent, &mut next);
+                let Cow::Borrowed(tag) = parent else {
+                    continue;
+                };
+                node.get(tag, &mut next);
             }
             if next.is_empty() {
                 return 0;
@@ -1125,6 +1152,21 @@ mod tests {
         assert_eq!(path("a.b").count_matching(&tag), 1);
         assert_eq!(path("a.b[]").count_matching(&tag), 3);
         assert_eq!(path("nope").count_matching(&tag), 0);
+    }
+
+    /// A deep path walks the tree by reference (only typed-array elements are copied) and
+    /// gives the same values as before, for reads, counts and writes.
+    #[test]
+    fn deep_paths_read_the_same_values() {
+        let mut tag = compound("{a:{b:{c:[{d:[I;1,2]},{d:[I;3]}]}}}");
+        assert_eq!(path("a.b.c[1].d[0]").get(&tag).unwrap(), [Tag::Int(3)]);
+        assert_eq!(
+            path("a.b.c[].d[]").get(&tag).unwrap(),
+            [Tag::Int(1), Tag::Int(2), Tag::Int(3)]
+        );
+        assert_eq!(path("a.b.c[].d[0]").count_matching(&tag), 2);
+        assert_eq!(path("a.b.c[1].d[0]").remove(&mut tag), 1);
+        assert_eq!(tag, compound("{a:{b:{c:[{d:[I;1,2]},{d:[I;]}]}}}"));
     }
 
     #[test]
