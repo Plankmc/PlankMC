@@ -548,6 +548,18 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
     Some(out)
 }
 
+/// The disk form of a record copied into another level (a dimension change, vanilla's
+/// `restoreFrom`): only the entity's own data, with no `Passengers` list. The copy's riders
+/// are moved separately by the caller or left behind; a stored rider list carried over would
+/// materialize as extra entities when the destination chunk next loads. This holds for every
+/// kind: a vehicle's stored baseline, a static record's stored compound and a simulated
+/// record's opaque rider list are all left out.
+pub fn encode_copy(entity: &Entity) -> Option<Compound> {
+    let mut out = encode(entity)?;
+    out.remove("Passengers");
+    Some(out)
+}
+
 /// `Entity.save` of a stored record with its riders (M11b design D11): `None` for a passenger
 /// whose vehicle is in `lookup` (it is saved inside the vehicle); otherwise [`encode`] with
 /// `Passengers` holding every stored passenger (recursively, `saveAsPassenger`) followed by the
@@ -1277,5 +1289,43 @@ mod tests {
             // A block 26.4 added is unknown.
             assert_eq!(parse_state("minecraft:brittle_ice"), None);
         });
+    }
+
+    /// A cross-level copy carries no rider list for any kind: a vehicle's stored baseline, a
+    /// simulated record's opaque riders and a static record's stored compound alike, while
+    /// the plain save form keeps the list.
+    #[test]
+    fn a_copy_carries_no_rider_list() {
+        let pos = Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]);
+        let rider = Compound::new()
+            .with("id", "minecraft:chicken")
+            .with("Pos", pos.clone())
+            .with("UUID", Tag::IntArray(vec![9, 9, 9, 9]));
+        for id in [
+            "minecraft:minecart",
+            "minecraft:oak_boat",
+            "minecraft:pig",
+            "minecraft:armor_stand",
+        ] {
+            let stored = Compound::new()
+                .with("id", id)
+                .with("Pos", pos.clone())
+                .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+                .with("Passengers", Tag::List(vec![Tag::Compound(rider.clone())]));
+            let Decoded::Record(record) = decode(&stored) else {
+                panic!("expected a record for {id}");
+            };
+            let copy = encode_copy(&record).unwrap_or_else(|| panic!("{id} encodes"));
+            assert!(!copy.contains_key("Passengers"), "{id}: {copy:?}");
+            assert!(
+                encode(&record).is_some_and(|saved| saved.contains_key("Passengers")),
+                "{id}: the plain save form keeps the list"
+            );
+            let Decoded::Record(back) = decode(&copy) else {
+                panic!("the copy of {id} decodes");
+            };
+            assert!(back.base.passengers.is_empty(), "{id}");
+            assert!(back.base.passenger_ids.is_empty(), "{id}");
+        }
     }
 }

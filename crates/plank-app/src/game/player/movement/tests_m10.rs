@@ -8,7 +8,7 @@
     reason = "exact values and small block coordinates in tests"
 )]
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use plank_ports::testing::MemoryStorage;
 use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
@@ -512,6 +512,70 @@ fn travel_rests_falls_and_jumps() {
     assert!(!player.movement.vertical_collision_below);
     let expected = (f64::from(0.42_f32) - 0.08) * f64::from(0.98_f32);
     assert!((player.movement.vitals.body.motion.y - expected).abs() < 1e-9);
+}
+
+/// A sprinting jump adds the forward boost at most once per 250 ms of real time: an immediate
+/// second sprinting jump gets the rise but no boost.
+#[test]
+fn a_second_sprint_jump_too_soon_gets_no_boost() {
+    let mut rig = Rig::new();
+    rig.player().movement.vitals.body.motion = Vec3::ZERO;
+    rig.ticks(3);
+    rig.state.players_server_travel();
+    rig.state.players_server_travel();
+    let spawn = rig.spawn;
+    let reset_ground = |rig: &mut Rig| {
+        let player = rig.player();
+        player.movement.last_good = spawn;
+        player.movement.travel_on_ground = Some(true);
+        player.movement.vitals.body.motion = Vec3::ZERO;
+        player.movement.sprinting = true;
+    };
+    // The first sprinting jump (yaw 0: the boost is +z) carries the boost.
+    reset_ground(&mut rig);
+    rig.move_to(rig.offset(0.0, 0.42, 0.0), 0);
+    let motion = rig.state.players[&1].movement.vitals.body.motion;
+    assert!((motion.y - f64::from(0.42_f32)).abs() < 1e-9, "{motion:?}");
+    assert!(
+        (motion.z - 0.2).abs() < 1e-9,
+        "first jump boosted: {motion:?}"
+    );
+    // An immediate second sprinting jump rises without the boost.
+    reset_ground(&mut rig);
+    rig.move_to(rig.offset(0.0, 0.42, 0.0), 0);
+    let motion = rig.state.players[&1].movement.vitals.body.motion;
+    assert!((motion.y - f64::from(0.42_f32)).abs() < 1e-9, "{motion:?}");
+    assert!(motion.z.abs() < 1e-9, "second jump not boosted: {motion:?}");
+    // After the interval the boost is granted again.
+    reset_ground(&mut rig);
+    rig.player().movement.last_sprint_jump = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(300))
+            .unwrap(),
+    );
+    rig.move_to(rig.offset(0.0, 0.42, 0.0), 0);
+    let motion = rig.state.players[&1].movement.vitals.body.motion;
+    assert!(
+        (motion.z - 0.2).abs() < 1e-9,
+        "jump after the interval boosted: {motion:?}"
+    );
+    // A walking jump also refreshes the stamp: with the last grant 300 ms ago, a walking
+    // jump takes the grant, and an immediate sprinting jump gets no boost.
+    reset_ground(&mut rig);
+    rig.player().movement.sprinting = false;
+    rig.player().movement.last_sprint_jump = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(300))
+            .unwrap(),
+    );
+    rig.move_to(rig.offset(0.0, 0.42, 0.0), 0);
+    reset_ground(&mut rig);
+    rig.move_to(rig.offset(0.0, 0.42, 0.0), 0);
+    let motion = rig.state.players[&1].movement.vitals.body.motion;
+    assert!(
+        motion.z.abs() < 1e-9,
+        "the walking jump refreshed the stamp: {motion:?}"
+    );
 }
 
 #[test]

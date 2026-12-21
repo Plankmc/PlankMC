@@ -294,7 +294,7 @@ impl ContactBody {
             in_powder_snow: base.in_powder_snow,
             stuck_speed_multiplier: base.physics.stuck_speed_multiplier,
             in_water: base.physics.in_water,
-            alive: base.is_alive(),
+            alive: crate::entity::portal_alive(entity),
             living: facts.is_some_and(plank_data::entities::EntityType::is_living),
             fall_kind: super::movement::fall_kind_of_entity(entity),
             is_passenger: base.vehicle.is_some(),

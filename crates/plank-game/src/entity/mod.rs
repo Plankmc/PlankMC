@@ -518,7 +518,10 @@ pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
     // (d) The tick list.
     let list = world.context_ref().entities.tick_list().to_vec();
     for id in list {
-        if world.context_ref().entities.is_ticking(id) {
+        // A held entity (a portal traveller waiting in this level) does not tick.
+        if world.context_ref().entities.is_ticking(id)
+            && !world.context_ref().entities.is_frozen(id)
+        {
             tick_entity(world, players, id);
         }
     }
@@ -675,8 +678,7 @@ fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
-    if !entity.base.is_alive() || (entity.base.portal.is_none() && entity.base.portal_cooldown <= 0)
-    {
+    if !portal_alive(entity) || (entity.base.portal.is_none() && entity.base.portal_cooldown <= 0) {
         return;
     }
     let projectile = matches!(entity.kind, EntityKind::Projectile(_));
@@ -702,13 +704,21 @@ fn post_tick_portal(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
+/// Whether a stored entity is alive for portal purposes: still in the level and, for a
+/// living record, above zero health (`LivingEntity.isAlive` carries the health part, and
+/// `canUsePortal` reads it). A dying mob does not start or continue a portal journey.
+pub fn portal_alive(entity: &Entity) -> bool {
+    entity.base.is_alive()
+        && !matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.health <= 0.0)
+}
+
 /// `canUsePortal(false)` of a stored entity: alive (passengers are opaque, so no record
 /// rides); throwable projectiles always; fishing bobbers never.
 pub fn can_use_portal(entity: &Entity) -> bool {
     if crate::entity::physics::inside::is_type(entity.base.type_id, "minecraft:fishing_bobber") {
         return false;
     }
-    entity.base.is_alive()
+    portal_alive(entity)
 }
 
 /// `Entity`'s part of the level's per-entity tick (`commonTick`): the old position and
