@@ -19,7 +19,8 @@
 //! **Parameters** (M11c1 SK, [`ConversionParams`], vanilla's `ConversionParams.single`): a
 //! conversion that does not keep the equipment copies no slot (the old mob keeps its items and
 //! is discarded with them); one that does not preserve `CanPickUpLoot` leaves the new mob's
-//! own. The team is not modelled. The converting kind's callback ([`convert_to_with`], the
+//! own. The captured team moves to the new mob's UUID (in the level's rules snapshot at
+//! once, on the application's board at the next drain). The converting kind's callback ([`convert_to_with`], the
 //! pig's golden sword, the piglins' and hoglins' nausea) runs after the conversion's own step
 //! and before the hook. The old brain's `angry_at` goes to the new brain when the new one has
 //! that memory, without an expiry (M11c1 PG, [`copy_angry_at`]; a mob converting during its own
@@ -97,8 +98,8 @@ const fn spawn_reason(reason: TransformReason) -> SpawnReason {
     }
 }
 
-/// `ConversionParams.single(mob, keepEquipment, preserveCanPickUpLoot)` (the team is not
-/// modelled).
+/// `ConversionParams.single(mob, keepEquipment, preserveCanPickUpLoot)` (the mob's team
+/// is captured by the conversion itself, see [`captured_team`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConversionParams {
     /// `keepEquipment`: every equipment slot moves to the new mob with its drop chance.
@@ -184,6 +185,8 @@ pub fn convert_to_gated(
     }
     let from_name = crate::entity::types::type_name(cx.type_id()).unwrap_or("");
     let to_name = crate::entity::types::type_name(to_type)?;
+    let from_uuid = cx.base().uuid;
+    let from_team = captured_team(cx.world, from_uuid);
     let pos = cx.base().pos;
     let mut converted = spawn::create(cx.world, to_type, pos);
     let simulated = Species::for_type(to_type).has_runtime_codec();
@@ -221,6 +224,16 @@ pub fn convert_to_gated(
     let added = spawn::add_mob(cx.world, converted, spawn_reason(reason));
     if let Some(id) = added {
         transfer_links(cx, from, id);
+        if let Some(team) = &from_team
+            && let Some(new_uuid) = cx
+                .world
+                .context_ref()
+                .entities
+                .get(id)
+                .map(|entity| entity.base.uuid)
+        {
+            transfer_team(cx.world, from_uuid, new_uuid, team);
+        }
         super::living::with_living(cx.world, id, |state, ctx| {
             for effect in effects {
                 crate::living::effects::add_effect(state, ctx, effect);
@@ -234,6 +247,39 @@ pub fn convert_to_gated(
     }
     super::remove_mob(cx.world, from, RemovalReason::Discarded);
     added
+}
+
+/// The scoreboard team of the mob with `uuid` in the level's rules snapshot, captured
+/// for a conversion (`ConversionParams.single`'s team; a mob with no team captures none).
+pub fn captured_team(world: &dyn crate::world::BlockWorld, uuid: u128) -> Option<String> {
+    let holder = crate::lockstep::java_uuid(uuid);
+    world
+        .context_ref()
+        .teams
+        .member_team(&holder)
+        .map(ToOwned::to_owned)
+}
+
+/// `convertCommon`'s team move: `to`'s UUID joins `team` and `from`'s leaves it, in the
+/// level's rules snapshot now and on the application's board at the next drain (queued
+/// in `pending_team_transfers`).
+pub fn transfer_team(
+    world: &mut dyn crate::world::BlockWorld,
+    from_uuid: u128,
+    to_uuid: u128,
+    team: &str,
+) {
+    let from = crate::lockstep::java_uuid(from_uuid);
+    let to = crate::lockstep::java_uuid(to_uuid);
+    world.context().teams.transfer_member(&from, &to, team);
+    world
+        .context()
+        .pending_team_transfers
+        .push(crate::scoreboard::TeamTransfer {
+            from,
+            to,
+            team: team.to_owned(),
+        });
 }
 
 /// `ConversionType.SINGLE.convert`'s links, once the new mob joined the level: the leash

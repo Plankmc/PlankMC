@@ -1115,6 +1115,22 @@ impl ServerState {
         });
     }
 
+    /// Applies the conversions' queued team moves to the board (`convertCommon`): the
+    /// new mob's UUID joins the captured team and the old mob's leaves it. The level's
+    /// rules snapshot already moved during the tick and rebuilds from the board at the
+    /// next tick.
+    pub(in crate::game) fn drain_team_transfers(&mut self) {
+        let transfers = std::mem::take(&mut self.block_changes.context.pending_team_transfers);
+        for transfer in &transfers {
+            self.scoreboard
+                .board
+                .join_team(&transfer.to, &transfer.team);
+            self.scoreboard
+                .board
+                .leave_team(&transfer.from, &transfer.team);
+        }
+    }
+
     /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
     /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
     /// `Ready` join it with fresh entity ids and pair at once (D9).
@@ -1448,6 +1464,8 @@ impl ServerState {
     pub(super) fn drain_entity_events(&mut self) {
         // M11a: the players who hurt mobs since the last drain get their UUID in the memory.
         self.fill_last_hurt_by_player();
+        // Conversions since the last drain move their team membership to the new UUIDs.
+        self.drain_team_transfers();
         for event in self.block_changes.context.events.entities.take() {
             match event {
                 EntityEvent::PlayerHurt {

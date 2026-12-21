@@ -450,6 +450,60 @@ fn hurt_credit_drops_removed_and_expired_records() {
     assert_eq!(context.entities.records_stamp(), stamp);
 }
 
+/// A conversion's queued team move lands on the board (the new UUID joins the captured
+/// team, the old one leaves it) and the queue empties.
+#[test]
+fn conversion_team_transfers_land_on_the_board() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(&mut state, "minecraft:cow", at);
+    let holder = plank_game::lockstep::java_uuid(
+        state
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .uuid,
+    );
+    state
+        .scoreboard_change()
+        .add_team(plank_game::scoreboard::Team::new("red"));
+    state.scoreboard_change().join_team(&holder, "red");
+    let replacement = "00000000-0000-0000-0000-000000000001".to_owned();
+    state
+        .block_changes
+        .context
+        .pending_team_transfers
+        .push(plank_game::scoreboard::TeamTransfer {
+            from: holder.clone(),
+            to: replacement.clone(),
+            team: "red".to_owned(),
+        });
+    state.drain_team_transfers();
+    let board = &state.scoreboard.board;
+    assert_eq!(
+        board
+            .player_team(&replacement)
+            .map(|team| team.name.as_str()),
+        Some("red"),
+        "the replacement joined red"
+    );
+    assert!(
+        board.player_team(&holder).is_none(),
+        "the old UUID left red"
+    );
+    assert!(
+        state
+            .block_changes
+            .context
+            .pending_team_transfers
+            .is_empty(),
+        "the queue drained"
+    );
+}
+
 /// Paper's tracker order (Moonrise's `trackerEntities`): the tracker pass updates the store's
 /// entities in the order they were paired, not by id (a bred baby, paired after the orb whose
 /// id is higher, sends its data after the orb's).
