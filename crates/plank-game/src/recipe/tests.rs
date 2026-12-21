@@ -168,6 +168,45 @@ fn jar_recipes_build_both_managers_in_registry_order() {
     }
 }
 
+/// Concurrent first use decodes each manager once: every thread released
+/// together at the barrier gets the very same manager for both releases, and
+/// none loses the hand-over race to a "read before it was installed" panic.
+/// Under nextest this test runs in its own process, so the managers really are
+/// undecoded when the threads start; nothing here may decode one before the
+/// barrier (installing the texts is fine, and is what lets the threads meet in
+/// the decode itself).
+#[test]
+fn concurrent_first_use_decodes_one_manager_per_version() {
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    let barrier = std::sync::Barrier::new(8);
+    let results: Vec<[&'static super::RecipeManager; 2]> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    [
+                        super::manager_of(plank_data::GameVersion::V26_3),
+                        super::manager_of(plank_data::GameVersion::V26_4),
+                    ]
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a decoding thread panicked"))
+            .collect()
+    });
+    for version in 0..2 {
+        for result in &results[1..] {
+            assert!(
+                std::ptr::eq(results[0][version], result[version]),
+                "version index {version}: threads got different managers"
+            );
+        }
+    }
+    assert!(!std::ptr::eq(results[0][0], results[0][1]));
+}
+
 #[test]
 fn display_count_1746_and_113_groups() {
     let m = manager();

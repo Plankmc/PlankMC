@@ -30,7 +30,7 @@ pub mod unlock;
 mod tests;
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use plank_items::ItemId;
 
@@ -104,7 +104,9 @@ pub fn manager_of(version: plank_data::GameVersion) -> &'static RecipeManager {
 /// start before the world opens. The decode takes the recipes out of their
 /// hand-over slot in `plank_data` and frees the text as it goes; the manager built
 /// here is the one [`manager_of`] later hands out, so once it stands every lookup
-/// is the same lock-free read it always was.
+/// is the same lock-free read it always was. Callers that arrive while the first
+/// decode is still running wait for it under a lock taken only here, and then
+/// find the manager standing.
 pub fn try_manager_of(version: plank_data::GameVersion) -> Result<&'static RecipeManager, String> {
     let slot = manager_slot(version);
     if let Some(manager) = slot.get() {
@@ -131,38 +133,37 @@ fn not_installed(version: plank_data::GameVersion) -> String {
     )
 }
 
-/// Takes `version`'s handed-over recipe text and decodes the manager from it, in
-/// the tests reinstalling the text first whenever another test took it ahead. The
-/// decode runs under `version`'s selection: names the recipes mention (items,
-/// potions) resolve in the release they were written for, which may know entries
-/// the running release does not.
-#[cfg(test)]
-fn build_manager(
-    version: plank_data::GameVersion,
-    slot: &'static OnceLock<RecipeManager>,
-) -> Result<&'static RecipeManager, String> {
-    for _ in 0..16 {
-        if let Some(manager) = slot.get() {
-            return Ok(manager);
-        }
-        plank_mojang::testing::install_recipes().expect("official server jar");
-        if let Some(entries) = plank_data::recipes::take_recipes(version) {
-            let built = plank_data::game_data::with_version(version, || {
-                RecipeManager::from_entries(entries)
-            })?;
-            return Ok(slot.get_or_init(|| built));
-        }
+/// The lock that serializes the first decode of `version`: threads that arrive
+/// while the first one is decoding wait here, so none of them can find the
+/// hand-over slot already emptied by a decode it cannot see yet. Taken only on
+/// the way into [`build_manager`]; once the manager stands, [`try_manager_of`]'s
+/// lock-free read serves every lookup.
+fn build_lock(version: plank_data::GameVersion) -> &'static Mutex<()> {
+    static LOCKS: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
+    match version {
+        plank_data::GameVersion::V26_3 => &LOCKS[0],
+        plank_data::GameVersion::V26_4 => &LOCKS[1],
     }
-    Err(not_installed(version))
 }
 
-/// Takes `version`'s handed-over recipe text and decodes the manager from it under
-/// `version`'s selection, as in the test build above.
-#[cfg(not(test))]
+/// Builds the manager of `version` under its build lock: takes the handed-over
+/// recipe text and decodes it, publishing the manager before the lock is released
+/// so every waiting thread finds it cached. The decode runs under `version`'s
+/// selection: names the recipes mention (items, potions) resolve in the release
+/// they were written for, which may know entries the running release does not. A
+/// decode failure is returned as it is; the text is not put back.
 fn build_manager(
     version: plank_data::GameVersion,
     slot: &'static OnceLock<RecipeManager>,
 ) -> Result<&'static RecipeManager, String> {
+    let _guard = build_lock(version)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(manager) = slot.get() {
+        return Ok(manager);
+    }
+    #[cfg(test)]
+    plank_mojang::testing::install_recipes().expect("official server jar");
     let entries =
         plank_data::recipes::take_recipes(version).ok_or_else(|| not_installed(version))?;
     let built =
