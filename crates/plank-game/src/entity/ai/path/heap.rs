@@ -35,17 +35,19 @@ impl BinaryHeap {
     }
 
     /// `changeCost(node, f)`: up when cheaper, otherwise down.
-    pub fn change_cost(&mut self, arena: &mut NodeArena, node: NodeId, f: f32) {
-        let old = arena.node(node).f;
-        arena.node_mut(node).f = f;
-        let Ok(idx) = usize::try_from(arena.node(node).heap_idx) else {
+    pub fn change_cost(&mut self, node_table: &mut NodeArena, path_node: NodeId, new_score: f32) {
+        // The stored score is replaced first, even for a node that is not
+        // in the heap; only a slotted node then travels to its new level.
+        let previous_score = node_table.node(path_node).f;
+        node_table.node_mut(path_node).f = new_score;
+        let Ok(slot) = usize::try_from(node_table.node(path_node).heap_idx) else {
             return;
         };
-        if f < old {
-            self.up_heap(arena, idx);
-        } else {
-            self.down_heap(arena, idx);
+        if new_score < previous_score {
+            self.up_heap(node_table, slot);
+            return;
         }
+        self.down_heap(node_table, slot);
     }
 
     /// `isEmpty()`.
@@ -69,19 +71,22 @@ impl BinaryHeap {
         arena.node_mut(node).heap_idx = i32::try_from(idx).unwrap_or(i32::MAX);
     }
 
-    fn up_heap(&mut self, arena: &mut NodeArena, mut idx: usize) {
-        let node = self.heap[idx];
-        let cost = arena.node(node).f;
-        while idx > 0 {
-            let parent_idx = (idx - 1) >> 1;
-            let parent = self.heap[parent_idx];
-            if !less(cost, arena.node(parent).f) {
+    fn up_heap(&mut self, node_table: &mut NodeArena, mut slot: usize) {
+        // The rising entry keeps its score while its neighbours shift down
+        // around it; a score that is not strictly below the parent score
+        // stops the rise, so equal scores never pass each other here.
+        let rising_node = self.heap[slot];
+        let rising_score = node_table.node(rising_node).f;
+        while slot > 0 {
+            let parent_slot = (slot - 1) >> 1;
+            let parent_node = self.heap[parent_slot];
+            if !less(rising_score, node_table.node(parent_node).f) {
                 break;
             }
-            self.place(arena, idx, parent);
-            idx = parent_idx;
+            self.place(node_table, slot, parent_node);
+            slot = parent_slot;
         }
-        self.place(arena, idx, node);
+        self.place(node_table, slot, rising_node);
     }
 
     fn down_heap(&mut self, arena: &mut NodeArena, mut idx: usize) {
@@ -181,5 +186,17 @@ mod tests {
         assert_eq!(heap.pop(&mut arena), Some(ids[1]));
         assert_eq!(heap.pop(&mut arena), Some(ids[2]));
         assert!(heap.is_empty());
+    }
+
+    #[test]
+    fn change_cost_on_a_detached_node_still_stores_the_new_cost() {
+        // The new cost is stored even when the node has no heap slot, and
+        // the heap itself is left alone.
+        let (mut arena, ids) = arena_with(&[1.0, 2.0]);
+        let mut heap = BinaryHeap::default();
+        heap.insert(&mut arena, ids[0]);
+        heap.change_cost(&mut arena, ids[1], 7.0);
+        assert_eq!(arena.node(ids[1]).f, 7.0);
+        assert_eq!(heap.heap, vec![ids[0]]);
     }
 }

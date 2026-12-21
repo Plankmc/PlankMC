@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
-use plank_ports::{ChunkGenerator, FlatSettings, PlaceLevel, PlaceOutcome};
+use plank_ports::{ChunkGenerator, FlatSettings, LevelRandomState, PlaceLevel, PlaceOutcome};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
@@ -439,7 +439,13 @@ impl FlatGenerator {
             features,
             registry,
             heights,
-            level: heights,
+            // The level the placement writes into: the dimension's bounds, like a
+            // decorated flat level's environment (a piece below y=0 must still stand).
+            level: crate::feature::provider::HeightContext {
+                min_y: level.min_y(),
+                height: level.height(),
+                sea_level: FLAT_SEA_LEVEL,
+            },
         };
         run(registry, env, level)
     }
@@ -598,6 +604,46 @@ impl ChunkGenerator for FlatGenerator {
         })
     }
 
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let mut live = crate::structure::jigsaw::level_random(random);
+        let outcome = if let Some(world) = &self.world {
+            crate::structure::jigsaw::generate_jigsaw(
+                &world.structure_env(),
+                level,
+                pool,
+                target,
+                levels,
+                pos,
+                keep_jigsaws,
+                &mut live,
+            )
+        } else {
+            self.with_command_environment(level, |_, env, level| {
+                crate::structure::jigsaw::generate_jigsaw(
+                    &env,
+                    level,
+                    pool,
+                    target,
+                    levels,
+                    pos,
+                    keep_jigsaws,
+                    &mut live,
+                )
+            })
+        };
+        crate::structure::jigsaw::store_level_random(live, random);
+        outcome
+    }
+
     fn place_template(
         &self,
         template: &str,
@@ -627,6 +673,31 @@ impl ChunkGenerator for FlatGenerator {
         )
     }
 
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        place_jar_template_with_entities(
+            level,
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn place_structure_template(
         &self,
         template_nbt: &plank_nbt::Compound,
@@ -646,6 +717,29 @@ impl ChunkGenerator for FlatGenerator {
             rotation,
             mirror,
             ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        place_generated_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
             integrity,
             seed,
             strict,
@@ -699,6 +793,49 @@ pub fn place_jar_template(
     )
 }
 
+/// A structure block's load of one of the game's own templates on a live level
+/// (`placeStructure` with a jar template): the block's entity switch applies.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeStructure"
+)]
+pub fn place_jar_template_with_entities(
+    level: &mut dyn PlaceLevel,
+    template: &str,
+    pos: BlockPos,
+    rotation: u8,
+    mirror: u8,
+    ignore_entities: bool,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::types::{Mirror, Rotation};
+
+    let rotation = match rotation {
+        1 => Rotation::Clockwise90,
+        2 => Rotation::Clockwise180,
+        3 => Rotation::Counterclockwise90,
+        _ => Rotation::None,
+    };
+    let mirror = match mirror {
+        1 => Mirror::LeftRight,
+        2 => Mirror::FrontBack,
+        _ => Mirror::None,
+    };
+    crate::pipeline::place_jar_template_block_in(
+        level,
+        template,
+        pos,
+        rotation,
+        mirror,
+        ignore_entities,
+        integrity,
+        seed,
+        strict,
+    )
+}
+
 /// A structure block's load from a template file's NBT on a live level (`placeStructure`):
 /// `rotation` and `mirror` are the codes of [`ChunkGenerator::place_template`] (1 clockwise
 /// 90 / left-right, 2 clockwise 180 / front-back, 3 counterclockwise 90).
@@ -737,6 +874,48 @@ pub fn place_structure_template(
         rotation,
         mirror,
         ignore_entities,
+        integrity,
+        seed,
+        strict,
+    )
+}
+
+/// `/place template` of a template resolved from the world's generated folder or the
+/// manager's cache, on a live level: the command's loaded-chunk check applies and its
+/// entities are placed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeTemplate"
+)]
+pub fn place_generated_template(
+    level: &mut dyn PlaceLevel,
+    template_nbt: &plank_nbt::Compound,
+    pos: BlockPos,
+    rotation: u8,
+    mirror: u8,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::types::{Mirror, Rotation};
+
+    let rotation = match rotation {
+        1 => Rotation::Clockwise90,
+        2 => Rotation::Clockwise180,
+        3 => Rotation::Counterclockwise90,
+        _ => Rotation::None,
+    };
+    let mirror = match mirror {
+        1 => Mirror::LeftRight,
+        2 => Mirror::FrontBack,
+        _ => Mirror::None,
+    };
+    crate::pipeline::place_generated_template_in(
+        level,
+        template_nbt,
+        pos,
+        rotation,
+        mirror,
         integrity,
         seed,
         strict,

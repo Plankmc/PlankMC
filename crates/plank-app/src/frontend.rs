@@ -263,6 +263,13 @@ impl GameGateway for Frontend {
         let _ = self.inbox.send(Inbound::Join(request));
     }
 
+    fn disconnect_duplicates(&self, profile: &GameProfile, gate: flume::Sender<()>) {
+        let _ = self.inbox.send(Inbound::DisconnectDuplicates {
+            profile: profile.clone(),
+            gate,
+        });
+    }
+
     fn packet(
         &self,
         connection: ConnectionId,
@@ -390,6 +397,7 @@ mod tests {
             connection: 7,
             profile: GameProfile::offline("Late"),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(sink),
         }

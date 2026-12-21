@@ -206,7 +206,7 @@ pub struct WorldContext {
     pub features: std::sync::Arc<dyn features::FeaturePlacer>,
     /// The end gateways' teleport cooldowns (M12 Q2: `TheEndGatewayBlockEntity.teleportCooldown`,
     /// transient as in vanilla), by position, with the gateway's age when it was stored; a
-    /// gateway without a matching entry derives it from its age
+    /// gateway without a matching entry was just loaded and has no cooldown
     /// ([`crate::block_entity::gateway`]).
     pub gateway_cooldowns: std::collections::HashMap<BlockPos, (i64, i64)>,
     /// The beacons' transient beam state (V1: `BeaconBlockEntity`'s sections and scan position),
@@ -265,10 +265,10 @@ pub struct WorldContext {
     /// The omen changes a trial spawner asked for while it saw a player (M11): the
     /// application applies them to the players and clears them.
     pub omen_updates: Vec<OmenUpdate>,
-    /// The last damage source of a removed block-attached entity or armor stand (26.4),
-    /// by entity id with the game time it was recorded: the sculk shrieker resolves such an
-    /// entity to its attacker through it after the record has left the store. Entries older
-    /// than 600 ticks are pruned on insert.
+    /// The last damage source of a removed block-attached entity or armor stand, by entity
+    /// id with the game time it was recorded: the sculk shrieker resolves such an entity to
+    /// its attacker through it after the record has left the store (Paper's rule, in 26.3
+    /// by its backport and in 26.4). Entries older than 600 ticks are pruned on insert.
     pub removed_last_damage:
         std::collections::HashMap<i32, (crate::living::damage::DamageSource, i64)>,
     /// The equipment a rule with no player port put on a player (a dispenser's equip
@@ -659,6 +659,11 @@ pub struct Environment {
     /// The dimension type id, e.g. `minecraft:the_nether` (M12: the bed rule and the respawn
     /// anchors read its attributes).
     pub dimension: &'static str,
+    /// The level's dimension key (`Level.dimension()`), e.g. `minecraft:overworld`: the
+    /// dimension a `GlobalPos` names (a lodestone compass, a respawn configuration). Equal to
+    /// [`Environment::dimension`] for every vanilla dimension, different for a custom
+    /// dimension type.
+    pub level_id: &'static str,
     /// `gameplay/fast_lava` (the nether).
     pub fast_lava: bool,
     /// `gameplay/water_evaporates` (the nether).
@@ -707,12 +712,34 @@ pub struct Environment {
     /// `gameplay/nether_portal_spawns_piglin`: a nether portal's random tick can spawn a
     /// zombified piglin (true in the nether and the end).
     pub nether_portal_spawns_piglin: bool,
+    /// Paper's `environment.nether-ceiling-void-damage-height` (disabled, `None`, by
+    /// default): refreshed from the server settings by the application.
+    pub nether_ceiling_void_damage_height: Option<i32>,
+    /// Spigot's `enable-zombie-pigmen-portal-spawns` (default true): nether portals
+    /// spawn zombified piglins on their random tick. Refreshed from the settings.
+    pub enable_zombie_pigmen_portal_spawns: bool,
+    /// Paper's `entities.behavior.nerf-pigmen-from-nether-portals` (default false):
+    /// portal-spawned piglins are unaware. Refreshed from the settings.
+    pub nerf_pigmen_from_nether_portals: bool,
+}
+
+impl Environment {
+    /// Whether `y` is at or above the nether ceiling height (Paper's ceiling branch of
+    /// `checkBelowWorld`, and its portal search and creation limits): only in the nether,
+    /// only when the setting is a height.
+    pub fn at_nether_ceiling_void(&self, y: f64) -> bool {
+        self.dimension == "minecraft:the_nether"
+            && self
+                .nether_ceiling_void_damage_height
+                .is_some_and(|height| y >= f64::from(height))
+    }
 }
 
 impl Default for Environment {
     fn default() -> Self {
         Self {
             dimension: "minecraft:overworld",
+            level_id: "minecraft:overworld",
             fast_lava: false,
             water_evaporates: false,
             has_skylight: true,
@@ -734,6 +761,9 @@ impl Default for Environment {
             piglins_zombify: true,
             creaking_active: false,
             nether_portal_spawns_piglin: false,
+            nether_ceiling_void_damage_height: None,
+            enable_zombie_pigmen_portal_spawns: true,
+            nerf_pigmen_from_nether_portals: false,
         }
     }
 }
@@ -781,6 +811,9 @@ pub struct PlayerFacts {
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
+    /// `isSwimming()`: the swimming pose (sprinting with the eyes under water, kept while in
+    /// water), not merely sprinting in water.
+    pub swimming: bool,
     /// Invisible (the invisibility effect).
     pub invisible: bool,
     /// The item ids in the main hand and the off hand.
@@ -791,6 +824,9 @@ pub struct PlayerFacts {
     pub armor: [plank_items::ItemId; 4],
     /// The player's UUID (M11b: trial spawners save the players they detected).
     pub uuid: u128,
+    /// The player's effective view distance in chunks (the chunk view's radius): entity
+    /// tracking, and the boss bars of tracked bosses, stop at it.
+    pub view_distance: i32,
     /// `Stats.TIME_SINCE_REST` in ticks (M11c1 PH: the phantom spawner's insomnia).
     pub time_since_rest: i32,
     /// The player's warden spawn tracker (M11c2 SC: the shrieker's warning levels).
@@ -840,11 +876,13 @@ impl PlayerFacts {
             in_powder_snow: false,
             vehicle: None,
             sprinting: false,
+            swimming: false,
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
             armor: [plank_items::ItemId::AIR; 4],
             uuid: u128::from(entity_id.cast_unsigned()),
+            view_distance: 10,
             time_since_rest: 0,
             warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
             bad_omen: None,
@@ -939,6 +977,12 @@ pub trait BlockWorld {
     /// functions, so the seam changes its state behind interior mutability. The default
     /// makes no maps.
     fn exploration_maps(&self) -> Option<&dyn crate::exploration::ExplorationMaps> {
+        None
+    }
+    /// `ServerLevel.findNearestMapStructure(#minecraft:eye_of_ender_located, pos, 100,
+    /// false)`: the reference position of the nearest stronghold start within 100 chunks
+    /// of `pos`, when this level can locate structures. The default locates none.
+    fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
         None
     }
     /// The per-block behaviour (normally [`blocks::vanilla`]).

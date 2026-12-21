@@ -754,10 +754,13 @@ impl ArgumentType<CommandSource> for DialogArgument {
 /// `argument.resource_or_id.failed_to_parse`.
 fn validate_dialog(tag: &plank_nbt::Tag) -> Result<(), String> {
     let compound = as_compound(tag)?;
-    let kind = compound
-        .string("type")
-        .and_then(|kind| Identifier::parse(kind).ok())
-        .ok_or_else(|| "Expected a string".to_owned())?;
+    let kind = match compound.get("type") {
+        Some(kind) => {
+            let text = as_string(kind)?;
+            Identifier::parse(text).map_err(|_| format!("Not a valid resource location: {text}"))?
+        }
+        None => return Err(format!("No key type in MapLike[{}]", snbt(tag))),
+    };
     validate_common(tag, compound)?;
     match kind.path() {
         "notice" => {
@@ -772,7 +775,7 @@ fn validate_dialog(tag: &plank_nbt::Tag) -> Result<(), String> {
         "multi_action" => {
             let actions = required_list(tag, compound, "actions")?;
             if actions.is_empty() {
-                return Err("List must not be empty".to_owned());
+                return Err("List must have contents".to_owned());
             }
             for action in actions {
                 validate_button(&action)?;
@@ -809,14 +812,29 @@ fn validate_common(map: &plank_nbt::Tag, compound: &plank_nbt::Compound) -> Resu
     if let Some(after) = compound.get("after_action") {
         let after = as_string(after)?;
         if !matches!(after, "close" | "none" | "wait_for_response") {
-            return Err(format!("Unknown value: {after}"));
+            return Err(format!("Unknown element name:{after}"));
         }
     }
+    // `DialogBody.COMPACT_LIST_CODEC`: either a list of body entries or one entry.
     if let Some(body) = compound.get("body") {
-        for entry in as_list(body)? {
-            validate_body(&entry)?;
+        match body {
+            plank_nbt::Tag::List(entries) => {
+                for entry in entries {
+                    validate_body(entry)?;
+                }
+            }
+            other => {
+                let second = validate_body(other);
+                if let Err(message) = second {
+                    return Err(format!(
+                        "Failed to parse either. First: Not a list: {}; Second: {message}",
+                        snbt(other)
+                    ));
+                }
+            }
         }
     }
+    // `Input.CODEC.listOf()`.
     if let Some(inputs) = compound.get("inputs") {
         for entry in as_list(inputs)? {
             validate_input(&entry)?;
@@ -856,32 +874,30 @@ fn validate_dialog_holder(tag: &plank_nbt::Tag) -> Result<(), String> {
                     ));
                 }
                 Ok(())
-            } else if resource_exists(
-                "minecraft:dialog",
-                &if id.contains(':') {
+            } else {
+                let full = if id.contains(':') {
                     id.to_owned()
                 } else {
                     format!("minecraft:{id}")
-                },
-            ) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Unknown registry key in ResourceKey[minecraft:root / minecraft:dialog]: {id}"
-                ))
+                };
+                if resource_exists("minecraft:dialog", &full) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Failed to get element {full} from registry minecraft:dialog"
+                    ))
+                }
             }
         }
         plank_nbt::Tag::Compound(_) => validate_dialog(tag),
-        _ => Err("Expected a string".to_owned()),
+        _ => Err("Not a string".to_owned()),
     }
 }
 
 /// One body entry (`DialogBody`): a component (the compact plain-message
 /// form) or a typed map (`plain_message` contents, or an `item` stack).
 fn validate_body(tag: &plank_nbt::Tag) -> Result<(), String> {
-    let plank_nbt::Tag::Compound(compound) = tag else {
-        return validate_component(tag);
-    };
+    let compound = as_compound(tag)?;
     let Some(kind) = compound.string("type") else {
         // No dispatch key: the compact codec reads it as a plain-message
         // component.
@@ -937,25 +953,35 @@ fn validate_item_stack(tag: &plank_nbt::Tag) -> Result<(), String> {
             ))
         }
     };
-    match tag {
-        plank_nbt::Tag::String(id) => check_id(id),
-        plank_nbt::Tag::Compound(compound) => {
-            check_id(as_string(required(tag, compound, "id")?)?)?;
-            validate_int_range(compound, "count", 1, 99)?;
-            if let Some(patch) = compound.get("components") {
-                let patch = as_compound(patch)?;
-                if let Some(removed) = patch.get("removed") {
-                    for entry in as_list(removed)? {
-                        as_string(&entry)?;
-                    }
-                }
-                if let Some(added) = patch.get("added") {
-                    as_compound(added)?;
+    // `Codec.withAlternative(MAP_CODEC.codec(), Item.CODEC)`: the template, then a plain id.
+    let template = || -> Result<(), String> {
+        let compound = as_compound(tag)?;
+        check_id(as_string(required(tag, compound, "id")?)?)?;
+        validate_int_range(compound, "count", 1, 99)?;
+        if let Some(patch) = compound.get("components") {
+            let patch = as_compound(patch)?;
+            if let Some(removed) = patch.get("removed") {
+                for entry in as_list(removed)? {
+                    as_string(&entry)?;
                 }
             }
-            Ok(())
+            if let Some(added) = patch.get("added") {
+                as_compound(added)?;
+            }
         }
-        _ => Err("Expected a string".to_owned()),
+        Ok(())
+    };
+    let id = || -> Result<(), String> {
+        match tag {
+            plank_nbt::Tag::String(id) => check_id(id),
+            _ => Err("Not a string".to_owned()),
+        }
+    };
+    match (template(), id()) {
+        (Ok(()), _) | (_, Ok(())) => Ok(()),
+        (Err(template), Err(id)) => Err(format!(
+            "Failed to parse either. First: {template}; Second: {id}"
+        )),
     }
 }
 
@@ -967,7 +993,8 @@ fn validate_input(tag: &plank_nbt::Tag) -> Result<(), String> {
         return Err(format!("{key} is not a valid input name"));
     }
     let kind = required(tag, compound, "type")?;
-    match bare(as_string(kind)?) {
+    let kind_text = as_string(kind)?;
+    match bare(kind_text) {
         "boolean" => {
             validate_component(required(tag, compound, "label")?)?;
             validate_bool(compound, "initial")?;
@@ -991,19 +1018,14 @@ fn validate_input(tag: &plank_nbt::Tag) -> Result<(), String> {
             if let Some(initial) = compound.get("initial") {
                 as_number(initial)?;
             }
-            if let Some(step) = compound.get("step") {
-                let step = as_number(step)?;
-                if step <= 0.0 {
-                    return Err(format!("Value must be greater than 0: {step}"));
-                }
-            }
+            validate_positive_double(compound, "step")?;
             Ok(())
         }
         "single_option" => {
             validate_width(compound, "width")?;
             let options = required_list(tag, compound, "options")?;
             if options.is_empty() {
-                return Err("List must not be empty".to_owned());
+                return Err("List must have contents".to_owned());
             }
             for option in &options {
                 validate_option(option)?;
@@ -1011,23 +1033,36 @@ fn validate_input(tag: &plank_nbt::Tag) -> Result<(), String> {
             validate_component(required(tag, compound, "label")?)?;
             validate_bool(compound, "label_visible")
         }
-        other => Err(format!(
-            "Unknown registry key in ResourceKey[minecraft:root / minecraft:input_control_type]: {other}"
-        )),
+        _ => {
+            let full = if kind_text.contains(':') {
+                kind_text.to_owned()
+            } else {
+                format!("minecraft:{kind_text}")
+            };
+            Err(format!(
+                "Unknown registry key in ResourceKey[minecraft:root / minecraft:input_control_type]: {full}"
+            ))
+        }
     }
 }
 
 fn validate_option(tag: &plank_nbt::Tag) -> Result<(), String> {
+    let option = || -> Result<(), String> {
+        let compound = as_compound(tag)?;
+        as_string(required(tag, compound, "id")?)?;
+        if let Some(display) = compound.get("display") {
+            validate_component(display)?;
+        }
+        validate_bool(compound, "initial")
+    };
     match tag {
         plank_nbt::Tag::String(_) => Ok(()),
-        plank_nbt::Tag::Compound(compound) => {
-            as_string(required(tag, compound, "id")?)?;
-            if let Some(display) = compound.get("display") {
-                validate_component(display)?;
-            }
-            validate_bool(compound, "initial")
-        }
-        _ => Err("Expected a string".to_owned()),
+        _ => match option() {
+            Ok(()) => Ok(()),
+            Err(message) => Err(format!(
+                "Failed to parse either. First: {message}; Second: Not a string; List must have contents"
+            )),
+        },
     }
 }
 
@@ -1163,34 +1198,156 @@ fn validate_template(template: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A component (`ComponentSerialization`): a string, or a compound naming
-/// one primary kind, with nested `extra` components.
+/// A failed component map decode: the registry dispatch matched nothing
+/// (`Unmatched`, wrapped in the either message) or a field of a matched codec
+/// failed (`Field`, reported alone, as the codec does).
+enum MapError {
+    Unmatched(String),
+    Field(String),
+}
+
+/// A component (`ComponentSerialization.CODEC`): `either(either(STRING, nonEmptyList(list)),
+/// fullCodec)`. The map branch's own message is reported alone once its contents matched; a
+/// dispatch that matched nothing is wrapped in the either message, as the codec does.
 fn validate_component(tag: &plank_nbt::Tag) -> Result<(), String> {
-    const PRIMARIES: [&str; 5] = ["text", "translate", "selector", "nbt", "keybind"];
-    let plank_nbt::Tag::Compound(compound) = tag else {
-        return match tag {
-            plank_nbt::Tag::String(_) => Ok(()),
-            _ => Err("Expected a string".to_owned()),
-        };
-    };
-    if let Some(score) = compound.get("score") {
-        let score = as_compound(score)?;
-        as_string(required(tag, score, "name")?)?;
-        as_string(required(tag, score, "objective")?)?;
-    } else if let Some(primary) = PRIMARIES.iter().find_map(|key| compound.get(key)) {
-        as_string(primary)?;
-    } else {
-        return Err(format!(
-            "No key text in MapLike[{}]",
-            plank_nbt::snbt::tag_to_string(tag)
-        ));
+    match tag {
+        plank_nbt::Tag::String(_) => Ok(()),
+        plank_nbt::Tag::List(items) => {
+            let list = if items.is_empty() {
+                Err("List must have contents".to_owned())
+            } else {
+                items.iter().try_for_each(validate_component)
+            };
+            match list {
+                Ok(()) => Ok(()),
+                Err(message) => component_either(&message, validate_component_map(tag)),
+            }
+        }
+        _ => component_either(
+            &format!("Not a list: {}", snbt(tag)),
+            validate_component_map(tag),
+        ),
     }
+}
+
+/// The outer either message of a component: the string/list error, then the map error.
+fn component_either(list_error: &str, map: Result<(), MapError>) -> Result<(), String> {
+    match map {
+        Ok(()) => Ok(()),
+        Err(MapError::Field(message)) => Err(message),
+        Err(MapError::Unmatched(map_error)) => Err(format!(
+            "Failed to parse either. First: Failed to parse either. First: Not a string; \
+             Second: {list_error}; Second: {map_error}"
+        )),
+    }
+}
+
+/// The `fullCodec` of a component: the compressed contents codec (`StrictEither` over the
+/// `type` dispatch and the fuzzy matcher), then the optional `extra` components.
+fn validate_component_map(tag: &plank_nbt::Tag) -> Result<(), MapError> {
+    /// The content codecs in the order the fuzzy matcher tries them (`bootstrap`).
+    const CONTENTS: [&str; 7] = [
+        "text",
+        "translatable",
+        "keybind",
+        "score",
+        "selector",
+        "nbt",
+        "object",
+    ];
+    let plank_nbt::Tag::Compound(compound) = tag else {
+        return Err(MapError::Unmatched(format!("Not a map: {}", snbt(tag))));
+    };
+    match compound.get("type") {
+        Some(kind) => {
+            let kind = as_string(kind).map_err(MapError::Field)?;
+            let kind = bare(kind).to_owned();
+            if !CONTENTS.contains(&kind.as_str()) {
+                return Err(MapError::Unmatched(format!(
+                    "Unknown registry key in ResourceKey[minecraft:root / minecraft:component_type]: {kind}"
+                )));
+            }
+            validate_contents(&kind, tag, compound).map_err(MapError::Field)?;
+        }
+        None => {
+            if !CONTENTS
+                .iter()
+                .any(|kind| validate_contents(kind, tag, compound).is_ok())
+            {
+                return Err(MapError::Unmatched("No matching codec found".to_owned()));
+            }
+        }
+    }
+    // `ExtraCodecs.nonEmptyList(topSerializer.listOf()).optionalFieldOf("extra", List.of())`.
     if let Some(extra) = compound.get("extra") {
-        for entry in as_list(extra)? {
-            validate_component(&entry)?;
+        let plank_nbt::Tag::List(items) = extra else {
+            return Err(MapError::Field(format!("Not a list: {}", snbt(extra))));
+        };
+        if items.is_empty() {
+            return Err(MapError::Field("List must have contents".to_owned()));
+        }
+        for entry in items {
+            validate_component(entry).map_err(MapError::Field)?;
         }
     }
     Ok(())
+}
+
+/// One `ComponentContents` codec (see [`validate_component_map`]).
+fn validate_contents(
+    kind: &str,
+    tag: &plank_nbt::Tag,
+    compound: &plank_nbt::Compound,
+) -> Result<(), String> {
+    match kind {
+        "text" => as_string(required(tag, compound, "text")?).map(|_| ()),
+        "translatable" => {
+            as_string(required(tag, compound, "translate")?)?;
+            validate_string_field(compound, "fallback")?;
+            if let Some(with) = compound.get("with") {
+                for entry in as_list(with)? {
+                    validate_component(&entry)?;
+                }
+            }
+            Ok(())
+        }
+        "keybind" => as_string(required(tag, compound, "keybind")?).map(|_| ()),
+        "score" => {
+            let score = as_compound(required(tag, compound, "score")?)?;
+            as_string(required(tag, score, "name")?)?;
+            as_string(required(tag, score, "objective")?).map(|_| ())
+        }
+        "selector" => {
+            as_string(required(tag, compound, "selector")?)?;
+            if let Some(separator) = compound.get("separator") {
+                validate_component(separator)?;
+            }
+            Ok(())
+        }
+        "nbt" => {
+            as_string(required(tag, compound, "nbt")?)?;
+            validate_string_field(compound, "component")?;
+            validate_bool(compound, "interpret")?;
+            if let Some(separator) = compound.get("separator") {
+                validate_component(separator)?;
+            }
+            Ok(())
+        }
+        "object" => {
+            as_string(required(tag, compound, "object")?)?;
+            if let Some(fallback) = compound.get("fallback") {
+                validate_component(fallback)?;
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "Unknown registry key in ResourceKey[minecraft:root / minecraft:component_type]: {kind}"
+        )),
+    }
+}
+
+fn snbt(tag: &plank_nbt::Tag) -> String {
+    plank_nbt::snbt::tag_to_string(tag)
 }
 
 fn bare(kind: &str) -> &str {
@@ -1221,21 +1378,21 @@ fn required_list<'a>(
 fn as_compound(tag: &plank_nbt::Tag) -> Result<&plank_nbt::Compound, String> {
     match tag {
         plank_nbt::Tag::Compound(compound) => Ok(compound),
-        _ => Err("Expected a map".to_owned()),
+        _ => Err(format!("Not a map: {}", snbt(tag))),
     }
 }
 
 fn as_string(tag: &plank_nbt::Tag) -> Result<&str, String> {
     match tag {
         plank_nbt::Tag::String(text) => Ok(text),
-        _ => Err("Expected a string".to_owned()),
+        _ => Err("Not a string".to_owned()),
     }
 }
 
 fn as_list(tag: &plank_nbt::Tag) -> Result<Vec<plank_nbt::Tag>, String> {
     match tag {
         plank_nbt::Tag::List(items) => Ok(items.clone()),
-        _ => Err("Expected a list".to_owned()),
+        _ => Err(format!("Not a list: {}", snbt(tag))),
     }
 }
 
@@ -1251,7 +1408,7 @@ fn as_number(tag: &plank_nbt::Tag) -> Result<f64, String> {
         plank_nbt::Tag::Long(v) => Ok(*v as f64),
         plank_nbt::Tag::Float(v) => Ok(f64::from(*v)),
         plank_nbt::Tag::Double(v) => Ok(*v),
-        _ => Err("Expected a number".to_owned()),
+        _ => Err("Not a number".to_owned()),
     }
 }
 
@@ -1261,10 +1418,12 @@ fn validate_identifier(text: &str) -> Result<(), String> {
         .map_err(|_| format!("Invalid identifier: {text}"))
 }
 
+/// `Codec.BOOL` over the NBT numbers: any number is read as a byte (zero false), as the
+/// official server accepted an int (measured).
 fn validate_bool(compound: &plank_nbt::Compound, key: &str) -> Result<(), String> {
     match compound.get(key) {
-        None | Some(plank_nbt::Tag::Byte(0 | 1)) => Ok(()),
-        Some(_) => Err("Expected a boolean".to_owned()),
+        None => Ok(()),
+        Some(tag) => as_number(tag).map(|_| ()),
     }
 }
 
@@ -1282,7 +1441,43 @@ fn validate_width(compound: &plank_nbt::Compound, key: &str) -> Result<(), Strin
 
 /// `ExtraCodecs.POSITIVE_INT`: an int above zero.
 fn validate_positive_int(compound: &plank_nbt::Compound, key: &str) -> Result<(), String> {
-    validate_int_range(compound, key, 1, i64::from(i32::MAX))
+    let Some(tag) = compound.get(key) else {
+        return Ok(());
+    };
+    let value = as_number(tag)?;
+    #[allow(clippy::cast_possible_truncation)] // Java's int narrowing of a codec number
+    let value = value as i32;
+    if value > 0 {
+        Ok(())
+    } else {
+        Err(format!("Value must be positive: {value}"))
+    }
+}
+
+/// A positive double field (`Codec.DOUBLE` then `ExtraCodecs.POSITIVE_DOUBLE`).
+fn validate_positive_double(compound: &plank_nbt::Compound, key: &str) -> Result<(), String> {
+    let Some(tag) = compound.get(key) else {
+        return Ok(());
+    };
+    let value = as_number(tag)?;
+    if value > 0.0 {
+        Ok(())
+    } else {
+        Err(format!("Value must be positive: {}", java_double(value)))
+    }
+}
+
+/// A double as Java's `Double.toString` writes it in codec messages (`0.0`, `1.5`).
+#[allow(
+    clippy::float_cmp,
+    reason = "an integral double is exactly its truncation"
+)]
+fn java_double(value: f64) -> String {
+    if value == value.trunc() && value.abs() < 1.0e7 {
+        format!("{value:.1}")
+    } else {
+        format!("{value}")
+    }
 }
 
 fn validate_int_range(
@@ -1297,7 +1492,7 @@ fn validate_int_range(
     let value = as_number(tag)?;
     #[allow(clippy::cast_possible_truncation)] // Java's int narrowing of a codec number
     let value_int = value as i64;
-    if value_int < low || value_int > high || value.fract() != 0.0 {
+    if value_int < low || value_int > high {
         return Err(format!(
             "Value must be within range [{low};{high}]: {value_int}"
         ));

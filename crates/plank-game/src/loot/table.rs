@@ -1483,6 +1483,9 @@ pub struct EntityPredicate {
     pub sheep_sheared: Option<bool>,
     /// `minecraft:type_specific/cube_mob`'s `size`: the inclusive `(min, max)` bounds (M11c1 CU).
     pub cube_size: Option<(Option<i32>, Option<i32>)>,
+    /// `minecraft:components` with `minecraft:frog/variant`: the variant registry key
+    /// (M11d FR: the magma cube's froglight loot).
+    pub frog_variant: Option<String>,
     /// `minecraft:type_specific/fishing_hook`'s `in_open_water`.
     pub fishing_in_open_water: Option<bool>,
     /// `minecraft:type_specific/raider`: `(has_raid, is_captain)`, each defaulting to false.
@@ -1875,13 +1878,19 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
             "components" if lenient => {
                 for (component, value) in obj(part, "components")? {
                     let name = value.as_str().unwrap_or("");
-                    let color = plank_items::components::scalar::DyeColor::ALL
-                        .iter()
-                        .position(|color| color.name() == name)
-                        .and_then(|id| u8::try_from(id).ok());
-                    match (component.as_str(), color) {
-                        ("minecraft:sheep/color", Some(color)) => {
-                            predicate.sheep_color = Some(color);
+                    match component.as_str() {
+                        "minecraft:sheep/color" => {
+                            let color = plank_items::components::scalar::DyeColor::ALL
+                                .iter()
+                                .position(|color| color.name() == name)
+                                .and_then(|id| u8::try_from(id).ok());
+                            match color {
+                                Some(color) => predicate.sheep_color = Some(color),
+                                None => predicate.unsupported = true,
+                            }
+                        }
+                        "minecraft:frog/variant" => {
+                            predicate.frog_variant = Some(name.to_owned());
                         }
                         _ => predicate.unsupported = true,
                     }

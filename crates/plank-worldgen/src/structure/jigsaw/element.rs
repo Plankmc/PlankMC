@@ -232,8 +232,8 @@ impl PoolElement {
         }
     }
 
-    /// `place(...)` during a piece's post-processing, with `keepJigsaws` false. Returns
-    /// whether the element placed (a list stops at its first member that does not).
+    /// `place(...)` during a piece's post-processing. Returns whether the element
+    /// placed (a list stops at its first member that does not).
     #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla signature")]
     pub(crate) fn place(
         &self,
@@ -245,10 +245,12 @@ impl PoolElement {
         chunk_box: BoundingBox,
         random: &mut Random,
         liquid: LiquidSettings,
+        keep_jigsaws: bool,
     ) -> bool {
         match &self.kind {
             ElementKind::Single(single) => {
-                let settings = single.settings(rotation, chunk_box, liquid, self.projection);
+                let settings =
+                    single.settings(rotation, chunk_box, liquid, self.projection, keep_jigsaws);
                 // The data markers of a single element have no handler, and processing them
                 // draws nothing from `random`, so only the template is placed.
                 place_in_world(
@@ -264,7 +266,15 @@ impl PoolElement {
             }
             ElementKind::List(members) => members.iter().all(|member| {
                 member.place(
-                    level, env, position, reference, rotation, chunk_box, random, liquid,
+                    level,
+                    env,
+                    position,
+                    reference,
+                    rotation,
+                    chunk_box,
+                    random,
+                    liquid,
+                    keep_jigsaws,
                 )
             }),
             ElementKind::Feature(id) => {
@@ -322,23 +332,26 @@ impl SingleElement {
             .get_or_init(|| decode_processors(&self.processors_value).unwrap_or_default())
     }
 
-    /// `getSettings(rotation, chunkBB, liquidSettings, keepJigsaws = false)`: clipped to the
+    /// `getSettings(rotation, chunkBB, liquidSettings, keepJigsaws)`: clipped to the
     /// chunk, known shape, entities placed and finalized. Processors: the structure-block
-    /// ignore, the jigsaw replacement, the element's list, the projection's (gravity for
-    /// terrain matching). The legacy kind drops the structure-block ignore and ends with the
-    /// structure-and-air ignore.
+    /// ignore, the jigsaw replacement (unless the jigsaws are kept), the element's list,
+    /// the projection's (gravity for terrain matching). The legacy kind drops the
+    /// structure-block ignore and ends with the structure-and-air ignore.
     fn settings(
         &self,
         rotation: Rotation,
         chunk_box: BoundingBox,
         liquid: LiquidSettings,
         projection: Projection,
+        keep_jigsaws: bool,
     ) -> PlaceSettings {
         let mut processors = Vec::with_capacity(self.processors().len() + 3);
         if !self.legacy {
             processors.push(Processor::ignore_structure_blocks());
         }
-        processors.push(Processor::JigsawReplacement);
+        if !keep_jigsaws {
+            processors.push(Processor::JigsawReplacement);
+        }
         processors.extend(self.processors().iter().cloned());
         if projection == Projection::TerrainMatching {
             processors.push(Processor::Gravity {

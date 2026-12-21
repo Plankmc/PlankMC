@@ -51,6 +51,7 @@ fn join_as(
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),
@@ -374,6 +375,7 @@ fn cooldown_packets_and_pass() {
     scene.use_item();
     let mut cooldowns = Vec::new();
     let mut teleports = 0;
+    let mut level_events = Vec::new();
     for t in 0..60 {
         if t == 33 {
             scene.use_item();
@@ -381,6 +383,9 @@ fn cooldown_packets_and_pass() {
         }
         let (alpha, _) = scene.step();
         teleports += decoded::<PlayerPosition>(&alpha).len();
+        for event in decoded::<play::LevelEvent>(&alpha) {
+            level_events.push((t, event));
+        }
         for cooldown in decoded::<Cooldown>(&alpha) {
             cooldowns.push((t, cooldown.group.to_string(), cooldown.duration.0));
             if cooldown.duration.0 == 20 {
@@ -399,4 +404,37 @@ fn cooldown_packets_and_pass() {
     let moved = scene.state.players[&1].pos();
     assert!((moved.x - origin.x).abs() <= 8.0 && (moved.z - origin.z).abs() <= 8.0);
     assert_eq!(scene.held(), stack("chorus_fruit", 1));
+    // One origin event, in the teleport's tick, with the packed direction to the destination.
+    let (origin_block, data) = teleport_origin_event(origin, moved, true).unwrap();
+    assert_eq!(level_events.len(), 1);
+    let (t, event) = &level_events[0];
+    assert_eq!(*t, 31);
+    assert_eq!(
+        (event.event, event.pos, event.data, event.global),
+        (2017, origin_block, data, false)
+    );
+}
+
+/// `BlockUtil.clampedPackDifferenceInPosition` with radii 127: the byte layout and the clamp.
+#[test]
+fn packed_teleport_difference() {
+    let origin = BlockPos::new(0, 0, 0);
+    assert_eq!(
+        pack_difference_in_position(origin, BlockPos::new(0, 0, 0)),
+        0x7F_7F_7F
+    );
+    assert_eq!(
+        pack_difference_in_position(origin, BlockPos::new(1, -2, 3)),
+        (0x80 << 16) | (0x7d << 8) | 0x82
+    );
+    assert_eq!(
+        pack_difference_in_position(origin, BlockPos::new(1000, -1000, 200)),
+        (0xfe << 16) | 0xfe
+    );
+    // The flag gates the event; the packed data uses the blocks of both positions.
+    assert_eq!(teleport_origin_event(Vec3::ZERO, Vec3::ZERO, false), None);
+    assert_eq!(
+        teleport_origin_event(Vec3::new(0.9, 4.2, -0.1), Vec3::new(2.0, 4.0, 1.5), true),
+        Some((BlockPos::new(0, 4, -1), (0x81 << 16) | (0x7f << 8) | 0x81))
+    );
 }

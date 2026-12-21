@@ -50,6 +50,11 @@ pub enum AfterUse {
     Teleport {
         /// The search area's size.
         diameter: f32,
+        /// Whether the origin level event with the direction to the destination is sent
+        /// (`directional_particles`).
+        directional_particles: bool,
+        /// 26.4: the user is silent, so the teleport sound is skipped (`isSilent`).
+        silent: bool,
     },
     /// The packet of the item's `use_cooldown`, which the completion itself started: the
     /// countdown of the same tick counts already.

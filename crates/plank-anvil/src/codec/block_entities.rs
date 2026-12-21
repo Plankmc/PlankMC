@@ -19,6 +19,24 @@ use crate::error::EncodeError;
 /// The root key of the block entity list.
 pub(super) const BLOCK_ENTITIES: &str = "block_entities";
 
+/// The load clamp of a structure block entity's offset (-48..=48) and size (0..=48),
+/// applied to the stored values a chunk load creates the live entity with: a detected
+/// size past the limit survives in the live world but loads clamped, as official.
+fn clamp_structure_limits(nbt: &mut Compound) {
+    for (key, min, max) in [
+        ("posX", -48, 48),
+        ("posY", -48, 48),
+        ("posZ", -48, 48),
+        ("sizeX", 0, 48),
+        ("sizeY", 0, 48),
+        ("sizeZ", 0, 48),
+    ] {
+        if let Some(value) = nbt.int(key) {
+            nbt.insert(key, Tag::Int(value.clamp(min, max)));
+        }
+    }
+}
+
 /// The registry block entity types are looked up in.
 fn types() -> Option<&'static Registry> {
     static_registry("minecraft:block_entity_type")
@@ -61,10 +79,15 @@ pub(super) fn read(tag: Option<Tag>, pos: ChunkPos, ctx: &CodecContext<'_>) -> B
             continue;
         }
         let id = nbt.string("id");
-        let kind = id.and_then(parse_identifier).and_then(|name| {
-            plank_data::registry::id_in_version("minecraft:block_entity_type", &name)
+        let parsed = id.and_then(parse_identifier);
+        let kind = parsed.as_deref().and_then(|name| {
+            plank_data::registry::id_in_version("minecraft:block_entity_type", name)
         });
         if let Some(kind) = kind {
+            let mut nbt = nbt;
+            if parsed.as_deref() == Some("minecraft:structure_block") {
+                clamp_structure_limits(&mut nbt);
+            }
             entities.insert(LocalPos::from_block(x, y, z), BlockEntity { kind, nbt });
         } else {
             error!(
@@ -142,4 +165,44 @@ pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
     }
     list.extend(entities.pending().iter().cloned().map(Tag::Compound));
     Ok(Tag::List(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On chunk load a structure block's offset and size take the load clamp (the
+    /// values the live block entity is created with), while a size a corner scan
+    /// measured past the limit survives only until that reload.
+    #[test]
+    fn a_loaded_structure_block_takes_the_limit_clamp() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld")
+            .expect("the overworld dimension");
+        let source = std::path::Path::new("test.mca");
+        let ctx = CodecContext { dimension, source };
+        let nbt = Compound::new()
+            .with("id", "minecraft:structure_block")
+            .with("x", 0)
+            .with("y", 64)
+            .with("z", 0)
+            .with("posX", 100)
+            .with("posY", -100)
+            .with("sizeX", 99)
+            .with("sizeY", -5)
+            .with("sizeZ", 48);
+        let entities = read(
+            Some(Tag::List(vec![Tag::Compound(nbt)])),
+            ChunkPos::new(0, 0),
+            &ctx,
+        );
+        let entity = entities
+            .get(LocalPos::from_block(0, 64, 0))
+            .expect("the structure block entity");
+        assert_eq!(entity.nbt.int("posX"), Some(48));
+        assert_eq!(entity.nbt.int("posY"), Some(-48));
+        assert_eq!(entity.nbt.int("sizeX"), Some(48));
+        assert_eq!(entity.nbt.int("sizeY"), Some(0));
+        assert_eq!(entity.nbt.int("sizeZ"), Some(48));
+    }
 }

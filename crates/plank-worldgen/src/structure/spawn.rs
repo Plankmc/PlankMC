@@ -636,7 +636,8 @@ fn set_drop_chance(nbt: &mut Compound, slot: &str, chance: f32) {
 /// region's generation difficulty. Returns the new jockey chicken, which then carries the
 /// zombie (see the module documentation).
 fn zombie_finalize(
-    level: &mut FeatureLevel<'_>,
+    level: &FeatureLevel<'_>,
+    random: &mut Random,
     nbt: &mut Compound,
     id: &str,
     pos: BlockPos,
@@ -645,7 +646,6 @@ fn zombie_finalize(
     let multiplier = generation_difficulty(level).special_multiplier();
     let hard = level_difficulty(level) == HARD;
     let mut vehicle = None;
-    let random = level.region_random();
     if random.next_float() < 0.55 * multiplier {
         nbt.insert("CanPickUpLoot", true);
     }
@@ -657,10 +657,9 @@ fn zombie_finalize(
         // Jockeys: no chicken is ever near (a generation region lists no entities), so only
         // the second roll can make one: a new chicken.
         if random.next_float() >= 0.05 && random.next_float() < 0.05 {
-            vehicle = Some(new_jockey_chicken(level, nbt));
+            vehicle = Some(new_jockey_chicken(level, random, nbt));
         }
     }
-    let random = level.region_random();
     if random.next_float() < multiplier * 0.1 {
         nbt.insert("CanBreakDoors", true);
     }
@@ -699,7 +698,6 @@ fn zombie_finalize(
     }
     zombie_attributes(nbt, multiplier);
     if drowned {
-        let random = level.region_random();
         if equipment_slot_empty(nbt, "offhand") && random.next_float() < 0.03 {
             set_equipment(nbt, "offhand", "minecraft:nautilus_shell");
             set_drop_chance(nbt, "offhand", 2.0);
@@ -711,7 +709,7 @@ fn zombie_finalize(
         );
         if trident {
             // A zombie nautilus mount is not spawned (a documented gap); the roll is made.
-            let _ = level.region_random().next_float() < 0.5
+            let _ = random.next_float() < 0.5
                 && !baby
                 && !biome_in(level.biome(pos), "minecraft:more_frequent_drowned_spawns");
         }
@@ -723,7 +721,11 @@ fn zombie_finalize(
 /// the zombie with its yaw, `Chicken.finalizeSpawn(JOCKEY)` from the region random (variant,
 /// sound variant, then `Mob`'s rolls; a fresh group spawns no baby), made a jockey and saved
 /// with the zombie, as it is now, as its passenger.
-fn new_jockey_chicken(level: &mut FeatureLevel<'_>, zombie: &Compound) -> Compound {
+fn new_jockey_chicken(
+    level: &FeatureLevel<'_>,
+    random: &mut Random,
+    zombie: &Compound,
+) -> Compound {
     let pos = zombie.list("Pos").map_or([0.0; 3], |pos| {
         let get = |i: usize| pos.get(i).and_then(Tag::to_double).unwrap_or(0.0);
         [get(0), get(1), get(2)]
@@ -742,7 +744,6 @@ fn new_jockey_chicken(level: &mut FeatureLevel<'_>, zombie: &Compound) -> Compou
         Tag::List(vec![Tag::Float(yaw), Tag::Float(0.0)]),
     );
     let climate = farm_climate(level.biome(block_position(&chicken)));
-    let random = level.region_random();
     chicken.insert("variant", pick(random, &[climate]));
     chicken.insert("sound_variant", pick(random, CHICKEN_SOUND_VARIANTS));
     if let Some(kind) = kind("minecraft:chicken") {
@@ -921,7 +922,12 @@ pub enum Place {
 /// `finalizeSpawn(level, difficulty, STRUCTURE, null)` for the mob `nbt` describes, drawing
 /// from the level random in vanilla's order. Non-mobs and unknown types are left alone.
 #[allow(clippy::too_many_lines, reason = "one arm per entity type")]
-pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: Place) {
+pub fn finalize_spawn(
+    level: &FeatureLevel<'_>,
+    random: &mut Random,
+    nbt: &mut Compound,
+    place: Place,
+) {
     let id = nbt.string("id").unwrap_or_default().to_owned();
     let Some(kind) = kind(&id) else {
         return;
@@ -939,14 +945,14 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
                 }
                 nbt.insert("VillagerDataFinalized", true);
             }
-            mob_finalize(level.region_random(), nbt, kind);
+            mob_finalize(random, nbt, kind);
         }
         "minecraft:zombie_villager"
         | "minecraft:drowned"
         | "minecraft:zombie"
         | "minecraft:husk" => {
-            mob_finalize(level.region_random(), nbt, kind);
-            if let Some(chicken) = zombie_finalize(level, nbt, &id, pos) {
+            mob_finalize(random, nbt, kind);
+            if let Some(chicken) = zombie_finalize(level, random, nbt, &id, pos) {
                 // The rider was saved inside its vehicle; the level keeps only the chicken.
                 *nbt = chicken;
                 return;
@@ -955,7 +961,7 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
         "minecraft:witch" | "minecraft:evoker" => {
             // `Raider`: a structure spawn can join raids; never a patrol leader.
             nbt.insert("CanJoinRaid", true);
-            mob_finalize(level.region_random(), nbt, kind);
+            mob_finalize(random, nbt, kind);
         }
         "minecraft:pillager" => {
             // `Pillager.finalizeSpawn`: the crossbow, then the enchantment rolls (the main
@@ -963,7 +969,6 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
             // and `Mob`'s.
             let multiplier = generation_difficulty(level).special_multiplier();
             set_equipment(nbt, "mainhand", "minecraft:crossbow");
-            let random = level.region_random();
             let _hit = random.next_float() < 0.25 * multiplier;
             let _provider = random.next_int_bounded(300) == 0;
             for slot in ["feet", "legs", "chest", "head"] {
@@ -974,7 +979,7 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
             nbt.insert("CanJoinRaid", true);
             mob_finalize(random, nbt, kind);
         }
-        "minecraft:piglin" => piglin_finalize(level, nbt, kind),
+        "minecraft:piglin" => piglin_finalize(level, random, nbt, kind),
         "minecraft:piglin_brute" => {
             // `PiglinBruteAi.initMemories` (the home at the spawn block, in the nether where
             // bastions generate), then the golden axe; no draws but `Mob`'s.
@@ -988,11 +993,11 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
                 None,
             );
             set_equipment(nbt, "mainhand", "minecraft:golden_axe");
-            mob_finalize(level.region_random(), nbt, kind);
+            mob_finalize(random, nbt, kind);
         }
         "minecraft:hoglin" => {
             // `Hoglin.finalizeSpawn`: a baby one time in five, whatever the reason.
-            let baby_roll = level.region_random().next_float() < 0.2;
+            let baby_roll = random.next_float() < 0.2;
             let was_baby = nbt.int("Age").is_some_and(|age| age < 0);
             if baby_roll {
                 nbt.insert("Age", -24_000i32);
@@ -1001,21 +1006,20 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
                     attribute(nbt, "minecraft:attack_damage", 6.0).insert("base", 0.5f64);
                 }
             }
-            mob_finalize(level.region_random(), nbt, kind);
+            mob_finalize(random, nbt, kind);
         }
         "minecraft:vindicator" => {
             nbt.insert("CanJoinRaid", true);
-            mob_finalize(level.region_random(), nbt, kind);
+            mob_finalize(random, nbt, kind);
             set_equipment(nbt, "mainhand", "minecraft:iron_axe");
             // The axe's enchantment roll at the generation difficulty.
             let difficulty = generation_difficulty(level);
-            let _hit = weapon_enchantment_roll(level.region_random(), difficulty);
+            let _hit = weapon_enchantment_roll(random, difficulty);
         }
         "minecraft:cat" => {
             let bright_moon = level.facts().moon_brightness >= 0.9;
             // `AgeableMob` with fresh group data (size 0) does not roll for a baby.
-            mob_finalize(level.region_random(), nbt, kind);
-            let random = level.region_random();
+            mob_finalize(random, nbt, kind);
             // Priority 1: `all_black` inside a black-cat structure; otherwise priority 0:
             // `all_black` under a bright moon (brightness at least 0.9: a full moon) and
             // every other cat.
@@ -1031,7 +1035,6 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
         }
         "minecraft:pig" | "minecraft:cow" => {
             let climate = farm_climate(level.biome(pos));
-            let random = level.region_random();
             // The single highest-priority match for the climate.
             nbt.insert("variant", pick(random, &[climate]));
             let sounds = if id == "minecraft:pig" {
@@ -1044,12 +1047,10 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
         }
         "minecraft:sheep" => {
             let climate = farm_climate(level.biome(pos));
-            let random = level.region_random();
             nbt.insert("Color", sheep_color(random, climate));
             mob_finalize(random, nbt, kind);
         }
         "minecraft:horse" => {
-            let random = level.region_random();
             let variant = random.next_int_bounded(7);
             let markings = random.next_int_bounded(5);
             nbt.insert("Variant", (variant & 255) | ((markings << 8) & 0xff00));
@@ -1073,9 +1074,9 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
             // `Camel.finalizeSpawn`: fully standing as of the generation time.
             let pose_tick = level.game_time().saturating_sub(53).max(0);
             nbt.insert("LastPoseTick", pose_tick);
-            mob_finalize(level.region_random(), nbt, kind);
+            mob_finalize(random, nbt, kind);
         }
-        _ => mob_finalize(level.region_random(), nbt, kind),
+        _ => mob_finalize(random, nbt, kind),
     }
     sort_attributes(nbt);
 }
@@ -1083,10 +1084,9 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
 /// `Piglin.finalizeSpawn` for the reason `STRUCTURE`: no baby or weapon roll, `PiglinAi
 /// .initMemories` (`hunted_recently` for 30 to 120 seconds), a golden armour roll per slot for
 /// an adult, the enchantment rolls, then `Mob`'s part.
-fn piglin_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, kind: Kind) {
+fn piglin_finalize(level: &FeatureLevel<'_>, random: &mut Random, nbt: &mut Compound, kind: Kind) {
     let multiplier = generation_difficulty(level).special_multiplier();
-    let random = level.region_random();
-    let ttl = i64::from(random.next_int_bounded(2400 - 600 + 1) + 600);
+    let ttl = i64::from(random.next_int_between_inclusive(600, 2400));
     set_memory(nbt, "minecraft:hunted_recently", true.into(), Some(ttl));
     if nbt.get("IsBaby") != Some(&Tag::Byte(1)) {
         for (slot, item) in [
@@ -1126,11 +1126,26 @@ fn set_memory(nbt: &mut Compound, key: &str, value: Tag, ttl: Option<i64>) {
 
 /// Spawns the entities a template placement produced: each one loaded and saved
 /// ([`normalize`]), finalized when the placement asks for it, and stored in its chunk.
-pub(crate) fn spawn_template_entities(level: &mut FeatureLevel<'_>, entities: &[PlacedEntity]) {
+/// Finalization draws from the placement's own `random` in a recording (live)
+/// placement — the live level random, as a command's placement draws — and from the
+/// region random while generating, as the decoration paths always have.
+pub(crate) fn spawn_template_entities(
+    level: &mut FeatureLevel<'_>,
+    entities: &[PlacedEntity],
+    random: &mut Random,
+) {
     for entity in entities {
         let mut nbt = normalize(entity.nbt.clone());
         if entity.finalize_spawn {
-            finalize_spawn(level, &mut nbt, Place::Elsewhere);
+            if level.records_writes() {
+                finalize_spawn(level, random, &mut nbt, Place::Elsewhere);
+            } else {
+                // Generation: the region random (the decoration stream's other twin),
+                // exactly as the decoration paths have always drawn it.
+                let mut region = std::mem::replace(level.region_random(), Random::legacy(0));
+                finalize_spawn(level, &mut region, &mut nbt, Place::Elsewhere);
+                *level.region_random() = region;
+            }
         }
         level.add_entity(nbt);
     }
@@ -1166,7 +1181,11 @@ pub fn structure_mob(
     place: Place,
 ) -> Compound {
     let mut nbt = fresh(id, bottom_centre(pos), true);
-    finalize_spawn(level, &mut nbt, place);
+    // A legacy structure spawn finalizes from the region random (the generation
+    // stream), as it always has.
+    let mut random = std::mem::replace(level.region_random(), Random::legacy(0));
+    finalize_spawn(level, &mut random, &mut nbt, place);
+    *level.region_random() = random;
     nbt
 }
 
@@ -1628,6 +1647,40 @@ mod tests {
     }
 
     #[test]
+    fn template_cat_finalizes_from_the_given_random() {
+        // Template placement finalizes from the placement random it is given (the
+        // live level random for a command or jigsaw placement): the mob draws, then
+        // the variant pick over every cat variant under a bright moon, then the
+        // sound-variant pick — and the mutations land in the saved entity.
+        plank_mojang::testing::install_templates().expect("official server jar");
+        with_region(late_hard, |level| {
+            let mut nbt = fresh("minecraft:cat", (0.5, 64.0, 0.5), true);
+            let mut random = Random::legacy(7);
+            finalize_spawn(level, &mut random, &mut nbt, Place::Elsewhere);
+            let mut replay = Random::legacy(7);
+            replay_mob_part(&mut replay);
+            let _ = replay.next_int_bounded(11);
+            let _ = replay.next_int_bounded(2);
+            assert_eq!(random.next_long(), replay.next_long());
+            let range = nbt
+                .list("attributes")
+                .unwrap()
+                .iter()
+                .find_map(|tag| {
+                    let Tag::Compound(entry) = tag else {
+                        return None;
+                    };
+                    (entry.string("id") == Some("minecraft:follow_range")).then_some(entry)
+                })
+                .expect("the follow-range attribute");
+            let modifiers = range.list("modifiers").expect("the bonus modifier");
+            assert_eq!(modifiers.len(), 1);
+            assert!(nbt.contains_key("sound_variant"));
+            assert!(nbt.contains_key("variant"));
+        });
+    }
+
+    #[test]
     fn m11c1_structure_piglin_skips_the_spawn_rolls_and_draws_its_own() {
         plank_mojang::testing::install_templates().expect("official server jar");
         with_region(late_hard, |level| {
@@ -1635,7 +1688,7 @@ mod tests {
             for seed in seeds(60) {
                 let piglin = mob(level, "minecraft:piglin", seed, Place::Elsewhere);
                 let mut replay = Random::legacy(seed);
-                let ttl = i64::from(replay.next_int_bounded(2400 - 600 + 1) + 600);
+                let ttl = i64::from(replay.next_int_between_inclusive(600, 2400));
                 let mut worn = 0;
                 for _ in 0..4 {
                     worn += i32::from(replay.next_float() < 0.1);
@@ -1666,14 +1719,14 @@ mod tests {
     fn m11c1_structure_baby_piglin_wears_no_armour_roll() {
         plank_mojang::testing::install_templates().expect("official server jar");
         with_region(late_hard, |level| {
-            *level.region_random() = Random::legacy(5);
             let mut nbt = fresh("minecraft:piglin", (0.5, 64.0, 0.5), true);
             nbt.insert("IsBaby", true);
-            finalize_spawn(level, &mut nbt, Place::Elsewhere);
+            let mut random = Random::legacy(5);
+            finalize_spawn(level, &mut random, &mut nbt, Place::Elsewhere);
             let mut replay = Random::legacy(5);
-            let _ = replay.next_int_bounded(2400 - 600 + 1);
+            let _ = replay.next_int_between_inclusive(600, 2400);
             replay_mob_part(&mut replay);
-            assert_eq!(level.region_random().next_long(), replay.next_long());
+            assert_eq!(random.next_long(), replay.next_long());
         });
     }
 

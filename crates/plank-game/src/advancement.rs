@@ -1205,6 +1205,7 @@ impl Criterion {
             "minecraft:spear_mobs" => {
                 match_bounds(self.conditions.get("count"), context.count.map(f64::from))
             }
+            "minecraft:used_ender_eye" => match_distance_trigger(&self.conditions, context, false),
             "minecraft:levitation" => match_distance_trigger(&self.conditions, context, true),
             "minecraft:nether_travel"
             | "minecraft:fall_from_height"
@@ -2047,9 +2048,8 @@ fn match_smokey(value: &Value, context: &TriggerContext<'_>) -> bool {
 
 /// `CampfireBlock.isSmokeyPos`: the first lit campfire within five blocks below, unless
 /// a smoke-blocking block intervenes (then only the block below the blocker counts).
-/// The blocker's collision is the default shape (no per-state directional variants),
-/// which covers the full blocks smoke actually meets.
 fn is_smokey_pos(blocks: &dyn BlockSource, pos: BlockPos) -> Option<bool> {
+    use crate::blocks::support::{is_lit_campfire, smoke_blocked};
     for i in 1..=5 {
         let check_pos = BlockPos::new(pos.x, pos.y - i, pos.z);
         let state = blocks.block_at(check_pos)?;
@@ -2062,22 +2062,6 @@ fn is_smokey_pos(blocks: &dyn BlockSource, pos: BlockPos) -> Option<bool> {
         }
     }
     Some(false)
-}
-
-/// `CampfireBlock.isLitCampfire`: a `#minecraft:campfires` block with `lit=true`.
-fn is_lit_campfire(state: u16) -> bool {
-    crate::blocks::families::state::in_tag(state, "minecraft:campfires")
-        && plank_data::blocks::property_of(state, "lit") == Some("true")
-}
-
-/// Whether `state`'s collision shape meets the virtual smoke post
-/// (`Block.column(4, 0, 16)`: x/z in [0.25, 0.75], y in [0, 1]).
-fn smoke_blocked(state: u16) -> bool {
-    crate::entity::physics::shapes::default_collision_shape(state)
-        .iter()
-        .any(|b| {
-            b[0] < 0.75 && b[3] > 0.25 && b[1] < 1.0 && b[4] > 0.0 && b[2] < 0.75 && b[5] > 0.25
-        })
 }
 
 fn match_position(value: &Value, pos: Vec3) -> bool {
@@ -3150,6 +3134,7 @@ mod tests {
         reason = "one table of predicate forms in two versions"
     )]
     fn fluid_predicates_match_the_fluid_state() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let state = |name: &str, props: &[(&str, &str)]| {
             plank_data::blocks::block(name)
                 .unwrap()
@@ -3286,6 +3271,22 @@ mod tests {
                     stone
                 ));
             });
+        }
+    }
+
+    /// `UsedEnderEyeTrigger`: the condition's `distance` bounds read the squared
+    /// horizontal distance the eye throw fired with.
+    #[test]
+    fn used_ender_eye_matches_the_squared_distance() {
+        let criterion = Criterion {
+            name: "near".to_owned(),
+            trigger: "minecraft:used_ender_eye".to_owned(),
+            conditions: serde_json::json!({"distance": {"min": 100.0, "max": 10000.0}}),
+        };
+        for (distance, expected) in [(Some(50.0), false), (Some(2500.0), true), (None, false)] {
+            let mut context = TriggerContext::new("minecraft:overworld");
+            context.distance = distance;
+            assert_eq!(criterion.matches(&context), expected, "{distance:?}");
         }
     }
 }

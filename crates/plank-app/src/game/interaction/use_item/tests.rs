@@ -45,6 +45,7 @@ fn join(
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),
@@ -164,15 +165,15 @@ fn an_empty_map_becomes_a_filled_map() {
     let Some(ComponentValue::Int(id)) = stack.get(ComponentType::MAP_ID) else {
         panic!("no map id");
     };
-    let entry = state.world.maps.get(*id).unwrap();
+    let entry = state.maps.get(*id).unwrap();
     assert_eq!(entry.data.scale, 0);
     assert!(entry.data.tracking_position);
     assert!(!entry.data.unlimited_tracking);
     assert_eq!(entry.data.dimension.as_str(), "minecraft:overworld");
     assert_eq!((entry.data.center_x, entry.data.center_z), (0, 0));
-    // The sound and the held slot update reach the user.
+    // The entity sound and the held slot update reach the user.
     let ids: Vec<i32> = packets(&thrower).into_iter().map(|(id, _)| id).collect();
-    assert!(ids.contains(&ids::SOUND));
+    assert!(ids.contains(&ids::SOUND_ENTITY));
     assert!(ids.contains(&ids::CONTAINER_SET_SLOT));
     // `EmptyMapItem.use` counts the item's use.
     assert_eq!(
@@ -184,6 +185,26 @@ fn an_empty_map_becomes_a_filled_map() {
             )),
         1
     );
+}
+
+/// Opening an empty map broadcasts its sound as an entity sound to the players within
+/// range (the holder included), like vanilla's `playSound(null, player, ...)` — not only
+/// to the holder.
+#[test]
+fn opening_an_empty_map_sounds_to_nearby_players() {
+    let (mut state, _storage, _channel, thrower, observer) = setup("minecraft:map", 1);
+    use_item(&mut state, 1);
+    let thrower_id = state.players[&1].entity_id();
+    for (name, recorder) in [("thrower", &thrower), ("observer", &observer)] {
+        let heard: Vec<play::SoundEntity> = packets(recorder)
+            .into_iter()
+            .filter(|(id, _)| *id == ids::SOUND_ENTITY)
+            .map(|(_, body)| plank_protocol::decode_exact(&body).unwrap())
+            .collect();
+        assert_eq!(heard.len(), 1, "{name} heard {} entity sounds", heard.len());
+        assert_eq!(heard[0].entity_id.0, thrower_id);
+        assert_eq!((heard[0].volume, heard[0].pitch), (1.0, 1.0));
+    }
 }
 
 /// A held map is scanned on the next tick and its data sent (`map_item_data`).
@@ -269,6 +290,61 @@ fn use_on_cooldown_silent() {
     assert!(throw_ids(&thrower).is_empty());
     assert!(throw_ids(&observer).is_empty());
     assert_eq!(hotbar_count(&state), 2);
+}
+
+/// `Item.use`'s consumable branch is the default action only: a snowball with a consumable
+/// component still throws, while a stick with the same component starts a consumable use.
+#[test]
+fn a_consumable_does_not_replace_a_class_use() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:snowball", 2);
+    let apple = stack_of("minecraft:apple", 1);
+    let consumable = apple
+        .get(plank_items::components::ComponentType::CONSUMABLE)
+        .unwrap()
+        .clone();
+    let mut snowball = stack_of("minecraft:snowball", 2);
+    snowball.set(
+        plank_items::components::ComponentType::CONSUMABLE,
+        consumable.clone(),
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, snowball);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+    use_item(&mut state, 1);
+    assert!(
+        packets(&thrower)
+            .iter()
+            .any(|(id, _)| *id == ids::ADD_ENTITY),
+        "the snowball is thrown"
+    );
+
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:stick", 2);
+    let mut stick = stack_of("minecraft:stick", 1);
+    stick.set(
+        plank_items::components::ComponentType::CONSUMABLE,
+        consumable,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stick);
+    use_item(&mut state, 1);
+    assert!(
+        !packets(&thrower)
+            .iter()
+            .any(|(id, _)| *id == ids::ADD_ENTITY)
+    );
+    assert!(state.players[&1].living().use_state.is_using());
 }
 
 /// The poses the observer got for the thrower (entity data index 6).
@@ -869,4 +945,30 @@ fn an_unswappable_head_item_is_not_equipped() {
         Some(stack_of("minecraft:carved_pumpkin", 1))
     );
     assert_eq!(used_stat_count(&state, 1, "minecraft:carved_pumpkin"), 0);
+}
+
+/// `ItemStack.use`: an instant use applies the pre-use stack's `use_remainder`: throwing
+/// the last snowball of a stack whose remainder is a bowl leaves the bowl in the hand.
+#[test]
+fn an_instant_use_applies_the_remainder() {
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:snowball", 1);
+    let mut snowball = stack_of("minecraft:snowball", 1);
+    let bowl = stack_of("minecraft:bowl", 1);
+    let template = plank_items::ItemStackTemplate::from_stack(&bowl).unwrap();
+    snowball.set(
+        plank_items::components::ComponentType::USE_REMAINDER,
+        plank_items::components::ComponentValue::UseRemainder(Arc::new(template)),
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, snowball);
+    use_item(&mut state, 1);
+    assert_eq!(
+        state.players[&1].inventory().items.stack(0).as_ref(),
+        Some(&bowl)
+    );
 }

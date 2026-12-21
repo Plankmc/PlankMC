@@ -364,7 +364,9 @@ fn affect_entities_around(
     for candidate in java_hash_order(to_hurt) {
         if let EntityRef::Stored(id) = candidate.entity {
             let source = indirect_magic(potion, splash.owner);
-            crate::entity::mob::living::hurt_stored(world, id, &source, 1.0);
+            crate::entity::physics::inside::hurt_stored_with_players(
+                world, players, id, &source, 1.0,
+            );
         }
     }
     for candidate in java_hash_order(to_extinguish) {

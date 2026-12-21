@@ -94,6 +94,7 @@ impl Game {
                 connection: ALEX,
                 profile: GameProfile::offline("Alex"),
                 client_info: None,
+                latency_ms: 0,
                 address: None,
                 sink: Box::new(client.clone()),
             }),
@@ -186,6 +187,7 @@ fn join_packets_follow_spike_s7() {
 
 #[test]
 fn update_recipes_matches_paper() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut encoded: &[u8] = super::update_recipes_packet();
     assert_eq!(VarInt::decode(&mut encoded).unwrap().0, cb::UPDATE_RECIPES);
     let ours = UpdateRecipes::decode(&mut encoded).unwrap();

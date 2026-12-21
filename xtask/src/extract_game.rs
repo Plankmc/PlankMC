@@ -57,8 +57,9 @@ pub struct Inputs<'a> {
     pub items: &'a [String],
     /// Entries of every static and data-driven registry.
     pub registries: &'a BTreeMap<String, BTreeSet<String>>,
-    /// Resolved tags per registry (tag ids without `#`).
-    pub tags: &'a BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// The item tags that exist (tag ids without `#`); the tags themselves are resolved
+    /// from the server jar at startup, so only existence is checked here.
+    pub item_tags: &'a BTreeSet<String>,
 }
 
 impl Inputs<'_> {
@@ -75,9 +76,7 @@ impl Inputs<'_> {
     }
 
     fn has_item_tag(&self, tag: &str) -> bool {
-        self.tags
-            .get("minecraft:item")
-            .is_some_and(|tags| tags.contains_key(tag))
+        self.item_tags.contains(tag)
     }
 }
 

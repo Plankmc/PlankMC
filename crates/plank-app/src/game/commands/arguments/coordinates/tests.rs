@@ -116,6 +116,55 @@ fn coordinate_errors() {
 }
 
 #[test]
+#[allow(
+    clippy::unreadable_literal,
+    reason = "exact float results are pinned digit for digit"
+)]
+fn local_apply_keeps_the_exact_float_results() {
+    // The component sums and their association are pinned exactly (no
+    // tolerance): the forwards, up and left products are added in that order.
+    let first = LocalCoordinates {
+        left: 1.25,
+        up: -2.5,
+        forwards: 3.75,
+    }
+    .apply(Vec3::new(10.5, 64.25, -3.5), (23.5, 137.25));
+    assert_eq!(
+        first,
+        Vec3::new(7.924609341525254, 60.462146834854686, -4.444416788491749)
+    );
+    let second = LocalCoordinates {
+        left: -0.75,
+        up: 4.5,
+        forwards: -1.5,
+    }
+    .apply(Vec3::new(-2.25, 70.0, 8.75), (-45.0, -90.0));
+    assert_eq!(
+        second,
+        Vec3::new(-6.4926406145095825, 72.12132030725479, 9.499999974328594)
+    );
+}
+
+#[test]
+fn block_pos_int_reads() {
+    let world = TestWorld::default();
+    let source = source_at(Vec3::new(10.0, 20.0, 30.0), (0.0, 0.0));
+    // A relative block position reads a double; a bare `~` is zero.
+    let pos = value::<Coordinates, _>(&BlockPosArgument, "~1.5 ~ ~-10").position(&source, &world);
+    assert_eq!(pos, Vec3::new(11.5, 20.0, 20.0));
+    // A caret in a block position is the mixed error at the caret.
+    assert_eq!(
+        key_at(&BlockPosArgument, "^ 1 1"),
+        ("argument.pos.mixed".into(), Some(0))
+    );
+    // The failing double read of a relative value keeps its cursor.
+    assert_eq!(
+        key_at(&BlockPosArgument, "~x 1 1"),
+        ("parsing.double.expected".into(), Some(1))
+    );
+}
+
+#[test]
 fn block_positions_floor() {
     let world = TestWorld::default();
     let source = source_at(Vec3::new(-0.5, 64.9, 3.2), (0.0, 0.0));

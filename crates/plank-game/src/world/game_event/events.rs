@@ -586,6 +586,7 @@ mod tests {
 
     #[test]
     fn tags_come_from_the_generated_data() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert!(GameEvent::STEP.is_vibration());
         assert!(!GameEvent::SHRIEK.is_vibration());
         assert!(!GameEvent::JUKEBOX_PLAY.is_vibration());
@@ -728,6 +729,7 @@ mod tests {
 
     #[test]
     fn vibration_tags_name_their_registry_tag() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(VibrationTag::default(), VibrationTag::Vibrations);
         assert_eq!(VibrationTag::Vibrations.name(), "minecraft:vibrations");
         assert!(VibrationTag::WardenCanListen.contains(GameEvent::SHRIEK));

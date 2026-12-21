@@ -3,7 +3,8 @@
 //!
 //! Vanilla runs it once per generated chunk, at the `SPAWN` status: after the light and before
 //! the chunk is full, never for a chunk loaded from disk. Plank runs it when a newly generated
-//! chunk is first lit (the animal spawn rule reads the light), on the live level, before the
+//! chunk and its eight neighbours are lit (the animal spawn rule reads the light, and a
+//! neighbour lit later still writes into this chunk's light), on the live level, before the
 //! chunk ticks. Only noise generators whose settings allow mob generation have a pass.
 //!
 //! Two randoms take part, as in vanilla:
@@ -128,7 +129,7 @@ pub(crate) fn spawn_creatures(
         let Some(entry) = select_entry(entries, generation) else {
             continue;
         };
-        let count = generation.next_int_between(entry.min_count, entry.max_count);
+        let count = generation.next_int_in_range(entry.min_count, entry.max_count);
         let mut group = spawn::SpawnGroupData::default();
         let start_x = xo + generation.next_int_bounded(16);
         let start_z = zo + generation.next_int_bounded(16);

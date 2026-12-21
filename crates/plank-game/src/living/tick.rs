@@ -432,14 +432,27 @@ fn base_tick(
     read_back(state, body, &contact);
     report.steps.push(TickStep::Void);
     let min_y = f64::from(ctx.world().min_y());
-    if input.feet.y < min_y - 64.0 {
+    // Paper's ceiling branch: in the nether at or above the configured height the void
+    // hurt lands too, except on an invulnerable-ability player (the floor branch has no
+    // such exemption).
+    let ceiling = ctx
+        .world()
+        .context_ref()
+        .environment
+        .at_nether_ceiling_void(input.feet.y)
+        && !ctx.abilities().invulnerable;
+    if input.feet.y < min_y - 64.0 || ceiling {
         hurt(state, ctx, report, "minecraft:out_of_world", 4.0);
     }
 
     report.steps.push(TickStep::Suffocation);
     let spectator = input.game_mode == GameMode::Spectator;
     if !state.is_dead_or_dying() && !spectator {
-        if is_in_wall(ctx.world().as_dyn(), input.eyes) {
+        if is_in_wall(
+            ctx.world().as_dyn(),
+            input.eyes,
+            input.bounding_box[3] - input.bounding_box[0],
+        ) {
             hurt(state, ctx, report, "minecraft:in_wall", 1.0);
         } else if let Some(amount) =
             border_damage(ctx.world().as_dyn(), input.feet, &input.bounding_box)
@@ -687,6 +700,7 @@ fn contact_body(
     contact.in_water = body.was_touching_water;
     contact.fluid_heights = body.fluid_heights;
     contact.alive = !state.is_dead_or_dying();
+    contact.sleeping = ctx.is_sleeping();
     contact.no_physics = input.game_mode == GameMode::Spectator;
     contact.can_freeze = can_freeze(input.game_mode, equipment);
     contact.weaving = has("minecraft:weaving");
@@ -707,6 +721,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     body.is_in_powder_snow = contact.in_powder_snow;
     body.stuck_speed = contact.stuck_speed_multiplier;
     body.was_touching_water = contact.in_water;
+    body.fluid_heights = contact.fluid_heights;
     body.extinguish_sound_cooldown = contact.extinguish_sound_cooldown;
     body.fluid_heights = contact.fluid_heights;
 }
@@ -923,10 +938,10 @@ pub fn border_damage(border_world: &dyn BlockWorld, feet: Vec3, aabb: &Aabb) -> 
     Some(damage as f32)
 }
 
-/// `Entity.isInWall`: a box 0.8 × the width (0.48) wide and 1e-6 high around the eyes
-/// intersects the collision shape of a suffocating, non-air block.
-pub fn is_in_wall(world: &dyn BlockWorld, eyes: Vec3) -> bool {
-    let half = f64::from(0.6_f32 * 0.8) / 2.0;
+/// `Entity.isInWall`: a box 0.8 × `width` wide and 1e-6 high around the eyes intersects
+/// the collision shape of a suffocating, non-air block.
+pub fn is_in_wall(world: &dyn BlockWorld, eyes: Vec3, width: f64) -> bool {
+    let half = width * 0.8 / 2.0;
     let half_y = 1.0E-6 / 2.0;
     let aabb: Aabb = [
         eyes.x - half,

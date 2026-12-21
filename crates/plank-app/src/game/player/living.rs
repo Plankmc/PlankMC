@@ -295,6 +295,7 @@ pub(in crate::game) struct PlayerCtx<'a> {
     client_loaded: bool,
     spectator: bool,
     sneaking: bool,
+    sleeping: bool,
     motion: Vec3,
     motion_set: bool,
     /// The players behind damage sources, resolved on demand.
@@ -341,6 +342,7 @@ impl<'a> PlayerCtx<'a> {
             client_loaded: player.has_client_loaded(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
             sneaking: player.shift_key_down(),
+            sleeping: player.sleeping().is_some(),
             motion: vitals.body.motion,
             motion_set: false,
             sources,
@@ -447,6 +449,10 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn sneaking(&self) -> bool {
         self.sneaking
+    }
+
+    fn is_sleeping(&self) -> bool {
+        self.sleeping
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -1056,14 +1062,27 @@ impl ServerState {
             }
         }
         write_equipment(player, slot, stack);
-        if result == plank_game::inventory::durability::Durability::Broke
-            && let Some(bytes) = encode(&EntityEvent {
+        if result == plank_game::inventory::durability::Durability::Broke {
+            if let Some(bytes) = encode(&EntityEvent {
                 entity_id: player.entity_id(),
                 event: break_event(slot),
-            })
-        {
-            self.tracking
-                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
+            }) {
+                self.tracking.send_to_player_viewers_and_self(
+                    connection,
+                    &bytes,
+                    &mut self.players,
+                );
+            }
+            // `ServerPlayer.onEquippedItemBroken`: the broken item's statistic after the
+            // entity event.
+            self.award_stat(
+                connection,
+                plank_game::stat::StatKey::new(
+                    plank_game::stat::StatKind::Broken,
+                    before.item().name().to_owned(),
+                ),
+                1,
+            );
         }
     }
 
@@ -1334,15 +1353,17 @@ impl ServerState {
                     source,
                     volume,
                     pitch,
+                    exclude_self,
                 } => {
                     let pos = player.pos();
-                    crate::game::inventory::play_sound_now(
+                    crate::game::inventory::play_sound_now_except(
                         self,
                         sound,
                         source,
                         [pos.x, pos.y, pos.z],
                         volume,
                         pitch,
+                        exclude_self.then_some(connection),
                     );
                 }
                 LivingEvent::OwnEntityEvent(event) => {

@@ -149,23 +149,27 @@ impl FollowOwnerGoal {
     /// `tick`: looks at the owner, and every ten ticks either teleports to it or walks to
     /// it.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let far =
-            tame_data(cx.mob.mob()).is_some_and(|data| data.should_try_teleport_to_owner(cx.mob));
-        if !far && let Some(owner) = self.owner {
-            let max_pitch = crate::entity::mob::kinds::max_head_pitch(cx.mob.mob());
-            cx.look.set_look_at_entity(cx.mob, owner, 10.0, max_pitch);
+        // The refresh interval never changes; it is worked out up front
+        // and stored below when the countdown next expires.
+        let refresh_wait = adjusted_tick_delay(false, 10);
+        // The separation test runs before the look step: a pet that is
+        // about to be brought to its owner does not turn to watch it.
+        let owner_out_of_range =
+            tame_data(cx.mob.mob()).is_some_and(|pet| pet.should_try_teleport_to_owner(cx.mob));
+        if !owner_out_of_range && let Some(owner) = self.owner {
+            let pitch_cap = crate::entity::mob::kinds::max_head_pitch(cx.mob.mob());
+            cx.look.set_look_at_entity(cx.mob, owner, 10.0, pitch_cap);
         }
+        // The recalculation countdown runs down every tick, look or not.
         self.time_to_recalc_path -= 1;
         if self.time_to_recalc_path > 0 {
             return;
         }
-        self.time_to_recalc_path = adjusted_tick_delay(false, 10);
-        if far {
-            let can_fly = can_fly_to_owner(&cx.mob.mob().species);
-            if let Some(data) = tame_data(cx.mob.mob()).cloned() {
-                data.teleport_to_owner_with(cx.mob, can_fly);
-            }
-        } else if let Some(owner) = self.owner {
+        self.time_to_recalc_path = refresh_wait;
+        if owner_out_of_range && let Some(owner_data) = tame_data(cx.mob.mob()).cloned() {
+            let winged = can_fly_to_owner(&cx.mob.mob().species);
+            owner_data.teleport_to_owner_with(cx.mob, winged);
+        } else if !owner_out_of_range && let Some(owner) = self.owner {
             cx.nav.move_to_entity(cx.mob, owner, self.speed);
         }
     }

@@ -67,6 +67,9 @@ pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransitio
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Paper's `KEEPALIVE_LIMIT` (its `paper.playerconnection.keepalive` setting, 30 seconds by
+/// default): how long a pending keep-alive reply may take.
+const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// `game_event` `WIN_GAME`: the client shows the end credits.
 const WIN_GAME: u8 = 4;
 /// Smallest view distance vanilla uses for chunk tracking.
@@ -187,6 +190,9 @@ pub(crate) struct Player {
     main_hand: i32,
     /// The living state (M10 D22), loaded from the player's file and saved back.
     living: plank_game::living::LivingState,
+    /// The live scoreboard criteria values last written for this player
+    /// (`ServerPlayer.lastRecorded*`).
+    recorded_criteria: super::scoreboard::RecordedCriteria,
     /// The ender pearls the player owns (M10b B22, `player/pearls.rs`).
     pearls: pearls::PlayerPearls,
     /// The time since rest (M11c1 PH, decision L4; `player/rest.rs`).
@@ -220,6 +226,7 @@ impl Player {
         spawn: PlayerSpawn,
         now: Instant,
         tick: u64,
+        chat_spam_threshold_seconds: i32,
     ) -> Self {
         let pos = spawn.pos;
         let client_view_distance = request
@@ -329,12 +336,12 @@ impl Player {
             movement: Movement::new(pos),
             keep_alive_pending: None,
             keep_alive_sent: now,
-            latency_ms: 0,
+            latency_ms: request.latency_ms,
             address: request.address,
             skin_parts,
             allows_listing,
             chat,
-            chat_spam: TickThrottler::chat(),
+            chat_spam: TickThrottler::chat(chat_spam_threshold_seconds),
             signed_chat: PlayerChatState::default(),
             // Replaced in `send_join_sequence` once the server view distance is known.
             chunks: ChunkTracker::new(ViewArea {
@@ -346,6 +353,7 @@ impl Player {
             disconnected: false,
             main_hand,
             living: plank_game::living::LivingState::new_player(),
+            recorded_criteria: super::scoreboard::RecordedCriteria::default(),
             pearls: pearls::PlayerPearls::default(),
             rest: rest::PlayerRest::seeded(spawn.time_since_rest),
             warden_tracker,
@@ -434,6 +442,12 @@ impl Player {
     }
 
     /// The living state, mutable (M10 D22).
+    /// The live criteria values last written for this player
+    /// (`ServerPlayer.lastRecorded*`).
+    pub fn recorded_criteria_mut(&mut self) -> &mut super::scoreboard::RecordedCriteria {
+        &mut self.recorded_criteria
+    }
+
     pub fn living_mut(&mut self) -> &mut plank_game::living::LivingState {
         &mut self.living
     }
@@ -689,6 +703,12 @@ impl Player {
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3).
     pub(in crate::game) fn won_game(&self) -> bool {
         self.won_game
+    }
+
+    /// Paper's `disable-end-credits`: `seenCredits` alone, so the exit travels like any
+    /// later one and no credits screen shows.
+    pub(in crate::game) fn mark_credits_seen(&mut self) {
+        self.seen_credits = true;
     }
 
     /// `showEndCredits`' first time: `wonGame`, `game_event` 4 and `seenCredits`.
@@ -1257,14 +1277,15 @@ impl Player {
     }
 
     fn view_for(&self, settings: &ServerSettings, center: ChunkPos) -> ViewArea {
-        let radius = self.client_view_distance.clamp(
-            MIN_VIEW_DISTANCE,
-            settings.view_distance.max(MIN_VIEW_DISTANCE),
+        // Paper's automatic client send distance (its default): one chunk more than the
+        // client asked for, capped at the server's view distance (vanilla caps the request
+        // itself at the server distance, without the plus one).
+        let requested = i32::from(self.client_view_distance) + 1;
+        let radius = requested.clamp(
+            i32::from(MIN_VIEW_DISTANCE),
+            i32::from(settings.view_distance.max(MIN_VIEW_DISTANCE)),
         );
-        ViewArea {
-            center,
-            radius: i32::from(radius),
-        }
+        ViewArea { center, radius }
     }
 
     /// This player's tab list entry with every initializing field.
@@ -1430,6 +1451,8 @@ impl Player {
             | S::BlockEntityTagQuery(_)
             | S::EntityTagQuery(_)
             | S::SetGameRule(_)
+            | S::JigsawGenerate(_)
+            | S::SetJigsawBlock(_)
             | S::SetStructureBlock(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
@@ -1503,13 +1526,18 @@ impl Player {
         self.keep_alive(now, millis);
     }
 
-    /// `ServerCommonPacketListenerImpl.keepConnectionAlive`.
+    /// `ServerCommonPacketListenerImpl.keepConnectionAlive`, with Paper's longer grace for a
+    /// pending reply: a new challenge every 15 seconds, and a pending one disconnects only
+    /// after 30 seconds (Paper's `paper.playerconnection.keepalive` default).
     fn keep_alive(&mut self, now: Instant, millis: u64) {
-        if now.duration_since(self.keep_alive_sent) < KEEP_ALIVE_INTERVAL {
+        let elapsed = now.duration_since(self.keep_alive_sent);
+        if elapsed < KEEP_ALIVE_INTERVAL {
             return;
         }
         if self.keep_alive_pending.is_some() {
-            self.kick(TextComponent::translatable("disconnect.timeout", vec![]));
+            if elapsed >= KEEP_ALIVE_TIMEOUT {
+                self.kick(TextComponent::translatable("disconnect.timeout", vec![]));
+            }
             return;
         }
         let challenge = i64::try_from(millis).unwrap_or(i64::MAX);

@@ -690,7 +690,7 @@ pub fn imitate_nearby_mobs(cx: &mut MobCtx<'_>) {
     if !cx.is_alive() || cx.base().silent {
         return;
     }
-    if cx.e().next_int(2) != 0 {
+    if cx.l().next_int_bounded(2) != 0 {
         return;
     }
     let bbox = cx.base().bounding_box();
@@ -710,13 +710,21 @@ pub fn imitate_nearby_mobs(cx: &mut MobCtx<'_>) {
     if mobs.is_empty() {
         return;
     }
+    // Every draw of `imitateNearbyMobs` is `level.getRandom()`: the roll, the pick and the
+    // pitch (`getPitch`).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let pick = cx.e().next_int(i32::try_from(mobs.len()).unwrap_or(1)) as usize;
+    let pick = cx
+        .l()
+        .next_int_bounded(i32::try_from(mobs.len()).unwrap_or(1)) as usize;
     let chosen = mobs[pick];
+    // 26.3 checks the silence of the picked mob after the pick; 26.4 filters the list first.
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 && chosen.silent {
+        return;
+    }
     let name = crate::entity::types::type_name(chosen.type_id).unwrap_or("");
     // The pitch draws happen before the sound is resolved, as in vanilla.
-    let a = cx.e().next_float();
-    let b = cx.e().next_float();
+    let a = cx.l().next_float();
+    let b = cx.l().next_float();
     let pitch = (a - b) * 0.2 + 1.0;
     let Some(sound) = imitated_sound(name).and_then(sound_id) else {
         return;

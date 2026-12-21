@@ -9,7 +9,7 @@
 //! until then a load of that player is served from it, so the player never sees older data than
 //! what they left with.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,8 +17,8 @@ use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
 use plank_ports::{
-    IoCompletion, LevelSave, MapsSave, PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
-    StorageError, StorageErrorKind,
+    IoCompletion, LevelId, LevelSave, MapsSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
+    PlayerSave, StorageError, StorageErrorKind,
 };
 use tracing::error;
 use uuid::Uuid;
@@ -40,8 +40,12 @@ pub(crate) struct MetaWorker {
     documents: LevelDocuments,
     /// The latest save of each player whose write failed with an I/O error.
     failed_players: HashMap<Uuid, PlayerSave>,
-    /// Whether the last level save failed with an I/O error (the documents hold its values).
-    level_failed: bool,
+    /// The levels whose level documents failed with an I/O error (the documents hold their
+    /// values). Tracked per level data file: a successful save of another level never
+    /// cancels the shutdown retry of this one.
+    failed_levels: BTreeSet<LevelId>,
+    /// Whether the last server-wide map save failed with an I/O error, retried separately.
+    maps_failed: bool,
 }
 
 impl MetaWorker {
@@ -51,7 +55,8 @@ impl MetaWorker {
             paths,
             documents,
             failed_players: HashMap::new(),
-            level_failed: false,
+            failed_levels: BTreeSet::new(),
+            maps_failed: false,
         }
     }
 
@@ -68,7 +73,9 @@ impl MetaWorker {
         };
         if exit == Exit::Died {
             // Failed writes kept for the shutdown retry are lost with the worker (G11).
-            let held = worker.failed_players.len() + usize::from(worker.level_failed);
+            let held = worker.failed_players.len()
+                + worker.failed_levels.len()
+                + usize::from(worker.maps_failed);
             worker.env.die(held);
             let sink = Arc::clone(&worker.env.sink);
             drain_dead(rx, |job| match job {
@@ -228,11 +235,13 @@ impl MetaWorker {
                     .counters
                     .level_writes
                     .fetch_add(1, Ordering::SeqCst);
-                self.level_failed = false;
+                self.failed_levels.remove(&save.level);
                 return;
             }
             Ok(Err(error)) => {
-                self.level_failed = error.kind == StorageErrorKind::Io;
+                if error.kind == StorageErrorKind::Io {
+                    self.failed_levels.insert(save.level);
+                }
                 error
             }
             Err(payload) => {
@@ -270,10 +279,10 @@ impl MetaWorker {
         let outcome = catch_unwind(AssertUnwindSafe(|| self.write_maps(save)));
         saturating_dec(&self.env.me().writes);
         match outcome {
-            Ok(Ok(())) => self.level_failed = false,
+            Ok(Ok(())) => self.maps_failed = false,
             Ok(Err(error)) => {
                 error!("Failed to save map data: {error}");
-                self.level_failed = error.kind == StorageErrorKind::Io;
+                self.maps_failed = error.kind == StorageErrorKind::Io;
             }
             Err(payload) => self.env.log_panic("saving map data", payload.as_ref()),
         }
@@ -281,20 +290,31 @@ impl MetaWorker {
 
     fn write_maps(&mut self, save: &MapsSave) -> Result<(), StorageError> {
         self.documents.apply_maps_save(save);
-        self.documents.write_maps(save.level).map_err(|e| {
+        self.documents.write_maps().map_err(|e| {
             error!("Failed to save map data: {e}");
             file_error(&e, "map data")
         })
     }
 
-    fn write_documents(&self) -> Result<(), StorageError> {
-        self.documents.write().map_err(|e| {
+    /// Writes the documents of one level at shutdown (no new values are merged).
+    fn write_level_documents(&self, level: LevelId) -> Result<(), StorageError> {
+        self.documents.write_level(level).map_err(|e| {
             error!("Failed to save level data to {}: {e}", e.path().display());
             file_error(&e, "level data")
         })
     }
 
-    /// Shutdown: retries each failed write once (G6).
+    /// Writes the server-wide map documents at shutdown.
+    fn write_map_documents(&self) -> Result<(), StorageError> {
+        self.documents.write_maps().map_err(|e| {
+            error!("Failed to save map data to {}: {e}", e.path().display());
+            file_error(&e, "map data")
+        })
+    }
+
+    /// Shutdown: retries each failed write once (G6). A level file is retried only
+    /// when its own last write failed, whatever the other levels did since; the
+    /// server-wide map documents retry when their last write failed.
     fn retry_failed(&mut self) {
         let counters = Arc::clone(&self.env.counters);
         let failed: Vec<(Uuid, PlayerSave)> = self.failed_players.drain().collect();
@@ -304,9 +324,15 @@ impl MetaWorker {
                 _ => counters.failures.fetch_add(1, Ordering::SeqCst),
             };
         }
-        if self.level_failed {
-            self.level_failed = false;
-            match catch_unwind(AssertUnwindSafe(|| self.write_documents())) {
+        let failed_levels = std::mem::take(&mut self.failed_levels);
+        for level in failed_levels {
+            match catch_unwind(AssertUnwindSafe(|| self.write_level_documents(level))) {
+                Ok(Ok(())) => counters.level_writes.fetch_add(1, Ordering::SeqCst),
+                _ => counters.failures.fetch_add(1, Ordering::SeqCst),
+            };
+        }
+        if std::mem::take(&mut self.maps_failed) {
+            match catch_unwind(AssertUnwindSafe(|| self.write_map_documents())) {
                 Ok(Ok(())) => counters.level_writes.fetch_add(1, Ordering::SeqCst),
                 _ => counters.failures.fetch_add(1, Ordering::SeqCst),
             };

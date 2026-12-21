@@ -284,26 +284,44 @@ impl ValueEffect {
     }
 }
 
-/// `RemoveBinomial.process`: each of the `n` points is removed with chance `p`, one
-/// `nextFloat` per point; above 128 points, when both `n p` and `n (1 − p)` reach 20, a normal
-/// approximation (`round(floor(n p) + gaussian × sqrt(n p (1 − p)))`, clamped to `0..=n`).
-fn remove_binomial(p: f32, random: &mut dyn EffectRandom, n: f32) -> f32 {
-    let mut drop: i32 = 0;
-    if n > 128.0 && n * p >= 20.0 && n * (1.0 - p) >= 20.0 {
-        let miu = f64::from(n * p).floor();
-        let sigma = f64::from(n * p * (1.0 - p)).sqrt();
-        let drawn = (miu + random.next_gaussian() * sigma).round();
-        drop = double_to_int(drawn).clamp(0, float_to_int(n).max(0));
-    } else {
-        let mut point = 0.0_f32;
-        while point < n {
-            if random.next_float() < p {
-                drop += 1;
-            }
-            point += 1.0;
-        }
+/// The point count above which the normal approximation may replace per-point trials.
+const APPROXIMATION_FROM_POINTS: f32 = 128.0;
+/// The smaller expected tail (removed or kept) the approximation needs on both sides.
+const APPROXIMATION_MIN_EXPECTED_TAIL: f32 = 20.0;
+
+/// `RemoveBinomial.process`: each point is removed independently with the given chance.
+/// Small counts draw one float per point; large counts with both expected tails large enough
+/// draw a single gaussian instead and round/clamp its estimate. The kept count is points
+/// minus removed, with the subtraction in single precision.
+fn remove_binomial(removal_chance: f32, draws: &mut dyn EffectRandom, point_count: f32) -> f32 {
+    // Both products stay single-precision: the tail checks, the floored centre and the spread
+    // all narrow through f32 first, exactly as the count arithmetic elsewhere.
+    let expected_removed = point_count * removal_chance;
+    let expected_kept = point_count * (1.0 - removal_chance);
+    if point_count > APPROXIMATION_FROM_POINTS
+        && expected_removed >= APPROXIMATION_MIN_EXPECTED_TAIL
+        && expected_kept >= APPROXIMATION_MIN_EXPECTED_TAIL
+    {
+        // Draw order matters: this path draws one gaussian and no per-point floats. The
+        // spread and centre are both pure arithmetic on the expected tails, settled before
+        // that draw.
+        let spread = f64::from(expected_removed * (1.0 - removal_chance)).sqrt();
+        let centre = f64::from(expected_removed).floor();
+        let estimate = (centre + draws.next_gaussian() * spread).round();
+        let removed = double_to_int(estimate).clamp(0, float_to_int(point_count).max(0));
+        return point_count - int_to_float(removed);
     }
-    n - int_to_float(drop)
+    // Draw order matters: trials run in point order, one float each, until the floating
+    // counter reaches the (possibly fractional) count.
+    let mut removed_points: i32 = 0;
+    let mut next_point = 0.0_f32;
+    while next_point < point_count {
+        if draws.next_float() < removal_chance {
+            removed_points += 1;
+        }
+        next_point += 1.0;
+    }
+    point_count - int_to_float(removed_points)
 }
 
 /// The `type` key of a typed object.
@@ -345,4 +363,115 @@ pub(crate) fn float_to_int(value: f32) -> i32 {
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) fn double_to_int(value: f64) -> i32 {
     value as i32
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp, reason = "exact scripted values")]
+mod tests {
+    use super::*;
+
+    /// Plays back scripted draws and counts them, so draw kind and order are pinned.
+    struct ScriptedRandom {
+        floats: Vec<f32>,
+        gaussians: Vec<f64>,
+        float_draws: usize,
+        gaussian_draws: usize,
+    }
+
+    impl ScriptedRandom {
+        fn new(floats: Vec<f32>, gaussians: Vec<f64>) -> Self {
+            Self {
+                floats,
+                gaussians,
+                float_draws: 0,
+                gaussian_draws: 0,
+            }
+        }
+    }
+
+    impl EffectRandom for ScriptedRandom {
+        fn next_float(&mut self) -> f32 {
+            let drawn = self.floats[self.float_draws];
+            self.float_draws += 1;
+            drawn
+        }
+
+        fn next_double(&mut self) -> f64 {
+            // The gaussian path is scripted directly; nothing draws a double here.
+            0.0
+        }
+
+        fn next_int_bounded(&mut self, _bound: i32) -> i32 {
+            0
+        }
+
+        fn next_gaussian(&mut self) -> f64 {
+            let drawn = self.gaussians[self.gaussian_draws];
+            self.gaussian_draws += 1;
+            drawn
+        }
+    }
+
+    /// Small counts: one float per trial in order, strictly below the chance removes, and a
+    /// fractional count still trials while the floating counter is below it.
+    #[test]
+    fn per_trial_draws_in_order() {
+        let mut random = ScriptedRandom::new(vec![0.4, 0.5, 0.49], Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 2.5), 0.5);
+        assert_eq!((random.float_draws, random.gaussian_draws), (3, 0));
+
+        let mut random = ScriptedRandom::new(vec![0.5], Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 1.0), 1.0);
+        assert_eq!(random.float_draws, 1);
+
+        let mut random = ScriptedRandom::new(Vec::new(), Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 0.0), 0.0);
+        assert_eq!(remove_binomial(0.5, &mut random, -3.0), -3.0);
+        assert_eq!(random.float_draws, 0);
+    }
+
+    /// The approximation only starts above 128 points with both expected tails at least 20:
+    /// 128 points, and 129 points expected below 20, still draw per trial.
+    #[test]
+    fn approximation_thresholds() {
+        let mut random = ScriptedRandom::new(vec![0.9; 128], Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 128.0), 128.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (128, 0));
+
+        let mut random = ScriptedRandom::new(vec![0.9; 129], Vec::new());
+        assert_eq!(remove_binomial(0.15, &mut random, 129.0), 129.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (129, 0));
+
+        // Each tail exactly at 20 takes the approximation: one gaussian, no floats.
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.0]);
+        assert_eq!(remove_binomial(0.1, &mut random, 200.0), 180.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (0, 1));
+
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.0]);
+        assert_eq!(remove_binomial(0.9, &mut random, 200.0), 20.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (0, 1));
+    }
+
+    /// The centre is the floor of the single-precision product widened to a double: at 1000
+    /// points and chance 0.02 that product is exactly 20, where the widened product of the
+    /// operands alone would floor to 19.
+    #[test]
+    fn approximation_narrows_before_floor() {
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.0]);
+        assert_eq!(remove_binomial(0.02, &mut random, 1000.0), 980.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (0, 1));
+    }
+
+    /// The drawn count rounds to the nearest integer and clamps to the point count.
+    #[test]
+    fn approximation_rounds_and_clamps() {
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.1]);
+        assert_eq!(remove_binomial(0.5, &mut random, 200.0), 99.0);
+
+        let mut random = ScriptedRandom::new(Vec::new(), vec![100.0]);
+        assert_eq!(remove_binomial(0.5, &mut random, 200.0), 0.0);
+
+        let mut random = ScriptedRandom::new(Vec::new(), vec![-100.0]);
+        assert_eq!(remove_binomial(0.5, &mut random, 200.0), 200.0);
+    }
 }

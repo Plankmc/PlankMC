@@ -225,6 +225,10 @@ mod tests {
         packets: Mutex<Vec<plank_protocol::packets::play::Serverbound>>,
         kicks: Mutex<Vec<(u64, String)>>,
         sink: Mutex<Option<Box<dyn ClientSink>>>,
+        join_latencies: Mutex<Vec<i32>>,
+        duplicate_calls: Mutex<Vec<String>>,
+        held_gate: Mutex<Option<flume::Sender<()>>>,
+        hold_duplicates: std::sync::atomic::AtomicBool,
     }
 
     impl TestGame {
@@ -234,7 +238,42 @@ mod tests {
                 packets: Mutex::new(Vec::new()),
                 kicks: Mutex::new(Vec::new()),
                 sink: Mutex::new(None),
+                join_latencies: Mutex::new(Vec::new()),
+                duplicate_calls: Mutex::new(Vec::new()),
+                held_gate: Mutex::new(None),
+                hold_duplicates: std::sync::atomic::AtomicBool::new(false),
             })
+        }
+
+        fn join_latencies(&self) -> Vec<i32> {
+            match self.join_latencies.lock() {
+                Ok(latencies) => latencies.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        }
+
+        /// Makes the next duplicate requests wait until [`Self::release_duplicates`].
+        fn hold_duplicates(&self) {
+            self.hold_duplicates
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn release_duplicates(&self) {
+            let gate = self
+                .held_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(gate) = gate {
+                let _ = gate.send(());
+            }
+        }
+
+        fn duplicate_calls(&self) -> Vec<String> {
+            match self.duplicate_calls.lock() {
+                Ok(calls) => calls.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
         }
 
         fn packets(&self) -> Vec<plank_protocol::packets::play::Serverbound> {
@@ -258,6 +297,10 @@ mod tests {
             // writer's `Close` tail, which must leave through the connection cipher. The
             // sink is kept (not dropped with the request) so a later kick can still reach
             // the client, as the real game's sink does.
+            match self.join_latencies.lock() {
+                Ok(mut latencies) => latencies.push(request.latency_ms),
+                Err(poisoned) => poisoned.into_inner().push(request.latency_ms),
+            }
             let packet = Bytes::from(
                 encode_packet(&plank_protocol::packets::play::KeepAlive { id: 77 })
                     .expect("encode play keep-alive"),
@@ -306,6 +349,24 @@ mod tests {
         }
 
         fn leave(&self, _connection: u64) {}
+
+        fn disconnect_duplicates(&self, profile: &GameProfile, gate: flume::Sender<()>) {
+            self.duplicate_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(profile.name.clone());
+            if self
+                .hold_duplicates
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *self
+                    .held_gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gate);
+            } else {
+                let _ = gate.send(());
+            }
+        }
     }
 
     struct TestLogin {
@@ -706,12 +767,16 @@ mod tests {
         }
 
         async fn read_packet(&mut self) -> Vec<u8> {
+            self.read_packet_within(TIMEOUT).await
+        }
+
+        async fn read_packet_within(&mut self, timeout: Duration) -> Vec<u8> {
             loop {
                 if let Some(packet) = self.decoder.next_packet().expect("decode frame") {
                     return packet;
                 }
                 let mut buffer = [0u8; 8192];
-                let read = tokio::time::timeout(TIMEOUT, self.stream.read(&mut buffer))
+                let read = tokio::time::timeout(timeout, self.stream.read(&mut buffer))
                     .await
                     .expect("read timed out")
                     .expect("read");
@@ -1627,6 +1692,65 @@ mod tests {
         accepted.stop();
     }
 
+    /// A transfer to a server that does not accept transfers is refused with the
+    /// transfers-disabled message even when the client's protocol version differs: the
+    /// transfer check runs before the version check (and the throttle).
+    #[tokio::test]
+    async fn a_refused_transfer_reports_transfers_disabled_before_the_version_mismatch() {
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let other = match GameVersion::default() {
+            GameVersion::V26_3 => GameVersion::V26_4,
+            GameVersion::V26_4 => GameVersion::V26_3,
+        };
+        let mut client =
+            TestClient::begin_version(server.address, Intent::Transfer, "localhost", "Alex", other)
+                .await;
+        assert_eq!(
+            client.expect_disconnect().await,
+            "multiplayer.disconnect.transfers_disabled"
+        );
+        server.stop();
+    }
+
+    /// A login waits for the sessions it replaces to leave before it finishes
+    /// (`WAITING_FOR_DUPE_DISCONNECT` in the references).
+    #[tokio::test]
+    async fn a_login_waits_for_replaced_sessions_before_finishing() {
+        let game = TestGame::new(false);
+        game.hold_duplicates();
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            Arc::new(TestConfiguration::default()),
+            Arc::clone(&game),
+        )
+        .await;
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        // The login asks the game to replace Alex's sessions, then waits for the answer.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), client.read_login())
+                .await
+                .is_err(),
+            "login finished before the replaced session left"
+        );
+        assert_eq!(game.duplicate_calls(), ["Alex"]);
+        game.release_duplicates();
+        let login::Clientbound::LoginFinished(finished) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile, GameProfile::offline("Alex"));
+        server.stop();
+    }
+
     #[tokio::test]
     async fn online_mode_ignores_forwarded_identity() {
         let forwarding = TestForwarding::velocity(Ok(forwarded("203.0.113.7", 42, "Proxied")));
@@ -1961,6 +2085,53 @@ mod tests {
         };
         client.send(&login::LoginAcknowledged).await;
         client
+    }
+
+    /// The latency measured by the configuration keep-alives is carried into play (the
+    /// `CommonListenerCookie.latency` of the references).
+    #[tokio::test]
+    async fn configuration_latency_reaches_the_play_session() {
+        let game = TestGame::new(false);
+        let finish =
+            Bytes::from(encode_packet(&cfg::FinishConfiguration).expect("encode finish marker"));
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+            Arc::new(TestConfiguration {
+                finish,
+                ..TestConfiguration::default()
+            }),
+            Arc::clone(&game),
+        )
+        .await;
+        let mut client = offline_to_configuration(&server).await;
+        client
+            .send(&cfg::SelectKnownPacksResponse { packs: Vec::new() })
+            .await;
+        // The configuration keep-alive comes 15 seconds after the loop starts; answer it
+        // after real time, so the measured round trip is not zero.
+        loop {
+            let packet = client.read_packet_within(Duration::from_secs(60)).await;
+            let (id, body) = split_packet_id(&packet).expect("configuration packet");
+            if id == plank_protocol::ids_26_3::configuration::clientbound::KEEP_ALIVE {
+                let challenge = decode_exact::<cfg::KeepAlive>(body).expect("keep-alive").id;
+                std::thread::sleep(Duration::from_millis(100));
+                client.send(&cfg::KeepAlive { id: challenge }).await;
+                break;
+            }
+        }
+        client.send(&cfg::FinishConfigurationAck).await;
+        // The mock game sends one play packet on the join.
+        let _ = client.read_packet().await;
+        let latencies = game.join_latencies();
+        assert_eq!(latencies.len(), 1, "{latencies:?}");
+        assert!(
+            latencies[0] > 0,
+            "configuration latency was lost: {latencies:?}"
+        );
+        server.stop();
     }
 
     #[tokio::test]

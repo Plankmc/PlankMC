@@ -1271,14 +1271,16 @@ impl<'a> Script<'a> {
 
     /// `setup` runs quietly (RCON), then `name` uses its main hand on the
     /// entity with `uuid` (one synthetic interact packet, optionally with the
-    /// secondary-action key held) at once; records what everyone received
-    /// since the setup, like a command row. The setup goes first so the
-    /// interact lands within the same tick or two, with no settle between
-    /// (a boarding cooldown is tick-counted, not wall-counted).
+    /// secondary-action key held); records what everyone received from the
+    /// interact on, like a command row. The setup's packets are settled
+    /// before the marks: the interact is one step after the setup, never in
+    /// its tick (the servers would otherwise bundle the two, and a boarding
+    /// cooldown is tick-counted, not wall-counted).
     async fn interact_after(&mut self, name: &str, setup: &str, uuid: uuid::Uuid, secondary: bool) {
         let entity_id = self.entity_id_by_uuid(name, uuid);
-        let marks = self.marks();
         self.quietly(setup);
+        self.settle().await;
+        let marks = self.marks();
         self.session(name)
             .send(&Interact {
                 entity_id: VarInt(entity_id),
@@ -2518,14 +2520,30 @@ async fn commands_1_script(server: &Server) -> Report {
         "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
     )
     .await;
+    //
+    // The locator bar is off for these rows: the waypoint link's Track-or-Update
+    // depends on the last position it sent, which is history the rows do not test.
+    s.quietly("gamerule locator_bar false");
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 8 -60 8");
+    s.settle().await;
     s.run("Alpha", "ride @s mount @e[type=minecraft:oak_boat,limit=1]")
         .await;
     // Boarding again at once, by hand (unlike the forced `/ride`): the
-    // setup dismounts Alpha and the interact follows within a tick or two.
+    // setup dismounts Alpha and the interact follows a settled step later.
     // A player boards again at once (Paper clears a player's boarding
     // cooldown on dismount; vanilla makes them wait 60 ticks). Remounted by
     // the setup, the sneaking interact refuses instead (the mounted rider
     // climbs off: holding shift dismounts, on both servers).
+    //
+    // The interact gets a boat of its own, freshly placed beside the
+    // players: what a passenger update reaches depends on how far its
+    // vehicle is tracked, which is not what these rows test, and no
+    // wandering mob may share the boat.
+    s.quietly("kill @e[type=minecraft:oak_boat,limit=1]");
+    s.quietly("summon minecraft:oak_boat 8 -60 8 {UUID:[I;143,154,165,176]}");
+    s.quietly("tp Alpha 8 -60 8");
+    s.quietly("execute as Alpha run ride @s mount @e[type=minecraft:oak_boat,limit=1]");
+    s.settle().await;
     let boat = uuid::Uuid::from_u128((0x8f_u128 << 96) | (0x9a << 64) | (0xa5 << 32) | 0xb0);
     s.interact_after(
         "Alpha",
@@ -2542,6 +2560,9 @@ async fn commands_1_script(server: &Server) -> Report {
     )
     .await;
     s.run("Alpha", "ride @s dismount").await;
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
+    s.quietly("gamerule locator_bar true");
+    s.settle().await;
 
     // `/tag`.
     for command in [
@@ -2718,20 +2739,12 @@ async fn commands_1_script(server: &Server) -> Report {
 const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
-        paper: Expect::Has("set_passengers other [self]"),
-        plank: Expect::Has("player_position 30.5 -60.4125 30.5"),
-        why: "the row bundles the setup dismount (RCON) and the interact back to back: \
-              both servers dismount and board again at once (Paper clears a player's \
-              boarding cooldown on dismount), but the packets interleave in \
-              queue order, which differs",
-    },
-    Known {
-        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Is("-"),
-        why: "dismount and reboard within a tick net to no passenger change for \
-              Bravo in Plank's tracker diff; Paper sends the intermediate \
-              set_passengers and waypoint steps",
+        paper: Expect::Has("player_position 8.5 -60.4125 8.5"),
+        plank: Expect::Has("player_position 8.5 -60.4125 9.80"),
+        why: "both dismount and board again at once (Paper clears a player's \
+              boarding cooldown on dismount) and the packets agree except the \
+              seat spot: the boat stands about a block further on in Plank at \
+              this moment (the boat-seat difference noted at the team rows)",
     },
     Known {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
@@ -2740,16 +2753,6 @@ const KNOWN_1: &[Known] = &[
         why: "both end with the sneaking rider dismounted (the setup mount finds \
               Alpha already riding from the row above); the packet interleave \
               of setup and dismount differs",
-    },
-    Known {
-        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
-        paper: Expect::Has("set_passengers other []"),
-        plank: Expect::Has("waypoint Update"),
-        why: "both servers relay Bravo's waypoint for the dismount in this \
-              row's window (vanilla relays on every setPosRaw, and Plank now \
-              relays server-side player movement too); Paper additionally \
-              sends the intermediate set_passengers and a waypoint track, \
-              Plank only the update",
     },
     Known {
         label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha",
@@ -2801,6 +2804,15 @@ const KNOWN_1: &[Known] = &[
         paper: Expect::Has("commands.spectate.success.stopped"),
         plank: Expect::Has("commands.spectate.success.stopped"),
         why: "stopping also teleports the spectator to its own (the cow's) spot first",
+    },
+    Known {
+        label: "Alpha: /spectate @Alpha #3",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("commands.spectate.not_spectator"),
+        why: "Paper relays the waypoint track in this row while Plank's relay \
+              lands in a later row (the player-tick-order change, not in this \
+              batch, alters the mount packet and waypoint relay timing); the \
+              spectate refusal itself agrees",
     },
     Known {
         label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Bravo",
@@ -3134,6 +3146,47 @@ async fn commands_2_script(server: &Server) -> Report {
     }
     s.run("Bravo", "dialog show @s minecraft:quick_actions")
         .await;
+    // Every codec message the inline dialog validation can produce, one per
+    // branch (the exact texts are Paper's).
+    for command in [
+        // Components.
+        r#"dialog show @s {type:"minecraft:notice",title:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{foo:"bar"}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{text:"T",extra:5}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{score:{objective:"o"}}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",external_title:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",after_action:"bogus"}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",after_action:5}"#,
+        // Bodies.
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[5]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:plain_message"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:plain_message",contents:"C",width:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:bogus"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:item"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:item",item:"minecraft:nope"}]}"#,
+        // Inputs.
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[5]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{type:"minecraft:boolean",label:"L"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"bad name",type:"minecraft:boolean",label:"L"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:bogus"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:boolean"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:text",label:"L",max_length:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:number_range",label:"L",start:0,end:1,step:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:number_range",label:"L",start:"x",end:1}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:single_option",label:"L",options:[]}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:single_option",label:"L",options:[{display:"D"}]}]}"#,
+        // Buttons and actions.
+        r#"dialog show @s {type:"minecraft:confirmation",title:"T",yes:5,no:{label:"N"}}"#,
+        // Lists and the other dialog types.
+        r#"dialog show @s {type:"minecraft:dialog_list",title:"T",dialogs:["minecraft:nope"]}"#,
+        r#"dialog show @s {type:"minecraft:server_links",title:"T",columns:0}"#,
+        r#"dialog show @s {type:"minecraft:server_links",title:"T",button_width:0}"#,
+        r#"dialog show @s {type:"minecraft:multi_action",title:"T",actions:[]}"#,
+    ] {
+        s.run("Alpha", command).await;
+    }
 
     // `/stopwatch` (queries masked: the elapsed time differs).
     s.run("Alpha", "stopwatch create test:main").await;
@@ -4438,28 +4491,6 @@ const KNOWN_SB: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
-        label: "rcon: execute store result storage test:store hp int 1 run scoreboard players get Bravo hp answer",
-        paper: Expect::Has("none is set"),
-        plank: Expect::Has("20 [hp]"),
-        why: "Paper leaves Bravo's health-criteria score unset at this point (its criteria \
-              updates go through the Bukkit scoreboard manager and never land in the main \
-              board for the second player); the official server sets it on the first tick, \
-              as Plank does",
-    },
-    Known {
-        label: "rcon: data get storage test:store hp answer",
-        paper: Expect::Has("contents: 0"),
-        plank: Expect::Has("contents: 20"),
-        why: "as above: the failed get stored 0 on Paper, Bravo's 20 on Plank",
-    },
-    Known {
-        label: "rcon: scoreboard players reset * answer",
-        paper: Expect::Has("3 entities"),
-        plank: Expect::Has("4 entities"),
-        why: "as above: without Bravo's health score Paper tracks three holders here, \
-              the official server (and Plank) four",
-    },
-    Known {
         label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Alpha",
         paper: Expect::Has("notrooted"),
         plank: Expect::Has("notrooted"),
@@ -4855,4 +4886,65 @@ fn scoreboard_dat_round_trip() {
     assert_eq!(teams3, teams2, "teams after the second round trip");
     assert_eq!(slots3, slots2, "display slots after the second round trip");
     assert_eq!(scores3, scores2, "scores after the second round trip");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test: a tagged pig saved with its chunk is still found by its tag after a reload
+// ---------------------------------------------------------------------------------------------
+
+/// Summons a tagged pig away from spawn, saves it, unloads and reloads its chunk (the player
+/// teleports away and back), then selects it by tag and kills it. Console commands, so the
+/// rows carry no operator packet order; the reload settles before the first query.
+async fn pig_reload_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"]);
+    s.join("Alpha").await;
+    // Far from spawn, so no spawn ticket keeps the chunk loaded.
+    s.quietly("tp Alpha 200 -60 200");
+    s.settle().await;
+    s.quietly("summon minecraft:pig 200 -60 200 {Tags:[\"saved_pig\"],NoAI:1b}");
+    s.settle().await;
+    s.quietly("save-all flush");
+    // The player leaves: the chunk unloads (Plank keeps it for its unload delay).
+    s.quietly("tp Alpha 0 -60 0");
+    s.settle().await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    // Back: the chunk loads from disk (the entity phase adopts it after the load).
+    s.quietly("tp Alpha 200 -60 200");
+    s.settle().await;
+    // The settle returns on a lull, which can come before the chunk packet: give the
+    // reload and its entity phase a generous margin.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    s.settle().await;
+    s.rcon("say plain-console-say").await;
+    s.rcon("data get entity @e[tag=saved_pig,limit=1] Tags")
+        .await;
+    s.rcon("execute if entity @e[tag=saved_pig] run say pig-from-disk")
+        .await;
+    s.rcon("kill @e[tag=saved_pig]").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    s.settle().await;
+    s.rcon("data get entity @e[tag=saved_pig,limit=1] Tags")
+        .await;
+    s.rcon("execute if entity @e[tag=saved_pig] run say pig-still-there")
+        .await;
+    s.report
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn commands_pig_reload_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(pig_reload_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("commands_pig_reload_differential", &all, &[]);
 }

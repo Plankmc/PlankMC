@@ -10,10 +10,12 @@
 //! part of a tick and outside a player's packet, the overworld is the level worked on, so a
 //! world that only has the overworld never swaps anything.
 //!
-//! What the levels share moves with the level worked on: the level data (vanilla's
-//! `DerivedLevelData`: game time, clocks, weather, game rules, difficulty and spawn), the tick
+//! What the levels share moves with the level worked on: the shared level values (seed,
+//! spawn and game rules: entering a level applies the worked level's shared
+//! values to it, and a save applies the current level's to every level), the tick
 //! rate view, the rules' game-rule snapshot, the crossbow sound flags, the statistics port and
-//! the block-change acknowledgements waiting for the end of the tick. The entity id allocator
+//! the block-change acknowledgements waiting for the end of the tick. Game time, clocks,
+//! weather and difficulty stay with their level: each level ticks its own. The entity id allocator
 //! is one handle shared by every level's context, and so are the world-generation features
 //! gameplay grows.
 //!
@@ -130,6 +132,33 @@ impl ServerState {
         }
     }
 
+    /// The level state of `level`, worked on or not.
+    pub(crate) fn level_state(&self, level: LevelId) -> Option<&super::level::LevelState> {
+        self.level_world(level).map(|world| &world.level_state)
+    }
+
+    /// The level state of `level`, worked on or not, to change.
+    pub(crate) fn level_state_mut(
+        &mut self,
+        level: LevelId,
+    ) -> Option<&mut super::level::LevelState> {
+        self.level_world_mut(level)
+            .map(|world| &mut world.level_state)
+    }
+
+    /// Applies the shared level values of the level worked on to every loaded level, so a
+    /// change made in one level (a game rule, the spawn) is the value the
+    /// other levels tick and save with. Called before the levels tick and before they save.
+    pub(crate) fn sync_shared_level_state(&mut self) {
+        if self.levels.parked.is_empty() {
+            return;
+        }
+        let shared = self.world.level_state.shared();
+        for world in self.worlds_mut() {
+            world.level_state.apply_shared(&shared);
+        }
+    }
+
     /// Every loaded level in vanilla's order, worked on or not.
     pub(crate) fn worlds_mut(&mut self) -> Vec<&mut World> {
         let mut worlds: Vec<&mut World> = self
@@ -199,32 +228,18 @@ impl ServerState {
         let Some(mut incoming) = self.levels.parked.remove(&level) else {
             return false;
         };
-        // What the levels share moves to the level worked on. The difficulty is not
-        // shared (Paper keeps it per level): each level's values stay with its world,
-        // riding in the shared state only while that level is worked on.
-        let outgoing_difficulty = (
-            self.world.level_state.difficulty(),
-            self.world.level_state.difficulty_locked(),
-        );
-        let incoming_difficulty = (
-            incoming.world.level_state.difficulty(),
-            incoming.world.level_state.difficulty_locked(),
-        );
-        std::mem::swap(&mut self.world.level_state, &mut incoming.world.level_state);
+        // What the levels share moves to the level worked on; each level keeps its own
+        // game time, clocks, weather and difficulty (Paper keeps the difficulty per
+        // level too, in its `level_overrides`).
+        let shared = self.world.level_state.shared();
+        incoming.world.level_state.apply_shared(&shared);
         std::mem::swap(&mut self.world.ticking, &mut incoming.world.ticking);
         self.block_changes.hand_over_shared(&mut incoming.changes);
-        let mut outgoing = ParkedLevel {
+        let outgoing = ParkedLevel {
             world: std::mem::replace(&mut self.world, incoming.world),
             changes: std::mem::replace(&mut self.block_changes, incoming.changes),
             entities: std::mem::replace(&mut self.entities, incoming.entities),
         };
-        self.world
-            .level_state
-            .set_difficulty_values(incoming_difficulty.0, incoming_difficulty.1);
-        outgoing
-            .world
-            .level_state
-            .set_difficulty_values(outgoing_difficulty.0, outgoing_difficulty.1);
         self.levels.parked.insert(outgoing.world.level, outgoing);
         self.tracking.set_level(level);
         true

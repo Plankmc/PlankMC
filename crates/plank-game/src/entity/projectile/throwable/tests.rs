@@ -501,9 +501,12 @@ fn pearl_teleports_to_start_of_tick_pos() {
     let mut port = recording(&world);
     let (_, start) = run_until_gone(&mut world, &mut port, id, 40);
     let teleport = port.log.iter().find_map(|(call, _)| match call {
-        Call::Apply(5, PlayerChange::Teleport { pos, keep_rotation }) => {
-            Some((*pos, *keep_rotation))
-        }
+        Call::Apply(
+            5,
+            PlayerChange::Teleport {
+                pos, keep_rotation, ..
+            },
+        ) => Some((*pos, *keep_rotation)),
         _ => None,
     });
     assert_eq!(teleport, Some((start, true)));

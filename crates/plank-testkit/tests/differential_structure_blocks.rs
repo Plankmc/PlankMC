@@ -21,13 +21,17 @@ use std::path::Path;
 use anyhow::{Context as _, Result, ensure};
 use flate2::read::MultiGzDecoder;
 use plank_nbt::{Compound, Tag};
+use plank_protocol::Decode;
 use plank_protocol::packets::play::{
+    BlockEntityData, BlockUpdate, JigsawGenerate, JigsawJoint, SectionBlocksUpdate, SetJigsawBlock,
     SetStructureBlock, StructureMirror, StructureModeKind, StructureRotation, StructureUpdateType,
 };
 use plank_types::BlockPos;
 use plank_types::text::{Content, TranslationArg};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, differential_with, preamble};
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, plugin_jar, preamble,
+};
 use plank_testkit::harness::{TempWorld, ensure_paper_26_4};
 use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
@@ -301,6 +305,494 @@ fn save_load_detect() {
     differential("structure_blocks_save_load_detect", |lab| {
         Box::pin(save_load_detect_body(lab))
     });
+}
+
+// =============================================================================================
+// Jigsaw blocks: edit through the packet, generate from the block
+// =============================================================================================
+
+/// The seed both level randoms restart from right before the generate packet, so the
+/// generation draws line up draw for draw.
+const JIGSAW_SEED: i64 = 424_242;
+
+/// Edits a jigsaw through `set_jigsaw_block`, then generates from it (levels 3, jigsaws
+/// not kept) from a pool of the game's data: the edited fields read back, and every
+/// placed block compared.
+async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmd("setblock 0 -60 0 minecraft:jigsaw").await?;
+
+    let edit = SetJigsawBlock {
+        pos: BlockPos::new(0, -60, 0),
+        name: "minecraft:anchor".parse()?,
+        target: "minecraft:bottom".parse()?,
+        pool: "minecraft:village/plains/town_centers".parse()?,
+        final_state: "minecraft:air".to_owned(),
+        joint: JigsawJoint::Aligned,
+        selection_priority: 5,
+        placement_priority: 7,
+    };
+    let mark = lab.s.session(ALPHA)?.mark();
+    lab.s.session(ALPHA)?.send(&edit).await?;
+    lab.s.run_ticks("the jigsaw edit", 1).await?;
+    // The edit answers nothing (RCON echoes of earlier commands land here too; they
+    // are recorded when they are not the admin echo, keeping the comparison honest).
+    for chat in lab.s.session(ALPHA)?.trace().system_chats_since(mark)? {
+        let Ok(component) = plank_items::components::text::decode_component(
+            &plank_items::ops::NbtOps,
+            &chat.component,
+            0,
+        ) else {
+            continue;
+        };
+        if let Content::Translatable { key, .. } = &component.content
+            && !key.starts_with("chat.type.admin")
+        {
+            lab.out.push(format!("chat {key}"));
+        }
+    }
+    for path in [
+        "name",
+        "target",
+        "pool",
+        "final_state",
+        "joint",
+        "placement_priority",
+        "selection_priority",
+    ] {
+        get_field(lab, BlockPos::new(0, -60, 0), path).await?;
+    }
+
+    // Restart both level randoms, then generate.
+    lab.cmd(&format!("lockstep seed {JIGSAW_SEED}")).await?;
+    let state = lab.cmd("lockstep levelstate").await?;
+    lab.out.push(format!("before generate: {}", state.trim()));
+    let from = lab.s.records().len();
+    lab.s
+        .session(ALPHA)?
+        .send(&JigsawGenerate {
+            pos: BlockPos::new(0, -60, 0),
+            levels: 3,
+            keep_jigsaws: false,
+        })
+        .await?;
+    // Step one tick at a time until the generation is visible: the packet is handled
+    // on a poll of its own, so a sprint of ticks can finish before it lands (the
+    // placement then happens in unrecorded settle time on either server). The layout
+    // pick itself comes from the position's positional random (vanilla's
+    // `GenerationContext.random`), so it does not depend on how many level-random
+    // draws happened before; only the packet's arrival does, hence the long poll
+    // under load. The placed blocks are still compared exactly below.
+    for _ in 0..120 {
+        lab.steps("the generate", 1).await?;
+        if block_lines(lab, from)
+            .iter()
+            .any(|line| line.contains("dirt_path"))
+        {
+            break;
+        }
+    }
+    lab.window("jigsaw generate", from, Style::QUIET, &sb_line);
+    // On 26.4 the session ids of the block packets sit past the 26.3 table the trace
+    // renderer matches on, so those three are decoded here in the same line format.
+    if lab.s.version() == plank_data::GameVersion::V26_4 {
+        // Sorted: the servers flush their section updates in different groupings
+        // (transport detail); the placed cells themselves are compared exactly.
+        let mut extra = block_lines_26_4(lab, from);
+        extra.sort();
+        lab.out.extend(extra);
+    }
+    ensure!(
+        block_lines(lab, from)
+            .iter()
+            .any(|line| line.contains("dirt_path")),
+        "the generate: no dirt_path was placed"
+    );
+    Ok(())
+}
+
+/// The block lines of the records from `from`: the trace-rendered ones on 26.3, the
+/// body-decoded ones on 26.4 (see [`block_lines_26_4`]).
+fn block_lines(lab: &mut Lab<'_>, from: usize) -> Vec<String> {
+    if lab.s.version() == plank_data::GameVersion::V26_4 {
+        block_lines_26_4(lab, from)
+    } else {
+        (from..lab.s.records().len())
+            .flat_map(|index| lab.record_lines(index, Style::QUIET))
+            .filter(|line| sb_line(line).is_some())
+            .collect()
+    }
+}
+
+/// The `block_update`, `section_update` and `block_entity` lines of the records from
+/// `from`, decoded from the 26.4 session ids (9, 87 and 7) the trace renderer does not
+/// match, in the same format it renders on 26.3.
+fn block_lines_26_4(lab: &mut Lab<'_>, from: usize) -> Vec<String> {
+    use plank_testkit::blocks_cases::{canon, pos_text, state_name};
+
+    let ranges: Vec<(usize, usize)> = lab
+        .s
+        .records()
+        .iter()
+        .skip(from)
+        .filter_map(|record| {
+            record
+                .players
+                .iter()
+                .find(|p| p.name == ALPHA)
+                .map(|step| (step.start, step.end))
+        })
+        .collect();
+    let Ok(session) = lab.s.session(ALPHA) else {
+        return Vec::new();
+    };
+    let trace = session.trace();
+    let mut lines = Vec::new();
+    for (start, end) in ranges {
+        for packet in trace.packets.get(start..end).unwrap_or(&[]) {
+            let body: &[u8] = &packet.body;
+            match packet.id {
+                9 => {
+                    if let Ok(update) = BlockUpdate::decode(&mut &body[..]) {
+                        lines.push(format!(
+                            "block_update {} {}",
+                            pos_text(update.pos),
+                            state_name(update.state.0)
+                        ));
+                    }
+                }
+                87 => {
+                    if let Ok(update) = SectionBlocksUpdate::decode(&mut &body[..]) {
+                        let mut changes: Vec<(BlockPos, i32)> = update
+                            .changes
+                            .iter()
+                            .map(|c| {
+                                (
+                                    BlockPos::new(
+                                        (update.section.x << 4) + i32::from(c.x),
+                                        (update.section.y << 4) + i32::from(c.y),
+                                        (update.section.z << 4) + i32::from(c.z),
+                                    ),
+                                    c.state,
+                                )
+                            })
+                            .collect();
+                        changes.sort_unstable_by_key(|(p, s)| (p.x, p.y, p.z, *s));
+                        let changes: Vec<String> = changes
+                            .iter()
+                            .map(|(p, s)| format!("{} {}", pos_text(*p), state_name(*s)))
+                            .collect();
+                        lines.push(format!("section_update [{}]", changes.join("; ")));
+                    }
+                }
+                7 => {
+                    if let Ok(data) = BlockEntityData::decode(&mut &body[..]) {
+                        let kind =
+                            plank_data::registry::static_registry("minecraft:block_entity_type")
+                                .and_then(|registry| {
+                                    registry.entry(u32::try_from(data.kind.0).unwrap_or(0))
+                                })
+                                .unwrap_or("unknown");
+                        let tag = data.data.0.as_ref().map_or_else(|| "-".to_owned(), canon);
+                        lines.push(format!("block_entity {} {kind} {tag}", pos_text(data.pos)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    lines
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn jigsaw_edit_generate() {
+    let setup = TickSetup {
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(&setup, "structure_blocks_jigsaw_edit_generate", |lab| {
+        Box::pin(jigsaw_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn jigsaw_edit_generate_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(
+        &setup,
+        "structure_blocks_jigsaw_edit_generate_26_4",
+        |lab| Box::pin(jigsaw_body(lab)),
+    );
+}
+
+/// A 48-block wall saved through a structure block and loaded at the east edge of chunk
+/// (0, 0), so it spans chunks (0, 0) to (3, 0): the far cells are checked by name, past
+/// the origin chunk's neighbours.
+async fn large_wall_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmds(&[
+        "fill 2 -60 2 49 -60 2 minecraft:stone",
+        "setblock 0 -60 0 minecraft:structure_block[mode=save]",
+    ])
+    .await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    "test:wall".clone_into(&mut save.name);
+    save.offset = (2, 0, 2);
+    save.size = (48, 1, 1);
+    save.ignore_entities = true;
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "fill 2 -60 2 49 -60 2 minecraft:air",
+        "setblock 14 -60 0 minecraft:structure_block[mode=load]",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let mut load = packet(BlockPos::new(14, -60, 0), StructureUpdateType::LoadArea);
+    "test:wall".clone_into(&mut load.name);
+    load.offset = (0, 0, 0);
+    load.size = (48, 1, 1);
+    structure_packet(lab, &load).await?;
+    lab.s.run_ticks("the large load", 3).await?;
+    lab.window("large wall load", from, Style::QUIET, &sb_line);
+    for (holder, x) in [
+        ("#w0", 14),
+        ("#w1", 31),
+        ("#w2", 32),
+        ("#w3", 47),
+        ("#w4", 61),
+    ] {
+        lab.cmd(&format!(
+            "execute if block {x} -60 0 minecraft:stone run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        let value = get_score(lab, holder).await?;
+        ensure!(value == 1, "{holder} at x={x} is not stone (got {value})");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn large_template_wall() {
+    differential("structure_blocks_large_template_wall", |lab| {
+        Box::pin(large_wall_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn large_template_wall_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(&setup, "structure_blocks_large_template_wall_26_4", |lab| {
+        Box::pin(large_wall_body(lab))
+    });
+}
+
+/// A build saved by a structure block places through `/place template`: the command
+/// resolves it from the world's generated folder like the block does.
+async fn place_template_generated_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:stone",
+        "setblock 3 -60 2 minecraft:dirt",
+        "setblock 0 -60 0 minecraft:structure_block[mode=save]",
+    ])
+    .await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (2, 1, 1);
+    save.ignore_entities = true;
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:air",
+        "setblock 3 -60 2 minecraft:air",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let answer = lab.cmd("place template test:build 30 -60 30").await?;
+    lab.out.push(format!("place answer = {}", answer.trim()));
+    lab.steps("placed", 1).await?;
+    lab.window("place template saved build", from, Style::QUIET, &sb_line);
+    lab.cmd("execute if block 30 -60 30 minecraft:stone run scoreboard players set #mark sbx 1")
+        .await?;
+    let value = get_score(lab, "#mark").await?;
+    ensure!(value == 1, "the saved build did not place (got {value})");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_template_generated() {
+    differential("structure_blocks_place_template_generated", |lab| {
+        Box::pin(place_template_generated_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_template_generated_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(
+        &setup,
+        "structure_blocks_place_template_generated_26_4",
+        |lab| Box::pin(place_template_generated_body(lab)),
+    );
+}
+
+/// The full extended `/place template` form (rotation, mirror, integrity, seed and
+/// `strict`) places at its explicit position, rotated, not at Alpha's position. The
+/// seed is fixed so the chest's loot seed agrees on both servers.
+async fn place_template_extended_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    build(lab).await?;
+    let mut save = packet(BlockPos::new(0, -60, 0), StructureUpdateType::SaveArea);
+    save.mode = StructureModeKind::Save;
+    save.offset = (2, 0, 2);
+    save.size = (3, 2, 2);
+    structure_packet(lab, &save).await?;
+
+    lab.cmds(&[
+        "fill 2 -60 2 4 -59 3 minecraft:air",
+        "kill @e[type=minecraft:pig,tag=SBPlaced]",
+    ])
+    .await?;
+    lab.steps("settled", 1).await?;
+    let from = lab.s.records().len();
+    let answer = lab
+        .cmd("place template test:build 30 -60 30 clockwise_90 none 1.0 999 strict")
+        .await?;
+    lab.out.push(format!("place answer = {}", answer.trim()));
+    lab.steps("placed", 1).await?;
+    lab.window("place template extended", from, Style::QUIET, &sb_line);
+    // Clockwise 90 maps the build's stone (0,0,0) to the origin and its dirt (1,0,0) to
+    // (0,0,1) relative to it.
+    for (holder, x, z, block) in [
+        ("#stone", 30, 30, "minecraft:stone"),
+        ("#dirt", 30, 31, "minecraft:dirt"),
+    ] {
+        lab.cmd(&format!(
+            "execute if block {x} -60 {z} {block} run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        let value = get_score(lab, holder).await?;
+        ensure!(value == 1, "{holder} check failed (got {value})");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_template_extended() {
+    differential("structure_blocks_place_template_extended", |lab| {
+        Box::pin(place_template_extended_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_template_extended_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    };
+    differential_with(
+        &setup,
+        "structure_blocks_place_template_extended_26_4",
+        |lab| Box::pin(place_template_extended_body(lab)),
+    );
+}
+
+/// `/place structure` allows any biome: a desert pyramid places on the plains flat
+/// world, where natural generation would refuse it for its biome.
+async fn place_structure_desert_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("scoreboard objectives add sbx dummy").await?;
+    // Restart both level randoms: the pyramid's height offset and its chest loot seeds
+    // draw from the live stream, so the placements line up draw for draw.
+    lab.cmd("lockstep seed 424242").await?;
+    let state = lab.cmd("lockstep levelstate").await?;
+    lab.out.push(format!("before place: {}", state.trim()));
+    let from = lab.s.records().len();
+    lab.cmd("place structure minecraft:desert_pyramid 24 -60 24")
+        .await?;
+    lab.steps("placed", 1).await?;
+    lab.window("desert pyramid on plains", from, Style::QUIET, &sb_line);
+    let mut found = 0;
+    for (holder, x, y, z) in [
+        ("#c0", 24, -62, 24),
+        ("#c1", 24, -61, 24),
+        ("#c2", 24, -60, 24),
+        ("#c3", 24, -59, 24),
+        ("#c4", 24, -58, 24),
+    ] {
+        lab.cmd(&format!("scoreboard players set {holder} sbx 0"))
+            .await?;
+        lab.cmd(&format!(
+            "execute if block {x} {y} {z} minecraft:sandstone run scoreboard players set {holder} sbx 1"
+        ))
+        .await?;
+        found += i32::from(get_score(lab, holder).await? == 1);
+    }
+    ensure!(found > 0, "no sandstone of the pyramid was placed");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn place_structure_desert() {
+    let setup = TickSetup {
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(&setup, "structure_blocks_place_structure_desert", |lab| {
+        Box::pin(place_structure_desert_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: the official 26.4 reference beside an in-process Plank"]
+fn place_structure_desert_26_4() {
+    ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        lockstep: true,
+        ..TickSetup::default().with_operators(&[ALPHA])
+    }
+    .with_paper_file("plugins/PlankSeed.jar", plugin_jar());
+    differential_with(
+        &setup,
+        "structure_blocks_place_structure_desert_26_4",
+        |lab| Box::pin(place_structure_desert_body(lab)),
+    );
 }
 
 #[test]

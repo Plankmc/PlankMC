@@ -88,10 +88,12 @@ fn locate_structure(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         return Err(unknown_structure(&reference, &printable));
     };
     let origin = source_pos(exec);
+    let border = exec.state().world.border();
     let found = exec.state().world.generator().locate_structure(
         &targets,
         origin,
         MAX_STRUCTURE_SEARCH_RADIUS,
+        &|chunk| border.is_chunk_in_bounds(chunk),
     );
     let Some((pos, found_id)) = found else {
         return Err(not_found("structure", &printable));
@@ -474,6 +476,7 @@ mod tests {
     fn a_poi_tag_expands_to_its_members() {
         use plank_game::village::poi::PoiKind;
         use plank_types::Identifier;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let reference = super::ResourceOrTagRef {
             registry: Identifier::minecraft("point_of_interest_type").unwrap(),

@@ -23,7 +23,7 @@
 
 use plank_data::game_data::PerVersion;
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 use serde_json::Value as Json;
 
 use super::biome_zoom;
@@ -53,6 +53,9 @@ pub const CREAKING_ACTIVE: &str = "minecraft:gameplay/creaking_active";
 /// `minecraft:gameplay/nether_portal_spawns_piglin` (boolean, default false; true in the
 /// nether and the end).
 pub const NETHER_PORTAL_SPAWNS_PIGLIN: &str = "minecraft:gameplay/nether_portal_spawns_piglin";
+/// `minecraft:gameplay/bees_stay_in_hive` (boolean, default false; the Overworld's day
+/// timeline and the weather layer set it, M12).
+pub const BEES_STAY_IN_HIVE: &str = "minecraft:gameplay/bees_stay_in_hive";
 
 /// The value type of an attribute, with its default and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,7 +86,7 @@ pub struct Definition {
 }
 
 /// The attributes M9b reads, with vanilla's defaults and ranges (`EnvironmentAttributes`).
-pub const DEFINITIONS: [Definition; 11] = [
+pub const DEFINITIONS: [Definition; 12] = [
     Definition {
         id: SKY_LIGHT_LEVEL,
         kind: Kind::Float {
@@ -135,6 +138,10 @@ pub const DEFINITIONS: [Definition; 11] = [
     },
     Definition {
         id: NETHER_PORTAL_SPAWNS_PIGLIN,
+        kind: Kind::Bool { default: false },
+    },
+    Definition {
+        id: BEES_STAY_IN_HIVE,
         kind: Kind::Bool { default: false },
     },
 ];
@@ -444,6 +451,10 @@ pub struct Dimension {
     pub timelines: Vec<&'static Timeline>,
     /// Its constant map's entries for the attributes M9b reads.
     constants: MapEntries,
+    /// `visual/cloud_height` (default 192.33).
+    pub cloud_height: f32,
+    /// `visual/cloud_color` as ARGB (default 0, fully transparent: no clouds).
+    pub cloud_color: u32,
 }
 
 impl Dimension {
@@ -487,6 +498,17 @@ fn parse_dimension(name: &str, json: &Json) -> Dimension {
         .get("infiniburn")
         .and_then(Json::as_str)
         .map_or_else(String::new, |tag| tag.trim_start_matches('#').to_owned());
+    let attributes = json.get("attributes");
+    #[allow(clippy::cast_possible_truncation, reason = "a float in the codec")]
+    let cloud_height = attributes
+        .and_then(|attributes| attributes.get("minecraft:visual/cloud_height"))
+        .and_then(Json::as_f64)
+        .unwrap_or(192.33) as f32;
+    let cloud_color = attributes
+        .and_then(|attributes| attributes.get("minecraft:visual/cloud_color"))
+        .and_then(Json::as_str)
+        .and_then(parse_argb)
+        .unwrap_or(0);
     Dimension {
         name: name.to_owned(),
         has_skylight: flag("has_skylight"),
@@ -499,6 +521,29 @@ fn parse_dimension(name: &str, json: &Json) -> Dimension {
         infiniburn,
         timelines: resolve_timelines(json.get("timelines")),
         constants: parse_map(json.get("attributes")),
+        cloud_height,
+        cloud_color,
+    }
+}
+
+/// A `#aarrggbb` colour string as ARGB.
+fn parse_argb(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.strip_prefix('#')?, 16).ok()
+}
+
+impl Dimension {
+    /// `Entity.isInClouds` at `pos` with the entity's box height: the dimension's cloud
+    /// colour must be visible (alpha not 0), the box top must reach the cloud bottom and the
+    /// entity's feet must be no higher than the cloud layer's top (bottom plus four).
+    pub fn is_in_clouds(&self, pos: Vec3, bb_height: f32) -> bool {
+        if self.cloud_color >> 24 == 0 {
+            return false;
+        }
+        let bottom = f64::from(self.cloud_height);
+        if pos.y + f64::from(bb_height) < bottom {
+            return false;
+        }
+        pos.y <= bottom + 4.0
     }
 }
 
@@ -615,8 +660,17 @@ pub fn dimension_value(
             value = track.apply(value, clock_ticks(&timeline.clock));
         }
     }
-    if definition.id == SKY_LIGHT_LEVEL && dimension.can_have_weather() {
-        value = Value::Float(weather_layer(value.as_f32(15.0), weather));
+    if dimension.can_have_weather() {
+        if definition.id == SKY_LIGHT_LEVEL {
+            value = Value::Float(weather_layer(value.as_f32(15.0), weather));
+        }
+        // WeatherAttributes sets bees_stay_in_hive in rain and thunder; the boolean
+        // lerp reads any positive level as true.
+        if definition.id == BEES_STAY_IN_HIVE
+            && (weather.rain_level > 0.0 || weather.thunder_level > 0.0)
+        {
+            value = Value::Bool(true);
+        }
     }
     definition.sanitize(value)
 }
@@ -697,6 +751,35 @@ pub fn light_level_dependent_magic_value(brightness: i32, ambient_light: f32) ->
 /// The ambient light of the dimension type `name` (0 for an unknown one).
 pub fn ambient_light(name: &str) -> f32 {
     dimension(name).map_or(0.0, |dimension| dimension.ambient_light)
+}
+
+/// `gameplay/bees_stay_in_hive` at `pos`: the dimension's timelines at their clocks' ticks
+/// (the Overworld's day timeline keeps bees in from 12542 to 23460) and the weather layer
+/// where the dimension can have weather (M12; `BeehiveBlockEntity.releaseOccupant`,
+/// `Bee.wantsToEnterHive`).
+pub fn bees_stay_in_hive(world: &dyn BlockWorld) -> bool {
+    let Some(definition) = definition(BEES_STAY_IN_HIVE) else {
+        return false;
+    };
+    let environment = world.context_ref().environment;
+    let clock = |name: &str| {
+        if name == "minecraft:overworld" {
+            environment.day_time
+        } else {
+            0
+        }
+    };
+    let weather = WeatherLevels {
+        rain_level: environment.rain_level,
+        thunder_level: environment.thunder_level,
+    };
+    dimension_value(
+        dimension(environment.dimension),
+        definition,
+        &clock,
+        weather,
+    )
+    .as_bool(false)
 }
 
 /// `gameplay/increased_fire_burnout` at `pos` (a biome attribute): fire burns out its

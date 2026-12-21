@@ -29,7 +29,13 @@ pub(crate) fn three_levels() -> WorldInfo {
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
-            maps: Vec::new(),
+            weather: plank_ports::WeatherSnapshot::default(),
+            clocks: Vec::new(),
+            game_time: if level == LevelId::NETHER {
+                5_000
+            } else {
+                9_000
+            },
             difficulty: world.difficulty,
             difficulty_locked: world.difficulty_locked,
         });
@@ -235,8 +241,8 @@ fn players_of_different_levels_do_not_see_each_other() {
     assert!(!state.players_parked());
 }
 
-/// Every loaded level is saved, the overworld first with the server's values; the other
-/// levels share its game time.
+/// Every loaded level is saved, the overworld first with the server's values; each level
+/// saves its own game time (the stored counters of `three_levels` differ per level).
 #[test]
 fn every_level_is_saved_in_order() {
     let (mut state, storage, _rx) =
@@ -249,15 +255,159 @@ fn every_level_is_saved_in_order() {
         storage.requests(),
         [
             Request::SaveLevel(game_time),
-            Request::SaveLevel(game_time),
-            Request::SaveLevel(game_time)
+            Request::SaveLevel(game_time + 5_000),
+            Request::SaveLevel(game_time + 9_000)
         ]
     );
     storage.complete_all();
     let last = storage.level().unwrap();
     assert_eq!(last.level, LevelId::END);
-    assert!(last.weather.is_none() && last.game_rules.is_none() && last.spawn.is_none());
+    // The end saves its own weather and clocks (Paper's per-level `WeatherData` and clock
+    // manager); the game's rules and spawn stay the overworld's documents.
+    assert!(last.weather.is_some() && last.game_rules.is_none() && last.spawn.is_none());
+    assert!(!last.clocks.is_empty(), "the end saves its own clocks");
     assert!(last.difficulty.is_some());
+}
+
+/// A map made in the overworld is shown to a player holding it in the nether: the map store
+/// is server-wide, not per level.
+#[test]
+fn a_map_made_in_the_overworld_is_shown_in_the_nether() {
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Bea"), saved_in(NETHER_UUID));
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    assert_eq!(state.player_level(2), Some(LevelId::NETHER));
+    let dimension = Identifier::parse("minecraft:overworld").unwrap();
+    let id = state
+        .maps
+        .create(&mut state.map_index, 0.0, 0.0, 0, true, false, dimension);
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(id));
+    state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack);
+    bea.0.lock().unwrap().clear();
+    run(&mut state, &storage, &rx, 3);
+    assert!(
+        bea.packet_ids().contains(&cb::MAP_ITEM_DATA),
+        "the nether holder got no map data: {:?}",
+        bea.packet_ids()
+    );
+}
+
+/// Locking a map copies its live decorations to the locked copy: the banner marker (also in
+/// the locked data) and the frame decoration (not in the locked data) both survive.
+#[test]
+fn locking_a_map_keeps_its_banner_and_frame_decorations() {
+    use plank_game::map::{Banner, Frame, MapData, frame_entity_key, frame_key};
+    use plank_items::components::scalar::DyeColor;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+    use plank_types::BlockPos;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let dimension = Identifier::parse("minecraft:overworld").unwrap();
+    let mut data = MapData::fresh(0.0, 0.0, 0, true, false, dimension);
+    let banner = Banner {
+        pos: BlockPos::new(2, -60, 2),
+        color: DyeColor::White,
+        name: None,
+    };
+    data.banners.insert(banner.id(), banner);
+    let frame = Frame {
+        pos: BlockPos::new(8, -60, 4),
+        rotation: 90,
+        entity_id: 13,
+    };
+    data.frames.insert(frame_key(frame.pos), frame);
+    state.maps.insert(7, data);
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    assert!(state.lock_map(&mut stack));
+    let Some(ComponentValue::Int(new_id)) = stack.get(ComponentType::MAP_ID).cloned() else {
+        panic!("no locked map id");
+    };
+    let entry = state.maps.get(new_id).unwrap();
+    assert!(entry.data.locked);
+    assert!(
+        entry.data.banners.contains_key("banner-2,-60,2"),
+        "banner data copied"
+    );
+    assert!(
+        entry.data.frames.is_empty(),
+        "frame markers are not copied, like vanilla"
+    );
+    assert!(
+        entry.runtime.decoration("banner-2,-60,2").is_some(),
+        "the locked copy lost the banner decoration"
+    );
+    assert!(
+        entry.runtime.decoration(&frame_entity_key(13)).is_some(),
+        "the locked copy lost the frame decoration (copied with the decorations)"
+    );
+}
+
+/// A carried explorer map sends its target (destination) decoration to its holder, not only
+/// when it sits in a frame: the inventory tick processes the item's static decorations.
+#[test]
+fn a_carried_explorer_map_sends_its_target_decoration() {
+    use plank_game::map::{DecorationType, MapData};
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+    use plank_types::BlockPos;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let dimension = Identifier::parse("minecraft:overworld").unwrap();
+    let id = state
+        .maps
+        .create(&mut state.map_index, 0.0, 0.0, 0, true, true, dimension);
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(id));
+    let mansion = DecorationType::from_name("minecraft:mansion").unwrap();
+    MapData::add_target_decoration(&mut stack, BlockPos::new(10, 64, 10), "+", mansion);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack);
+    alex.0.lock().unwrap().clear();
+    run(&mut state, &storage, &rx, 3);
+    let mut found = false;
+    for outbound in alex.0.lock().unwrap().iter() {
+        let plank_ports::Outbound::Packet(bytes) = outbound else {
+            continue;
+        };
+        let mut body: &[u8] = bytes;
+        let Ok(id) = VarInt::decode(&mut body) else {
+            continue;
+        };
+        if id.0 != cb::MAP_ITEM_DATA {
+            continue;
+        }
+        let Ok(update) = plank_protocol::decode_exact::<play::MapItemData>(body) else {
+            continue;
+        };
+        if let Some(decorations) = &update.decorations
+            && decorations
+                .iter()
+                .any(|d| d.kind == i32::try_from(mansion.id()).unwrap_or(-1))
+        {
+            found = true;
+        }
+    }
+    assert!(found, "the holder got no mansion target decoration");
 }
 
 /// The shutdown saves the chunks of every level: here only the nether has any.

@@ -93,6 +93,11 @@ pub trait LivingCtx {
     fn is_spectator(&self) -> bool {
         false
     }
+    /// Whether the living entity is sleeping (`LivingEntity.isSleeping`: a sleeping
+    /// position is set; it may not use a portal). False by default.
+    fn is_sleeping(&self) -> bool {
+        false
+    }
     /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
     /// food consume sounds are skipped for a silent entity.
     fn is_silent(&self) -> bool {
@@ -349,8 +354,8 @@ pub enum LivingEvent {
     /// decrement from exhaustion, also at food 0, and every `FoodData.eat`), sent at once with
     /// the current values; the tick's own check still follows (D28, D30).
     HealthSync,
-    /// A sound at the entity in `source`, heard by everyone in range, the entity included
-    /// (the consume sound of food, neutral, D30).
+    /// A sound at the entity in `source` (the consume sound of food, D30): heard by everyone
+    /// in range, the entity excepted when `exclude_self` (`Player.playSound`).
     SourcedSound {
         /// `minecraft:sound_event` registry id.
         sound: u32,
@@ -360,6 +365,9 @@ pub enum LivingEvent {
         volume: f32,
         /// Pitch.
         pitch: f32,
+        /// The entity itself does not hear it (`Player.playSound` passes the player as the
+        /// excepted entity).
+        exclude_self: bool,
     },
     /// `entity_event` to the player itself only (9: the item use finished, D30).
     OwnEntityEvent(i8),

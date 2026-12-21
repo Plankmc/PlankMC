@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use crate::util::{self, workspace_root};
@@ -102,8 +102,9 @@ pub fn transform(version: &str) -> Result<()> {
     let pack = generated.join("data").join("minecraft");
     // The data-driven registries of the generated pack, in memory only: their entry lists
     // and synchronized entry data are read from the server jar at startup now, but the
-    // world generation files and the tags below are still derived from this listing while
-    // they stay committed.
+    // world generation files below are still derived from this listing while they stay
+    // committed. The tags are resolved from the server jar at startup too; the game-data
+    // step below only needs to know which item tags exist.
     let dynamic = dynamic_registries(&pack)?;
 
     // The data-driven worldgen registries the noise world generation layers consume (M12).
@@ -116,8 +117,13 @@ pub fn transform(version: &str) -> Result<()> {
     for (name, registry) in &dynamic {
         registry_entries.insert(name.clone(), registry.entries.iter().cloned().collect());
     }
-    let tags = resolve_all_tags(&pack.join("tags"), &registry_entries)?;
-    write_json(&out.join("tags.json"), &serde_json::to_value(&tags)?)?;
+    let item_tags_dir = pack.join("tags").join("item");
+    let mut item_tags: BTreeSet<String> = BTreeSet::new();
+    if item_tags_dir.is_dir() {
+        let mut files = Vec::new();
+        collect_json_files(&item_tags_dir, &item_tags_dir, &mut files)?;
+        item_tags = files.into_iter().map(|(id, _)| id).collect();
+    }
 
     let items = &static_registries
         .get("minecraft:item")
@@ -129,7 +135,7 @@ pub fn transform(version: &str) -> Result<()> {
         out: &out,
         items,
         registries: &registry_entries,
-        tags: &tags,
+        item_tags: &item_tags,
     })?;
 
     println!("Extracted vanilla {version} data into {}", out.display());
@@ -430,76 +436,6 @@ pub(crate) fn vanilla_identifier_order(a: &str, b: &str) -> Ordering {
     let (ns_a, path_a) = a.split_once(':').unwrap_or(("minecraft", a));
     let (ns_b, path_b) = b.split_once(':').unwrap_or(("minecraft", b));
     path_a.cmp(path_b).then_with(|| ns_a.cmp(ns_b))
-}
-
-/// Resolves every tag file under `tags/` into flat, ordered, de-duplicated entry lists.
-fn resolve_all_tags(
-    tags_dir: &Path,
-    registries: &BTreeMap<String, BTreeSet<String>>,
-) -> Result<BTreeMap<String, BTreeMap<String, Vec<String>>>> {
-    let mut out = BTreeMap::new();
-    for (registry, entries) in registries {
-        let path = registry.strip_prefix("minecraft:").unwrap_or(registry);
-        let dir = tags_dir.join(path);
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut files = Vec::new();
-        collect_json_files(&dir, &dir, &mut files)?;
-        let raw: BTreeMap<String, Value> = files
-            .into_iter()
-            .map(|(id, file)| Ok((id, read_json(&file)?)))
-            .collect::<Result<_>>()?;
-
-        let mut resolved = BTreeMap::new();
-        for tag in raw.keys() {
-            let mut stack = Vec::new();
-            let values = resolve_tag(tag, &raw, entries, &mut stack)
-                .with_context(|| format!("resolving tag #{tag} of {registry}"))?;
-            resolved.insert(tag.clone(), values.into_iter().collect());
-        }
-        out.insert(registry.clone(), resolved);
-    }
-    Ok(out)
-}
-
-fn resolve_tag(
-    tag: &str,
-    raw: &BTreeMap<String, Value>,
-    entries: &BTreeSet<String>,
-    stack: &mut Vec<String>,
-) -> Result<IndexSet<String>> {
-    ensure!(!stack.iter().any(|t| t == tag), "tag cycle through #{tag}");
-    stack.push(tag.to_owned());
-    let file = raw
-        .get(tag)
-        .with_context(|| format!("unknown tag #{tag}"))?;
-    let mut out = IndexSet::new();
-    for value in file["values"].as_array().context("tag values")? {
-        let (id, required) = match value {
-            Value::String(id) => (id.as_str(), true),
-            Value::Object(obj) => (
-                obj.get("id")
-                    .and_then(Value::as_str)
-                    .context("tag entry id")?,
-                obj.get("required").and_then(Value::as_bool).unwrap_or(true),
-            ),
-            _ => bail!("malformed tag entry {value}"),
-        };
-        if let Some(reference) = id.strip_prefix('#') {
-            if raw.contains_key(reference) {
-                out.extend(resolve_tag(reference, raw, entries, stack)?);
-            } else {
-                ensure!(!required, "missing required tag #{reference}");
-            }
-        } else if entries.contains(id) {
-            out.insert(id.to_owned());
-        } else {
-            ensure!(!required, "missing required entry {id}");
-        }
-    }
-    stack.pop();
-    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------

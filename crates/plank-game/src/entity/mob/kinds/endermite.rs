@@ -76,38 +76,26 @@ pub const fn xp_reward(species: &Species) -> Option<i32> {
 /// `Endermite.registerGoals` (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
-    let float = FloatGoal::new(&mut ai.navigation);
-    let goals = &mut ai.goals;
-    goals.add(1, GoalKind::Float(float));
-    goals.add(1, GoalKind::Silverfish(SilverfishGoal::ClimbOnPowderSnow));
-    goals.add(
-        2,
-        GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false)),
-    );
-    goals.add(
-        3,
-        GoalKind::RandomStroll(RandomStrollGoal::water_avoiding(1.0)),
-    );
-    goals.add(
-        7,
-        GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Player, 8.0)),
-    );
-    goals.add(
-        8,
-        GoalKind::RandomLookAround(RandomLookAroundGoal::default()),
-    );
-    let targets = &mut ai.targets;
-    targets.add(
-        1,
-        GoalKind::HurtByTarget(HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new())),
-    );
-    targets.add(
-        2,
-        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
-            EntityClass::Player,
-            true,
-        )),
-    );
+    // Every goal is built first; then they join the selector in
+    // priority order.
+    let swim_goal = FloatGoal::new(&mut ai.navigation);
+    let climb_goal = GoalKind::Silverfish(SilverfishGoal::ClimbOnPowderSnow);
+    let melee_goal = GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false));
+    let stroll_goal = GoalKind::RandomStroll(RandomStrollGoal::water_avoiding(1.0));
+    let watch_goal = GoalKind::LookAtPlayer(LookAtPlayerGoal::new(EntityClass::Player, 8.0));
+    let idle_goal = GoalKind::RandomLookAround(RandomLookAroundGoal::default());
+    let retaliation = HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new());
+    let player_hunt = NearestAttackableTargetGoal::simple(EntityClass::Player, true);
+    let behaviour = &mut ai.goals;
+    behaviour.add(1, GoalKind::Float(swim_goal));
+    behaviour.add(1, climb_goal);
+    behaviour.add(2, melee_goal);
+    behaviour.add(3, stroll_goal);
+    behaviour.add(7, watch_goal);
+    behaviour.add(8, idle_goal);
+    let hunting = &mut ai.targets;
+    hunting.add(1, GoalKind::HurtByTarget(retaliation));
+    hunting.add(2, GoalKind::NearestAttackableTarget(player_hunt));
 }
 
 /// The constructor's species draws from `E` after the goals.

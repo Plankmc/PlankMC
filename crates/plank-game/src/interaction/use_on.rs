@@ -155,10 +155,12 @@ pub enum UseReply {
         anchor: bool,
     },
     /// A message to the user: `displayClientMessage` above the hotbar when `overlay`, else in
-    /// the chat (the bed's refusals, M10 D32).
+    /// the chat (the bed's refusals, M10 D32; the debug stick's property messages).
     Message {
         /// The translation key.
         key: &'static str,
+        /// The translation arguments, in order.
+        args: Vec<String>,
         /// Above the hotbar.
         overlay: bool,
     },
@@ -267,6 +269,21 @@ pub fn use_item_on(
     other_hand: &ItemStack,
     hit: Hit,
 ) -> UseOutcome {
+    use_item_on_with(world, context, hand, stack, other_hand, hit, false).0
+}
+
+/// [`use_item_on`] with `on_cooldown`: the held stack is cooling down, so `ItemStack.useOn`
+/// is skipped (the block's own use still runs), as `ServerPlayerGameMode.useItemOn` does.
+/// Returns the outcome and whether the item's `useOn` ran.
+pub fn use_item_on_with(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    other_hand: &ItemStack,
+    hit: Hit,
+    on_cooldown: bool,
+) -> (UseOutcome, bool) {
     let placer = context.placer;
     let pos = hit.pos;
     let state = world.state(pos);
@@ -276,19 +293,25 @@ pub fn use_item_on(
             // Paper: a spectator's click on a block without a menu is an interaction
             // cancelled for the block: the held slot is resent and the click counts as a
             // (predicted) success.
-            return UseOutcome {
-                result: InteractionResult::Success(SwingSource::Client),
-                replies: vec![UseReply::ResyncHeldSlot {
-                    hand,
-                    all: client_predicts_interaction(placer, state, stack),
-                }],
-            };
+            return (
+                UseOutcome {
+                    result: InteractionResult::Success(SwingSource::Client),
+                    replies: vec![UseReply::ResyncHeldSlot {
+                        hand,
+                        all: client_predicts_interaction(placer, state, stack),
+                    }],
+                },
+                false,
+            );
         }
-        return UseOutcome::of(if result.is_some_and(InteractionResult::consumes_action) {
-            InteractionResult::Consume
-        } else {
-            InteractionResult::Pass
-        });
+        return (
+            UseOutcome::of(if result.is_some_and(InteractionResult::consumes_action) {
+                InteractionResult::Consume
+            } else {
+                InteractionResult::Pass
+            }),
+            false,
+        );
     }
     let something_in_hands = !stack.is_empty() || !other_hand.is_empty();
     let original = stack.clone();
@@ -301,17 +324,17 @@ pub fn use_item_on(
                 .context()
                 .award
                 .item_used_on_block(placer.entity_id, pos, state, &original);
-            return outcome;
+            return (outcome, false);
         }
         if result == InteractionResult::TryWithEmptyHand && hand == Hand::Main {
             let outcome = block_use_without_item(world, context, state, hit);
             if outcome.result.consumes_action() {
-                return outcome;
+                return (outcome, false);
             }
         }
     }
-    if stack.is_empty() {
-        return UseOutcome::of(InteractionResult::Pass);
+    if stack.is_empty() || on_cooldown {
+        return (UseOutcome::of(InteractionResult::Pass), false);
     }
     let before = stack.clone();
     let used = item_use_on(world, context, hand, stack, other_hand, hit);
@@ -334,7 +357,7 @@ pub fn use_item_on(
             1,
         );
     }
-    used
+    (used, true)
 }
 
 /// `ItemStack.useOn` with Paper's capture: the adventure-mode `can_place_on` check, then the
@@ -360,6 +383,10 @@ fn item_use_on(
     if super::lead::is_lead(stack)
         && let Some(outcome) = super::lead::use_on(world, placer, hit.pos)
     {
+        return outcome;
+    }
+    // `CompassItem.useOn`: a compass clicked on a lodestone locks onto it.
+    if let Some(outcome) = super::compass::use_on(world, context, stack, hit) {
         return outcome;
     }
     let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
@@ -390,12 +417,48 @@ fn m9b_item_use_on(
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
+    // `DebugStickItem.useOn`: a right-click selects the block's next property (the
+    // previous one when sneaking). Without game-master rights it fails.
+    if stack.item().name() == "minecraft:debug_stick" {
+        let placer = context.placer;
+        let state = world.state(hit.pos);
+        let done = super::debug_stick::handle_interaction(
+            world,
+            stack,
+            super::debug_stick::Click {
+                pos: hit.pos,
+                state,
+                cycle: true,
+                backward: placer.secondary_use,
+            },
+            super::rules::can_use_game_master_blocks(placer.mode, placer.op_level),
+        );
+        return Some(UseOutcome {
+            result: if done.handled {
+                // `InteractionResult.SUCCESS` is client-predicted.
+                InteractionResult::Success(SwingSource::Client)
+            } else {
+                InteractionResult::Fail
+            },
+            replies: match done.message {
+                Some((key, args)) => vec![UseReply::Message {
+                    key,
+                    args,
+                    overlay: true,
+                }],
+                None => Vec::new(),
+            },
+        });
+    }
     match stack.item().name() {
         "minecraft:bone_meal" => super::bone_meal::use_on(world, context, hand, stack, hit),
+        "minecraft:potion" => super::potion::use_on(world, context, hand, stack, hit),
         "minecraft:flint_and_steel" | "minecraft:fire_charge" => {
             fire::starter::use_on(world, context, hand, stack, hit)
         }
         "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
+        // `EnderEyeItem.useOn`: an eye into an empty end portal frame.
+        "minecraft:ender_eye" => super::ender_eye::use_on(world, context.placer, stack, hit),
         // `BrushItem.useOn`: always consumes; the held use starts only when the
         // view ray finds a block (the application's `start_brushing`).
         "minecraft:brush" => {
@@ -576,6 +639,16 @@ fn block_use_item_on(
     if let Some(outcome) =
         crate::blocks::beehive::use_item_on(world, context, hand, stack, state, hit)
     {
+        return outcome;
+    }
+    // Shears carve a pumpkin (`PumpkinBlock.useItemOn`).
+    if let Some(outcome) =
+        crate::blocks::pumpkin::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
+    // An empty hand puts out a lit candle (`CandleBlock.useItemOn`).
+    if let Some(outcome) = crate::blocks::candle::use_item_on(world, context, stack, state, hit) {
         return outcome;
     }
     // M11d CG: a copper golem statue's pose cycle and the axe that gives the golem back.
@@ -965,6 +1038,7 @@ impl ItemUse {
                 known_movement: plank_types::Vec3::ZERO,
                 on_ground: false,
                 fall_flying: false,
+                half_height: super::shoot::DEFAULT_HALF_HEIGHT,
             },
             luck: 0.0,
         }
@@ -1266,6 +1340,212 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The level events in the world outbox, in order: (event, pos, data, global).
+    fn level_events(world: &MemoryWorld) -> Vec<(i32, BlockPos, i32, bool)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::LevelEvent {
+                    event,
+                    pos,
+                    data,
+                    global,
+                    ..
+                } => Some((*event, *pos, *data, *global)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An end portal frame state.
+    fn frame(facing: &str, eye: bool) -> u16 {
+        sw(
+            "end_portal_frame",
+            &[
+                ("facing", facing),
+                ("eye", if eye { "true" } else { "false" }),
+            ],
+        )
+    }
+
+    /// `EnderEyeItem.useOn`: an empty frame gains the eye (state change, one eye used,
+    /// level event 1503); a filled frame passes.
+    #[test]
+    fn ender_eye_inserts_into_an_empty_frame() {
+        let mut world = MemoryWorld::new();
+        let at = p(0, -1, 0);
+        world.put(at, frame("north", false));
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("minecraft:ender_eye", 2);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(at),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(at), frame("north", true));
+        assert_eq!(stack.count(), 1);
+        assert_eq!(level_events(&world), [(1503, at, 0, false)]);
+        // A filled frame passes: no second eye is used.
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(at),
+            )
+        });
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(stack.count(), 1);
+        assert_eq!(level_events(&world).len(), 1);
+    }
+
+    /// Paper's `EntityChangeBlockEvent` cancel: the eye stays and the frame is unchanged.
+    #[test]
+    fn ender_eye_insertion_can_be_cancelled() {
+        use std::sync::Arc;
+
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+
+        let mut world = MemoryWorld::new();
+        let at = p(0, -1, 0);
+        world.put(at, frame("north", false));
+        let hooks = Arc::new(RecordingHooks::new());
+        hooks.answer(HookId::EntityChangeBlock, Answer::Cancel);
+        world.context().hooks = hooks;
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(at),
+            )
+        });
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(world.state(at), frame("north", false));
+        assert_eq!(stack.count(), 1);
+        assert!(level_events(&world).is_empty());
+    }
+
+    /// The 5×5 frame ring with its centre at (2, -1, 2): every frame filled facing the
+    /// centre but `empty`, which keeps its no-eye state.
+    fn frame_ring(world: &mut MemoryWorld, empty: BlockPos) {
+        for x in 0..=4 {
+            for z in 0..=4 {
+                let pos = p(x, -1, z);
+                let state = if (1..=3).contains(&x) && (1..=3).contains(&z) {
+                    continue;
+                } else if z == 0 && (1..=3).contains(&x) {
+                    frame("south", pos != empty)
+                } else if z == 4 && (1..=3).contains(&x) {
+                    frame("north", pos != empty)
+                } else if x == 0 && (1..=3).contains(&z) {
+                    frame("east", pos != empty)
+                } else if x == 4 && (1..=3).contains(&z) {
+                    frame("west", pos != empty)
+                } else {
+                    frame("north", false)
+                };
+                world.put(pos, state);
+            }
+        }
+    }
+
+    /// Completing the ring opens the portal: the interior (including a stone cell, which
+    /// is destroyed for its drop) becomes end portal blocks, with the fill event 1503
+    /// and the global spawn event 1038 at the centre.
+    #[test]
+    fn ender_eye_completing_the_ring_opens_the_portal() {
+        let mut world = MemoryWorld::new();
+        let clicked = p(2, -1, 0);
+        frame_ring(&mut world, clicked);
+        world.put(p(2, -1, 2), s("stone"));
+        let who = looking_down(GameMode::Survival, 2.5, 2.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(clicked),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(clicked), frame("south", true));
+        for x in 1..=3 {
+            for z in 1..=3 {
+                assert_eq!(world.state(p(x, -1, z)), s("end_portal"), "({x}, {z})");
+            }
+        }
+        // The stone cell was destroyed with its drop before becoming portal.
+        assert!(
+            world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    WorldEvent::DropResources { pos, .. } if *pos == p(2, -1, 2)
+                ))
+        );
+        let events = level_events(&world);
+        assert!(events.contains(&(1503, clicked, 0, false)), "{events:?}");
+        assert!(events.contains(&(1038, p(2, -1, 2), 0, true)), "{events:?}");
+    }
+
+    /// A ring missing another eye stays closed: the clicked frame fills, the interior is
+    /// untouched and no spawn event fires.
+    #[test]
+    fn ender_eye_in_an_incomplete_ring_opens_nothing() {
+        let mut world = MemoryWorld::new();
+        let clicked = p(2, -1, 0);
+        frame_ring(&mut world, p(2, -1, 4));
+        // The clicked frame is filled in the ring above; empty it again.
+        world.put(clicked, frame("south", false));
+        let who = looking_down(GameMode::Survival, 2.5, 2.5);
+        let mut stack = item("minecraft:ender_eye", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(clicked),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(clicked), frame("south", true));
+        assert_eq!(world.state(p(1, -1, 1)), 0);
+        assert_eq!(world.state(p(2, -1, 4)), frame("north", false));
+        assert!(
+            level_events(&world)
+                .iter()
+                .all(|(event, ..)| *event != 1038),
+            "{:?}",
+            level_events(&world)
+        );
     }
 
     /// ADR 0022: `block.place` sees the captured door halves; a cancel reverts both, keeps
@@ -1705,6 +1985,143 @@ mod tests {
         assert_eq!(outcome.result, InteractionResult::Pass);
     }
 
+    /// Clicks `stack` on the top face of `pos` for `who`.
+    fn click_item(
+        world: &mut MemoryWorld,
+        who: &Placer,
+        stack: &mut ItemStack,
+        pos: BlockPos,
+    ) -> UseOutcome {
+        with_context(who, |context| {
+            use_item_on(
+                world,
+                context,
+                Hand::Main,
+                stack,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        })
+    }
+
+    /// The tracker of a compass stack.
+    fn tracker_of(stack: &ItemStack) -> plank_items::components::records::LodestoneTracker {
+        use plank_items::components::{ComponentType, ComponentValue};
+
+        match stack.get(ComponentType::LODESTONE_TRACKER) {
+            Some(ComponentValue::LodestoneTracker(tracker)) => (**tracker).clone(),
+            other => panic!("no lodestone tracker: {other:?}"),
+        }
+    }
+
+    /// `CompassItem.useOn`: a compass clicked on a lodestone binds to it in place (the
+    /// tracker component, the lock sound, the used statistic); another block binds nothing.
+    #[test]
+    fn compass_binds_to_a_lodestone() {
+        use plank_items::components::records::{GlobalPos, LodestoneTracker, Pos};
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("lodestone"));
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+
+        // One compass: the held stack itself becomes the bound compass.
+        let mut stack = item("compass", 1);
+        let outcome = click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.item().name(), "minecraft:compass");
+        assert_eq!(stack.count(), 1);
+        assert_eq!(
+            tracker_of(&stack),
+            LodestoneTracker {
+                target: Some(GlobalPos {
+                    dimension: plank_types::Identifier::parse("minecraft:overworld").unwrap(),
+                    pos: Pos { x: 0, y: 0, z: 0 },
+                }),
+                tracked: true,
+            }
+        );
+        assert!(outcome.replies.is_empty());
+        assert_eq!(
+            sounds(&world),
+            [Heard {
+                name: "minecraft:item.lodestone_compass.lock".to_owned(),
+                pos: [0.5, 0.5, 0.5],
+                volume: 1.0,
+                pitch: 1.0,
+                except: None
+            }]
+        );
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == &format!("award:{ME}:Used:minecraft:compass:1")),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|line| line.starts_with(&format!("item_used_on_block:{ME}:"))),
+            "{log:?}"
+        );
+
+        // A compass on anything else is not bound and keeps its stack.
+        let mut stack = item("compass", 1);
+        let outcome = click_item(&mut world, &who, &mut stack, p(5, 5, 5));
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert!(
+            stack
+                .get(plank_items::components::ComponentType::LODESTONE_TRACKER)
+                .is_none()
+        );
+    }
+
+    /// The binding of a stack (one is used, a bound compass goes to the inventory) and of a
+    /// creative player (the stack stays), with the level's dimension key written.
+    #[test]
+    fn a_compass_stack_binds_into_a_new_compass() {
+        use plank_items::components::ComponentType;
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("lodestone"));
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+
+        // A stack of two: one is used and a bound compass goes to the inventory.
+        let mut stack = item("compass", 2);
+        let outcome = click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 1);
+        assert!(stack.get(ComponentType::LODESTONE_TRACKER).is_none());
+        let [UseReply::GiveItem { stack: given, .. }] = outcome.replies.as_slice() else {
+            panic!("one bound compass to the inventory: {:?}", outcome.replies);
+        };
+        assert_eq!(given.count(), 1);
+        assert_eq!(given.item().name(), "minecraft:compass");
+        assert!(tracker_of(given).tracked);
+
+        // Creative keeps the compass and gets the bound one.
+        let who = looking_down(GameMode::Creative, 0.5, 0.5);
+        let mut stack = item("compass", 1);
+        let outcome = click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(stack.count(), 1);
+        assert!(stack.get(ComponentType::LODESTONE_TRACKER).is_none());
+        assert!(matches!(
+            outcome.replies.as_slice(),
+            [UseReply::GiveItem { .. }]
+        ));
+
+        // The level's dimension is the one written (not the dimension type's name).
+        world.context().environment.level_id = "plank:custom_level";
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("compass", 1);
+        click_item(&mut world, &who, &mut stack, p(0, 0, 0));
+        assert_eq!(
+            tracker_of(&stack).target.unwrap().dimension,
+            plank_types::Identifier::parse("plank:custom_level").unwrap()
+        );
+    }
+
     #[test]
     fn moving_piston_without_its_block_entity_is_removed() {
         let mut world = MemoryWorld::new();
@@ -1773,6 +2190,336 @@ mod tests {
             assert_eq!(posts[0].origin, block_center(gate));
             assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
         }
+    }
+
+    /// `PumpkinBlock.useItemOn`: shears carve a pumpkin into a carved pumpkin facing the
+    /// clicked side (the opposite of the player's facing from a top or bottom click),
+    /// dropping four pumpkin seeds just outside that face with the carve sound, wearing
+    /// the shears by one, posting `shear` and counting the shears used.
+    #[test]
+    fn shears_carve_a_pumpkin() {
+        let awards = crate::award::RecordingAwards::default();
+        let mut world = MemoryWorld::new();
+        world.context().award = Box::new(awards.clone());
+        let pos = p(0, 0, 0);
+        world.put(pos, s("pumpkin"));
+        world.listen(pos, 16);
+        let mut stack = item("minecraft:shears", 1);
+        // Yaw 0 faces south: from the top face the carved pumpkin faces north.
+        let who = Placer {
+            yaw: 0.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(
+            world.state(pos),
+            sw("carved_pumpkin", &[("facing", "north")])
+        );
+        assert_eq!(stack.damage(), 1);
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(
+            (heard[0].name.as_str(), heard[0].volume, heard[0].pitch),
+            ("minecraft:block.pumpkin.carve", 1.0, 1.0)
+        );
+        let drops: Vec<_> = world
+            .context()
+            .events
+            .drain()
+            .filter_map(|event| match event {
+                WorldEvent::SpawnItem {
+                    stack,
+                    pos,
+                    motion,
+                    pickup_delay,
+                    ..
+                } => Some((stack, pos, motion, pickup_delay)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].0, item("minecraft:pumpkin_seeds", 4));
+        let at = drops[0].1;
+        assert!(
+            (at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] + 0.15).abs() < 1e-9,
+            "{at:?}"
+        );
+        assert_eq!(drops[0].3, 10);
+        let motion = drops[0].2.expect("a thrown item");
+        assert_eq!(motion[1], 0.05);
+        assert!((0.0..0.02).contains(&motion[0]), "{motion:?}");
+        assert!((-0.05..-0.03).contains(&motion[2]), "{motion:?}");
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::SHEAR);
+        assert_eq!(posts[0].origin, block_center(pos));
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == "award:7:Used:minecraft:shears:1"),
+            "{log:?}"
+        );
+    }
+
+    /// Shears on a pumpkin's side face make the carved pumpkin face that way, and the
+    /// seeds leave that face.
+    #[test]
+    fn shears_carve_a_pumpkin_from_a_side() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(pos, s("pumpkin"));
+        let mut stack = item("minecraft:shears", 1);
+        let who = Placer {
+            yaw: 0.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let hit = Hit {
+            pos,
+            face: Direction::East,
+            location: Vec3::new(1.0, 0.5, 0.5),
+            inside: false,
+        };
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                hit,
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(
+            world.state(pos),
+            sw("carved_pumpkin", &[("facing", "east")])
+        );
+        assert_eq!(stack.damage(), 1);
+        let seed_at = world
+            .context()
+            .events
+            .drain()
+            .find_map(|event| match event {
+                WorldEvent::SpawnItem { pos, .. } => Some(pos),
+                _ => None,
+            });
+        let at = seed_at.expect("seeds from the east face");
+        assert!(
+            (at[0] - 1.15).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] - 0.5).abs() < 1e-9,
+            "{at:?}"
+        );
+    }
+
+    /// `CandleBlock.useItemOn`: an empty hand puts out a lit candle (flags 11, the
+    /// extinguish sound, a `block_change` game event from the player); a player who may
+    /// not build leaves it lit.
+    #[test]
+    fn an_empty_hand_puts_out_a_lit_candle() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(pos, sw("candle", &[("lit", "true")]));
+        world.listen(pos, 16);
+        let mut empty = ItemStack::EMPTY;
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut empty,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert!(!get_bool(world.state(pos), "lit"));
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].name, "minecraft:block.candle.extinguish");
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        // An adventure player may not build: the candle stays lit.
+        world.put(pos, sw("candle", &[("lit", "true")]));
+        let mut lit = ItemStack::EMPTY;
+        let who = looking_down(GameMode::Adventure, 0.5, 0.5);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut lit,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert!(!outcome.result.consumes_action(), "{outcome:?}");
+        assert!(get_bool(world.state(pos), "lit"));
+    }
+
+    #[test]
+    fn a_water_bottle_turns_mud_blocks_into_mud() {
+        use plank_data::{GameVersion, game_data};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                water_bottle_turns_dirt_into_mud();
+                water_bottle_creative_swap();
+            });
+        }
+        water_bottle_bottom_face_does_nothing();
+    }
+
+    fn water_bottle_turns_dirt_into_mud() {
+        use crate::interaction::bottle::water_bottle;
+        use crate::world::events::Particle;
+        use crate::world::game_event::GameEventContext;
+
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("dirt"));
+        // A listener so the posted game event is recorded.
+        world.listen(p(0, 0, 0), 16);
+        let mut stack = water_bottle();
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, 0, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(0, 0, 0)), s("mud"));
+        assert_eq!(
+            (stack.item().name(), stack.count()),
+            ("minecraft:glass_bottle", 1)
+        );
+        assert!(outcome.replies.is_empty());
+        // The splash, then the empty bottle, both at the block for everyone.
+        let heard = sounds(&world);
+        assert_eq!(
+            heard,
+            [
+                Heard {
+                    name: "minecraft:entity.generic.splash".to_owned(),
+                    pos: [0.5, 0.5, 0.5],
+                    volume: 1.0,
+                    pitch: 1.0,
+                    except: None,
+                },
+                Heard {
+                    name: "minecraft:item.bottle.empty".to_owned(),
+                    pos: [0.5, 0.5, 0.5],
+                    volume: 1.0,
+                    pitch: 1.0,
+                    except: None,
+                },
+            ]
+        );
+        let splash =
+            plank_items::registry::id_of("minecraft:particle_type", "minecraft:splash").unwrap();
+        let particles: Vec<_> = world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::Particles {
+                    particle,
+                    pos,
+                    dist,
+                    max_speed,
+                    count,
+                    ..
+                } => Some((*particle, *pos, *dist, *max_speed, *count)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(particles.len(), 5);
+        for (particle, pos, dist, max_speed, count) in particles {
+            assert_eq!(particle, Particle::Simple(splash));
+            assert_eq!((dist, max_speed, count), ([0.0; 3], [1.0; 3], 1));
+            assert_eq!(pos[1], 1.0);
+            assert!((0.0..1.0).contains(&pos[0]) && (0.0..1.0).contains(&pos[2]));
+        }
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::FLUID_PLACE);
+        assert_eq!(posts[0].origin, block_center(p(0, 0, 0)));
+        assert_eq!(posts[0].context, GameEventContext::default());
+    }
+
+    /// Creative keeps the bottle; 26.3's `createFilledResult` hands it a glass bottle unless
+    /// already held, 26.4's use remainder does nothing for it.
+    fn water_bottle_creative_swap() {
+        use crate::interaction::bottle::water_bottle;
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("dirt"));
+        let mut stack = water_bottle();
+        let outcome = with_context(&looking_down(GameMode::Creative, 0.5, 0.5), |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, 0, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(0, 0, 0)), s("mud"));
+        assert_eq!(stack, water_bottle());
+        let expected = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            Vec::new()
+        } else {
+            vec![UseReply::GiveItem {
+                stack: item("minecraft:glass_bottle", 1),
+                unless_present: true,
+            }]
+        };
+        assert_eq!(outcome.replies, expected);
+    }
+
+    /// The bottom face does nothing.
+    fn water_bottle_bottom_face_does_nothing() {
+        use crate::interaction::bottle::water_bottle;
+
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("dirt"));
+        let mut stack = water_bottle();
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                Hit {
+                    face: Direction::Down,
+                    ..top(p(0, 0, 0))
+                },
+            )
+        });
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(world.state(p(0, 0, 0)), s("dirt"));
+        assert_eq!(stack, water_bottle());
+        assert!(sounds(&world).is_empty());
     }
 
     #[test]

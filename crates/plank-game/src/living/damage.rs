@@ -417,7 +417,8 @@ pub fn hurt(
     let game_time = ctx.world().game_time();
     // `resolveMobResponsibleForDamage`: a living causing entity (not `#no_anger`, nor a
     // wind charge against a wind-charge-immune type) is remembered even when the hit was
-    // blocked, before the success check below.
+    // blocked, before the success check below. The same memory is the mob kill credit
+    // (`getKillCredit`'s fallback).
     let wind_immune = source.kind == "minecraft:wind_charge"
         && entity_type_tagged(ctx.entity_type(), "minecraft:no_anger_from_wind_charge");
     if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
@@ -426,6 +427,7 @@ pub fn hurt(
         && !wind_immune
     {
         state.last_hurt_by_mob = Some((cause, game_time));
+        state.mob_credit = Some((cause, game_time));
     }
     // Kill credit: a player cause is remembered for 100 ticks.
     if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
@@ -473,7 +475,7 @@ pub fn hurt(
         }
     } else if full {
         play_hurt_sound(ctx, kind);
-        // 26.4 `playSecondaryHurtSound` returns early for a silent entity; 26.3 plays.
+        // 26.4 `playSecondaryHurtSound` returns early for a silent entity; 26.3 plays it.
         let silent_skip =
             plank_data::game_data::current() == plank_data::GameVersion::V26_4 && ctx.is_silent();
         if !silent_skip && let Some(sound) = secondary_hurt_sound(source) {
@@ -1649,6 +1651,7 @@ fn hurt_equipment(
             continue;
         }
         let mut stack = stack.clone();
+        let before = stack.clone();
         let random = &mut ctx.world().context().random;
         let outcome = hurt_and_break(&mut stack, points, infinite, random);
         if outcome == Durability::Unchanged {
@@ -1658,6 +1661,17 @@ fn hurt_equipment(
         if outcome == Durability::Broke {
             ctx.events()
                 .push(LivingEvent::EntityEvent(break_event(*slot)));
+            // `ServerPlayer.onEquippedItemBroken` after the entity event: the broken item's
+            // statistic (the armour paths had only the event).
+            if ctx.is_player() {
+                let player = ctx.entity_id();
+                ctx.world().context().award.award(
+                    player,
+                    crate::stat::StatKind::Broken,
+                    before.item().name(),
+                    1,
+                );
+            }
         }
     }
 }
@@ -1713,9 +1727,15 @@ fn record_damage(
     entry.fall_location = fall_location(state, ctx);
     entry.causing = entities.causing.as_ref().map(named);
     entry.direct = entities.direct.as_ref().map(named);
+    // `getKillCredit`: the player memory first, then the mob memory.
     entry.kill_credit = state
         .kill_credit_at(game_time)
         .and_then(|id| ctx.source_entity(EntityRef::Player(id)))
+        .or_else(|| {
+            state
+                .mob_credit_at(game_time)
+                .and_then(|entity| ctx.source_entity(entity))
+        })
         .map(|killer| killer.name);
     state.combat.record(entry, game_time);
     let living_cause = entities.causing.as_ref().is_some_and(|c| c.living);
@@ -1927,6 +1947,10 @@ mod tests {
     const STAND: i32 = 3;
 
     /// A living entity in a [`MemoryWorld`] with settable equipment, abilities and motion.
+    #[allow(
+        clippy::struct_excessive_bools,
+        reason = "the context mirrors independent entity flags"
+    )]
     struct TestCtx {
         world: MemoryWorld,
         events: LivingEvents,
@@ -1939,6 +1963,7 @@ mod tests {
         motion: Vec3,
         sources: Vec<(EntityRef, SourceEntity)>,
         scoreboard_name: Option<&'static str>,
+        silent: bool,
     }
 
     impl TestCtx {
@@ -1956,6 +1981,7 @@ mod tests {
                 position: Vec3::new(0.5, 64.0, 0.5),
                 motion: Vec3::new(0.0, -0.0784, 0.0),
                 scoreboard_name: None,
+                silent: false,
                 sources: vec![
                     (
                         EntityRef::Player(ATTACKER),
@@ -2019,6 +2045,9 @@ mod tests {
         }
         fn is_player(&self) -> bool {
             self.player
+        }
+        fn is_silent(&self) -> bool {
+            self.silent
         }
         fn position(&self) -> Vec3 {
             self.position
@@ -2741,6 +2770,32 @@ mod tests {
         assert_eq!((state.absorption, state.health), (0.0, 12.0));
     }
 
+    /// `DamageSource.getLocalizedDeathMessage` names `getKillCredit`, whose mob half
+    /// (`lastHurtByMob`) is a recent ordinary mob, not only a player.
+    #[test]
+    fn a_recent_mob_attacker_names_the_death_message() {
+        let mut ctx = TestCtx::new();
+        ctx.sources
+            .push((EntityRef::Stored(9), source_entity("Zombie", true, false)));
+        let mut state = LivingState::new_player();
+        hurt(
+            &mut state,
+            &mut ctx,
+            &by("minecraft:mob_attack", EntityRef::Stored(9)),
+            4.0,
+        );
+        state.damage_cooldown = 0;
+        // The fatal hit has no entity of its own (a cactus).
+        hurt(
+            &mut state,
+            &mut ctx,
+            &DamageSource::of("minecraft:cactus"),
+            4.0,
+        );
+        let last = state.combat.entries.last().expect("the cactus entry");
+        assert_eq!(last.kill_credit, Some(TextComponent::text("Zombie")));
+    }
+
     /// D23: the food exhaustion of a hurt comes from the damage type.
     #[test]
     fn exhaustion_by_type() {
@@ -2841,6 +2896,29 @@ mod tests {
         );
         let lateral = ctx.motion.x.hypot(ctx.motion.z);
         assert!((lateral - 0.4).abs() < 1e-9, "{:?}", ctx.motion);
+    }
+
+    /// 26.4 `playSecondaryHurtSound` returns early for a silent entity; 26.3 plays it.
+    #[test]
+    fn thorns_secondary_sound_skips_a_silent_hurt_on_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        for (version, heard) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+            game_data::with_version(version, || {
+                let mut ctx = TestCtx::new();
+                ctx.silent = true;
+                let (_, _, events) = fresh(&mut ctx, &DamageSource::of("minecraft:thorns"), 1.0);
+                let thorns = sound("minecraft:enchant.thorns.hit");
+                assert_eq!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        LivingEvent::LevelSound { sound, .. } if *sound == thorns
+                    )),
+                    heard,
+                    "{version:?}"
+                );
+            });
+        }
     }
 
     /// A source more than 200 blocks away on an axis does not push straight away from it:

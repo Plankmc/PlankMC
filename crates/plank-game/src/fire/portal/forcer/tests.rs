@@ -169,7 +169,8 @@ fn closest_portal_then_lowest() {
             &crate::world::WorldBorder::new(),
             candidates,
             approximate,
-            128
+            128,
+            None
         ),
         Some(BlockPos::new(0, 61, 0))
     );
@@ -178,9 +179,76 @@ fn closest_portal_then_lowest() {
             &crate::world::WorldBorder::new(),
             [BlockPos::new(20, 64, 0)],
             approximate,
-            16
+            16,
+            None
         ),
         None
+    );
+}
+
+/// Paper's ceiling filter on the search (`PortalForcer.findClosestPortalPosition`): in
+/// the nether with `nether-ceiling-void-damage-height` set, a portal at or above the
+/// height is never an exit, however close.
+#[test]
+fn closest_portal_skips_the_ceiling() {
+    let approximate = BlockPos::new(0, 130, 0);
+    let candidates = [BlockPos::new(0, 130, 0), BlockPos::new(0, 64, 0)];
+    assert_eq!(
+        find_closest_portal(
+            &crate::world::WorldBorder::new(),
+            candidates,
+            approximate,
+            128,
+            None
+        ),
+        Some(BlockPos::new(0, 130, 0))
+    );
+    assert_eq!(
+        find_closest_portal(
+            &crate::world::WorldBorder::new(),
+            candidates,
+            approximate,
+            128,
+            Some(128)
+        ),
+        Some(BlockPos::new(0, 64, 0))
+    );
+}
+
+/// Paper's ceiling cap on creation (`PortalForcer.createPortal`): the placeable height
+/// stops one below the ceiling height, so a floor above it cannot host the frame and the
+/// fallback stands clamped under the cap.
+#[test]
+fn create_portal_stays_below_the_ceiling() {
+    let mut world = MemoryWorld::new();
+    world.context().environment.dimension = "minecraft:the_nether";
+    world
+        .context()
+        .environment
+        .nether_ceiling_void_damage_height = Some(100);
+    let stone = block("minecraft:stone");
+    for x in -10..10 {
+        for z in -10..10 {
+            for y in 100..=101 {
+                world.write_state(BlockPos::new(x, y, z), stone);
+            }
+        }
+    }
+    let origin = BlockPos::new(3, 120, 4);
+    let rectangle = create_portal(
+        &mut world,
+        origin,
+        Axis::X,
+        CREATE_RADIUS,
+        384,
+        &mut all_loaded(),
+    )
+    .unwrap();
+    assert_eq!(rectangle.min_corner, BlockPos::new(2, 90, 4));
+    assert_eq!(
+        world.state(BlockPos::new(3, 102, 4)),
+        0,
+        "nothing built above the cap"
     );
 }
 
@@ -226,6 +294,61 @@ fn relative_exit() {
         &CollisionContext::empty(),
     );
     assert_eq!(turned.yaw, 90.0);
+}
+
+/// The relative position: half the entity width is the start offset along the axis, the
+/// free span divides and clamps to 0..1, a span with no free width sits halfway and one
+/// with no free height at the bottom, and the forward part is measured from the middle
+/// of the corner cell on the other horizontal axis.
+#[test]
+fn relative_position_clamps_and_falls_back() {
+    let portal = FoundRectangle {
+        min_corner: BlockPos::new(10, 64, 20),
+        axis1_size: 4,
+        axis2_size: 4,
+    };
+    let inside = relative_position(portal, Axis::X, Vec3::new(12.0, 65.0, 21.5), 1.0, 2.0);
+    assert_eq!(inside, Vec3::new(0.5, 0.5, 1.0));
+    let clamped = relative_position(portal, Axis::X, Vec3::new(20.0, 60.0, 20.5), 1.0, 2.0);
+    assert_eq!(clamped, Vec3::new(1.0, 0.0, 0.0));
+    let no_free = relative_position(portal, Axis::X, Vec3::new(12.0, 65.0, 20.5), 4.0, 4.0);
+    assert_eq!(no_free, Vec3::new(0.5, 0.0, 0.0));
+    let along_z = relative_position(portal, Axis::Z, Vec3::new(11.5, 65.0, 22.0), 1.0, 2.0);
+    assert_eq!(along_z, Vec3::new(0.5, 0.5, 1.0));
+}
+
+/// The frame test scans width by height up to the first failure, recording each visited
+/// cell's chunk: below the frame the block must be solid, at and above it replaceable.
+#[test]
+fn frame_hosting_scans_to_the_first_failure() {
+    let origin = BlockPos::new(0, 64, 0);
+    let mut world = MemoryWorld::new();
+    let mut loaded = HashSet::new();
+    assert!(!can_host_frame(
+        &world,
+        origin,
+        ((1, 0), (0, 1)),
+        0,
+        &mut loaded
+    ));
+    assert_eq!(loaded, HashSet::from([ChunkPos::new(-1, 0)]));
+
+    let stone = block("minecraft:stone");
+    for width in -1..3 {
+        world.write_state(BlockPos::new(width, 63, 0), stone);
+    }
+    let mut loaded = HashSet::new();
+    assert!(can_host_frame(
+        &world,
+        origin,
+        ((1, 0), (0, 1)),
+        0,
+        &mut loaded
+    ));
+    assert_eq!(
+        loaded,
+        HashSet::from([ChunkPos::new(-1, 0), ChunkPos::new(0, 0)])
+    );
 }
 
 #[test]

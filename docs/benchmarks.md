@@ -5322,7 +5322,6 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
-
 ## 2026-12-19 - End biome fill: the islands erosion sampled once per chunk
 
 Base `714231981`; two steps: sample the End router's `erosion` once per biome fill
@@ -5465,3 +5464,386 @@ prefetch's seed, biome source or set table does not match the installing generat
 the 26.4 ring pins moved when the scoped searches started reading the caller's
 version instead of the process default (26.3 pins unchanged, spawn/structure goldens
 unchanged).
+
+## 2026-12-20 - Fresh start: structure templates read once and converted in parallel
+
+Base `714231981`, candidate `ca2633ecb`: at startup the jigsaw pool discovery previously read
+and decoded every template once to find its pools, and the main loop then read each template
+again to convert it, all on the main thread (~1.23 s). The discovery scan now converts each
+template it reads (collecting its pools from the same decoded form), the remaining feature and
+legacy templates are converted afterwards, and the decoding/conversion runs on scoped threads
+sized to the available processors with output ordered by id, so the converted table, the cache
+file names and every cache byte are unchanged (the pinned table and cache hashes of both
+versions are covered by a test). Measured on a 6-vCPU cloud VM with the fresh-world kit (seed
+1234567890, jar pre-seeded, template table cold; arms BASE, BASE2 duplicate, S; three blocks
+with rotated order; server pinned to 2 or 4 CPUs). Paired S/BASE ratios (median [min-max]):
+
+| cell | wall exec->Done | band wall | CPU to Done | band CPU | template phase (BASE -> S) |
+|---|---:|---:|---:|---:|---:|
+| 26.4, 2 CPU | 0.866 [0.859-0.872] | 0.6 % | 0.931 [0.925-0.942] | 0.8 % | 1.227 s -> 0.745 s |
+| 26.4, 4 CPU | 0.758 [0.654-0.769] | 14.4 % | 0.899 [0.899-0.904] | 1.0 % | 1.230 s -> 0.566 s |
+| 26.3, 2 CPU | 0.848 [0.766-0.866] | 11.2 % | 0.922 [0.907-0.943] | 3.0 % | 1.246 s -> 0.742 s |
+| 26.3, 4 CPU | 0.760 [0.754-0.766] | 2.1 % | 0.892 [0.882-0.907] | 1.7 % | 1.247 s -> 0.565 s |
+
+(The wide wall bands at 4 CPUs in 26.4 and 2 CPUs in 26.3 each carry one slow duplicate-arm
+run; the template phase itself agrees within ~1 % between the duplicate bases.) With the
+template cache warm, wall and CPU to Done are unchanged (paired SW/BASEW wall 0.997-1.061 over
+the cells, the 26.3 2-CPU median carrying two runs whose spawn segment stalled outside the
+unchanged template path; the warm template phase itself is identical). Spawn point
+(0.5, 71.0, 0.5) and the no-join disk state (0 chunk entries at Done and after a stop without a
+join) are identical in every arm, version and block, and every cache file's SHA-256 is
+identical between arms (templates files `fb182416...` for 26.3, `52496db7...` for 26.4).
+
+Peak RSS to Done (medians): lower at 2 CPUs (26.4: 87,288 vs 91,280 KiB; 26.3: 86,100 vs
+89,932), higher at 4 CPUs (26.4: 98,496 vs 91,284 KiB, +7.9 %; 26.3: 97,956 vs 90,656, +8.1 %;
+about +7.2 MiB of parallel conversion working set). In a longer session at 26.4/4 CPUs (fresh
+start, idle windows, restart, then 10 bots holding 120 s; three blocks) the session peak VmHWM
+is below the base (paired S/BASE 0.992 [0.966-0.996], band 0.7 %; medians 254,272 vs 260,408
+KiB) and the bots-window end RSS matches (0.992); the conversion transient still shows 30 s
+after Done with no player (99,240 vs 93,260 KiB, +7.0 %) without raising the session peak.
+
+## 2026-12-20 - Surface program loop: prepared conditions and slice walk (rejected)
+
+Base `714231981`; arms BASE (base), BASE2 (base again, the noise band) and S on a
+6-vCPU cloud VM, seed 1234567, server pinned to 4 CPUs, three rotated blocks. Cells:
+26.4 bulk r32 w1/w4, cold view r32, 26.3 bulk r32 w1, and a 26.4 nether bulk r16 w1
+cell driven by a measurement-only pregen change that uses the nether level's own
+generator. Primary metric: server user+sys CPU per unique chunk. Four forms of the
+surface walk were measured and none was kept. (A) Conditions prepared once per
+column in compact form (decided results for the column-fixed kinds, folded limits
+and thresholds for the rest), evaluated lazily: inlined it cost +7 % in bulk w1 and
++21 % in the nether cell (one full block, all five cells slower: bulk w1 1.072, w4
+1.038, view 1.070, 26.3 bulk 1.049); kept out of line it still cost +3.2 % in bulk w1
+and +4 to +6 % in the nether cell in single-block smokes. A whole residual program
+built per column (decided branches eliminated) cost +8.6 % in bulk w1 and +4.8 % in
+the nether cell in a smoke, because building it prepares every condition in every
+column, including branches this column's blocks never reach. (B) Walking the
+remaining ops slice instead of a bounds-checked index fetch was neutral to within
+noise in the 26.4 cells and 0.9 % slower in 26.3 bulk, beyond its band, over the
+full three blocks:
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE (slice walk) |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.99 | 1.003 [1.003-1.004], band 0.4 % | 0.997 [0.996-1.000] |
+| bulk r32 w4 (26.4) | 19.72 | 0.996 [0.992-1.000], band 0.8 % | 0.995 [0.991-1.001] |
+| view r32 default (26.4) | 17.04 | 1.000 [0.999-1.000], band 0.1 % | 1.002 [0.999-1.009] |
+| nether bulk r16 w1 (26.4) | 7.03 | 1.001 [0.994-1.007], band 0.7 % | 1.004 [0.997-1.012] |
+| bulk r32 w1 (26.3) | 14.15 | 1.000 [1.000-1.004], band 0.4 % | 1.009 [1.009-1.011] |
+
+Absolute medians (CPU ms/chunk): 26.4 bulk w1 BASE 13.99, S 13.95; w4 BASE 19.72,
+S 19.66; view BASE 17.04, S 17.16; nether BASE 7.03, S 7.06; 26.3 bulk w1 BASE
+14.15, S 14.27. Peak RSS stayed within band in every cell (S/BASE medians 0.998 to
+1.002). Decompressed chunk payloads were identical by position to BASE in the
+single-worker bulk cells (4,225 chunks in both versions, 1,089 in the nether) in
+every block; the four-worker bulk cell differed between duplicate base runs as
+well (11 to 84 chunks), and the view cell's payloads differ run to run even for
+the same binary (live chunk timestamps), with FULL counts identical (4,225 bulk,
+1,089 nether, 3,725 received and 4,489 FULL in view). The slice walk needs no
+bounds check by the builder invariant (every step moves forward), but in the
+release build it buys nothing measurable, so the loop is left as it was.
+
+## 2026-12-20 - Decoration window: fixed array storage instead of a hash map per decoration
+
+Base `8ba1edd5d`. Each decoration built a fresh hash map of the 25 proto chunks around
+its chunk and probed it for every block read and write a feature made. The finished-chunk
+path now carries that 5x5 in fixed array storage indexed by the offset from the decorated
+chunk, so a lookup is arithmetic; the proto chunks, the decoration order and the answers
+for a chunk outside the window are unchanged. A pinned test decorates real chunks
+(structures on, both versions, overworld and nether, seeds 0 and 1234567, plain and
+negative coordinates and a located structure start chunk) through the map path and the
+array path and compares every proto chunk of the 5x5 (chunk, ticks, spawned entities).
+Arms BASE (base), BASE2 (base again, the noise band) and S (the change); seed 1234567,
+server pinned to 4 CPUs, three blocks on separate fresh VMs of the same type rotating
+the arm order. Primary metric: server user+sys CPU per unique chunk.
+
+## 2026-12-20 - Ore placement inner loops: measured, not kept
+
+Base `8ba1edd5d`. Arms BASE (base), BASE2 (base again, the noise band) and S (the
+candidate); seed 1234567, server pinned to 4 CPUs, three blocks on separate fresh
+VMs of the same type rotating the arm order, on a 6-vCPU cloud VM. Primary metric:
+server user+sys CPU per unique chunk. The candidate combined, in order: the 26.4
+per-column range buffers reused from the ore scratch instead of allocated per
+placement; per-candidate state reads snapshotted per column (one chunk lookup per
+column, a whole single-valued section segment filled at once), the target block
+index resolved once per candidate instead of per rule leaf, squared Z offsets
+computed once per sphere, covered column spans skipped once a sphere cannot widen
+them, the first matching target reused within a column for a repeated state and
+height signature, and (only where the air-exposure chance is zero, so no draw and
+no neighbour read can observe the delay) a column's writes applied in one chunk
+lookup at the column's end. A further step replaced the f64 square root and
+floor/ceil span derivation with integer arithmetic (exact integer square root at
+a power-of-two scale, with fallbacks to the f64 form near integer boundaries and
+outside the proved ranges, pinned by a randomized comparison against the f64 form
+over the reachable centre and remainder ranges); it measured 1.4 % slower in bulk
+26.4 and was dropped first. Every configured ore feature of both versions was
+pinned against an unchanged copy of the old placement over several seeds and
+positions (including negative coordinates and chunk-border origins), comparing
+every block around the origin, the return value and the random state.
+
+CPU ms/chunk, paired ratios (median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.97 | 0.998 [0.995-1.005], band 0.5 % | 0.980 [0.980-0.981] |
+| bulk r32 w4 (26.4) | 19.59 | 0.999 [0.990-1.002], band 1.0 % | 0.988 [0.984-0.991] |
+| view r32 default (26.4) | 17.05 | 0.999 [0.998-1.001], band 0.2 % | 0.991 [0.986-1.000] |
+| bulk r32 w1 (26.3) | 14.16 | 1.000 [0.996-1.002], band 0.4 % | 0.982 [0.975-0.983] |
+| nether bulk r16 w1 (26.4) | 7.19 | 0.980 [0.933-1.005], band 6.7 % | 0.946 [0.918-0.975] |
+
+Absolute medians (CPU ms/chunk): bulk w1 BASE 13.97, S 13.68; bulk w4 BASE 19.59, S
+19.37; view BASE 17.05, S 16.88; 26.3 bulk w1 BASE 14.16, S 13.88; nether BASE 7.19, S
+6.89. The win is beyond the band in both 26.4 bulk cells (2.0 % and 1.2 %) and in 26.3
+bulk (1.8 %), in the same direction in every block; the view median (0.9 %) is beyond
+its band with one block exactly level, and the nether cell moves the same way in every
+block inside its band (one base run is an outlier there). Peak RSS ratios stay inside
+their bands (0.999-1.001), far under the 1 % allowance, and every run sent the expected
+chunk set (bulk 4,225 FULL, view 3,725 received and 4,489 FULL, nether 1,089 FULL).
+Decompressed chunk payloads in the single-worker cells are identical to the base in
+every block (both versions and the nether); the four-worker and view cells differ
+run to run for the base binary itself, at comparable counts.
+
+## 2026-12-20 - Kept: beardifier sampling skips its exact-zero terms (commits `068d6b356`, `85823c793`)
+
+Base `8ba1edd5d`. Two steps, each measured on its own first (single-cell probes,
+bulk r32 w1 in 26.4 mode, BASE/BASE2/S on one 4-CPU-pinned VM): skipping terms that
+are provably exactly +0.0 before the kernel/cone work gave S/BASE 0.985 against a
+0.3 % noise band, and preparing each (x, z) column once for the density volume
+(cumulative) gave 0.978 against 0.2 %. The kept form is both steps: the point
+sampler tests the zero ranges first (none adaptation always; beard kinds outside
+the kernel range; bury outside its cone on any single axis; encapsulate likewise
+with halved distances; junctions outside the kernel range), and the volume sampler
+prepares each column once, keeping only the pieces that can reach it, in their
+original order. The running sum starts at +0.0 and is never -0.0, so adding a
+skipped +0.0 term could not change it; kept terms keep the original operations,
+precision and order, with no reassociation or fused multiply-add. The original
+loop stays in the tests as an oracle and is compared by float bits over the
+jar-oracle cases, randomized layouts, prepared columns, and every point of the
+affected boxes of real seed-0 village, ancient city and trial chambers starts.
+
+Final A/B (3 blocks, arms rotated, BASE2 is the noise band), CPU ms/chunk medians
+over blocks, ratios paired per block:
+
+| cell | BASE | S/BASE | noise band | RSS S/BASE |
+|---|---:|---:|---:|---:|
+| bulk r32 w1 26.4 | 13.93 [13.90-14.05] | 0.980 [0.980-0.983] | 0.9 % | 1.002 |
+| bulk r32 w4 26.4 | 19.56 [19.50-19.75] | 0.975 [0.968-0.985] | 0.9 % | 1.001 |
+| view r32 26.4 | 17.01 [16.91-17.28] | 0.981 [0.981-0.982] | 0.5 % | 1.003 |
+| bulk r32 w1 26.3 | 14.21 [14.10-14.30] | 0.973 [0.973-0.983] | 0.6 % | 1.002 |
+
+Every cell beats its band in the same direction in every block (about -0.26 ms/chunk
+in bulk w1 26.4), wall follows, and peak RSS stays within 0.3 %. Decompressed chunk
+payloads by position are identical to BASE in the single-worker cells (4,225 chunks,
+both versions, every block); the four-worker cell differs between the duplicate
+base runs themselves, and live view chunks carry per-run state either way. FULL
+counts are 4,225 (bulk) and 4,489 on disk / 3,725 received (view) in every arm.
+
+## 2026-12-20 - Writer buffer: join-burst capacity released after the burst
+
+Base `8ba1edd5d`, one step in `crates/plank-net`: the per-connection writer buffer starts at
+64 KiB and doubles while a join burst of chunk packets passes the 256 KiB soft limit, ending at
+512 KiB; the clear after each flush kept that capacity for the whole session. After a flush
+that fits the initial 64 KiB the buffer now shrinks back to it, while a flush that used more
+keeps its capacity, so the burst itself never reallocates and copies the same space back.
+Bytes written, their order and the flush points are unchanged (pinned by a unit test that
+drives a 512 KiB burst through the writer and compares the whole output stream). Arms BASE
+(base), BASE2 (base again, the noise band) and S (the change); seed 1234567890, server pinned
+to 4 CPUs, three blocks on separate fresh 6-vCPU cloud VMs rotating the arm order, footprint
+cells at 0/10/50 idle bots (26.4), 50 idle bots (26.3) and explore-10 (26.4).
+
+RSS at the bots window, MiB, medians of three blocks; band = largest |BASE2/BASE - 1|:
+
+| cell | BASE | band | S/BASE |
+|---|---:|---:|---:|
+| 0 bots (existing world) | 54.9 | 2.7 % | 1.008 [0.988-1.041] |
+| 10 idle bots (26.4) | 250.1 | 1.4 % | 0.989 [0.987-0.989] |
+| 50 idle bots (26.4) | 299.9 | 9.5 % | 1.004 [0.943-1.028] |
+| 50 idle bots (26.3) | 295.0 | 4.6 % | 0.919 [0.910-0.978] |
+| explore-10 (26.4) | 366.4 | 0.5 % | 1.001 [0.998-1.005] |
+
+CPU and wall stay within their bands: join wall at 50 bots 1.000 (26.4, band 3.3 %) and 0.985
+(26.3, band 3.1 %), join CPU 0.995 and 0.999 (bands 0.8 % and 0.5 %), bots-window CPU 1.006
+(26.4, band 5.1 %) and 0.959 (26.3, band 1.4 %, better), mean MSPT 0.992 and 0.956. The 26.3
+50-bot cell is the proof: its RSS falls in every block (ratios 0.919/0.978/0.910) beyond the
+4.6 % band. The 26.4 50-bot cell stays inside its 9.5 % band - the expected saving (50 x
+512 KiB, about 25 MiB or 8.5 %) is smaller than that band - so it is reported as
+inconclusive, not as a win. Kept: no CPU or wall regression beyond a band, and the RSS saving
+is proven in the 26.3 cell.
+## 2026-12-20 - Density volume scratch buffers: rejected after confirmation
+
+Three steps on the density interpolation and noise sampling core, measured on base
+`714231981` and then confirmed on the merged head `8ba1edd5d`. Step 1: the volume
+combinators, slices, splines, interpolation corners and cache cells took a fresh
+buffer per call; a per-context pool preferring an already correctly sized buffer
+(and cache cells reusing their stored buffer) was to replace the allocations, with
+the same per-element operations in the same order. Step 2 (loop restructure: slice
+iteration, stride-based corner reads, slice scatters) regressed every cell by
+1.4-1.9 % on top of step 1 in the first measurement, beyond every band and in the
+same direction in every block, and was dropped. Step 3 (a vectorisable perlin loop
+split into constant-gradient runs) was neutral on top of step 2 and was dropped
+with it. Exactness was pinned before and after by reference-loop oracles and
+captured full-volume bit hashes for every noise setting in both versions (the
+pinning tests stay, and pass in release builds too); no golden was regenerated.
+A first version of step 1 also regressed (any pooled buffer resized per take, plus
+a stack buffer for the per-Y noise inputs: about +1-2 % in bulk and view) and was
+revised before the confirmation measurement below.
+
+First measurement (base `714231981`): seed 1234567, server pinned to 4 CPUs, three
+blocks per cell with rotated arm order, on a 6-vCPU cloud VM. Primary metric:
+server user+sys CPU per unique chunk. The revised step 1 measured S1/BASE
+0.994 [0.994-0.999] in bulk r32 w1 (band 0.5 %), 0.989 [0.987-0.995] in bulk r32
+w4 (band 1.0 %), 0.996 [0.994-1.002] in view (band 0.4 %) and 1.000 [0.991-1.013]
+in the nether cell (band 0.9 %): a marginal win in the two bulk cells only, just
+beyond their bands, no regression beyond band elsewhere, RSS at most +0.3 %.
+
+Confirmation (merged head `8ba1edd5d`, same protocol, arms BASE / BASE2 / S in
+26.4 and BASE263 / BASE2632 / S263 in 26.3): CPU ms/chunk, paired ratios
+(median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.98 | 1.001 [1.000-1.001], band 0.1 % | 1.003 [1.000-1.014] |
+| bulk r32 w4 (26.4) | 19.57 | 1.001 [1.000-1.004], band 0.4 % | 1.000 [0.999-1.004] |
+| bulk r32 w1 (26.3) | 14.19 | 0.997 [0.997-1.000], band 0.3 % | 0.997 [0.995-1.002] |
+
+The keep rule for the confirmation (beyond the band in both 26.4 cells, and 26.3
+not worse than its band) is not met: bulk w1 is a small regression and bulk w4 is
+neutral, so the scratch pool was dropped (reverted; the pinning tests stay).
+Peak RSS in the confirmation: bulk w1 BASE 400 MiB, S 401 (1.003, band 0.2 %);
+bulk w4 BASE 531, S 544 (1.024 [0.998-1.025], band 2.1 %); 26.3 BASE 373, S 374
+(1.002, band 0.5 %). Region files: 40.4 MiB in every 26.4 arm and 36.3 MiB in
+26.3.
+
+Payload identity: the sha256 of every chunk's decompressed region payload, by
+position (region tree only), is identical across all arms and blocks in the
+deterministic bulk w1 cells of both measurement rounds (combined hashes
+2d6d7d8a... in 26.4 and 39ec404b... in 26.3, 4,225 chunks in every run); in the
+first measurement the nether cell was likewise identical across arms
+(20a78829..., 1,089 chunks). In bulk w4 the payloads already differ between
+duplicate-base runs of the identical binary, so whole-chunk identity is not
+measurable there; chunk counts are identical (4,225 FULL; view, measured in the
+first round only, 3,725 received and 4,489 FULL).
+
+## 2026-12-20 - Aquifer substance: early-out hoist and candidate walk measured, not kept
+
+Base `8ba1edd5d`. Two exact within-chunk variants of the aquifer path in the
+density fill: (A) answering the skip-above and lava early-outs from the
+settings' global fluid before borrowing the aquifer grid (about 59,600 of
+68,955 gated blocks per chunk leave through those early-outs), plus ranking
+the four nearest cells in one walk instead of two passes; and (B) the hoist
+alone (the fused walk charges its extra branches to the 68 % of searches that
+never need the third/fourth cells). Arms BASE (base), BASE2 (base again, the
+noise band) and S, cells 26.4 bulk r32 w1, 26.4 bulk r32 w4, cold view r32
+and 26.3 bulk r32 w1, server pinned to 4 CPUs on a 6-vCPU cloud VM, three
+rotated blocks for B (A was dropped after one block). Primary metric: server
+user+sys CPU per chunk.
+
+| variant B (hoist only), 3 blocks | BASE ms/ch | BASE2/BASE band | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 14.00 | 0.7 % | 0.997 [0.995-1.000] |
+| bulk r32 w4 (26.4) | 19.53 | 1.5 % | 1.002 [0.992-1.005] |
+| view r32 (26.4) | 17.07 | 0.1 % | 0.999 [0.999-1.002] |
+| bulk r32 w1 (26.3) | 14.18 | 0.2 % | 1.003 [1.000-1.003] |
+
+Variant A's single block read bulk w1 1.001 (band 0.2 %), w4 1.002 (0.4 %),
+view 1.003 (0.9 %) and 26.3 bulk 1.006 (0.1 %). No variant beats its band in
+a 26.4 cell, and B is 0.3 % slower in 26.3 bulk, beyond that cell's band, so
+both are dropped and the code is the base code. Peak RSS medians stayed
+within 0.2 % of BASE in every cell. Decompressed chunk payloads in the
+single-worker bulk cells (4,225 chunks, both versions, every block) are
+identical to BASE for BASE2 and S; the four-worker and view cells are not
+run-to-run deterministic even between the two base arms.
+
+The audit behind the variant choice: a cell's fluid status is not a pure
+function of seed, settings, version and cell position in the current call
+path. No beardifier node is reachable from the six aquifer fields (barrier,
+floodedness, spread and lava are plain noises; exclusion and the preliminary
+surface level reach only erosion/continents/ridges/offset/factor/shift
+caches), but those cache nodes are served from the chunk's own sampler
+caches, whose volume-buffered values can differ from fresh point values, so
+which chunk computes a shared border cell can change its status at a
+boundary. Cross-chunk reuse of cell statuses was therefore not attempted.
+Probe counts per chunk (bulk r32 fill, seed 1234567): 68,955 gated substance
+calls, 9,355 searches, 2,952 second-pass rankings, 17,394 status calls, and
+only 40 computed cell statuses (31.7 outside the chunk footprint, 8.4
+inside) out of 315 grid cells.
+| bulk r32 w1 (26.4) | 13.94 | 1.002 [0.998-1.003], band 0.3 % | 1.000 [0.999-1.002] |
+| bulk r32 w4 (26.4) | 19.58 | 1.000 [0.997-1.002], band 0.3 % | 0.995 [0.994-1.005] |
+| view r32 default (26.4) | 17.00 | 1.002 [0.999-1.002], band 0.2 % | 0.998 [0.998-1.000] |
+| bulk r32 w1 (26.3) | 14.13 | 1.002 [1.000-1.003], band 0.3 % | 1.006 [1.001-1.010] |
+| bulk r16 w1 nether (26.4) | 7.11 | 0.998 [0.958-1.000], band 4.2 % | 0.990 [0.962-1.004] |
+
+No 26.4 cell beats its band in every block (bulk w4's median is beyond its band
+but one block regresses), and the 26.3 bulk cell is 0.6 % slower in every block,
+beyond its band, so the candidate is dropped and the code is the base code again.
+Single-block smokes of each step said the same within their bands (buffer reuse:
+bulk w1 0.998, w4 0.991; candidate work: 1.002; covered spans and match reuse:
+1.000; deferred writes: 0.995 - all on bulk r32 w1 26.4 in their own blocks).
+Decompressed chunk payloads (chunk region tree, by position) were identical to
+BASE in the single-worker cells in every block (4,225 chunks per mode, 1,089
+nether), as they were for BASE2; the four-worker and view cells differ run to run
+for the base binary itself. Peak RSS medians stayed within their bands
+(S/BASE 0.999-1.001). The profiling ceiling for ore placement (about 1.06 ms per
+chunk inclusive in the profiling build) is mostly per-write section and palette
+work and shared feature plumbing in the release build, which these forms do not
+reach.
+
+## 2026-12-20 - Palette last-value cache for single block writes (rejected)
+
+`PalettedContainer::set` remembered the last `(global id, palette index)` it resolved, so a
+run of writes of one state cost one palette search instead of one per block; palette order,
+growth points, storage width and return values stayed unchanged and every palette change
+cleared the cache. Arms BASE (`8ba1edd`), BASE2 (BASE again, the noise band) and S, four
+cells on a 6-vCPU cloud VM with the server pinned to 4 CPUs: 26.4 bulk r32 w1, 26.4 bulk
+r32 w4, cold view r32 and 26.3 bulk r32 w1, three rotated blocks, seed 1234567. Primary
+metric: server user+sys CPU per unique chunk. Chunk payloads were identical to BASE in the
+single-worker cells (4,225 chunks each, both versions, every block).
+
+CPU ms/chunk, medians over blocks:
+
+| cell | BASE | BASE2/BASE noise band | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.96 | 0.6 % | 0.993 [0.992-1.001] |
+| bulk r32 w4 (26.4) | 19.52 | 0.8 % | 0.996 [0.996-1.000] |
+| view r32 (26.4) | 16.94 | 0.5 % | 0.997 [0.993-0.998] |
+| bulk r32 w1 (26.3) | 14.15 | 0.1 % | 0.997 [0.994-1.006] |
+
+The cache moves 26.4 CPU by 0.3-0.7 % at the median, but only the 26.4 bulk w1 cell is
+narrowly beyond its band and one block there is neutral; peak RSS rises 0.4-0.8 % (8 bytes
+per paletted container, beyond its band). Not kept: no clear CPU win beyond the noise band,
+and without one the RSS rule forbids the rise.
+## 2026-12-20 - 26.4 biome upscale neighbourhood resolution: measured, not kept
+
+Base `168b0ea73` (the foundation head plus the End once-per-fill sampling). The
+candidate resolved the 3x3 neighbourhood once per upscale (own cells from the chunk
+the biomes fill just filled, neighbours from the cell cache or one fill each) and
+indexed those arrays directly, instead of asking `stored_noise_biome` per margin
+cell (3,528 calls per overworld chunk, 2,376 per End chunk: lock, hash probe and
+Arc clone each time). Two forms were measured, each in three blocks on a 6-vCPU
+cloud VM (server pinned to 4 CPUs, seed 1234567, rotated arm order, cold builds):
+a per-cell closure over the resolved arrays, then a column-by-column grid fill.
+A measurement-only counter run sized the old path: 1.11 cache-miss fills per
+upscale in bulk r32 w1, 1.06 in the End outer cell, 9 and 4 own-chunk refills in
+the windows, one clear-all in bulk whose refill burst is a few fills, so the
+eviction policy was not in scope. Concurrent duplicate fills under several
+workers were unchanged by the batching. CPU ms/chunk, paired S/BASE medians
+[range] with the BASE2/BASE noise band; End from the pregeneration tick window:
+
+| cell | round 1 (closure) | round 2 (column fill) |
+|---|---|---|
+| bulk r32 w1 (26.4) | 0.993 [0.992-0.996], band 0.8 % | 0.995 [0.994-1.000], band 0.6 % |
+| bulk r32 w4 (26.4) | 0.993 [0.991-1.002], band 1.0 % | 0.995 [0.992-0.997], band 1.2 % |
+| view r32 (26.4) | 0.996 [0.995-0.999], band 0.4 % | 0.995 [0.993-0.996], band 0.3 % |
+| bulk r32 w1 (26.3, control) | 1.001 [0.999-1.003], band 0.6 % | 1.002 [1.001-1.007], band 0.5 % |
+| End outer r16 w1 (26.4) | 0.990 [0.987-0.990], band 1.0 % | 0.987 [0.980-0.990], band 1.3 % |
+
+Absolute medians in round 2: bulk w1 14.03 to 13.95 ms/chunk, view 17.21 to
+17.12, End outer 2.764 to 2.718 (tick granularity 0.3 %). Peak RSS was unchanged
+(bulk w1 400 MiB in both arms). Every run produced the full square and the
+decompressed chunk payloads by position were identical to the base in the
+single-worker cells, so the candidate was exact; it was dropped because the
+saving (about 0.07 ms/chunk against a 0.59 ms/chunk ceiling for the whole
+stored-noise mechanism, most of which is the remaining neighbour fills) is not
+beyond the noise band in the bulk cells or the End, and only in the view cell
+by 0.2 points. The per-cell path is unchanged. A pinning test comparing whole
+chunks against the per-cell lookup over cached, uncached and reverse-order
+neighbourhoods, in both versions, was kept.

@@ -122,6 +122,29 @@ mod tests {
         assert!(!hard.is_hard());
     }
 
+    /// Partial growth: the moon term is capped by the (still small) global part, and on easy
+    /// the halving applies to the whole local term after that cap; before the growth window
+    /// opens the global part and the moon term are both zero.
+    #[test]
+    fn partial_growth_moon_cap_and_easy_halving() {
+        // Day time 792000: global part 0.125. Full moon would add 0.25, capped to 0.125.
+        let normal = DifficultyInstance::new(2, 792_000, 0, 1.0);
+        assert_eq!(normal.effective, 2.0 * (0.75 + 0.125 + 0.125));
+        let easy = DifficultyInstance::new(1, 792_000, 0, 1.0);
+        assert_eq!(easy.effective, 0.75 + 0.125 + 0.125 * 0.5);
+        // Half the inhabited time, no moon: hard pays the full half, others three quarters.
+        let hard = DifficultyInstance::new(3, 792_000, 1_800_000, 0.0);
+        assert_eq!(hard.effective, 3.0 * (0.75 + 0.125 + 0.5));
+        let normal = DifficultyInstance::new(2, 792_000, 1_800_000, 0.0);
+        assert_eq!(normal.effective, 2.0 * (0.75 + 0.125 + 0.375));
+        // Before day 3 of growth: global 0 (and the moon term capped by it to 0).
+        let early = DifficultyInstance::new(2, 0, 1_800_000, 1.0);
+        assert_eq!(early.effective, 2.0 * (0.75 + 0.375));
+        // A negative id is peaceful with its base clamped to 0.
+        let negative = DifficultyInstance::new(-1, 792_000, 1_800_000, 1.0);
+        assert_eq!((negative.base, negative.effective), (0, 0.0));
+    }
+
     /// The global part tops out at 0.25 after day 63 and lets the moon count; the local part
     /// tops out after 3 600 000 inhabited ticks (0.75 below hard) and is halved on easy.
     #[test]

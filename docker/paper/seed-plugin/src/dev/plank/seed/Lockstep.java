@@ -109,6 +109,19 @@ final class Lockstep implements Listener {
                     sender.sendMessage("seeded");
                     return true;
                 }
+                case "levelstate" -> {
+                    Object random = ((CraftWorld) Bukkit.getWorlds().get(0)).getHandle().getRandom();
+                    long value = -1;
+                    for (String fieldName : new String[] {"seed", "value"}) {
+                        Field field = find(random.getClass(), fieldName);
+                        if (field != null) {
+                            value = field.getLong(random);
+                            break;
+                        }
+                    }
+                    sender.sendMessage("levelstate " + value);
+                    return true;
+                }
                 default -> {
                 }
             }

@@ -399,7 +399,11 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "DispenserBlock" | "DropperBlock" | "BarrelBlock" | "CommandBlock" => {
             F::Facing(FacingRule::LookOpposite)
         }
-        "ShulkerBoxBlock" => F::Facing(FacingRule::ClickedFace),
+        // Lightning rods face the clicked side, with no end-rod flip
+        // (`LightningRodBlock.getStateForPlacement`).
+        "ShulkerBoxBlock" | "LightningRodBlock" | "WeatheringLightningRodBlock" => {
+            F::Facing(FacingRule::ClickedFace)
+        }
         "AnvilBlock" => F::Anvil,
         "StairBlock" | "WeatheringCopperStairBlock" => F::Stairs,
         "SlabBlock" | "WeatheringCopperSlabBlock" => F::Slab,
@@ -436,7 +440,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
             needs_support: false,
         },
         "LanternBlock" | "WeatheringLanternBlock" => F::Lantern,
-        "EndRodBlock" | "LightningRodBlock" | "WeatheringLightningRodBlock" => F::Rod,
+        "EndRodBlock" => F::Rod,
         "AmethystClusterBlock" | "IceCrystalBlock" => F::AmethystCluster,
         "HopperBlock" => F::Hopper,
         "ChestBlock" | "TrappedChestBlock" | "CopperChestBlock" | "WeatheringCopperChestBlock" => {
@@ -1339,12 +1343,13 @@ impl BlockBehaviour for FamiliesBehaviour {
         state: u16,
         pos: BlockPos,
         player: i32,
-    ) {
+        tool: &plank_items::ItemStack,
+    ) -> u16 {
         if super::creaking_heart::is_heart(state) {
             // M11c2 CK: the player kills the heart's protector and a natural heart awards
             // experience.
             super::creaking_heart::player_will_destroy(world, state, pos, player);
-            return;
+            return state;
         }
         match reactor(state) {
             Reactor::Fire | Reactor::SoulFire => {
@@ -1354,12 +1359,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             // `TripWireBlock.playerWillDestroy`: shears in the main hand disarm the
             // string (flags 260) and post the `shear` game event before the break.
             Reactor::Tripwire => {
-                let shears = world
-                    .players()
-                    .iter()
-                    .find(|p| p.entity_id == player)
-                    .is_some_and(|p| p.hands[0].name() == "minecraft:shears");
-                if shears {
+                if tool.item().name() == "minecraft:shears" {
                     world.set_block_default(
                         pos,
                         with_bool(state, "disarmed", true),
@@ -1372,8 +1372,37 @@ impl BlockBehaviour for FamiliesBehaviour {
                     );
                 }
             }
+            // `DecoratedPotBlock.playerWillDestroy`: a main-hand tool of
+            // `#breaks_decorated_pots` without an enchantment of
+            // `#prevents_decorated_pot_shattering` cracks the pot (flags 260), so its loot
+            // table drops the sherds instead of the intact pot.
+            Reactor::Analog(AnalogKind::DecoratedPot) => {
+                let breaks = plank_data::tags::registry_tag(
+                    "minecraft:item",
+                    "minecraft:breaks_decorated_pots",
+                );
+                let prevents = plank_data::tags::registry_tag(
+                    "minecraft:enchantment",
+                    "minecraft:prevents_decorated_pot_shattering",
+                );
+                let shatters = !tool.is_empty()
+                    && breaks.is_some_and(|tag| tag.contains(u32::from(tool.item().raw())));
+                let protected = match tool.get(plank_items::ComponentType::ENCHANTMENTS) {
+                    Some(plank_items::ComponentValue::Enchantments(enchantments)) => enchantments
+                        .levels
+                        .keys()
+                        .any(|e| prevents.is_some_and(|tag| tag.contains(e.id()))),
+                    _ => false,
+                };
+                if shatters && !protected {
+                    let cracked = with_bool(state, "cracked", true);
+                    world.set_block_default(pos, cracked, UpdateFlags::NONE);
+                    return cracked;
+                }
+            }
             _ => {}
         }
+        state
     }
 
     fn set_placed_by(
@@ -1651,6 +1680,10 @@ impl BlockBehaviour for FamiliesBehaviour {
     ) {
         if crate::blocks::creaking_heart::is_heart(old_state) {
             crate::blocks::creaking_heart::pre_remove_side_effects(world, pos);
+        }
+        if crate::blocks::sculk::is_shrieker(old_state) {
+            // `SculkShriekerBlockEntity.preRemoveSideEffects`: a pending response still runs.
+            crate::blocks::sculk::shrieker::pre_remove_side_effects(world, pos, old_state);
         }
         crate::loot::drops::on_block_entity_removed(world, pos, old_state, block_entity);
     }

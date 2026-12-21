@@ -211,6 +211,127 @@ fn container_scatter_splits_into_pieces() {
 }
 
 #[test]
+fn player_drop_draws_stay_pinned() {
+    // The constructor's motion draws come first, then the branch draws in their own order;
+    // the exact seeded values and the total draw count are behaviour.
+    for (seed, heading, tilt) in [
+        (9_i64, 0.0_f32, 0.0_f32),
+        (1234, 137.5, -42.25),
+        (-77, -179.0, 89.0),
+    ] {
+        let mut random = JavaRandom::new(seed);
+        let spawn = player_drop(
+            [1.0, 64.0, -2.0],
+            65.62,
+            (heading, tilt),
+            false,
+            Some(42),
+            &mut random,
+        );
+        let mut expect = JavaRandom::new(seed);
+        let _ = expect.next_double();
+        let _ = expect.next_double();
+        let to_radians = std::f32::consts::PI / 180.0;
+        let sin_x = crate::util::mth::sin(tilt * to_radians);
+        let cos_x = crate::util::mth::cos(tilt * to_radians);
+        let sin_y = crate::util::mth::sin(heading * to_radians);
+        let cos_y = crate::util::mth::cos(heading * to_radians);
+        let direction = expect.next_float() * std::f32::consts::TAU;
+        let power = 0.02 * expect.next_float();
+        let spread = (expect.next_float() - expect.next_float()) * 0.1;
+        let motion = [
+            f64::from(-sin_y * cos_x * 0.3) + f64::from(direction).cos() * f64::from(power),
+            f64::from(-sin_x * 0.3 + 0.1 + spread),
+            f64::from(cos_y * cos_x * 0.3) + f64::from(direction).sin() * f64::from(power),
+        ];
+        assert_eq!(spawn.motion, motion, "thrown seed {seed}");
+        assert_eq!(spawn.pos, [1.0, 65.62 - f64::from(0.3_f32), -2.0]);
+        assert_eq!(
+            random.next_double().to_bits(),
+            expect.next_double().to_bits(),
+            "thrown draw count seed {seed}"
+        );
+        // The random scatter branch draws in its own order after the constructor's.
+        let mut random = JavaRandom::new(seed);
+        let spawn = player_drop(
+            [1.0, 64.0, -2.0],
+            65.62,
+            (heading, tilt),
+            true,
+            None,
+            &mut random,
+        );
+        let mut expect = JavaRandom::new(seed);
+        let _ = expect.next_double();
+        let _ = expect.next_double();
+        let power = expect.next_float() * 0.5;
+        let direction = expect.next_float() * std::f32::consts::TAU;
+        let motion = [
+            f64::from(-crate::util::mth::sin(direction) * power),
+            f64::from(0.2_f32),
+            f64::from(crate::util::mth::cos(direction) * power),
+        ];
+        assert_eq!(spawn.motion, motion, "random seed {seed}");
+        assert_eq!(
+            random.next_double().to_bits(),
+            expect.next_double().to_bits(),
+            "random draw count seed {seed}"
+        );
+    }
+}
+
+#[test]
+fn pop_resource_draws_stay_pinned() {
+    // Three jitter draws in x, y, z order around the block centre, the y one lowered by
+    // half the item height last.
+    for (seed, at) in [
+        (5_i64, BlockPos::new(0, 64, 0)),
+        (-3, BlockPos::new(-12, 70, 9)),
+    ] {
+        let mut random = JavaRandom::new(seed);
+        let spawn = pop_resource(at, &mut random);
+        let mut expect = JavaRandom::new(seed);
+        let half_height = SIZE / 2.0;
+        let x = f64::from(at.x) + 0.5 + expect.next_double_between(-0.25, 0.25);
+        let y = f64::from(at.y) + 0.5 + expect.next_double_between(-0.25, 0.25) - half_height;
+        let z = f64::from(at.z) + 0.5 + expect.next_double_between(-0.25, 0.25);
+        assert_eq!(spawn.pos, [x, y, z], "seed {seed}");
+        assert!(spawn.motion.iter().all(|v| v.is_nan()));
+        assert_eq!(spawn.pickup_delay, DEFAULT_PICKUP_DELAY);
+        assert_eq!(spawn.thrower, None);
+        assert_eq!(
+            random.next_double().to_bits(),
+            expect.next_double().to_bits(),
+            "draw count seed {seed}"
+        );
+    }
+}
+
+#[test]
+fn shared_flag_byte_rules() {
+    let mut world = MemoryWorld::new();
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], stone(1), 0);
+    let base = base_mut(&mut world, id);
+    // An absent slot reads as zero: clearing it stores nothing (the slot stays absent).
+    set_shared_flag(base, 0, false);
+    assert_eq!(base.data.get(DATA_SHARED_FLAGS), None);
+    set_shared_flag(base, 2, true);
+    assert_eq!(base.data.get(DATA_SHARED_FLAGS), Some(&DataValue::Byte(4)));
+    // Setting an already-set bit stores nothing: no dirty bit after packing.
+    let _packed = base.data.pack_dirty();
+    set_shared_flag(base, 2, true);
+    assert!(!base.data.is_dirty_at(DATA_SHARED_FLAGS));
+    set_shared_flag(base, 5, true);
+    assert_eq!(base.data.get(DATA_SHARED_FLAGS), Some(&DataValue::Byte(36)));
+    set_shared_flag(base, 2, false);
+    assert_eq!(base.data.get(DATA_SHARED_FLAGS), Some(&DataValue::Byte(32)));
+    // A non-byte value reads as zero.
+    base.data.set(DATA_SHARED_FLAGS, DataValue::Int(9));
+    set_shared_flag(base, 1, true);
+    assert_eq!(base.data.get(DATA_SHARED_FLAGS), Some(&DataValue::Byte(2)));
+}
+
+#[test]
 fn pickup_owner_delay_and_partial() {
     let mut world = floor_world();
     let id = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], stone(12), 1);
@@ -234,6 +355,41 @@ fn pickup_owner_delay_and_partial() {
         assert!(!kind.data_dirty);
     }
     assert_eq!(try_pickup(record, 2, &mut room), None, "full");
+}
+
+/// A target that takes part of the stack and then reports no progress, like `Inventory.add`
+/// when the inventory fills up in the middle of a stack: the last round inserted nothing.
+struct LastRoundNoProgress {
+    room: i32,
+    taken: Vec<ItemStack>,
+}
+
+impl PickupTarget for LastRoundNoProgress {
+    fn add_item(&mut self, stack: &mut ItemStack) -> bool {
+        let moved = stack.count().min(self.room);
+        if moved == 0 {
+            return false;
+        }
+        self.room -= moved;
+        self.taken.push(stack.split(moved));
+        false
+    }
+}
+
+#[test]
+fn pickup_keeps_the_remainder_when_the_last_round_makes_no_progress() {
+    let mut world = floor_world();
+    let id = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], stone(12), 0);
+    let mut room = LastRoundNoProgress {
+        room: 5,
+        taken: Vec::new(),
+    };
+    let record = world.context().entities.get_mut(id).unwrap();
+    // The source reports a pickup only when `add` returns true; the world stack keeps what
+    // did not fit anyway (vanilla passes the live stack).
+    assert_eq!(try_pickup(record, 1, &mut room), None);
+    assert_eq!(room.taken, vec![stone(5)]);
+    assert_eq!(count(&world, id), 7);
 }
 
 // =============================================================================================

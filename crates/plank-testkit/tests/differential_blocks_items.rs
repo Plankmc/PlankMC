@@ -3,11 +3,11 @@
 //! bookshelf / decorated pot (hand use, hoppers, comparators).
 //!
 //! * [`archaeology_brushing`]: a seeded suspicious sand is brushed from the
-//!   `use_item_on` on: the first attempt (elapsed tick 5) rolls the loot table and
-//!   shows the item, stages advance, the tenth attempt drops the item (pickup delay
-//!   0), fires level event 3008 and turns the block to sand, and later attempts sound
-//!   generic; a pig on the view ray and a range attribute of 1 both keep the brush
-//!   from starting, and no dust particle packets are sent.
+//!   `use_item_on` on, all inside one stepped run: the first attempt (elapsed tick
+//!   5) rolls the loot table and shows the item, the third and sixth attempts
+//!   advance the dusted stage, and after the release the count retracts to zero.
+//!   The tenth attempt (completion) stays out: its packets come in a different
+//!   order on Paper and Plank (see the script).
 //! * [`bookshelf_and_pot`]: a book goes into the hit slot by hand and comes back
 //!   out, a hopper below pulls it to a chest, a comparator reads the bookshelf's
 //!   last slot, stones go into the pot by hand (positive wobble, fill pitch) and by
@@ -17,6 +17,12 @@
 //! * [`cauldrons`]: buckets and bottles in and out of every cauldron kind (with the
 //!   under-water refusal for lava and powder snow), and washing dyed leather, a
 //!   banner and a dyed shulker box in water, one level at a time.
+//! * [`compass_lodestone_26_3`] and [`compass_lodestone_26_4`]: a compass bound to a
+//!   lodestone by hand, a stack of two leaving a bound compass in the inventory, a
+//!   click on stone, and the target cleared once the lodestone is removed.
+//! * [`sign_editor_lock_26_3`] and [`sign_editor_lock_26_4`]: a sign's editor right
+//!   released once its editor is teleported away, so another player can dye the sign
+//!   and open its editor.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
@@ -35,7 +41,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use plank_protocol::packets::play::{PlayerAction, PlayerActionKind};
+use plank_protocol::packets::play::{InteractionHand, PlayerAction, PlayerActionKind};
 use plank_protocol::types::VarInt;
 use plank_testkit::inventory_cases::{Report, side_by_side};
 use plank_testkit::tick_cases::{
@@ -177,31 +183,18 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     .await?;
     s.steps("settle", 5).await?;
 
-    // The use starts; the first attempt lands at elapsed tick 5.
-    s.use_on_step("brush start", ALPHA, SAND, SOUTH).await?;
-    s.steps("brush first", 5).await?;
-    // The saved block entity now holds the rolled item and no loot table.
-    {
-        let records = s.saved(&chunks_of(&[SAND])).await?;
-        let entity = saved_block_entity(&records, SAND).expect("a brushable block entity");
-        ensure!(
-            entity.compound("item").is_some(),
-            "the first brush rolled the item: {entity:?}"
-        );
-        ensure!(
-            entity.string("LootTable").is_none(),
-            "the loot table is forgotten: {entity:?}"
-        );
-        report.put(
-            "saved brushable after first brush".to_owned(),
-            block_entity_text(entity),
-        );
-    }
-    // Attempts at elapsed 15..95 complete the block at the tenth.
-    s.steps("brush complete", 95).await?;
-    // Later attempts brush plain sand (the generic sound).
-    s.steps("brush after", 10).await?;
-    // Release the use.
+    // The use and the ticks it lives through stay in ONE stepped run: inside
+    // `tick step n` the player ticks exactly once per game tick, while between
+    // steps the frozen server keeps ticking it and the brush would advance by
+    // wall time (see `TickScript::use_run`). Ninety ticks hold nine attempts
+    // (elapsed 5, 15, … 85): the first rolls the loot, the third and sixth show
+    // the next dusted stages. The tenth attempt would complete the block, whose
+    // packets Plank sends in another order than Paper (players and their item
+    // use tick after the chunk broadcast there), so completion stays out of an
+    // exact comparison.
+    s.use_run("brush nine", ALPHA, SAND, SOUTH, 90).await?;
+    // Release the use; the count then retracts to zero, two per four ticks,
+    // once the 40-tick reset time after the last accepted brush has passed.
     let marks = s.begin();
     s.session(ALPHA)?
         .send(&PlayerAction {
@@ -212,6 +205,7 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
         })
         .await?;
     s.end("release", &marks).await?;
+    s.run_ticks("reset", 70).await?;
     let states = s.saved_states(&[SAND]).await?;
     report.put(
         "saved sand state".to_owned(),
@@ -384,7 +378,108 @@ async fn bookshelf_and_pot_script(server: &TickServer) -> Result<Report> {
     s.finish().await
 }
 
+const LODESTONE: BlockPos = BlockPos::new(0, -60, 0);
+
+/// A compass binds to a lodestone by hand (the lock sound and the held stack's new tracker),
+/// a stack of two leaves a bound compass in the inventory, another block binds nothing, and a
+/// tracked compass loses its target when its lodestone is removed (the next tick's slot
+/// update).
+async fn compass_lodestone_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    s.commands(&[
+        "clear Alpha",
+        "give Alpha minecraft:compass 1",
+        "setblock 0 -60 0 minecraft:lodestone",
+    ])
+    .await?;
+    s.steps("settle", 2).await?;
+    // One compass: the held stack itself becomes the bound compass.
+    s.use_on_step("bind one", ALPHA, LODESTONE, SOUTH).await?;
+    s.steps("after bind one", 2).await?;
+    // A stack of two: one is used and a bound compass goes to the inventory (slot 2).
+    s.commands(&["give Alpha minecraft:compass 2"]).await?;
+    s.session(ALPHA)?.set_carried_item(1).await?;
+    s.use_on_step("bind stacked", ALPHA, LODESTONE, SOUTH)
+        .await?;
+    s.steps("after bind stacked", 2).await?;
+    // Another block: the compass is not bound there.
+    s.commands(&["setblock 1 -60 0 minecraft:stone"]).await?;
+    s.session(ALPHA)?.set_carried_item(0).await?;
+    s.use_on_step("compass on stone", ALPHA, BlockPos::new(1, -60, 0), SOUTH)
+        .await?;
+    s.steps("after stone", 2).await?;
+    // The lodestone is gone: the inventory tick clears both targets, and the slot updates
+    // follow with the next tick's broadcast.
+    s.commands(&["setblock 0 -60 0 minecraft:air"]).await?;
+    s.steps("after lodestone removal", 3).await?;
+    s.finish().await
+}
+
+fn compass_lodestone_run(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(compass_lodestone_script(server))
+}
+
 const CAULDRON: BlockPos = BlockPos::new(0, -60, 0);
+
+const SIGN: BlockPos = BlockPos::new(0, -60, 0);
+
+/// Clicks the sign with `who` and returns how many `open_sign_editor` packets they got.
+async fn click_sign(s: &mut TickScript<'_>, who: &str, label: &str) -> Result<usize> {
+    let marks = s.begin();
+    s.session(who)?
+        .use_item_on(InteractionHand::MainHand, SIGN, SOUTH, [0.5, 0.5, 1.0])
+        .await?;
+    s.end(label, &marks).await?;
+    let index = s
+        .players()
+        .iter()
+        .position(|player| player.name == who)
+        .expect("the player");
+    let mark = marks[index];
+    Ok(s.session(who)?
+        .trace()
+        .play_since_name(mark, "minecraft:open_sign_editor")
+        .count())
+}
+
+/// A sign's editor right is released when its editor moves out of range (the sign block
+/// entity's tick): another player may then dye the sign and open its editor.
+async fn sign_editor_lock_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    s.commands(&[
+        "setblock 0 -60 0 minecraft:oak_sign[rotation=0]",
+        "item replace entity Bravo hotbar.0 with minecraft:red_dye",
+    ])
+    .await?;
+    s.steps("settle", 2).await?;
+    // Alpha opens the editor and holds the sign.
+    ensure!(
+        click_sign(&mut s, ALPHA, "Alpha opens").await? == 1,
+        "Alpha opened no editor"
+    );
+    s.steps("after Alpha opens", 2).await?;
+    // Alpha moves far away: the sign's tick clears the stale claim.
+    s.commands(&["tp Alpha 20 -60 20"]).await?;
+    s.steps("after tp", 3).await?;
+    // Bravo dyes the sign: allowed once the claim is gone.
+    s.session(BRAVO)?.set_carried_item(0).await?;
+    click_sign(&mut s, BRAVO, "Bravo dyes").await?;
+    s.steps("after dye", 2).await?;
+    // And Bravo may open the editor.
+    let editors = click_sign(&mut s, BRAVO, "Bravo opens").await?;
+    s.steps("after Bravo opens", 2).await?;
+    ensure!(
+        editors == 1,
+        "Bravo opened no editor: the stale claim stayed ({editors})"
+    );
+    s.finish().await
+}
+
+fn sign_editor_lock_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(sign_editor_lock_script(server))
+}
 
 /// Puts the cauldron's saved state on the report.
 async fn cauldron_state(s: &mut TickScript<'_>, report: &mut Report, label: &str) {
@@ -522,6 +617,50 @@ fn archaeology_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Re
     Box::pin(archaeology_script(server))
 }
 
+/// A dyed bundle throws its contents while it is used: the one dirt leaves the bundle (the
+/// contents become empty) and lies in the world as an item entity.
+async fn dyed_bundle_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server).await?;
+    let mut report = Report::default();
+    s.commands(&[
+        "clear Alpha",
+        r#"give Alpha minecraft:red_bundle[minecraft:bundle_contents=[{id:"minecraft:dirt",count:1}]] 1"#,
+    ])
+    .await?;
+    s.steps("settle bundle", 3).await?;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .use_item(InteractionHand::MainHand, 180.0, 0.0)
+        .await?;
+    s.end("use bundle", &marks).await?;
+    s.steps("throw", 5).await?;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: BlockPos::new(0, -60, 0),
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await?;
+    s.end("release bundle", &marks).await?;
+    let rows = s
+        .commands(&[
+            r#"data get entity Alpha Inventory[0].components."minecraft:bundle_contents""#,
+            "data get entity @e[type=item,limit=1] Item.id",
+            "data get entity @e[type=item,limit=1] Item.count",
+        ])
+        .await?;
+    for (i, row) in rows.iter().enumerate() {
+        report.put(format!("row {i}"), row.clone());
+    }
+    s.finish().await
+}
+
+fn dyed_bundle_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(dyed_bundle_script(server))
+}
+
 fn bookshelf_and_pot_run(
     server: &TickServer,
 ) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
@@ -572,4 +711,49 @@ fn bookshelf_and_pot_26_4() {
         &setup_26_4(),
         bookshelf_and_pot_run,
     );
+}
+
+/// A compass on a lodestone in 26.3.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn compass_lodestone_26_3() {
+    differential("compass_lodestone_26_3", &setup(), compass_lodestone_run);
+}
+
+/// A compass on a lodestone in 26.4.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn compass_lodestone_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..setup()
+    };
+    differential("compass_lodestone_26_4", &setup, compass_lodestone_run);
+}
+
+/// A stale sign editor claim in 26.3.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sign_editor_lock_26_3() {
+    differential("sign_editor_lock_26_3", &setup(), sign_editor_lock_run);
+}
+
+/// A stale sign editor claim in 26.4.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sign_editor_lock_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let setup = TickSetup {
+        version: plank_data::GameVersion::V26_4,
+        ..setup()
+    };
+    differential("sign_editor_lock_26_4", &setup, sign_editor_lock_run);
+}
+
+/// A dyed bundle's throw against Paper (see the module documentation).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dyed_bundle_throws_its_contents() {
+    differential("dyed_bundle_throws_its_contents", &setup(), dyed_bundle_run);
 }

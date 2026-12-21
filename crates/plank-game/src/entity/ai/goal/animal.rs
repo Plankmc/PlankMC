@@ -548,32 +548,34 @@ impl FollowParentGoal {
         if breeding::age(cx.mob.mob()) >= 0 {
             return false;
         }
-        let class = EntityClass::of_type(cx.mob.type_id());
-        let area = inflate(cx.mob.base().bounding_box(), 8.0, 4.0, 8.0);
-        let me = cx.mob.base().pos;
-        let candidates = cx.mob.living_in(&area, &mut |facts| {
-            !facts.is_player && class.matches(facts.type_id)
+        let family = EntityClass::of_type(cx.mob.type_id());
+        let search_box = inflate(cx.mob.base().bounding_box(), 8.0, 4.0, 8.0);
+        let my_feet = cx.mob.base().pos;
+        let neighbours = cx.mob.living_in(&search_box, &mut |candidate| {
+            !candidate.is_player && family.matches(candidate.type_id)
         });
-        let mut closest: Option<(f64, i32)> = None;
-        for facts in candidates {
-            let EntityRef::Stored(id) = facts.entity else {
+        // The nearest adult wins; a later candidate at the same gap replaces an
+        // earlier one, so the comparison keeps the equal case.
+        let mut nearest: Option<(f64, i32)> = None;
+        for neighbour in neighbours {
+            let EntityRef::Stored(candidate_id) = neighbour.entity else {
                 continue;
             };
-            if age_of(cx.mob, id) < 0 {
+            if age_of(cx.mob, candidate_id) < 0 {
                 continue;
             }
-            let dist = dist_sqr(me, facts.pos);
-            if closest.is_none_or(|(best, _)| dist <= best) {
-                closest = Some((dist, id));
+            let gap_sq = dist_sqr(my_feet, neighbour.pos);
+            if nearest.is_none_or(|(best_gap, _)| gap_sq <= best_gap) {
+                nearest = Some((gap_sq, candidate_id));
             }
         }
-        let Some((dist, parent)) = closest else {
+        let Some((nearest_gap, chosen_parent)) = nearest else {
             return false;
         };
-        if dist < 9.0 {
+        if nearest_gap < 9.0 {
             return false;
         }
-        self.parent = Some(parent);
+        self.parent = Some(chosen_parent);
         true
     }
 

@@ -18,12 +18,20 @@
 // Linear scripts.
 #![allow(clippy::too_many_lines)]
 
-use anyhow::Result;
+use std::future::Future;
+use std::pin::Pin;
+
+use anyhow::{Result, ensure};
 use plank_protocol::packets::play::{Interact, InteractionHand, UseItem};
 use plank_protocol::types::{LpVec3, VarInt};
-use plank_types::Vec3;
+use plank_testkit::client::Session;
+use plank_testkit::inventory_cases::side_by_side;
+use plank_testkit::tick_cases::{EntityLabels, Kind, TickScript, TickServer, TickSetup};
+use plank_types::{BlockPos, Vec3};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential};
+use crate::differential_mobs::{ALPHA, Lab, Style, diff, differential, packet_line, runtime};
+
+const BRAVO: &str = "Bravo";
 
 async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
@@ -158,6 +166,53 @@ fn frame_marker_removed_when_the_frame_is_destroyed() {
     });
 }
 
+/// An explorer map held (not framed) sends its target destination decoration to the holder.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn carried_explorer_map_shows_its_target() {
+    differential("maps_explorer_carried", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmd("give Alpha minecraft:map 1").await?;
+            lab.steps("settle", 10).await?;
+            let marks = lab.s.begin();
+            lab.s
+                .session(ALPHA)?
+                .send(&UseItem {
+                    hand: InteractionHand::MainHand,
+                    sequence: VarInt(0),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                })
+                .await?;
+            lab.s.end("use the empty map", &marks).await?;
+            lab.steps("paint", 15).await?;
+            // A copy of the same map carrying a mansion target at (10, 10): on the map
+            // (centre 0, scale 0) that is the decoration at (20, 20). His first packet can
+            // follow within a tick of the give, so collect from the trace at the give.
+            let mark = lab.s.session(ALPHA)?.mark();
+            lab.cmd(
+                "give Alpha minecraft:filled_map[minecraft:map_id=0,minecraft:map_decorations={\"+\":{type:\"minecraft:mansion\",x:10.0f,z:10.0f,rotation:180.0f}}] 1",
+            )
+            .await?;
+            lab.steps("hold", 25).await?;
+            let mut labels = lab.s.labels().clone();
+            let lines = trace_lines(lab.s.session(ALPHA)?.trace(), mark, &mut labels, |line| {
+                line.starts_with("map ")
+            });
+            assert!(
+                lines.iter().any(|line| line.contains("@20,20:")),
+                "no target decoration line was compared: {lines:?}"
+            );
+            for line in &lines {
+                lab.out.push(format!("explorer {line}"));
+            }
+            Ok(())
+        })
+    });
+}
+
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn held_map_paints_the_flat_world() {
@@ -193,4 +248,515 @@ fn held_map_paints_the_flat_world() {
             Ok(())
         })
     });
+}
+
+// =============================================================================================
+// Two players (the nether row, the empty-map sound and the disconnect row)
+// =============================================================================================
+
+/// A two-player script: runs on a started server and returns its compared lines.
+type TwoScript =
+    for<'a> fn(&'a TickServer) -> Pin<Box<dyn Future<Output = Result<Vec<String>>> + 'a>>;
+
+/// Starts a server of `kind`, runs `script` on it with Alpha and Bravo joined, stops it.
+fn run_two(
+    kind: Kind,
+    setup: &TickSetup,
+    script: TwoScript,
+    started: Option<&dyn Fn()>,
+) -> Vec<String> {
+    let server =
+        TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    if let Some(started) = started {
+        started();
+    }
+    let result = runtime().block_on(script(&server));
+    let stopped = server.stop();
+    let lines = result.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    lines
+}
+
+/// Runs `script` on Paper and Plank beside each other and fails with every differing line.
+fn differential_two(test: &str, setup: &TickSetup, script: TwoScript) {
+    let setup = setup.clone();
+    let (paper, plank) = side_by_side(
+        |started| run_two(Kind::Paper, &setup, script, Some(&|| started.now())),
+        || run_two(Kind::Plank, &setup, script, None),
+    );
+    let problems = diff(&paper, &plank);
+    println!(
+        "{test}: Paper {} lines, Plank {} lines, {} differences",
+        paper.len(),
+        plank.len(),
+        problems.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "{test}: {} differences\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+}
+
+/// How long a drain reads before it counts as quiet.
+const QUIET: std::time::Duration = std::time::Duration::from_millis(900);
+/// The longest one drain reads (a dimension change streams a whole view of chunks).
+const DRAIN_MAX: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The sorted, deduplicated rendered lines of `trace[from..]` that `keep` accepts.
+fn trace_lines(
+    trace: &plank_testkit::client::JoinTrace,
+    from: usize,
+    labels: &mut EntityLabels,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for packet in trace.packets.get(from..).unwrap_or_default() {
+        if let Some(line) = packet_line(packet, labels, Style::QUIET)
+            && keep(&line)
+            && line != "~tick~"
+            && line != "bundle"
+        {
+            lines.push(line);
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    lines
+}
+
+/// Both players joined on a running (unfrozen) server, the setup commands sent, and both
+/// traces drained until quiet.
+async fn joined_pair(
+    server: &TickServer,
+    setup_commands: &[&str],
+) -> Result<(Session, Session, plank_testkit::rcon::Rcon)> {
+    let mut rcon = server.connect()?;
+    let mut alpha = Session::join(server.addr(), ALPHA).await?;
+    alpha.wait_ready().await?;
+    let mut bravo = Session::join(server.addr(), BRAVO).await?;
+    bravo.wait_ready().await?;
+    for command in setup_commands {
+        rcon.command(command)?;
+    }
+    let (a, b) = tokio::join!(
+        alpha.pump_until_quiet(QUIET, DRAIN_MAX),
+        bravo.pump_until_quiet(QUIET, DRAIN_MAX)
+    );
+    a?;
+    b?;
+    Ok((alpha, bravo, rcon))
+}
+
+/// Labels naming both players by their entity ids.
+fn pair_labels(alpha: &Session, bravo: &Session) -> EntityLabels {
+    let mut labels = EntityLabels::default();
+    if let Some(id) = alpha.trace().own_entity_id() {
+        labels.player(id, ALPHA);
+    }
+    if let Some(id) = bravo.trace().own_entity_id() {
+        labels.player(id, BRAVO);
+    }
+    labels
+}
+
+/// A map made (and painted) in the overworld is shown to Bravo holding a copy in the nether:
+/// Bravo's first map data carries the full painted image even though the map's dimension is
+/// the overworld (the store is server-wide; the nether terrain is not painted onto it).
+async fn overworld_map_in_nether(server: &TickServer) -> Result<Vec<String>> {
+    let (mut alpha, mut bravo, mut rcon) = joined_pair(
+        server,
+        &[
+            "gamemode survival Alpha",
+            "gamemode creative Bravo",
+            "tp Alpha 0.5 -60 0.5 0 0",
+            "execute in minecraft:the_nether run tp Bravo 0.5 -60 0.5 0 0",
+            "time set 6000",
+            "difficulty peaceful",
+            "gamerule doMobSpawning false",
+            "gamerule doDaylightCycle false",
+        ],
+    )
+    .await?;
+    let (a, b) = tokio::join!(
+        alpha.pump_until_quiet(QUIET, DRAIN_MAX),
+        bravo.pump_until_quiet(QUIET, DRAIN_MAX)
+    );
+    a?;
+    b?;
+    rcon.command("give Alpha minecraft:map 1")?;
+    alpha
+        .pump_for(std::time::Duration::from_millis(400))
+        .await?;
+    alpha
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(0),
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .await?;
+    // Paint in real time; the flat image is steady once every column was scanned.
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_secs(5)),
+        bravo.pump_for(std::time::Duration::from_secs(5))
+    );
+    a?;
+    b?;
+    let (a, b) = tokio::join!(
+        alpha.pump_until_quiet(QUIET, DRAIN_MAX),
+        bravo.pump_until_quiet(QUIET, DRAIN_MAX)
+    );
+    a?;
+    b?;
+    // Bravo gets a copy of Alpha's actual stack (whatever id the server handed out); the
+    // mark comes first because his first map packet follows within a tick of the copy.
+    let mark = bravo.mark();
+    rcon.command("item replace entity Bravo weapon.mainhand from entity Alpha weapon.mainhand")?;
+    bravo.pump_for(std::time::Duration::from_secs(3)).await?;
+    let mut labels = pair_labels(&alpha, &bravo);
+    let lines = trace_lines(bravo.trace(), mark, &mut labels, |line| {
+        line.starts_with("map ")
+    });
+    ensure!(
+        lines.iter().any(|line| line.contains("patch")),
+        "Bravo got no map image in the nether: {lines:?}"
+    );
+    let _ = alpha.disconnect().await;
+    let _ = bravo.disconnect().await;
+    Ok(lines)
+}
+
+fn overworld_map_in_nether_boxed(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Vec<String>>> + '_>> {
+    Box::pin(overworld_map_in_nether(server))
+}
+
+/// Opening an empty map plays its sound to the nearby players (Bravo beside Alpha hears the
+/// entity sound on Alpha), not only to the holder.
+async fn empty_map_sound(server: &TickServer) -> Result<Vec<String>> {
+    let (mut alpha, mut bravo, mut rcon) = joined_pair(
+        server,
+        &[
+            "gamemode survival Alpha",
+            "gamemode survival Bravo",
+            "tp Alpha 0.5 -60 0.5 0 0",
+            "tp Bravo 2.5 -60 0.5 0 0",
+            "time set 6000",
+            "difficulty peaceful",
+            "gamerule doMobSpawning false",
+            "gamerule doDaylightCycle false",
+        ],
+    )
+    .await?;
+    rcon.command("give Alpha minecraft:map 1")?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_millis(400)),
+        bravo.pump_for(std::time::Duration::from_millis(400))
+    );
+    a?;
+    b?;
+    let alpha_mark = alpha.mark();
+    let bravo_mark = bravo.mark();
+    alpha
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(0),
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .await?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_secs(2)),
+        bravo.pump_for(std::time::Duration::from_secs(2))
+    );
+    a?;
+    b?;
+    let mut labels = pair_labels(&alpha, &bravo);
+    let mut out: Vec<String> = trace_lines(alpha.trace(), alpha_mark, &mut labels, |line| {
+        line.contains("cartography_table.take_result")
+    })
+    .into_iter()
+    .map(|line| format!("Alpha {line}"))
+    .collect();
+    let bravo_lines = trace_lines(bravo.trace(), bravo_mark, &mut labels, |line| {
+        line.contains("cartography_table.take_result")
+    });
+    ensure!(
+        !bravo_lines.is_empty(),
+        "Bravo did not hear the empty-map sound: {bravo_lines:?}"
+    );
+    out.extend(bravo_lines.into_iter().map(|line| format!("Bravo {line}")));
+    out.sort();
+    let _ = alpha.disconnect().await;
+    let _ = bravo.disconnect().await;
+    Ok(out)
+}
+
+fn empty_map_sound_boxed(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Vec<String>>> + '_>> {
+    Box::pin(empty_map_sound(server))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn opening_empty_map_sounds_to_nearby_players() {
+    let setup = TickSetup::default().with_operators(&[ALPHA, BRAVO]);
+    differential_two("maps_sound", &setup, empty_map_sound_boxed);
+}
+
+/// When Bravo (holding a copy of Alpha's map) disconnects, his player marker leaves the
+/// decorations Alpha receives; before that both markers are on Alpha's map.
+async fn marker_removed_on_disconnect(server: &TickServer) -> Result<Vec<String>> {
+    let (mut alpha, mut bravo, mut rcon) = joined_pair(
+        server,
+        &[
+            "gamemode survival Alpha",
+            "gamemode survival Bravo",
+            "tp Alpha 0.5 -60 0.5 0 0",
+            "tp Bravo 10.5 -60 10.5 0 0",
+            "time set 6000",
+            "difficulty peaceful",
+            "gamerule doMobSpawning false",
+            "gamerule doDaylightCycle false",
+        ],
+    )
+    .await?;
+    rcon.command("give Alpha minecraft:map 1")?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_millis(400)),
+        bravo.pump_for(std::time::Duration::from_millis(400))
+    );
+    a?;
+    b?;
+    alpha
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(0),
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .await?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_secs(3)),
+        bravo.pump_for(std::time::Duration::from_secs(3))
+    );
+    a?;
+    b?;
+    let pre_mark = alpha.mark();
+    rcon.command("item replace entity Bravo weapon.mainhand from entity Alpha weapon.mainhand")?;
+    let (a, b) = tokio::join!(
+        alpha.pump_for(std::time::Duration::from_secs(3)),
+        bravo.pump_for(std::time::Duration::from_secs(3))
+    );
+    a?;
+    b?;
+    let mut labels = pair_labels(&alpha, &bravo);
+    let keep_decorations = |line: &str| {
+        line.starts_with("map ")
+            && line.contains("decorations [")
+            && !line.contains("decorations []")
+    };
+    let pre = trace_lines(alpha.trace(), pre_mark, &mut labels, keep_decorations);
+    ensure!(
+        pre.iter().any(|line| line.contains("@21,21:")),
+        "Bravo's marker was not on Alpha's map before he left: {pre:?}"
+    );
+    let post_mark = alpha.mark();
+    rcon.command("kick Bravo")?;
+    let _ = bravo.pump_for(std::time::Duration::from_millis(500)).await;
+    alpha.pump_for(std::time::Duration::from_secs(2)).await?;
+    // Move Alpha so his own marker moves: the decorations update that follows must list his
+    // marker (at its new place) and no longer Bravo's.
+    rcon.command("tp Alpha 20.5 -60 0.5 0 0")?;
+    alpha.pump_for(std::time::Duration::from_secs(3)).await?;
+    // The compared state is the final decorations list (Alpha's marker at its new place):
+    // a server may also send the removal-only update on the way, which is not compared.
+    let post: Vec<String> = trace_lines(alpha.trace(), post_mark, &mut labels, keep_decorations)
+        .into_iter()
+        .filter(|line| line.contains("@41,1:"))
+        .collect();
+    ensure!(
+        !post.is_empty(),
+        "Alpha got no decorations update after Bravo left"
+    );
+    ensure!(
+        !post.iter().any(|line| line.contains("@21,21:")),
+        "Bravo's marker stayed after he disconnected: {post:?}"
+    );
+    let mut out: Vec<String> = pre
+        .into_iter()
+        .map(|line| format!("before {line}"))
+        .collect();
+    out.extend(post.into_iter().map(|line| format!("after {line}")));
+    out.sort();
+    let _ = alpha.disconnect().await;
+    Ok(out)
+}
+
+fn marker_removed_on_disconnect_boxed(
+    server: &TickServer,
+) -> Pin<Box<dyn Future<Output = Result<Vec<String>>> + '_>> {
+    Box::pin(marker_removed_on_disconnect(server))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn player_marker_removed_on_disconnect() {
+    let setup = TickSetup::default().with_operators(&[ALPHA, BRAVO]);
+    differential_two(
+        "maps_disconnect",
+        &setup,
+        marker_removed_on_disconnect_boxed,
+    );
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn map_made_in_overworld_shown_in_nether() {
+    let setup = TickSetup::default()
+        .with_operators(&[ALPHA, BRAVO])
+        .with_dimensions("minecraft:flat_all_dimensions");
+    differential_two("maps_nether", &setup, overworld_map_in_nether_boxed);
+}
+
+// =============================================================================================
+// A banner marker after a restart
+// =============================================================================================
+
+/// The rendered lines of `name` in `TickScript` records `from..` that `keep` accepts (sorted).
+fn script_lines(
+    s: &TickScript<'_>,
+    from: usize,
+    name: &str,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for index in from..s.records().len() {
+        let record = &s.records()[index];
+        let Some(step) = record.player(name) else {
+            continue;
+        };
+        let Some(player) = s.players().iter().find(|p| p.name == name) else {
+            continue;
+        };
+        let mut labels = s.labels().clone();
+        for packet in player
+            .session
+            .trace()
+            .packets
+            .get(step.start..step.end)
+            .unwrap_or_default()
+        {
+            if let Some(line) = packet_line(packet, &mut labels, Style::QUIET)
+                && keep(&line)
+            {
+                lines.push(line);
+            }
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    lines.retain(|line| line != "~tick~" && line != "bundle");
+    lines
+}
+
+/// Alpha creates a map, paints a little, and marks the banner at (2, -60, 2) on it.
+async fn mark_banner_phase_a(server: &TickServer) -> Result<()> {
+    let mut s = TickScript::start(server, &[ALPHA]).await?;
+    s.set_movement_quiet(true);
+    s.commands(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 6000",
+        "difficulty peaceful",
+        "gamerule doMobSpawning false",
+        "setblock 2 -60 2 minecraft:white_banner",
+        "give Alpha minecraft:map 1",
+    ])
+    .await?;
+    s.steps("settle", 10).await?;
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .send(&UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(0),
+            yaw: 0.0,
+            pitch: 0.0,
+        })
+        .await?;
+    s.end("use the empty map", &marks).await?;
+    s.steps("paint", 20).await?;
+    let from_mark = s.records().len();
+    s.use_on_step("mark the banner", ALPHA, BlockPos::new(2, -60, 2), 1)
+        .await?;
+    s.steps("marked", 15).await?;
+    let marked = script_lines(&s, from_mark, ALPHA, |line| line.starts_with("map "));
+    ensure!(
+        marked.iter().any(|line| line.contains("@5,5:")),
+        "phase A did not mark the banner: {marked:?}"
+    );
+    s.finish().await?;
+    Ok(())
+}
+
+/// Alpha rejoins holding the same map: its banner decoration is sent again after the restart.
+async fn banner_after_restart_phase_b(server: &TickServer) -> Result<Vec<String>> {
+    let mut s = TickScript::start(server, &[ALPHA]).await?;
+    s.set_movement_quiet(true);
+    // Alpha's first map packet can follow within a tick of joining (before any step), so
+    // collect from the whole trace instead of from the step records.
+    let mark = 0;
+    s.commands(&["gamemode survival Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+        .await?;
+    s.steps("hold", 20).await?;
+    let mut labels = s.labels().clone();
+    let alpha = s.players().iter().find(|p| p.name == ALPHA).unwrap();
+    let lines = trace_lines(alpha.session.trace(), mark, &mut labels, |line| {
+        line.starts_with("map ")
+            && line.contains("decorations [")
+            && !line.contains("decorations []")
+    });
+    ensure!(
+        lines.iter().any(|line| line.contains("@4,4:")),
+        "no banner decoration after the restart: {lines:?}"
+    );
+    s.finish().await?;
+    Ok(lines)
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, each restarted once"]
+fn banner_marker_survives_restart() {
+    let rt = runtime();
+    let setup = TickSetup::default().with_operators(&[ALPHA]);
+    let mut sides: Vec<Vec<String>> = Vec::new();
+    for kind in [Kind::Paper, Kind::Plank] {
+        let server = TickServer::start(kind, &setup).unwrap();
+        rt.block_on(mark_banner_phase_a(&server))
+            .unwrap_or_else(|e| panic!("{kind:?} phase A failed: {e:#}"));
+        let world = server.stop().unwrap();
+        let setup_b = setup.clone().with_world(world.path());
+        let server = TickServer::start(kind, &setup_b).unwrap();
+        let lines = rt
+            .block_on(banner_after_restart_phase_b(&server))
+            .unwrap_or_else(|e| panic!("{kind:?} phase B failed: {e:#}"));
+        drop(server.stop().unwrap());
+        sides.push(lines);
+    }
+    let problems = diff(&sides[0], &sides[1]);
+    println!(
+        "banner_marker_survives_restart: Paper {} lines, Plank {} lines, {} differences",
+        sides[0].len(),
+        sides[1].len(),
+        problems.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "banner marker after restart differs:\n{}",
+        problems.join("\n")
+    );
 }

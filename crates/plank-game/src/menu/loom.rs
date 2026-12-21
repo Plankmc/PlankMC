@@ -203,41 +203,47 @@ impl MenuLogic for LoomMenu {
         clicked_index: usize,
         output: &mut MenuOutput,
     ) -> ItemStack {
-        let Some(clicked_slot) = menu_core.slots.get(clicked_index).copied() else {
+        let Some(clicked_entry) = menu_core.slots.get(clicked_index).copied() else {
             return ItemStack::EMPTY;
         };
-        let Some(mut held) = slot_access.stack(&clicked_slot) else {
+        let Some(mut clicked_stack) = slot_access.stack(&clicked_entry) else {
             output.refused_locked = true;
             return ItemStack::EMPTY;
         };
-        if held.is_empty() {
+        if clicked_stack.is_empty() {
             return ItemStack::EMPTY;
         }
-        let original_held = held.clone();
-        let (target_first, target_past_last, target_backwards) =
-            destination_for_shift_click(clicked_index, &held);
+        let stack_before_move = clicked_stack.clone();
+        let (range_first, range_past_last, visit_backwards) =
+            destination_for_shift_click(clicked_index, &clicked_stack);
         let moved = move_item_stack_to(
             menu_core,
             slot_access,
             output,
-            &mut held,
-            target_first,
-            target_past_last,
-            target_backwards,
+            &mut clicked_stack,
+            range_first,
+            range_past_last,
+            visit_backwards,
         );
         if !moved {
             return ItemStack::EMPTY;
         }
-        if held.is_empty() {
-            slot_access.put_by_player(&clicked_slot, ItemStack::EMPTY, output);
+        if clicked_stack.is_empty() {
+            slot_access.put_by_player(&clicked_entry, ItemStack::EMPTY, output);
         } else {
-            slot_access.put_in_place(&clicked_slot, held.clone());
+            slot_access.put_in_place(&clicked_entry, clicked_stack.clone());
         }
-        if held.count() == original_held.count() {
+        if clicked_stack.count() == stack_before_move.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(menu_core, slot_access, clicked_index, &held, output);
-        original_held
+        self.on_take(
+            menu_core,
+            slot_access,
+            clicked_index,
+            &clicked_stack,
+            output,
+        );
+        stack_before_move
     }
 
     fn on_take(

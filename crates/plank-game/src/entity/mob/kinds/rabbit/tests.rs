@@ -217,6 +217,7 @@ fn m11d_rb_spawn_rules_need_a_rabbit_floor_and_light() {
 
 #[test]
 fn m11d_rb_is_food_is_the_rabbit_food_tag() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     assert!(is_food(item("minecraft:carrot")));
     assert!(is_food(item("minecraft:golden_carrot")));
     assert!(is_food(item("minecraft:dandelion")));

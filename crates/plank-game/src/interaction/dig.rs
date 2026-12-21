@@ -87,6 +87,8 @@ pub struct Digger<'a> {
     pub mode: GameMode,
     /// The main-hand stack.
     pub main_hand: &'a ItemStack,
+    /// `isSecondaryUseActive`: the sneak key (the debug stick cycles backwards).
+    pub secondary_use: bool,
     /// Speed modifiers.
     pub conditions: DigConditions,
     /// Operator level (game-master blocks).
@@ -135,6 +137,11 @@ pub struct DigOutcome {
     /// its block entity are resent): by the `block.break` hook (ADR 0022), or (D23) because
     /// the block is a container whose loot table was never rolled.
     pub break_cancelled: bool,
+    /// The main-hand stack after the debug stick selected a property; the inventory
+    /// applies it.
+    pub held_item: Option<ItemStack>,
+    /// A message above the hotbar for the digger: the debug stick's property message.
+    pub message: Option<(&'static str, Vec<String>)>,
 }
 
 /// A player's digging state (`ServerPlayerGameMode`'s digging fields).
@@ -479,6 +486,10 @@ pub fn destroy_block(
     if block_action_restricted(digger.mode, digger.main_hand, world.as_dyn(), pos) {
         return false;
     }
+    if digger.main_hand.item().name() == "minecraft:debug_stick" {
+        debug_stick_destroy(world, digger, state, pos, out);
+        return false;
+    }
     if !can_destroy_block(digger.main_hand, digger.mode) {
         return false;
     }
@@ -543,30 +554,8 @@ pub fn destroy_block(
         return true;
     }
     let tool = digger.main_hand.clone();
-    let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
-    // `ItemStack.mineBlock`: a tool that mined a block counts its use (the damage follows).
-    if tool_of(&tool).is_some() {
-        world.context().award.award(
-            digger.entity_id,
-            crate::stat::StatKind::Used,
-            tool.item().name(),
-            1,
-        );
-    }
-    out.tool_damage += mine_block_damage(&tool, adjusted);
+    let can_destroy = award_mined(world, digger, &tool, adjusted, state, changed, out);
     if changed && can_destroy {
-        // `Block.playerDestroy`: `Player.awardStat(Stats.BLOCK_MINED.get(block))`.
-        if let Some(block) = plank_data::blocks::block_of_state(state) {
-            world.context().award.award(
-                digger.entity_id,
-                crate::stat::StatKind::Mined,
-                block.name,
-                1,
-            );
-        }
-        // `Block.playerDestroy`: 0.005 of food exhaustion on this path (the correct tool,
-        // drops not prevented), reported to the application.
-        out.exhaustion += 0.005;
         let digger = Digger {
             block_drops,
             ..*digger
@@ -584,6 +573,70 @@ pub fn destroy_block(
     }
     out.broke = changed;
     true
+}
+
+/// `ItemStack.mineBlock`'s use count and the mined statistic of `Block.playerDestroy`:
+/// a tool that mined a block counts its use (the damage follows as its own outcome), and
+/// a block destroyed with the correct tool awards the mined statistic and 0.005 of food
+/// exhaustion. Returns whether the tool is correct for drops.
+fn award_mined(
+    world: &mut dyn BlockWorld,
+    digger: &Digger<'_>,
+    tool: &ItemStack,
+    adjusted: u16,
+    state: u16,
+    changed: bool,
+    out: &mut DigOutcome,
+) -> bool {
+    let can_destroy = has_correct_tool_for_drops(tool, adjusted);
+    if tool_of(tool).is_some() {
+        world.context().award.award(
+            digger.entity_id,
+            crate::stat::StatKind::Used,
+            tool.item().name(),
+            1,
+        );
+    }
+    out.tool_damage += mine_block_damage(tool, adjusted);
+    if changed && can_destroy {
+        if let Some(block) = plank_data::blocks::block_of_state(state) {
+            world.context().award.award(
+                digger.entity_id,
+                crate::stat::StatKind::Mined,
+                block.name,
+                1,
+            );
+        }
+        out.exhaustion += 0.005;
+    }
+    can_destroy
+}
+
+/// `DebugStickItem.canDestroyBlock`: the stick never breaks a block; a left-click selects
+/// the block's next property instead (and may change the held stack).
+fn debug_stick_destroy(
+    world: &mut dyn BlockWorld,
+    digger: &Digger<'_>,
+    state: u16,
+    pos: BlockPos,
+    out: &mut DigOutcome,
+) {
+    let mut stack = digger.main_hand.clone();
+    let done = super::debug_stick::handle_interaction(
+        world,
+        &mut stack,
+        super::debug_stick::Click {
+            pos,
+            state,
+            cycle: false,
+            backward: digger.secondary_use,
+        },
+        can_use_game_master_blocks(digger.mode, digger.op_level),
+    );
+    if stack != *digger.main_hand {
+        out.held_item = Some(stack);
+    }
+    out.message = done.message;
 }
 
 /// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first;
@@ -636,18 +689,22 @@ fn player_will_destroy(
         instabuild(digger.mode),
         has_correct_tool_for_drops(digger.main_hand, state),
     );
-    world
-        .behaviour()
-        .player_will_destroy(world, state, pos, digger.entity_id);
+    let adjusted = world.behaviour().player_will_destroy(
+        world,
+        state,
+        pos,
+        digger.entity_id,
+        digger.main_hand,
+    );
     // M11c1 (design 3.9): `Block.playerWillDestroy` angers the piglins guarding the block.
-    if crate::entity::mob::kinds::piglin::is_guarded(state) {
+    if crate::entity::mob::kinds::piglin::is_guarded(adjusted) {
         crate::entity::mob::kinds::piglin::anger_nearby_piglins(world, digger.entity_id, false);
     }
-    if fire::place::spawns_destroy_particles(state) {
+    if fire::place::spawns_destroy_particles(adjusted) {
         world.context().events.push(WorldEvent::LevelEvent {
             event: LEVEL_EVENT_DESTROY_BLOCK,
             pos,
-            data: i32::from(state),
+            data: i32::from(adjusted),
             global: false,
             except: Some(digger.entity_id),
         });
@@ -656,9 +713,9 @@ fn player_will_destroy(
     world.post_game_event(
         GameEvent::BLOCK_DESTROY,
         block_center(pos),
-        &GameEventContext::of_entity_and_state(EntityRef::Player(digger.entity_id), state),
+        &GameEventContext::of_entity_and_state(EntityRef::Player(digger.entity_id), adjusted),
     );
-    state
+    adjusted
 }
 
 /// `ItemStack.mineBlock`: durability lost by a tool (an item with a `tool` component)

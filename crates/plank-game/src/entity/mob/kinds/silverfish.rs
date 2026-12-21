@@ -85,31 +85,30 @@ pub const KEYS: &[&str] = &[];
 /// `Silverfish.registerGoals` (see the module documentation).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
     let _ = type_id;
-    let float = FloatGoal::new(&mut ai.navigation);
-    let goals = &mut ai.goals;
-    goals.add(1, GoalKind::Float(float));
-    goals.add(1, GoalKind::Silverfish(SilverfishGoal::ClimbOnPowderSnow));
-    goals.add(3, GoalKind::Silverfish(SilverfishGoal::WakeUpFriends));
-    goals.add(
-        4,
-        GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false)),
-    );
-    goals.add(
-        5,
-        GoalKind::Silverfish(SilverfishGoal::MergeWithStone(MergeWithStone::new())),
-    );
-    let targets = &mut ai.targets;
-    targets.add(
-        1,
-        GoalKind::HurtByTarget(HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new())),
-    );
-    targets.add(
-        2,
-        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
-            EntityClass::Player,
-            true,
-        )),
-    );
+    // The behaviour programme is a table: each entry is registered in
+    // turn, so the priorities read top to bottom.
+    let swim_goal = FloatGoal::new(&mut ai.navigation);
+    let programme = [
+        (1, GoalKind::Float(swim_goal)),
+        (1, GoalKind::Silverfish(SilverfishGoal::ClimbOnPowderSnow)),
+        (3, GoalKind::Silverfish(SilverfishGoal::WakeUpFriends)),
+        (
+            4,
+            GoalKind::MeleeAttack(MeleeAttackGoal::new(MeleeKind::Plain, 1.0, false)),
+        ),
+        (
+            5,
+            GoalKind::Silverfish(SilverfishGoal::MergeWithStone(MergeWithStone::new())),
+        ),
+    ];
+    for (priority, goal) in programme {
+        ai.goals.add(priority, goal);
+    }
+    let retaliation = HurtByTargetGoal::new(Vec::new()).alert_others(Vec::new());
+    let player_hunt = NearestAttackableTargetGoal::simple(EntityClass::Player, true);
+    ai.targets.add(1, GoalKind::HurtByTarget(retaliation));
+    ai.targets
+        .add(2, GoalKind::NearestAttackableTarget(player_hunt));
 }
 
 /// The constructor's species draws from `E` after the goals.

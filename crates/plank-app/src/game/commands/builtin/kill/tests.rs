@@ -313,6 +313,75 @@ fn kill_living_and_others() {
     assert_eq!(server.only_key(), "argument.entity.notfound.entity");
 }
 
+/// A tagged pig saved with its chunk and loaded again is still found by its tag: `/kill`
+/// removes it and its removal reaches the client, as Paper's does. The chunk saves and
+/// unloads when the player leaves and loads from storage when they come back.
+#[test]
+fn kill_removes_a_tagged_pig_loaded_from_disk() {
+    let mut server = server();
+    let at = server.state.players[&1].pos();
+    let pig_at = Vec3::new(at.x + 3.0, at.y, at.z);
+    let nbt = Compound::new().with(
+        "Tags",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::String("saved_pig".to_owned())]),
+    );
+    server
+        .state
+        .summon_entity("minecraft:pig", pig_at, Some(&nbt))
+        .unwrap();
+    tick(&mut server);
+    let tagged = |server: &Server| {
+        server
+            .state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .find(|entity| entity.base.tags.iter().any(|tag| tag == "saved_pig"))
+            .map(|entity| entity.base.id)
+    };
+    assert!(tagged(&server).is_some(), "the summoned pig has its tag");
+    // The player leaves: its chunks autosave and unload.
+    server
+        .state
+        .handle(Inbound::Leave { connection: 1 }, Instant::now());
+    for _ in 0..400 {
+        tick(&mut server);
+    }
+    assert!(tagged(&server).is_none(), "the pig left with its chunk");
+    // The player comes back: the chunk loads from storage.
+    server.alex = join(
+        &mut server.state,
+        &server.storage,
+        &server.channel,
+        1,
+        "Alex",
+    );
+    for _ in 0..4 {
+        tick(&mut server);
+    }
+    let pig = tagged(&server).expect("the pig is back from disk with its tag");
+    server.run("kill @e[tag=saved_pig]");
+    let keys: Vec<String> = server.chats().iter().map(key).collect();
+    assert!(
+        keys.iter().any(|key| key == "commands.kill.success.single"),
+        "{keys:?}"
+    );
+    // Its death animation runs and it is removed.
+    for _ in 0..25 {
+        tick(&mut server);
+    }
+    assert!(tagged(&server).is_none(), "the death tick removed it");
+    let removed: Vec<i32> = decoded::<RemoveEntities>(&server.alex)
+        .iter()
+        .flat_map(|packet| packet.entity_ids.iter().map(|id| id.0))
+        .collect();
+    assert!(
+        removed.contains(&pig),
+        "its removal reached the client: {removed:?}"
+    );
+}
+
 // --- /kill of non-player entities: the class overrides of Entity.kill(ServerLevel) ----------
 
 use plank_game::entity::EntityKind;
@@ -596,14 +665,12 @@ fn a_killed_frame_drops_its_map_marker() {
     let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
     server
         .state
-        .world
         .maps
         .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
     server.state.map_ticked_in_frame(1, &map, block, 0, frame);
     assert!(
         server
             .state
-            .world
             .maps
             .get(7)
             .unwrap()
@@ -612,17 +679,7 @@ fn a_killed_frame_drops_its_map_marker() {
             .contains_key(&frame_key(block))
     );
     server.run("kill @e[type=minecraft:item_frame]");
-    assert!(
-        server
-            .state
-            .world
-            .maps
-            .get(7)
-            .unwrap()
-            .data
-            .frames
-            .is_empty()
-    );
+    assert!(server.state.maps.get(7).unwrap().data.frames.is_empty());
 }
 
 /// Several targets at once: the multiple feedback and every target dead.

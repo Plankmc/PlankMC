@@ -121,6 +121,7 @@ fn codec_round_trip() {
 /// `#pig_food`: carrots, potatoes and beetroots; not wheat.
 #[test]
 fn food() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let item = |name: &str| ItemId::from_name(name).unwrap();
     assert!(is_food(item("minecraft:carrot")));
     assert!(is_food(item("minecraft:potato")));

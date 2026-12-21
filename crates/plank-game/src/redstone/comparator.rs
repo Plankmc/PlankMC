@@ -168,21 +168,22 @@ pub fn check_tick_on_neighbor(
     comparator_state: u16,
     comparator_pos: BlockPos,
 ) {
-    if diode::will_tick_this_tick(world.as_dyn(), comparator_state, comparator_pos) {
+    let tick_already_pending =
+        diode::will_tick_this_tick(world.as_dyn(), comparator_state, comparator_pos);
+    if tick_already_pending {
         return;
     }
-    let fresh_output = calculate_output_signal(world, comparator_state, comparator_pos);
-    let saved_output = output_signal(world.as_dyn(), comparator_state, comparator_pos);
-    // Nothing to do while the stored output and the on-state already match the fresh
-    // reading; the turn-on test is reached only when the two outputs agree, so an output
-    // change alone (short-circuit) is enough to schedule.
-    if fresh_output == saved_output
+    let newly_measured_output = calculate_output_signal(world, comparator_state, comparator_pos);
+    let stored_output = output_signal(world.as_dyn(), comparator_state, comparator_pos);
+    // The turn-on test is drawn only when the measured output still agrees
+    // with the stored one; a changed output alone is enough to schedule.
+    let nothing_changed = newly_measured_output == stored_output
         && diode::powered(comparator_state)
-            == should_turn_on(world, comparator_state, comparator_pos)
-    {
+            == should_turn_on(world, comparator_state, comparator_pos);
+    if nothing_changed {
         return;
     }
-    let tick_priority =
+    let scheduled_priority =
         if diode::should_prioritize(world.as_dyn(), comparator_state, comparator_pos) {
             TickPriority::High
         } else {
@@ -193,7 +194,7 @@ pub fn check_tick_on_neighbor(
         comparator_state,
         comparator_pos,
         DELAY,
-        tick_priority,
+        scheduled_priority,
     );
 }
 

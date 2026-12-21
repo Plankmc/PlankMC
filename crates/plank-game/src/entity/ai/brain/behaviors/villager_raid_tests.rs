@@ -491,6 +491,64 @@ fn m11e_rb_move_to_sky_seeing_spot_walks_out_of_cover() {
 }
 
 #[test]
+fn m11e_rb_sky_search_draws_x_y_z_per_try_and_stops_at_the_first_open_spot() {
+    let mut h = harness();
+    let mut m = memories(&[MemoryId::WalkTarget]);
+    let body = h.mob(|mob| mob.base().block_pos());
+    // Cover every candidate the search can reach and note the spots it draws,
+    // from a copy of the entity random in its current state.
+    let start_rng = h.run(|cx| cx.mob.e().clone());
+    let mut probe = start_rng.clone();
+    let mut candidates = Vec::new();
+    for _ in 0..10 {
+        let dx = probe.next_int(20) - 10;
+        let dy = probe.next_int(6) - 3;
+        let dz = probe.next_int(20) - 10;
+        candidates.push(BlockPos::new(
+            body.x.wrapping_add(dx),
+            body.y.wrapping_add(dy),
+            body.z.wrapping_add(dz),
+        ));
+    }
+    for x in body.x - 10..=body.x + 10 {
+        for y in body.y - 3..=body.y + 3 {
+            for z in body.z - 10..=body.z + 10 {
+                h.world.set_sky_light(BlockPos::new(x, y, z), 0);
+            }
+        }
+    }
+    // Only the fourth drawn spot is open, so the search stops there. (If an
+    // earlier draw repeated it, take the next spot with no repeat before it.)
+    let open_index = (3..candidates.len())
+        .chain(0..3)
+        .find(|&i| !candidates[..i].contains(&candidates[i]))
+        .expect("a spot without an earlier repeat");
+    let open_try = open_index + 1;
+    let open = candidates[open_index];
+    h.world.set_sky_light(open, 15);
+    h.run(|cx| assert!(move_to_sky_seeing_spot(cx, &mut m)));
+    assert_eq!(
+        walk_pos(&m),
+        Some(open),
+        "the first open spot in draw order"
+    );
+    // One set of three draws per try up to the success was consumed, no more.
+    let mut expected = start_rng;
+    for _ in 0..open_try {
+        let _ = expected.next_int(20);
+        let _ = expected.next_int(6);
+        let _ = expected.next_int(20);
+    }
+    let actual = h.run(|cx| cx.mob.e().clone());
+    let (mut actual, mut expected) = (actual, expected);
+    assert_eq!(
+        actual.next_int_unbounded(),
+        expected.next_int_unbounded(),
+        "three draws per try, stopping at the first success"
+    );
+}
+
+#[test]
 fn m11e_rb_locate_hiding_place_prefers_the_near_home() {
     let mut h = harness();
     let near = BlockPos::new(9, 64, 8);

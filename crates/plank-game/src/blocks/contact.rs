@@ -135,12 +135,38 @@ pub fn entity_inside(
     }
 }
 
-/// `canUsePortal(false)` of the entity in the pass: alive (a living entity at zero health
-/// is not, `LivingEntity.isAlive`) and not a fishing bobber (Plank's entities carry no
-/// riders; the end portal's credits for a player who has not seen them are not shown, so
-/// the player travels as if they had).
+/// `canUsePortal(false)` of the entity in the pass (official 26.3 and 26.4 alike):
+/// `ThrowableProjectile` always may; the wither, the ender dragon and the fishing bobber
+/// never (Paper keeps the wither at never unless a plugin sets its portal flag, which no
+/// plugin API here does); every other entity only alive (`Entity`), not a passenger, not
+/// sleeping (a living entity), and a creaking not while bound to its heart. The end
+/// portal's credits for a player who has not seen them are not shown here, so the player
+/// travels as if they had (the application intercepts that case).
 fn can_use_portal(body: &ContactBody) -> bool {
-    body.alive && !is_type(body.type_id, "minecraft:fishing_bobber")
+    let throwable = [
+        "minecraft:snowball",
+        "minecraft:ice_ball",
+        "minecraft:egg",
+        "minecraft:ender_pearl",
+        "minecraft:experience_bottle",
+        "minecraft:splash_potion",
+        "minecraft:lingering_potion",
+    ]
+    .iter()
+    .any(|name| is_type(body.type_id, name));
+    if throwable {
+        return true;
+    }
+    if is_type(body.type_id, "minecraft:wither")
+        || is_type(body.type_id, "minecraft:ender_dragon")
+        || is_type(body.type_id, "minecraft:fishing_bobber")
+    {
+        return false;
+    }
+    if !body.alive || body.is_passenger || body.heart_bound {
+        return false;
+    }
+    !(body.living && body.sleeping)
 }
 
 /// `BaseFireBlock.entityInside`.
@@ -253,6 +279,11 @@ fn bubble_column(world: &dyn BlockWorld, state: u16, pos: BlockPos, body: &mut C
     let above = world.state(BlockPos::new(pos.x, pos.y + 1, pos.z));
     let open = crate::entity::physics::shapes::default_collision_shape(above).is_empty()
         && fluid_state(above).is_empty();
+    // `AbstractBoat.onAboveBubbleColumn` only starts its countdown (the boat tick applies
+    // the timed boost); the generic push is not run for it.
+    if open && crate::entity::vehicle::boat::is_boat(world, body.entity.id()) {
+        return;
+    }
     let v = body.motion;
     let y = if open {
         if drag {

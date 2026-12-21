@@ -494,7 +494,9 @@ mod tests {
                 assert_eq!(spots.len(), 2, "{version}");
                 for (x, y, z) in &spots {
                     assert_eq!(*y, -60.0, "{version}: {x} {y} {z}");
-                    assert!(x.abs() <= 10.0 && z.abs() <= 10.0, "{version}: {x} {z}");
+                    // The official teleport is `floor(position) + 0.5`, so a spot clamped
+                    // to the range's edge reaches maxRange + 0.5.
+                    assert!(x.abs() <= 10.5 && z.abs() <= 10.5, "{version}: {x} {z}");
                 }
                 let dx = spots[0].0 - spots[1].0;
                 let dz = spots[0].2 - spots[1].2;
@@ -621,6 +623,45 @@ mod tests {
         }
     }
 
+    /// A candidate chunk already on its way (a player's load is in flight) is
+    /// waited for, not re-rolled: the official read blocks until its chunk is
+    /// there, so the spread finds the ground instead of failing after the cap.
+    #[test]
+    fn waits_for_a_candidate_chunk_in_flight() {
+        let mut server = server();
+        server.state.world.generator = std::sync::Arc::new(GroundGenerator);
+        server.run("summon minecraft:cow 0 -60 0");
+        server.chats();
+        let pos = plank_types::ChunkPos::new(6, 6);
+        server.state.world.chunks.add_player(2, pos, 0);
+        {
+            let storage = std::sync::Arc::clone(&server.state.storage);
+            let generator = std::sync::Arc::clone(&server.state.world.generator);
+            let ctx = crate::game::chunks::ChunkCtx {
+                storage: &*storage,
+                generator: &*generator,
+                game_time: 0,
+                entities: None,
+            };
+            server.state.world.chunks.tick(0, &ctx);
+        }
+        assert!(
+            matches!(
+                server.state.world.chunks.state(pos),
+                Some(crate::game::chunks::HolderState::Loading { .. })
+            ),
+            "{:?}",
+            server.state.world.chunks.state(pos)
+        );
+        server.run("spreadplayers 100 100 1 1 false @e[type=minecraft:cow]");
+        let chats = server.chats();
+        assert_eq!(
+            key(&chats[0]),
+            "commands.spreadplayers.success.entities",
+            "{chats:?}"
+        );
+    }
+
     /// Candidates outside the loaded chunks are loaded or generated to read their
     /// top block (official `getBlockState`): a wide spread succeeds out in the
     /// ungenerated terrain and leaves the landing chunk loaded.
@@ -642,9 +683,10 @@ mod tests {
         assert_eq!(spots.len(), 1, "{spots:?}");
         let (x, y, z) = spots[0];
         assert_eq!(y, -60.0, "standing on the generated ground: {spots:?}");
-        assert!(x.abs() <= 500.0 && z.abs() <= 500.0, "{spots:?}");
-        // Vanilla teleports to `Mth.floor(x) + 0.5`, so the landing column is the
-        // floor column (a truncating cast differs at negative chunk borders).
+        // The official teleport is `floor(position) + 0.5`, so a spot clamped to the
+        // range's edge reaches maxRange + 0.5, and the landing column is the floor
+        // column (a truncating cast differs at negative chunk borders).
+        assert!(x.abs() <= 500.5 && z.abs() <= 500.5, "{spots:?}");
         let land_chunk =
             plank_types::BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32)
                 .chunk();

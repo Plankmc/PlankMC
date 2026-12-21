@@ -33,10 +33,9 @@ pub(crate) struct World {
     /// ones it reads (seed, spawn, difficulty). Built from the opened [`WorldInfo`] and saved
     /// back through [`LevelState::save_request`], so the opened info is not kept.
     ///
-    /// These are the server's (the overworld's) values: like vanilla's `DerivedLevelData`,
-    /// the other levels share the overworld's time, weather, rules and difficulty. Only the
-    /// level the game is working on holds the live state; it moves with that level
-    /// ([`super::levels`]), so a level waiting its turn holds a stale copy nobody reads.
+    /// Each level holds its own live state: its game time, clocks and weather are its own
+    /// (Paper's per-level state), while the seed, spawn and game rules are the
+    /// server's shared values, kept in step between the levels ([`super::levels`]).
     pub level_state: LevelState,
     /// The debug world's block view when the world is a debug world (vanilla's
     /// `Level.isDebug`, which every level of such a world shares): no block, fluid or random
@@ -51,8 +50,6 @@ pub(crate) struct World {
     /// The level's raids (M11e SK-W): the `minecraft:raids` saved data and its dirty flag,
     /// empty until RS loads it.
     pub raids: super::village::RaidsLevel,
-    /// The level's map saved data (`data/maps/<id>.dat`), by map id.
-    pub maps: super::map::Maps,
 }
 
 impl World {
@@ -79,6 +76,9 @@ impl World {
         let dimension_name = level.name()?;
         let dimension = dimension_type(dimension_name)?;
         let mut chunks = ChunkManager::new(level, dimension, view_distance, tuning);
+        // The one-time POI ticket repair runs only on a world a Plank build saved
+        // before (its brand) and only until its record says it ran.
+        chunks.set_poi_repair_eligible(info.written_by_plank && !info.poi_ticket_repair_done);
         // M12 Q3: the stored `portal` tickets come back (`activateAllDeactivatedTickets`).
         let stored = if level == LevelId::OVERWORLD {
             Some(&info.portal_tickets)
@@ -93,9 +93,10 @@ impl World {
         }
         // The world border starts from its stored saved data (vanilla's
         // `applyInitialSettings` at the stored game time).
-        chunks
-            .world_border
-            .apply_initial(&stored_border(&info.border_of(level)), info.game_time);
+        chunks.world_border.apply_initial(
+            &stored_border(&info.border_of(level)),
+            info.game_time_of(level),
+        );
         // The stored `forced` chunk tickets keep their chunks loaded and ticking again.
         let forced: &[plank_types::ChunkPos] = if level == LevelId::OVERWORLD {
             &info.forced_chunks
@@ -107,13 +108,6 @@ impl World {
         };
         for pos in forced {
             chunks.restore_forced_chunk(*pos);
-        }
-        let mut maps = super::map::Maps::new();
-        for (id, stored) in info.maps_of(level) {
-            match plank_game::map::MapData::from_nbt(stored) {
-                Ok(data) => maps.insert(*id, data),
-                Err(error) => tracing::warn!("Ignoring map {id}: {error}"),
-            }
         }
         Some(Self {
             dimension_name,
@@ -142,7 +136,6 @@ impl World {
                     .find(|data| data.level == level)
                     .and_then(|data| data.raids.as_ref())
             }),
-            maps,
         })
     }
 

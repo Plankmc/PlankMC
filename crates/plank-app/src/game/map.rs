@@ -1,10 +1,11 @@
-//! Maps in the game loop: the per-level map saved data, the colour scan over loaded chunks,
+//! Maps in the game loop: the server-wide map saved data, the colour scan over loaded chunks,
 //! the update packets, creating a map from an empty map, and the cartography table's clone,
 //! lock and scale operations.
 //!
-//! The saved data lives in [`World::maps`](super::world::World::maps) (one store per level, as
-//! vanilla's per-level `SavedDataStorage`), and the id counter is server-wide
-//! ([`ServerState::map_index`], the overworld's `maps/last_id` document).
+//! The saved data lives in one server-wide store ([`ServerState::maps`], like vanilla's
+//! server-wide `SavedDataStorage` behind `getMapData`/`setMapData`), so a map made in one
+//! level is found in every other; the id counter is server-wide too
+//! ([`ServerState::map_index`], the `maps/last_id` document).
 //!
 //! Locking, cloning and scaling are `MapItemSavedData.locked` / `scaled` and the
 //! `map_post_processing` component's `LOCK` / `SCALE`: [`ServerState::clone_map_result`],
@@ -26,7 +27,6 @@ use plank_items::codec::Codec;
 use plank_items::components::text::Text;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_protocol::packets::play;
-use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, ChunkPos, Identifier};
 
@@ -68,15 +68,13 @@ impl Maps {
         self.maps.get_mut(&id)
     }
 
-    /// Adds a loaded map (a map loaded from disk replaces nothing: ids are unique).
+    /// Adds a loaded map (a map loaded from disk replaces nothing: ids are unique). Its
+    /// saved banner and frame markers become decorations right away, like vanilla's
+    /// saved-data constructor.
     pub fn insert(&mut self, id: MapId, data: MapData) {
-        self.maps.insert(
-            id,
-            MapEntry {
-                data,
-                runtime: MapRuntime::new(),
-            },
-        );
+        let mut runtime = MapRuntime::new();
+        data.seed_runtime(&mut runtime);
+        self.maps.insert(id, MapEntry { data, runtime });
     }
 
     /// Creates a map of `dimension` centred on (`origin_x`, `origin_z`) with a fresh id from
@@ -260,7 +258,14 @@ fn banner_color(block: &str) -> Option<plank_items::components::scalar::DyeColor
 }
 
 /// The map ids of a stack's inventory, with whether it is in a hand.
-fn map_stacks(player: &Player) -> Vec<(usize, MapId, bool)> {
+fn map_stacks(
+    player: &Player,
+) -> Vec<(
+    usize,
+    MapId,
+    bool,
+    Option<std::sync::Arc<plank_items::components::nbt::MapDecorations>>,
+)> {
     use plank_game::inventory::player::{CONTAINER_SIZE, SLOT_OFFHAND};
 
     let items = &player.inventory().items;
@@ -272,22 +277,32 @@ fn map_stacks(player: &Player) -> Vec<(usize, MapId, bool)> {
         };
         if let Some(ComponentValue::Int(id)) = stack.get(ComponentType::MAP_ID) {
             let in_hand = index == selected || index == SLOT_OFFHAND;
-            out.push((index, *id, in_hand));
+            // The item's static decorations (an explorer map's target), which the inventory
+            // tick processes exactly like the frame tick does (`MapItem.inventoryTick`
+            // passes the stack to `tickCarriedBy`).
+            let decorations = match stack.get(ComponentType::MAP_DECORATIONS) {
+                Some(ComponentValue::MapDecorations(decorations)) => Some(decorations.clone()),
+                _ => None,
+            };
+            out.push((index, *id, in_hand, decorations));
         }
     }
     out
 }
 
-/// The player facts map tracking reads, for every online player.
+/// The player facts map tracking reads, for every online player — the ones of the level
+/// being worked on and the parked ones of the other levels alike (absence from this lookup
+/// means the player is gone, never merely parked aside).
 fn holder_facts(
     players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, Player>,
+    away: &rustc_hash::FxHashMap<plank_ports::ConnectionId, Player>,
 ) -> HashMap<u64, HolderFacts> {
     use plank_game::inventory::player::{CONTAINER_SIZE, SLOT_OFFHAND};
 
     let invisible_tag =
         plank_data::tags::registry_tag("minecraft:item", "minecraft:map_invisibility_equipment");
     let mut out = HashMap::new();
-    for player in players.values() {
+    for player in players.values().chain(away.values()) {
         let items = &player.inventory().items;
         let mut carried_maps = Vec::new();
         for index in 0..CONTAINER_SIZE {
@@ -358,11 +373,6 @@ pub(crate) fn update_packet(update: MapUpdate) -> play::MapItemData {
 }
 
 impl ServerState {
-    /// The next map id (`ServerLevel.getFreeMapId`, the overworld's `MapIndex`).
-    pub(crate) fn next_map_id(&mut self) -> MapId {
-        self.map_index.next_id()
-    }
-
     /// Applies the `map_post_processing` component of crafted map results (vanilla's
     /// `Item.onCraftedBy`): a locked or scaled map gets a new id. The component is transient,
     /// so this only sees stacks that a craft just produced.
@@ -415,8 +425,7 @@ impl ServerState {
         };
         // No saved data for the id: vanilla still reports success.
         Some(
-            self.world
-                .maps
+            self.maps
                 .get_mut(*id)
                 .is_none_or(|entry| entry.data.toggle_banner(&mut entry.runtime, &world, pos)),
         )
@@ -429,7 +438,7 @@ impl ServerState {
         self.apply_map_post_processing();
         let game_time = self.game_time();
         let level_dimension = dimension_name(self.world.level);
-        let holders = holder_facts(&self.players);
+        let holders = holder_facts(&self.players, &self.levels.away);
         let mut connections: Vec<plank_ports::ConnectionId> = self
             .players
             .iter()
@@ -453,15 +462,15 @@ impl ServerState {
                 dimension: self.world.dimension(),
                 game_time,
             };
-            for (_, id, in_hand) in stacks {
-                let Some(entry) = self.world.maps.get_mut(id) else {
+            for (_, id, in_hand, decorations) in stacks {
+                let Some(entry) = self.maps.get_mut(id) else {
                     continue;
                 };
                 entry.data.tick_carried_by(
                     &mut entry.runtime,
                     id,
                     viewer,
-                    None,
+                    decorations.as_deref(),
                     None,
                     &holders,
                     &world,
@@ -509,7 +518,7 @@ impl ServerState {
             .unwrap_or_else(|_| unreachable!("a valid dimension name"));
         #[allow(clippy::cast_possible_truncation)]
         let (block_x, block_z) = (pos.x.floor() as i32, pos.z.floor() as i32);
-        let id = self.world.maps.create(
+        let id = self.maps.create(
             &mut self.map_index,
             f64::from(block_x),
             f64::from(block_z),
@@ -555,15 +564,18 @@ impl ServerState {
         if let Some(map) = leftover {
             self.drop_from_player(connection, map, false);
         }
-        self.play_sound(connection, "minecraft:ui.cartography_table.take_result");
+        self.play_empty_map_sound(connection);
         true
     }
 
-    /// Plays a sound to one player, at their position, from the player sound source.
-    fn play_sound(&mut self, connection: plank_ports::ConnectionId, name: &str) {
-        let Some(id) = plank_data::registry::static_registry("minecraft:sound_event")
+    /// `EmptyMapItem.use`'s sound (`playSound(null, player, ...)`): an entity sound from the
+    /// player sound source to every player of the holder's level within its range (16 blocks
+    /// at volume 1), the holder included — vanilla broadcasts it, it is not holder-only.
+    fn play_empty_map_sound(&mut self, connection: plank_ports::ConnectionId) {
+        let name = "minecraft:ui.cartography_table.take_result";
+        let Some(sound) = plank_data::registry::static_registry("minecraft:sound_event")
             .and_then(|registry| registry.id_of(name))
-            .and_then(|id| i32::try_from(id).ok())
+            .and_then(play::SoundEventRef::registry)
         else {
             return;
         };
@@ -571,27 +583,27 @@ impl ServerState {
             return;
         };
         let pos = player.pos();
-        let seed = self.block_changes.next_seed();
-        let packet = play::Sound {
-            sound: play::SoundEventRef::Registry(id),
+        let level = player.level();
+        let packet = play::entity::SoundEntity {
+            sound,
             source: VarInt(SoundSource::Players as i32),
-            x: sound_coord(pos.x),
-            y: sound_coord(pos.y),
-            z: sound_coord(pos.z),
+            entity_id: VarInt(player.entity_id()),
             volume: 1.0,
             pitch: 1.0,
-            seed,
+            seed: self.block_changes.next_seed(),
         };
-        if let Some(player) = self.players.get_mut(&connection) {
-            player.send(&packet);
-        }
-    }
-
-    /// The map of a stack in the level being worked on, if it exists.
-    fn stack_map(stack: &ItemStack) -> Option<MapId> {
-        match stack.get(ComponentType::MAP_ID) {
-            Some(ComponentValue::Int(id)) => Some(*id),
-            _ => None,
+        let range = 16.0;
+        let mut ids: Vec<plank_ports::ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.level() == level && p.pos().distance_squared(pos) < range * range)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.send(&packet);
+            }
         }
     }
 
@@ -611,60 +623,22 @@ impl ServerState {
     /// new id. A map that is already locked is left alone (the menu does not offer it).
     #[allow(dead_code, reason = "the cartography table menu (v1/menus) calls it")]
     pub(crate) fn lock_map(&mut self, stack: &mut ItemStack) -> bool {
-        let Some(id) = Self::stack_map(stack) else {
-            return false;
-        };
-        let Some(entry) = self.world.maps.get(id) else {
-            return false;
-        };
-        if entry.data.locked {
-            return false;
-        }
-        let data = entry.data.locked();
-        let new_id = self.next_map_id();
-        self.world.maps.insert(new_id, data);
-        stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
-        true
+        lock_stack(&mut self.maps, &mut self.map_index, stack)
     }
 
     /// Cartography table "scale up" (paper): gives `stack` a map one scale larger under a new
-    /// id. A locked or maximum-scale map is left alone (the menu does not offer it).
+    /// id. The menu refuses locked and maximum-scale maps before offering a result; the
+    /// crafted-map post-processing this shares scales any map it is given (see
+    /// [`scale_stack`]).
     #[allow(dead_code, reason = "the cartography table menu (v1/menus) calls it")]
     pub(crate) fn scale_map(&mut self, stack: &mut ItemStack) -> bool {
-        let Some(id) = Self::stack_map(stack) else {
-            return false;
-        };
-        let Some(entry) = self.world.maps.get(id) else {
-            return false;
-        };
-        if entry.data.locked || entry.data.scale >= plank_game::map::MAX_SCALE {
-            return false;
-        }
-        let data = entry.data.scaled();
-        let new_id = self.next_map_id();
-        self.world.maps.insert(new_id, data);
-        stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
-        true
+        scale_stack(&mut self.maps, &mut self.map_index, stack)
     }
 
     /// `MapItem.onCraftedPostProcess`: applies and clears the `map_post_processing`
     /// component of a crafted stack (`LOCK` or `SCALE`).
     pub(crate) fn post_process_map(&mut self, stack: &mut ItemStack) {
-        let Some(ComponentValue::Enum(kind)) =
-            stack.get(ComponentType::MAP_POST_PROCESSING).cloned()
-        else {
-            return;
-        };
-        stack.remove(ComponentType::MAP_POST_PROCESSING);
-        match plank_items::components::scalar::MapPostProcessing::from_index(usize::from(kind)) {
-            Some(plank_items::components::scalar::MapPostProcessing::Lock) => {
-                self.lock_map(stack);
-            }
-            Some(plank_items::components::scalar::MapPostProcessing::Scale) => {
-                self.scale_map(stack);
-            }
-            None => {}
-        }
+        apply_map_post_processing(&mut self.maps, &mut self.map_index, stack);
     }
 
     /// The hook for the item frame code (`ServerEntity.sendChanges`, every 10 ticks): tracks
@@ -692,13 +666,13 @@ impl ServerState {
         };
         let viewer = u64::from(player.entity_id().cast_unsigned());
         let game_time = self.game_time();
-        let holders = holder_facts(&self.players);
+        let holders = holder_facts(&self.players, &self.levels.away);
         let world = LevelMapWorld {
             chunks: &self.world.chunks,
             dimension: self.world.dimension(),
             game_time,
         };
-        let update = if let Some(entry) = self.world.maps.get_mut(id) {
+        let update = if let Some(entry) = self.maps.get_mut(id) {
             entry.data.tick_carried_by(
                 &mut entry.runtime,
                 id,
@@ -743,7 +717,7 @@ impl ServerState {
 
     /// The hook for the item frame code: a map removed from a frame stops tracking it.
     pub(crate) fn map_removed_from_frame(&mut self, id: MapId, pos: BlockPos, entity_id: i32) {
-        if let Some(entry) = self.world.maps.get_mut(id) {
+        if let Some(entry) = self.maps.get_mut(id) {
             entry
                 .data
                 .removed_from_frame(&mut entry.runtime, pos, entity_id);
@@ -754,7 +728,78 @@ impl ServerState {
     /// on every removal, a chunk unload included): every map holding a marker of frame entity
     /// `entity_id` loses its decoration and saved marker.
     pub(crate) fn forget_frame_markers(&mut self, entity_id: i32) {
-        self.world.maps.forget_frame_markers(entity_id);
+        self.maps.forget_frame_markers(entity_id);
+    }
+}
+
+/// The map id of `stack`, if it is a filled map.
+fn stack_map_id(stack: &ItemStack) -> Option<MapId> {
+    match stack.get(ComponentType::MAP_ID) {
+        Some(ComponentValue::Int(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// `MapItemSavedData.locked` under a fresh id on `stack` (the cartography lock and the
+/// crafted-map `LOCK` post-processing share this): a map that is already locked is left
+/// alone. The live decorations copy over, like vanilla's.
+fn lock_stack(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) -> bool {
+    let Some(id) = stack_map_id(stack) else {
+        return false;
+    };
+    let Some(entry) = maps.get(id) else {
+        return false;
+    };
+    if entry.data.locked {
+        return false;
+    }
+    let data = entry.data.locked();
+    let runtime = entry.runtime.copied_decorations();
+    let new_id = index.next_id();
+    maps.insert(new_id, data);
+    if let Some(entry) = maps.get_mut(new_id) {
+        entry.runtime = runtime;
+    }
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
+    true
+}
+
+/// `MapItem.scaleMap` under a fresh id on `stack` (the cartography scale-up and the
+/// crafted-map `SCALE` post-processing share this): like vanilla's, it refuses nothing —
+/// a locked map scales into a fresh unlocked one (the crafting-table recipe accepts locked
+/// maps), and the scale clamps at the largest. The gates live where vanilla puts them:
+/// the cartography menu refuses locked and maximum-scale maps, and the extending recipe
+/// refuses the largest scale, before either creates a result.
+fn scale_stack(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) -> bool {
+    let Some(id) = stack_map_id(stack) else {
+        return false;
+    };
+    let Some(entry) = maps.get(id) else {
+        return false;
+    };
+    let data = entry.data.scaled();
+    let new_id = index.next_id();
+    maps.insert(new_id, data);
+    stack.set(ComponentType::MAP_ID, ComponentValue::Int(new_id));
+    true
+}
+
+/// `MapItem.onCraftedPostProcess` over a map store: applies and clears the
+/// `map_post_processing` component of a crafted stack (`LOCK` or `SCALE`).
+fn apply_map_post_processing(maps: &mut Maps, index: &mut MapIndex, stack: &mut ItemStack) {
+    let Some(ComponentValue::Enum(kind)) = stack.get(ComponentType::MAP_POST_PROCESSING).cloned()
+    else {
+        return;
+    };
+    stack.remove(ComponentType::MAP_POST_PROCESSING);
+    match plank_items::components::scalar::MapPostProcessing::from_index(usize::from(kind)) {
+        Some(plank_items::components::scalar::MapPostProcessing::Lock) => {
+            lock_stack(maps, index, stack);
+        }
+        Some(plank_items::components::scalar::MapPostProcessing::Scale) => {
+            scale_stack(maps, index, stack);
+        }
+        None => {}
     }
 }
 
@@ -855,6 +900,20 @@ impl ExplorationMaps for MapSeam<'_> {
             .unwrap_or_else(DecorationType::player);
         MapData::add_target_decoration(stack, pos, "+", decoration);
         true
+    }
+
+    /// The scale of `id` in the server-wide store (`ServerLevel.getMapData`).
+    fn map_scale(&self, id: MapId) -> Option<i8> {
+        self.maps.borrow().get(id).map(|entry| entry.data.scale)
+    }
+
+    /// `onCraftedBySystem` against the store and counter behind the seam.
+    fn crafted_map_post_process(&self, stack: &mut ItemStack) {
+        apply_map_post_processing(
+            &mut self.maps.borrow_mut(),
+            &mut self.index.borrow_mut(),
+            stack,
+        );
     }
 }
 

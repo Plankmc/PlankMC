@@ -193,6 +193,12 @@ impl ServerState {
             }
             Decoded::Opaque(_) => return Err(SummonError::Failed),
         };
+        // Paper's constructor stores a fireball's `isIncendiary` now: a large one reads
+        // `mob_griefing`, a small one keeps the abstract default true.
+        if let EntityKind::Projectile(projectile) = &mut entity.kind {
+            let mob_griefing = self.block_changes.context.rules.mob_griefing;
+            projectile.on_constructed(mob_griefing);
+        }
         // `snapTo`: the command's position, the rotation kept.
         entity.base.pos = pos;
         entity.base.old_pos = pos;
@@ -218,7 +224,11 @@ impl ServerState {
         // boat) are made right after it, at the command's position, and ride it from the
         // start, like the passengers of a mob vehicle ([`Self::summon_mob`]).
         let id = self.add_store_entity_unpaired(entity);
+        let mob_griefing = self.block_changes.context.rules.mob_griefing;
         for rider in &mut riders {
+            if let EntityKind::Projectile(projectile) = &mut rider.kind {
+                projectile.on_constructed(mob_griefing);
+            }
             let rider_id = self.block_changes.context.entity_ids.next();
             rider.base.id = rider_id;
             rider.base.pos = pos;

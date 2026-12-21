@@ -855,9 +855,12 @@ impl ExplodeEffect {
                     .map_or(1.0, |value| value.calculate(level)),
                 immune_blocks: self.immune_blocks,
                 spares_flying_players: true,
+                used_portal: false,
+                resistance_override: None,
             },
             particles: self.visuals,
             sets_impulse: false,
+            indirect_source: None,
         }
     }
 }

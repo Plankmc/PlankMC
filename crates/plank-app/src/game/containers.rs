@@ -1288,8 +1288,14 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     }
     // `createMenu` unpacks a pending loot table with the player (their luck, the
     // `player_generates_container_loot` trigger) before the menu is built.
-    if let Some(entity) = state.players.get(&connection).map(Player::entity_id) {
-        let looter = plank_game::loot::container::Looter { entity, luck: 0.0 };
+    let opener = state.players.get(&connection).map(|player| {
+        // `Player.getLuck`: the luck attribute is a double, cast to a float as vanilla does.
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let luck = player.living().attributes.value("minecraft:luck") as f32;
+        (player.entity_id(), luck)
+    });
+    if let Some((entity, luck)) = opener {
+        let looter = plank_game::loot::container::Looter { entity, luck };
         let mut world = state.level_blocks();
         if let Some(id) = request.target.entity() {
             plank_game::loot::container::unpack_vehicle(&mut world, id, Some(looter));

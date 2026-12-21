@@ -56,6 +56,11 @@ impl ServerState {
             )
         };
         self.interaction.digs.insert(connection, dig);
+        self.apply_debug_stick(
+            connection,
+            outcome.held_item.clone(),
+            outcome.message.clone(),
+        );
         let ack_now = self.send_replies(connection, &outcome);
         self.damage_main_hand(connection, outcome.tool_damage);
         self.break_exhaustion(connection, outcome.exhaustion);
@@ -87,9 +92,32 @@ impl ServerState {
             dig.tick(&mut view, &mut self.interaction.random, &digger, now_tick)
         };
         self.interaction.digs.insert(connection, dig);
+        self.apply_debug_stick(
+            connection,
+            outcome.held_item.clone(),
+            outcome.message.clone(),
+        );
         self.send_replies(connection, &outcome);
         self.damage_main_hand(connection, outcome.tool_damage);
         self.break_exhaustion(connection, outcome.exhaustion);
+    }
+
+    /// The debug stick's left-click: its message above the hotbar, and the held stack it
+    /// changed (the component is persistent only, so nothing is resent).
+    fn apply_debug_stick(
+        &mut self,
+        connection: ConnectionId,
+        held: Option<plank_items::ItemStack>,
+        message: Option<(&'static str, Vec<String>)>,
+    ) {
+        if let Some((key, args)) = message {
+            self.send_player_message(connection, key, &args, true);
+        }
+        if let Some(stack) = held
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.inventory_mut().items.set_main_hand(stack);
+        }
     }
 
     /// `Block.playerDestroy`'s 0.005 of food exhaustion for the digger (creative and

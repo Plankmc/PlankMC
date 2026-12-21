@@ -49,10 +49,11 @@ pub use advancement::{
 };
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ChunkBiomeData,
-    ChunksBiomes, CommandBlockMode, InteractionHand, LevelEvent, OpenBook, OpenSignEditor,
-    PlayerAction, PlayerActionKind, SectionBlockChange, SectionBlocksUpdate, SetCommandBlock,
-    SetCommandMinecart, SetStructureBlock, SignSide, SignUpdate, Sound, SoundEventRef, StopSound,
-    StructureMirror, StructureModeKind, StructureRotation, StructureUpdateType, UseItem, UseItemOn,
+    ChunksBiomes, CommandBlockMode, InteractionHand, JigsawGenerate, JigsawJoint, LevelEvent,
+    OpenBook, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,
+    SectionBlocksUpdate, SetCommandBlock, SetCommandMinecart, SetJigsawBlock, SetStructureBlock,
+    SignSide, SignUpdate, Sound, SoundEventRef, StopSound, StructureMirror, StructureModeKind,
+    StructureRotation, StructureUpdateType, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -1282,6 +1283,7 @@ serverbound_enum! {
         EditBook(EditBook),
         EntityTagQuery(EntityTagQuery),
         Interact(Interact),
+        JigsawGenerate(JigsawGenerate),
         KeepAlive(KeepAliveResponse),
         LockDifficulty(LockDifficulty),
         MovePlayerPos(MovePlayerPos),
@@ -1312,6 +1314,7 @@ serverbound_enum! {
         SetCommandMinecart(SetCommandMinecart),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SetGameRule(SetGameRule),
+        SetJigsawBlock(SetJigsawBlock),
         SetStructureBlock(SetStructureBlock),
         SignUpdate(SignUpdate),
         SpectatorAction(SpectatorAction),
@@ -1698,10 +1701,10 @@ mod tests {
 
     #[test]
     fn unhandled_serverbound_packets_stay_unknown() {
-        // `minecraft:set_jigsaw_block` (59) is not modelled yet.
+        // `minecraft:set_test_block` (61) is not modelled yet.
         assert!(matches!(
-            Serverbound::decode(sb::SET_JIGSAW_BLOCK, &[1, 2, 3]).unwrap(),
-            Serverbound::Unknown(Unknown { id: 59, .. })
+            Serverbound::decode(sb::SET_TEST_BLOCK, &[1, 2, 3]).unwrap(),
+            Serverbound::Unknown(Unknown { id: 61, .. })
         ));
     }
 

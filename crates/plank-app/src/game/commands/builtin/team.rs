@@ -332,7 +332,7 @@ fn team_remove_command(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
 }
 
 fn team_empty(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
-    let Some(team) = exec.state().scoreboard_change().team_mut(name) else {
+    let Some(team) = exec.state().scoreboard.board.team(name) else {
         return Err(team_not_found(name));
     };
     if team.players.is_empty() {
@@ -341,11 +341,17 @@ fn team_empty(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
             Vec::new(),
         ));
     }
-    let removed = std::mem::take(&mut team.players);
-    let count = i32::try_from(removed.len()).unwrap_or(i32::MAX);
+    let removed: Vec<String> = team.players.iter().cloned().collect();
+    // Official empties through `Scoreboard.removePlayerFromTeam(member, team)` once per
+    // member: the server's team member list drops it and every client gets that member's
+    // team-leave packet, then the member's waypoint is updated.
     for member in &removed {
+        exec.state().scoreboard_change().leave_team(member, name);
+        exec.state()
+            .broadcast_scoreboard(&team_leave(name, std::slice::from_ref(member)));
         exec.state().refresh_waypoint_for_name(member);
     }
+    let count = i32::try_from(removed.len()).unwrap_or(i32::MAX);
     exec.success(
         TextComponent::translatable_with(
             "commands.team.empty.success",
@@ -839,6 +845,66 @@ fn team_set_display_name(
 mod tests {
     use super::super::kill::tests::two;
     use super::super::setblock::test_support::{Server, args, key};
+    use plank_protocol::packets::play::SetPlayerTeam;
+
+    /// The team packets `recorder` saw, decoded.
+    fn team_packets(recorder: &crate::game::tests::Recorder) -> Vec<SetPlayerTeam> {
+        use plank_protocol::Decode;
+        use plank_protocol::ids::play::clientbound as cb;
+        use plank_protocol::types::VarInt;
+
+        recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                plank_ports::Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    (id == cb::SET_PLAYER_TEAM)
+                        .then(|| SetPlayerTeam::decode(&mut body).ok())
+                        .flatten()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `/team empty` removes every member through the scoreboard, so each member gets its
+    /// own team-leave packet (`ServerScoreboard.removePlayerFromTeam`), in both versions.
+    #[test]
+    fn emptying_a_team_sends_each_members_removal() {
+        use plank_protocol::packets::play::TeamMode;
+
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let (mut server, _bravo) = two();
+                server.run("team add red");
+                server.run("team join red Alex");
+                server.run("team join red Bravo");
+                server.alex.0.lock().unwrap().clear();
+                server.run("team empty red");
+                let packets = team_packets(&server.alex);
+                assert_eq!(packets.len(), 2, "{version}: {packets:?}");
+                let mut removed: Vec<String> = Vec::new();
+                for packet in packets {
+                    assert_eq!(packet.mode, TeamMode::Leave, "{version}");
+                    assert_eq!(packet.team, "red", "{version}");
+                    removed.extend(packet.players.unwrap_or_default());
+                }
+                removed.sort();
+                assert_eq!(removed, ["Alex", "Bravo"], "{version}");
+                // The server's team is empty, so a second empty is unchanged.
+                server.alex.0.lock().unwrap().clear();
+                server.run("team empty red");
+                assert_eq!(server.only_key(), "commands.team.empty.unchanged");
+            });
+        }
+    }
 
     /// `team leave` tracks only the members that were on a team: with Alex in the
     /// team and Bravo out, leaving @a names Alex and returns 1; leaving again (nobody

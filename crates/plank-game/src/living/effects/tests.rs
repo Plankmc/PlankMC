@@ -877,12 +877,22 @@ fn dig_speed_from_haste_and_fatigue() {
             fatigue: 1.0
         }
     );
+    // `Player.getDestroySpeed`: `(float) Math.pow(0.3, amplifier + 1)`, with no cap:
+    // level III is 0.027, level V is 0.00243.
     effects.add(instance("mining_fatigue", 600, 2));
     assert_eq!(
         dig_speed_factors(&effects),
         DigSpeedFactors {
             haste: 2.0,
-            fatigue: 0.0027
+            fatigue: 0.027
+        }
+    );
+    effects.add(instance("mining_fatigue", 600, 4));
+    assert_eq!(
+        dig_speed_factors(&effects),
+        DigSpeedFactors {
+            haste: 2.0,
+            fatigue: 0.00243
         }
     );
 }
@@ -908,6 +918,7 @@ fn the_freezing_effect_freezes_every_tick_up_to_the_cap() {
 
 #[test]
 fn the_freezing_effect_is_refused_for_immune_entities() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
         use super::behaviour;
         assert!(behaviour::immune_to_freezing("minecraft:zombie"));

@@ -69,6 +69,7 @@ impl Game {
                 connection: ALEX,
                 profile: GameProfile::offline("Alex"),
                 client_info: None,
+                latency_ms: 0,
                 address: None,
                 sink: Box::new(client.clone()),
             }),
@@ -887,6 +888,99 @@ fn bundle_item_selected_toggles_the_menu_slot() {
     assert_eq!(bundle_selection(&game.inv().stack(9).unwrap()), -1);
 }
 
+/// A creative pick with the copy-data modifier keeps the block entity's data: a written
+/// sign picked this way carries its text, a plain pick does not.
+#[test]
+fn pick_block_with_data_copies_the_block_entity() {
+    use plank_items::ComponentValue;
+    use plank_items::components::ComponentType;
+    use plank_world::{BlockEntity, LocalPos};
+
+    let mut game = Game::new(None);
+    for _ in 0..3 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    let pos = BlockPos::new(3, -60, 0);
+    let sign_state = plank_data::blocks::default_state("minecraft:oak_sign").unwrap();
+    let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .unwrap()
+        .id_of("minecraft:sign")
+        .unwrap();
+    {
+        let chunk = game
+            .state
+            .world
+            .chunks
+            .get_mut(pos.chunk())
+            .expect("loaded");
+        chunk.set_block(3, -60, 0, sign_state);
+        let mut entity = BlockEntity::new_at(kind, 3, -60, 0).unwrap();
+        let mut front = Compound::new();
+        front.insert("has_glowing_text", Tag::Byte(0));
+        front.insert("color", Tag::String("black".into()));
+        front.insert(
+            "messages",
+            Tag::List(vec![
+                Tag::String("hello".into()),
+                Tag::String(String::new()),
+                Tag::String(String::new()),
+                Tag::String(String::new()),
+            ]),
+        );
+        entity.nbt.insert("front_text", Tag::Compound(front));
+        chunk
+            .block_entities_mut()
+            .insert(LocalPos::from_block(3, -60, 0), entity);
+    }
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    let pick = |include_data| {
+        play::Serverbound::PickItemFromBlock(PickItemFromBlock { pos, include_data })
+    };
+    // Without the modifier: the plain clone item, no data.
+    game.take();
+    game.packet(pick(false));
+    assert_eq!(
+        game.inv().stack(0).unwrap(),
+        ItemStack::of(ItemId::from_name("minecraft:oak_sign").unwrap(), 1)
+    );
+    assert!(
+        game.inv()
+            .stack(0)
+            .unwrap()
+            .get(ComponentType::BLOCK_ENTITY_DATA)
+            .is_none()
+    );
+    // With it: the block entity's saved data on the stack.
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, ItemStack::EMPTY);
+    game.packet(pick(true));
+    let stack = game.inv().stack(0).unwrap();
+    let Some(ComponentValue::BlockEntityData(data)) = stack.get(ComponentType::BLOCK_ENTITY_DATA)
+    else {
+        panic!("the picked sign carries block_entity_data");
+    };
+    let front = data.tag.compound("front_text").expect("front_text");
+    assert_eq!(
+        front.get("messages"),
+        Some(&Tag::List(vec![
+            Tag::String("hello".into()),
+            Tag::String(String::new()),
+            Tag::String(String::new()),
+            Tag::String(String::new()),
+        ]))
+    );
+}
+
 #[test]
 fn pick_block_selects_or_adds_the_clone_item() {
     let mut game = Game::new(None);
@@ -931,4 +1025,61 @@ fn pick_block_selects_or_adds_the_clone_item() {
     let slots = slots_of(&packets);
     assert_eq!(slots.len(), 1);
     assert_eq!(slots[0].slot, 36);
+}
+
+/// `AbstractBannerBlock.getCloneItemStack` reads the banner's block entity even when the
+/// client asks for no block data: the picked item keeps the banner's patterns (and name).
+#[test]
+fn pick_block_keeps_banner_patterns() {
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+    use plank_items::components::deep::BannerLayer;
+    use plank_items::components::scalar::DyeColor;
+    use plank_items::ops::NbtOps;
+    use plank_items::registry::{BannerPatterns, Holder, Ref};
+    use plank_items::{ComponentType, ComponentValue};
+
+    let mut game = Game::new(None);
+    for _ in 0..3 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    let pos = BlockPos::new(2, -60, 0);
+    let banner = plank_data::blocks::default_state("minecraft:white_banner").unwrap();
+    assert!(
+        game.state
+            .level_blocks()
+            .set_block_default(pos, banner, UpdateFlags::ALL)
+    );
+    let pattern =
+        plank_items::registry::id_of("minecraft:banner_pattern", "minecraft:stripe_top").unwrap();
+    let layer = BannerLayer {
+        pattern: Holder::Reference(Ref::<BannerPatterns>::from_id(pattern).unwrap()),
+        color: DyeColor::Red,
+    };
+    let patterns = ComponentValue::BannerPatterns(Arc::new(vec![layer.clone()]))
+        .encode(ComponentType::BANNER_PATTERNS, &NbtOps)
+        .unwrap();
+    game.state
+        .level_blocks()
+        .block_entity_mut(pos)
+        .unwrap()
+        .nbt
+        .insert("patterns", patterns);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game.take();
+    game.packet(play::Serverbound::PickItemFromBlock(PickItemFromBlock {
+        pos,
+        include_data: false,
+    }));
+    let mut expected = ItemStack::of(ItemId::from_name("minecraft:white_banner").unwrap(), 1);
+    expected.set(
+        ComponentType::BANNER_PATTERNS,
+        ComponentValue::BannerPatterns(Arc::new(vec![layer])),
+    );
+    assert_eq!(game.inv().stack(0).unwrap(), expected);
 }

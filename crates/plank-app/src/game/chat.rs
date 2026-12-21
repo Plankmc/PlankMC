@@ -522,6 +522,8 @@ pub(crate) fn handle_chat(
         });
         return;
     }
+    // `tryHandleChat`: a legal message resets the idle clock before the handler runs.
+    player.reset_last_action(now_ms);
     let decoded = match player
         .signed_chat_mut()
         .decode(packet, &last_seen, now_ms, enforce)
@@ -540,120 +542,118 @@ pub(crate) fn handle_chat(
             return;
         }
     };
-    // Paper's `broadcastChatMessage`: empty messages and "commands only" senders.
+    // Paper's `broadcastChatMessage`: empty messages and "commands only" senders are refused
+    // with a notice instead of being broadcast. Both still count below.
     if message.is_empty() {
         warn!("{} tried to send an empty message", player.name());
-        return;
-    }
-    if player.chat().visibility() == ChatVisibility::System {
+    } else if player.chat().visibility() == ChatVisibility::System {
         player.send(&SystemChat {
             content: red("chat.cannotSend"),
             overlay: false,
         });
-        return;
-    }
-
-    let name = player.name().to_owned();
-    let uuid = player.uuid();
-    let who = PlayerRef {
-        entity_id: player.entity_id(),
-        uuid: uuid.as_u128(),
-    };
-    // ADR 0022: `player.chat`, where Paper fires its `AsyncChatEvent` (the chain is already
-    // advanced). A cancel broadcasts nothing; a new text goes out as the unsigned content.
-    let decision = hooks.ask(|hooks| {
-        let event = hooks::Chat {
-            player: who,
-            message: message.to_owned(),
-        };
-        hooks.chat(scope, &event)
-    });
-    if decision.is_cancelled() {
-        return;
-    }
-    let changed = decision.modification();
-    let shown = changed.as_deref().unwrap_or(message);
-    let (signature, index, timestamp, salt) = match decoded {
-        Decoded::Unsigned => (None, 0, now_ms, 0),
-        Decoded::Signed {
-            link,
-            signature,
-            older_than_five_minutes,
-        } => {
-            if older_than_five_minutes {
-                warn!(
-                    "Received expired chat: '{message}'. Is the client/server system time \
-                     unsynchronized?"
-                );
-            }
-            (Some(signature), link.index, packet.timestamp, packet.salt)
-        }
-    };
-    if signature.is_some() {
-        info!("<{name}> {shown}");
     } else {
-        info!("[Not Secure] <{name}> {shown}");
-    }
-
-    let mut chat = PlayerChat {
-        global_index: VarInt(0),
-        sender: uuid,
-        index: VarInt(index),
-        signature: signature.clone(),
-        body: SignedMessageBody {
-            content: message.to_owned(),
-            timestamp,
-            salt,
-            last_seen: Vec::new(),
-        },
-        unsigned_content: changed
-            .as_ref()
-            .map(|text| TextComponent::text(text.clone())),
-        filter_mask: FilterMask::PassThrough,
-        // Paper binds the chat type to `CraftPlayer.displayName()`: the plain name.
-        chat_type: ChatTypeBound {
-            chat_type: CHAT_TYPE_CHAT,
-            name: TextComponent::text(name),
-            target_name: None,
-        },
-    };
-    for receiver in players.values_mut() {
-        if !receiver.chat().accepts_chat_messages() {
-            continue;
-        }
-        // Pack before pushing: the ids refer to the cache state before this message.
-        chat.body.last_seen = match &signature {
-            Some(_) => last_seen
-                .iter()
-                .map(|packed| {
-                    receiver.signed_chat().cache().pack(packed).map_or_else(
-                        || PackedSignature::Full(packed.clone()),
-                        PackedSignature::Id,
-                    )
-                })
-                .collect(),
-            None => Vec::new(),
+        let name = player.name().to_owned();
+        let uuid = player.uuid();
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: uuid.as_u128(),
         };
-        chat.global_index = VarInt(receiver.chat_mut().take_index());
-        receiver.send(&chat);
-        if let Some(signature) = &signature {
-            receiver
-                .signed_chat_mut()
-                .track_sent(&last_seen, signature.clone());
-            if receiver.signed_chat().tracked_count() > MAX_PENDING_CHATS {
-                receiver.kick(TextComponent::translatable(
-                    "multiplayer.disconnect.too_many_pending_chats",
-                    vec![],
-                ));
+        // ADR 0022: `player.chat`, where Paper fires its `AsyncChatEvent` (the chain is already
+        // advanced). A cancel broadcasts nothing; a new text goes out as the unsigned content.
+        let decision = hooks.ask(|hooks| {
+            let event = hooks::Chat {
+                player: who,
+                message: message.to_owned(),
+            };
+            hooks.chat(scope, &event)
+        });
+        if !decision.is_cancelled() {
+            let changed = decision.modification();
+            let shown = changed.as_deref().unwrap_or(message);
+            let (signature, index, timestamp, salt) = match decoded {
+                Decoded::Unsigned => (None, 0, now_ms, 0),
+                Decoded::Signed {
+                    link,
+                    signature,
+                    older_than_five_minutes,
+                } => {
+                    if older_than_five_minutes {
+                        warn!(
+                            "Received expired chat: '{message}'. Is the client/server system time \
+                             unsynchronized?"
+                        );
+                    }
+                    (Some(signature), link.index, packet.timestamp, packet.salt)
+                }
+            };
+            if signature.is_some() {
+                info!("<{name}> {shown}");
+            } else {
+                info!("[Not Secure] <{name}> {shown}");
             }
+
+            let mut chat = PlayerChat {
+                global_index: VarInt(0),
+                sender: uuid,
+                index: VarInt(index),
+                signature: signature.clone(),
+                body: SignedMessageBody {
+                    content: message.to_owned(),
+                    timestamp,
+                    salt,
+                    last_seen: Vec::new(),
+                },
+                unsigned_content: changed
+                    .as_ref()
+                    .map(|text| TextComponent::text(text.clone())),
+                filter_mask: FilterMask::PassThrough,
+                // Paper binds the chat type to `CraftPlayer.displayName()`: the plain name.
+                chat_type: ChatTypeBound {
+                    chat_type: CHAT_TYPE_CHAT,
+                    name: TextComponent::text(name),
+                    target_name: None,
+                },
+            };
+            for receiver in players.values_mut() {
+                if !receiver.chat().accepts_chat_messages() {
+                    continue;
+                }
+                // Pack before pushing: the ids refer to the cache state before this message.
+                chat.body.last_seen = match &signature {
+                    Some(_) => last_seen
+                        .iter()
+                        .map(|packed| {
+                            receiver.signed_chat().cache().pack(packed).map_or_else(
+                                || PackedSignature::Full(packed.clone()),
+                                PackedSignature::Id,
+                            )
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                chat.global_index = VarInt(receiver.chat_mut().take_index());
+                receiver.send(&chat);
+                if let Some(signature) = &signature {
+                    receiver
+                        .signed_chat_mut()
+                        .track_sent(&last_seen, signature.clone());
+                    if receiver.signed_chat().tracked_count() > MAX_PENDING_CHATS {
+                        receiver.kick(TextComponent::translatable(
+                            "multiplayer.disconnect.too_many_pending_chats",
+                            vec![],
+                        ));
+                    }
+                }
+            }
+            hooks.tell(scope, || Observed::ChatSent {
+                player: who,
+                message: shown.to_owned(),
+            });
         }
     }
-    hooks.tell(scope, || Observed::ChatSent {
-        player: who,
-        message: shown.to_owned(),
-    });
-    // Vanilla's `broadcastChatMessage` ends with `detectChatRateSpam`: the counter rises and
-    // a non-operator over the threshold is kicked.
+    // Vanilla's `broadcastChatMessage` ends with `detectChatRateSpam`, which Paper runs for
+    // every decoded message: the counter rises and a non-operator over the threshold is
+    // kicked, also after an empty message or a "commands only" refusal and after a cancel.
     let Some(sender) = players.get_mut(&sender) else {
         return;
     };

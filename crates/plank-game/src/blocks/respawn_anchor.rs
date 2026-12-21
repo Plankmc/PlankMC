@@ -13,8 +13,8 @@
 //!   the spawn is already there); everywhere else (the overworld, the end) the block is
 //!   removed and a fire explosion of power 5 goes off at its centre with the
 //!   `bad_respawn_point` source, decaying drops when `block_explosion_drop_decay` is on.
-//!   Vanilla also gives the anchor's position the resistance of water when water would flow
-//!   into it; the explosion has no per-block resistance hook, so that protection is not modelled.
+//!   Water that would flow into the anchor's cell (a horizontal neighbour or water above)
+//!   gives that cell water's blast resistance, as vanilla's damage calculator does.
 
 use plank_items::ItemStack;
 use plank_types::Vec3;
@@ -31,7 +31,7 @@ use crate::living::respawn::respawn_anchor_works;
 use crate::world::explosion::{self, ExplosionParams};
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
-use crate::world::{BlockWorld, remove_block};
+use crate::world::{BlockWorld, Direction, remove_block};
 
 /// `RespawnAnchorBlock.MAX_CHARGES`.
 pub const MAX_CHARGES: i32 = 4;
@@ -102,16 +102,63 @@ pub fn use_without_item(
 }
 
 /// `RespawnAnchorBlock.explode`: the block removed, then a fire explosion of power 5 at its
-/// centre.
+/// centre; when water would flow into the vacated cell (a horizontal neighbour or water
+/// above), that cell resists the blast like water.
 pub fn explode(world: &mut dyn BlockWorld, pos: plank_types::BlockPos) {
     remove_block(world, pos, false);
-    bad_respawn_point_explosion(world, pos);
+    let resistance =
+        water_resists_blast(world, pos).then_some(crate::world::explosion::FLUID_RESISTANCE);
+    bad_respawn_point_explosion_at(world, pos, resistance);
+}
+
+/// Whether water would flow into the cell of `pos`: a horizontal neighbour that would flow
+/// there, or water above. The anchor's cell then resists the blast like water.
+fn water_resists_blast(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
+    let any_water_neighbours = [
+        Direction::North,
+        Direction::South,
+        Direction::East,
+        Direction::West,
+    ]
+    .into_iter()
+    .any(|direction| is_water_that_would_flow(world, crate::world::relative(pos, direction)));
+    any_water_neighbours
+        || crate::fluids::state::fluid_state(
+            world.state(crate::world::relative(pos, Direction::Up)),
+        )
+        .is_water()
+}
+
+/// `RespawnAnchorBlock.isWaterThatWouldFlow`: water at `pos` that would spread from there -
+/// a source, or a flowing water of amount at least 2 with no water below it.
+fn is_water_that_would_flow(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> bool {
+    let fluid = crate::fluids::state::fluid_state(world.state(pos));
+    if !fluid.is_water() {
+        return false;
+    }
+    if fluid.is_source() {
+        return true;
+    }
+    if fluid.amount < 2 {
+        return false;
+    }
+    !crate::fluids::state::fluid_state(world.state(crate::world::relative(pos, Direction::Down)))
+        .is_water()
 }
 
 /// The explosion of a respawn block used where it does not work (an anchor outside the
 /// nether, a bed outside the overworld): fire, power 5, at the centre of `pos`, with the
 /// `bad_respawn_point` source and `ExplosionInteraction.BLOCK`.
 pub fn bad_respawn_point_explosion(world: &mut dyn BlockWorld, pos: plank_types::BlockPos) {
+    bad_respawn_point_explosion_at(world, pos, None);
+}
+
+/// [`bad_respawn_point_explosion`] with the anchor's water-resisted cell, if any.
+fn bad_respawn_point_explosion_at(
+    world: &mut dyn BlockWorld,
+    pos: plank_types::BlockPos,
+    resistance: Option<f32>,
+) {
     let center = Vec3::new(
         f64::from(pos.x) + 0.5,
         f64::from(pos.y) + 0.5,
@@ -131,9 +178,13 @@ pub fn bad_respawn_point_explosion(world: &mut dyn BlockWorld, pos: plank_types:
             interaction,
             source: None,
             damage_source: Some(source),
-            damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+            damage: explosion::ExplosionDamage {
+                resistance_override: resistance.map(|value| (pos, value)),
+                ..explosion::ExplosionDamage::DEFAULT
+            },
             particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
             sets_impulse: false,
+            indirect_source: None,
         },
     );
 }
@@ -289,5 +340,90 @@ mod tests {
         let outcome = click(&mut world, GameMode::Survival, None).unwrap();
         assert!(outcome.replies.is_empty());
         assert!(crate::blocks::families::state::is_air(world.state(P)));
+    }
+
+    fn water_state(level: Option<i32>) -> u16 {
+        level.map_or_else(
+            || plank_data::blocks::default_state("minecraft:water").unwrap(),
+            |level| {
+                block("minecraft:water")
+                    .unwrap()
+                    .state_with(&[("level", &level.to_string())])
+                    .unwrap()
+            },
+        )
+    }
+
+    /// `RespawnAnchorBlock.isWaterThatWouldFlow`: a source would flow, flowing water only
+    /// with an amount of at least 2 and no water below.
+    #[test]
+    fn water_that_would_flow() {
+        let mut world = MemoryWorld::new();
+        let at = BlockPos::new(0, 1, 0);
+        world.put(at, water_state(None));
+        assert!(is_water_that_would_flow(&world, at));
+        // Level 6 is an amount of 2: it would flow sideways; level 7 (1) would not.
+        world.put(at, water_state(Some(6)));
+        assert!(is_water_that_would_flow(&world, at));
+        world.put(at, water_state(Some(7)));
+        assert!(!is_water_that_would_flow(&world, at));
+        // Water below keeps it from spreading.
+        world.put(at, water_state(Some(6)));
+        world.put(
+            crate::world::relative(at, Direction::Down),
+            water_state(None),
+        );
+        assert!(!is_water_that_would_flow(&world, at));
+        // Not water at all.
+        world.put(
+            at,
+            plank_data::blocks::default_state("minecraft:stone").unwrap(),
+        );
+        assert!(!is_water_that_would_flow(&world, at));
+    }
+
+    /// `RespawnAnchorBlock.explode`: water that would enter the anchor's cell (above it, or
+    /// from a side that would flow) gives the cell water's blast resistance, so the blast
+    /// breaks no block at all; dry, it does.
+    #[test]
+    fn water_contains_the_anchor_blast() {
+        fn broken_blocks(wet: bool) -> usize {
+            let mut world = MemoryWorld::new();
+            world.context().random = LegacyRandom::new(6);
+            let glass = plank_data::blocks::default_state("minecraft:glass").unwrap();
+            for x in -3..=3 {
+                for y in -3..=3 {
+                    for z in -3..=3 {
+                        let pos = BlockPos::new(x, y, z);
+                        if pos != P {
+                            world.put(pos, glass);
+                        }
+                    }
+                }
+            }
+            world.put(P, anchor(1));
+            let water = crate::world::relative(P, Direction::Up);
+            if wet {
+                world.put(water, water_state(None));
+            }
+            explode(&mut world, P);
+            let mut broken = 0;
+            for x in -3..=3 {
+                for y in -3..=3 {
+                    for z in -3..=3 {
+                        let pos = BlockPos::new(x, y, z);
+                        if pos != P
+                            && pos != water
+                            && crate::blocks::families::state::is_air(world.state(pos))
+                        {
+                            broken += 1;
+                        }
+                    }
+                }
+            }
+            broken
+        }
+        assert!(broken_blocks(false) > 0, "the dry blast breaks the glass");
+        assert_eq!(broken_blocks(true), 0, "the water contains the blast");
     }
 }

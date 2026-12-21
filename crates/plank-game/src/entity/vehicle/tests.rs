@@ -232,11 +232,12 @@ fn m11d_seam_vehicle_minecart_metadata() {
         .with("LastOutput", "done")
         .with("TrackOutput", false);
     assert!(
-        !vehicle_of(&untracked)
+        vehicle_of(&untracked)
             .named_values(type_of("minecraft:command_block_minecart"))
             .iter()
-            .any(|(name, _)| *name == "DATA_ID_LAST_OUTPUT"),
-        "untracked output is not synched"
+            .any(|(name, value)| *name == "DATA_ID_LAST_OUTPUT"
+                && *value == StaticValue::Component(Tag::String(String::new()))),
+        "untracked output synchs as the empty default (the pairing omits it)"
     );
     assert!(
         vehicle_of(&stored("minecraft:chest_minecart"))

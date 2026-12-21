@@ -542,8 +542,8 @@ fn play(world: &mut dyn BlockWorld, pos: BlockPos, id: u32, counted: bool) {
         jukebox.ticks_since_song_started = 0;
     }
     level_event(world, PLAY_EVENT, pos, i32::try_from(id).unwrap_or(0));
-    // `level.gameEvent(GameEvent.JUKEBOX_PLAY, pos, ...)`: the allay's jukebox listener.
-    crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, true);
+    // `play` posts no game event: the first tick emits `jukebox_play` (ticks 0) to the
+    // allay's jukebox listener, as every twentieth tick after it does.
     song_changed(world, pos, counted);
 }
 
@@ -696,6 +696,8 @@ fn tick_with_record(world: &mut dyn BlockWorld, pos: BlockPos) {
                 block_center(pos),
                 &GameEventContext::of_state(state),
             );
+            // The stop game event reaches the allay's jukebox listener.
+            crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, false);
             level_event(world, STOP_EVENT, pos, 0);
             return TickOutcome::Stopped(should_loop_live(jukebox, world.as_dyn(), pos));
         }
@@ -707,6 +709,9 @@ fn tick_with_record(world: &mut dyn BlockWorld, pos: BlockPos) {
                 block_center(pos),
                 &GameEventContext::of_state(state),
             );
+            // The periodic play game event reaches the allay's jukebox listener, so an allay
+            // arriving during a song starts dancing on the next pulse.
+            crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, true);
             let higher = should_loop_live(jukebox, world.as_dyn(), pos);
             spawn_music_particles(world, pos, higher);
         }
@@ -835,6 +840,7 @@ pub fn pop_on_removal(
             block_center(pos),
             &GameEventContext::of_state(world.state(pos)),
         );
+        crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, false);
         level_event(world, STOP_EVENT, pos, 0);
         removed_song_changed(world);
     }
@@ -872,6 +878,7 @@ pub fn set_removed(world: &mut dyn BlockWorld, pos: BlockPos) {
         block_center(pos),
         &GameEventContext::of_state(state),
     );
+    crate::entity::mob::kinds::allay::on_jukebox_play(world, pos, false);
     level_event(world, STOP_EVENT, pos, 0);
 }
 
@@ -939,6 +946,8 @@ mod tests {
 
     use super::*;
     use crate::blocks::sign::SignEditors;
+    use crate::entity::EntityKind;
+    use crate::entity::mob::species::Species;
     use crate::interaction::place_context::Placer;
     use crate::interaction::use_on::ContainerUse;
     use crate::loot::random::LegacyRandom;
@@ -1113,6 +1122,65 @@ mod tests {
         insert(&mut world, GameMode::Survival, &mut disc);
         world.step(1);
         assert!(world.game_events().is_empty());
+    }
+
+    /// The allay jukebox listener hears the periodic playing event and the stop event: an allay
+    /// that arrives during a song dances from the next pulse, and the song's natural end stops
+    /// it. `JukeboxSongPlayer.tick` posts `jukebox_play` every 20 ticks and the stop on finish;
+    /// `Allay.JukeboxListener.handleGameEvent` is the listener.
+    #[test]
+    fn allay_dances_with_the_song_and_stops_at_its_end() {
+        let mut world = MemoryWorld::new();
+        let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        // A floor, so the allay stays next to the jukebox while the song plays.
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        world.set_block_default(BlockPos::new(2, -61, 2), stone, UpdateFlags::ALL);
+        let id = world.add_mob("minecraft:allay", Vec3::new(2.5, -60.0, 2.5));
+        // The allay's own AI is not what this test watches: keep it in place so only the
+        // jukebox listener changes its dancing.
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .no_gravity = true;
+        if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+            mob.mob.no_ai = true;
+        }
+        let mut disc = stack("minecraft:music_disc_11", 1);
+        assert_eq!(
+            insert(&mut world, GameMode::Survival, &mut disc),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        // `play` posts no playing event: the first tick's pulse starts the dance.
+        assert!(!allay_dancing(&world, id));
+        world.step(1);
+        assert!(allay_dancing(&world, id));
+        let length = song(live(&world).song.unwrap()).unwrap().length_in_ticks();
+        // Near the end the song still plays; the tick after it finishes posts the stop.
+        if let Some(Live {
+            state: LiveState::Jukebox(jukebox),
+            ..
+        }) = world.context().block_entities.get_mut(POS)
+        {
+            jukebox.ticks_since_song_started = length + SONG_END_PADDING_TICKS - 1;
+        }
+        world.step(1);
+        assert!(allay_dancing(&world, id));
+        world.step(1);
+        assert!(!allay_dancing(&world, id));
+    }
+
+    fn allay_dancing(world: &MemoryWorld, id: i32) -> bool {
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+            panic!("not a mob")
+        };
+        match &mob.species {
+            Species::Allay(data) => data.dancing,
+            _ => panic!("not an allay"),
+        }
     }
 
     /// D35, GR §1.12: a disc goes in by use (`has_record` with flags 2, the ticker, level event

@@ -26,6 +26,8 @@ mod dimension;
 mod end;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
+/// The `set_jigsaw_block` packet (jigsaw blocks).
+mod jigsaw_blocks;
 /// The nether and the end beside the overworld (M12).
 pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).
@@ -123,6 +125,31 @@ impl ChunkGenerator for TestGenerator {
         )
     }
 
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_jar_template_with_entities(
+            level,
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn place_structure_template(
         &self,
         template_nbt: &plank_nbt::Compound,
@@ -148,8 +175,55 @@ impl ChunkGenerator for TestGenerator {
         )
     }
 
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        plank_worldgen::place_generated_template(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
     fn jar_template_size(&self, id: &str) -> Option<(i32, i32, i32)> {
         plank_worldgen::jar_template_size(id)
+    }
+
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut plank_ports::LevelRandomState,
+        level: &mut dyn plank_ports::PlaceLevel,
+    ) -> plank_ports::PlaceOutcome {
+        // A noise generator (its environment carries the dimension's height bounds,
+        // unlike a flat level's command environment).
+        static GENERATOR: std::sync::OnceLock<plank_worldgen::pipeline::NoiseChunkGenerator> =
+            std::sync::OnceLock::new();
+        let generator = GENERATOR.get_or_init(|| {
+            plank_worldgen::pipeline::NoiseChunkGenerator::new(
+                0,
+                plank_worldgen::pipeline::GeneratorSpec::overworld().expect("overworld spec"),
+            )
+            .expect("the overworld generator")
+        });
+        generator.generate_jigsaw_block(pool, target, levels, pos, keep_jigsaws, random, level)
     }
 }
 
@@ -182,6 +256,27 @@ impl Recorder {
 fn packet_id(bytes: &Bytes) -> Option<i32> {
     let mut body: &[u8] = bytes;
     VarInt::decode(&mut body).ok().map(|id| id.0)
+}
+
+/// The packets of type `P` `recorder` got so far.
+fn decoded<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|message| match message {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?.0;
+                if id != P::ID {
+                    return None;
+                }
+                plank_protocol::decode_exact::<P>(body).ok()
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn info() -> WorldInfo {
@@ -298,6 +393,7 @@ fn request_join(state: &mut ServerState, connection: ConnectionId, name: &str) -
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),
@@ -319,6 +415,34 @@ fn join(
     pump(state, storage, channel);
     assert!(state.players.contains_key(&connection), "{name} was placed");
     recorder
+}
+
+/// Paper gives a client 30 seconds to answer a keep-alive (the default of its
+/// `paper.playerconnection.keepalive` setting) while the interval between sends stays 15
+/// seconds; the official server disconnects at the next send instead.
+#[test]
+fn a_pending_keep_alive_gets_paper_s_grace() {
+    use plank_protocol::packets::play::{Disconnect, KeepAlive};
+
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    let start = Instant::now();
+    state.tick(start + std::time::Duration::from_secs(16));
+    assert_eq!(
+        decoded::<KeepAlive>(&client).len(),
+        1,
+        "the first keep-alive"
+    );
+    // No reply yet: fifteen seconds after the send, Paper keeps waiting.
+    state.tick(start + std::time::Duration::from_secs(31));
+    assert!(
+        decoded::<Disconnect>(&client).is_empty(),
+        "kicked fifteen seconds after the keep-alive"
+    );
+    // Thirty seconds after the send, it times out.
+    state.tick(start + std::time::Duration::from_secs(47));
+    let kicks = decoded::<Disconnect>(&client);
+    assert_eq!(kicks.len(), 1, "{kicks:?}");
 }
 
 #[test]
@@ -487,6 +611,45 @@ fn moving_moves_the_tickets() {
     // The square now spans x -3..=5: a new column of 9 holders at x = 5.
     assert_eq!(state.world.chunks.loaded_count(), 90);
     assert!(state.world.chunks.state(ChunkPos::new(5, 0)).is_some());
+}
+
+/// A backlog that arrives while ticks are overdue is still handled before the next ticks,
+/// like vanilla's `processQueuedPackets` before every tick: with a tick period the tick cannot
+/// keep (0.1 ms) and a queue of console lines, an RCON command behind them is answered at once
+/// instead of waiting for the next overload jump (about 10 s).
+#[test]
+fn overdue_ticks_still_handle_waiting_messages() {
+    use plank_ports::RconGateway;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let inbox = GameInbox::new();
+    let storage = Arc::new(NullStorage::new(inbox.io_sink()));
+    let world = WorldSetup {
+        info: info(),
+        generator: Arc::new(TestGenerator),
+        other_levels: Vec::new(),
+        storage,
+        features: None,
+    };
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
+    let thread = std::thread::spawn(move || game.run());
+    let console = server.console_input();
+    // 0.1 ms per tick: the ticks cannot keep up, so the loop is overdue from here on.
+    assert!(console.submit("tick rate 10000"));
+    std::thread::sleep(Duration::from_millis(100));
+    for _ in 0..2000 {
+        assert!(console.submit("time query gametime"));
+    }
+    let frontend = server.frontend();
+    let (reply, answer) = flume::bounded(1);
+    frontend.command(1, "list".to_owned(), reply);
+    let got = answer.recv_timeout(Duration::from_secs(5));
+    server.shutdown();
+    thread.join().unwrap();
+    assert!(
+        got.is_ok(),
+        "the command waited behind the backlog instead of being handled: {got:?}"
+    );
 }
 
 #[test]
@@ -1761,7 +1924,7 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
 
     // Rain at sleep start: skipping the night resets the weather cycle.
-    state.set_weather_rain(Some(1_000));
+    state.set_weather_rain(LevelId::OVERWORLD, Some(1_000));
     let hit = plank_protocol::types::BlockHitResult {
         pos: foot_pos,
         face: 1,

@@ -1631,6 +1631,41 @@ async fn wind_and_fireworks_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     s.steps("cluster", 4).await?;
+    // A breeze's charge reacts with blocks only while mob_griefing is on (canTriggerBlocks);
+    // a player's wind charge reacts either way (x = block x + 0.5, the charge falls from -57.5).
+    build(
+        &mut s,
+        &[
+            set(p(14, -60, 8), "oak_door[half=lower,facing=north]"),
+            set(p(14, -59, 8), "oak_door[half=upper,facing=north]"),
+            set(p(17, -60, 8), "oak_trapdoor[half=bottom,facing=north]"),
+            set(p(20, -60, 8), "oak_door[half=lower,facing=north]"),
+            set(p(20, -59, 8), "oak_door[half=upper,facing=north]"),
+            set(p(23, -60, 8), "oak_door[half=lower,facing=north]"),
+            set(p(23, -59, 8), "oak_door[half=upper,facing=north]"),
+            "gamerule mob_griefing false".to_owned(),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(500)).await?;
+    for (name, x, kind) in [
+        ("breeze_off_door", 14, "breeze_wind_charge"),
+        ("breeze_off_trapdoor", 17, "breeze_wind_charge"),
+        ("wind_off_door", 20, "wind_charge"),
+    ] {
+        summon(&mut s, name, kind, [f64::from(x) + 0.5, -57.5, 8.5], &down).await?;
+        s.steps(name, 6).await?;
+    }
+    build(&mut s, &["gamerule mob_griefing true".to_owned()]).await?;
+    summon(
+        &mut s,
+        "breeze_on_door",
+        "breeze_wind_charge",
+        [23.5, -57.5, 8.5],
+        &down,
+    )
+    .await?;
+    s.steps("breeze on", 6).await?;
     let mut lane_blocks: Vec<(String, BlockPos)> = Vec::new();
     for (i, (name, blocks)) in lanes.iter().enumerate() {
         let x = 3 * i32::try_from(i).unwrap();
@@ -1644,6 +1679,10 @@ async fn wind_and_fireworks_script(server: &TickServer) -> Result<Report> {
         ("cluster trapdoor", p(9, -60, 5)),
         ("cluster candle", p(9, -60, 3)),
         ("cluster gate", p(10, -60, 5)),
+        ("breeze off door", p(14, -60, 8)),
+        ("breeze off trapdoor", p(17, -60, 8)),
+        ("wind off door", p(20, -60, 8)),
+        ("breeze on door", p(23, -60, 8)),
     ] {
         lane_blocks.push((name.to_owned(), pos));
     }

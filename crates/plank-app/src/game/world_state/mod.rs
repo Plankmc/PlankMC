@@ -143,8 +143,13 @@ impl ServerState {
                 );
             }
             ("advance_time", _) => {
-                let packet = self.world.level_state.set_time_packet();
-                broadcast(&mut self.players, &packet);
+                // Every level's manager resends its own clocks to its own players.
+                for level in self.level_ids() {
+                    if let Some(state) = self.level_state(level) {
+                        let packet = state.set_time_packet();
+                        self.send_to_level(level, &packet);
+                    }
+                }
             }
             ("locator_bar", RuleValue::Bool(on)) => {
                 self.tracking.set_locator_bar(on, &mut self.players);
@@ -248,21 +253,30 @@ impl ServerState {
         self.world.level_state.weather()
     }
 
-    /// `/weather clear [duration]` (`None`: vanilla's random delay). Returns the duration
-    /// used. Clients see the change as the levels move on the next ticks (frozen: not at
-    /// all), like vanilla.
-    pub(crate) fn set_weather_clear(&mut self, duration: Option<i32>) -> i32 {
-        self.world.level_state.weather_mut().set_clear(duration)
+    /// `/weather clear [duration]` in `level` (`None`: vanilla's random delay; Paper passes
+    /// the command source's level). Returns the duration used. Clients see the change as the
+    /// levels move on the next ticks (frozen: not at all), like vanilla.
+    pub(crate) fn set_weather_clear(&mut self, level: LevelId, duration: Option<i32>) -> i32 {
+        self.level_state_mut(level).map_or_else(
+            || duration.unwrap_or_default(),
+            |state| state.weather_mut().set_clear(duration),
+        )
     }
 
-    /// `/weather rain [duration]`. Returns the duration used.
-    pub(crate) fn set_weather_rain(&mut self, duration: Option<i32>) -> i32 {
-        self.world.level_state.weather_mut().set_rain(duration)
+    /// `/weather rain [duration]` in `level`. Returns the duration used.
+    pub(crate) fn set_weather_rain(&mut self, level: LevelId, duration: Option<i32>) -> i32 {
+        self.level_state_mut(level).map_or_else(
+            || duration.unwrap_or_default(),
+            |state| state.weather_mut().set_rain(duration),
+        )
     }
 
-    /// `/weather thunder [duration]`. Returns the duration used.
-    pub(crate) fn set_weather_thunder(&mut self, duration: Option<i32>) -> i32 {
-        self.world.level_state.weather_mut().set_thunder(duration)
+    /// `/weather thunder [duration]` in `level`. Returns the duration used.
+    pub(crate) fn set_weather_thunder(&mut self, level: LevelId, duration: Option<i32>) -> i32 {
+        self.level_state_mut(level).map_or_else(
+            || duration.unwrap_or_default(),
+            |state| state.weather_mut().set_thunder(duration),
+        )
     }
 
     // --- time ---------------------------------------------------------------------------------
@@ -273,22 +287,25 @@ impl ServerState {
         super::level::default_clock(self.world.dimension().name)
     }
 
-    /// The registry clocks (`world_clock` ids), in network order.
-    pub(crate) fn clock_ids(&self) -> Vec<&str> {
-        self.world.level_state.clock_ids()
+    /// The registry clocks (`world_clock` ids) of `level`, in network order.
+    pub(crate) fn clock_ids(&self, level: LevelId) -> Vec<&str> {
+        self.level_state(level)
+            .map_or_else(Vec::new, |state| state.clock_ids())
     }
 
-    /// A clock's total ticks (`/time query time`; `commands.time.query.absolute`). `None`
-    /// for an unknown clock. The command returns [`wrap_time`](super::level::wrap_time).
-    pub(crate) fn clock_total_ticks(&self, clock: &str) -> Option<i64> {
-        self.world.level_state.clock(clock).map(|c| c.total_ticks)
+    /// A clock's total ticks in `level` (`/time query time`;
+    /// `commands.time.query.absolute`). `None` for an unknown clock or level. The command
+    /// returns [`wrap_time`](super::level::wrap_time).
+    pub(crate) fn clock_total_ticks(&self, level: LevelId, clock: &str) -> Option<i64> {
+        self.level_state(level)
+            .and_then(|state| state.clock(clock))
+            .map(|c| c.total_ticks)
     }
 
-    /// A clock's rate and paused flag (`/time rate`, `/time pause` checks).
-    pub(crate) fn clock_rate_and_paused(&self, clock: &str) -> Option<(f32, bool)> {
-        self.world
-            .level_state
-            .clock(clock)
+    /// A clock's rate and paused flag in `level` (`/time rate`, `/time pause` checks).
+    pub(crate) fn clock_rate_and_paused(&self, level: LevelId, clock: &str) -> Option<(f32, bool)> {
+        self.level_state(level)
+            .and_then(|state| state.clock(clock))
             .map(|c| (c.rate, c.paused))
     }
 
@@ -297,33 +314,56 @@ impl ServerState {
         self.world.level_state.game_time()
     }
 
-    /// `/time set <ticks>` (`setTotalTicks`); every player gets the clock's `set_time`.
-    /// Returns false for an unknown clock.
-    pub(crate) fn set_clock_total_ticks(&mut self, clock: &str, ticks: i64) -> bool {
-        let update = self.world.level_state.set_clock_total_ticks(clock, ticks);
-        self.send_clock_update(update)
+    /// The game time of `level` (`/time query gametime` from a source in that level).
+    pub(crate) fn game_time_in(&self, level: LevelId) -> i64 {
+        self.level_state(level).map_or_else(
+            || self.current_game_time(),
+            super::level::LevelState::game_time,
+        )
     }
 
-    /// `/time add <ticks>` (`addTicks`, never below 0); returns the new total ticks.
-    pub(crate) fn add_clock_ticks(&mut self, clock: &str, ticks: i32) -> Option<i64> {
-        let update = self.world.level_state.add_clock_ticks(clock, ticks);
-        self.send_clock_update(update)
-            .then(|| self.clock_total_ticks(clock))
+    /// `/time set <ticks>` in `level` (`setTotalTicks`); that level's players get the
+    /// clock's `set_time` (Paper broadcasts a level manager's updates to its own players).
+    /// Returns false for an unknown clock or level.
+    pub(crate) fn set_clock_total_ticks(
+        &mut self,
+        level: LevelId,
+        clock: &str,
+        ticks: i64,
+    ) -> bool {
+        let update = self
+            .level_state_mut(level)
+            .and_then(|state| state.set_clock_total_ticks(clock, ticks));
+        self.send_clock_update(level, update)
+    }
+
+    /// `/time add <ticks>` in `level` (`addTicks`, never below 0); returns the new total.
+    pub(crate) fn add_clock_ticks(
+        &mut self,
+        level: LevelId,
+        clock: &str,
+        ticks: i32,
+    ) -> Option<i64> {
+        let update = self
+            .level_state_mut(level)
+            .and_then(|state| state.add_clock_ticks(clock, ticks));
+        self.send_clock_update(level, update)
+            .then(|| self.clock_total_ticks(level, clock))
             .flatten()
     }
 
-    /// `/time set <marker>` (`moveToTimeMarker`); every player gets the clock's `set_time`
-    /// whatever the result, as in vanilla. `None` for an unknown clock.
+    /// `/time set <marker>` in `level` (`moveToTimeMarker`); that level's players get the
+    /// clock's `set_time` whatever the result, as in vanilla. `None` for an unknown clock.
     pub(crate) fn move_clock_to_time_marker(
         &mut self,
+        level: LevelId,
         clock: &str,
         marker: &str,
     ) -> Option<MoveResult> {
         let (result, update) = self
-            .world
-            .level_state
+            .level_state_mut(level)?
             .move_clock_to_time_marker(clock, marker)?;
-        broadcast(&mut self.players, &update);
+        self.send_to_level(level, &update);
         Some(result)
     }
 
@@ -333,35 +373,42 @@ impl ServerState {
         timelines::command_time_markers(&qualified(clock))
     }
 
-    /// `/time pause` / `/time resume`; returns false for an unknown clock.
-    pub(crate) fn set_clock_paused(&mut self, clock: &str, paused: bool) -> bool {
-        let update = self.world.level_state.set_clock_paused(clock, paused);
-        self.send_clock_update(update)
+    /// `/time pause` / `/time resume` in `level`; returns false for an unknown clock.
+    pub(crate) fn set_clock_paused(&mut self, level: LevelId, clock: &str, paused: bool) -> bool {
+        let update = self
+            .level_state_mut(level)
+            .and_then(|state| state.set_clock_paused(clock, paused));
+        self.send_clock_update(level, update)
     }
 
-    /// `/time rate <rate>`; returns false for an unknown clock.
-    pub(crate) fn set_clock_rate(&mut self, clock: &str, rate: f32) -> bool {
-        let update = self.world.level_state.set_clock_rate(clock, rate);
-        self.send_clock_update(update)
+    /// `/time rate <rate>` in `level`; returns false for an unknown clock.
+    pub(crate) fn set_clock_rate(&mut self, level: LevelId, clock: &str, rate: f32) -> bool {
+        let update = self
+            .level_state_mut(level)
+            .and_then(|state| state.set_clock_rate(clock, rate));
+        self.send_clock_update(level, update)
     }
 
-    /// `/time query <timeline>`: the timeline's current tick; `None` for an unknown
-    /// timeline. The command checks the timeline's clock first
+    /// `/time query <timeline>` in `level`: the timeline's current tick; `None` for an
+    /// unknown timeline. The command checks the timeline's clock first
     /// (`commands.time.wrong_timeline_for_clock`, see [`timelines::timeline`]).
-    pub(crate) fn timeline_ticks(&self, timeline: &str) -> Option<i64> {
-        self.world.level_state.timeline_ticks(timeline)
+    pub(crate) fn timeline_ticks(&self, level: LevelId, timeline: &str) -> Option<i64> {
+        self.level_state(level)
+            .and_then(|state| state.timeline_ticks(timeline))
     }
 
-    /// `/time query <timeline> repetition`.
-    pub(crate) fn timeline_repetitions(&self, timeline: &str) -> Option<i32> {
-        self.world.level_state.timeline_repetitions(timeline)
+    /// `/time query <timeline> repetition` in `level`.
+    pub(crate) fn timeline_repetitions(&self, level: LevelId, timeline: &str) -> Option<i32> {
+        self.level_state(level)
+            .and_then(|state| state.timeline_repetitions(timeline))
     }
 
-    fn send_clock_update(&mut self, update: Option<play::SetTime>) -> bool {
+    /// Sends one clock update to the players of `level` (Paper's per-level broadcast).
+    fn send_clock_update(&mut self, level: LevelId, update: Option<play::SetTime>) -> bool {
         let Some(update) = update else {
             return false;
         };
-        broadcast(&mut self.players, &update);
+        self.send_to_level(level, &update);
         true
     }
 
@@ -466,48 +513,58 @@ impl ServerState {
     /// `MinecraftServer.forceGameTimeSynchronization`: every [`TIME_SYNC_INTERVAL`] server
     /// ticks every player gets the game time, without clocks. It follows the server's ticks,
     /// not the game's, so it goes on while `/tick freeze` holds the game time and through a
-    /// sprint. Paper sends each level's own game time to the players in it; Plank's levels
-    /// share one, so one packet, encoded once, serves them all.
+    /// sprint. As Paper has it, each level's players get that level's own game time.
     pub(super) fn sync_game_time(&mut self) {
         if self.tick_count.is_multiple_of(TIME_SYNC_INTERVAL) {
-            let packet = play::SetTime {
-                game_time: self.world.level_state.game_time(),
-                clocks: Vec::new(),
-            };
-            broadcast(&mut self.players, &packet);
+            for level in self.level_ids() {
+                let Some(state) = self.level_state(level) else {
+                    continue;
+                };
+                let packet = play::SetTime {
+                    game_time: state.game_time(),
+                    clocks: Vec::new(),
+                };
+                self.send_to_level(level, &packet);
+            }
         }
     }
 
-    /// The world part of a tick: game time, clocks and weather, only while the game runs
-    /// normally (`/tick freeze` stops them); weather events go to every player in a level
-    /// that can have weather (M12: vanilla broadcasts them to the overworld's players only,
-    /// the nether and the end have none).
+    /// The world part of a tick: game time, clocks and weather of every level, only while
+    /// the game runs normally (`/tick freeze` stops them). Each level ticks its own state
+    /// (Paper's per-level clock managers and weather; in a dimension that can have no
+    /// weather the weather stands still), and a level's weather events go to that level's
+    /// players only, as Paper sends them.
     pub(super) fn tick_world_state(&mut self) {
         if !self.tick_rate.runs_normally() {
             return;
         }
-        let events = self.world.level_state.tick();
-        if events.is_empty() {
-            return;
+        self.sync_shared_level_state();
+        let mut per_level: Vec<(LevelId, Vec<GameEvent>)> = Vec::new();
+        for level in self.level_ids() {
+            let can_have_weather = level
+                .name()
+                .and_then(attributes::dimension)
+                .is_some_and(attributes::Dimension::can_have_weather);
+            if let Some(state) = self.level_state_mut(level) {
+                let events = state.tick(can_have_weather);
+                if !events.is_empty() {
+                    per_level.push((level, events));
+                }
+            }
         }
-        let weather_levels: Vec<plank_ports::LevelId> = self
-            .level_ids()
-            .into_iter()
-            .filter(|level| {
-                level
-                    .name()
-                    .and_then(attributes::dimension)
-                    .is_some_and(attributes::Dimension::can_have_weather)
-            })
-            .collect();
-        for event in &events {
-            let Ok(bytes) = encode_packet(event) else {
-                warn!("failed to encode {}", GameEvent::NAME);
-                continue;
-            };
-            let bytes = Bytes::from(bytes);
-            for player in self.players.values_mut() {
-                if weather_levels.contains(&player.level()) {
+        for (level, events) in &per_level {
+            for event in events {
+                let Ok(bytes) = encode_packet(event) else {
+                    warn!("failed to encode {}", GameEvent::NAME);
+                    continue;
+                };
+                let bytes = Bytes::from(bytes);
+                for player in self
+                    .players
+                    .values_mut()
+                    .chain(self.levels.away.values_mut())
+                    .filter(|player| player.level() == *level)
+                {
                     player.send_bytes(&bytes);
                 }
             }

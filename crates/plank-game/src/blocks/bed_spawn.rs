@@ -74,9 +74,11 @@ pub fn use_without_item(
         destroy_on_use(world, head, pos, straw);
         let mut outcome = UseOutcome::of(success);
         if let Some(key) = rule.error_message {
-            outcome
-                .replies
-                .push(UseReply::Message { key, overlay: true });
+            outcome.replies.push(UseReply::Message {
+                key,
+                args: Vec::new(),
+                overlay: true,
+            });
         }
         return Some(outcome);
     }
@@ -104,7 +106,11 @@ pub fn use_without_item(
     }
     if !rule.can_sleep.test(world.as_dyn()) {
         if let Some(key) = rule.error_message {
-            replies.push(UseReply::Message { key, overlay: true });
+            replies.push(UseReply::Message {
+                key,
+                args: Vec::new(),
+                overlay: true,
+            });
         }
         return Some(UseOutcome {
             result: success,
@@ -116,6 +122,7 @@ pub fn use_without_item(
     {
         replies.push(UseReply::Message {
             key: "block.minecraft.bed.not_safe",
+            args: Vec::new(),
             overlay: true,
         });
         return Some(UseOutcome {
@@ -243,7 +250,11 @@ fn destroy_on_use(world: &mut dyn BlockWorld, head: u16, pos: BlockPos, straw: b
 fn refused(result: InteractionResult, key: &'static str) -> UseOutcome {
     UseOutcome {
         result,
-        replies: vec![UseReply::Message { key, overlay: true }],
+        replies: vec![UseReply::Message {
+            key,
+            args: Vec::new(),
+            overlay: true,
+        }],
     }
 }
 
@@ -327,6 +338,15 @@ mod tests {
         use_without_item(world, &mut context, state, hit).unwrap()
     }
 
+    /// An overlay message reply.
+    fn message(key: &'static str) -> UseReply {
+        UseReply::Message {
+            key,
+            args: Vec::new(),
+            overlay: true,
+        }
+    }
+
     #[test]
     fn bed_spawn_then_sleep_refused() {
         let mut world = MemoryWorld::new();
@@ -352,10 +372,7 @@ mod tests {
                     pos: BlockPos::new(0, 0, 1),
                     anchor: false
                 },
-                UseReply::Message {
-                    key: "block.minecraft.bed.no_sleep",
-                    overlay: true
-                }
+                message("block.minecraft.bed.no_sleep")
             ]
         );
         // Night: the spawn, then the sleep.
@@ -380,23 +397,14 @@ mod tests {
         let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), Vec3::new(5.0, 0.0, 0.5));
         assert_eq!(
             outcome.replies,
-            [UseReply::Message {
-                key: "block.minecraft.bed.too_far_away",
-                overlay: true
-            }]
+            [message("block.minecraft.bed.too_far_away")]
         );
         world.put(
             BlockPos::new(0, 1, 0),
             plank_data::blocks::default_state("minecraft:stone").unwrap(),
         );
         let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), near);
-        assert_eq!(
-            outcome.replies,
-            [UseReply::Message {
-                key: "block.minecraft.bed.obstructed",
-                overlay: true
-            }]
-        );
+        assert_eq!(outcome.replies, [message("block.minecraft.bed.obstructed")]);
         // M12: in the nether (and the end) the bed explodes, occupied or not, at any distance:
         // both parts go, and nothing sets the spawn.
         world.put(BlockPos::new(0, 1, 0), 0);
@@ -468,6 +476,7 @@ mod tests {
                 },
                 UseReply::Message {
                     key: "block.minecraft.bed.not_safe",
+                    args: Vec::new(),
                     overlay: true
                 }
             ]
@@ -569,6 +578,7 @@ mod tests {
             outcome.replies,
             [UseReply::Message {
                 key: "block.minecraft.bed.occupied",
+                args: Vec::new(),
                 overlay: true
             }]
         );

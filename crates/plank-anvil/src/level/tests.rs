@@ -1680,6 +1680,7 @@ fn a_level_save_writes_only_that_levels_paper_data() {
     assert_eq!(
         changed,
         [
+            Path::new("dimensions/minecraft/the_nether/data/minecraft/world_clocks.dat"),
             Path::new("dimensions/minecraft/the_nether/data/paper/level_overrides.dat"),
             Path::new("dimensions/minecraft/the_nether/data/paper/metadata.dat"),
         ]
@@ -1691,6 +1692,94 @@ fn a_level_save_writes_only_that_levels_paper_data() {
     assert!(!level_file(&world, LevelId::END, saved_data::METADATA).exists());
     let (_, again) = world.read();
     assert_eq!(again.world_uuid_of(LevelId::NETHER), Some(nether_uuid));
+}
+
+/// Paper keeps the weather saved data per level (`ServerLevel`'s own `WeatherData` in
+/// that level's data folder): a nether save carrying weather writes the nether's
+/// `weather.dat` only, and the next read returns it as the nether's weather while the
+/// overworld's weather stays as stored.
+#[test]
+fn a_nether_weather_save_writes_only_the_nether_weather_document() {
+    use plank_ports::WeatherSnapshot;
+
+    let world = World::copy_of("flat");
+    let overworld_before = fs::read(world.overworld(saved_data::WEATHER)).unwrap();
+    let (mut documents, info) = world.read();
+    let weather = WeatherSnapshot {
+        clear_weather_time: 0,
+        rain_time: 4321,
+        thunder_time: 4321,
+        raining: true,
+        thundering: true,
+    };
+    let mut nether_save = save(500);
+    nether_save.level = LevelId::NETHER;
+    nether_save.weather = Some(weather);
+    documents.apply_save(&nether_save, 0);
+    documents.write_level(LevelId::NETHER).unwrap();
+
+    let stored = saved_data::read_weather(Some(&data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::WEATHER,
+    ))));
+    assert_eq!(stored, weather);
+    assert_eq!(
+        fs::read(world.overworld(saved_data::WEATHER)).unwrap(),
+        overworld_before,
+        "the overworld weather document is untouched by a nether save"
+    );
+    let (_, again) = world.read();
+    assert_eq!(again.weather_of(LevelId::NETHER), weather);
+    assert_eq!(again.weather, info.weather);
+}
+
+/// Paper keeps the clock manager saved per level (one `world_clocks` document in each
+/// level's data folder): a nether save carrying clocks writes the nether's document only,
+/// and the next read returns them as the nether's clocks.
+#[test]
+fn a_nether_clock_save_writes_only_the_nether_clock_document() {
+    let world = World::copy_of("flat");
+    let overworld_before = fs::read(world.overworld(saved_data::WORLD_CLOCKS)).unwrap();
+    let (mut documents, info) = world.read();
+    let mut nether_save = save(500);
+    nether_save.level = LevelId::NETHER;
+    nether_save.clocks = clocks_at(777);
+    documents.apply_save(&nether_save, 0);
+    documents.write_level(LevelId::NETHER).unwrap();
+
+    let stored = saved_data::read_clocks(Some(&data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::WORLD_CLOCKS,
+    ))));
+    assert_eq!(stored, clocks_at(777));
+    assert_eq!(
+        fs::read(world.overworld(saved_data::WORLD_CLOCKS)).unwrap(),
+        overworld_before,
+        "the overworld clock document is untouched by a nether save"
+    );
+    let (_, again) = world.read();
+    assert_eq!(again.clocks_of(LevelId::NETHER), clocks_at(777).as_slice());
+    assert_eq!(
+        again.clocks, info.clocks,
+        "the overworld clocks are unchanged"
+    );
+}
+
+/// Paper keeps the game time per level in `paper/level_overrides`: the nether's stored
+/// counter reads back as the nether's game time, the overworld's as its own.
+#[test]
+fn a_levels_game_time_comes_from_its_own_level_overrides() {
+    let world = World::copy_of("flat");
+    put(
+        &level_file(&world, LevelId::NETHER, saved_data::LEVEL_OVERRIDES),
+        &saved_data::wrap(Compound::new().with("game_time", 555_000i64)),
+    );
+    let (_, info) = world.read();
+    assert_eq!(info.game_time_of(LevelId::NETHER), 555_000);
+    assert_eq!(info.game_time_of(LevelId::OVERWORLD), info.game_time);
+    assert_ne!(info.game_time_of(LevelId::NETHER), info.game_time);
 }
 
 #[test]
@@ -2229,16 +2318,15 @@ fn saved_maps_and_the_id_counter_are_written_and_read_back() {
     assert!(info.maps.is_empty());
     assert_eq!(info.last_map_id, -1);
     documents.apply_maps_save(&MapsSave {
-        level: LevelId::OVERWORLD,
         maps: vec![(0, map_data()), (3, map_data())],
         last_map_id: Some(3),
     });
-    documents.write_maps(LevelId::OVERWORLD).unwrap();
+    documents.write_maps().unwrap();
 
-    let path = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/3");
+    let path = world.root_copy("minecraft:maps/3");
     assert!(path.ends_with("data/minecraft/maps/3.dat"), "{path:?}");
     assert_eq!(doc(&path).compound("data"), Some(&map_data()));
-    let index = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/last_id");
+    let index = world.root_copy("minecraft:maps/last_id");
     assert_eq!(
         doc(&index)
             .compound("data")
@@ -2255,7 +2343,7 @@ fn saved_maps_and_the_id_counter_are_written_and_read_back() {
 #[test]
 fn a_refused_map_file_is_never_rewritten() {
     let world = World::copy_of("flat");
-    let path = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/1");
+    let path = world.root_copy("minecraft:maps/1");
     put(
         &path,
         &Compound::new()
@@ -2266,12 +2354,77 @@ fn a_refused_map_file_is_never_rewritten() {
     assert!(info.maps.is_empty(), "a refused map is not read");
     assert_eq!(info.last_map_id, 1, "the counter avoids the stored id");
     documents.apply_maps_save(&MapsSave {
-        level: LevelId::OVERWORLD,
         maps: vec![(1, map_data())],
         last_map_id: None,
     });
-    documents.write_maps(LevelId::OVERWORLD).unwrap();
+    documents.write_maps().unwrap();
     assert_eq!(doc(&path).int("DataVersion"), Some(1));
+}
+
+fn map_data_at(center: i32) -> Compound {
+    let mut data = map_data();
+    data.insert("xCenter", Tag::Int(center));
+    data
+}
+
+fn put_map(path: &Path, center: i32) {
+    put(path, &saved_data::wrap(map_data_at(center)));
+}
+
+/// Maps are one server-wide store at the root `data/minecraft/maps/` folder (the official
+/// server's `SavedDataStorage` folder, and Paper's server storage folder): a map stored by
+/// an older build in a level's own folder is still read, and the root copy wins over a
+/// level copy of the same id.
+#[test]
+fn maps_are_server_wide_at_the_root_with_legacy_level_files_read() {
+    let world = World::copy_of("flat");
+    put_map(&world.root_copy("minecraft:maps/7"), 100);
+    put_map(
+        &level_file(&world, LevelId::NETHER, "minecraft:maps/5"),
+        500,
+    );
+    put_map(
+        &level_file(&world, LevelId::OVERWORLD, "minecraft:maps/8"),
+        800,
+    );
+    put_map(
+        &level_file(&world, LevelId::NETHER, "minecraft:maps/7"),
+        200,
+    );
+    // The id counter of an older build lives in the overworld's own folder.
+    put(
+        &level_file(&world, LevelId::OVERWORLD, "minecraft:maps/last_id"),
+        &saved_data::wrap(Compound::new().with("map", 42_i32)),
+    );
+    let (_, info) = world.read();
+    let centers: Vec<(i32, Option<i32>)> = info
+        .maps
+        .iter()
+        .map(|(id, data)| (*id, data.int("xCenter")))
+        .collect();
+    assert_eq!(centers, [(5, Some(500)), (7, Some(100)), (8, Some(800))]);
+    assert_eq!(info.last_map_id, 42);
+}
+
+/// A map save writes the root folder (and the root counter), never a level folder.
+#[test]
+fn a_map_save_writes_the_root_folder() {
+    let world = World::copy_of("flat");
+    let (mut documents, _info) = world.read();
+    documents.apply_maps_save(&MapsSave {
+        maps: vec![(9, map_data())],
+        last_map_id: Some(9),
+    });
+    documents.write_maps().unwrap();
+    let path = world.root_copy("minecraft:maps/9");
+    assert_eq!(doc(&path).compound("data"), Some(&map_data()));
+    let index = world.root_copy("minecraft:maps/last_id");
+    assert_eq!(
+        doc(&index)
+            .compound("data")
+            .and_then(|data| data.int("map")),
+        Some(9)
+    );
 }
 
 // --- custom boss events ---------------------------------------------------------------------

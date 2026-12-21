@@ -143,6 +143,40 @@ fn frame_survives_only_with_support() {
     assert!(!hanging::survives(&w, &s, ty, None));
 }
 
+/// 26.4 moved the world border check out of `HangingEntity.survives` into `canBePlaced`: a
+/// frame the border shrank over survives the 101-tick check but cannot be placed; 26.3 pops
+/// it.
+#[test]
+fn the_world_border_pops_hanging_entities_only_when_placing_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    use crate::world::WorldBorder;
+
+    let at = BlockPos::new(6, 64, 0);
+    let ty = crate::entity::types::type_id("minecraft:item_frame").unwrap();
+    // Facing south: it hangs on the north side, against z = -1.
+    let s = spec(StaticKind::ItemFrame, at, 3, 0, 0);
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut w = world();
+            stone(&mut w, 6, 64, -1);
+            let mut border = WorldBorder::new();
+            // x and z in -6..=6: the frame's box crosses x = 6.
+            border.set_size(12.0);
+            w.set_border(border);
+            assert_eq!(
+                hanging::survives(&w, &s, ty, None),
+                version == GameVersion::V26_4,
+                "survives in {version:?}"
+            );
+            assert!(
+                !hanging::can_be_placed(&w, &s, ty, None),
+                "cannot be placed in {version:?}"
+            );
+        });
+    }
+}
+
 #[test]
 fn two_frames_cannot_share_a_face() {
     let mut w = world();
@@ -250,6 +284,57 @@ fn a_hanging_item_applies_its_entity_data() {
     assert!(stored.is_invisible());
 }
 
+/// `HangingEntityItem.useOn` applies the item's `entity_data` before it checks `survives`:
+/// a frame carrying `Fixed` is placed with no supporting block and even where its box
+/// overlaps a block, because `ItemFrame.survives` returns true for a fixed frame.
+#[test]
+fn a_fixed_frame_needs_no_support() {
+    use std::sync::Arc;
+
+    use plank_items::components::ComponentValue;
+    use plank_items::components::nbt::TypedData;
+    use plank_items::registry::{EntityTypes, Ref};
+
+    let mut w = world();
+    // The block the frame would occupy is solid: a plain frame could not stay there.
+    stone(&mut w, 5, 64, 5);
+    let mut stack = item("minecraft:item_frame", 1);
+    let data = TypedData::<EntityTypes>::new(
+        Ref::from_name("minecraft:item_frame").unwrap(),
+        plank_nbt::Compound::new().with("Fixed", true),
+    );
+    stack.set(
+        plank_items::ComponentType::ENTITY_DATA,
+        ComponentValue::EntityData(Arc::new(data)),
+    );
+    let hit = Hit {
+        pos: BlockPos::new(5, 64, 4),
+        face: Direction::South,
+        location: Vec3::new(5.5, 64.5, 5.0),
+        inside: false,
+    };
+    let out = place::use_on(
+        &mut w,
+        &placer(GameMode::Survival),
+        Hand::Main,
+        &mut stack,
+        hit,
+    )
+    .unwrap();
+    assert!(out.result.consumes_action());
+    assert_eq!(stack.count(), 0);
+    let stored = w
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Static(s) if s.kind() == Some(StaticKind::ItemFrame) => Some(s),
+            _ => None,
+        })
+        .expect("the fixed frame");
+    assert!(stored.is_fixed());
+}
+
 #[test]
 fn painting_takes_the_largest_variant_that_fits() {
     let mut w = world();
@@ -355,7 +440,7 @@ fn hit_knocks_the_item_out_then_breaks_the_frame() {
 /// 26.4 `BlockAttachedEntity`: a killed frame keeps its last damage source, and the sculk
 /// shrieker resolves the frame to its attacker through it; 26.3 has neither.
 #[test]
-fn killed_frame_resolves_to_its_attacker_for_the_shrieker_in_26_4() {
+fn killed_frame_resolves_to_its_attacker_for_the_shrieker_in_both_versions() {
     use plank_data::{GameVersion, game_data};
 
     let run = |version: GameVersion| {
@@ -369,7 +454,8 @@ fn killed_frame_resolves_to_its_attacker_for_the_shrieker_in_26_4() {
             crate::blocks::sculk::shrieker::try_get_player(w.as_dyn(), Some(EntityRef::Stored(id)))
         })
     };
-    assert_eq!(run(GameVersion::V26_3), None);
+    // Paper backports the attribution fix to 26.3, so both versions resolve the attacker.
+    assert_eq!(run(GameVersion::V26_3), Some(EntityRef::Player(1000)));
     assert_eq!(run(GameVersion::V26_4), Some(EntityRef::Player(1000)));
 }
 

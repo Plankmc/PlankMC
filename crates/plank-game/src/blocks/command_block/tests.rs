@@ -74,11 +74,12 @@ fn decode_gates_output_and_execution_on_the_switches() {
 
 #[test]
 fn fresh_fields_by_block() {
-    // The repeating block is automatic; the others are not.
+    // The chain block is automatic; the repeating and impulse blocks need redstone
+    // (`Blocks` registers chain with `automatic` true, the other two false).
     for (name, auto) in [
         ("minecraft:command_block", false),
-        ("minecraft:repeating_command_block", true),
-        ("minecraft:chain_command_block", false),
+        ("minecraft:repeating_command_block", false),
+        ("minecraft:chain_command_block", true),
     ] {
         let state = plank_data::blocks::default_state(name).unwrap();
         assert!(is_command_block(state), "{name}");
@@ -297,7 +298,8 @@ fn repeating_tick_uses_the_previous_mark() {
         sw("repeating_command_block", "east", false),
     );
     set_tag(&mut world, clock, "Command", Tag::String("say tick".into()));
-    // Fresh: automatic, unpowered, never marked.
+    // Automatic (as the editor's Always Active switch leaves it), unpowered, never marked.
+    set_tag(&mut world, clock, "auto", Tag::Byte(1));
     schedule(&mut world, clock, 1);
     world.step(1);
     assert!(queued(&mut world).is_empty(), "was not met yet");
@@ -319,6 +321,8 @@ fn automatic_and_chain_ignore_power_edges() {
         clock,
         sw("repeating_command_block", "east", false),
     );
+    // An automatic repeating block (the editor's Always Active switch).
+    set_tag(&mut world, clock, "auto", Tag::Byte(1));
     place(&mut world, p(-1, 64, 0), s_of(POWER));
     assert!(fields_at(&world, clock).powered, "the power is recorded");
     assert!(!scheduled(&world, clock), "but nothing is scheduled");

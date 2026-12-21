@@ -11,21 +11,21 @@ use crate::game::commands::CommandSource;
 
 /// Reads one bound: the longest run of digits, `-` and `.` (not the `..` separator).
 fn read_number<T>(
-    reader: &mut StringReader,
+    input: &mut StringReader,
     convert: fn(&str) -> Option<T>,
     invalid: fn(&str) -> CommandSyntaxError,
 ) -> Result<Option<T>, CommandSyntaxError> {
-    let start = reader.cursor();
-    while reader.can_read() && is_allowed_input_char(reader) {
-        reader.skip();
+    let scan_begin = input.cursor();
+    while input.can_read() && is_allowed_input_char(input) {
+        input.skip();
     }
-    let number = reader.substring(start, reader.cursor());
-    if number.is_empty() {
+    let scanned = input.substring(scan_begin, input.cursor());
+    if scanned.is_empty() {
         return Ok(None);
     }
-    convert(&number)
+    convert(&scanned)
         .map(Some)
-        .ok_or_else(|| invalid(&number).with_context(reader))
+        .ok_or_else(|| invalid(&scanned).with_context(input))
 }
 
 fn is_allowed_input_char(reader: &StringReader) -> bool {
@@ -330,6 +330,63 @@ mod tests {
         for example in FloatRangeArgument.examples() {
             value::<DoubleBounds, _>(&FloatRangeArgument, &example);
         }
+    }
+
+    fn panicking_convert(_text: &str) -> Option<i32> {
+        panic!("the converter must not run on empty text")
+    }
+
+    #[test]
+    fn read_number_scans_and_stops() {
+        use plank_brigadier::built_in;
+        // Empty scanned text yields no value and never calls the converter.
+        let mut reader = StringReader::new("..5");
+        assert_eq!(
+            read_number(&mut reader, panicking_convert, built_in::reader_invalid_int).unwrap(),
+            None
+        );
+        assert_eq!(reader.cursor(), 0);
+        let mut reader = StringReader::new(" 5");
+        assert_eq!(
+            read_number(&mut reader, panicking_convert, built_in::reader_invalid_int).unwrap(),
+            None
+        );
+        assert_eq!(reader.cursor(), 0);
+        // The scan stops at the first disallowed character.
+        let mut reader = StringReader::new("12x");
+        assert_eq!(
+            read_number(
+                &mut reader,
+                |text| text.parse::<i32>().ok(),
+                built_in::reader_invalid_int
+            )
+            .unwrap(),
+            Some(12)
+        );
+        assert_eq!(reader.cursor(), 2);
+        // A dot followed by a dot is the range separator, not a number part.
+        let mut reader = StringReader::new("1..5");
+        assert_eq!(
+            read_number(
+                &mut reader,
+                |text| text.parse::<i32>().ok(),
+                built_in::reader_invalid_int
+            )
+            .unwrap(),
+            Some(1)
+        );
+        assert_eq!(reader.cursor(), 1);
+        // The invalid error carries the reader context after the scan.
+        let mut reader = StringReader::new("-x");
+        let error = read_number(
+            &mut reader,
+            |text| text.parse::<i32>().ok(),
+            built_in::reader_invalid_int,
+        )
+        .unwrap_err();
+        assert_eq!(error.error_type().translation_key(), "parsing.int.invalid");
+        assert_eq!(error.cursor(), Some(1));
+        assert_eq!(reader.cursor(), 1);
     }
 
     #[test]

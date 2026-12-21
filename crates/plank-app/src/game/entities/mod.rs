@@ -879,6 +879,13 @@ impl ServerState {
             )
             .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
             .collect();
+        // Each vehicle's passenger list, for a rider's pairing bundle (the packet is
+        // built from the vehicle, so it names every passenger, not only the rider).
+        let passenger_lists: rustc_hash::FxHashMap<i32, Vec<i32>> = store
+            .iter()
+            .filter(|entity| !entity.base.passenger_ids.is_empty())
+            .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
+            .collect();
         for id in ids {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;
@@ -891,6 +898,11 @@ impl ServerState {
             let Some((mut view, mut extras)) = tracked(entity) else {
                 continue;
             };
+            if let Some(vehicle) = view.pairing.vehicle
+                && let Some(list) = passenger_lists.get(&vehicle)
+            {
+                view.pairing.vehicle_passengers.clone_from(list);
+            }
             if range > view.range {
                 view.range = range;
             }
@@ -1147,6 +1159,21 @@ impl ServerState {
                 plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), id);
                 // M11e: a raider loaded with a saved RaidId rejoins its raid.
                 self.rejoin_saved_raid(id);
+            }
+        }
+        // The chunks that became Ready since the last entity phase have their villagers
+        // in the store now: their saved POI tickets are reconciled against the living
+        // villagers' memories, freeing the tickets no villager remembers. A chunk whose
+        // POI search range is not fully loaded yet waits, so a holder in an unloaded
+        // neighbouring chunk is counted first.
+        let pending = self.world.chunks.take_ready_poi_reconcile();
+        if !pending.is_empty() {
+            let claims = {
+                let world = self.level_blocks();
+                plank_game::entity::mob::kinds::villager::poi_holders(&world)
+            };
+            for pos in pending {
+                self.world.chunks.reconcile_poi_holders(pos, &claims);
             }
         }
         self.push_chunk_levels();
@@ -1471,8 +1498,13 @@ impl ServerState {
                     silent,
                 } => self.port_death(target, &source, silent),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
-                EntityEvent::CommandBlock { id, command } => {
-                    self.run_command_block(id, &command);
+                EntityEvent::CommandBlock {
+                    id,
+                    command,
+                    pos,
+                    rot,
+                } => {
+                    self.run_command_block(id, &command, pos, rot);
                 }
                 EntityEvent::CommandBlockRun { pos } => {
                     self.execute_command_block_run(pos);
@@ -1522,17 +1554,22 @@ impl ServerState {
     /// Runs a command block entity's command (M11d MH): a command block minecart queued it
     /// from its activator rail. The source is at the cart, with gamemaster permissions, its
     /// output captured into the cart's `LastOutput` while tracked and each success counted
-    /// back; the `command_blocks_work` rule gates it. The source level is the spawn level
-    /// (the tick does not carry the level id).
-    fn run_command_block(&mut self, id: i32, command: &str) {
+    /// back; the `command_blocks_work` rule gates it. The source level is the level the
+    /// game works on, the cart's own (`createCommandSourceStack` hands it the cart's
+    /// level).
+    fn run_command_block(
+        &mut self,
+        id: i32,
+        command: &str,
+        pos: plank_types::Vec3,
+        rot: (f32, f32),
+    ) {
         if !self.game_rule_bool("command_blocks_work") {
             return;
         }
         let Some(entity) = self.block_changes.context.entities.get(id) else {
             return;
         };
-        let pos = entity.base.pos;
-        let rot = (entity.base.pitch, entity.base.yaw);
         // The source name is the cart's display name (`FOR_ENTITY`): its custom name,
         // else the translatable type description.
         let type_name = type_info(entity.base.type_id).map_or("", |info| info.name);
@@ -1563,8 +1600,8 @@ impl ServerState {
             },
             pos,
             rot,
-            level: self.spawn_level(),
-            permissions: PermissionSet::level_based(2),
+            level: self.world.level,
+            permissions: PermissionSet::level_based(self.settings.command_block_permissions_level),
             display_name,
             text_name,
             entity: None,
@@ -1579,7 +1616,8 @@ impl ServerState {
                 state.bump_minecart_success(id);
             }
         });
-        self.dispatch_command(source, command, None);
+        // `performPrefixedCommand`: one optional leading slash goes.
+        self.dispatch_command(source, command.strip_prefix('/').unwrap_or(command), None);
     }
 
     /// One more success on the command cart `id` (the `performCommand` callback).
@@ -1591,6 +1629,29 @@ impl ServerState {
             id,
             count.wrapping_add(1),
         );
+    }
+
+    /// Runs every queued command-block execution now, in queue order, leaving the other
+    /// queued side effects for the phase drain. Called between scheduled block ticks so a
+    /// run lands where vanilla's inline `execute` lands: before the next scheduled tick.
+    pub(super) fn drain_command_block_runs(&mut self) {
+        loop {
+            let runs = self
+                .block_changes
+                .context
+                .events
+                .entities
+                .take_matching(|event| matches!(event, EntityEvent::CommandBlockRun { .. }));
+            if runs.is_empty() {
+                break;
+            }
+            for event in runs {
+                let EntityEvent::CommandBlockRun { pos } = event else {
+                    unreachable!("take_matching kept only command block runs");
+                };
+                self.execute_command_block_run(pos);
+            }
+        }
     }
 
     /// A command block's scheduled tick decided to execute it (`CommandBlock.execute`):
@@ -1680,8 +1741,10 @@ impl ServerState {
                     f64::from(pos.z) + 0.5,
                 ),
                 rot: (0.0, to_y_rot(facing)),
-                level: self.spawn_level(),
-                permissions: PermissionSet::level_based(2),
+                level: self.world.level,
+                permissions: PermissionSet::level_based(
+                    self.settings.command_block_permissions_level,
+                ),
                 text_name: render_english(&name),
                 display_name: name,
                 entity: None,
@@ -1696,7 +1759,9 @@ impl ServerState {
                     state.bump_command_block_success(pos);
                 }
             });
-            self.dispatch_command(source, &fields.command, None);
+            // `performPrefixedCommand`: one optional leading slash goes.
+            let stored = fields.command.strip_prefix('/').unwrap_or(&fields.command);
+            self.dispatch_command(source, stored, None);
         }
         let time = self.game_time();
         let stored = if fields.update_last_execution {

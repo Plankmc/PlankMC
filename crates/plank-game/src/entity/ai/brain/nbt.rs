@@ -47,6 +47,17 @@ fn encode_value(codec: MemoryCodec, value: &MemoryValue) -> Option<Tag> {
                 .with("dimension", Tag::String(dimension.clone()))
                 .with("pos", Tag::IntArray(vec![pos.x, pos.y, pos.z])),
         ),
+        (MemoryCodec::GlobalPositions, MemoryValue::GlobalPositions(list)) => Tag::List(
+            list.iter()
+                .map(|(dimension, pos)| {
+                    Tag::Compound(
+                        Compound::new()
+                            .with("dimension", Tag::String(dimension.clone()))
+                            .with("pos", Tag::IntArray(vec![pos.x, pos.y, pos.z])),
+                    )
+                })
+                .collect(),
+        ),
         _ => return None,
     })
 }
@@ -97,6 +108,21 @@ pub fn decode(nbt: &Compound, brain: &mut Brain) -> bool {
             MemoryCodec::GlobalPos => match read_global_pos(value) {
                 Some(value) => Some(value),
                 None => return false,
+            },
+            MemoryCodec::GlobalPositions => match value {
+                Tag::List(items) => {
+                    let mut list = Vec::with_capacity(items.len());
+                    for item in items {
+                        match read_global_pos(item) {
+                            Some(MemoryValue::GlobalPos { dimension, pos }) => {
+                                list.push((dimension, pos));
+                            }
+                            _ => return false,
+                        }
+                    }
+                    Some(MemoryValue::GlobalPositions(list))
+                }
+                _ => return false,
             },
             MemoryCodec::Other => None,
         };

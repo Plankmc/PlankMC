@@ -22,6 +22,7 @@ fn lights(world: &TestWorld) -> Vec<(ChunkPos, ChunkLight)> {
 
 #[test]
 fn edge_checks_keep_light_from_a_chunk_that_is_not_lit() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&SMALL, 1);
     // A roof over the chunks at x = 1: below it, sky light comes sideways from x = 15.
@@ -62,6 +63,7 @@ fn edge_checks_keep_light_from_a_chunk_that_is_not_lit() {
 
 #[test]
 fn a_skipped_edge_is_checked_once_the_missing_chunk_is_lit() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&SMALL, 2);
     world.set(15, 4, 15, b.glowstone);
@@ -89,6 +91,7 @@ fn a_skipped_edge_is_checked_once_the_missing_chunk_is_lit() {
 
 #[test]
 fn light_written_and_restored_is_no_modification() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&SMALL, 1);
     world.set(15, 4, 8, b.glowstone);
@@ -116,6 +119,7 @@ fn light_written_and_restored_is_no_modification() {
 
 #[test]
 fn a_relight_with_the_same_result_is_no_modification() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&MEDIUM, 1);
     world.fill((-16, 2, -16), (31, 2, 31), b.stone);

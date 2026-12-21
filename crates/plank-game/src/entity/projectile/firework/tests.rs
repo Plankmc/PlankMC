@@ -18,6 +18,7 @@ use super::super::hurting::tests::{
 use super::super::{get, get_mut};
 use super::*;
 use crate::world::PlayerFacts;
+use crate::world::game_event::GameEvent;
 use crate::world::memory::MemoryWorld;
 
 /// A rocket stack with `flight` gunpowder and `explosions` small balls.
@@ -326,6 +327,29 @@ fn set_mob_health(world: &mut MemoryWorld, id: i32, health: f32) {
         EntityKind::Mob(mob) => mob.living.health = health,
         other => panic!("not a mob: {other:?}"),
     }
+}
+
+/// `FireworkRocketEntity.explode`: the `EXPLODE` game event at the rocket, with its owner as
+/// the source (a sculk sensor hears a firework burst).
+#[test]
+fn firework_burst_posts_the_explode_game_event() {
+    let mut world = world();
+    let rocket = Vec3::new(0.5, 65.0, 0.5);
+    let id = summoned(&mut world, rocket, Vec3::ZERO, 30);
+    if let Some(projectile) = get_mut(&mut world, id) {
+        projectile.common.owner = Some(5);
+    }
+    add_player(&mut world, 5, Vec3::new(2.0, 65.0, 0.5));
+    world.listen(BlockPos::new(0, 65, 0), 16);
+    let mut players = world.memory_players().clone();
+    explode(&mut world, &mut players, id);
+    let posts = world.take_game_events();
+    let post = posts
+        .iter()
+        .find(|post| post.event == GameEvent::EXPLODE)
+        .unwrap();
+    assert_eq!(post.origin, rocket);
+    assert_eq!(post.context.source, Some(EntityRef::Player(5)));
 }
 
 /// `dealExplosionDamage` (`getEntitiesOfClass(LivingEntity.class, …)`): a cow and a zombie

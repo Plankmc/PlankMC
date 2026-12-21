@@ -90,7 +90,9 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   disarming tripwires, explosion ore experience and silverfish with Blast Protection
   knockback, Thorns and Punch against knockback resistance for projectile hits, and
   `force-gamemode` work since the v1 blocks-and-items package (brushing and the
-  bookshelf/pot flows compared with Paper by `differential_blocks_items`); each
+  bookshelf/pot flows compared with Paper by `differential_blocks_items`); eyes of
+  ender guide to the stronghold and fill end portal frames (compared with Paper by
+  `differential_ender_eye` in both versions); each
   item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
 - Area damage now reaches every living entity its source names (firework explosions,
   falling blocks, the mace smash, minecart pushes and end-crystal placement; see the audit
@@ -108,7 +110,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
   statistics file and the `award_stats` packet with Paper passes in both game versions;
   the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules
-  in combat, the collision rule and the boss bar save; the scoreboard engine (selector
+  in combat (both sides' collision rules included), the official boss bar save (UUID audiences Paper and vanilla read back), the team packets on membership changes and the official per-tick criteria timing; the scoreboard engine (selector
   `scores`/`team`/`nbt`/`advancements` filters, holders of every entity and fake players,
   stored command results, the `/trigger` lock, the built-in and team-kill criteria,
   tracked-objective packet gating and the vanilla `scoreboard.dat` layout both ways) is
@@ -118,10 +120,14 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   ids need data packs); `data`, `clone`, `locate`, `item` and
   `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not);
   command blocks run (impulse, repeating and chain, with their saved fields, output capture
-  and comparator signal, gated by the `command_blocks_work` rule at gamemaster level;
+  and comparator signal, gated by the `command_blocks_work` rule and running at the
+  configured source level, gamemaster by default;
   opening one sends its saved fields for the client editor, the editor packets save its
   mode, conditional, automatic, command and track switch, and the command block
-  minecart runs on activator rails and takes the same editor packet); structure blocks save, load, scan and trigger by redstone behind their screen packet; data packs are not
+  minecart runs on activator rails and takes the same editor packet); structure blocks save, load, scan
+  and trigger by redstone behind their screen packet; jigsaw blocks save every field,
+  take their screen's edit and generate packets, and grow a structure from the block
+  like vanilla; data packs are not
   loaded (a world that uses them is refused with a numbered-copy offer); signed command
   arguments are relayed unsigned.
 - Ignored serverbound play packets: the gamemaster block editors (jigsaw,
@@ -130,7 +136,10 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   lost in the known differences ("Ignored serverbound play packets").
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
   that uses them and can start on a cleaned numbered copy instead, leaving the original
-  untouched.
+  untouched. Two worldgen readers are only exact for the built-in data: the scattered-ore
+  feature's replacement tries later targets where the official stops at the first matching
+  one, and a density `upscale` node accepts only `interpolate_linear` with equal x and z
+  axes (every mode the built-in data uses; other nodes fail at load).
 - Multi-version (ADR 0030): 26.4 clients log in and play, and the 26.3 mode stays the
   regression oracle; joining with a real 26.4 launcher client is still a manual playtest.
   A 26.3 world can be upgraded to 26.4 on a numbered copy (the adjacent step only, the
@@ -144,4 +153,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   `pause-when-empty-seconds`, the broadcast percentage and the spam thresholds.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
-  implemented; their remaining per-system differences are in the known differences.
+  implemented; their remaining per-system differences are in the known differences. In 26.4
+  a dispenser's chain comes from the chosen stack's `dispense_behavior` component (registry
+  reference or inline list, every behaviour type; without the component the official empty
+  chain runs out and keeps the item), with the built-in table kept for 26.3.

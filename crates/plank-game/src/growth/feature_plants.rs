@@ -149,21 +149,27 @@ pub fn nylium_perform(world: &mut dyn BlockWorld, pos: BlockPos) {
 
 /// `GrassBlock.performBonemeal`; see the module documentation.
 pub fn grass_perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let above = relative(pos, Direction::Up);
-    'walks: for attempt in 0..GRASS_ATTEMPTS {
-        let mut at = above;
-        for _ in 0..attempt / GRASS_STEP_DIVISOR {
+    let grass_top = relative(pos, Direction::Up);
+    let ground_name = name(state);
+    'walks: for walk in 0..GRASS_ATTEMPTS {
+        let mut cursor = grass_top;
+        for _step in 0..walk / GRASS_STEP_DIVISOR {
+            // Draw order within a step is pinned: sideways, the vertical offset's two
+            // draws, then the other sideways offset.
             let random = &mut world.context().random;
-            let dx = random.next_int_bounded(3) - 1;
-            let dy = (random.next_int_bounded(3) - 1) * random.next_int_bounded(3) / 2;
-            let dz = random.next_int_bounded(3) - 1;
-            at = BlockPos::new(at.x + dx, at.y + dy, at.z + dz);
-            let below = world.state(relative(at, Direction::Down));
-            if name(below) != name(state) || is_collision_shape_full_block(world.state(at)) {
+            let sideways = random.next_int_bounded(3) - 1;
+            let vertical = (random.next_int_bounded(3) - 1) * random.next_int_bounded(3) / 2;
+            let along = random.next_int_bounded(3) - 1;
+            cursor = BlockPos::new(cursor.x + sideways, cursor.y + vertical, cursor.z + along);
+            let below = world.state(relative(cursor, Direction::Down));
+            if name(below) != ground_name {
+                continue 'walks;
+            }
+            if is_collision_shape_full_block(world.state(cursor)) {
                 continue 'walks;
             }
         }
-        grass_effect(world, at);
+        grass_effect(world, cursor);
     }
 }
 
@@ -192,5 +198,102 @@ fn grass_effect(world: &mut dyn BlockWorld, at: BlockPos) {
         }
     } else {
         placer.place_placed(world, "minecraft:grass_bonemeal", at, FeatureRandom::Level);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::loot::random::LegacyRandom;
+    use crate::world::features::{FeaturePlacer, FeatureRandom};
+    use crate::world::memory::MemoryWorld;
+
+    /// Records the placed features asked for, without drawing from the feature's random and
+    /// without offering any flower features.
+    #[derive(Debug)]
+    struct RecordingPlacer {
+        calls: Mutex<Vec<BlockPos>>,
+    }
+
+    impl FeaturePlacer for RecordingPlacer {
+        fn place_configured(
+            &self,
+            _world: &mut dyn BlockWorld,
+            _id: &str,
+            origin: BlockPos,
+            _random: FeatureRandom<'_>,
+        ) -> bool {
+            self.calls.lock().unwrap().push(origin);
+            true
+        }
+
+        fn place_placed(
+            &self,
+            _world: &mut dyn BlockWorld,
+            _id: &str,
+            origin: BlockPos,
+            _random: FeatureRandom<'_>,
+        ) -> bool {
+            self.calls.lock().unwrap().push(origin);
+            true
+        }
+
+        fn bone_meal_features(&self, _biome: u32) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// The grass walks' draw order is pinned against a replayed random: each step draws its
+    /// sideways offset, then the vertical offset's two draws, then the other sideways offset,
+    /// a step off the grass abandons that walk with no further draws for it, and a finished
+    /// walk draws one float for the flower chance (an empty flower list places nothing).
+    /// On the flat grass plane a step survives only while it stays level: any vertical move
+    /// lands where the block below is not grass.
+    #[test]
+    fn grass_walks_draw_in_step_order_and_abandon_off_grass() {
+        let centre = BlockPos::new(0, 64, 0);
+        let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+        let mut world = MemoryWorld::new();
+        for dx in -16..=16 {
+            for dz in -16..=16 {
+                world.put(BlockPos::new(centre.x + dx, centre.y, centre.z + dz), grass);
+            }
+        }
+        let placer = Arc::new(RecordingPlacer {
+            calls: Mutex::new(Vec::new()),
+        });
+        world.context().features = placer.clone();
+        world.context().random = LegacyRandom::new(11);
+        grass_perform(&mut world, grass, centre);
+
+        // Replay the same seed by hand: a walk that stays on the plane places the grass
+        // feature at its end unless the flower float (< 0.125) comes up.
+        let mut replay = LegacyRandom::new(11);
+        let mut expected = Vec::new();
+        for walk in 0..GRASS_ATTEMPTS {
+            let mut cursor = relative(centre, Direction::Up);
+            let mut abandoned = false;
+            for _step in 0..walk / GRASS_STEP_DIVISOR {
+                let dx = replay.next_int_bounded(3) - 1;
+                let dy = (replay.next_int_bounded(3) - 1) * replay.next_int_bounded(3) / 2;
+                let dz = replay.next_int_bounded(3) - 1;
+                cursor = BlockPos::new(cursor.x + dx, cursor.y + dy, cursor.z + dz);
+                if cursor.y - 1 != centre.y {
+                    abandoned = true;
+                    break;
+                }
+            }
+            if abandoned {
+                continue;
+            }
+            if replay.next_float() >= FLOWER_CHANCE {
+                expected.push(cursor);
+            }
+        }
+        assert!(!expected.is_empty());
+        assert_eq!(*placer.calls.lock().unwrap(), expected);
+        assert_eq!(world.context_ref().random, replay);
     }
 }

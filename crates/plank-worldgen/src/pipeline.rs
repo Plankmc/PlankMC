@@ -36,7 +36,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
 use plank_data::{GameVersion, game_data};
-use plank_ports::{ChunkGenerator, GenerationFacts, PlaceLevel, PlaceOutcome, RegionRandomSeed};
+use plank_ports::{
+    ChunkGenerator, GenerationFacts, LevelRandomState, PlaceLevel, PlaceOutcome, RegionRandomSeed,
+};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
@@ -47,7 +49,7 @@ use crate::density::{
     ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator,
 };
 use crate::feature::decorate::{Decorator, StructurePlacer};
-use crate::feature::level::{FeatureLevel, ProtoChunk, Trace, mix};
+use crate::feature::level::{ChunkWindow, FeatureLevel, ProtoChunk, Trace, mix};
 use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::material::SurfaceGenerator;
@@ -269,7 +271,7 @@ struct DecorationState {
 struct Steps<'a> {
     dimension: &'static DimensionType,
     terrain: &'a dyn Fn(ChunkPos) -> Chunk,
-    decorate: &'a dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
+    decorate: &'a dyn Fn(&mut ChunkWindow, ChunkPos),
     finish: &'a dyn Fn(&mut Chunk),
 }
 
@@ -385,7 +387,7 @@ impl Decorations {
         pos: ChunkPos,
         dimension: &'static DimensionType,
         terrain: &dyn Fn(ChunkPos) -> Chunk,
-        decorate: &dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
+        decorate: &dyn Fn(&mut ChunkWindow, ChunkPos),
         finish: &dyn Fn(&mut Chunk),
     ) -> ProtoChunk {
         let steps = Steps {
@@ -448,7 +450,9 @@ impl Decorations {
                     continue;
                 }
                 // The decoration sees the 5×5 around it as it stands now, like the oracle.
-                let mut window = FxHashMap::default();
+                // Fixed array storage: the slot is the offset from `target`, so no hash
+                // map is built or probed for the window itself.
+                let mut window = ChunkWindow::new(target);
                 for wz in -2..=2 {
                     for wx in -2..=2 {
                         let at = ChunkPos::new(target.x + wx, target.z + wz);
@@ -476,12 +480,14 @@ impl Decorations {
                 }
                 drop(guard);
                 (steps.decorate)(&mut window, target);
-                if let Some(proto) = window.get_mut(&target) {
+                if let Some(proto) = window.get_mut(target) {
                     proto.decorated = true;
                 }
                 guard = relock();
                 let state = &mut *guard;
                 state.decorated.insert(target);
+                // Slot by slot back into the shared protos, keyed by position: the
+                // row-by-row order only sets the map's buckets, never its contents.
                 for (at, proto) in window {
                     if !state.handed_out.contains(&at) {
                         state.protos.insert(at, proto);
@@ -1224,7 +1230,7 @@ impl NoiseChunkGenerator {
                     .unwrap_or_else(|| self.terrain_chunk(at, dimension))
             },
             &|window, target| {
-                let mut level = FeatureLevel::new(
+                let mut level = FeatureLevel::in_window(
                     window,
                     target,
                     self.seed,
@@ -1590,14 +1596,16 @@ fn out_from_origin(origin: i32, lower: i32, upper: i32, step: i32) -> Vec<i32> {
 
 impl NoiseChunkGenerator {
     /// `/locate structure` (see [`ChunkGenerator::locate_structure`]): a ring scan of the
-    /// structure sets holding a wanted structure, checking each placement's candidate chunk.
+    /// structure sets holding a wanted structure, checking each placement's candidate chunk
+    /// (a candidate outside the world border is skipped, as Paper skips ring positions).
     pub fn locate_structure(
         &self,
         targets: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        self.find_structure(targets, origin, radius, false)
+        self.find_structure(targets, origin, radius, false, chunk_in_bounds)
     }
 
     /// `StructureManager.getStructureWithPieceAt`: whether `pos` lies inside a piece
@@ -1667,7 +1675,9 @@ impl NoiseChunkGenerator {
         radius: i32,
         create_reference: bool,
     ) -> Option<BlockPos> {
-        self.find_structure(targets, origin, radius, create_reference)
+        // The border check only exists on the concentric-rings path in Paper; a map's
+        // random-spread scan is not bounded, and no vanilla map targets a ring structure.
+        self.find_structure(targets, origin, radius, create_reference, &|_| true)
             .map(|(pos, _)| pos)
     }
 
@@ -1679,6 +1689,7 @@ impl NoiseChunkGenerator {
         origin: BlockPos,
         radius: i32,
         create_reference: bool,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
         if !self.structures {
             return None;
@@ -1696,7 +1707,8 @@ impl NoiseChunkGenerator {
         let contains = |index: usize| wanted.contains(&index);
         let env = self.structure_env();
         // Stronghold rings first, like vanilla.
-        if let Some(found) = self.find_structure_in_rings(&env, &contains, origin, create_reference)
+        if let Some(found) =
+            self.find_structure_in_rings(&env, &contains, origin, create_reference, chunk_in_bounds)
         {
             return Some(found);
         }
@@ -1710,6 +1722,7 @@ impl NoiseChunkGenerator {
         contains: &dyn Fn(usize) -> bool,
         origin: BlockPos,
         create_reference: bool,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
         let placement = self.starts.placement(*env);
         let mut nearest: Option<(BlockPos, Identifier)> = None;
@@ -1727,6 +1740,9 @@ impl NoiseChunkGenerator {
                 continue;
             };
             for chunk in rings.positions() {
+                if !chunk_in_bounds(*chunk) {
+                    continue;
+                }
                 if let Some(found) = self.structure_at(
                     env,
                     *chunk,
@@ -1963,6 +1979,38 @@ impl NoiseChunkGenerator {
             pos,
         )
     }
+
+    /// A jigsaw block's generate button on this generator (see
+    /// [`ChunkGenerator::generate_jigsaw_block`]): draws from the handed-over live level
+    /// random, generation order and all.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors JigsawBlockEntity.generate"
+    )]
+    pub fn generate_jigsaw_block_at(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let mut live = crate::structure::jigsaw::level_random(random);
+        let outcome = crate::structure::jigsaw::generate_jigsaw(
+            &self.structure_env(),
+            level,
+            pool,
+            target,
+            levels,
+            pos,
+            keep_jigsaws,
+            &mut live,
+        );
+        crate::structure::jigsaw::store_level_random(live, random);
+        outcome
+    }
 }
 
 /// `/place structure` on a generator with a structure registry and environment.
@@ -1979,7 +2027,8 @@ pub(crate) fn place_structure_in(
     if structure.generator.is_none() {
         return PlaceOutcome::Failed;
     }
-    let mut start = structure.generate(&env, pos.chunk(), 0);
+    // The command generates with a predicate that allows every biome.
+    let mut start = structure.generate_with(&env, pos.chunk(), 0, true);
     if !start.is_valid() {
         return PlaceOutcome::Failed;
     }
@@ -1992,7 +2041,10 @@ pub(crate) fn place_structure_in(
             return PlaceOutcome::NotLoaded;
         }
     }
-    let mut random = crate::random::Random::legacy(level.next_random());
+    // Vanilla passes the live level random into every chunk of the placement, so its
+    // draws (loot seeds included) come from that stream and leave it advanced.
+    let mut state = level.level_random_state();
+    let mut random = crate::structure::jigsaw::level_random(&state);
     let min_y = level.min_y();
     let max_y = min_y + level.height();
     for chunk in bbox.intersecting_chunks() {
@@ -2021,6 +2073,8 @@ pub(crate) fn place_structure_in(
             },
         );
     }
+    crate::structure::jigsaw::store_level_random(random, &mut state);
+    level.set_level_random_state(state);
     PlaceOutcome::Placed
 }
 
@@ -2039,48 +2093,110 @@ pub(crate) fn place_template_in(
     seed: i64,
     strict: bool,
 ) -> PlaceOutcome {
-    use crate::structure::template::{
-        PlaceSettings, Processor, SettingsRandom, place_in_world, template,
-    };
+    use crate::structure::template::template;
 
     let Ok(template) = template(template_id) else {
         return PlaceOutcome::Failed;
     };
+    let processor_integrity = (integrity < 1.0).then_some(integrity);
+    place_template_inner(
+        level,
+        &template,
+        pos,
+        rotation,
+        mirror,
+        false,
+        processor_integrity,
+        seed,
+        strict,
+        true,
+    )
+}
+
+/// One template placement on a live level, shared by `/place template` and a structure
+/// block's load: the settings carry the entity switch and strictness, a partial integrity
+/// adds the block-rot processor, and the placement writes straight to the level — every
+/// chunk the template's box covers (plus one chunk of margin) is snapshotted and writable,
+/// never cut off past the origin's neighbours. `check_loaded` is the command's loaded-chunk
+/// precheck (the position chunk to its far corner); a structure block load has none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeInWorld"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the shared placement body of placeTemplate and placeStructure"
+)]
+fn place_template_inner(
+    level: &mut dyn PlaceLevel,
+    template: &crate::structure::template::Template,
+    pos: BlockPos,
+    rotation: Rotation,
+    mirror: Mirror,
+    ignore_entities: bool,
+    processor_integrity: Option<f32>,
+    seed: i64,
+    strict: bool,
+    check_loaded: bool,
+) -> PlaceOutcome {
+    use crate::structure::template::{PlaceSettings, Processor, SettingsRandom, place_in_world};
+
     let mut settings = PlaceSettings {
         rotation,
         mirror,
+        ignore_entities,
         known_shape: strict,
         ..PlaceSettings::default()
     };
-    if integrity < 1.0 {
-        settings.random = SettingsRandom::Placement;
+    if let Some(integrity) = processor_integrity {
+        settings.random = SettingsRandom::Seeded(seed);
         settings.processors.push(Processor::BlockRot {
             rottable: None,
             integrity,
         });
     }
-    // Vanilla checks every chunk from the position to the template's far corner is loaded.
-    let size = template.raw_size();
-    let min_chunk = pos.chunk();
-    let max_chunk = BlockPos::new(pos.x + size.0, pos.y + size.1, pos.z + size.2).chunk();
-    for chunk_x in min_chunk.x..=max_chunk.x {
-        for chunk_z in min_chunk.z..=max_chunk.z {
-            if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
-                return PlaceOutcome::NotLoaded;
+    if check_loaded {
+        // Vanilla checks every chunk from the position to the template's far corner is loaded.
+        let size = template.raw_size();
+        let min_chunk = pos.chunk();
+        let max_chunk = BlockPos::new(
+            pos.x.saturating_add(size.0),
+            pos.y.saturating_add(size.1),
+            pos.z.saturating_add(size.2),
+        )
+        .chunk();
+        for chunk_x in min_chunk.x..=max_chunk.x {
+            for chunk_z in min_chunk.z..=max_chunk.z {
+                if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
+                    return PlaceOutcome::NotLoaded;
+                }
             }
         }
     }
     let flags = 2 | if strict { 816 } else { 0 };
-    let mut random = crate::random::Random::legacy(seed);
+    let mut random = crate::structure::template::create_random(seed);
     let chunk = pos.chunk();
     let world_seed = level.seed();
-    let placed = crate::live::run_place(
+    // The snapshot and write area cover the template's whole box, one chunk beyond it for
+    // the reads and shape updates at its edge.
+    let bbox = template.bounding_box_for(&settings, pos);
+    let min_chunk = ChunkPos::new(
+        (bbox.min_x >> 4).saturating_sub(1),
+        (bbox.min_z >> 4).saturating_sub(1),
+    );
+    let max_chunk = ChunkPos::new(
+        (bbox.max_x >> 4).saturating_add(1),
+        (bbox.max_z >> 4).saturating_add(1),
+    );
+    let placed = crate::live::run_place_area(
         level,
         chunk,
+        min_chunk,
+        max_chunk,
         world_seed,
         &mut random,
         |feature_level, random| {
-            place_in_world(feature_level, &template, pos, pos, &settings, random, flags).placed
+            place_in_world(feature_level, template, pos, pos, &settings, random, flags).placed
         },
     );
     if placed {
@@ -2108,54 +2224,93 @@ pub(crate) fn place_template_nbt_in(
     seed: i64,
     strict: bool,
 ) -> PlaceOutcome {
-    use crate::structure::template::{
-        PlaceSettings, Processor, SettingsRandom, from_nbt, place_in_world,
-    };
+    use crate::structure::template::from_nbt;
 
     let template = from_nbt(template_nbt);
-    let mut settings = PlaceSettings {
+    let processor_integrity = (integrity < 1.0).then(|| integrity.clamp(0.0, 1.0));
+    place_template_inner(
+        level,
+        &template,
+        pos,
         rotation,
         mirror,
         ignore_entities,
-        known_shape: strict,
-        ..PlaceSettings::default()
+        processor_integrity,
+        seed,
+        strict,
+        false,
+    )
+}
+
+/// A structure block's load of one of the game's own templates: the block's entity
+/// switch and clamped integrity apply.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeStructure"
+)]
+pub(crate) fn place_jar_template_block_in(
+    level: &mut dyn PlaceLevel,
+    template_id: &str,
+    pos: BlockPos,
+    rotation: Rotation,
+    mirror: Mirror,
+    ignore_entities: bool,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::template::template;
+
+    let Ok(template) = template(template_id) else {
+        return PlaceOutcome::Failed;
     };
-    if integrity < 1.0 {
-        settings.random = SettingsRandom::Placement;
-        settings.processors.push(Processor::BlockRot {
-            rottable: None,
-            integrity: integrity.clamp(0.0, 1.0),
-        });
-    }
-    // Vanilla checks every chunk from the position to the template's far corner is loaded.
-    let size = template.raw_size();
-    let min_chunk = pos.chunk();
-    let max_chunk = BlockPos::new(pos.x + size.0, pos.y + size.1, pos.z + size.2).chunk();
-    for chunk_x in min_chunk.x..=max_chunk.x {
-        for chunk_z in min_chunk.z..=max_chunk.z {
-            if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
-                return PlaceOutcome::NotLoaded;
-            }
-        }
-    }
-    let flags = 2 | if strict { 816 } else { 0 };
-    let mut random = crate::random::Random::legacy(seed);
-    let chunk = pos.chunk();
-    let world_seed = level.seed();
-    let placed = crate::live::run_place(
+    let processor_integrity = (integrity < 1.0).then(|| integrity.clamp(0.0, 1.0));
+    place_template_inner(
         level,
-        chunk,
-        world_seed,
-        &mut random,
-        |feature_level, random| {
-            place_in_world(feature_level, &template, pos, pos, &settings, random, flags).placed
-        },
-    );
-    if placed {
-        PlaceOutcome::Placed
-    } else {
-        PlaceOutcome::Failed
-    }
+        &template,
+        pos,
+        rotation,
+        mirror,
+        ignore_entities,
+        processor_integrity,
+        seed,
+        strict,
+        false,
+    )
+}
+
+/// `/place template` of a template resolved from the world's generated folder or the
+/// manager's cache: the command's loaded-chunk check and entity placement apply.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeTemplate"
+)]
+pub(crate) fn place_generated_template_in(
+    level: &mut dyn PlaceLevel,
+    template_nbt: &plank_nbt::Compound,
+    pos: BlockPos,
+    rotation: Rotation,
+    mirror: Mirror,
+    integrity: f32,
+    seed: i64,
+    strict: bool,
+) -> PlaceOutcome {
+    use crate::structure::template::from_nbt;
+
+    let template = from_nbt(template_nbt);
+    let processor_integrity = (integrity < 1.0).then_some(integrity);
+    place_template_inner(
+        level,
+        &template,
+        pos,
+        rotation,
+        mirror,
+        false,
+        processor_integrity,
+        seed,
+        strict,
+        true,
+    )
 }
 
 impl ChunkGenerator for NoiseChunkGenerator {
@@ -2254,8 +2409,9 @@ impl ChunkGenerator for NoiseChunkGenerator {
         structures: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        self.locate_structure(structures, origin, radius)
+        self.locate_structure(structures, origin, radius, chunk_in_bounds)
     }
 
     fn structure_has_piece_at<'a>(
@@ -2312,6 +2468,19 @@ impl ChunkGenerator for NoiseChunkGenerator {
         self.place_jigsaw_at(pool, target, max_depth, pos, level)
     }
 
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.generate_jigsaw_block_at(pool, target, levels, pos, keep_jigsaws, random, level)
+    }
+
     fn place_template(
         &self,
         template: &str,
@@ -2336,6 +2505,42 @@ impl ChunkGenerator for NoiseChunkGenerator {
         };
         self.place_template_at(
             template, pos, rotation, mirror, integrity, seed, strict, level,
+        )
+    }
+
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let rotation = match rotation {
+            1 => Rotation::Clockwise90,
+            2 => Rotation::Clockwise180,
+            3 => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        };
+        let mirror = match mirror {
+            1 => Mirror::LeftRight,
+            2 => Mirror::FrontBack,
+            _ => Mirror::None,
+        };
+        place_jar_template_block_in(
+            level,
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
         )
     }
 
@@ -2369,6 +2574,40 @@ impl ChunkGenerator for NoiseChunkGenerator {
             rotation,
             mirror,
             ignore_entities,
+            integrity,
+            seed,
+            strict,
+        )
+    }
+
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let rotation = match rotation {
+            1 => Rotation::Clockwise90,
+            2 => Rotation::Clockwise180,
+            3 => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        };
+        let mirror = match mirror {
+            1 => Mirror::LeftRight,
+            2 => Mirror::FrontBack,
+            _ => Mirror::None,
+        };
+        place_generated_template_in(
+            level,
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
             integrity,
             seed,
             strict,
@@ -2489,8 +2728,10 @@ impl ChunkGenerator for OverworldGenerator {
         structures: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        self.0.locate_structure(structures, origin, radius)
+        self.0
+            .locate_structure(structures, origin, radius, chunk_in_bounds)
     }
 
     fn structure_has_piece_at<'a>(
@@ -2549,6 +2790,20 @@ impl ChunkGenerator for OverworldGenerator {
         self.0.place_jigsaw(pool, target, max_depth, pos, level)
     }
 
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.0
+            .generate_jigsaw_block(pool, target, levels, pos, keep_jigsaws, random, level)
+    }
+
     fn place_template(
         &self,
         template: &str,
@@ -2562,6 +2817,31 @@ impl ChunkGenerator for OverworldGenerator {
     ) -> PlaceOutcome {
         self.0.place_template(
             template, pos, rotation, mirror, integrity, seed, strict, level,
+        )
+    }
+
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.0.place_jar_template(
+            template,
+            pos,
+            rotation,
+            mirror,
+            ignore_entities,
+            integrity,
+            seed,
+            strict,
+            level,
         )
     }
 
@@ -2583,6 +2863,29 @@ impl ChunkGenerator for OverworldGenerator {
             rotation,
             mirror,
             ignore_entities,
+            integrity,
+            seed,
+            strict,
+            level,
+        )
+    }
+
+    fn place_template_nbt(
+        &self,
+        template_nbt: &plank_nbt::Compound,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.0.place_template_nbt(
+            template_nbt,
+            pos,
+            rotation,
+            mirror,
             integrity,
             seed,
             strict,
@@ -2891,13 +3194,39 @@ mod m11b_tests {
     /// A located position is the start chunk's corner plus the placement's `locate_offset`
     /// (`StructurePlacement.getLocatePos`): buried treasure's placement is offset by 9 in x
     /// and z.
+    /// Paper skips concentric-ring candidates outside the world border
+    /// (`locateStructuresOutsideWorldBorder` is off by default): a border excluding
+    /// every ring chunk finds no stronghold, while the unbounded search does.
+    #[test]
+    fn locate_structure_skips_ring_chunks_outside_the_world_border() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let targets = [Identifier::parse("minecraft:stronghold").unwrap()];
+        let origin = BlockPos::new(0, 64, 0);
+        let found = generator
+            .locate_structure(&targets, origin, 512, &|_| true)
+            .expect("a stronghold to locate");
+        assert_eq!(
+            generator
+                .locate_structure(&targets, origin, 512, &|chunk| chunk == ChunkPos::new(0, 0)),
+            None,
+            "a border around the origin excludes every stronghold ring chunk"
+        );
+        let chunk = ChunkPos::new(found.0.x >> 4, found.0.z >> 4);
+        assert_eq!(
+            generator.locate_structure(&targets, origin, 512, &|candidate| candidate == chunk),
+            Some(found),
+            "the chunk holding the found stronghold is accepted"
+        );
+    }
+
     #[test]
     fn locate_structure_applies_the_locate_offset() {
         plank_mojang::testing::install_templates().expect("official server jar");
         let generator = overworld_generator();
         let targets = [Identifier::parse("minecraft:buried_treasure").unwrap()];
         let found = generator
-            .locate_structure(&targets, BlockPos::new(0, 64, 0), 100)
+            .locate_structure(&targets, BlockPos::new(0, 64, 0), 100, &|_| true)
             .expect("a buried treasure within 100 chunks");
         assert_eq!(
             (
@@ -3061,6 +3390,7 @@ mod m11b_tests {
                 std::slice::from_ref(&stronghold),
                 BlockPos::new(0, 64, 0),
                 512,
+                &|_| true,
             )
             .expect("a stronghold to locate");
         let index = generator
@@ -3125,5 +3455,202 @@ mod m11b_tests {
             generator.locate_biome(std::slice::from_ref(&biome), pos, 0, 32, 64),
             Some((pos, biome))
         );
+    }
+}
+
+#[cfg(test)]
+mod decoration_window_tests {
+    use plank_data::{GameVersion, game_data};
+
+    use super::*;
+
+    /// Decorates `target` in `map` with `generator` (the map path).
+    fn decorate_in_map(
+        generator: &NoiseChunkGenerator,
+        map: &mut FxHashMap<ChunkPos, ProtoChunk>,
+        target: ChunkPos,
+        seed: i64,
+        dimension: &'static DimensionType,
+    ) {
+        let fallback = |x: i32, y: i32, z: i32| generator.noise_biome(x, y, z);
+        let mut level =
+            FeatureLevel::new(map, target, seed, generator.settings.sea_level(), &fallback)
+                .in_dimension(dimension.name)
+                .with_facts(generator.facts.get());
+        let mut placer = generator.structure_placer(target);
+        generator.decorator.decorate_with_structures(
+            &mut level,
+            target,
+            generator.heights(),
+            "",
+            None,
+            placer
+                .as_mut()
+                .map(|placer| placer as &mut dyn StructurePlacer),
+        );
+    }
+
+    /// Decorates `target` in `window` with `generator` (the window path).
+    fn decorate_in_window(
+        generator: &NoiseChunkGenerator,
+        window: &mut ChunkWindow,
+        target: ChunkPos,
+        seed: i64,
+        dimension: &'static DimensionType,
+    ) {
+        let fallback = |x: i32, y: i32, z: i32| generator.noise_biome(x, y, z);
+        let mut level = FeatureLevel::in_window(
+            window,
+            target,
+            seed,
+            generator.settings.sea_level(),
+            &fallback,
+        )
+        .in_dimension(dimension.name)
+        .with_facts(generator.facts.get());
+        let mut placer = generator.structure_placer(target);
+        generator.decorator.decorate_with_structures(
+            &mut level,
+            target,
+            generator.heights(),
+            "",
+            None,
+            placer
+                .as_mut()
+                .map(|placer| placer as &mut dyn StructurePlacer),
+        );
+    }
+
+    /// Decorates the real terrain chunk at `target` once through a map of its 5×5 and
+    /// once through the fixed window over the same 5×5, each on a fresh generator of the
+    /// same seed and spec (structure starts are placed statefully, so the two runs must
+    /// not share a start cache), and compares every proto chunk of the 5×5: the chunk
+    /// itself (sections, biomes, heightmaps, block entities, post-processing), the
+    /// scheduled ticks and the spawned entities. The centre chunk additionally compares
+    /// its per-block hash, every heightmap hash and its block entity lines.
+    fn map_and_window_agree(
+        seed: i64,
+        spec: GeneratorSpec,
+        dimension: &'static DimensionType,
+        target: ChunkPos,
+    ) {
+        let map_generator = NoiseChunkGenerator::new(seed, spec.clone())
+            .expect("generator")
+            .with_structures(true);
+        let window_generator = NoiseChunkGenerator::new(seed, spec)
+            .expect("generator")
+            .with_structures(true);
+        let mut map: FxHashMap<ChunkPos, ProtoChunk> = FxHashMap::default();
+        let mut window = ChunkWindow::new(target);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let at = ChunkPos::new(target.x + dx, target.z + dz);
+                let terrain = map_generator.terrain_chunk(at, dimension);
+                map.insert(at, ProtoChunk::new(terrain.clone()));
+                assert!(
+                    window.insert(at, ProtoChunk::new(terrain)),
+                    "{at:?} in window"
+                );
+            }
+        }
+        decorate_in_map(&map_generator, &mut map, target, seed, dimension);
+        decorate_in_window(&window_generator, &mut window, target, seed, dimension);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let at = ChunkPos::new(target.x + dx, target.z + dz);
+                let from_map = map.get(&at).expect("map holds the 5x5");
+                let from_window = window.get(at).expect("window holds the 5x5");
+                let label = format!("seed {seed} target {target:?} chunk {at:?}");
+                assert_eq!(from_map.chunk, from_window.chunk, "{label}: chunk");
+                assert_eq!(
+                    from_map.decorated, from_window.decorated,
+                    "{label}: decorated"
+                );
+                assert_eq!(
+                    from_map.block_ticks, from_window.block_ticks,
+                    "{label}: block ticks"
+                );
+                assert_eq!(
+                    from_map.fluid_ticks, from_window.fluid_ticks,
+                    "{label}: fluid ticks"
+                );
+                assert_eq!(from_map.entities, from_window.entities, "{label}: entities");
+            }
+        }
+        let centre_map = map.get(&target).expect("centre in map");
+        let centre_window = window.get(target).expect("centre in window");
+        assert_eq!(
+            chunk_block_hash(&centre_map.chunk),
+            chunk_block_hash(&centre_window.chunk),
+            "seed {seed} target {target:?}: centre blocks"
+        );
+        for kind in HeightmapKind::ALL {
+            assert_eq!(
+                heightmap_hash(&centre_map.chunk, kind),
+                heightmap_hash(&centre_window.chunk, kind),
+                "seed {seed} target {target:?}: centre heightmap {kind:?}"
+            );
+        }
+        assert_eq!(
+            block_entity_lines(&centre_map.chunk),
+            block_entity_lines(&centre_window.chunk),
+            "seed {seed} target {target:?}: centre block entities"
+        );
+    }
+
+    /// The map path and the window path decorate real generated chunks identically:
+    /// both game versions, overworld and nether, seeds 0 and 1234567, plain positions,
+    /// negative coordinates and a located structure start chunk of each dimension.
+    #[test]
+    fn the_window_and_the_map_decorate_real_chunks_identically() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimensions = [
+            (
+                "overworld",
+                GeneratorSpec::overworld().expect("spec"),
+                plank_data::dimension::dimension_type("minecraft:overworld").expect("dimension"),
+                "minecraft:village_plains",
+            ),
+            (
+                "nether",
+                GeneratorSpec::nether().expect("spec"),
+                plank_data::dimension::dimension_type("minecraft:the_nether").expect("dimension"),
+                "minecraft:fortress",
+            ),
+        ];
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                for (_name, spec, dimension, structure) in &dimensions {
+                    for seed in [0, 1_234_567] {
+                        let locator = NoiseChunkGenerator::new(seed, spec.clone())
+                            .expect("generator")
+                            .with_structures(true);
+                        let located = locator
+                            .locate_structure(
+                                &[Identifier::parse(structure).expect("structure id")],
+                                BlockPos::new(0, 64, 0),
+                                2048,
+                                &|_| true,
+                            )
+                            .unwrap_or_else(|| {
+                                panic!("a {structure} start within 2048 blocks of the origin")
+                            })
+                            .0
+                            .chunk();
+                        let mut positions = vec![
+                            ChunkPos::new(0, 0),
+                            ChunkPos::new(-4, 3),
+                            ChunkPos::new(6, -5),
+                        ];
+                        if !positions.contains(&located) {
+                            positions.push(located);
+                        }
+                        for target in positions {
+                            map_and_window_agree(seed, spec.clone(), dimension, target);
+                        }
+                    }
+                }
+            });
+        }
     }
 }

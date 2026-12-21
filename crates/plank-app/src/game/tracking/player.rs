@@ -337,7 +337,11 @@ impl Tracked {
 
     /// `ServerEntity.sendPairingData` as one bundle; `add_entity` carries the current
     /// position (Paper patch 0031).
-    pub(super) fn pairing_bundle(&self, player: &Player) -> Vec<Bytes> {
+    pub(super) fn pairing_bundle(
+        &self,
+        player: &Player,
+        vehicle_passengers: &rustc_hash::FxHashMap<i32, Vec<i32>>,
+    ) -> Vec<Bytes> {
         let pos = player.pos();
         let mut packets = Vec::with_capacity(6);
         packets.extend(encode(&BundleDelimiter));
@@ -390,16 +394,22 @@ impl Tracked {
         if let Some(equipment) = crate::game::inventory::equipment::pairing_packet(player) {
             packets.extend(encode(&equipment));
         }
-        // Tracking review 2: a riding player's pairing names its vehicle, so a viewer that
-        // learns of the rider and the vehicle in the same tick still sees him seated (the
-        // vehicle's own `set_passengers` may have arrived before the rider existed).
-        if let Some(vehicle) = player.vehicle()
-            && let Some(bytes) = encode(&SetPassengers {
+        // Tracking review 2: a riding player's pairing names its vehicle with the
+        // vehicle's full passenger list (`sendPairingData` builds the packet from the
+        // vehicle), so a viewer that learns of the rider and the vehicle in the same
+        // tick sees every rider seated (the vehicle's own `set_passengers` may have
+        // arrived before the rider existed).
+        if let Some(vehicle) = player.vehicle() {
+            let passengers = vehicle_passengers
+                .get(&vehicle)
+                .cloned()
+                .unwrap_or_else(|| vec![self.entity_id]);
+            if let Some(bytes) = encode(&SetPassengers {
                 vehicle: VarInt(vehicle),
-                passengers: vec![VarInt(self.entity_id)],
-            })
-        {
-            packets.push(bytes);
+                passengers: passengers.into_iter().map(VarInt).collect(),
+            }) {
+                packets.push(bytes);
+            }
         }
         packets.extend(encode(&BundleDelimiter));
         packets
@@ -446,6 +456,7 @@ impl Tracking {
         connection: ConnectionId,
         order: &[(i32, ConnectionId)],
         players: &mut FxHashMap<ConnectionId, Player>,
+        vehicle_passengers: &rustc_hash::FxHashMap<i32, Vec<i32>>,
     ) {
         let (Some(entity), Some(tracked)) =
             (players.get(&connection), self.tracked.get_mut(&connection))
@@ -469,7 +480,7 @@ impl Tracking {
         let bundle = if added.is_empty() {
             Vec::new()
         } else {
-            tracked.pairing_bundle(entity)
+            tracked.pairing_bundle(entity, vehicle_passengers)
         };
         for viewer in added {
             tracked.seen_by.insert(viewer);

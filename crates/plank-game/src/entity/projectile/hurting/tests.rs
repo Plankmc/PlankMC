@@ -698,3 +698,123 @@ fn fireball_hits_trigger_thorns() {
         assert!(triggered, "{kind}: Thorns triggers within 200 seeds");
     }
 }
+
+/// `Explosion.getIndirectSourceEntity`: a projectile's living owner is the indirect source, so
+/// a returned fireball credits its player for the TNT it primes; a living source is itself (a
+/// ghast's shot belongs to the ghast, a creeper's blast to the creeper).
+#[test]
+fn explosion_credit_follows_the_living_source() {
+    fn chained_owner(level: &MemoryWorld) -> Option<EntityRef> {
+        level
+            .context_ref()
+            .entities
+            .iter()
+            .find_map(|entity| match &entity.kind {
+                EntityKind::PrimedTnt(tnt) => tnt.owner_ref,
+                _ => None,
+            })
+    }
+    /// A power-4 large fireball at the origin area owned by `owner`, with a TNT block beside
+    /// it: the owner of the TNT its blast primes.
+    fn fireball_blast(level: &mut MemoryWorld, owner: u128) -> Option<EntityRef> {
+        let id = spawn(
+            level,
+            "minecraft:fireball",
+            Vec3::new(0.5, 65.0, 0.5),
+            Vec3::ZERO,
+        );
+        if let Some(projectile) = get_mut(level, id) {
+            projectile.common.owner = Some(owner);
+            let ProjectileKind::LargeFireball(fireball) = &mut projectile.kind else {
+                panic!("a large fireball");
+            };
+            fireball.explosion_power = 4;
+        }
+        level.put(BlockPos::new(1, 65, 0), block("minecraft:tnt"));
+        let players = level.memory_players().clone();
+        large_explode(level, &players, id);
+        chained_owner(level)
+    }
+    // A player returned the ghast's fireball.
+    let mut level = world();
+    add_player(&mut level, 900, Vec3::new(5.0, 65.0, 0.5));
+    assert_eq!(
+        fireball_blast(&mut level, 900),
+        Some(EntityRef::Player(900)),
+        "the returned fireball credits the player"
+    );
+    // A ghast's own shot.
+    let mut level = world();
+    let ghast = level.add_mob("minecraft:ghast", Vec3::new(5.0, 65.0, 0.5));
+    let uuid = level.context_ref().entities.get(ghast).unwrap().base.uuid;
+    assert_eq!(
+        fireball_blast(&mut level, uuid),
+        Some(EntityRef::Stored(ghast)),
+        "the ghast's shot credits the ghast"
+    );
+    // A creeper's blast is its own indirect source.
+    let mut level = world();
+    let creeper = level.add_mob("minecraft:creeper", Vec3::new(0.5, 65.0, 0.5));
+    level.put(BlockPos::new(1, 65, 0), block("minecraft:tnt"));
+    explosion::explode(
+        &mut level,
+        ExplosionParams {
+            center: Vec3::new(0.5, 65.0, 0.5),
+            radius: 3.0,
+            fire: false,
+            interaction: explosion::BlockInteraction::Destroy,
+            source: Some(EntityRef::Stored(creeper)),
+            damage_source: None,
+            damage: ExplosionDamage::DEFAULT,
+            particles: ExplosionVisuals::DEFAULT,
+            sets_impulse: false,
+            indirect_source: None,
+        },
+    );
+    assert_eq!(chained_owner(&level), Some(EntityRef::Stored(creeper)));
+}
+
+/// The generic construction (summon, load from disk) stores the rule through
+/// `Projectile::on_constructed`, and the hit reads the stored value: a rule changed before the
+/// hit does not change the fire part of a large fireball's explosion.
+#[test]
+fn a_constructed_fireballs_hit_uses_the_stored_rule() {
+    fn fire(constructed: bool, at_hit: bool) -> usize {
+        // Two stone layers: with the blocks destroyed the fire of the lower one's crater
+        // still finds solid ground, so both interactions can show fire.
+        let mut level = world();
+        for y in 63..65 {
+            for x in -4..5 {
+                for z in -4..5 {
+                    level.put(BlockPos::new(x, y, z), block("minecraft:stone"));
+                }
+            }
+        }
+        let id = spawn(
+            &mut level,
+            "minecraft:fireball",
+            Vec3::new(0.5, 65.5, 0.5),
+            Vec3::ZERO,
+        );
+        if let Some(projectile) = get_mut(&mut level, id) {
+            let ProjectileKind::LargeFireball(fireball) = &mut projectile.kind else {
+                panic!("a large fireball");
+            };
+            fireball.explosion_power = 4;
+            projectile.on_constructed(constructed);
+        }
+        level.context().rules.mob_griefing = at_hit;
+        let players = level.memory_players().clone();
+        large_explode(&mut level, &players, id);
+        (-4..5)
+            .flat_map(|x| (-4..5).flat_map(move |z| (64..68).map(move |y| BlockPos::new(x, y, z))))
+            .filter(|&pos| {
+                crate::blocks::families::state::name(level.state(pos)) == "minecraft:fire"
+            })
+            .count()
+    }
+    // Constructed with the rule on, off at the hit: fire.
+    assert!(fire(true, false) > 0);
+    // Constructed with the rule off, on at the hit: no fire.
+    assert_eq!(fire(false, true), 0);
+}

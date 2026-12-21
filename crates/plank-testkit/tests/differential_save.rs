@@ -519,6 +519,8 @@ const PAPER_COMMANDS: &[&str] = &[
     "bossbar set audit:bar max 20",
     "bossbar set audit:bar value 7",
     "bossbar set audit:bar color red",
+    // The saved audience is a UUID list: Plank must read Paper's and Paper must read Plank's.
+    "bossbar set audit:bar players RoundTrip",
     "worldborder set 500",
     "worldborder center 10 10",
     "forceload add -16 -16 31 31",
@@ -558,6 +560,7 @@ const PLANK_COMMANDS: &[&str] = &[
     "team join plankers RoundTrip",
     "bossbar add audit:plank \"Plank Bar\"",
     "bossbar set audit:plank value 5",
+    "bossbar set audit:plank players RoundTrip",
     "setblock 5 -60 5 barrel",
     "data merge block 5 -60 5 {Items:[{Slot:0b,id:\"minecraft:gold_ingot\",count:2}]}",
     "summon villager 3 -60 3 {VillagerData:{profession:\"minecraft:librarian\",level:1,type:\"minecraft:plains\"}}",
@@ -689,6 +692,47 @@ impl WorldFacts {
                 .compound("Data")
                 .and_then(|data| data.compound("CustomBossEvents"))
         )
+    }
+
+    /// The saved audience of a custom boss bar (`CustomBossEvent.Packed`: a list of int
+    /// streams, four ints per player UUID), as UUIDs.
+    fn boss_viewers(&self, id: &str) -> Vec<u128> {
+        let Some(document) = self.saved(None, "minecraft:custom_boss_events") else {
+            return Vec::new();
+        };
+        let Some(tag) = document
+            .compound("data")
+            .and_then(|data| data.compound(id))
+            .and_then(|entry| entry.get("Players"))
+        else {
+            return Vec::new();
+        };
+        let streams: Vec<&[i32]> = match tag {
+            Tag::List(items) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Tag::IntArray(values) => Some(values.as_slice()),
+                    _ => None,
+                })
+                .collect(),
+            Tag::IntArray(values) => values
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(<[i32; 4]>::as_slice)
+                .collect(),
+            _ => Vec::new(),
+        };
+        streams
+            .into_iter()
+            .map(|stream| {
+                let mut bytes = [0_u8; 16];
+                for (part, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(stream) {
+                    part.copy_from_slice(&value.to_be_bytes());
+                }
+                u128::from_be_bytes(bytes)
+            })
+            .collect()
     }
 
     /// The `minecraft:forced` chunk tickets of the overworld.
@@ -828,6 +872,15 @@ fn assert_preserved(before: &WorldFacts, after: &WorldFacts) {
     let boss = after.boss_events();
     for needle in ["audit:bar", "audit:plank"] {
         assert!(boss.contains(needle), "{needle} lost: {boss}");
+    }
+    // Both servers' saved boss-bar audiences survive the other server opening the world.
+    let round_trip = offline_uuid(ROUND_TRIP).as_u128();
+    for id in ["audit:bar", "audit:plank"] {
+        assert!(
+            after.boss_viewers(id).contains(&round_trip),
+            "{id}'s viewers lost: {:?}",
+            after.boss_viewers(id)
+        );
     }
 
     // World border.

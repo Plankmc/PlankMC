@@ -1,8 +1,8 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
 //! Tables: `[proxies]`, `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`,
-//! `[ticks]`, `[levels]`, `[network]` and `[world]`; `world-copy-on-incompatible` is a
-//! top-level key.
+//! `[ticks]`, `[levels]`, `[network]`, `[portals]` and `[world]`;
+//! `world-copy-on-incompatible` is a top-level key.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
@@ -70,10 +70,14 @@ pub struct PlankConfig {
     pub light: LightConfig,
     /// Scheduled-tick settings (M9).
     pub ticks: TicksConfig,
+    /// Command-block settings.
+    pub command_blocks: CommandBlocksConfig,
     /// Which levels are loaded (M12).
     pub levels: LevelsConfig,
     /// Network settings (`[network]`).
     pub network: NetworkConfig,
+    /// Portal search and creation settings (`[portals]`).
+    pub portals: PortalsConfig,
     /// Which Minecraft release the server speaks (M15).
     pub world: WorldSettings,
     /// What to do when a world needs a copy before it can run (v1.0: data packs).
@@ -160,6 +164,83 @@ impl Default for NetworkConfig {
     }
 }
 
+/// Portal settings: `[portals]`, Paper's per-world `environment` portal keys with their
+/// names and defaults (128, 16, scaling on). Negative radii are startup errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the independent switches of [portals]"
+)]
+pub struct PortalsConfig {
+    /// `portal-search-radius` (default 128): the search radius in the destination level,
+    /// before the into-the-nether division by its coordinate scale.
+    pub portal_search_radius: u32,
+    /// `portal-create-radius` (default 16): the spiral radius when a portal is built.
+    pub portal_create_radius: u32,
+    /// `portal-search-vanilla-dimension-scaling` (default true): on the way into the
+    /// nether the search radius is divided by the nether's coordinate scale (128 → 16).
+    pub portal_search_vanilla_dimension_scaling: bool,
+    /// `nether-ceiling-void-damage-height` (Paper's int-or-disabled, disabled by
+    /// default): the Y at or above which the nether's void hurt falls, portals stop
+    /// linking, and no portal is built.
+    pub nether_ceiling_void_damage_height: NetherCeilingHeight,
+    /// `enable-zombie-pigmen-portal-spawns` (Spigot's per-world switch, default true):
+    /// whether nether portals spawn zombified piglins on their random tick at all.
+    pub enable_zombie_pigmen_portal_spawns: bool,
+    /// `nerf-pigmen-from-nether-portals` (Paper's `entities.behavior` switch, default
+    /// false): portal-spawned piglins are spawned unaware (no AI).
+    pub nerf_pigmen_from_nether_portals: bool,
+    /// `disable-end-credits` (Paper's `misc` switch, default false): leaving the End
+    /// marks the credits seen instead of showing them.
+    pub disable_end_credits: bool,
+}
+
+/// Paper's `IntOr.Disabled` ceiling height: a Y level, or `"disabled"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetherCeilingHeight {
+    /// No ceiling (`"disabled"`, the default).
+    #[default]
+    Disabled,
+    /// Void damage from this Y up, and no portal linking or building at or above it.
+    Height(u32),
+}
+
+impl<'de> serde::Deserialize<'de> for NetherCeilingHeight {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Height(u32),
+            Text(String),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Height(height) => Ok(Self::Height(height)),
+            Repr::Text(text) if text == "disabled" => Ok(Self::Disabled),
+            Repr::Text(text) => Err(serde::de::Error::custom(format!(
+                "invalid value: {text:?} is not a supported nether ceiling height"
+            ))),
+        }
+    }
+}
+
+impl Default for PortalsConfig {
+    fn default() -> Self {
+        Self {
+            portal_search_radius: 128,
+            portal_create_radius: 16,
+            portal_search_vanilla_dimension_scaling: true,
+            nether_ceiling_void_damage_height: NetherCeilingHeight::Disabled,
+            enable_zombie_pigmen_portal_spawns: true,
+            nerf_pigmen_from_nether_portals: false,
+            disable_end_credits: false,
+        }
+    }
+}
+
 /// Which levels are loaded: `[levels]` (M12).
 ///
 /// Plank has no `bukkit.yml`, so Bukkit's `settings.allow-end` lives here. The nether's
@@ -209,6 +290,28 @@ impl Default for TicksConfig {
         Self {
             max_block_ticks: DEFAULT_MAX_TICKS,
             max_fluid_ticks: DEFAULT_MAX_TICKS,
+        }
+    }
+}
+
+/// Command-block settings: `[command-blocks]`.
+///
+/// `permissions-level` is the permission level stored commands run with: gamemaster (2)
+/// by default, as vanilla's `LevelBasedPermissionSet.GAMEMASTER` and Paper's default
+/// world setting of the same name. Paper reads it per world from its world defaults;
+/// Plank reads one global value here. Out-of-range values clamp to 0..=4 like vanilla's
+/// `PermissionLevel.byId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct CommandBlocksConfig {
+    /// `permissions-level` (default 2).
+    pub permissions_level: i32,
+}
+
+impl Default for CommandBlocksConfig {
+    fn default() -> Self {
+        Self {
+            permissions_level: 2,
         }
     }
 }
@@ -420,8 +523,10 @@ mod tests {
             auth: AuthConfig::default(),
             light: LightConfig::default(),
             ticks: TicksConfig::default(),
+            command_blocks: CommandBlocksConfig::default(),
             levels: LevelsConfig::default(),
             network: NetworkConfig::default(),
+            portals: PortalsConfig::default(),
             world: WorldSettings::default(),
             world_copy_on_incompatible: WorldCopyPolicy::Ask,
         };
@@ -528,6 +633,78 @@ mod tests {
         ));
     }
 
+    /// Paper's portal environment settings (`environment.portal-search-radius` 128,
+    /// `portal-create-radius` 16, `portal-search-vanilla-dimension-scaling` true), read
+    /// from `[portals]` with those names and defaults.
+    #[test]
+    fn portals_table_is_read_with_defaults() {
+        let config = PlankConfig::default().portals;
+        assert_eq!(config.portal_search_radius, 128);
+        assert_eq!(config.portal_create_radius, 16);
+        assert!(config.portal_search_vanilla_dimension_scaling);
+        assert_eq!(load_text("").unwrap().portals, config);
+        let partial = load_text("[portals]\nportal-search-radius = 32\n").unwrap();
+        assert_eq!(partial.portals.portal_search_radius, 32);
+        assert_eq!(partial.portals.portal_create_radius, 16);
+        let full = load_text(
+            "[portals]\nportal-create-radius = 4\nportal-search-vanilla-dimension-scaling = false\n",
+        )
+        .unwrap();
+        assert_eq!(full.portals.portal_create_radius, 4);
+        assert!(!full.portals.portal_search_vanilla_dimension_scaling);
+        assert!(matches!(
+            load_text("[portals]\nportal-search-radius = -1\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::InvalidValue,
+                ..
+            })
+        ));
+        assert!(matches!(
+            load_text("[portals]\nportal-radius = 32\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::UnknownKey,
+                ..
+            })
+        ));
+        // Paper's `environment.nether-ceiling-void-damage-height` is an int-or-disabled:
+        // disabled by default, a height when given, "disabled" when spelled out.
+        assert_eq!(
+            PlankConfig::default()
+                .portals
+                .nether_ceiling_void_damage_height,
+            NetherCeilingHeight::Disabled
+        );
+        assert_eq!(
+            load_text("[portals]\nnether-ceiling-void-damage-height = 128\n")
+                .unwrap()
+                .portals
+                .nether_ceiling_void_damage_height,
+            NetherCeilingHeight::Height(128)
+        );
+        assert_eq!(
+            load_text("[portals]\nnether-ceiling-void-damage-height = \"disabled\"\n")
+                .unwrap()
+                .portals
+                .nether_ceiling_void_damage_height,
+            NetherCeilingHeight::Disabled
+        );
+        assert!(load_text("[portals]\nnether-ceiling-void-damage-height = -1\n").is_err());
+        assert!(load_text("[portals]\nnether-ceiling-void-damage-height = \"off\"\n").is_err());
+        // The portal piglin switches: Spigot's spawn switch (on by default) and Paper's
+        // AI switch (off by default).
+        assert!(config.enable_zombie_pigmen_portal_spawns);
+        assert!(!config.nerf_pigmen_from_nether_portals);
+        let piglins = load_text("[portals]\nnerf-pigmen-from-nether-portals = true\n").unwrap();
+        assert!(piglins.portals.nerf_pigmen_from_nether_portals);
+        assert!(piglins.portals.enable_zombie_pigmen_portal_spawns);
+        let off = load_text("[portals]\nenable-zombie-pigmen-portal-spawns = false\n").unwrap();
+        assert!(!off.portals.enable_zombie_pigmen_portal_spawns);
+        // Paper's `misc.disable-end-credits`, off by default.
+        assert!(!config.disable_end_credits);
+        let credits = load_text("[portals]\ndisable-end-credits = true\n").unwrap();
+        assert!(credits.portals.disable_end_credits);
+    }
+
     /// M15: `[world] game-version`, 26.3 by default, parsed from a release name.
     #[test]
     fn world_table_selects_the_game_version() {
@@ -622,6 +799,20 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// `[command-blocks] permissions-level`: gamemaster (2) by default.
+    #[test]
+    fn command_block_level_from_plank_toml() {
+        assert_eq!(PlankConfig::default().command_blocks.permissions_level, 2);
+        assert_eq!(
+            load_text("").unwrap().command_blocks,
+            CommandBlocksConfig::default()
+        );
+        let config = load_text("[command-blocks]\npermissions-level = 1\n").unwrap();
+        assert_eq!(config.command_blocks.permissions_level, 1);
+        let config = load_text("[command-blocks]\npermissions-level = 0\n").unwrap();
+        assert_eq!(config.command_blocks.permissions_level, 0);
     }
 
     /// M9 D4: `[ticks] max-block-ticks` and `max-fluid-ticks`, Paper's 65 536 by default, at

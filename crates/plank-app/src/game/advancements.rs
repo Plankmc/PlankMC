@@ -2182,6 +2182,7 @@ fn fill_trigger_facts<'a>(
     context.ingredients = &facts.ingredients;
     context.potion = facts.potion.as_deref();
     context.enchant_levels = facts.levels;
+    context.distance = facts.distance;
 }
 
 /// Grants an advancement's rewards and announces it (`AdvancementRewards.grant` and the
@@ -2837,6 +2838,7 @@ mod tests {
                 connection: 1,
                 profile: GameProfile::offline("Alex"),
                 client_info: None,
+                latency_ms: 0,
                 address: None,
                 sink: Box::new(Recorder::default()),
             }),

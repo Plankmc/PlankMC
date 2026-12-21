@@ -58,6 +58,7 @@ fn join(
             connection: 1,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),
@@ -460,36 +461,24 @@ fn spawn_protections_match_fresh_after_op_spawn_and_level_changes() {
                     == state.world.level_state.spawn().level,
             };
             let check = |state: &mut ServerState, what: &str| {
-                if version == GameVersion::V26_4 {
-                    let expected = fresh(state);
-                    assert_eq!(
-                        state.spawn_protections().get(&1).copied(),
-                        Some(expected),
-                        "{what}, {version:?}"
-                    );
-                    let facts = state.player_facts();
-                    assert_eq!(
-                        facts
-                            .iter()
-                            .find(|f| f.uuid == uuid.as_u128())
-                            .unwrap()
-                            .spawn_protection,
-                        Some(expected),
-                        "{what} in the facts, {version:?}"
-                    );
-                } else {
-                    assert!(state.spawn_protections().is_empty(), "{what}, {version:?}");
-                    assert!(
-                        state
-                            .player_facts()
-                            .iter()
-                            .find(|f| f.uuid == uuid.as_u128())
-                            .unwrap()
-                            .spawn_protection
-                            .is_none(),
-                        "{what} in the facts, {version:?}"
-                    );
-                }
+                // Both versions carry the protections (26.4's brittle ice, and farmland
+                // trampling and turtle eggs in either).
+                let expected = fresh(state);
+                assert_eq!(
+                    state.spawn_protections().get(&1).copied(),
+                    Some(expected),
+                    "{what}, {version:?}"
+                );
+                let facts = state.player_facts();
+                assert_eq!(
+                    facts
+                        .iter()
+                        .find(|f| f.uuid == uuid.as_u128())
+                        .unwrap()
+                        .spawn_protection,
+                    Some(expected),
+                    "{what} in the facts, {version:?}"
+                );
             };
             check(&mut state, "at join");
             state.console_command("op Alex");
@@ -612,6 +601,62 @@ fn soul_speed_item_damage_wears_the_boots() {
     let events: Vec<play::command::EntityEvent> = packets(&client);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].event, 52);
+    // `onEquippedItemBroken` awards the broken item's statistic.
+    assert_eq!(
+        state.players[&1]
+            .stats()
+            .get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Broken,
+                "minecraft:iron_boots"
+            )),
+        1
+    );
+}
+
+/// A worn piece that breaks under a hurt awards the `broken` statistic for it:
+/// `ItemStack.hurtAndBreak` calls `onEquippedItemBroken`, and the server player counts the
+/// broken item.
+#[test]
+fn a_broken_armour_piece_awards_the_broken_statistic() {
+    use plank_game::stat::{StatKey, StatKind};
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let _client = join(&mut state, &storage, &channel, "Alex");
+    // The join window refuses hurts until the client says it is loaded.
+    send(
+        &mut state,
+        play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+    );
+    let boots = ItemStack::of(ItemId::from_name("minecraft:iron_boots").unwrap(), 1);
+    let max = boots.max_damage().unwrap();
+    let mut almost = boots;
+    almost.set(ComponentType::DAMAGE, ComponentValue::Int(max - 1));
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(36, almost);
+    let id = state.players[&1].entity_id();
+    // The join's invulnerability window would refuse the hurt (as the combat tests reset).
+    let living = state.players.get_mut(&1).unwrap().living_mut();
+    living.invulnerable_time = 0;
+    living.damage_cooldown = 0;
+    // A melee hurt: `generic` bypasses armour, so it would spare the boots.
+    state.hurt_player(id, &DamageSource::of("minecraft:mob_attack"), 1.0);
+    state.flush_awards();
+    assert!(
+        state.players[&1]
+            .inventory()
+            .items
+            .stack(36)
+            .unwrap()
+            .is_empty()
+    );
+    let broken = StatKey::new(StatKind::Broken, "minecraft:iron_boots");
+    assert_eq!(state.players[&1].stats().get(&broken), 1);
 }
 /// A player's tick can change another player (a spear charge, a hurt drained from the
 /// entity events, a command block running `tp`, `gamemode`, `clear` or `effect`), and the
@@ -630,6 +675,7 @@ fn facts_taken_before_another_player_changed_stay_the_old_ones() {
                 connection,
                 profile: GameProfile::offline(&format!("Bot{connection}")),
                 client_info: None,
+                latency_ms: 0,
                 address: None,
                 sink: Box::new(recorder),
             }),
@@ -699,6 +745,7 @@ fn player_snapshot_matches_the_stack_building_path() {
                 connection,
                 profile: GameProfile::offline(&format!("Bot{connection}")),
                 client_info: None,
+                latency_ms: 0,
                 address: None,
                 sink: Box::new(recorder),
             }),

@@ -1534,6 +1534,32 @@ async fn blocks_script(server: &Server) -> Report {
     ])
     .await;
 
+    // ---- Shears carve a pumpkin (station 7, 30) -------------------------------------------
+    s.station(7, 30).await;
+    s.setup(&["setblock 8 -60 33 minecraft:pumpkin".to_owned()])
+        .await;
+    s.hold(Some("shears")).await;
+    s.use_on(
+        "shears carve a pumpkin (top face)",
+        p(8, FLOOR, 33),
+        direction::UP,
+        [0.5, 0.5, 0.5],
+    )
+    .await;
+    s.setup(&[
+        "setblock 9 -60 33 minecraft:pumpkin".to_owned(),
+        "kill @e[type=minecraft:item]".to_owned(),
+    ])
+    .await;
+    s.use_on(
+        "shears carve a pumpkin (east face)",
+        p(9, FLOOR, 33),
+        direction::EAST,
+        [0.5, 0.5, 0.5],
+    )
+    .await;
+    s.setup(&["kill @e[type=minecraft:item]".to_owned()]).await;
+
     // ---- S6: light_update reaches border players only, before the block update --------------
     s.setup(&[
         "tp Alpha 8.5 -60 8.5 0 0".to_owned(),

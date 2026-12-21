@@ -213,7 +213,7 @@ fn roll_double(random: &mut dyn RandomSource, chance: f64) -> bool {
 }
 
 /// The maximum age of a crop of `class` (`getMaxAge`).
-fn crop_max_age(class: &str) -> i32 {
+pub(crate) fn crop_max_age(class: &str) -> i32 {
     match class {
         "BeetrootBlock" => BEETROOT_MAX_AGE,
         "TorchflowerCropBlock" => TORCHFLOWER_MAX_AGE,
@@ -391,14 +391,14 @@ pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         | "TorchflowerCropBlock") => {
             let increase = match class {
                 "TorchflowerCropBlock" => 1,
-                "BeetrootBlock" => world.context().random.next_int_between(2, 5) / 3,
-                _ => world.context().random.next_int_between(2, 5),
+                "BeetrootBlock" => world.context().random.next_int_in_range(2, 5) / 3,
+                _ => world.context().random.next_int_in_range(2, 5),
             };
             let grown = (age(state) + increase).min(crop_max_age(class));
             world.set_block_default(pos, crop_state_for_age(state, grown), UpdateFlags::CLIENTS);
         }
         "StemBlock" => {
-            let increase = world.context().random.next_int_between(2, 5);
+            let increase = world.context().random.next_int_in_range(2, 5);
             let grown_age = (age(state) + increase).min(CROP_MAX_AGE);
             let grown = with_int(state, "age", grown_age);
             world.set_block_default(pos, grown, UpdateFlags::CLIENTS);

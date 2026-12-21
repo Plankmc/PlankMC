@@ -126,6 +126,7 @@ impl Game {
                 connection,
                 profile: GameProfile::offline(name),
                 client_info: None,
+                latency_ms: 0,
                 address: None,
                 sink: Box::new(recorder.clone()),
             }),
@@ -679,6 +680,56 @@ fn loot_table_containers_are_rolled_when_a_player_opens_them() {
     assert!(!nbt.contains_key("LootTableSeed"));
     // The dungeon table gives at least five stacks.
     assert!(nbt.list(ITEMS).is_some_and(|items| items.len() >= 5));
+}
+
+/// The roll reads the opening player's luck (`Player.getLuck`, the luck attribute), not 0: a
+/// table with quality entries rolls differently with a luck effect than without one.
+#[test]
+fn loot_table_containers_roll_with_the_opening_players_luck() {
+    use plank_game::loot::container::{Looter, fill};
+
+    let mut game = Game::new();
+    // The fishing table is the shipped table with quality entries; any table can be named.
+    let table = "minecraft:gameplay/fishing";
+    let seed = 42;
+    let rolled = |luck: f32| {
+        let mut world = plank_game::world::memory::MemoryWorld::new();
+        let mut slots = vec![ItemSlot::Empty; 27];
+        fill(
+            &mut world,
+            table,
+            seed,
+            BlockPos::new(0, 0, 0),
+            Some(Looter { entity: 0, luck }),
+            &mut slots,
+        );
+        slots
+    };
+    assert_ne!(rolled(0.0), rolled(1.0), "the table must depend on luck");
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(LOOT_TABLE, table);
+        nbt.insert("LootTableSeed", Tag::Long(seed));
+    });
+    let luck = plank_data::effects::mob_effect_id("minecraft:luck").unwrap();
+    let instance = plank_game::living::effects::MobEffectInstance::new(u32::from(luck), 600, 0);
+    game.state
+        .with_living(ALEX, |state, ctx| {
+            plank_game::living::effects::add_effect(state, ctx, instance)
+        })
+        .unwrap();
+    assert_eq!(
+        game.state.players[&ALEX]
+            .living()
+            .attributes
+            .value("minecraft:luck"),
+        1.0
+    );
+    assert!(game.use_block(ALEX, pos));
+    assert!(game.open_id(ALEX).is_some());
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 27);
+    assert_eq!(contents.slots().to_vec(), rolled(1.0));
 }
 
 #[test]

@@ -44,6 +44,7 @@ fn bookshelf_offsets_are_the_ring_at_distance_two() {
 
 #[test]
 fn a_bookshelf_needs_a_clear_block_between() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let shelf = state::default_of("minecraft:bookshelf").unwrap();
     let air = state::default_of("minecraft:air").unwrap();
     let stone = state::default_of("minecraft:stone").unwrap();
@@ -109,6 +110,16 @@ fn cost_draws_are_capped_before_the_second_draw_in_order() {
     assert_eq!(
         enchantment_cost(&mut over, 2, 40, true),
         enchantment_cost(&mut capped, 2, 15, true)
+    );
+}
+
+#[test]
+fn a_button_past_the_third_uses_the_third_cost_case() {
+    let mut third = JavaRandom::new(42);
+    let mut past_third = JavaRandom::new(42);
+    assert_eq!(
+        enchantment_cost(&mut past_third, 7, 15, true),
+        enchantment_cost(&mut third, 2, 15, true)
     );
 }
 

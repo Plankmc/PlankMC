@@ -187,22 +187,29 @@ impl RunAroundLikeCrazyGoal {
         if super::horse_of(cx.mob.mob()).is_some_and(HorseData::is_tamed) {
             return;
         }
-        let delay = adjusted_tick_delay(self.requires_update_every_tick(), 50);
-        if cx.mob.e().next_int(delay) != 0 {
+        // The gate draw comes first; the rider and temper rolls only happen on a pass.
+        let gate_delay = adjusted_tick_delay(self.requires_update_every_tick(), 50);
+        if cx.mob.e().next_int(gate_delay) != 0 {
             return;
         }
-        let Some(rider) = cx.mob.base().passenger_ids.first().copied() else {
+        let Some(mounted_rider) = cx.mob.base().passenger_ids.first().copied() else {
             return;
         };
-        if cx.mob.players.living(rider).is_some() {
-            let temper = super::horse_of(cx.mob.mob()).map_or(0, |horse| horse.temper);
-            let max_temper = crate::entity::mob::kinds::abstract_horse::max_temper(cx.mob.mob());
-            if max_temper > 0 && cx.mob.e().next_int(max_temper) < temper {
-                super::tame_with_name(cx.mob, rider);
+        if cx.mob.players.living(mounted_rider).is_some() {
+            let current_temper = match super::horse_of(cx.mob.mob()) {
+                Some(mounted_horse) => mounted_horse.temper,
+                None => 0,
+            };
+            let temper_ceiling =
+                crate::entity::mob::kinds::abstract_horse::max_temper(cx.mob.mob());
+            let temper_roll_wins =
+                temper_ceiling > 0 && cx.mob.e().next_int(temper_ceiling) < current_temper;
+            if temper_roll_wins {
+                super::tame_with_name(cx.mob, mounted_rider);
                 return;
             }
-            if let Some(horse) = super::horse_of_mut(cx.mob.mob_mut()) {
-                horse.modify_temper_capped(5, max_temper);
+            if let Some(mounted_horse) = super::horse_of_mut(cx.mob.mob_mut()) {
+                mounted_horse.modify_temper_capped(5, temper_ceiling);
             }
         }
         eject_passengers(cx.mob);

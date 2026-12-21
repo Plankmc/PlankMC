@@ -432,8 +432,13 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     }
     inside::write_back(world, &before, &body);
     let (base, _) = mob_of(world.as_dyn(), id)?;
-    if base.pos.y < f64::from(world.min_y() - 64) {
-        // `LivingEntity.onBelowWorld`.
+    if base.pos.y < f64::from(world.min_y() - 64)
+        || world
+            .context_ref()
+            .environment
+            .at_nether_ceiling_void(base.pos.y)
+    {
+        // `LivingEntity.onBelowWorld` (Paper's ceiling branch included).
         hurt_self(world, id, "minecraft:out_of_world", 4.0);
     }
     sync_on_fire_flag(world, id);
@@ -1378,7 +1383,7 @@ fn travel_mob(
     }
     // The squids' own `travel` (AQ): a move by the motion alone.
     if own_travel {
-        super::kinds::travel(world, id)
+        super::kinds::travel(world, players, id)
     } else {
         let outcome = travel::travel_stored(world, id, &input)?;
         outcome.landing

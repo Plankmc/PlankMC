@@ -446,6 +446,90 @@ fn m11e_wg_show_trades_clears_the_hand_when_the_held_item_changes() {
 }
 
 #[test]
+fn m11e_wg_show_trades_empty_display_caps_look_time_then_counts_down() {
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    let diamond = ItemId::from_name("minecraft:diamond").unwrap();
+    let mut h = harness();
+    add_player(&mut h, Vec3::new(1.0, 64.0, 0.5), emerald);
+    with_villager(&mut h, |state| {
+        state.offers = Some(offers_with_matching_trades());
+    });
+    let mut m = memories(&[MemoryId::InteractionTarget, MemoryId::LookTarget]);
+    m.set(
+        MemoryId::InteractionTarget,
+        MemoryValue::Entity(EntityRef::Player(PLAYER)),
+    );
+    let mut kind = VillagerBehavior::ShowTradesToPlayer(ShowTradesToPlayerState::NEW);
+    h.run(|cx| kind.start(cx, &mut m, 0));
+    h.run(|cx| kind.tick(cx, &mut m, 0));
+    // The player swaps to an item no offer costs: the display empties, so the long
+    // look time is capped at the starting value before the tick's decrement.
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(1.0, 64.0, 0.5));
+    facts.hands[0] = diamond;
+    h.world.set_players(vec![facts]);
+    h.run(|cx| kind.tick(cx, &mut m, 0));
+    {
+        let VillagerBehavior::ShowTradesToPlayer(state) = &kind else {
+            panic!("the show-trades variant");
+        };
+        assert!(state.display_items.is_empty());
+        assert_eq!(
+            state.look_time,
+            ShowTradesToPlayerState::STARTING_LOOK_TIME - 1,
+            "the cap applies before the decrement"
+        );
+    }
+    // Without a target the tick ends at once: no further decrement.
+    m.erase(MemoryId::InteractionTarget);
+    h.run(|cx| kind.tick(cx, &mut m, 0));
+    let VillagerBehavior::ShowTradesToPlayer(state) = &kind else {
+        panic!("the show-trades variant");
+    };
+    assert_eq!(
+        state.look_time,
+        ShowTradesToPlayerState::STARTING_LOOK_TIME - 1,
+        "a missing target leaves the look time alone"
+    );
+}
+
+#[test]
+fn m11e_wg_show_trades_unchanged_held_item_keeps_the_display() {
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    let mut h = harness();
+    add_player(&mut h, Vec3::new(1.0, 64.0, 0.5), emerald);
+    with_villager(&mut h, |state| {
+        state.offers = Some(offers_with_matching_trades());
+    });
+    let mut m = memories(&[MemoryId::InteractionTarget, MemoryId::LookTarget]);
+    m.set(
+        MemoryId::InteractionTarget,
+        MemoryValue::Entity(EntityRef::Player(PLAYER)),
+    );
+    let mut kind = VillagerBehavior::ShowTradesToPlayer(ShowTradesToPlayerState::NEW);
+    h.run(|cx| kind.start(cx, &mut m, 0));
+    h.run(|cx| kind.tick(cx, &mut m, 0));
+    // The held item is unchanged, so the display is not rebuilt even when the
+    // offers behind it go away, and the look time is not reset.
+    with_villager(&mut h, |state| {
+        state.offers = Some(crate::village::offers::MerchantOffers::new());
+    });
+    h.run(|cx| kind.tick(cx, &mut m, 0));
+    let VillagerBehavior::ShowTradesToPlayer(state) = &kind else {
+        panic!("the show-trades variant");
+    };
+    assert_eq!(
+        state.display_items.len(),
+        2,
+        "the display survives unchanged"
+    );
+    assert_eq!(
+        state.look_time,
+        ShowTradesToPlayerState::MAX_LOOK_TIME - 2,
+        "only the tick's decrement applies"
+    );
+}
+
+#[test]
 fn m11e_wg_show_trades_refuses_a_baby_a_far_or_missing_target() {
     let emerald = ItemId::from_name("minecraft:emerald").unwrap();
     let mut h = harness();
@@ -579,6 +663,39 @@ fn m11e_wg_give_gift_throws_the_profession_table_at_the_hero() {
     // The gift ends the run.
     assert!(!run_with(&mut h, &mut players, |cx| kind
         .can_still_use(cx, &mut m, 121)));
+}
+
+#[test]
+fn m11e_wg_give_gift_waits_for_the_head_turn_delay_to_pass() {
+    let mut h = harness();
+    let mut players = add_player(&mut h, Vec3::new(1.0, 64.0, 0.5), ItemId::AIR);
+    make_hero(&mut players);
+    let mut m = gift_memories();
+    m.set(
+        MemoryId::NearestVisiblePlayer,
+        MemoryValue::Entity(EntityRef::Player(PLAYER)),
+    );
+    let mut kind = VillagerBehavior::GiveGiftToHero(GiveGiftToHeroState::NEW);
+    if let VillagerBehavior::GiveGiftToHero(state) = &mut kind {
+        state.time_until_next_gift = 0;
+    }
+    assert!(run_with(&mut h, &mut players, |cx| kind.check_extra(cx, &mut m)));
+    run_with(&mut h, &mut players, |cx| kind.start(cx, &mut m, 100));
+    // Exactly the delay later the head turn is not yet finished: the villager
+    // looks at the hero but throws nothing.
+    run_with(&mut h, &mut players, |cx| kind.tick(cx, &mut m, 120));
+    assert!(dropped(&h).is_empty(), "the delay has not passed yet");
+    assert_eq!(
+        m.get(MemoryId::LookTarget),
+        Some(&MemoryValue::Look(PositionTracker::Entity(
+            EntityRef::Player(PLAYER),
+            true
+        ))),
+        "the look step runs before the delay test"
+    );
+    // One tick past the delay the gift goes.
+    run_with(&mut h, &mut players, |cx| kind.tick(cx, &mut m, 121));
+    assert_eq!(dropped(&h).len(), 1);
 }
 
 #[test]

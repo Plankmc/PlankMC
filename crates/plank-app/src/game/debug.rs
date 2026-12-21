@@ -262,6 +262,7 @@ mod tests {
                         connection,
                         profile: GameProfile::offline(name),
                         client_info: None,
+                        latency_ms: 0,
                         address: None,
                         sink: Box::new(recorder.clone()),
                     }),
@@ -377,6 +378,8 @@ mod tests {
                 &mut self.state.block_changes,
                 &mut self.state.players,
                 self.state.world.level,
+                false,
+                i32::from(self.state.settings.view_distance) * 16,
             );
         }
 
@@ -442,6 +445,8 @@ mod tests {
                 &mut game.state.block_changes,
                 &mut game.state.players,
                 game.state.world.level,
+                false,
+                i32::from(game.state.settings.view_distance) * 16,
             );
             game.clear();
             game.tick();
@@ -567,6 +572,8 @@ mod tests {
                 &mut self.state.block_changes,
                 &mut self.state.players,
                 self.state.world.level,
+                false,
+                i32::from(self.state.settings.view_distance) * 16,
             );
         }
     }
