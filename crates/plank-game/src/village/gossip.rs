@@ -666,22 +666,23 @@ impl GossipContainer {
     /// entries, including the ones whose decayed value is discarded.
     pub fn transfer_from(
         &mut self,
-        source: &Self,
+        giver: &Self,
         random: &mut JavaRandom,
-        topic_limit: i32,
+        max_topics: i32,
     ) -> usize {
         // Selection, with all of its draws, finishes before anything is merged, and
         // entries are then merged in selection order.
-        let chosen = source.select_gossips_for_transfer(random, topic_limit);
-        let selected_count = chosen.len();
-        for incoming in &chosen {
-            let decayed = incoming.value.wrapping_sub(incoming.kind.transfer_decay());
-            if decayed >= Self::DISCARD_THRESHOLD {
-                let record = self
-                    .subjects
-                    .get_or_insert_with(incoming.target, EntityGossips::default);
-                record.merge_max(incoming.kind, decayed);
+        let picked = giver.select_gossips_for_transfer(random, max_topics);
+        let selected_count = picked.len();
+        for entry in &picked {
+            let after_decay = entry.value.wrapping_sub(entry.kind.transfer_decay());
+            if after_decay < Self::DISCARD_THRESHOLD {
+                continue;
             }
+            let record = self
+                .subjects
+                .get_or_insert_with(entry.target, EntityGossips::default);
+            record.merge_max(entry.kind, after_decay);
         }
         selected_count
     }
