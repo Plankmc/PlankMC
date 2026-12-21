@@ -437,6 +437,69 @@ fn m11d_seam_vehicle_creative_hit_discards() {
     );
 }
 
+/// `hurtServer` posts `entity_damage` at the vehicle with the causing entity between the
+/// damage update and the destroy branch: a light hit keeps it, an entity-less source
+/// posts with no source, a refused hit posts nothing, and a destroying hit posts before
+/// the vehicle goes.
+#[test]
+fn vehicle_hurt_posts_entity_damage() {
+    use crate::entity::EntityRef;
+    use crate::world::game_event::GameEvent;
+    use plank_types::BlockPos;
+
+    let (mut world, id) = boat_world();
+    world.listen(BlockPos::new(0, -60, 0), 16);
+    let mut attack = DamageSource::of("minecraft:player_attack");
+    attack.direct = Some(EntityRef::Player(5));
+    attack.causing = Some(EntityRef::Player(5));
+    assert!(tick::hurt(&mut world, id, &attack, 1.0, false));
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ENTITY_DAMAGE]
+    );
+    assert_eq!(posts[0].origin, Vec3::new(0.5, -60.0, 0.5));
+    assert_eq!(posts[0].context.source, Some(EntityRef::Player(5)));
+
+    assert!(tick::hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:explosion"),
+        1.0,
+        false
+    ));
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].context.source, None, "no causing entity");
+
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .invulnerable = true;
+    assert!(!tick::hurt(&mut world, id, &attack, 1.0, false));
+    assert!(
+        world.take_game_events().is_empty(),
+        "a refused hit is silent"
+    );
+
+    let (mut world, id) = boat_world();
+    world.listen(BlockPos::new(0, -60, 0), 16);
+    assert!(tick::hurt(&mut world, id, &attack, 5.0, false));
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert_eq!(
+        world
+            .take_game_events()
+            .iter()
+            .map(|post| post.event)
+            .collect::<Vec<_>>(),
+        [GameEvent::ENTITY_DAMAGE],
+        "the destroying hit posts before the vehicle drops"
+    );
+}
+
 /// An invulnerable vehicle refuses a normal source but a creative hit goes through; a hit on
 /// a removed id answers true with no change (vanilla).
 #[test]
