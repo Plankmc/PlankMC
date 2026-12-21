@@ -179,19 +179,23 @@ impl LocalCoordinates {
         )
     }
 
-    fn read(reader: &mut StringReader, start: usize) -> Result<f64, CommandSyntaxError> {
-        if !reader.can_read() {
-            return Err(error("argument.pos.missing.double", reader));
+    fn read(input: &mut StringReader, token_begin: usize) -> Result<f64, CommandSyntaxError> {
+        if !input.can_read() {
+            return Err(error("argument.pos.missing.double", input));
         }
-        if reader.peek() != CARET {
-            reader.set_cursor(start);
-            return Err(error("argument.pos.mixed", reader));
-        }
-        reader.skip();
-        if reader.can_read() && reader.peek() != SPACE {
-            reader.read_double()
-        } else {
-            Ok(0.0)
+        match input.peek() {
+            CARET => {
+                input.skip();
+                let mut amount = 0.0;
+                if input.can_read() && input.peek() != SPACE {
+                    amount = input.read_double()?;
+                }
+                Ok(amount)
+            }
+            _ => {
+                input.set_cursor(token_begin);
+                Err(error("argument.pos.mixed", input))
+            }
         }
     }
 
