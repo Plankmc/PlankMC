@@ -1066,6 +1066,18 @@ fn place_on_water(
             replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
         };
     }
+    // 26.4 `PlaceOnFluidBlockItem.use`: a successful item interaction counts the use
+    // (26.3's `PlaceOnWaterBlockItem.use` has no award).
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && matches!(placed.result, InteractionResult::Success(_))
+    {
+        world.context().award.award(
+            placer.entity_id,
+            crate::stat::StatKind::Used,
+            held.item().name(),
+            1,
+        );
+    }
     UseOutcome {
         result: placed.result,
         replies: placed.replies,
@@ -1408,6 +1420,41 @@ mod tests {
         );
         assert_eq!(world.state(p(1, 0, 0)), 0);
         assert_eq!(stack.count(), 1);
+    }
+
+    /// `PlaceOnFluidBlockItem.use` (26.4) counts the item's use after a successful
+    /// placement; 26.3's `PlaceOnWaterBlockItem.use` has no such award.
+    #[test]
+    fn lily_pad_placement_counts_the_use_only_in_26_4() {
+        use crate::award::RecordingAwards;
+
+        let mut world = MemoryWorld::new();
+        for x in -3..=3 {
+            world.put(p(x, -2, 0), s("stone"));
+        }
+        world.put(p(0, -1, 0), s("water"));
+        let awards = RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        let count = || {
+            awards
+                .log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.as_str() == "award:7:Used:minecraft:lily_pad:1")
+                .count()
+        };
+        let mut stack = item("lily_pad", 2);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(count(), 0, "26.3 has no award");
+        world.put(p(0, 0, 0), 0);
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+            assert_eq!(outcome.result, SUCCESS);
+        });
+        assert_eq!(count(), 1, "26.4 counts it");
     }
 
     /// M11d BT: a boat item places a boat where the ray hits (water included), facing the

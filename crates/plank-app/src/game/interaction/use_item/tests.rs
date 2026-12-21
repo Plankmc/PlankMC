@@ -870,3 +870,92 @@ fn an_unswappable_head_item_is_not_equipped() {
     );
     assert_eq!(used_stat_count(&state, 1, "minecraft:carved_pumpkin"), 0);
 }
+
+/// `FoodOnAStickItem.use` counts the item's use on every path that is not a boost: on foot
+/// the boost fails and the official still awards it.
+#[test]
+fn a_failed_on_a_stick_boost_counts_the_use() {
+    let (mut state, _storage, _channel, _thrower, _observer) =
+        setup("minecraft:carrot_on_a_stick", 2);
+    use_item(&mut state, 1);
+    assert_eq!(used_stat_count(&state, 1, "minecraft:carrot_on_a_stick"), 1);
+}
+
+/// `SpawnEggItem.use` counts the egg's use when it spawned a mob in a fluid source.
+#[test]
+fn a_spawn_egg_used_on_water_counts_the_use() {
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:cow_spawn_egg", 2);
+    // Looking down 45 degrees to the east: the ray enters this source from its side.
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    assert!(state.level_blocks().set_block_default(
+        BlockPos::new(2, -60, 0),
+        water,
+        UpdateFlags::ALL
+    ));
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::UseItem(play::UseItem {
+                hand: play::InteractionHand::MainHand,
+                sequence: VarInt(1),
+                yaw: -90.0,
+                pitch: 45.0,
+            }),
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        state.players[&1].main_hand_stack().count(),
+        1,
+        "the egg spawned its mob"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:cow_spawn_egg"), 1);
+}
+
+/// `KnowledgeBookItem.use`: the book is consumed, a valid recipe list is learned and the use
+/// counted; an unknown recipe answers FAIL after consuming it, without a use.
+#[test]
+fn knowledge_book_learns_recipes_and_counts_its_use() {
+    use std::sync::Arc;
+
+    use plank_items::components::{ComponentType, ComponentValue};
+    use plank_types::Identifier;
+
+    fn book(recipe: &str) -> plank_items::ItemStack {
+        let mut book = stack_of("minecraft:knowledge_book", 1);
+        book.set(
+            ComponentType::RECIPES,
+            ComponentValue::Recipes(Arc::new(vec![Identifier::minecraft(recipe).unwrap()])),
+        );
+        book
+    }
+
+    let (mut state, _storage, _channel, _thrower, _observer) = setup("minecraft:knowledge_book", 1);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, book("stick"));
+    use_item(&mut state, 1);
+    assert_eq!(used_stat_count(&state, 1, "minecraft:knowledge_book"), 1);
+    assert!(state.players[&1].inventory().items.main_hand().is_empty());
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, book("nope"));
+    use_item(&mut state, 1);
+    assert_eq!(
+        used_stat_count(&state, 1, "minecraft:knowledge_book"),
+        1,
+        "an unknown recipe counts no use"
+    );
+    assert!(state.players[&1].inventory().items.main_hand().is_empty());
+}

@@ -289,6 +289,16 @@ fn end_crystal_refuses_a_player_in_the_box() {
     );
     place_on_top(&mut state, target, 2);
     assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    // `ItemStack.useOn` counts the crystal's use on the successful placement.
+    state.flush_awards();
+    assert_eq!(
+        stat(
+            &state,
+            plank_game::stat::StatKind::Used,
+            "minecraft:end_crystal"
+        ),
+        1
+    );
     let crystals = state
         .level_blocks()
         .context_ref()

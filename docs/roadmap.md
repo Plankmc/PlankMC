@@ -104,7 +104,9 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   predicate reads the saved starts and references of the loaded chunks and the
   effect source is tracked, so those advancements complete. Statistics now include the
   movement and riding distances, `sneak_time`, the container open and inspect counters, note
-  block play and tune, flower pot, jukebox, bell, villager and item use counters, and every
+  block play and tune, flower pot, jukebox, bell, villager and item use counters (ground
+  jumps, the fallback of a carrot or warped fungus on a stick, 26.4 fluid placements, fluid
+  spawn eggs, end crystals, sulfur cube ignition and knowledge books included), and every
   award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
   statistics file and the `award_stats` packet with Paper passes in both game versions;
   the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules

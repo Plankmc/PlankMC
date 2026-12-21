@@ -958,10 +958,23 @@ fn mob_interact_swallows_shears_and_ignites() {
     let mut world2 = MemoryWorld::new();
     world2.context().rules.tnt_explodes = true;
     player_holding(&mut world2, "minecraft:flint_and_steel");
+    let awards = crate::award::RecordingAwards::default();
+    world2.context().award = Box::new(awards.clone());
     let lit = sulfur_holding(&mut world2, "minecraft:tnt");
     let result = run(&mut world2, lit, |cx| interact(cx, 7, Hand::Main));
     assert_eq!(result, InteractionResult::Success(SwingSource::Server));
     assert_eq!(sulfur(&world2, lit).fuse, 120);
+    // `SulfurCube.mobInteract` counts the igniter's use.
+    assert_eq!(
+        awards
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.as_str() == "award:7:Used:minecraft:flint_and_steel:1")
+            .count(),
+        1
+    );
     let result = run(&mut world2, lit, |cx| interact(cx, 7, Hand::Main));
     assert_eq!(result, InteractionResult::Pass, "primed");
     // Shears.

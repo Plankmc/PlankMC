@@ -121,6 +121,10 @@ impl ServerState {
             // A written book or a book and quill counts as "used" and succeeds with a client
             // swing. A stack with written book content also opens the book screen; the item is
             // never changed and the content is not resolved (Paper's default).
+            // A knowledge book is consumed, then its recipe list is checked and learned.
+            if self.try_use_knowledge_book(connection, hand, &before) {
+                return;
+            }
             if self.try_use_book(connection, hand, &before) {
                 return;
             }
@@ -135,17 +139,9 @@ impl ServerState {
             {
                 return;
             }
-            // M11d RD: `FoodOnAStickItem.use`, the carrot or warped fungus on a stick boosting
-            // the mob the player controls (the stack wears, or becomes a fishing rod).
-            if super::super::riding::try_use_on_a_stick(
-                self,
-                connection,
-                &mut stack,
-                placer.mode == GameMode::Creative,
-            ) {
-                self.store_hand_stack(connection, hand, stack);
-                self.sync_inventory_after_use(connection, &placer, hand, &before);
-                self.swing(connection, hand, SwingSource::Server);
+            // M11d RD: `FoodOnAStickItem.use`: a boost of the mob the player controls, or
+            // the official's counted use when it does not start.
+            if self.use_on_a_stick(connection, hand, &mut stack, &placer, &before) {
                 return;
             }
         }
@@ -210,6 +206,83 @@ impl ServerState {
         self.award_stat(connection, StatKey::new(StatKind::Used, "minecraft:map"), 1);
         self.sync_inventory_after_use(connection, placer, hand, before);
         self.swing(connection, hand, SwingSource::Server);
+        true
+    }
+
+    /// `FoodOnAStickItem.use`: when the player rides a mob it controls and `stack` steers it,
+    /// the mob boosts and the stack wears (or becomes a fishing rod); otherwise the official
+    /// counts the item's use and passes. Whether a boost started.
+    fn use_on_a_stick(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        stack: &mut ItemStack,
+        placer: &Placer,
+        before: &ItemStack,
+    ) -> bool {
+        if super::super::riding::try_use_on_a_stick(
+            self,
+            connection,
+            stack,
+            placer.mode == GameMode::Creative,
+        ) {
+            self.store_hand_stack(connection, hand, stack.clone());
+            self.sync_inventory_after_use(connection, placer, hand, before);
+            self.swing(connection, hand, SwingSource::Server);
+            return true;
+        }
+        if matches!(
+            before.item().name(),
+            "minecraft:carrot_on_a_stick" | "minecraft:warped_fungus_on_a_stick"
+        ) {
+            self.award_stat(
+                connection,
+                StatKey::new(StatKind::Used, before.item().name()),
+                1,
+            );
+        }
+        false
+    }
+
+    /// `KnowledgeBookItem.use`: one book is consumed first; an empty recipe list or an id the
+    /// recipe manager does not know answers `FAIL` (no swing), a valid one awards every recipe
+    /// and counts the book's use, answering `SUCCESS` with the client's swing.
+    fn try_use_knowledge_book(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        stack: &ItemStack,
+    ) -> bool {
+        if stack.item().name() != "minecraft:knowledge_book" {
+            return false;
+        }
+        let ids: Vec<plank_types::Identifier> = match stack.get(ComponentType::RECIPES) {
+            Some(plank_items::components::ComponentValue::Recipes(ids)) => ids.as_ref().clone(),
+            _ => Vec::new(),
+        };
+        // `itemStack.consume(1, player)`, before the list is even read.
+        self.consume_hand_item(connection, hand);
+        if ids.is_empty() {
+            return true;
+        }
+        let manager = plank_game::recipe::manager();
+        let Some(recipes) = ids
+            .iter()
+            .map(|id| manager.by_id(id.as_str()))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return true;
+        };
+        let announce = self.game_rules().get_bool("show_advancement_messages");
+        if let Some(player) = self.players.get_mut(&connection) {
+            super::super::recipes::award(player, &recipes, announce);
+        }
+        self.award_stat(
+            connection,
+            StatKey::new(StatKind::Used, "minecraft:knowledge_book"),
+            1,
+        );
+        self.swing(connection, hand, SwingSource::Client);
         true
     }
 
@@ -365,6 +438,9 @@ impl ServerState {
         {
             return InteractionResult::Fail;
         }
+        // `SpawnEggItem.use`: the spawned mob counts the egg's use.
+        let egg = self.hand_stack(connection, hand).item().name();
+        self.award_stat(connection, StatKey::new(StatKind::Used, egg), 1);
         self.consume_hand_item(connection, hand);
         InteractionResult::Success(SwingSource::Client)
     }

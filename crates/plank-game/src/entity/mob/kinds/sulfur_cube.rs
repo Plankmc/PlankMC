@@ -1596,6 +1596,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     }
     prime_time(cx, false);
+    // `player.awardStat(Stats.ITEM_USED.get(heldItem.getItem()))` after priming.
+    cx.world
+        .context()
+        .award
+        .award(player, crate::stat::StatKind::Used, name, 1);
     InteractionResult::Success(SwingSource::Server)
 }
 

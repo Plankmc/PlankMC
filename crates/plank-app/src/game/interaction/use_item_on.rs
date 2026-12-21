@@ -771,6 +771,17 @@ impl ServerState {
             && is_end_crystal_item(&before)
         {
             outcome.result = self.use_end_crystal(connection, hand, hit.pos);
+            // `ItemStack.useOn`: a successful item interaction counts the item's use.
+            if matches!(outcome.result, InteractionResult::Success(_)) {
+                self.award_stat(
+                    connection,
+                    plank_game::stat::StatKey::new(
+                        plank_game::stat::StatKind::Used,
+                        "minecraft:end_crystal",
+                    ),
+                    1,
+                );
+            }
         }
         // M12: a working anchor that is already the spawn answers `CONSUME`.
         self.anchor_use_result(connection, &mut outcome);
