@@ -167,26 +167,41 @@ pub fn random_direction(cx: &mut MobCtx<'_>, h: i32, v: i32) -> BlockPos {
 #[allow(clippy::too_many_arguments, reason = "vanilla's parameter list")]
 pub fn random_direction_within_radians(
     cx: &mut MobCtx<'_>,
-    min_h: f64,
-    max_h: f64,
-    v: i32,
-    flying_height: i32,
-    x_dir: f64,
-    z_dir: f64,
-    max_radians: f64,
+    nearest_range: f64,
+    farthest_range: f64,
+    vertical_span: i32,
+    lift: i32,
+    facing_x: f64,
+    facing_z: f64,
+    turn_limit: f64,
 ) -> Option<BlockPos> {
-    let center = crate::util::mth::atan2(z_dir, x_dir) - f64::from(HALF_PI_F);
+    // Draw order matters: the float turn draw comes first, then the double
+    // reach draw, and the integer height draw happens only once both
+    // projections are known to stay inside the farthest square. The centre
+    // heading itself carries no draw, so it is worked out between the turn
+    // draw and the angle arithmetic without changing that arithmetic.
     let random = cx.e();
-    let angle = center + f64::from(2.0 * random.next_float() - 1.0) * max_radians;
-    let alpha = random.next_double().sqrt();
-    let distance = (min_h + alpha * (max_h - min_h)) * f64::from(SQRT_OF_TWO);
-    let dx = -distance * angle.sin();
-    let dz = distance * angle.cos();
-    if dx.abs() > max_h || dz.abs() > max_h {
-        return None;
+    let turn_fraction = random.next_float();
+    let heading_centre = crate::util::mth::atan2(facing_z, facing_x) - f64::from(HALF_PI_F);
+    let turned_angle = heading_centre + f64::from(2.0 * turn_fraction - 1.0) * turn_limit;
+    let rooted_reach = random.next_double().sqrt();
+    let reach =
+        (nearest_range + rooted_reach * (farthest_range - nearest_range)) * f64::from(SQRT_OF_TWO);
+    let eastward_offset = -reach * turned_angle.sin();
+    let southward_offset = reach * turned_angle.cos();
+    let beyond_farthest = |offset: f64| offset.abs() > farthest_range;
+    if beyond_farthest(eastward_offset) || beyond_farthest(southward_offset) {
+        None
+    } else {
+        // The height draw belongs here: it is spent only on an offset that
+        // stayed inside the square, never on one that was refused.
+        let height_offset = random.next_int(2 * vertical_span + 1) - vertical_span + lift;
+        Some(containing(Vec3::new(
+            eastward_offset,
+            f64::from(height_offset),
+            southward_offset,
+        )))
     }
-    let dy = random.next_int(2 * v + 1) - v + flying_height;
-    Some(containing(Vec3::new(dx, f64::from(dy), dz)))
 }
 
 /// `RandomPos.moveUpOutOfSolid(pos, maxY, solid)`.
