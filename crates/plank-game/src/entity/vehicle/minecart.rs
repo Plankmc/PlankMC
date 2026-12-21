@@ -761,82 +761,92 @@ fn minecart_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
     clippy::manual_midpoint,
     reason = "vanilla's float angle and its exact (a + b) / 2 arithmetic"
 )]
-fn push_other_minecart(world: &mut dyn BlockWorld, id: i32, other: i32, xa: f64, za: f64) {
-    let (xo, zo) = (
-        position(world, other).x - position(world, id).x,
-        position(world, other).z - position(world, id).z,
-    );
-    let dir = normalize(Vec3::new(xo, 0.0, zo));
-    let yaw = yaw(world, id);
-    let angle = yaw * (std::f64::consts::PI / 180.0) as f32;
-    let facing = normalize(Vec3::new(
-        f64::from(crate::util::mth::cos(f64::from(angle))),
+fn push_other_minecart(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    other: i32,
+    shove_x: f64,
+    shove_z: f64,
+) {
+    // The carts only exchange motion when the other cart lies well ahead of (or
+    // behind) this cart's facing: the line between them must align with the facing.
+    // The heading narrows to a float before the sine and cosine, as stored.
+    let cart_pos = position(world, id);
+    let other_pos = position(world, other);
+    let line_between = normalize(Vec3::new(
+        other_pos.x - cart_pos.x,
         0.0,
-        f64::from(crate::util::mth::sin(f64::from(angle))),
+        other_pos.z - cart_pos.z,
     ));
-    let dot = dot(dir, facing).abs();
-    if dot < f64::from(0.8_f32) {
+    let cart_yaw = yaw(world, id);
+    let heading_angle = cart_yaw * (std::f64::consts::PI / 180.0) as f32;
+    let cart_forward = normalize(Vec3::new(
+        f64::from(crate::util::mth::cos(f64::from(heading_angle))),
+        0.0,
+        f64::from(crate::util::mth::sin(f64::from(heading_angle))),
+    ));
+    if dot(line_between, cart_forward).abs() < f64::from(0.8_f32) {
         return;
     }
-    let movement = motion(world, id);
-    let entity_movement = motion(world, other);
-    if is_furnace(world, other) && !is_furnace(world, id) {
+    // Each cart's motion is rescaled first and any shove lands on the rescaled
+    // motion. A furnace cart facing a plain cart keeps most of its motion (0.95)
+    // and is not shoved; the plain cart slows to 0.2 and takes the shove. Two
+    // carts of the same kind both slow to 0.2 and are shoved from their midpoint.
+    let this_motion = motion(world, id);
+    let other_motion = motion(world, other);
+    let this_is_furnace = is_furnace(world, id);
+    let other_is_furnace = is_furnace(world, other);
+    if other_is_furnace && !this_is_furnace {
         set_motion(
             world,
             id,
-            Vec3::new(movement.x * 0.2, movement.y, movement.z * 0.2),
+            Vec3::new(this_motion.x * 0.2, this_motion.y, this_motion.z * 0.2),
         );
         push_motion(
             world,
             id,
-            entity_movement.x - xa,
+            other_motion.x - shove_x,
             0.0,
-            entity_movement.z - za,
+            other_motion.z - shove_z,
         );
         set_motion(
             world,
             other,
-            Vec3::new(
-                entity_movement.x * 0.95,
-                entity_movement.y,
-                entity_movement.z * 0.95,
-            ),
+            Vec3::new(other_motion.x * 0.95, other_motion.y, other_motion.z * 0.95),
         );
-    } else if !is_furnace(world, other) && is_furnace(world, id) {
+    } else if this_is_furnace && !other_is_furnace {
         set_motion(
             world,
             other,
-            Vec3::new(
-                entity_movement.x * 0.2,
-                entity_movement.y,
-                entity_movement.z * 0.2,
-            ),
+            Vec3::new(other_motion.x * 0.2, other_motion.y, other_motion.z * 0.2),
         );
-        push_motion(world, other, movement.x + xa, 0.0, movement.z + za);
+        push_motion(
+            world,
+            other,
+            this_motion.x + shove_x,
+            0.0,
+            this_motion.z + shove_z,
+        );
         set_motion(
             world,
             id,
-            Vec3::new(movement.x * 0.95, movement.y, movement.z * 0.95),
+            Vec3::new(this_motion.x * 0.95, this_motion.y, this_motion.z * 0.95),
         );
     } else {
-        let xdd = (entity_movement.x + movement.x) / 2.0;
-        let zdd = (entity_movement.z + movement.z) / 2.0;
+        let shared_x = (other_motion.x + this_motion.x) / 2.0;
+        let shared_z = (other_motion.z + this_motion.z) / 2.0;
         set_motion(
             world,
             id,
-            Vec3::new(movement.x * 0.2, movement.y, movement.z * 0.2),
+            Vec3::new(this_motion.x * 0.2, this_motion.y, this_motion.z * 0.2),
         );
-        push_motion(world, id, xdd - xa, 0.0, zdd - za);
+        push_motion(world, id, shared_x - shove_x, 0.0, shared_z - shove_z);
         set_motion(
             world,
             other,
-            Vec3::new(
-                entity_movement.x * 0.2,
-                entity_movement.y,
-                entity_movement.z * 0.2,
-            ),
+            Vec3::new(other_motion.x * 0.2, other_motion.y, other_motion.z * 0.2),
         );
-        push_motion(world, other, xdd + xa, 0.0, zdd + za);
+        push_motion(world, other, shared_x + shove_x, 0.0, shared_z + shove_z);
     }
 }
 
