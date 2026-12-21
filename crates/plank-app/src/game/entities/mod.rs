@@ -1122,12 +1122,36 @@ impl ServerState {
     pub(in crate::game) fn drain_team_transfers(&mut self) {
         let transfers = std::mem::take(&mut self.block_changes.context.pending_team_transfers);
         for transfer in &transfers {
-            self.scoreboard
+            // `ServerScoreboard.addPlayerToTeam`: a player new to the team joins through
+            // the dirtying change and broadcasts ADD; already a member changes nothing.
+            let already = self
+                .scoreboard
                 .board
-                .join_team(&transfer.to, &transfer.team);
-            self.scoreboard
+                .player_team(&transfer.to)
+                .is_some_and(|team| team.name == transfer.team);
+            if !already && self.scoreboard.board.team(&transfer.team).is_some() {
+                self.scoreboard_change()
+                    .join_team(&transfer.to, &transfer.team);
+                self.broadcast_scoreboard(&crate::game::scoreboard::team_join(
+                    &transfer.team,
+                    std::slice::from_ref(&transfer.to),
+                ));
+            }
+            // `removePlayerFromTeam` behind `convertCommon`'s guard (the old UUID is on
+            // the captured team): REMOVE and dirty, once per split.
+            let member = self
+                .scoreboard
                 .board
-                .leave_team(&transfer.from, &transfer.team);
+                .player_team(&transfer.from)
+                .is_some_and(|team| team.name == transfer.team);
+            if member {
+                self.scoreboard_change()
+                    .leave_team(&transfer.from, &transfer.team);
+                self.broadcast_scoreboard(&crate::game::scoreboard::team_leave(
+                    &transfer.team,
+                    std::slice::from_ref(&transfer.from),
+                ));
+            }
         }
     }
 
