@@ -25,32 +25,36 @@ fn is_solid(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 /// `findSurfacePosition(pos)`: an air target drops to the block above the first non-air
 /// block below it (or, with nothing below, rises to the first non-air block above it and goes
 /// on from there); a solid target rises to the first non-solid block above it.
-pub fn find_surface_position(world: &dyn BlockWorld, pos: BlockPos) -> BlockPos {
-    let min_y = world.min_y();
-    let max_y = min_y + world.height() - 1;
-    let mut pos = pos;
-    if is_air(world, pos) {
-        let mut y = pos.y - 1;
-        while y >= min_y && is_air(world, BlockPos::new(pos.x, y, pos.z)) {
-            y -= 1;
+pub fn find_surface_position(world: &dyn BlockWorld, target: BlockPos) -> BlockPos {
+    // World reads stay in scan order: the target itself, then downwards,
+    // then (only when nothing was found below) upwards, and finally the
+    // solidity of the resting cell and the cells above it.
+    let lowest_y = world.min_y();
+    let highest_y = lowest_y + world.height() - 1;
+    let column_cell = |height: i32| BlockPos::new(target.x, height, target.z);
+    let mut resting = target;
+    if is_air(world, target) {
+        let mut scan_height = target.y - 1;
+        while scan_height >= lowest_y && is_air(world, column_cell(scan_height)) {
+            scan_height -= 1;
         }
-        if y >= min_y {
-            return BlockPos::new(pos.x, y + 1, pos.z);
+        if scan_height >= lowest_y {
+            return column_cell(scan_height + 1);
         }
-        y = pos.y + 1;
-        while y <= max_y && is_air(world, BlockPos::new(pos.x, y, pos.z)) {
-            y += 1;
+        scan_height = target.y + 1;
+        while scan_height <= highest_y && is_air(world, column_cell(scan_height)) {
+            scan_height += 1;
         }
-        pos = BlockPos::new(pos.x, y, pos.z);
+        resting = column_cell(scan_height);
     }
-    if !is_solid(world, pos) {
-        return pos;
+    if !is_solid(world, resting) {
+        return resting;
     }
-    let mut y = pos.y + 1;
-    while y <= max_y && is_solid(world, BlockPos::new(pos.x, y, pos.z)) {
-        y += 1;
+    let mut scan_height = resting.y + 1;
+    while scan_height <= highest_y && is_solid(world, column_cell(scan_height)) {
+        scan_height += 1;
     }
-    BlockPos::new(pos.x, y, pos.z)
+    column_cell(scan_height)
 }
 
 /// `getSurfaceY`: in floatable fluid with `can_float`, the first block above the mob's block
