@@ -3,7 +3,8 @@
 //!
 //! Vanilla runs it once per generated chunk, at the `SPAWN` status: after the light and before
 //! the chunk is full, never for a chunk loaded from disk. Plank runs it when a newly generated
-//! chunk is first lit (the animal spawn rule reads the light), on the live level, before the
+//! chunk and its eight neighbours are lit (the animal spawn rule reads the light, and a
+//! neighbour lit later still writes into this chunk's light), on the live level, before the
 //! chunk ticks. Only noise generators whose settings allow mob generation have a pass.
 //!
 //! Two randoms take part, as in vanilla:

@@ -327,16 +327,19 @@ impl ChunkManager {
 
     /// Takes the generation creature pass of the chunk at `pos` once: `true` the first time it
     /// is asked for a newly generated chunk that is `Ready` and lit with its 8 neighbours
-    /// `Ready` (the pass reads the biome around the chunk's corner, as vanilla's region does).
+    /// `Ready` and lit (the pass reads the biome around the chunk's corner and the light its
+    /// animal rule reads; a neighbour lit later still writes its light into this chunk, so
+    /// running the pass before every neighbour is lit would make the spawns depend on which
+    /// neighbour was lit first).
     pub fn take_generation_spawn(&mut self, pos: ChunkPos) -> bool {
-        let neighbours_ready = (-1..=1).all(|dx| {
+        let neighbours_lit = (-1..=1).all(|dx| {
             (-1..=1).all(|dz| {
                 self.holders
                     .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
-                    .is_some_and(ChunkHolder::is_ready)
+                    .is_some_and(|holder| holder.is_ready() && holder.light.lit)
             })
         });
-        if !neighbours_ready {
+        if !neighbours_lit {
             return false;
         }
         let Some(holder) = self
