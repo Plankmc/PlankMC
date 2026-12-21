@@ -36,8 +36,8 @@ use tracing::{info, warn};
 
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_CONNECTION_THROTTLE_MS, DEFAULT_LIGHT_CHUNKS_PER_TICK,
-    DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetworkConfig, PlankConfig, ProxiesConfig,
-    TicksConfig, VelocityConfig, WorldCopyPolicy, WorldSettings,
+    DEFAULT_MAX_TICKS, LevelsConfig, LightConfig, NetherCeilingHeight, NetworkConfig, PlankConfig,
+    PortalsConfig, ProxiesConfig, TicksConfig, VelocityConfig, WorldCopyPolicy, WorldSettings,
 };
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};

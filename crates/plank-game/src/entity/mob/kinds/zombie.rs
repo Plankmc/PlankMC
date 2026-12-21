@@ -587,11 +587,18 @@ fn block_name(state: u16) -> &'static str {
     plank_data::blocks::block_of_state(state).map_or("", |b| b.name)
 }
 
-/// `BlockState.isValidSpawn(level, pos, type)` for a monster that is not fire immune: the
-/// blocks that refuse (bedrock, barrier, glass, ice, leaves, trapdoors, magma, ...) or always
-/// accept (soul sand, pumpkins, redstone lamp, mud) by name, else a sturdy top face and a
-/// light emission below 14.
+/// `BlockState.isValidSpawn(level, pos, type)` for a monster that is not fire immune: see
+/// [`valid_spawn_floor_for`].
 pub fn valid_spawn_floor(state: u16) -> bool {
+    valid_spawn_floor_for(state, false)
+}
+
+/// `BlockState.isValidSpawn(level, pos, type)` with the type's fire immunity: the blocks
+/// that refuse (bedrock, barrier, glass, ice, leaves, trapdoors, ...) or always accept
+/// (soul sand, pumpkins, redstone lamp, mud) by name, else a sturdy top face and a light
+/// emission below 14. Magma refuses only non-fire-immune types (official 26.3 and 26.4
+/// `Blocks.MAGMA_BLOCK`: its spawn predicate is `entityType.fireImmune()`).
+pub fn valid_spawn_floor_for(state: u16, fire_immune: bool) -> bool {
     let name = block_name(state);
     // Any `IceBlock` (ice, frosted ice, brittle ice, ...) refuses every monster but the polar
     // bear, which has its own spawn rule.
@@ -605,10 +612,10 @@ pub fn valid_spawn_floor(state: u16) -> bool {
                 | "minecraft:moving_piston"
                 | "minecraft:repeater"
                 | "minecraft:chorus_flower"
-                | "minecraft:magma_block"
                 | "minecraft:scaffolding"
                 | "minecraft:firefly_bush"
-        ) || name.ends_with("_trapdoor")
+        ) || (name == "minecraft:magma_block" && !fire_immune)
+            || name.ends_with("_trapdoor")
             || name.ends_with("_leaves")
             || name == "minecraft:glass"
             || name.ends_with("stained_glass")

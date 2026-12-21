@@ -480,6 +480,123 @@ fn bubble_column_numbers() {
     assert_eq!(item.motion, Vec3::ZERO);
 }
 
+/// `Entity.canUsePortal(false)` and its overrides (official 26.3 `Entity.java:3325`,
+/// `LivingEntity.java:3776`, `WitherBoss.java:553`, `EnderDragon.java:853`,
+/// `Creaking.java:349`, `ThrowableProjectile.java:39`, `FishingHook.java:546`; the same
+/// lines in 26.4): a wither and the dragon never, a heart-bound creaking not, a sleeping
+/// living entity not, a passenger not, a fishing bobber not; an unbound creaking, an awake
+/// mob and a throwable projectile (passenger or not) may. Checked both at the stored
+/// check and at the contact pass that records the portal.
+#[test]
+fn portal_refusals_follow_can_use_portal() {
+    use crate::entity::mob::species::Species;
+
+    // One stored mob of `name` inside a nether portal block, mutated by `mutate`, after
+    // one recorded-effects pass: whether it was marked inside the portal (record) and
+    // whether the stored check allows it.
+    let marked = |name: &str, mutate: &dyn Fn(&mut crate::entity::Entity)| {
+        let mut world = MemoryWorld::new();
+        world.put(
+            BlockPos::new(0, 64, 0),
+            state_with("minecraft:nether_portal", &[("axis", "x")]),
+        );
+        let id = world.add_mob(name, Vec3::new(0.5, 64.5, 0.5));
+        {
+            let entity = world.context().entities.get_mut(id).unwrap();
+            mutate(entity);
+        }
+        let allowed = crate::entity::can_use_portal(world.context_ref().entities.get(id).unwrap());
+        crate::entity::physics::inside::apply_recorded_effects(&mut world, id);
+        let recorded = world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .portal
+            .is_some();
+        (allowed, recorded)
+    };
+
+    // A plain mob may, and is recorded.
+    assert_eq!(marked("minecraft:cow", &|_| {}), (true, true));
+    // The wither and the dragon never.
+    assert_eq!(marked("minecraft:wither", &|_| {}), (false, false));
+    assert_eq!(marked("minecraft:ender_dragon", &|_| {}), (false, false));
+    // A heart-bound creaking may not; an unbound one may.
+    let bound = |entity: &mut crate::entity::Entity| {
+        if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
+            && let Species::Creaking(data) = &mut mob.species
+        {
+            data.home_pos = Some(BlockPos::new(3, 64, 3));
+        }
+    };
+    assert_eq!(marked("minecraft:creaking", &bound), (false, false));
+    assert_eq!(marked("minecraft:creaking", &|_| {}), (true, true));
+    // A sleeping mob may not.
+    let sleeping = |entity: &mut crate::entity::Entity| {
+        if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+            mob.mob.sleeping_pos = Some(BlockPos::new(0, 64, 0));
+        }
+    };
+    assert_eq!(marked("minecraft:villager", &sleeping), (false, false));
+    // A passenger may not start a portal of its own.
+    let passenger = |entity: &mut crate::entity::Entity| {
+        entity.base.vehicle = Some(99);
+    };
+    assert_eq!(marked("minecraft:cow", &passenger), (false, false));
+}
+
+/// The throwable-projectile exemption and the fishing bobber, at the stored check: a
+/// throwable projectile may use a portal even as a passenger (its override returns true
+/// unconditionally); a fishing bobber never may.
+#[test]
+fn throwable_projectiles_always_may_use_portals() {
+    use crate::entity::projectile::Projectile;
+    use crate::entity::projectile::ProjectileKind;
+    use crate::entity::{Entity, EntityBase, EntityKind};
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let snowball = crate::entity::types::type_id("minecraft:snowball").unwrap();
+    let info = crate::entity::types::info(snowball).unwrap();
+    let mut kind = Projectile::for_type("minecraft:snowball").unwrap();
+    assert!(matches!(kind.kind, ProjectileKind::Snowball(_)));
+    let base = EntityBase::new(
+        0,
+        0,
+        snowball,
+        Vec3::new(0.5, 64.5, 0.5),
+        info.width,
+        info.height,
+    );
+    let mut entity = Entity {
+        base,
+        kind: EntityKind::Projectile(Box::new(kind)),
+    };
+    assert!(crate::entity::can_use_portal(&entity));
+    entity.base.vehicle = Some(99);
+    assert!(
+        crate::entity::can_use_portal(&entity),
+        "a passenger throwable still may"
+    );
+
+    let hook = crate::entity::types::type_id("minecraft:fishing_bobber").unwrap();
+    let info = crate::entity::types::info(hook).unwrap();
+    kind = Projectile::for_type("minecraft:fishing_bobber").unwrap();
+    let entity = Entity {
+        base: EntityBase::new(
+            0,
+            0,
+            hook,
+            Vec3::new(0.5, 64.5, 0.5),
+            info.width,
+            info.height,
+        ),
+        kind: EntityKind::Projectile(Box::new(kind)),
+    };
+    assert!(!crate::entity::can_use_portal(&entity));
+}
+
 #[test]
 fn fall_on_table() {
     let mut world = MemoryWorld::new();

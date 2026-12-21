@@ -60,9 +60,7 @@ use plank_game::entity::physics::shapes::CollisionContext;
 use plank_game::entity::projectile::ProjectileKind;
 use plank_game::entity::{EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use plank_game::fire::portal::end;
-use plank_game::fire::portal::forcer::{
-    self, CREATE_RADIUS, NETHER_SEARCH_RADIUS, OVERWORLD_SEARCH_RADIUS, Placement, relative,
-};
+use plank_game::fire::portal::forcer::{self, Placement, relative};
 use plank_game::fire::portal::process::{
     PLAYER_DELAY, PortalKind, PortalProcess, handle_portal_holding, set_as_inside_portal,
     transition_time,
@@ -236,6 +234,28 @@ fn square(center: ChunkPos, radius: i32) -> impl Iterator<Item = ChunkPos> {
     })
 }
 
+/// Paper's configurable portal search radius (`environment.portal-search-radius` of the
+/// destination, narrowed by `portal-search-vanilla-dimension-scaling` on the way into the
+/// nether only): the configured radius, divided by the destination's coordinate scale
+/// when scaling applies.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "Paper narrows the quotient to int"
+)]
+pub(in crate::game) fn portal_search_radius(
+    configured: i32,
+    scaling: bool,
+    to_nether: bool,
+    destination_scale: f64,
+) -> i32 {
+    if scaling && to_nether {
+        (f64::from(configured) / destination_scale) as i32
+    } else {
+        configured
+    }
+}
+
 /// `BlockPos.containing(pos)`.
 #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
 fn containing(pos: Vec3) -> BlockPos {
@@ -261,9 +281,10 @@ impl ServerState {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        // `canUsePortal(false)`: a passenger does not travel on its own; its vehicle carries
-        // it (tracking review 4).
-        let can_use = !player.is_dead() && player.vehicle().is_none();
+        // `canUsePortal(false)` of a player: alive, not sleeping, not a passenger (its
+        // vehicle carries it; the carry itself is tracked with the riding work).
+        let can_use =
+            !player.is_dead() && player.sleeping().is_none() && player.vehicle().is_none();
         let invulnerable = player.is_invulnerable();
         let changing_level = player.is_changing_level();
         let (cooldown, process) = player.portal_state();
@@ -299,11 +320,18 @@ impl ServerState {
             let Some(player) = self.players.get_mut(&connection) else {
                 return;
             };
-            if player.body_removed() {
-                // `canUsePortal`: a removed player is not alive.
+            if player.body_removed() || player.sleeping().is_some() {
+                // `canUsePortal`: a removed player is not alive, and a sleeping living
+                // entity does not travel.
                 return;
             }
             if in_end && kind == PortalKind::End && !player.seen_credits() {
+                if self.settings.disable_end_credits {
+                    // Paper: `seenCredits = true` and return — no portal mark this tick,
+                    // so the next contact starts the travel like any later exit.
+                    player.mark_credits_seen();
+                    continue;
+                }
                 self.show_end_credits(connection);
                 continue;
             }
@@ -416,8 +444,8 @@ impl ServerState {
                 let Some(destination) = self.level_world(to) else {
                     return;
                 };
-                let scale = self.world.chunks.dimension().coordinate_scale
-                    / destination.chunks.dimension().coordinate_scale;
+                let destination_scale = destination.chunks.dimension().coordinate_scale;
+                let scale = self.world.chunks.dimension().coordinate_scale / destination_scale;
                 let destination_border = destination.border();
                 let Some((pos, size)) = self.traveller_body(traveller) else {
                     return;
@@ -428,11 +456,12 @@ impl ServerState {
                     pos.y,
                     pos.z * scale,
                 );
-                let radius = if to == LevelId::NETHER {
-                    NETHER_SEARCH_RADIUS
-                } else {
-                    OVERWORLD_SEARCH_RADIUS
-                };
+                let radius = portal_search_radius(
+                    self.settings.portal_search_radius,
+                    self.settings.portal_search_vanilla_dimension_scaling,
+                    to == LevelId::NETHER,
+                    destination_scale,
+                );
                 let view = self.level_blocks();
                 let (axis, mut offset) =
                     forcer::entry_offset(&view, fired.entry, pos, size.0, size.1);
@@ -644,11 +673,21 @@ impl ServerState {
                 return Step::Wait;
             }
             let candidates = self.world.chunks.portals.in_square(approximate, radius);
+            // Paper's ceiling filter applies in the destination nether only.
+            let ceiling = (self.world.level == LevelId::NETHER)
+                .then_some(
+                    self.block_changes
+                        .context
+                        .environment
+                        .nether_ceiling_void_damage_height,
+                )
+                .flatten();
             *stage = match forcer::find_closest_portal(
                 &self.world.border(),
                 candidates,
                 approximate,
                 radius,
+                ceiling,
             ) {
                 Some(found) => NetherStage::Found(found),
                 None => NetherStage::Create {
@@ -682,7 +721,11 @@ impl ServerState {
             }
             NetherStage::Create { loaded } => {
                 self.world.chunks.add_portal_ticket(approximate.chunk());
-                if !self.chunks_ready(square(approximate.chunk(), 2), false) {
+                // Paper's `portal-create-radius`: the spiral reads columns this far out,
+                // so the chunks they span (plus one, as before) must be ready.
+                let create_radius = self.settings.portal_create_radius;
+                let wait = create_radius.div_euclid(16) + 1;
+                if !self.chunks_ready(square(approximate.chunk(), wait), false) {
                     return Step::Wait;
                 }
                 let logical = self.world.chunks.dimension().logical_height;
@@ -692,7 +735,7 @@ impl ServerState {
                     &mut view,
                     approximate,
                     axis,
-                    CREATE_RADIUS,
+                    create_radius,
                     logical,
                     &mut loaded,
                 ) else {
@@ -788,7 +831,10 @@ impl ServerState {
                 .primed_heightmap(HeightmapKind::MotionBlockingNoLeaves)
                 .get(index),
         };
-        let top = stored.min_y() + i32::try_from(height).unwrap_or(0) + 1;
+        // The stored heightmap value is already the first free Y above the highest
+        // motion-blocking block, counted from the world's bottom (`adjustSpawnLocation`
+        // adds one to the highest block's Y, which is that same first free Y).
+        let top = stored.min_y() + i32::try_from(height).unwrap_or(0);
         Step::Arrive(Arrival {
             level: self.world.level,
             pos: Vec3::new(
@@ -976,25 +1022,30 @@ impl ServerState {
             });
             return;
         }
-        self.move_entity_cross(from, id, arrival);
+        self.move_entity_cross(from, id, &arrival, change, false);
     }
 
-    /// The cross-dimension half of [`Self::move_entity`]: the entity and, before it, every
+    /// The cross-level half of [`Self::move_entity`]: the entity and, before it, every
     /// passenger it carries (vanilla's `teleportCrossDimension` teleports each passenger
     /// with an `asPassenger` transition and mounts it on the new vehicle again; a
-    /// passenger's own passengers ride along the same way). Returns the entity's id in the
-    /// destination level.
+    /// passenger's own passengers ride along the same way) are removed from `from` as
+    /// changed dimension and a copy (its saved form read back, as `restoreFrom`) is
+    /// placed in the arrival level at the absolute placement; a static record snaps to
+    /// the arrival block and its stored keys follow. With `command_tail` the copy also
+    /// gets `performTeleport`'s tail (no vertical motion, on the ground, unless a living
+    /// entity is fall-flying). Returns the copy's id in the arrival level.
     #[allow(
         clippy::too_many_lines,
         reason = "one vanilla cross-dimension teleport, kept in its order"
     )]
-    fn move_entity_cross(&mut self, from: LevelId, id: i32, arrival: Arrival) -> Option<i32> {
-        let change = Placement {
-            pos: arrival.pos,
-            motion: Vec3::ZERO,
-            yaw: arrival.yaw,
-            pitch: arrival.pitch,
-        };
+    fn move_entity_cross(
+        &mut self,
+        from: LevelId,
+        id: i32,
+        arrival: &Arrival,
+        change: Placement,
+        command_tail: bool,
+    ) -> Option<i32> {
         // Capture the passengers before the removal below dismounts them.
         let captured = self
             .in_level(from, false, |state| {
@@ -1054,7 +1105,14 @@ impl ServerState {
                     pitch: removed.base.pitch,
                 };
                 let placed = forcer::calculate_absolute(source, change, arrival.relatives);
-                place_base(&mut copy.base, placed);
+                if let EntityKind::Static(stored) = &mut copy.kind {
+                    let (pos, block) = stored.teleport_target(source.pos, placed.pos);
+                    let placed = Placement { pos, ..placed };
+                    place_base(&mut copy.base, placed);
+                    stored.write_base(&copy.base, block);
+                } else {
+                    place_base(&mut copy.base, placed);
+                }
                 copy.base.portal_cooldown = removed.base.portal_cooldown;
                 copy.base.portal = removed.base.portal;
                 // The passengers travel as their own arrivals and ride again below; the
@@ -1073,6 +1131,20 @@ impl ServerState {
             let new_id = view.context().entity_ids.next();
             copy.base.id = new_id;
             add_fresh_entity(&mut view, *copy);
+            if command_tail
+                && let Some(entity) = state.block_changes.context.entities.get_mut(new_id)
+            {
+                let plank_game::entity::Entity { base, kind } = entity;
+                let fall_flying = matches!(kind, EntityKind::Mob(mob) if mob.living.fall_flying);
+                if !fall_flying {
+                    base.motion.y = 0.0;
+                    base.on_ground = true;
+                }
+                if let EntityKind::Static(stored) = kind {
+                    let block = stored.block_pos();
+                    stored.write_base(base, block);
+                }
+            }
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
@@ -1131,8 +1203,15 @@ impl ServerState {
                     yaw,
                     pitch,
                 } => {
+                    let pass = pass_arrival(offset, yaw, pitch);
+                    let pass_change = Placement {
+                        pos: pass.pos,
+                        motion: Vec3::ZERO,
+                        yaw: pass.yaw,
+                        pitch: pass.pitch,
+                    };
                     let Some(new_passenger) =
-                        self.move_entity_cross(from, pid, pass_arrival(offset, yaw, pitch))
+                        self.move_entity_cross(from, pid, &pass, pass_change, false)
                     else {
                         continue;
                     };
@@ -1192,6 +1271,44 @@ impl ServerState {
             }
         }
         Some(new_id)
+    }
+
+    /// A command teleport of the stored entity `id` of level `from` into `level`
+    /// (`TeleportCommand.performTeleport` with `Entity.teleportCrossDimension`): the
+    /// absolute placement from `pos` and the angles (each an offset from the entity's own
+    /// when its flag is in `relatives`), the portal copy of [`Self::move_entity_cross`],
+    /// and `performTeleport`'s tail. Returns the copy's id in `level`, `None` when the
+    /// entity or the level is missing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the command transition's fixed fields"
+    )]
+    pub(in crate::game) fn teleport_stored_across(
+        &mut self,
+        from: LevelId,
+        id: i32,
+        level: LevelId,
+        pos: Vec3,
+        yaw: f32,
+        pitch: f32,
+        relatives: i32,
+    ) -> Option<i32> {
+        let arrival = Arrival {
+            level,
+            pos,
+            yaw,
+            pitch,
+            relatives,
+            missing_respawn_block: false,
+            after: AfterTransition::Nothing,
+        };
+        let change = Placement {
+            pos,
+            motion: Vec3::ZERO,
+            yaw,
+            pitch,
+        };
+        self.move_entity_cross(from, id, &arrival, change, true)
     }
 
     /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the

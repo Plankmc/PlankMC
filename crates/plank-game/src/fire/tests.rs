@@ -1395,6 +1395,15 @@ fn portal_random_tick_spawns_zombified_piglin() {
     assert_eq!(piglin.base.block_pos(), p(4, 64, 4));
     assert_eq!(piglin.base.portal_cooldown, 300);
 
+    // A magma floor: the block's spawn predicate accepts fire-immune types (official
+    // 26.3 and 26.4 `Blocks.MAGMA_BLOCK` registration), and the zombified piglin is
+    // fire-immune, so the same roll spawns on magma too.
+    let mut world = setup();
+    world.put(floor, s("magma_block"));
+    let mut random = SimpleRandom::new(seed);
+    portal::random_tick(&mut world, portal_default(), pos, &mut random);
+    assert_eq!(piglins(&world), 1, "magma accepts the fire-immune piglin");
+
     // Peaceful, monsters off, the attribute off or no player: no spawn.
     for change in 0..4 {
         let mut world = setup();
@@ -1408,6 +1417,77 @@ fn portal_random_tick_spawns_zombified_piglin() {
         portal::random_tick(&mut world, portal_default(), pos, &mut random);
         assert_eq!(piglins(&world), 0, "case {change}");
     }
+}
+
+/// Paper's portal piglin switches (Spigot `enable-zombie-pigmen-portal-spawns`, on by
+/// default; Paper `entities.behavior.nerf-pigmen-from-nether-portals`, off by default):
+/// with spawns off the portal roll produces nothing even though monsters are on; with
+/// nerf on the piglin still spawns but unaware (`Mob.aware` false, saved as
+/// `Bukkit.Aware`).
+#[test]
+fn portal_piglin_switches() {
+    use crate::world::random::SimpleRandom;
+
+    let seed = (0..10_000)
+        .find(|&seed| SimpleRandom::new(seed).next_int_bounded(2000) < 3)
+        .unwrap();
+    let pos = p(4, 65, 4);
+    let setup = || {
+        let mut world = MemoryWorld::new();
+        world.put(pos, portal_default());
+        world.put(p(4, 64, 4), portal_default());
+        world.put(p(4, 63, 4), s("stone"));
+        world.context().environment.difficulty = 3;
+        world.context().environment.nether_portal_spawns_piglin = true;
+        world.set_players(vec![player(1, [4.5, 64.0, 4.5], false)]);
+        world
+    };
+    let piglin = |world: &MemoryWorld| {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|entity| {
+                crate::entity::types::type_name(entity.base.type_id)
+                    == Some("minecraft:zombified_piglin")
+            })
+            .map(|entity| match &entity.kind {
+                crate::entity::EntityKind::Mob(mob) => mob.mob.aware,
+                _ => panic!("the piglin is a mob"),
+            })
+    };
+    // Spawns switched off: nothing, monsters notwithstanding.
+    let mut world = setup();
+    world
+        .context()
+        .environment
+        .enable_zombie_pigmen_portal_spawns = false;
+    let mut random = SimpleRandom::new(seed);
+    portal::random_tick(&mut world, portal_default(), pos, &mut random);
+    assert_eq!(piglin(&world), None);
+    // Nerfed: spawns, unaware.
+    let mut world = setup();
+    world.context().environment.nerf_pigmen_from_nether_portals = true;
+    let mut random = SimpleRandom::new(seed);
+    portal::random_tick(&mut world, portal_default(), pos, &mut random);
+    assert_eq!(piglin(&world), Some(false));
+    // Defaults: spawns, aware.
+    let mut world = setup();
+    assert!(
+        world
+            .context_ref()
+            .environment
+            .enable_zombie_pigmen_portal_spawns
+    );
+    assert!(
+        !world
+            .context_ref()
+            .environment
+            .nerf_pigmen_from_nether_portals
+    );
+    let mut random = SimpleRandom::new(seed);
+    portal::random_tick(&mut world, portal_default(), pos, &mut random);
+    assert_eq!(piglin(&world), Some(true));
 }
 
 /// MV-B2: 26.4 places fire before its flint and steel sound (after the game event), while

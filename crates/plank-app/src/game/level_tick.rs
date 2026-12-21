@@ -204,6 +204,11 @@ impl ServerState {
         context.fluid_ticks.unregister_chunk(pos);
         context.block_entities.unload_chunk(pos);
         context.tickers.unload_chunk(pos);
+        // A reloaded gateway is a fresh block entity in vanilla: its transient cooldown
+        // does not survive the unload.
+        context
+            .gateway_cooldowns
+            .retain(|gateway, _| gateway.chunk() != pos);
         context.game_events.unregister_block_entities_in(pos);
         self.world.chunks.ticking.forget(pos);
     }

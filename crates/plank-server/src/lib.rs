@@ -277,6 +277,15 @@ impl LaunchConfig {
             chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
             bug_report_link: validated_bug_link(&props.bug_report_link),
             resource_pack: server_resource_pack(props),
+            portal_search_radius: radius(plank.portals.portal_search_radius),
+            portal_create_radius: radius(plank.portals.portal_create_radius),
+            portal_search_vanilla_dimension_scaling: plank
+                .portals
+                .portal_search_vanilla_dimension_scaling,
+            nether_ceiling_void_damage_height: ceiling_height(&plank),
+            enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
+            nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
+            disable_end_credits: plank.portals.disable_end_credits,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -804,6 +813,21 @@ fn tick_cap(cap: std::num::NonZeroU32) -> usize {
 /// `PermissionLevel.byId` clamps out-of-range ids the same way).
 fn command_block_level(level: i32) -> u8 {
     u8::try_from(level.clamp(0, 4)).unwrap_or(0)
+}
+
+/// A `[portals]` radius of `plank.toml` as the game's `i32` radius, saturating.
+fn radius(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// The `[portals]` ceiling of `plank.toml` as the game's optional height.
+fn ceiling_height(plank: &PlankConfig) -> Option<i32> {
+    match plank.portals.nether_ceiling_void_damage_height {
+        plank_config::NetherCeilingHeight::Disabled => None,
+        plank_config::NetherCeilingHeight::Height(height) => {
+            Some(i32::try_from(height).unwrap_or(i32::MAX))
+        }
+    }
 }
 
 /// The `[light]` table of `plank.toml` as the game's light settings (M8 D34, D36).

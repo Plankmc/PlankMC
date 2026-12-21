@@ -695,6 +695,12 @@ impl Player {
         self.won_game
     }
 
+    /// Paper's `disable-end-credits`: `seenCredits` alone, so the exit travels like any
+    /// later one and no credits screen shows.
+    pub(in crate::game) fn mark_credits_seen(&mut self) {
+        self.seen_credits = true;
+    }
+
     /// `showEndCredits`' first time: `wonGame`, `game_event` 4 and `seenCredits`.
     pub(in crate::game) fn start_credits(&mut self) {
         self.won_game = true;

@@ -217,6 +217,9 @@ impl MemoryWorld {
         context.fluid_ticks.unregister_chunk(pos);
         context.tickers.unload_chunk(pos);
         context.block_entities.unload_chunk(pos);
+        context
+            .gateway_cooldowns
+            .retain(|gateway, _| gateway.chunk() != pos);
         context.game_events.unregister_block_entities_in(pos);
     }
 

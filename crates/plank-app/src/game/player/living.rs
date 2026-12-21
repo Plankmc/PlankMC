@@ -294,6 +294,7 @@ pub(in crate::game) struct PlayerCtx<'a> {
     in_water: bool,
     client_loaded: bool,
     spectator: bool,
+    sleeping: bool,
     motion: Vec3,
     motion_set: bool,
     /// The players behind damage sources, resolved on demand.
@@ -339,6 +340,7 @@ impl<'a> PlayerCtx<'a> {
             in_water: vitals.body.was_touching_water,
             client_loaded: player.has_client_loaded(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
+            sleeping: player.sleeping().is_some(),
             motion: vitals.body.motion,
             motion_set: false,
             sources,
@@ -441,6 +443,10 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn is_spectator(&self) -> bool {
         self.spectator
+    }
+
+    fn is_sleeping(&self) -> bool {
+        self.sleeping
     }
 
     fn events(&mut self) -> &mut LivingEvents {

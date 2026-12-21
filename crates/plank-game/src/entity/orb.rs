@@ -529,7 +529,13 @@ fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
         orb_mut(world, id)?.0.remaining_fire_ticks = fire - 1;
     }
     let min_y = f64::from(world.min_y());
-    if orb_ref(world, id)?.0.pos.y < min_y - 64.0 {
+    let orb_y = orb_ref(world, id)?.0.pos.y;
+    if orb_y < min_y - 64.0
+        || world
+            .context_ref()
+            .environment
+            .at_nether_ceiling_void(orb_y)
+    {
         discard(world, id);
         return None;
     }

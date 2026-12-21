@@ -231,6 +231,116 @@ fn a_player_arrives_in_an_existing_portal() {
     assert_eq!(built, 0, "no portal was built");
 }
 
+/// The search-radius arithmetic itself (Paper's patch: the destination's configured
+/// radius, divided by its coordinate scale only into the nether and only with scaling).
+#[test]
+fn portal_search_radius_math() {
+    use crate::game::portal::portal_search_radius;
+    assert_eq!(portal_search_radius(128, true, true, 8.0), 16);
+    assert_eq!(portal_search_radius(128, false, true, 8.0), 128);
+    assert_eq!(portal_search_radius(128, true, false, 1.0), 128);
+    assert_eq!(portal_search_radius(100, true, true, 8.0), 12);
+    assert_eq!(portal_search_radius(0, true, true, 8.0), 0);
+}
+
+/// Paper's `environment.portal-search-radius` (128) with
+/// `portal-search-vanilla-dimension-scaling` off: an existing nether portal 20 blocks from
+/// the scaled point is found on the way in, where the divided-by-8 radius (16) would miss
+/// it and build another. With scaling on (the default) the same portal is used only inside
+/// 16 blocks.
+#[test]
+fn portal_search_radius_and_scaling_come_from_the_settings() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).portal_search_vanilla_dimension_scaling = false;
+    state.in_level(LevelId::NETHER, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+        state.world.chunks.add_portal_ticket(ChunkPos::new(1, 0));
+    });
+    run(&mut state, &storage, &rx, 4);
+    put_portal(&mut state, LevelId::NETHER, BlockPos::new(20, 40, 0));
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.x - 20.5).abs() < 1e-9 && (pos.y - 40.0).abs() < 1e-9 && (pos.z - 0.5).abs() < 1e-9,
+        "the distant existing portal is used: {pos:?}"
+    );
+}
+
+/// Paper's `environment.portal-create-radius`: with the spiral widened to 40 the built
+/// portal stands on the only floor there is, 20 blocks east of the scaled point; the
+/// default radius of 16 cannot reach it and would take the floating fallback instead.
+#[test]
+fn portal_create_radius_comes_from_the_settings() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).portal_create_radius = 40;
+    state.in_level(LevelId::NETHER, false, |state| {
+        for chunk in [
+            ChunkPos::new(0, 0),
+            ChunkPos::new(1, 0),
+            ChunkPos::new(2, 0),
+        ] {
+            state.world.chunks.add_portal_ticket(chunk);
+        }
+    });
+    run(&mut state, &storage, &rx, 8);
+    state.in_level(LevelId::NETHER, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 20..=36 {
+            for z in -4..=4 {
+                for y in 38..=39 {
+                    world.set_block_default(
+                        BlockPos::new(x, y, z),
+                        block("minecraft:stone"),
+                        UpdateFlags(18),
+                    );
+                }
+            }
+        }
+    });
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
+    for _ in 0..80 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.y - 40.0).abs() < 1e-9 && pos.x > 18.0,
+        "the portal was built on the distant floor: {pos:?}"
+    );
+}
+
 /// The `allow_entering_nether_using_portals` rule (`ServerLevel.isAllowedToEnterPortal`): off,
 /// a fired nether portal does not take the player to the nether, the traveller stays.
 #[test]
@@ -326,6 +436,74 @@ fn a_tnt_crosses_a_nether_portal_used_portal() {
         })
         .unwrap();
     assert_eq!(used, vec![true]);
+}
+
+/// A non-player leaving the End through its portal arrives at the world spawn column at
+/// the first free height (official 26.3 and 26.4 `EndPortalBlock.getPortalDestination` →
+/// `Entity.adjustSpawnLocation`: the highest motion-blocking block's Y plus one, which is
+/// the heightmap's first available Y): with stone top at −61 the item appears at −60, not
+/// one block higher.
+#[test]
+fn a_non_player_leaving_the_end_arrives_at_the_spawn_height() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::END]);
+    // Alex in the End keeps the portal's chunk loaded and ticking.
+    let mut stored = stored_player();
+    stored.pos = Some([110.5, 60.0, 0.5]);
+    stored.world_uuid = Some(Uuid::from_u128(super::levels::END_UUID));
+    storage.script_player(uuid_of("Alex"), loaded(stored));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 8);
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    // Load the spawn chunk first (a ticket holds it), then put the stone whose top the
+    // spawn column's heightmap reads.
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+    });
+    run(&mut state, &storage, &rx, 8);
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+        state.level_blocks().set_block_default(
+            BlockPos::new(0, -61, 0),
+            block("minecraft:stone"),
+            UpdateFlags(18),
+        );
+    });
+    state.in_level(LevelId::END, false, |state| {
+        state.level_blocks().set_block_default(
+            BlockPos::new(100, 49, 0),
+            block("minecraft:end_portal"),
+            UpdateFlags(18),
+        );
+        let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+        let spec = plank_game::entity::item::SpawnSpec {
+            pos: [100.5, 49.5, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 40,
+            thrower: None,
+        };
+        state.spawn_item(stack, &spec).unwrap();
+    });
+    let mut arrived = None;
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        arrived = state
+            .in_level(LevelId::OVERWORLD, false, |state| {
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .map(|e| e.base.pos)
+                    .collect::<Vec<Vec3>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .next();
+        if arrived.is_some() {
+            break;
+        }
+    }
+    assert_eq!(arrived, Some(Vec3::new(0.5, -60.0, 0.5)));
 }
 
 /// M12 Q3: an ender pearl crosses a nether portal (keeping its owner), and its hit in the
@@ -510,6 +688,74 @@ fn the_first_end_exit_shows_the_credits() {
     );
     let saved = state.players[&1].save_request(None).unwrap().raw.unwrap();
     assert_eq!(saved.boolean("seenCredits"), Some(true));
+}
+
+/// Paper's `misc.disable-end-credits`: the first exit from the End marks the credits seen
+/// and travels at once — no credits screen (`game_event` 4), no waiting for the client's
+/// respawn request.
+#[test]
+fn disabled_end_credits_skip_the_credits_screen() {
+    use plank_protocol::packets::play::GameEvent;
+
+    let (mut state, storage, rx, alex) = alex_recorded(&[LevelId::NETHER, LevelId::END]);
+    Arc::make_mut(&mut state.settings).disable_end_credits = true;
+    let end_portal = block("minecraft:end_portal");
+    let set = |state: &mut ServerState, level, pos, block| {
+        state.in_level(level, false, |state| {
+            state
+                .level_blocks()
+                .set_block_default(pos, block, UpdateFlags(18));
+        });
+    };
+    set(
+        &mut state,
+        LevelId::OVERWORLD,
+        BlockPos::new(0, -60, 0),
+        end_portal,
+    );
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::END) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    set(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0), 0);
+    assert!(!state.players[&1].seen_credits());
+    // Confirm the arrival (the portal cooldown then runs out before the exit).
+    confirm_last_teleport(&mut state, &alex);
+    run(&mut state, &storage, &rx, 12);
+    super::dimension::clear(&alex);
+    // The end portal under Alex's feet on the platform.
+    set(
+        &mut state,
+        LevelId::END,
+        BlockPos::new(100, 49, 0),
+        end_portal,
+    );
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::OVERWORLD) {
+            break;
+        }
+    }
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::OVERWORLD),
+        "travelled out at once"
+    );
+    let player = &state.players[&1];
+    assert!(
+        player.seen_credits(),
+        "marked seen, as Paper sets seenCredits"
+    );
+    assert!(!player.won_game(), "no credits screen");
+    assert!(
+        super::dimension::all::<GameEvent>(&alex)
+            .iter()
+            .all(|e| e.event != 4),
+        "no WIN_GAME game event"
+    );
 }
 
 /// A gateway with an exact exit sends the player there in the same level.

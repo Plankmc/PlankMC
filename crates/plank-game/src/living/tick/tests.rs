@@ -376,6 +376,64 @@ fn void_damage_bypasses_creative() {
     assert!(rig.hurts(1).is_empty());
 }
 
+/// Paper's `environment.nether-ceiling-void-damage-height` (disabled by default): in the
+/// nether at or above the height the void hurt lands on a non-invulnerable player, and
+/// only there (an invulnerable player is exempt from the ceiling branch alone).
+/// The border hurt of `LivingEntity.baseTick` (official 26.3 and 26.4, players only):
+/// outside the box, past the safe zone, `max(1, floor(-distance * damagePerBlock))` with
+/// the default border (29,999,984 half-size, safe zone 5, 0.2 per block).
+#[test]
+fn border_damage_matches_the_official_formula() {
+    let world = MemoryWorld::new();
+    let damage_at = |x: f64| {
+        let feet = Vec3::new(x, 64.0, 0.5);
+        let aabb = [x - 0.3, 64.0, 0.2, x + 0.3, 65.8, 0.8];
+        border_damage(&world, feet, &aabb)
+    };
+    // 116 blocks past the east side: -(−116 + 5) * 0.2 = 22.2, floored to 22.
+    assert_eq!(damage_at(30_000_100.0), Some(22.0));
+    // Inside the safe zone past the side (3 blocks out, 5 safe): nothing.
+    assert_eq!(damage_at(29_999_987.0), None);
+    // Comfortably inside: nothing.
+    assert_eq!(damage_at(0.5), None);
+}
+
+#[test]
+fn nether_ceiling_void_damage() {
+    let rig_at = |y: f64, invulnerable: bool| {
+        let mut rig = Rig::new(Vec3::new(0.5, y, 0.5));
+        rig.world.context().environment.dimension = "minecraft:the_nether";
+        rig.world
+            .context()
+            .environment
+            .nether_ceiling_void_damage_height = Some(128);
+        rig.abilities.invulnerable = invulnerable;
+        rig.hurts(1)
+    };
+    let hurts = rig_at(130.0, false);
+    assert!(
+        hurts
+            .iter()
+            .any(|(_, kind, amount)| kind == "minecraft:out_of_world" && *amount == 4.0),
+        "{hurts:?}"
+    );
+    assert!(
+        rig_at(130.0, true).is_empty(),
+        "invulnerable players skip the ceiling"
+    );
+    assert!(
+        rig_at(127.0, false).is_empty(),
+        "below the height nothing lands"
+    );
+    // Outside the nether the setting does nothing.
+    let mut rig = Rig::new(Vec3::new(0.5, 130.0, 0.5));
+    rig.world
+        .context()
+        .environment
+        .nether_ceiling_void_damage_height = Some(128);
+    assert!(rig.hurts(1).is_empty());
+}
+
 #[test]
 fn freezing_140_and_40() {
     let feet = Vec3::new(0.5, 0.0, 0.5);

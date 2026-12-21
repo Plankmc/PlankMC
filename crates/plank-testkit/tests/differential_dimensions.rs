@@ -18,6 +18,9 @@
 //! * [`nether_portal_round_trip`], [`nether_portal_item_crosses`] and
 //!   [`end_portal_arrival_and_credits`]: portal travel on `flat_all_dimensions`, with the chunks
 //!   around each arrival.
+//! * [`portal_refusals_keep_the_wither_and_the_dragon_here`] and
+//!   [`item_leaves_the_end_at_the_spawn_height`]: entities that may not use portals stay put,
+//!   and a non-player leaving the End arrives at the spawn column's first free height.
 //! * [`game_time_is_synchronised_in_every_level`]: the periodic `set_time` of players in two
 //!   levels while the game runs, is frozen and sprints.
 //! * [`named_clock_from_the_nether_stays_in_the_nether`]: `/time of <clock>` and the
@@ -2025,4 +2028,166 @@ fn nether_portal_minecart_carries_its_pig() {
         );
     }
     assert_eq!(paper, plank, "Paper and Plank differ");
+}
+
+/// Entities that may not use portals stay where they are (official 26.3 and 26.4
+/// `canUsePortal` overrides; Paper keeps the wither at never): a wither summoned inside a
+/// lit nether portal, and the ender dragon after it, are found in the overworld afterwards
+/// and in no other level — on Paper and on Plank alike. Presence is read back with
+/// `/data get entity` per level and compared as here/absent rows. (The heart-bound
+/// creaking and the sleeping mob are pinned by unit tests: a creaking bound by summoned
+/// NBT is not bound on Paper, so no clean Docker setup exists for it.)
+#[test]
+fn portal_refusals_keep_the_wither_and_the_dragon_here() {
+    let run = |kind: Kind| -> Vec<String> {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        let mut rcon = server.connect();
+        let mut out: Vec<String> = Vec::new();
+        let mut rows = Vec::new();
+        runtime().block_on(async {
+            let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
+            alpha.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Alpha").unwrap();
+            settle(&mut alpha).await;
+            let mut players = [("Alpha", alpha)];
+            step_many(
+                &mut rcon,
+                "1 build",
+                &NETHER_PORTAL,
+                &mut players,
+                &mut rows,
+            )
+            .await;
+            let here = |rcon: &mut Rcon, kind: &str, tag: &str, rows: &mut Vec<String>| {
+                // `distance=` makes the selector world-limited (one level), unlike a bare
+                // `@e` selector, which searches every level.
+                for level in ["minecraft:overworld", END, NETHER] {
+                    let reply = rcon
+                        .command(&format!(
+                            "execute in {level} run data get entity \
+                             @e[type=minecraft:{kind},tag={tag},limit=1,distance=..200] Pos"
+                        ))
+                        .unwrap();
+                    let absent = !reply.contains("entity data: [");
+                    rows.push(format!(
+                        "{kind} {tag} in {level}: {}",
+                        if absent { "absent" } else { "here" }
+                    ));
+                }
+            };
+            rcon.command("summon minecraft:wither 1.5 101.5 0.5 {Tags:[\"refusal_test\"]}")
+                .unwrap();
+            settle(&mut players[0].1).await;
+            here(&mut rcon, "wither", "refusal_test", &mut out);
+            rcon.command("kill @e[type=minecraft:wither,tag=refusal_test]")
+                .unwrap();
+            settle(&mut players[0].1).await;
+            rcon.command("summon minecraft:ender_dragon 1.5 101.5 0.5 {Tags:[\"refusal_test\"]}")
+                .unwrap();
+            settle(&mut players[0].1).await;
+            here(&mut rcon, "ender_dragon", "refusal_test", &mut out);
+            let [(_, alpha)] = players;
+            alpha.disconnect().await.unwrap();
+        });
+        out.retain(|row| row.contains(": here") || row.contains(": absent"));
+        out
+    };
+    let (paper, plank) = on_both(run);
+    for row in &paper {
+        println!("paper {row}");
+    }
+    let expected: Vec<String> = [
+        "wither refusal_test in minecraft:overworld: here",
+        "wither refusal_test in minecraft:the_end: absent",
+        "wither refusal_test in minecraft:the_nether: absent",
+        "ender_dragon refusal_test in minecraft:overworld: here",
+        "ender_dragon refusal_test in minecraft:the_end: absent",
+        "ender_dragon refusal_test in minecraft:the_nether: absent",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    assert_eq!(paper, expected, "Paper's own answers");
+    assert_eq!(plank, expected, "Plank's answers");
+}
+
+/// An item leaving the End through its portal arrives at the world spawn column at the
+/// first free height (official `adjustSpawnLocation`), the same row on Paper and Plank:
+/// the overworld watcher's `add_entity` for the item at the spawn.
+#[test]
+fn item_leaves_the_end_at_the_spawn_height() {
+    let run = |kind: Kind| -> Vec<(String, String)> {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        let mut rcon = server.connect();
+        let mut out = Vec::new();
+        runtime().block_on(async {
+            let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
+            alpha.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Alpha").unwrap();
+            settle(&mut alpha).await;
+            let mut beta = Session::join(server.addr(), "Beta").await.unwrap();
+            beta.wait_ready().await.unwrap();
+            rcon.command("gamemode creative Beta").unwrap();
+            settle(&mut beta).await;
+            let mut players = [("Alpha", alpha), ("Beta", beta)];
+            // Beta in the End keeps the portal's chunk ticking; Alpha watches the spawn.
+            step_travel(
+                &mut rcon,
+                "1 beta to the end",
+                "execute in minecraft:the_end run tp Beta 108.5 53.5 0.5",
+                "Beta",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            step(
+                &mut rcon,
+                "2 an end portal in the end",
+                "execute in minecraft:the_end run fill 100 49 0 100 49 0 minecraft:end_portal",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            step(
+                &mut rcon,
+                "3 an item in the end portal",
+                "execute in minecraft:the_end run summon minecraft:item 100.5 49.5 0.5 \
+                 {Item:{id:\"minecraft:stone\",count:1}}",
+                &mut players,
+                &mut out,
+            )
+            .await;
+            let [(_, alpha), (_, beta)] = players;
+            alpha.disconnect().await.unwrap();
+            beta.disconnect().await.unwrap();
+        });
+        out
+    };
+    let (paper, plank) = on_both(run);
+    for (key, value) in &paper {
+        println!("paper {key}: {value}");
+    }
+    // Only Alpha's item row at the spawn is compared (the End-side rows carry the
+    // crossing's own packets).
+    let item_rows = |rows: &[(String, String)]| -> Vec<String> {
+        rows.iter()
+            .filter(|(key, _)| key == "3 an item in the end portal Alpha")
+            .flat_map(|(_, value)| {
+                value
+                    .lines()
+                    .filter(|line| line.starts_with("add_entity"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let (paper_rows, plank_rows) = (item_rows(&paper), item_rows(&plank));
+    assert_eq!(
+        paper_rows.len(),
+        1,
+        "Paper's item at the spawn: {paper_rows:?}"
+    );
+    assert_eq!(plank_rows, paper_rows, "Plank's item at the spawn");
 }

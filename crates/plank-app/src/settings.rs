@@ -146,6 +146,29 @@ pub struct ServerSettings {
     pub chat_spam_threshold_seconds: i32,
     /// `bug-report-link`, validated: the bug report server link offered in configuration.
     pub bug_report_link: Option<String>,
+    /// `plank.toml [portals] portal-search-radius` (Paper's `environment` key, default
+    /// 128): the nether portal search radius in the destination level, before the
+    /// into-the-nether scaling division.
+    pub portal_search_radius: i32,
+    /// `plank.toml [portals] portal-create-radius` (default 16): the spiral radius when a
+    /// portal is built at the destination.
+    pub portal_create_radius: i32,
+    /// `plank.toml [portals] portal-search-vanilla-dimension-scaling` (default true):
+    /// into the nether, the search radius is divided by the nether's coordinate scale.
+    pub portal_search_vanilla_dimension_scaling: bool,
+    /// `plank.toml [portals] nether-ceiling-void-damage-height` (Paper's int-or-disabled,
+    /// disabled by default): the Y at or above which the nether hurts like the void,
+    /// portals stop linking, and no portal is built.
+    pub nether_ceiling_void_damage_height: Option<i32>,
+    /// `plank.toml [portals] enable-zombie-pigmen-portal-spawns` (Spigot's switch,
+    /// default true): nether portals spawn zombified piglins on their random tick.
+    pub enable_zombie_pigmen_portal_spawns: bool,
+    /// `plank.toml [portals] nerf-pigmen-from-nether-portals` (Paper's switch, default
+    /// false): portal-spawned piglins come out unaware.
+    pub nerf_pigmen_from_nether_portals: bool,
+    /// `plank.toml [portals] disable-end-credits` (Paper's `misc` switch, default
+    /// false): leaving the End marks the credits seen instead of showing them.
+    pub disable_end_credits: bool,
 }
 
 /// The server resource pack to offer in the configuration phase. The prompt is the raw
@@ -224,6 +247,13 @@ impl Default for ServerSettings {
             command_spam_threshold_seconds: 10,
             chat_spam_threshold_seconds: 10,
             bug_report_link: None,
+            portal_search_radius: 128,
+            portal_create_radius: 16,
+            portal_search_vanilla_dimension_scaling: true,
+            nether_ceiling_void_damage_height: None,
+            enable_zombie_pigmen_portal_spawns: true,
+            nerf_pigmen_from_nether_portals: false,
+            disable_end_credits: false,
         }
     }
 }

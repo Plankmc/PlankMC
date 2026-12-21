@@ -285,6 +285,19 @@ the nether and the end are loaded at all (both on by default; Plank has no `bukk
 allow-end = true   # Bukkit's settings.allow-end: off, the end is neither loaded nor saved
 ```
 
+Paper's portal radii are set in `plank.toml` under the same names:
+
+```toml
+[portals]
+portal-search-radius = 128                      # destination search radius (before scaling)
+portal-create-radius = 16                       # spiral radius when a portal is built
+portal-search-vanilla-dimension-scaling = true  # into the nether: radius / 8
+#nether-ceiling-void-damage-height = 128         # or "disabled" (the default): void hurt, no linking or building at/above it in the nether
+enable-zombie-pigmen-portal-spawns = true       # Spigot's switch: portals spawn piglins at all
+nerf-pigmen-from-nether-portals = false         # Paper's switch: portal piglins spawn unaware
+#disable-end-credits = true                     # Paper's switch: skip the first-exit credits screen
+```
+
 A disabled level is not listed at login, its portals do nothing, a player saved in it joins the
 overworld at their saved position, and commands naming it fail as for an unknown dimension. Paper's other redstone and fluid settings are
 fixed to their defaults (vanilla redstone, no piston duplication, `water-over-lava-flow-speed`

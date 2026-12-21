@@ -206,7 +206,7 @@ pub struct WorldContext {
     pub features: std::sync::Arc<dyn features::FeaturePlacer>,
     /// The end gateways' teleport cooldowns (M12 Q2: `TheEndGatewayBlockEntity.teleportCooldown`,
     /// transient as in vanilla), by position, with the gateway's age when it was stored; a
-    /// gateway without a matching entry derives it from its age
+    /// gateway without a matching entry was just loaded and has no cooldown
     /// ([`crate::block_entity::gateway`]).
     pub gateway_cooldowns: std::collections::HashMap<BlockPos, (i64, i64)>,
     /// The beacons' transient beam state (V1: `BeaconBlockEntity`'s sections and scan position),
@@ -712,6 +712,27 @@ pub struct Environment {
     /// `gameplay/nether_portal_spawns_piglin`: a nether portal's random tick can spawn a
     /// zombified piglin (true in the nether and the end).
     pub nether_portal_spawns_piglin: bool,
+    /// Paper's `environment.nether-ceiling-void-damage-height` (disabled, `None`, by
+    /// default): refreshed from the server settings by the application.
+    pub nether_ceiling_void_damage_height: Option<i32>,
+    /// Spigot's `enable-zombie-pigmen-portal-spawns` (default true): nether portals
+    /// spawn zombified piglins on their random tick. Refreshed from the settings.
+    pub enable_zombie_pigmen_portal_spawns: bool,
+    /// Paper's `entities.behavior.nerf-pigmen-from-nether-portals` (default false):
+    /// portal-spawned piglins are unaware. Refreshed from the settings.
+    pub nerf_pigmen_from_nether_portals: bool,
+}
+
+impl Environment {
+    /// Whether `y` is at or above the nether ceiling height (Paper's ceiling branch of
+    /// `checkBelowWorld`, and its portal search and creation limits): only in the nether,
+    /// only when the setting is a height.
+    pub fn at_nether_ceiling_void(&self, y: f64) -> bool {
+        self.dimension == "minecraft:the_nether"
+            && self
+                .nether_ceiling_void_damage_height
+                .is_some_and(|height| y >= f64::from(height))
+    }
 }
 
 impl Default for Environment {
@@ -740,6 +761,9 @@ impl Default for Environment {
             piglins_zombify: true,
             creaking_active: false,
             nether_portal_spawns_piglin: false,
+            nether_ceiling_void_damage_height: None,
+            enable_zombie_pigmen_portal_spawns: true,
+            nerf_pigmen_from_nether_portals: false,
         }
     }
 }

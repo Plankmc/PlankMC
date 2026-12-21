@@ -93,6 +93,11 @@ pub trait LivingCtx {
     fn is_spectator(&self) -> bool {
         false
     }
+    /// Whether the living entity is sleeping (`LivingEntity.isSleeping`: a sleeping
+    /// position is set; it may not use a portal). False by default.
+    fn is_sleeping(&self) -> bool {
+        false
+    }
     /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
     /// food consume sounds are skipped for a silent entity.
     fn is_silent(&self) -> bool {
