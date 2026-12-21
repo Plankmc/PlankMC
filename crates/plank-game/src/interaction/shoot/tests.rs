@@ -1456,3 +1456,41 @@ fn item_use_boundary_vibrations() {
         ]
     );
 }
+
+/// Consuming the last item of a stack posts no finish: the stack object the stop
+/// vibrates on was emptied by the consumption (its components read as empty), in
+/// survival; a remainder (the milk bucket's bucket) does not change that.
+#[test]
+fn last_consumable_posts_no_finish() {
+    use crate::interaction::consume;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    for (name, consumed) in [
+        ("minecraft:bread", GameEvent::EAT),
+        ("minecraft:milk_bucket", GameEvent::DRINK),
+    ] {
+        let mut eater = Body::new(stack(name, 1));
+        eater.state.food.food_level = 10;
+        let held = eater.main.clone();
+        let started = eater.run(&mut world, |state, _ctx| {
+            consume::start_consuming(state, Hand::Main, &held, false)
+        });
+        assert_eq!(
+            started.0,
+            consume::ConsumeStart::Started(32),
+            "{name} starts its use"
+        );
+        for _ in 0..32 {
+            eater.use_tick(&mut world);
+        }
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::ITEM_INTERACT_START, consumed],
+            "{name}: the emptied stack posts no finish"
+        );
+        world.context().events.drain().for_each(drop);
+    }
+}

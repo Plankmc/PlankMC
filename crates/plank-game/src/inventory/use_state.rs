@@ -206,6 +206,19 @@ impl UseState {
         self.stop();
     }
 
+    /// Drops the most recently recorded finish vibration, if any: when a consumption
+    /// emptied the used stack, the stack the stop vibrates on reads as empty upstream
+    /// (no components), so its finish never posts.
+    pub fn cancel_pending_finish(&mut self) {
+        if let Some(pos) = self
+            .pending_vibrations
+            .iter()
+            .rposition(|event| *event == GameEvent::ITEM_INTERACT_FINISH)
+        {
+            self.pending_vibrations.remove(pos);
+        }
+    }
+
     /// The recorded boundary vibrations, cleared (for callers that post them themselves).
     pub fn take_pending_vibrations(&mut self) -> Vec<GameEvent> {
         std::mem::take(&mut self.pending_vibrations)
@@ -314,8 +327,16 @@ pub fn complete_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
         ctx.set_equipment(slot, result);
     }
     // `stopUsingItem` after `finishUsingItem`: the finish vibration follows the eat or
-    // drink event `finish_consuming` posted.
+    // drink event `finish_consuming` posted — unless the consumption emptied the stack
+    // (upstream the used stack is the same object the consumption shrank, and an empty
+    // stack's components read as none; a remainder in the hand does not revive it).
+    // Creative users are never shrunk, so theirs still vibrates.
+    let emptied =
+        !ctx.abilities().instabuild && held.count() == 1 && consume::consumable(&held).is_some();
     state.use_state.stop();
+    if emptied {
+        state.use_state.cancel_pending_finish();
+    }
     flush_use_vibrations_ctx(state, ctx);
 }
 
