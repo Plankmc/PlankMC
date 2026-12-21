@@ -189,6 +189,45 @@ impl WorldInfo {
         }
     }
 
+    /// The stored weather of `level`: [`Self::weather`] for the overworld, the level's own
+    /// otherwise, and the overworld's for a level the world does not list.
+    pub fn weather_of(&self, level: LevelId) -> WeatherSnapshot {
+        if level == LevelId::OVERWORLD {
+            self.weather
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(self.weather, |data| data.weather)
+        }
+    }
+
+    /// The stored world clocks of `level`: [`Self::clocks`] for the overworld, the level's
+    /// own otherwise, and the overworld's for a level the world does not list.
+    pub fn clocks_of(&self, level: LevelId) -> &[ClockSnapshot] {
+        if level == LevelId::OVERWORLD {
+            &self.clocks
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(&self.clocks, |data| &data.clocks)
+        }
+    }
+
+    /// The game time of `level`: [`Self::game_time`] for the overworld, the level's own
+    /// otherwise, and the overworld's for a level the world does not list.
+    pub fn game_time_of(&self, level: LevelId) -> i64 {
+        if level == LevelId::OVERWORLD {
+            self.game_time
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(self.game_time, |data| data.game_time)
+        }
+    }
+
     /// The saved maps of `level` (id and `data` compound, in id order): [`Self::maps`] for the
     /// overworld, the level's own otherwise.
     pub fn maps_of(&self, level: LevelId) -> &[(i32, plank_nbt::Compound)] {
@@ -333,6 +372,15 @@ pub struct LevelData {
     /// The level's saved maps (`maps/<id>` saved data): the map id and the document's `data`
     /// compound, in id order.
     pub maps: Vec<(i32, plank_nbt::Compound)>,
+    /// The level's stored weather (its own `weather` saved data, as Paper keeps one
+    /// `WeatherData` per level).
+    pub weather: WeatherSnapshot,
+    /// The level's stored world clocks (its own `world_clocks` saved data, as Paper keeps
+    /// one clock manager per level by default).
+    pub clocks: Vec<ClockSnapshot>,
+    /// The level's game time (its `paper/level_overrides` `game_time`: Paper ticks every
+    /// level's own counter).
+    pub game_time: i64,
     /// The level's own difficulty (Paper's per-level difficulty, from the level's
     /// `difficulty_settings` overrides; the overworld's when the level has none).
     pub difficulty: Difficulty,
@@ -598,9 +646,11 @@ impl FlatLayerSpec {
 ///
 /// A save of the overworld writes the world's documents (`level.dat`, the clocks, the game
 /// rules, the weather and the overworld's Paper data). A save of another level writes only
-/// that level's own Paper data (`paper/level_overrides`, with `game_time`, the difficulty
-/// and the spawn, and `paper/metadata` the first time): vanilla shares the clocks, the rules
-/// and the weather between levels, so those fields are ignored there.
+/// that level's own data (`paper/level_overrides`, with `game_time`, the difficulty and the
+/// spawn, `paper/metadata` the first time, its `weather` and its `world_clocks`): vanilla
+/// shares the clocks, the rules and the weather between levels, so the rules are ignored
+/// there, but Paper keeps the weather and the clocks per level, so `weather` and `clocks`
+/// are honoured for every level.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LevelSave {
     /// The level saved ([`LevelId::OVERWORLD`] for the world's documents).
@@ -797,6 +847,15 @@ mod tests {
                 ..BorderSettings::DEFAULT
             },
             maps: Vec::new(),
+            weather: WeatherSnapshot {
+                rain_time: 9,
+                ..WeatherSnapshot::default()
+            },
+            clocks: vec![ClockSnapshot {
+                total_ticks: 42,
+                ..ClockSnapshot::new("minecraft:overworld")
+            }],
+            game_time: 1234,
             difficulty: Difficulty::Hard,
             difficulty_locked: true,
         });
@@ -813,6 +872,16 @@ mod tests {
         assert_eq!(info.border_of(LevelId::OVERWORLD), BorderSettings::DEFAULT);
         assert_eq!(info.border_of(LevelId::END).warning_time, 15);
         assert_eq!(info.border_of(LevelId::NETHER).warning_time, 300);
+        assert_eq!(info.weather_of(LevelId::END).rain_time, 9);
+        assert_eq!(info.game_time_of(LevelId::END), 1234);
+        assert_eq!(info.game_time_of(LevelId::NETHER), info.game_time);
+        assert_eq!(info.clocks_of(LevelId::END)[0].total_ticks, 42);
+        assert_eq!(info.clocks_of(LevelId::NETHER), info.clocks.as_slice());
+        assert_eq!(
+            info.weather_of(LevelId::NETHER),
+            info.weather,
+            "an unlisted level keeps the overworld weather"
+        );
         info.dimensions.clear();
         assert_eq!(
             info.generator(),

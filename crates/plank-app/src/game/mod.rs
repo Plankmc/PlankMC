@@ -1854,11 +1854,15 @@ impl ServerState {
         // Before the game time advances, as vanilla sends it before the levels tick.
         self.sync_game_time();
         self.tick_world_state();
-        // Every level's world border advances, a moving one towards its target
-        // (vanilla `ServerLevel.tick`: `getWorldBorder().tick()`).
-        for level in self.level_ids() {
-            if let Some(world) = self.level_world_mut(level) {
-                world.chunks.world_border.tick();
+        // Every level's world border advances, a moving one towards its target, but only
+        // while the game runs normally (vanilla `ServerLevel.tick` calls
+        // `getWorldBorder().tick()` inside its `runsNormally` gate, so `/tick freeze`
+        // stops a moving border where it stands).
+        if self.tick_rate.runs_normally() {
+            for level in self.level_ids() {
+                if let Some(world) = self.level_world_mut(level) {
+                    world.chunks.world_border.tick();
+                }
             }
         }
         let millis =
@@ -2225,8 +2229,13 @@ impl ServerState {
                 last_map_id: overworld.then_some(last_map_id),
             });
         }
-        let level_state = &self.world.level_state;
+        // The shared values the levels save with are the worked level's; each level saves
+        // its own game time, clocks and weather.
+        self.sync_shared_level_state();
         for level in self.level_ids() {
+            let Some(level_state) = self.level_world(level).map(|world| &world.level_state) else {
+                continue;
+            };
             let mut save = if level == LevelId::OVERWORLD {
                 level_state.save_request(self.settings.game_mode)
             } else {

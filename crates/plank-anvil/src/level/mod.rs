@@ -3,8 +3,8 @@
 //! Plank uses Paper 26.x's layout (D11): `level.dat` at the root, and the overworld's
 //! `world_gen_settings`, `world_clocks`, `game_rules`, `weather`, `paper/metadata` and
 //! `paper/level_overrides` in `dimensions/minecraft/overworld/data/`. The nether and the end
-//! keep their own `paper/metadata` (their world UUID) and `paper/level_overrides` in their
-//! own `data/` folders, as Paper does for each of its worlds.
+//! keep their own `paper/metadata` (their world UUID), `paper/level_overrides`, `weather`
+//! and `world_clocks` in their own `data/` folders, as Paper does for each of its worlds.
 //!
 //! * **Reading** (`read_level`) loads `level.dat` with vanilla's `level.dat_old` fallback and
 //!   gate, then the overworld's saved data, preferring the per-dimension copies as Paper does
@@ -338,6 +338,95 @@ impl RaidsDocument {
     }
 }
 
+/// A level's `weather` document and where it lives: written once a save carried the weather
+/// (`None` inside: refused or unreadable, never written). Paper keeps one `WeatherData` per
+/// level in that level's data folder, so every level has its own document.
+#[derive(Debug, Clone, PartialEq)]
+struct WeatherDocument {
+    document: Option<Compound>,
+    path: PathBuf,
+    /// Whether a save has carried the weather this session.
+    saved: bool,
+}
+
+impl WeatherDocument {
+    /// Keeps the document read at `path` (`found`) and its weather values.
+    fn read(path: PathBuf, found: SavedDoc) -> (Self, plank_ports::WeatherSnapshot) {
+        let weather = saved_data::read_weather(found.data());
+        (
+            Self {
+                document: writable(found),
+                path,
+                saved: false,
+            },
+            weather,
+        )
+    }
+
+    /// Merges the save's weather, when it carries it.
+    fn apply_save(&mut self, save: &LevelSave) {
+        if let (Some(weather), Some(document)) = (&save.weather, &mut self.document) {
+            document.insert("DataVersion", gate::current_data_version());
+            saved_data::write_weather(document.compound_entry("data"), weather);
+            self.saved = true;
+        }
+    }
+
+    /// Writes the document once a save carried the weather.
+    fn write(&self) -> Result<(), NbtFileError> {
+        match &self.document {
+            Some(document) if self.saved => write_saved_data(&self.path, document),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A level's `world_clocks` document and where it lives: written once a save carried the
+/// level's clocks (`None` inside: refused or unreadable, never written). Paper keeps one
+/// clock manager per level in that level's data folder.
+#[derive(Debug, Clone, PartialEq)]
+struct ClocksDocument {
+    document: Option<Compound>,
+    path: PathBuf,
+    /// Whether a save has carried the clocks this session.
+    saved: bool,
+}
+
+impl ClocksDocument {
+    /// Keeps the document read at `path` (`found`) and its clock values.
+    fn read(path: PathBuf, found: SavedDoc) -> (Self, Vec<plank_ports::ClockSnapshot>) {
+        let clocks = saved_data::read_clocks(found.data());
+        (
+            Self {
+                document: writable(found),
+                path,
+                saved: false,
+            },
+            clocks,
+        )
+    }
+
+    /// Merges the save's clocks, when it carries them (an empty list carries none: a save
+    /// that does not own the clocks leaves the stored ones untouched).
+    fn apply_save(&mut self, save: &LevelSave) {
+        if !save.clocks.is_empty()
+            && let Some(document) = &mut self.document
+        {
+            document.insert("DataVersion", gate::current_data_version());
+            saved_data::write_clocks(document.compound_entry("data"), &save.clocks);
+            self.saved = true;
+        }
+    }
+
+    /// Writes the document once a save carried the clocks.
+    fn write(&self) -> Result<(), NbtFileError> {
+        match &self.document {
+            Some(document) if self.saved => write_saved_data(&self.path, document),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A level's `world_border` document and where it lives: written once a save carried the
 /// border (`None` inside: refused or unreadable, never written).
 #[derive(Debug, Clone, PartialEq)]
@@ -636,6 +725,10 @@ struct OtherLevelDocuments {
     end_fight: Option<EndFightDocument>,
     /// The level's `chunk_tickets` document (M12 Q3).
     chunk_tickets: TicketsDocument,
+    /// The level's `weather` document.
+    weather: WeatherDocument,
+    /// The level's `world_clocks` document.
+    world_clocks: ClocksDocument,
     /// The level's `world_border` document.
     border: BorderDocument,
     /// The level's `raids` document (M11e).
@@ -876,6 +969,7 @@ impl OtherLevelDocuments {
         paths: &WorldPaths,
         level: LevelId,
         fallback_difficulty: DifficultySettings,
+        fallback_game_time: i64,
     ) -> Result<(Self, LevelData), OpenError> {
         let scope = DataScope::Dimension(level);
         let metadata_path = saved_data::data_file(paths, scope, METADATA)?;
@@ -896,6 +990,14 @@ impl OtherLevelDocuments {
         let border = SavedDoc::read(&border_path, WORLD_BORDER);
         border.warn_if_ignored(&border_path);
         let (border, stored_border) = BorderDocument::read(border_path, border);
+        let weather_path = saved_data::data_file(paths, scope, WEATHER)?;
+        let weather_doc = SavedDoc::read(&weather_path, WEATHER);
+        weather_doc.warn_if_ignored(&weather_path);
+        let (weather, stored_weather) = WeatherDocument::read(weather_path, weather_doc);
+        let clocks_path = saved_data::data_file(paths, scope, WORLD_CLOCKS)?;
+        let clocks_doc = SavedDoc::read(&clocks_path, WORLD_CLOCKS);
+        clocks_doc.warn_if_ignored(&clocks_path);
+        let (world_clocks, stored_clocks) = ClocksDocument::read(clocks_path, clocks_doc);
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
         let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
         overrides.warn_if_ignored(&level_overrides_path);
@@ -904,6 +1006,12 @@ impl OtherLevelDocuments {
             .data()
             .and_then(DifficultySettings::read)
             .unwrap_or(fallback_difficulty);
+        // Paper's per-level game time: this level's overrides, else the overworld's
+        // (a level Paper created from the live level data starts at the root time).
+        let stored_game_time = overrides
+            .data()
+            .and_then(|data| data.long("game_time"))
+            .unwrap_or(fallback_game_time);
         let (end_fight, stored_fight) = if level == LevelId::END {
             let path = saved_data::data_file(paths, scope, ENDER_DRAGON_FIGHT)?;
             let found = SavedDoc::read(&path, ENDER_DRAGON_FIGHT);
@@ -930,6 +1038,8 @@ impl OtherLevelDocuments {
             saved: false,
             end_fight,
             chunk_tickets,
+            weather,
+            world_clocks,
             border,
             raids,
             maps,
@@ -945,6 +1055,9 @@ impl OtherLevelDocuments {
                 portal_tickets,
                 forced_chunks,
                 maps: stored_maps,
+                weather: stored_weather,
+                clocks: stored_clocks,
+                game_time: stored_game_time,
                 difficulty: settings.difficulty,
                 difficulty_locked: settings.locked,
             },
@@ -968,6 +1081,8 @@ impl OtherLevelDocuments {
     fn apply_save(&mut self, save: &LevelSave, level_data: &Compound) {
         self.saved = true;
         self.chunk_tickets.apply_save(save);
+        self.weather.apply_save(save);
+        self.world_clocks.apply_save(save);
         self.border.apply_save(save);
         self.raids.apply_save(save);
         if let (Some(state), Some(fight)) = (&save.end_fight, &mut self.end_fight)
@@ -1045,6 +1160,12 @@ impl OtherLevelDocuments {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.chunk_tickets.write() {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = self.weather.write() {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = self.world_clocks.write() {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.border.write() {
@@ -1158,9 +1279,16 @@ pub(crate) fn read_level(
     let mut levels = Vec::new();
     // The overworld's difficulty settings: a level without its own overrides keeps them.
     let fallback_difficulty = difficulty(overrides.data(), level_data);
+    // The overworld's game time likewise (its overrides', else `level.dat`'s `Time`).
+    let fallback_game_time = overrides
+        .data()
+        .and_then(|data| data.long("game_time"))
+        .or_else(|| level_data.long("Time"))
+        .unwrap_or(0);
     for &(level, _) in &dimensions {
         if level != LevelId::OVERWORLD {
-            let (documents, data) = OtherLevelDocuments::read(paths, level, fallback_difficulty)?;
+            let (documents, data) =
+                OtherLevelDocuments::read(paths, level, fallback_difficulty, fallback_game_time)?;
             others.push(documents);
             levels.push(data);
         }

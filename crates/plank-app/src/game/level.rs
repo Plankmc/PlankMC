@@ -168,6 +168,12 @@ pub(crate) enum MoveResult {
 }
 
 /// The level values the game loop owns while the server runs.
+///
+/// One `LevelState` per loaded level: game time, clocks, weather and difficulty are the
+/// level's own (Paper keeps a clock manager, a `WeatherData`, a game time counter and
+/// difficulty settings per level), while the seed, the spawn and the game rules stay the
+/// server's shared values (`SharedLevelData`, moved between the levels by
+/// `levels::enter_level` and the save).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LevelState {
     seed: i64,
@@ -181,6 +187,16 @@ pub(crate) struct LevelState {
     hardcore: bool,
 }
 
+/// The values every level of the server shares, taken from one level's state and applied
+/// to another's (`DerivedLevelData` in vanilla, the synced copy in Plank).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SharedLevelData {
+    seed: i64,
+    spawn: SpawnPoint,
+    rules: GameRules,
+    hardcore: bool,
+}
+
 impl LevelState {
     /// The state of an opened world.
     ///
@@ -188,43 +204,22 @@ impl LevelState {
     /// them, so a clock missing from the stored data starts at its defaults. Stored clocks
     /// the registry does not know follow, in stored order, so the level save hands them back
     /// unchanged. A duplicated stored id keeps its first occurrence.
+    #[cfg(test)]
     pub fn new(info: &WorldInfo) -> Self {
-        let mut clocks: Vec<ClockInstance> = Vec::new();
-        if let Some(registry) = synced_registry(CLOCK_REGISTRY) {
-            for network_id in (0..registry.len()).filter_map(|i| u32::try_from(i).ok()) {
-                let Some(id) = registry.entry(network_id) else {
-                    continue;
-                };
-                let instance = info.clocks.iter().find(|c| c.id == id).map_or_else(
-                    || ClockInstance::from_snapshot(&ClockSnapshot::new(id), Some(network_id)),
-                    |stored| ClockInstance::from_snapshot(stored, Some(network_id)),
-                );
-                clocks.push(instance);
-            }
-        }
-        for stored in &info.clocks {
-            if !clocks.iter().any(|c| c.id == stored.id) {
-                clocks.push(ClockInstance::from_snapshot(stored, None));
-            }
-        }
-        Self {
-            seed: info.seed,
-            spawn: info.spawn,
-            game_time: info.game_time,
-            clocks,
-            rules: GameRules::from_stored(&info.game_rules),
-            weather: Weather::new(info.weather),
-            difficulty: info.difficulty,
-            difficulty_locked: info.difficulty_locked,
-            hardcore: info.hardcore,
-        }
+        Self::with_values(info, info.game_time, &info.clocks, info.weather)
     }
 
-    /// The state of `level` as opened: the overworld's values, except the difficulty,
-    /// which Paper keeps per level (`level_overrides`): a level other than the overworld
-    /// starts at its own stored difficulty settings.
+    /// The state of `level` in `info`: the shared values from the overworld's, the game
+    /// time, clocks and weather from the level's own stored values (`game_time_of`,
+    /// `clocks_of`, `weather_of`), and the level's own difficulty settings (Paper's
+    /// per-level state).
     pub fn for_level(info: &WorldInfo, level: LevelId) -> Self {
-        let mut state = Self::new(info);
+        let mut state = Self::with_values(
+            info,
+            info.game_time_of(level),
+            info.clocks_of(level),
+            info.weather_of(level),
+        );
         if level != LevelId::OVERWORLD
             && let Some(data) = info.levels.iter().find(|data| data.level == level)
         {
@@ -234,17 +229,80 @@ impl LevelState {
         state
     }
 
+    /// Builds the state from the shared values of `info` and one level's game time, clocks
+    /// and weather.
+    fn with_values(
+        info: &WorldInfo,
+        game_time: i64,
+        stored_clocks: &[ClockSnapshot],
+        weather: plank_ports::WeatherSnapshot,
+    ) -> Self {
+        let mut clocks: Vec<ClockInstance> = Vec::new();
+        if let Some(registry) = synced_registry(CLOCK_REGISTRY) {
+            for network_id in (0..registry.len()).filter_map(|i| u32::try_from(i).ok()) {
+                let Some(id) = registry.entry(network_id) else {
+                    continue;
+                };
+                let instance = stored_clocks.iter().find(|c| c.id == id).map_or_else(
+                    || ClockInstance::from_snapshot(&ClockSnapshot::new(id), Some(network_id)),
+                    |stored| ClockInstance::from_snapshot(stored, Some(network_id)),
+                );
+                clocks.push(instance);
+            }
+        }
+        for stored in stored_clocks {
+            if !clocks.iter().any(|c| c.id == stored.id) {
+                clocks.push(ClockInstance::from_snapshot(stored, None));
+            }
+        }
+        Self {
+            seed: info.seed,
+            spawn: info.spawn,
+            game_time,
+            clocks,
+            rules: GameRules::from_stored(&info.game_rules),
+            weather: Weather::new(weather),
+            difficulty: info.difficulty,
+            difficulty_locked: info.difficulty_locked,
+            hardcore: info.hardcore,
+        }
+    }
+
+    /// The shared values of this level (`SharedLevelData`).
+    pub(crate) fn shared(&self) -> SharedLevelData {
+        SharedLevelData {
+            seed: self.seed,
+            spawn: self.spawn,
+            rules: self.rules.clone(),
+            hardcore: self.hardcore,
+        }
+    }
+
+    /// Takes the shared values of another level, keeping this level's game time, clocks,
+    /// weather and difficulty.
+    pub(crate) fn apply_shared(&mut self, shared: &SharedLevelData) {
+        self.seed = shared.seed;
+        self.spawn = shared.spawn;
+        self.rules.clone_from(&shared.rules);
+        self.hardcore = shared.hardcore;
+    }
+
     /// One game tick while the game runs normally (the caller skips it while `/tick` freezes
     /// the game): the clocks while `advance_time` is on (`ServerClockManager.tick`), the
-    /// weather (`ServerLevel.advanceWeatherCycle`), then the game time
-    /// (`ServerLevel.tickTime`). Returns the weather events to send to every player.
-    pub fn tick(&mut self) -> Vec<GameEvent> {
+    /// weather (`ServerLevel.advanceWeatherCycle`, only in a dimension that can have
+    /// weather: `can_have_weather`), then the game time (`ServerLevel.tickTime`). Returns
+    /// the weather events to send to this level's players.
+    pub fn tick(&mut self, can_have_weather: bool) -> Vec<GameEvent> {
         if self.advance_time() {
             for clock in &mut self.clocks {
                 clock.tick();
             }
         }
-        let events = self.weather.tick(self.rules.get_bool("advance_weather"));
+        let events = if can_have_weather {
+            self.weather.tick(self.rules.get_bool("advance_weather"))
+        } else {
+            Vec::new()
+        };
         self.game_time = self.game_time.wrapping_add(1);
         events
     }
@@ -303,10 +361,10 @@ impl LevelState {
         }
     }
 
-    /// The values a level other than the overworld saves (M12): vanilla's `DerivedLevelData`
-    /// shares the overworld's, so only what Paper keeps per level goes to storage (the game
-    /// time and the difficulty settings in the level's `level_overrides`); everything else
-    /// stays as stored.
+    /// The values a level other than the overworld saves (M12): only what Paper keeps per
+    /// level goes to storage (the game time and the difficulty settings in the level's
+    /// `level_overrides`, its weather in its own `weather` document and its clocks in its
+    /// own `world_clocks` document); everything else stays as stored.
     pub fn derived_save_request(&self, level: LevelId, default_mode: GameMode) -> LevelSave {
         LevelSave {
             portal_tickets: None,
@@ -319,10 +377,10 @@ impl LevelState {
             poi_ticket_repair_done: None,
             level,
             game_time: self.game_time,
-            clocks: Vec::new(),
+            clocks: self.clocks.iter().map(ClockInstance::snapshot).collect(),
             default_game_mode: default_mode,
             game_rules: None,
-            weather: None,
+            weather: Some(self.weather.snapshot()),
             difficulty: Some(DifficultySetting {
                 difficulty: self.difficulty,
                 locked: self.difficulty_locked,
@@ -422,13 +480,6 @@ impl LevelState {
     }
 
     /// `MinecraftServer.setDifficultyLocked`; returns the packet to send to every player.
-    /// Sets the difficulty values without a packet (the level hand-over in `levels` keeps
-    /// each level's own difficulty in the shared level state).
-    pub fn set_difficulty_values(&mut self, difficulty: Difficulty, locked: bool) {
-        self.difficulty = difficulty;
-        self.difficulty_locked = locked;
-    }
-
     pub fn set_difficulty_locked(&mut self, locked: bool) -> ChangeDifficulty {
         self.difficulty_locked = locked;
         self.difficulty_packet()
@@ -664,7 +715,7 @@ mod tests {
         let mut state = LevelState::new(&world);
         let moon = find(&state, "example:moon");
         assert_eq!(moon.network_id, None);
-        state.tick();
+        state.tick(true);
         assert_eq!(find(&state, "example:moon").total_ticks, 44);
         let packet = state.set_time_packet();
         assert_eq!(packet.clocks.len(), 2);
@@ -684,7 +735,7 @@ mod tests {
         let world = info(vec![clock("minecraft:overworld", 0, 0.0, 0.3, false)], true);
         let mut state = LevelState::new(&world);
         for _ in 0..1000 {
-            state.tick();
+            state.tick(true);
         }
         let overworld = find(&state, "minecraft:overworld");
         assert_eq!(overworld.total_ticks, 300);
@@ -703,7 +754,7 @@ mod tests {
         );
         let mut state = LevelState::new(&world);
         for _ in 0..333 {
-            state.tick();
+            state.tick(true);
         }
         let overworld = find(&state, "minecraft:overworld");
         assert_eq!(overworld.total_ticks, 576);
@@ -715,7 +766,7 @@ mod tests {
         let world = info(vec![clock("minecraft:overworld", 50, 0.0, 1.0, true)], true);
         let mut state = LevelState::new(&world);
         for _ in 0..20 {
-            state.tick();
+            state.tick(true);
         }
         assert_eq!(find(&state, "minecraft:overworld").total_ticks, 50);
         assert_eq!(find(&state, "minecraft:the_end").total_ticks, 20);
@@ -730,7 +781,7 @@ mod tests {
         );
         let mut state = LevelState::new(&world);
         for _ in 0..20 {
-            state.tick();
+            state.tick(true);
         }
         let overworld = find(&state, "minecraft:overworld");
         assert_eq!(overworld.total_ticks, 50);
@@ -789,7 +840,7 @@ mod tests {
             true,
         );
         let mut state = LevelState::new(&world);
-        state.tick();
+        state.tick(true);
         let save = state.save_request(GameMode::Creative);
         assert_eq!(save.game_time, 101);
         assert_eq!(save.spawn, Some(world.spawn));
@@ -835,6 +886,45 @@ mod tests {
         assert_eq!(clocks[0][0].as_deref(), Some("minecraft:overworld"));
         assert_eq!(clocks[0][2].as_deref(), Some("minecraft:the_end"));
         assert_eq!(clocks[0][3], None);
+    }
+
+    #[test]
+    fn a_level_takes_its_own_weather_and_a_dry_dimension_does_not_advance_it() {
+        use plank_ports::{LevelData, WeatherSnapshot};
+        let mut world = info(vec![], true);
+        world.levels.push(LevelData {
+            level: LevelId::NETHER,
+            world_uuid: uuid::Uuid::from_u128(7),
+            end_fight: None,
+            portal_tickets: Vec::new(),
+            forced_chunks: Vec::new(),
+            raids: None,
+            border: plank_ports::BorderSettings::DEFAULT,
+            maps: Vec::new(),
+            weather: WeatherSnapshot {
+                rain_time: 500,
+                raining: true,
+                ..WeatherSnapshot::default()
+            },
+            clocks: Vec::new(),
+            game_time: 777,
+            difficulty: world.difficulty,
+            difficulty_locked: world.difficulty_locked,
+        });
+        let mut state = LevelState::for_level(&world, LevelId::NETHER);
+        assert!(state.weather().is_raining());
+        assert_eq!(state.weather().snapshot().rain_time, 500);
+        // No weather in this dimension: the timers and levels stand still, while the
+        // clocks and the game time go on (`advanceWeatherCycle` is gated on the dimension).
+        assert!(state.tick(false).is_empty());
+        assert_eq!(state.weather().snapshot().rain_time, 500);
+        assert_eq!(state.game_time(), 778, "its stored 777 plus this tick");
+        assert_eq!(find(&state, "minecraft:overworld").total_ticks, 1);
+        // Taking the shared values of another level keeps this level's weather.
+        let overworld = LevelState::new(&info(vec![], true));
+        assert!(!overworld.weather().is_raining());
+        state.apply_shared(&overworld.shared());
+        assert!(state.weather().is_raining());
     }
 
     #[test]
