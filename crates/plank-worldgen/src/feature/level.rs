@@ -125,9 +125,114 @@ impl Trace {
     }
 }
 
+/// The 5×5 proto chunks around a chunk being decorated, in fixed array storage.
+///
+/// A decoration reads and writes the 5×5 around its chunk (and writes only the 3×3), so
+/// the slot of a chunk is arithmetic from its offset to the centre instead of a hash
+/// lookup. A position outside the 5×5, and an empty slot, answer exactly as a map holding
+/// only these chunks answers: no chunk. Iterating the window yields its slots row by row
+/// (north to south, west to east), never in hash order.
+pub struct ChunkWindow {
+    center: ChunkPos,
+    slots: [Option<ProtoChunk>; 25],
+}
+
+impl ChunkWindow {
+    /// An empty window centred on `center`.
+    pub fn new(center: ChunkPos) -> Self {
+        Self {
+            center,
+            slots: std::array::from_fn(|_| None),
+        }
+    }
+
+    /// The chunk the window is centred on.
+    pub const fn center(&self) -> ChunkPos {
+        self.center
+    }
+
+    /// The slot of `pos` (row `z`, then column `x`), outside the 5×5 `None`.
+    fn index(&self, pos: ChunkPos) -> Option<usize> {
+        let dx = pos.x.checked_sub(self.center.x)?;
+        let dz = pos.z.checked_sub(self.center.z)?;
+        if !(-2..=2).contains(&dx) || !(-2..=2).contains(&dz) {
+            return None;
+        }
+        let dx = usize::try_from(dx + 2).unwrap_or(0);
+        let dz = usize::try_from(dz + 2).unwrap_or(0);
+        Some(dz * 5 + dx)
+    }
+
+    /// Puts `proto` in the slot of its chunk (`proto.chunk.pos()` need not match `pos`
+    /// for the callers that hand proto chunks out by position); whether the position is
+    /// in the window. A position outside the window drops the proto chunk.
+    pub fn insert(&mut self, pos: ChunkPos, proto: ProtoChunk) -> bool {
+        let Some(index) = self.index(pos) else {
+            return false;
+        };
+        self.slots[index] = Some(proto);
+        true
+    }
+
+    /// The proto chunk at `pos`, if it is in the window and its slot is filled.
+    pub fn get(&self, pos: ChunkPos) -> Option<&ProtoChunk> {
+        self.index(pos).and_then(|index| self.slots[index].as_ref())
+    }
+
+    /// The proto chunk at `pos`, mutably, as [`ChunkWindow::get`].
+    pub fn get_mut(&mut self, pos: ChunkPos) -> Option<&mut ProtoChunk> {
+        self.index(pos).and_then(|index| self.slots[index].as_mut())
+    }
+}
+
+impl IntoIterator for ChunkWindow {
+    type Item = (ChunkPos, ProtoChunk);
+    type IntoIter = ChunkWindowIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        ChunkWindowIter {
+            center: self.center,
+            slots: self.slots.into_iter(),
+            index: 0,
+        }
+    }
+}
+
+/// Rows of a [`ChunkWindow`] taken apart: `(pos, proto)` per filled slot, row by row.
+pub struct ChunkWindowIter {
+    center: ChunkPos,
+    slots: std::array::IntoIter<Option<ProtoChunk>, 25>,
+    index: usize,
+}
+
+impl Iterator for ChunkWindowIter {
+    type Item = (ChunkPos, ProtoChunk);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for slot in self.slots.by_ref() {
+            let at = self.index;
+            self.index += 1;
+            if let Some(proto) = slot {
+                let dx = i32::try_from(at % 5).unwrap_or(0) - 2;
+                let dz = i32::try_from(at / 5).unwrap_or(0) - 2;
+                return Some((ChunkPos::new(self.center.x + dx, self.center.z + dz), proto));
+            }
+        }
+        None
+    }
+}
+
+/// Where a [`FeatureLevel`] finds its proto chunks: the map it was handed, or the fixed
+/// 5×5 window of the chunk being decorated. Both answer a position outside their chunks
+/// with no chunk, exactly as the map did.
+enum ChunkStorage<'a> {
+    Map(&'a mut FxHashMap<ChunkPos, ProtoChunk>),
+    Window(&'a mut ChunkWindow),
+}
+
 /// The level features see (vanilla `WorldGenRegion` during the features step).
 pub struct FeatureLevel<'a> {
-    chunks: &'a mut FxHashMap<ChunkPos, ProtoChunk>,
+    chunks: ChunkStorage<'a>,
     center: ChunkPos,
     seed: i64,
     zoom_seed: i64,
@@ -227,6 +332,53 @@ impl<'a> FeatureLevel<'a> {
                 i32::try_from(proto.chunk.height()).unwrap_or(384),
             )
         });
+        Self::assemble(
+            ChunkStorage::Map(chunks),
+            center,
+            seed,
+            sea_level,
+            biome_fallback,
+            min_y,
+            height,
+        )
+    }
+
+    /// A level centred on `center` over the fixed 5×5 `window` around it (the window's
+    /// centre is `center`): every read or write finds its proto chunk by offset, and a
+    /// chunk outside the window answers exactly as a map without it did.
+    pub fn in_window(
+        window: &'a mut ChunkWindow,
+        center: ChunkPos,
+        seed: i64,
+        sea_level: i32,
+        biome_fallback: &'a dyn Fn(i32, i32, i32) -> u32,
+    ) -> Self {
+        let (min_y, height) = window.get(center).map_or((-64, 384), |proto| {
+            (
+                proto.chunk.min_y(),
+                i32::try_from(proto.chunk.height()).unwrap_or(384),
+            )
+        });
+        Self::assemble(
+            ChunkStorage::Window(window),
+            center,
+            seed,
+            sea_level,
+            biome_fallback,
+            min_y,
+            height,
+        )
+    }
+
+    fn assemble(
+        chunks: ChunkStorage<'a>,
+        center: ChunkPos,
+        seed: i64,
+        sea_level: i32,
+        biome_fallback: &'a dyn Fn(i32, i32, i32) -> u32,
+        min_y: i32,
+        height: i32,
+    ) -> Self {
         Self {
             chunks,
             center,
@@ -492,7 +644,24 @@ impl<'a> FeatureLevel<'a> {
     }
 
     fn proto(&self, pos: ChunkPos) -> Option<&ProtoChunk> {
-        self.chunks.get(&pos)
+        match &self.chunks {
+            ChunkStorage::Map(chunks) => chunks.get(&pos),
+            ChunkStorage::Window(window) => window.get(pos),
+        }
+    }
+
+    fn proto_mut(&mut self, pos: ChunkPos) -> Option<&mut ProtoChunk> {
+        match &mut self.chunks {
+            ChunkStorage::Map(chunks) => chunks.get_mut(&pos),
+            ChunkStorage::Window(window) => window.get_mut(pos),
+        }
+    }
+
+    fn has_chunk(&self, pos: ChunkPos) -> bool {
+        match &self.chunks {
+            ChunkStorage::Map(chunks) => chunks.contains_key(&pos),
+            ChunkStorage::Window(window) => window.get(pos).is_some(),
+        }
     }
 
     /// The block state at `pos` (`getBlockState`).
@@ -532,7 +701,8 @@ impl<'a> FeatureLevel<'a> {
             return false;
         }
         let outside = self.is_outside_build_height(pos.y);
-        if let Some(proto) = self.chunks.get_mut(&pos.chunk())
+        let live = self.live;
+        let post_process = if let Some(proto) = self.proto_mut(pos.chunk())
             && !outside
         {
             let chunk = &mut proto.chunk;
@@ -546,7 +716,7 @@ impl<'a> FeatureLevel<'a> {
                 .get(usize::try_from((pos.y - chunk.min_y()) >> 4).unwrap_or(0))
                 .is_some_and(|section| section.is_empty());
             let skip = section_empty && is_plain_air(state);
-            if !skip && self.live {
+            if !skip && live {
                 chunk.set_block(x, pos.y, z, state);
             } else if !skip {
                 chunk.set_block(x, pos.y, z, state);
@@ -573,11 +743,16 @@ impl<'a> FeatureLevel<'a> {
                         .remove(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z));
                 }
             }
-            if flags & UPDATE_KNOWN_SHAPE == 0
-                && let Some(target) = post_process_pos(state, pos)
-            {
-                self.mark_post_processing(target);
+            if flags & UPDATE_KNOWN_SHAPE == 0 {
+                post_process_pos(state, pos)
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some(target) = post_process {
+            self.mark_post_processing(target);
         }
         if let Some(trace) = self.trace.as_deref_mut() {
             trace.record(pos, state);
@@ -594,7 +769,7 @@ impl<'a> FeatureLevel<'a> {
         if self.is_outside_build_height(pos.y) {
             return;
         }
-        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+        if let Some(proto) = self.proto_mut(pos.chunk()) {
             let chunk = &mut proto.chunk;
             let index = usize::try_from((pos.y - chunk.min_y()) >> 4).unwrap_or(0);
             let local_y = usize::try_from(pos.y & 15).unwrap_or(0);
@@ -614,7 +789,7 @@ impl<'a> FeatureLevel<'a> {
         if self.is_outside_build_height(pos.y) {
             return;
         }
-        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+        if let Some(proto) = self.proto_mut(pos.chunk()) {
             proto.chunk.mark_post_processing(
                 usize::try_from(pos.x & 15).unwrap_or(0),
                 pos.y,
@@ -708,8 +883,7 @@ impl<'a> FeatureLevel<'a> {
 
     /// The block entity at `pos`, mutable.
     pub fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
-        self.chunks
-            .get_mut(&pos.chunk())?
+        self.proto_mut(pos.chunk())?
             .chunk
             .block_entities_mut()
             .get_mut(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
@@ -753,7 +927,7 @@ impl<'a> FeatureLevel<'a> {
     /// Schedules a block tick (`scheduleTick(pos, block, delay)`).
     pub fn schedule_block_tick(&mut self, pos: BlockPos, block: u32, delay: i32) {
         let delay = self.saved_delay(delay);
-        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+        if let Some(proto) = self.proto_mut(pos.chunk()) {
             push_tick(&mut proto.block_ticks, pos, block, delay);
         }
     }
@@ -761,7 +935,7 @@ impl<'a> FeatureLevel<'a> {
     /// Schedules a fluid tick (`scheduleTick(pos, fluid, delay)`).
     pub fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: u32, delay: i32) {
         let delay = self.saved_delay(delay);
-        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+        if let Some(proto) = self.proto_mut(pos.chunk()) {
             push_tick(&mut proto.fluid_ticks, pos, fluid, delay);
         }
     }
@@ -770,7 +944,7 @@ impl<'a> FeatureLevel<'a> {
     /// (`Pos` floored), like `WorldGenRegion` does through `ProtoChunk.addEntity`. An entity
     /// without a usable `Pos`, or outside the generated neighbourhood, is dropped.
     pub fn add_entity(&mut self, entity: plank_nbt::Compound) {
-        if let Some(proto) = entity_chunk(&entity).and_then(|chunk| self.chunks.get_mut(&chunk)) {
+        if let Some(proto) = entity_chunk(&entity).and_then(|chunk| self.proto_mut(chunk)) {
             proto.entities.push(entity);
         }
     }
@@ -1017,7 +1191,7 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn is_loaded(&self, pos: BlockPos) -> bool {
-        self.chunks.contains_key(&pos.chunk())
+        self.has_chunk(pos.chunk())
     }
 
     fn state(&self, pos: BlockPos) -> u16 {
@@ -1037,8 +1211,7 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
-        self.chunks
-            .get(&pos.chunk())?
+        self.proto(pos.chunk())?
             .chunk
             .block_entities()
             .get(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
@@ -1053,8 +1226,7 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
-        self.chunks
-            .get_mut(&pos.chunk())?
+        self.proto_mut(pos.chunk())?
             .chunk
             .block_entities_mut()
             .insert(
@@ -1064,8 +1236,7 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
-        self.chunks
-            .get_mut(&pos.chunk())?
+        self.proto_mut(pos.chunk())?
             .chunk
             .block_entities_mut()
             .remove(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
@@ -1082,7 +1253,7 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn ticks_mut(&mut self, pos: BlockPos) -> Option<&mut plank_world::ScheduledTicks> {
-        if !self.chunks.contains_key(&pos.chunk()) {
+        if !self.has_chunk(pos.chunk()) {
             return None;
         }
         self.captured_ticks.as_mut()
@@ -1105,7 +1276,7 @@ impl BlockWorld for FeatureLevel<'_> {
     }
 
     fn chunk_at(&self, pos: ChunkPos) -> Option<&Chunk> {
-        self.chunks.get(&pos).map(|proto| &proto.chunk)
+        self.proto(pos).map(|proto| &proto.chunk)
     }
 
     fn is_block_ticking(&self, _pos: ChunkPos) -> bool {

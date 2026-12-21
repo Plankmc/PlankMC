@@ -47,7 +47,7 @@ use crate::density::{
     ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator,
 };
 use crate::feature::decorate::{Decorator, StructurePlacer};
-use crate::feature::level::{FeatureLevel, ProtoChunk, Trace, mix};
+use crate::feature::level::{ChunkWindow, FeatureLevel, ProtoChunk, Trace, mix};
 use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::material::SurfaceGenerator;
@@ -269,7 +269,7 @@ struct DecorationState {
 struct Steps<'a> {
     dimension: &'static DimensionType,
     terrain: &'a dyn Fn(ChunkPos) -> Chunk,
-    decorate: &'a dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
+    decorate: &'a dyn Fn(&mut ChunkWindow, ChunkPos),
     finish: &'a dyn Fn(&mut Chunk),
 }
 
@@ -385,7 +385,7 @@ impl Decorations {
         pos: ChunkPos,
         dimension: &'static DimensionType,
         terrain: &dyn Fn(ChunkPos) -> Chunk,
-        decorate: &dyn Fn(&mut FxHashMap<ChunkPos, ProtoChunk>, ChunkPos),
+        decorate: &dyn Fn(&mut ChunkWindow, ChunkPos),
         finish: &dyn Fn(&mut Chunk),
     ) -> ProtoChunk {
         let steps = Steps {
@@ -448,7 +448,9 @@ impl Decorations {
                     continue;
                 }
                 // The decoration sees the 5×5 around it as it stands now, like the oracle.
-                let mut window = FxHashMap::default();
+                // Fixed array storage: the slot is the offset from `target`, so no hash
+                // map is built or probed for the window itself.
+                let mut window = ChunkWindow::new(target);
                 for wz in -2..=2 {
                     for wx in -2..=2 {
                         let at = ChunkPos::new(target.x + wx, target.z + wz);
@@ -476,12 +478,14 @@ impl Decorations {
                 }
                 drop(guard);
                 (steps.decorate)(&mut window, target);
-                if let Some(proto) = window.get_mut(&target) {
+                if let Some(proto) = window.get_mut(target) {
                     proto.decorated = true;
                 }
                 guard = relock();
                 let state = &mut *guard;
                 state.decorated.insert(target);
+                // Slot by slot back into the shared protos, keyed by position: the
+                // row-by-row order only sets the map's buckets, never its contents.
                 for (at, proto) in window {
                     if !state.handed_out.contains(&at) {
                         state.protos.insert(at, proto);
@@ -1224,7 +1228,7 @@ impl NoiseChunkGenerator {
                     .unwrap_or_else(|| self.terrain_chunk(at, dimension))
             },
             &|window, target| {
-                let mut level = FeatureLevel::new(
+                let mut level = FeatureLevel::in_window(
                     window,
                     target,
                     self.seed,
@@ -3125,5 +3129,201 @@ mod m11b_tests {
             generator.locate_biome(std::slice::from_ref(&biome), pos, 0, 32, 64),
             Some((pos, biome))
         );
+    }
+}
+
+#[cfg(test)]
+mod decoration_window_tests {
+    use plank_data::{GameVersion, game_data};
+
+    use super::*;
+
+    /// Decorates `target` in `map` with `generator` (the map path).
+    fn decorate_in_map(
+        generator: &NoiseChunkGenerator,
+        map: &mut FxHashMap<ChunkPos, ProtoChunk>,
+        target: ChunkPos,
+        seed: i64,
+        dimension: &'static DimensionType,
+    ) {
+        let fallback = |x: i32, y: i32, z: i32| generator.noise_biome(x, y, z);
+        let mut level =
+            FeatureLevel::new(map, target, seed, generator.settings.sea_level(), &fallback)
+                .in_dimension(dimension.name)
+                .with_facts(generator.facts.get());
+        let mut placer = generator.structure_placer(target);
+        generator.decorator.decorate_with_structures(
+            &mut level,
+            target,
+            generator.heights(),
+            "",
+            None,
+            placer
+                .as_mut()
+                .map(|placer| placer as &mut dyn StructurePlacer),
+        );
+    }
+
+    /// Decorates `target` in `window` with `generator` (the window path).
+    fn decorate_in_window(
+        generator: &NoiseChunkGenerator,
+        window: &mut ChunkWindow,
+        target: ChunkPos,
+        seed: i64,
+        dimension: &'static DimensionType,
+    ) {
+        let fallback = |x: i32, y: i32, z: i32| generator.noise_biome(x, y, z);
+        let mut level = FeatureLevel::in_window(
+            window,
+            target,
+            seed,
+            generator.settings.sea_level(),
+            &fallback,
+        )
+        .in_dimension(dimension.name)
+        .with_facts(generator.facts.get());
+        let mut placer = generator.structure_placer(target);
+        generator.decorator.decorate_with_structures(
+            &mut level,
+            target,
+            generator.heights(),
+            "",
+            None,
+            placer
+                .as_mut()
+                .map(|placer| placer as &mut dyn StructurePlacer),
+        );
+    }
+
+    /// Decorates the real terrain chunk at `target` once through a map of its 5×5 and
+    /// once through the fixed window over the same 5×5, each on a fresh generator of the
+    /// same seed and spec (structure starts are placed statefully, so the two runs must
+    /// not share a start cache), and compares every proto chunk of the 5×5: the chunk
+    /// itself (sections, biomes, heightmaps, block entities, post-processing), the
+    /// scheduled ticks and the spawned entities. The centre chunk additionally compares
+    /// its per-block hash, every heightmap hash and its block entity lines.
+    fn map_and_window_agree(
+        seed: i64,
+        spec: GeneratorSpec,
+        dimension: &'static DimensionType,
+        target: ChunkPos,
+    ) {
+        let map_generator = NoiseChunkGenerator::new(seed, spec.clone())
+            .expect("generator")
+            .with_structures(true);
+        let window_generator = NoiseChunkGenerator::new(seed, spec)
+            .expect("generator")
+            .with_structures(true);
+        let mut map: FxHashMap<ChunkPos, ProtoChunk> = FxHashMap::default();
+        let mut window = ChunkWindow::new(target);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let at = ChunkPos::new(target.x + dx, target.z + dz);
+                let terrain = map_generator.terrain_chunk(at, dimension);
+                map.insert(at, ProtoChunk::new(terrain.clone()));
+                assert!(
+                    window.insert(at, ProtoChunk::new(terrain)),
+                    "{at:?} in window"
+                );
+            }
+        }
+        decorate_in_map(&map_generator, &mut map, target, seed, dimension);
+        decorate_in_window(&window_generator, &mut window, target, seed, dimension);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let at = ChunkPos::new(target.x + dx, target.z + dz);
+                let from_map = map.get(&at).expect("map holds the 5x5");
+                let from_window = window.get(at).expect("window holds the 5x5");
+                let label = format!("seed {seed} target {target:?} chunk {at:?}");
+                assert_eq!(from_map.chunk, from_window.chunk, "{label}: chunk");
+                assert_eq!(
+                    from_map.decorated, from_window.decorated,
+                    "{label}: decorated"
+                );
+                assert_eq!(
+                    from_map.block_ticks, from_window.block_ticks,
+                    "{label}: block ticks"
+                );
+                assert_eq!(
+                    from_map.fluid_ticks, from_window.fluid_ticks,
+                    "{label}: fluid ticks"
+                );
+                assert_eq!(from_map.entities, from_window.entities, "{label}: entities");
+            }
+        }
+        let centre_map = map.get(&target).expect("centre in map");
+        let centre_window = window.get(target).expect("centre in window");
+        assert_eq!(
+            chunk_block_hash(&centre_map.chunk),
+            chunk_block_hash(&centre_window.chunk),
+            "seed {seed} target {target:?}: centre blocks"
+        );
+        for kind in HeightmapKind::ALL {
+            assert_eq!(
+                heightmap_hash(&centre_map.chunk, kind),
+                heightmap_hash(&centre_window.chunk, kind),
+                "seed {seed} target {target:?}: centre heightmap {kind:?}"
+            );
+        }
+        assert_eq!(
+            block_entity_lines(&centre_map.chunk),
+            block_entity_lines(&centre_window.chunk),
+            "seed {seed} target {target:?}: centre block entities"
+        );
+    }
+
+    /// The map path and the window path decorate real generated chunks identically:
+    /// both game versions, overworld and nether, seeds 0 and 1234567, plain positions,
+    /// negative coordinates and a located structure start chunk of each dimension.
+    #[test]
+    fn the_window_and_the_map_decorate_real_chunks_identically() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimensions = [
+            (
+                "overworld",
+                GeneratorSpec::overworld().expect("spec"),
+                plank_data::dimension::dimension_type("minecraft:overworld").expect("dimension"),
+                "minecraft:village_plains",
+            ),
+            (
+                "nether",
+                GeneratorSpec::nether().expect("spec"),
+                plank_data::dimension::dimension_type("minecraft:the_nether").expect("dimension"),
+                "minecraft:fortress",
+            ),
+        ];
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                for (_name, spec, dimension, structure) in &dimensions {
+                    for seed in [0, 1_234_567] {
+                        let locator = NoiseChunkGenerator::new(seed, spec.clone())
+                            .expect("generator")
+                            .with_structures(true);
+                        let located = locator
+                            .locate_structure(
+                                &[Identifier::parse(structure).expect("structure id")],
+                                BlockPos::new(0, 64, 0),
+                                2048,
+                            )
+                            .unwrap_or_else(|| {
+                                panic!("a {structure} start within 2048 blocks of the origin")
+                            })
+                            .0
+                            .chunk();
+                        let mut positions = vec![
+                            ChunkPos::new(0, 0),
+                            ChunkPos::new(-4, 3),
+                            ChunkPos::new(6, -5),
+                        ];
+                        if !positions.contains(&located) {
+                            positions.push(located);
+                        }
+                        for target in positions {
+                            map_and_window_agree(seed, spec.clone(), dimension, target);
+                        }
+                    }
+                }
+            });
+        }
     }
 }
