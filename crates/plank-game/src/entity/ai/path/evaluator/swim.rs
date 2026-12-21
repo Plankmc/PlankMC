@@ -863,12 +863,14 @@ mod tests {
     /// Golden: every block state's `B` line on PE's five probes (`Bo:` keys).
     #[test]
     fn golden_pathtype_states() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         testkit::pathtype_states();
     }
 
     /// Golden: the hazard `C` lines on PE's five probes (`Co:` keys).
     #[test]
     fn golden_pathtype_context() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         testkit::pathtype_hazards();
     }
 
