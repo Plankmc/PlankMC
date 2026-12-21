@@ -272,6 +272,7 @@ pub fn launch_config_with(
         },
         server_dir: world.server_dir().to_path_buf(),
         world_container: None,
+        level_name_from_cli: false,
         admin_dir: Some(world.server_dir().to_path_buf()),
         rcon: None,
         mojang_cache: Some(plank_mojang::testing::cache_dir()),

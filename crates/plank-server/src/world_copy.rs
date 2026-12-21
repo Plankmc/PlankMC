@@ -127,6 +127,24 @@ pub fn guard_before_start(
     else {
         return Ok(());
     };
+    // A level name given on the command line points every start at the same original world,
+    // so a copy made for it earlier would be made again and its progress abandoned. Refuse
+    // and name the copy instead; the copy's marker records which world it came from.
+    if config.level_name_from_cli
+        && let Some(copy) = existing_copy(&config.world.dir)
+    {
+        let copy_name = copy
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        return Err(anyhow!(
+            "stopping the server: the world \"{}\" was already copied to \"{}\"; start that \
+             copy with --world {} (or remove the copy to copy again). The original was not \
+             modified",
+            config.world.level_name,
+            copy.display(),
+            renamed_level_name(&config.world.level_name, &copy_name)
+        ));
+    }
     if let Incompatibility::GameVersion(version) = &reason {
         return guard_game_version(config, flag, prompt, *version);
     }
@@ -157,19 +175,12 @@ pub fn guard_before_start(
 
     world_copy::copy_world(&config.world.dir, &target, &reason)
         .with_context(|| format!("copying the world to {}", target.display()))?;
-    if let Some(server_dir) = server_dir(config) {
-        let properties = server_dir.join("server.properties");
-        set_property(&properties, "level-name", &new_level_name)
-            .with_context(|| format!("updating {}", properties.display()))?;
-    }
     info!(
         "Starting on the copy \"{copy_name}\" without data packs; the original world \"{}\" is \
          untouched",
         config.world.level_name
     );
-    config.world.level_name = new_level_name;
-    config.world.dir = target;
-    Ok(())
+    adopt_copy(config, target, new_level_name)
 }
 
 /// Handles a world stored by another Minecraft version: refuse a downgrade or a non-adjacent
@@ -268,15 +279,29 @@ fn guard_game_version(
         &Incompatibility::GameVersion(version),
     )
     .with_context(|| format!("copying and upgrading the world to {}", target.display()))?;
+    info!(
+        "Starting on the upgraded copy \"{copy_name}\"; the original world \"{}\" is untouched",
+        config.world.level_name
+    );
+    adopt_copy(config, target, new_level_name)
+}
+
+/// Records the finished copy, points `server.properties` and the configuration at it, and
+/// names the argument a later start must use when the level name came from the command line
+/// (the copy's marker then finds it instead of copying the original again).
+fn adopt_copy(config: &mut LaunchConfig, target: PathBuf, new_level_name: String) -> Result<()> {
+    record_copy(&target, &config.world.dir)?;
     if let Some(server_dir) = server_dir(config) {
         let properties = server_dir.join("server.properties");
         set_property(&properties, "level-name", &new_level_name)
             .with_context(|| format!("updating {}", properties.display()))?;
     }
-    info!(
-        "Starting on the upgraded copy \"{copy_name}\"; the original world \"{}\" is untouched",
-        config.world.level_name
-    );
+    if config.level_name_from_cli {
+        info!(
+            "The next start must use --world {new_level_name}: it is the copy of \"{}\"",
+            config.world.level_name
+        );
+    }
     config.world.level_name = new_level_name;
     config.world.dir = target;
     Ok(())
@@ -361,6 +386,48 @@ fn server_dir(config: &LaunchConfig) -> Option<PathBuf> {
         .or_else(|| config.world.dir.parent().map(Path::to_path_buf))
 }
 
+/// The marker file a copied world carries: the world directory it was copied from. A later
+/// start that names the original on the command line finds the copy through it instead of
+/// copying the original again.
+const COPY_MARKER: &str = ".plank-copy";
+
+/// Records in `target` which world it was copied from.
+fn record_copy(target: &Path, from: &Path) -> Result<()> {
+    std::fs::write(
+        target.join(COPY_MARKER),
+        format!("from={}\n", from.display()),
+    )
+    .with_context(|| format!("recording the copy in {}", target.display()))
+}
+
+/// The completed copy of `world_dir` already on disk, if any: a sibling folder whose copy
+/// marker names it. Paths are compared after resolving them, so a different spelling of the
+/// same directory still matches.
+fn existing_copy(world_dir: &Path) -> Option<PathBuf> {
+    let parent = world_dir.parent()?;
+    let wanted = std::fs::canonicalize(world_dir).ok();
+    let mut copies: Vec<PathBuf> = std::fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter(|path| {
+            let Ok(marker) = std::fs::read_to_string(path.join(COPY_MARKER)) else {
+                return false;
+            };
+            let Some(from) = marker.lines().find_map(|line| line.strip_prefix("from=")) else {
+                return false;
+            };
+            match (&wanted, std::fs::canonicalize(from)) {
+                (Some(wanted), Ok(from)) => &from == wanted,
+                _ => Path::new(from) == world_dir,
+            }
+        })
+        .collect();
+    copies.sort();
+    copies.into_iter().next()
+}
+
 /// The free copy name and path for the world: the level folder's name, numbered from v2, and
 /// no name taken by a legacy sibling dimension folder either.
 fn copy_target(world_dir: &Path) -> (PathBuf, String) {
@@ -393,7 +460,10 @@ fn renamed_level_name(level_name: &str, copy_name: &str) -> String {
 mod tests {
     use std::fs;
 
+    use plank_anvil::{AnvilOptions, NewWorldOptions, WorldPreset, open_world};
     use plank_config::Properties;
+    use plank_ports::FlatSettings;
+    use plank_types::{Difficulty, GameMode};
 
     use super::*;
 
@@ -572,6 +642,85 @@ mod tests {
         // The flag overrides the config.
         guard_before_start(&mut config, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
         assert!(dir.path().join("world_v2").is_dir());
+    }
+
+    /// `--world` names the same original on every start: a copy made for it once is found by
+    /// its marker, so a second start refuses and names the copy instead of copying again
+    /// (which would abandon the progress made on it).
+    #[test]
+    fn a_world_argument_copies_a_packed_world_once() {
+        let dir = tempfile::tempdir().unwrap();
+        write_world(dir.path());
+        let mut first = config(dir.path());
+        first.set_world_location(None, Some("world".to_owned()));
+        let mut prompt = FakePrompt::new(vec![]);
+        guard_before_start(&mut first, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        assert_eq!(first.world.dir, dir.path().join("world_v2"));
+        fs::write(dir.path().join("world_v2/progress.dat"), b"played").unwrap();
+
+        let mut second = config(dir.path());
+        second.set_world_location(None, Some("world".to_owned()));
+        let error =
+            guard_before_start(&mut second, Some(WorldCopyFlag::Yes), &mut prompt).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("world_v2"), "{text}");
+        assert!(text.contains("--world world_v2"), "{text}");
+        assert_eq!(second.world.dir, dir.path().join("world"), "not switched");
+        assert!(!dir.path().join("world_v3").exists(), "no second copy");
+        assert_eq!(
+            fs::read(dir.path().join("world_v2/progress.dat")).unwrap(),
+            b"played",
+            "the copy's progress stays"
+        );
+
+        // Without --world the old behaviour stays: the guard does not look for copies.
+        let mut third = config(dir.path());
+        guard_before_start(&mut third, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        assert_eq!(third.world.dir, dir.path().join("world_v3"));
+    }
+
+    /// The same rule for the 26.3 to 26.4 upgrade copy.
+    #[test]
+    fn a_world_argument_does_not_upgrade_the_same_original_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let options = AnvilOptions::new(
+            dir.path().join("world"),
+            "world".to_owned(),
+            NewWorldOptions {
+                seed: 1,
+                game_mode: GameMode::Survival,
+                difficulty: Difficulty::Normal,
+                hardcore: false,
+                preset: WorldPreset::Flat(FlatSettings::classic()),
+                generate_structures: false,
+                spawn_y: -60,
+            },
+        );
+        drop(open_world(options).unwrap());
+
+        let mut first = config(dir.path());
+        first.set_world_location(None, Some("world".to_owned()));
+        first.plank.world.game_version = plank_data::GameVersion::V26_4;
+        let mut prompt = FakePrompt::new(vec![]);
+        guard_before_start(&mut first, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        assert_eq!(first.world.dir, dir.path().join("world_v2"));
+        fs::write(dir.path().join("world_v2/progress.dat"), b"played").unwrap();
+
+        let mut second = config(dir.path());
+        second.set_world_location(None, Some("world".to_owned()));
+        second.plank.world.game_version = plank_data::GameVersion::V26_4;
+        let error =
+            guard_before_start(&mut second, Some(WorldCopyFlag::Yes), &mut prompt).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("world_v2"), "{text}");
+        assert!(text.contains("--world world_v2"), "{text}");
+        assert!(!dir.path().join("world_v3").exists(), "no second copy");
+        assert_eq!(
+            fs::read(dir.path().join("world_v2/progress.dat")).unwrap(),
+            b"played",
+            "the copy's progress stays"
+        );
     }
 
     #[test]

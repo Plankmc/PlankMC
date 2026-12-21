@@ -99,6 +99,10 @@ pub struct LaunchConfig {
     /// Paper; `--universe` in vanilla): the folder `level-name` is relative to, when it is
     /// not the server folder. Both servers keep `usercache.json` there when it is given.
     pub world_container: Option<PathBuf>,
+    /// `--world`, `--level-name` or `-w` was given: the level name is not the one
+    /// `server.properties` stores, so every start names the same original world and a copy
+    /// made for it must be selected by argument on the next start.
+    pub level_name_from_cli: bool,
     /// The server folder holding `ops.json`, `whitelist.json`, `banned-players.json` and
     /// `banned-ips.json`; `None` keeps the admin lists in memory only (empty at start, never
     /// written).
@@ -306,6 +310,7 @@ impl LaunchConfig {
             world,
             server_dir: server_dir.to_path_buf(),
             world_container: None,
+            level_name_from_cli: false,
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
             mojang_cache: None,
@@ -322,6 +327,7 @@ impl LaunchConfig {
         }
         if let Some(name) = level_name {
             self.world.level_name = name;
+            self.level_name_from_cli = true;
         }
         let base = self
             .world_container
@@ -1730,6 +1736,7 @@ mod tests {
             },
             server_dir: dir.to_path_buf(),
             world_container: None,
+            level_name_from_cli: false,
             admin_dir: Some(dir.to_path_buf()),
             rcon: None,
             mojang_cache: Some(plank_mojang::testing::cache_dir()),

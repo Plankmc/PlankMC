@@ -151,6 +151,7 @@ pub fn plank_server_gen(
         },
         server_dir: out.to_path_buf(),
         world_container: None,
+        level_name_from_cli: false,
         admin_dir: None,
         rcon: None,
         mojang_cache: Some(plank_mojang::testing::cache_dir()),
