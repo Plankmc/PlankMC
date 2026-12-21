@@ -774,6 +774,36 @@ fn wind_immune_blocks_tag() {
     assert_eq!(outcome.visuals, ExplosionVisuals::WIND);
 }
 
+/// `PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`: Nether portal blocks are crossed without
+/// resistance and never listed, every other block keeping the plain rules.
+#[test]
+fn used_portal_calculator_leaves_nether_portals() {
+    let portal = s("nether_portal");
+    assert_eq!(
+        ExplosionDamage::DEFAULT.resistance(portal),
+        block_resistance(portal)
+    );
+    assert!(ExplosionDamage::DEFAULT.should_block_explode(portal));
+    assert_eq!(ExplosionDamage::USED_PORTAL.resistance(portal), None);
+    assert!(!ExplosionDamage::USED_PORTAL.should_block_explode(portal));
+    let stone = s("stone");
+    assert_eq!(
+        ExplosionDamage::USED_PORTAL.resistance(stone),
+        block_resistance(stone)
+    );
+    assert!(ExplosionDamage::USED_PORTAL.should_block_explode(stone));
+    // A portal at the centre is listed by a plain blast and left by the used-portal one.
+    let centre_block = BlockPos::new(8, 64, 8);
+    let mut world = seeded(2);
+    world.put(centre_block, portal);
+    let mut plain = params(C, 4.0, BlockInteraction::Destroy);
+    assert!(calculate_positions(&mut world, &plain).contains(&centre_block));
+    let mut world = seeded(2);
+    world.put(centre_block, portal);
+    plain.damage = ExplosionDamage::USED_PORTAL;
+    assert!(!calculate_positions(&mut world, &plain).contains(&centre_block));
+}
+
 /// M10's callers are unchanged (TNT and respawn anchors): the plain calculator, the TNT-like
 /// visuals, no impulse; the plain calculator's terms are the identity (resistances, the
 /// multiplier, flying players pushed).
