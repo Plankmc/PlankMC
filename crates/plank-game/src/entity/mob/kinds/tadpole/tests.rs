@@ -199,6 +199,49 @@ fn m11d_fr_tadpole_grows_into_a_biome_frog() {
     assert_eq!(age(&world, id), 100);
 }
 
+/// `Tadpole.ageUp`: the frog is fudged clear of the wall the tadpole grew beside
+/// (`fudgePositionAfterSizeChange` with the tadpole's dimensions).
+#[test]
+fn m11d_fr_a_tadpole_growing_beside_a_wall_fudges_clear_of_it() {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(plank_types::BlockPos::new(x, 63, z), stone);
+        }
+    }
+    world.put(plank_types::BlockPos::new(1, 64, 0), stone);
+    // The tadpole (0.4 wide) clears the wall; the frog (0.5 wide) at the same centre does not.
+    let at = Vec3::new(0.78, 64.05, 0.5);
+    let id = world.add_mob("minecraft:tadpole", at);
+    set_age(&mut world, id, TICKS_TO_BE_FROG - 1);
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(grow(&mut cx), "the tadpole grew up");
+    }
+    let frog = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| entity.base.type_id == frog_type())
+        .expect("a frog");
+    assert!(
+        frog.base.pos.x < at.x,
+        "the frog moved away from the wall: {}",
+        frog.base.pos.x
+    );
+    assert!(
+        frog.base.pos.x + f64::from(frog.base.width) / 2.0 <= 1.0 + 1.0e-9,
+        "the frog's box clears the wall: right edge {}",
+        frog.base.pos.x + f64::from(frog.base.width) / 2.0
+    );
+}
+
 #[test]
 fn m11d_fr_tadpole_eats_frog_food_to_grow_faster() {
     let (mut world, id) = world_with(item("minecraft:slime_ball"));

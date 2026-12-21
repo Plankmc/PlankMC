@@ -8,7 +8,8 @@
 //!
 //! **Growth** (`Hooks::ai_step`): while not age-locked, one tick per step; at 24000 it
 //! converts to a frog (`convertTo`, reason UNKNOWN: Paper has no tadpole transform reason in
-//! this enum). The frog then takes the variant of the biome at the conversion position,
+//! this enum); the conversion callback fudges the frog's position clear of whatever the
+//! tadpole grew beside. The frog then takes the variant of the biome at the conversion position,
 //! picked from the level random like a spawn.
 //!
 //! **Feeding** (`Hooks::interact`): frog food on a tadpole that is not age-locked advances
@@ -185,15 +186,28 @@ pub fn grow(cx: &mut MobCtx<'_>) -> bool {
     set_age(cx, age + 1)
 }
 
-/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant.
+/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant; the callback
+/// fudges the frog clear of whatever the tadpole grew beside (its larger box).
 fn grow_up(cx: &mut MobCtx<'_>) -> bool {
     let Some(frog) = crate::entity::types::type_id("minecraft:frog") else {
         return false;
     };
     let pos = cx.base().pos;
-    let Some(id) =
-        super::super::convert::convert_to(cx, frog, crate::hooks::TransformReason::Unknown)
-    else {
+    let (prev_width, prev_height) = (cx.base().width, cx.base().height);
+    let Some(id) = super::super::convert::convert_to_with(
+        cx,
+        frog,
+        crate::hooks::TransformReason::Unknown,
+        super::super::convert::ConversionParams::single(true, true),
+        |cx, converted| {
+            crate::entity::physics::collide::fudge_position_after_size_change(
+                cx.world,
+                converted,
+                prev_width,
+                prev_height,
+            );
+        },
+    ) else {
         return false;
     };
     // The frog takes the variant of the biome it grew up in (the design: "keeps the
