@@ -162,7 +162,7 @@ impl MultifaceSpreader {
         if !source_may_spread {
             return None;
         }
-        for kind in self.spread_types.iter() {
+        for kind in self.spread_types {
             let landing = kind.spread_pos(starting_cell, travel_direction, first_face);
             if can_spread_into(world, starting_cell, landing) {
                 return Some(landing);
