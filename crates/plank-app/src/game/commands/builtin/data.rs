@@ -1266,7 +1266,8 @@ mod tests {
     }
 
     /// A failed `set` on a typed array reports no change and is not written back: the block
-    /// entity and the command storage keep their array.
+    /// entity keeps its array, and so does the command storage. The storage is Plank's
+    /// choice: the official server mutates its live compound before the failure is reported.
     #[test]
     fn setting_a_typed_array_to_a_non_number_changes_nothing() {
         let mut server = server();

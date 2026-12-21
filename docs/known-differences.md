@@ -96,6 +96,8 @@ handled and not listed here.
 | `facing` in `/tp` | Vanilla's `atan2` lookup table | Exact `atan2` | Equivalent within rounding |
 | `/give` pickup animation | A stack that fits completely also spawns a fake item entity that plays the pickup animation and is removed | No fake item; the pickup sound, the inventory changes and the feedback are the same | Later |
 | Block NBT in `/setblock` and `/fill` | The block entity reads the SNBT with its own loader, which also resets the fields the compound leaves out | The SNBT is merged into the block entity's saved compound | Later |
+| `/data` on an entity | The entity is reloaded from the document, and its save writes only the keys its type reads, so unknown keys are dropped | Unknown keys stay in the entity and are written back, so a merge then a get returns them | Intentional (never lose data) |
+| A failed `/data modify` on a command storage | The accessor works on the live compound (`StorageDataAccessor.getData` returns `CommandStorage.get`), so whatever the operation changed before it failed stays in memory (a typed array emptied by a refused `[] set`) | The storage is left unchanged | Intentional (never lose data) |
 | Item sub-predicates in `item_predicate` (`/clear`) | Every `predicate~value` type | `count`, `damage` and `custom_data`; the others fail with `arguments.item.predicate.malformed` | Later |
 | Item argument errors | `arguments.item.component.malformed` carries the codec's own message | The same key with Plank's wording of the codec failure | Equivalent |
 | IP bans | IPv6 addresses compared by their first group (vanilla bug) | Full address | Intentional |
