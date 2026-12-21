@@ -1635,6 +1635,7 @@ impl Player {
                 .value("minecraft:block_interaction_range"),
             team: None,
             entity_id: self.entity_id(),
+            view_distance: 10,
             feet: pos,
             bounding_box: self.pose_box(pos),
             eyes: Vec3::new(pos.x, pos.y + self.box_pose().eye_height(scale), pos.z),

@@ -1008,6 +1008,7 @@ fn player_snapshot(
                         .value("minecraft:block_interaction_range"),
                     team: teams.member_id(player.name()),
                     entity_id: player.entity_id(),
+                    view_distance: player.view().radius,
                     feet,
                     bounding_box: [
                         feet.x - PLAYER_HALF_WIDTH,
@@ -1095,6 +1096,7 @@ pub(crate) fn player_snapshot_full(
                     .value("minecraft:block_interaction_range"),
                 team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
+                view_distance: player.view().radius,
                 feet,
                 bounding_box: [
                     feet.x - PLAYER_HALF_WIDTH,

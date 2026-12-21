@@ -603,6 +603,31 @@ fn wither_boss_bar_follows_health_and_the_players_in_range() {
                 && matches!(update.operation, BossBarOperation::Remove))));
 }
 
+/// The bar follows entity tracking: the monster range capped by the player's view distance,
+/// not a fixed sphere.
+#[test]
+fn wither_boss_bar_follows_the_view_distance() {
+    use crate::world::PlayerFacts;
+    let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+    // 50 blocks away with a two-chunk view (32 blocks): the view distance excludes it.
+    let mut near_sighted = PlayerFacts::standing(7, Vec3::new(50.0, 64.0, 0.5));
+    near_sighted.view_distance = 2;
+    h.world.add_player(near_sighted);
+    h.run(|cx| custom_server_ai_step(cx, None));
+    assert!(data(mob(&h.world, h.id)).unwrap().boss.players().is_empty());
+    // The default view (10 chunks) sees it.
+    h.world
+        .set_players(vec![PlayerFacts::standing(8, Vec3::new(50.0, 64.0, 0.5))]);
+    h.run(|cx| custom_server_ai_step(cx, None));
+    assert_eq!(data(mob(&h.world, h.id)).unwrap().boss.players(), [8]);
+    // The monster tracking range caps even a wide view at 96 blocks: 100 is outside, so 9
+    // is not added and 8 (no longer in the world) is removed.
+    h.world
+        .set_players(vec![PlayerFacts::standing(9, Vec3::new(100.0, 64.0, 0.5))]);
+    h.run(|cx| custom_server_ai_step(cx, None));
+    assert!(data(mob(&h.world, h.id)).unwrap().boss.players().is_empty());
+}
+
 #[test]
 fn wither_death_removes_its_bar() {
     use crate::entity::boss_bar::BossBarOperation;
