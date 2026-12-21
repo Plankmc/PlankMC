@@ -522,6 +522,8 @@ pub(crate) fn handle_chat(
         });
         return;
     }
+    // `tryHandleChat`: a legal message resets the idle clock before the handler runs.
+    player.reset_last_action(now_ms);
     let decoded = match player
         .signed_chat_mut()
         .decode(packet, &last_seen, now_ms, enforce)

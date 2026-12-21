@@ -45,6 +45,9 @@ use crate::tap;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Keep-alive interval during configuration (play keep-alives are sent by the game).
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Paper's `KEEPALIVE_LIMIT` (its `paper.playerconnection.keepalive` setting, 30 seconds by
+/// default): how long a pending keep-alive reply may take.
+const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Flush the writer buffer early once it grows past this size.
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// Capacity the writer buffer keeps between bursts: its initial size. A join burst appends
@@ -485,6 +488,12 @@ pub(crate) async fn handle(
         Intent::Status => status_intent(&mut conn, &shared).await,
         Intent::Login | Intent::Transfer => {
             conn.set_state(State::Login);
+            // `ServerHandshakePacketListenerImpl.handleIntention`: a transfer intent on a
+            // server that does not accept transfers is refused before `beginLogin`, so
+            // this message wins over the throttle and version refusals.
+            if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
+                return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
+            }
             // Paper's connection throttle runs at the start of the login handshake, before
             // the version check: a repeat login from one address inside the window is
             // refused with the throttle message (its default text).
@@ -497,9 +506,6 @@ pub(crate) async fn handle(
             if let Some(reason) = protocol_mismatch(intention.protocol_version.0, game_version) {
                 return login_disconnect(&mut conn, reason).await;
             }
-            if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
-                return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
-            }
             // The address is the forwarded one behind a proxy (design D13).
             conn.state = State::Login;
             let (profile, address) =
@@ -511,9 +517,9 @@ pub(crate) async fn handle(
                 address,
             };
             conn.state = State::Configuration;
-            let client_info = configuration_phase(&mut conn, &shared, spawn).await?;
+            let configured = configuration_phase(&mut conn, &shared, spawn).await?;
             conn.set_state(State::Play);
-            play_phase(id, conn, &shared, profile, client_info, address).await
+            play_phase(id, conn, &shared, profile, configured, address).await
         }
     }
 }
@@ -574,6 +580,26 @@ async fn login_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<T
     .await?;
     let _ = conn.writer.shutdown().await;
     Err(ConnectionError::Disconnected(text))
+}
+
+/// Asks the game to disconnect the sessions this login replaces and waits for them to
+/// leave, within the login deadline (`ServerLoginPacketListenerImpl`'s
+/// `WAITING_FOR_DUPE_DISCONNECT`; the references do this after the admission checks and
+/// before `login_finished`).
+async fn wait_for_replaced_sessions(
+    conn: &mut Conn,
+    shared: &Shared,
+    profile: &GameProfile,
+    deadline: TokioInstant,
+) -> Result<()> {
+    let (gate, wait) = flume::bounded(1);
+    shared.ports.game.disconnect_duplicates(profile, gate);
+    let remaining = deadline.saturating_duration_since(TokioInstant::now());
+    match tokio::time::timeout(remaining, wait.recv_async()).await {
+        // A dropped game (shutdown) answers nothing: the join is refused later anyway.
+        Ok(_) => Ok(()),
+        Err(_) => login_disconnect(conn, login_flow::slow_login()).await,
+    }
 }
 
 /// Reads one login packet, turning the total deadline and framing errors into kicks.
@@ -710,6 +736,8 @@ async fn login_phase(
         .await?;
         conn.set_compression(Some(threshold));
     }
+    // After the admission checks and before the login finishes (`WAITING_FOR_DUPE_DISCONNECT`).
+    wait_for_replaced_sessions(conn, shared, &profile, deadline).await?;
     send_login(
         conn,
         "minecraft:login_finished",
@@ -884,6 +912,8 @@ async fn login_phase_26_4(
         )
         .await?;
     }
+    // After the admission checks and before the login finishes (`WAITING_FOR_DUPE_DISCONNECT`).
+    wait_for_replaced_sessions(conn, shared, &profile, deadline).await?;
     send_login_named(
         conn,
         "minecraft:login_finished",
@@ -1216,7 +1246,7 @@ async fn configuration_phase(
     conn: &mut Conn,
     shared: &Shared,
     spawn: SpawnRequestFor<'_>,
-) -> Result<Option<ClientInformation>> {
+) -> Result<ConfiguredClient> {
     let mut asked = false;
     let result = configuration_loop(conn, shared, &spawn, &mut asked).await;
     if result.is_err() && asked {
@@ -1287,13 +1317,22 @@ fn ask_prepare_spawn(
     *gate = Some(rx);
 }
 
+/// What the configuration phase hands to play: the client's settings and the keep-alive
+/// latency measured there (vanilla's `CommonListenerCookie` fields).
+struct ConfiguredClient {
+    /// Client settings, if the client sent them during configuration.
+    client_info: Option<ClientInformation>,
+    /// The smoothed keep-alive round trip, in milliseconds.
+    latency_ms: i32,
+}
+
 #[allow(clippy::too_many_lines, reason = "one arm per configuration packet")]
 async fn configuration_loop(
     conn: &mut Conn,
     shared: &Shared,
     spawn: &SpawnRequestFor<'_>,
     asked: &mut bool,
-) -> Result<Option<ClientInformation>> {
+) -> Result<ConfiguredClient> {
     let plan = shared.ports.configuration.plan();
     conn.set_state(State::Configuration);
     for packet in &plan.initial {
@@ -1303,6 +1342,7 @@ async fn configuration_loop(
     let mut client_info = None;
     let mut keep_alive_pending: Option<i64> = None;
     let mut keep_alive_sent = Instant::now();
+    let mut latency_ms: i32 = 0;
     let started = Instant::now();
     let mut ticker = tokio::time::interval_at(
         tokio::time::Instant::now() + KEEP_ALIVE_INTERVAL,
@@ -1349,14 +1389,21 @@ async fn configuration_loop(
                         pack_done = true;
                     }
                 }
-                cfg::Serverbound::FinishConfiguration(_) => return Ok(client_info),
+                cfg::Serverbound::FinishConfiguration(_) => {
+                    return Ok(ConfiguredClient {
+                        client_info,
+                        latency_ms,
+                    });
+                }
                 cfg::Serverbound::KeepAlive(reply) => {
                     if keep_alive_pending == Some(reply.id) {
                         keep_alive_pending = None;
-                        trace!(
-                            "configuration keep-alive rtt {:?}",
-                            keep_alive_sent.elapsed()
-                        );
+                        let rtt = i32::try_from(keep_alive_sent.elapsed().as_millis())
+                            .unwrap_or(i32::MAX);
+                        // `ServerCommonPacketListenerImpl.handleKeepAlive`: a smoothed
+                        // average, carried into play by the listener cookie.
+                        latency_ms = latency_ms.wrapping_mul(3).wrapping_add(rtt) / 4;
+                        trace!("configuration keep-alive rtt {rtt} ms (latency {latency_ms} ms)");
                     } else {
                         let reason = TextComponent::translatable("disconnect.timeout", vec![]);
                         return config_disconnect(conn, reason).await;
@@ -1376,14 +1423,19 @@ async fn configuration_loop(
         tokio::select! {
             filled = conn.fill() => filled?,
             _ = ticker.tick() => {
+                let elapsed = keep_alive_sent.elapsed();
                 if keep_alive_pending.is_some() {
-                    let reason = TextComponent::translatable("disconnect.timeout", vec![]);
-                    return config_disconnect(conn, reason).await;
+                    // Paper - a pending reply gets 30 seconds, not one interval.
+                    if elapsed >= KEEP_ALIVE_TIMEOUT {
+                        let reason = TextComponent::translatable("disconnect.timeout", vec![]);
+                        return config_disconnect(conn, reason).await;
+                    }
+                } else {
+                    let challenge = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                    keep_alive_pending = Some(challenge);
+                    keep_alive_sent = Instant::now();
+                    conn.send(&cfg::KeepAlive { id: challenge }).await?;
                 }
-                let challenge = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-                keep_alive_pending = Some(challenge);
-                keep_alive_sent = Instant::now();
-                conn.send(&cfg::KeepAlive { id: challenge }).await?;
             }
             outcome = async {
                 match &waiting {
@@ -1443,7 +1495,7 @@ async fn play_phase(
     conn: Conn,
     shared: &Shared,
     profile: GameProfile,
-    client_info: Option<ClientInformation>,
+    configured: ConfiguredClient,
     peer: SocketAddr,
 ) -> Result<()> {
     let Conn {
@@ -1477,7 +1529,8 @@ async fn play_phase(
     shared.ports.game.join(JoinRequest {
         connection: id,
         profile,
-        client_info,
+        client_info: configured.client_info,
+        latency_ms: configured.latency_ms,
         address: Some(peer),
         sink: Box::new(QueueSink::new(
             tx,

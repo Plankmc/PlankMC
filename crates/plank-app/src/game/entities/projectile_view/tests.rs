@@ -124,6 +124,7 @@ pub(in crate::game) fn second_player(
             connection: 2,
             profile: GameProfile::offline("Bravo"),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),

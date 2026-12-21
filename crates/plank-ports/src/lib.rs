@@ -179,6 +179,9 @@ pub struct JoinRequest {
     pub profile: GameProfile,
     /// Client settings, if the client sent them during configuration.
     pub client_info: Option<ClientInformation>,
+    /// The latency measured by the configuration keep-alives, in milliseconds (vanilla's
+    /// `CommonListenerCookie.latency`, carried into play).
+    pub latency_ms: i32,
     /// The client's socket address, for the spawn log line; `None` for in-memory clients.
     pub address: Option<SocketAddr>,
     /// Where the game sends this player's packets.
@@ -244,6 +247,14 @@ pub trait GameGateway: Send + Sync {
 
     /// A player enters the game.
     fn join(&self, request: JoinRequest);
+    /// A login of `profile` replaces the sessions already in the world (vanilla's
+    /// `PlayerList.disconnectAllPlayersWithProfile`): the game disconnects them and answers
+    /// on `gate` once they have left. The login waits for that answer before it finishes
+    /// (`WAITING_FOR_DUPE_DISCONNECT`). The default answers at once, for games with no
+    /// sessions to replace.
+    fn disconnect_duplicates(&self, _profile: &GameProfile, gate: flume::Sender<()>) {
+        let _ = gate.send(());
+    }
     /// A play-state packet from a joined player. Queueing never blocks the caller: when
     /// the game's bounded network inbox is full the packet comes back in `Err` and an
     /// async caller waits and retries with it (the network forwarder does exactly

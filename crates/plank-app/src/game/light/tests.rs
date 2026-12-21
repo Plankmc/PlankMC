@@ -415,6 +415,7 @@ fn full_view() -> (ServerState, Recorder) {
             connection: 1,
             profile: GameProfile::offline("Alex"),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),

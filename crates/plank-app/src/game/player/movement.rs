@@ -445,6 +445,16 @@ impl Player {
         self.movement.received_position_this_tick = false;
     }
 
+    /// `handlePlayerKnownMovement`: the idle clock (`resetLastActionTime`) resets on a client
+    /// move whose displacement is longer than 1e-5; a tick end alone never does.
+    fn reset_action_for_movement(&mut self, movement: Vec3) {
+        let length_sqr =
+            movement.x * movement.x + movement.y * movement.y + movement.z * movement.z;
+        if length_sqr > 1.0e-5 {
+            self.reset_last_action(crate::game::now_ms());
+        }
+    }
+
     /// `handleAcceptPlayerLoad`.
     pub(super) fn handle_player_loaded(&mut self) {
         self.movement.client_load_timer = 0;
@@ -696,8 +706,7 @@ impl Player {
         // The move is accepted.
         let dy_from_last_good = delta.y;
         self.set_pos(target);
-        self.snap_rotation(target_yaw, target_pitch);
-        // M12 SP: vanilla's block reads load (or generate) the chunk under the player, so its
+        self.snap_rotation(target_yaw, target_pitch); // M12 SP: vanilla's block reads load (or generate) the chunk under the player, so its
         // check always sees real terrain. Plank cannot load on the spot: a move into a chunk
         // that is not loaded yet (a level change or a teleport into ungenerated terrain, the
         // client still on its loading screen) is not judged floating until the client moves
@@ -717,6 +726,13 @@ impl Player {
         self.movement
             .vitals
             .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
+        // `handlePlayerKnownMovement(clientDeltaMovement)` after the accepted move: a real
+        // displacement resets the idle clock.
+        self.reset_action_for_movement(Vec3::new(
+            self.pos.x - start.x,
+            self.pos.y - start.y,
+            self.pos.z - start.z,
+        ));
         self.movement.received_movement_this_tick = true;
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;
@@ -1949,6 +1965,8 @@ impl Player {
             // (26.4), one path for both versions (the move never runs the fall of a
             // player-controlled vehicle).
             let client_movement = Vec3::new(target.x - old.x, target.y - old.y, target.z - old.z);
+            // `handlePlayerKnownMovement(clientDeltaMovement)` after the vehicle move.
+            self.reset_action_for_movement(client_movement);
             // The fall step applies the cart's and every rider's causeFallDamage itself.
             let _ = plank_game::entity::physics::inside::client_vehicle_fall(
                 world,

@@ -1035,8 +1035,34 @@ fn title_sends_the_packets_and_tracks_responses() {
     );
 }
 
-// --- teleport ---------------------------------------------------------------------------------
+/// A wildcard score in a title or action bar is resolved against each recipient
+/// (`ResolutionContext.withEntityOverride`), not once for the source.
+#[test]
+fn title_scores_resolve_for_each_recipient() {
+    let (mut state, alpha, bravo) = two_ops();
+    command(&mut state, 1, "scoreboard objectives add points dummy");
+    command(&mut state, 1, "scoreboard players set Alpha points 7");
+    command(&mut state, 1, "scoreboard players set Bravo points 3");
+    command(
+        &mut state,
+        1,
+        r#"title @a actionbar {score:{name:"*",objective:"points"}}"#,
+    );
+    assert_eq!(
+        sent::<SetActionBarText>(&alpha),
+        [SetActionBarText {
+            text: TextComponent::text("7")
+        }]
+    );
+    assert_eq!(
+        sent::<SetActionBarText>(&bravo),
+        [SetActionBarText {
+            text: TextComponent::text("3")
+        }]
+    );
+}
 
+// --- teleport ---------------------------------------------------------------------------------
 #[test]
 fn teleport_to_a_location_is_absolute_and_keeps_the_angles() {
     let (mut state, alpha, bravo) = two_ops();
@@ -1220,6 +1246,7 @@ fn join_loaded(
             connection,
             profile: GameProfile::offline(name),
             client_info: Some(client_info()),
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),

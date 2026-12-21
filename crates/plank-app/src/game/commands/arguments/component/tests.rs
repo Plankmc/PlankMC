@@ -162,6 +162,74 @@ fn selectors_resolve_to_names() {
 }
 
 #[test]
+fn a_wildcard_score_resolves_for_the_recipient() {
+    use plank_game::scoreboard::{NumberFormat, Objective, RenderType};
+
+    let mut world = world();
+    world.scoreboard.add_objective(Objective {
+        name: "points".to_owned(),
+        criteria: "dummy".to_owned(),
+        display_name: TextComponent::text("points"),
+        render_type: RenderType::Integer,
+        display_auto_update: false,
+        number_format: None,
+    });
+    world.scoreboard.set_score("points", "Alice", 7);
+    world.scoreboard.set_score("points", "Bob", 3);
+    let wildcard = component("{score:{name:\"*\",objective:\"points\"}}");
+    assert_eq!(
+        wildcard
+            .resolve_for(&console(), &world, Some("Alice"))
+            .unwrap()
+            .to_plain_string(),
+        "7"
+    );
+    assert_eq!(
+        wildcard
+            .resolve_for(&console(), &world, Some("Bob"))
+            .unwrap()
+            .to_plain_string(),
+        "3"
+    );
+    // Without a resolving entity the wildcard stays unresolved.
+    assert_eq!(
+        wildcard
+            .resolve(&console(), &world)
+            .unwrap()
+            .to_plain_string(),
+        ""
+    );
+    // A named holder keeps its own score.
+    let named = component("{score:{name:\"Bob\",objective:\"points\"}}");
+    assert_eq!(
+        named.resolve(&console(), &world).unwrap().to_plain_string(),
+        "3"
+    );
+    // The objective's number format styles the value; a score's own format wins.
+    world
+        .scoreboard
+        .objective_mut("points")
+        .unwrap()
+        .number_format = Some(NumberFormat::Fixed(TextComponent::text("many")));
+    assert_eq!(
+        named.resolve(&console(), &world).unwrap().to_plain_string(),
+        "many"
+    );
+    world
+        .scoreboard
+        .score_mut("points", "Bob")
+        .unwrap()
+        .number_format = Some(NumberFormat::Styled(Style {
+        color: Some(TextColor::Named(NamedColor::Red)),
+        ..Style::default()
+    }));
+    assert_eq!(
+        named.resolve(&console(), &world).unwrap().style.color,
+        Some(TextColor::Named(NamedColor::Red))
+    );
+}
+
+#[test]
 fn styles() {
     let style = value::<Style, _>(&StyleArgument, "{bold: true, color: 'red'}");
     assert_eq!(style.bold, Some(true));
