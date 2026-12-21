@@ -537,9 +537,9 @@ impl ChargeCursor {
         }
         // Spreading happens before the charge is spent, and the refreshed state after a
         // spread is the one the charge step sees.
-        let (mut standing_state, standing_behaviour) =
+        let (mut cursor_block_state, cursor_block_behaviour) =
             self.spread_at_cursor_block(world, spreader.is_world_generation, spread_veins);
-        self.charge = standing_behaviour.attempt_use_charge(
+        self.charge = cursor_block_behaviour.attempt_use_charge(
             self,
             world,
             catalyst_pos,
@@ -548,29 +548,28 @@ impl ChargeCursor {
             spread_veins,
         );
         if self.charge <= 0 {
-            standing_behaviour.on_discharged(world, standing_state, self.pos, random);
+            cursor_block_behaviour.on_discharged(world, cursor_block_state, self.pos, random);
             return;
         }
-        // Discharge at the old block comes before the move; a world-generation cursor
-        // that cannot move is spent here, before the delay updates below.
-        match valid_movement_pos(world, self.pos, random, catalyst_pos, spreader) {
-            Some(destination) => {
-                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
-                self.pos = destination;
-                standing_state = world.state(destination);
-            }
-            None if spreader.is_world_generation => {
-                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
-                self.charge = 0;
-                return;
-            }
-            None => {}
+        // The move is chosen before anything discharges: discharge at the old
+        // block still comes first when it happens. A world-generation cursor
+        // with nowhere to move is spent here, before the delay updates below.
+        let moved_to = valid_movement_pos(world, self.pos, random, catalyst_pos, spreader);
+        if moved_to.is_none() && spreader.is_world_generation {
+            cursor_block_behaviour.on_discharged(world, cursor_block_state, self.pos, random);
+            self.charge = 0;
+            return;
         }
-        if is_sculk_behaviour_block(standing_state) {
-            self.facings = Some(available_faces(standing_state));
+        if let Some(destination) = moved_to {
+            cursor_block_behaviour.on_discharged(world, cursor_block_state, self.pos, random);
+            self.pos = destination;
+            cursor_block_state = world.state(destination);
         }
-        self.decay_delay = standing_behaviour.update_decay_delay(self.decay_delay);
-        self.update_delay = standing_behaviour.sculk_spread_delay();
+        if is_sculk_behaviour_block(cursor_block_state) {
+            self.facings = Some(available_faces(cursor_block_state));
+        }
+        self.decay_delay = cursor_block_behaviour.update_decay_delay(self.decay_delay);
+        self.update_delay = cursor_block_behaviour.sculk_spread_delay();
     }
 }
 
