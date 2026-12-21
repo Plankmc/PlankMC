@@ -115,19 +115,22 @@ impl NodeEvaluator for AmphibiousNodeEvaluator {
         if !mob.in_water {
             return self.walk.walk_start(cx, mob, arena);
         }
-        let [min_x, min_y, min_z, ..] = mob.aabb;
-        let (x, y, z) = (
-            min_x.floor() as i32,
-            (min_y + 0.5).floor() as i32,
-            min_z.floor() as i32,
+        // The raised centre of the box bottom: each box edge floored to
+        // its block, with the bottom edge lifted by half a block first.
+        let box_edges = mob.aabb;
+        let block_of = |edge: f64| edge.floor() as i32;
+        let (start_x, start_y, start_z) = (
+            block_of(box_edges[0]),
+            block_of(box_edges[1] + 0.5),
+            block_of(box_edges[2]),
         );
-        let id = arena.get(x, y, z);
-        let node = *arena.node(id);
-        let ty = self.cached_type(cx, mob, node.x, node.y, node.z);
-        let node = arena.node_mut(id);
-        node.ty = ty;
-        node.cost_malus = mob.malus.0[ty as usize];
-        Some(id)
+        let start_node = arena.get(start_x, start_y, start_z);
+        let fetched = *arena.node(start_node);
+        let resolved_type = self.cached_type(cx, mob, fetched.x, fetched.y, fetched.z);
+        let entry = arena.node_mut(start_node);
+        entry.ty = resolved_type;
+        entry.cost_malus = mob.malus(resolved_type);
+        Some(start_node)
     }
 
     fn target(
