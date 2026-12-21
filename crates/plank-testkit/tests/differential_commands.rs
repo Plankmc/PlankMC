@@ -1073,10 +1073,6 @@ enum Expect {
     IsOrLate(&'static str),
     /// Like [`Expect::Has`], or `-`: the message may reach the player after the row settled.
     HasOrLate(&'static str),
-    /// A value containing any of these texts, or `-`: which packets land in the row
-    /// (the mount's `set_passengers`, the seat move's waypoint track) varies with
-    /// tick alignment on either server, so the pin accepts each on its own.
-    HasAnyOrLate(&'static [&'static str]),
 }
 
 impl Expect {
@@ -1086,9 +1082,6 @@ impl Expect {
             Self::Has(part) => value.contains(part),
             Self::IsOrLate(expected) => value == expected || value == "-",
             Self::HasOrLate(part) => value.contains(part) || value == "-",
-            Self::HasAnyOrLate(parts) => {
-                parts.iter().any(|part| value.contains(part)) || value == "-"
-            }
         }
     }
 }
@@ -2856,7 +2849,7 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other [other]"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
+        plank: Expect::Has("set_passengers other [other]"),
         why: "Paper sends set_passengers with the mount; Plank's tracker sends it on a later \
               tick, landing in a following row (pinned there); which of the two packets \
               (set_passengers, the seat move's waypoint track) this row carries on Plank \
@@ -2865,13 +2858,13 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Bravo",
         paper: Expect::Has("set_passengers other []"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
+        plank: Expect::Has("set_passengers other []"),
         why: "as above",
     },
     Known {
         label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
+        plank: Expect::Has("set_passengers other"),
         why: "as above",
     },
     Known {
@@ -2913,7 +2906,7 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @s dismount @Bravo",
         paper: Expect::HasOrLate("set_passengers"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
+        plank: Expect::HasOrLate("set_passengers"),
         why: "as the mount row: the passenger packet lands in different rows",
     },
     Known {

@@ -271,6 +271,44 @@ fn a_player_rider_sends_set_passengers() {
     );
 }
 
+/// `ServerPlayer.startRiding` and `removeVehicle`: the rider's own
+/// `set_passengers` goes out with the mount and the dismount, not on the next
+/// tracker pass.
+#[test]
+fn a_player_rider_gets_set_passengers_at_the_mount_and_dismount() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let chicken = state.summon_entity("minecraft:chicken", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    clear(&recorder);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            chicken
+        ));
+    }
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.iter().map(|v| v.0).eq([player_id])),
+        "at the mount, before any tick: {sent:?}"
+    );
+    clear(&recorder);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::dismount_player(&mut world, &mut players, player_id));
+    }
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.is_empty()),
+        "at the dismount, before any tick: {sent:?}"
+    );
+}
+
 /// A sneaking interact packet writes the shared shift flag (`handleInteract`'s
 /// `setShiftKeyDown`), and the riding player's next tick reads it as the
 /// dismount key: the rider climbs off without any `player_input` packet.
