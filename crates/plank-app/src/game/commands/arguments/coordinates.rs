@@ -188,19 +188,16 @@ impl LocalCoordinates {
         if !input.can_read() {
             return Err(error("argument.pos.missing.double", input));
         }
-        match input.peek() {
-            CARET => {
-                input.skip();
-                let mut amount = 0.0;
-                if input.can_read() && input.peek() != SPACE {
-                    amount = input.read_double()?;
-                }
-                Ok(amount)
+        if input.peek() == CARET {
+            input.skip();
+            let mut amount = 0.0;
+            if input.can_read() && input.peek() != SPACE {
+                amount = input.read_double()?;
             }
-            _ => {
-                input.set_cursor(token_begin);
-                Err(error("argument.pos.mixed", input))
-            }
+            Ok(amount)
+        } else {
+            input.set_cursor(token_begin);
+            Err(error("argument.pos.mixed", input))
         }
     }
 

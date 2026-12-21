@@ -116,6 +116,10 @@ fn coordinate_errors() {
 }
 
 #[test]
+#[allow(
+    clippy::unreadable_literal,
+    reason = "exact float results are pinned digit for digit"
+)]
 fn local_apply_keeps_the_exact_float_results() {
     // The component sums and their association are pinned exactly (no
     // tolerance): the forwards, up and left products are added in that order.

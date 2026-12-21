@@ -538,8 +538,9 @@ mod tests {
         // The fill visits children in tree order, depth first.
         assert_eq!(root_children(&packet), ["one", "two"]);
         let (one_id, _) = child(&packet, 0, "one");
+        let one_index = usize::try_from(one_id).unwrap();
         assert_eq!(
-            names(&packet, &packet.nodes[one_id as usize].children),
+            names(&packet, &packet.nodes[one_index].children),
             ["b", "a"]
         );
     }
