@@ -149,32 +149,43 @@ pub fn commands_packet(dispatcher: &Dispatcher, level: u8) -> Commands {
 
 /// `Commands.fillUsableCommands`.
 fn fill_usable(
-    tree: &CommandTree<CommandSource>,
-    original: NodeId,
-    copy: &mut CommandTree<CommandSource>,
-    target: NodeId,
-    source: &CommandSource,
-    converted: &mut HashMap<NodeId, NodeId>,
+    original_tree: &CommandTree<CommandSource>,
+    source_node: NodeId,
+    copied_tree: &mut CommandTree<CommandSource>,
+    copy_parent: NodeId,
+    viewer: &CommandSource,
+    already_copied: &mut HashMap<NodeId, NodeId>,
 ) {
-    for &child in tree.node(original).children() {
-        let node = tree.node(child);
-        if !node.can_use(source) || !sendable(node) {
+    for &child_id in original_tree.node(source_node).children() {
+        let child_node = original_tree.node(child_id);
+        if !child_node.can_use(viewer) || !sendable(child_node) {
             continue;
         }
-        let Some(mut builder) = tree.create_builder(child) else {
+        let Some(mut draft) = original_tree.create_builder(child_id) else {
             continue;
         };
-        if let Some(redirect) = builder.redirect_target() {
-            let modifier = builder.redirect_modifier().cloned();
-            let fork = builder.is_fork();
-            builder = builder.forward(converted.get(&redirect).copied(), modifier, fork);
+        if let Some(redirect_source) = draft.redirect_target() {
+            let forward_modifier = draft.redirect_modifier().cloned();
+            let fork_forwarding = draft.is_fork();
+            draft = draft.forward(
+                already_copied.get(&redirect_source).copied(),
+                forward_modifier,
+                fork_forwarding,
+            );
         }
-        let built = copy.build(builder);
-        converted.insert(child, built);
+        let copied_node = copied_tree.build(draft);
+        already_copied.insert(child_id, copied_node);
         // The copy has at most one child per name, so this never merges.
-        let _ = copy.add_child(target, built);
-        if !node.children().is_empty() {
-            fill_usable(tree, child, copy, built, source, converted);
+        let _ = copied_tree.add_child(copy_parent, copied_node);
+        if !child_node.children().is_empty() {
+            fill_usable(
+                original_tree,
+                child_id,
+                copied_tree,
+                copied_node,
+                viewer,
+                already_copied,
+            );
         }
     }
 }
