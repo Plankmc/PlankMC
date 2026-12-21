@@ -86,6 +86,7 @@ impl CommandWorld for StateWorld<'_> {
             .map(|(connection, player)| {
                 let mut view =
                     PlayerView::new(*connection, player.uuid(), player.name(), player.pos());
+                view.entity_id = player.entity_id();
                 view.display_name = chat::display_name(player.name(), player.uuid());
                 if let Some(team) = crate::game::scoreboard::team_for_holder(
                     &self.state.scoreboard.board,

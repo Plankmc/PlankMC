@@ -751,23 +751,38 @@ impl EntitySelector {
         };
         let mut result = Vec::new();
         for level in levels {
+            // The level's entity lookup order (`EntityLookup`'s insertion order, which
+            // entity ids follow): players are entities of it too, so both kinds interleave
+            // by entity id instead of players being scanned first.
+            let mut in_level: Vec<(i32, SelectorTarget)> = Vec::new();
             if wants(PLAYER_TYPE) {
-                for player in all_players.iter().filter(|player| player.level == level) {
-                    if result.len() >= limit {
-                        break;
-                    }
-                    if self.test(player, origin, aabb.as_ref()) {
-                        result.push(SelectorTarget::Player(player.clone()));
-                    }
-                }
+                in_level.extend(
+                    all_players
+                        .iter()
+                        .filter(|player| player.level == level)
+                        .map(|player| (player.entity_id, SelectorTarget::Player(player.clone()))),
+                );
             }
-            for entity in entities.iter().filter(|entity| entity.level == level) {
+            in_level.extend(
+                entities
+                    .iter()
+                    .filter(|entity| entity.level == level)
+                    .map(|entity| (entity.id, SelectorTarget::Entity(entity.clone()))),
+            );
+            in_level.sort_by_key(|(id, _)| *id);
+            for (_, target) in in_level {
                 if result.len() >= limit {
                     break;
                 }
-                if wants(entity.type_id.as_str()) && self.test_entity(entity, origin, aabb.as_ref())
-                {
-                    result.push(SelectorTarget::Entity(entity.clone()));
+                let matched = match &target {
+                    SelectorTarget::Player(player) => self.test(player, origin, aabb.as_ref()),
+                    SelectorTarget::Entity(entity) => {
+                        wants(entity.type_id.as_str())
+                            && self.test_entity(entity, origin, aabb.as_ref())
+                    }
+                };
+                if matched {
+                    result.push(target);
                 }
             }
         }
