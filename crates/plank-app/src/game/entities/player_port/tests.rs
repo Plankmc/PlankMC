@@ -396,6 +396,7 @@ fn port_teleport_and_effects() {
             PlayerChange::Teleport {
                 pos: to,
                 keep_rotation: true,
+                keep_delta: false,
             },
         );
         // The proxy follows at once.

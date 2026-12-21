@@ -52,8 +52,8 @@ use plank_protocol::packets::play::command::EntityEvent as EntityEventPacket;
 use plank_protocol::packets::play::entity::SetEntityMotion;
 use plank_protocol::packets::play::{
     Cooldown, EntityDataItem, EntityDataValue, HurtAnimation, LevelEvent, PlayerCombatEnd,
-    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, Sound, SoundEventRef,
-    TakeItemEntity, UpdateMobEffect, relative,
+    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, SetPassengers, Sound,
+    SoundEventRef, TakeItemEntity, UpdateMobEffect, relative,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_types::{GameMode, Identifier, Vec3};
@@ -260,19 +260,39 @@ impl PlayerPort for GamePlayers<'_> {
 
     fn teleport_rider(&mut self, player: i32) {
         use plank_protocol::packets::play::relative;
+        let found = self
+            .players
+            .iter_mut()
+            .find(|(_, p)| p.entity_id() == player && !p.is_disconnected())
+            .map(|(&connection, p)| {
+                let pos = p.pos();
+                p.teleport_to_destination(
+                    pos,
+                    Vec3::new(0.0, 0.0, 0.0),
+                    0.0,
+                    0.0,
+                    relative::Y_ROT | relative::X_ROT,
+                );
+                connection
+            });
+        if let Some(connection) = found {
+            // `setPosRaw` of the rider placement: the waypoint updates reach their
+            // receivers now.
+            self.tracking
+                .player_position_changed(connection, self.players);
+        }
+    }
+
+    fn send_passengers(&mut self, player: i32, vehicle: i32, passengers: &[i32]) {
         if let Some(p) = self
             .players
             .values_mut()
             .find(|p| p.entity_id() == player && !p.is_disconnected())
         {
-            let pos = p.pos();
-            p.teleport_to_destination(
-                pos,
-                Vec3::new(0.0, 0.0, 0.0),
-                0.0,
-                0.0,
-                relative::Y_ROT | relative::X_ROT,
-            );
+            p.send(&SetPassengers {
+                vehicle: VarInt(vehicle),
+                passengers: passengers.iter().copied().map(VarInt).collect(),
+            });
         }
     }
 
@@ -464,7 +484,11 @@ impl PlayerPort for GamePlayers<'_> {
             PlayerChange::Knockback { strength, x, z } => {
                 self.knockback(world, connection, strength, x, z);
             }
-            PlayerChange::Teleport { pos, keep_rotation } => {
+            PlayerChange::Teleport {
+                pos,
+                keep_rotation,
+                keep_delta,
+            } => {
                 // Paper: a teleporting player is dismounted first, with the exit events
                 // forced (a cancel is ignored).
                 let id = self
@@ -474,7 +498,7 @@ impl PlayerPort for GamePlayers<'_> {
                 if id != 0 && self.vehicle(id).is_some() {
                     plank_game::entity::mount::force_dismount_player(world, &mut *self, id);
                 }
-                self.teleport(world, connection, pos, keep_rotation);
+                self.teleport(world, connection, pos, keep_rotation, keep_delta);
             }
             PlayerChange::AddArrow => {
                 // `setArrowCount`: synched data at once, so the count goes out in the same
@@ -979,16 +1003,27 @@ impl GamePlayers<'_> {
         connection: ConnectionId,
         pos: Vec3,
         keep_rotation: bool,
+        keep_delta: bool,
     ) {
         let crouching = self.tracking.is_crouching(connection);
         let Some(p) = self.players.get_mut(&connection) else {
             return;
         };
+        let mut relatives = if keep_rotation {
+            relative::Y_ROT | relative::X_ROT
+        } else {
+            0
+        };
+        if keep_delta {
+            // `Relative.DELTA`: the motion and rotation deltas are kept; they are zero here.
+            relatives |=
+                relative::DELTA_X | relative::DELTA_Y | relative::DELTA_Z | relative::ROTATE_DELTA;
+        }
         if keep_rotation {
-            p.command_teleport(pos, 0.0, 0.0, relative::Y_ROT | relative::X_ROT);
+            p.command_teleport(pos, 0.0, 0.0, relatives);
         } else {
             let (yaw, pitch) = (p.yaw(), p.pitch());
-            p.command_teleport(pos, yaw, pitch, 0);
+            p.command_teleport(pos, yaw, pitch, relatives);
         }
         p.vitals_mut().body.motion = Vec3::ZERO;
         let living = p.living_mut();
@@ -1008,6 +1043,9 @@ impl GamePlayers<'_> {
                 feet.z + PLAYER_HALF_WIDTH,
             ],
         );
+        // `setPosRaw` of the teleport: the waypoint updates reach their receivers now.
+        self.tracking
+            .player_position_changed(connection, self.players);
     }
 
     /// Sends the entity outbox's events in order while they need only the port's parts (see

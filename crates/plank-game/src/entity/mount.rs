@@ -245,9 +245,16 @@ fn mount_player_impl(
         players.set_boarding_cooldown(player, 0);
     }
     // `ServerPlayer.startRiding`: the rider is placed at the vehicle's attachment point and
-    // its client is teleported there (rotation relative).
+    // its client is teleported there (rotation relative), then the vehicle's passenger list
+    // goes to the rider's own client.
     position_player_rider(world, players, vehicle, player);
     players.teleport_rider(player);
+    let passengers = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or_else(Vec::new, |ridden| ridden.base.passenger_ids.clone());
+    players.send_passengers(player, vehicle, &passengers);
     world
         .context()
         .award
@@ -380,6 +387,9 @@ fn place_after_dismount(
         PlayerChange::Teleport {
             pos: target,
             keep_rotation: true,
+            // `dismountTo` is `Entity.teleportTo` on a server player: relative rotation and
+            // delta (`Relative.union(DELTA, ROTATION)`), position absolute.
+            keep_delta: true,
         },
     );
 }
@@ -414,7 +424,7 @@ fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiv
             world,
             pos,
             top,
-            f64::from(entity.base.width),
+            entity.base.width,
             0.6,
             passenger.yaw,
             &[(0.6, 1.8), (0.6, 1.5), (0.6, 0.6)],
@@ -446,17 +456,23 @@ fn boat_dismount(
     world: &dyn BlockWorld,
     boat_pos: Vec3,
     boat_top: f64,
-    boat_width: f64,
-    passenger_width: f64,
+    boat_width: f32,
+    passenger_width: f32,
     passenger_yaw: f32,
     poses: &[(f64, f64)],
 ) -> Option<(Vec3, usize)> {
-    let distance = (boat_width * core::f64::consts::SQRT_2 + passenger_width + 1e-5) / 2.0;
-    let rad = f64::from(passenger_yaw) * (core::f64::consts::PI / 180.0);
-    let (dir_x, dir_z) = (-rad.sin(), rad.cos());
+    // `Entity.getCollisionHorizontalEscapeVector`: the widths multiply in float
+    // (`getBbWidth() * Mth.SQRT_OF_TWO`), then widen; the epsilon is a float widened; the
+    // direction runs through `Mth`'s sin and cos, the scale in float.
+    let collider = f64::from(boat_width * core::f32::consts::SQRT_2);
+    let colliding = f64::from(passenger_width);
+    let distance = (collider + colliding + f64::from(1.0e-5_f32)) / 2.0;
+    let radians = passenger_yaw * (core::f32::consts::PI / 180.0);
+    let dir_x = -crate::util::mth::sin(radians);
+    let dir_z = crate::util::mth::cos(radians);
     let scale = dir_x.abs().max(dir_z.abs());
-    let target_x = boat_pos.x + dir_x * distance / scale;
-    let target_z = boat_pos.z + dir_z * distance / scale;
+    let target_x = boat_pos.x + (f64::from(dir_x) * distance / f64::from(scale));
+    let target_z = boat_pos.z + (f64::from(dir_z) * distance / f64::from(scale));
     #[allow(clippy::cast_possible_truncation)] // Java's floor to int
     let target_block = BlockPos::new(
         target_x.floor() as i32,
@@ -469,19 +485,22 @@ fn boat_dismount(
     if crate::blocks::families::state::is_water(world.state(below_block)) {
         return None;
     }
+    // `DismountHelper.isBlockFloorValid(getBlockFloorHeight(pos))`: an empty block above a
+    // full one has floor 0 (the below shape's top minus one), not "no floor".
+    let floor_of = |pos: BlockPos| {
+        let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+        crate::living::respawn::floor_height(world.state(pos), world.state(below))
+            .filter(|floor| *floor < 1.0)
+    };
     let mut targets = Vec::new();
-    if let Some(floor) = crate::living::respawn::shape_top(world.state(target_block))
-        && floor < 1.0
-    {
+    if let Some(floor) = floor_of(target_block) {
         targets.push(Vec3::new(
             target_x,
             f64::from(target_block.y) + floor,
             target_z,
         ));
     }
-    if let Some(floor) = crate::living::respawn::shape_top(world.state(below_block))
-        && floor < 1.0
-    {
+    if let Some(floor) = floor_of(below_block) {
         targets.push(Vec3::new(
             target_x,
             f64::from(below_block.y) + floor,
@@ -632,6 +651,14 @@ fn unlink_player(
     // stored rider keeps the 60; see `dismount_with`).
     players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
     players.set_boarding_cooldown(player, 0);
+    // `ServerPlayer.removeVehicle`: the vehicle's passenger list (now without the rider)
+    // goes to the rider's own client.
+    let passengers = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or_else(Vec::new, |ridden| ridden.base.passenger_ids.clone());
+    players.send_passengers(player, vehicle, &passengers);
     true
 }
 
@@ -660,8 +687,8 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
                 world.as_dyn(),
                 v.base.pos,
                 v.base.bounding_box()[4],
-                f64::from(v.base.width),
-                f64::from(rider.base.width),
+                v.base.width,
+                rider.base.width,
                 rider.base.yaw,
                 &[(f64::from(rider.base.width), f64::from(rider.base.height))],
             )

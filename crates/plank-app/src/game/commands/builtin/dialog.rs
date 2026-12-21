@@ -211,6 +211,10 @@ mod tests {
     /// refused with the codec's message and nothing is sent — in both
     /// versions (the dialog types are the same in each).
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one measured case per codec message, in a table"
+    )]
     fn inline_dialogs_are_validated() {
         for version in [
             plank_data::GameVersion::V26_3,
@@ -230,6 +234,110 @@ mod tests {
                     (
                         "dialog show @s {type:\"minecraft:notice\",title:\"T\",action:{label:\"OK\",width:5000}}",
                         "Value must be within range [1;1024]: 5000",
+                    ),
+                    // The component codec: either(either(string, list), map).
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:5}",
+                        "Failed to parse either. First: Failed to parse either. First: Not a string; Second: Not a list: 5; Second: Not a map: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:{foo:\"bar\"}}",
+                        "Failed to parse either. First: Failed to parse either. First: Not a string; Second: Not a list: {foo:\"bar\"}; Second: No matching codec found",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:{text:\"T\",extra:5}}",
+                        "Not a list: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:{score:{objective:\"o\"}}}",
+                        "Failed to parse either. First: Failed to parse either. First: Not a string; Second: Not a list: {score:{objective:\"o\"}}; Second: No matching codec found",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",external_title:5}",
+                        "Failed to parse either. First: Failed to parse either. First: Not a string; Second: Not a list: 5; Second: Not a map: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",after_action:\"bogus\"}",
+                        "Unknown element name:bogus",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",after_action:5}",
+                        "Not a string",
+                    ),
+                    // Bodies: either a list of entries or one entry.
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",body:5}",
+                        "Failed to parse either. First: Not a list: 5; Second: Not a map: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",body:[5]}",
+                        "Not a map: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",body:[{type:\"minecraft:item\",item:\"minecraft:nope\"}]}",
+                        "Failed to parse either. First: Not a map: \"minecraft:nope\"; Second: Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: minecraft:nope",
+                    ),
+                    // Inputs and their controls.
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:5}",
+                        "Not a list: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[5]}",
+                        "Not a map: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{type:\"minecraft:boolean\",label:\"L\"}]}",
+                        "No key key in MapLike[{label:\"L\",type:\"minecraft:boolean\"}]",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"bad name\",type:\"minecraft:boolean\",label:\"L\"}]}",
+                        "bad name is not a valid input name",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"k\",type:\"minecraft:bogus\"}]}",
+                        "Unknown registry key in ResourceKey[minecraft:root / minecraft:input_control_type]: minecraft:bogus",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"k\",type:\"minecraft:boolean\"}]}",
+                        "No key label in MapLike[{key:\"k\",type:\"minecraft:boolean\"}]",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"k\",type:\"minecraft:text\",label:\"L\",max_length:0}]}",
+                        "Value must be positive: 0",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"k\",type:\"minecraft:number_range\",label:\"L\",start:0,end:1,step:0}]}",
+                        "Value must be positive: 0.0",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"k\",type:\"minecraft:number_range\",label:\"L\",start:\"x\",end:1}]}",
+                        "Not a number",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"k\",type:\"minecraft:single_option\",label:\"L\",options:[]}]}",
+                        "List must have contents",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:notice\",title:\"T\",inputs:[{key:\"k\",type:\"minecraft:single_option\",label:\"L\",options:[{display:\"D\"}]}]}",
+                        "Failed to parse either. First: No key id in MapLike[{display:\"D\"}]; Second: Not a string; List must have contents",
+                    ),
+                    // Buttons, lists and the positive int ranges.
+                    (
+                        "dialog show @s {type:\"minecraft:confirmation\",title:\"T\",yes:5,no:{label:\"N\"}}",
+                        "Not a map: 5",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:dialog_list\",title:\"T\",dialogs:[\"minecraft:nope\"]}",
+                        "Failed to get element minecraft:nope from registry minecraft:dialog",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:server_links\",title:\"T\",columns:0}",
+                        "Value must be positive: 0",
+                    ),
+                    (
+                        "dialog show @s {type:\"minecraft:multi_action\",title:\"T\",actions:[]}",
+                        "List must have contents",
                     ),
                 ] {
                     server.run(command);

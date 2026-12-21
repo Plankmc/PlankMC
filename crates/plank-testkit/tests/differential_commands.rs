@@ -1271,14 +1271,16 @@ impl<'a> Script<'a> {
 
     /// `setup` runs quietly (RCON), then `name` uses its main hand on the
     /// entity with `uuid` (one synthetic interact packet, optionally with the
-    /// secondary-action key held) at once; records what everyone received
-    /// since the setup, like a command row. The setup goes first so the
-    /// interact lands within the same tick or two, with no settle between
-    /// (a boarding cooldown is tick-counted, not wall-counted).
+    /// secondary-action key held); records what everyone received from the
+    /// interact on, like a command row. The setup's packets are settled
+    /// before the marks: the interact is one step after the setup, never in
+    /// its tick (the servers would otherwise bundle the two, and a boarding
+    /// cooldown is tick-counted, not wall-counted).
     async fn interact_after(&mut self, name: &str, setup: &str, uuid: uuid::Uuid, secondary: bool) {
         let entity_id = self.entity_id_by_uuid(name, uuid);
-        let marks = self.marks();
         self.quietly(setup);
+        self.settle().await;
+        let marks = self.marks();
         self.session(name)
             .send(&Interact {
                 entity_id: VarInt(entity_id),
@@ -2518,14 +2520,30 @@ async fn commands_1_script(server: &Server) -> Report {
         "ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount",
     )
     .await;
+    //
+    // The locator bar is off for these rows: the waypoint link's Track-or-Update
+    // depends on the last position it sent, which is history the rows do not test.
+    s.quietly("gamerule locator_bar false");
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 8 -60 8");
+    s.settle().await;
     s.run("Alpha", "ride @s mount @e[type=minecraft:oak_boat,limit=1]")
         .await;
     // Boarding again at once, by hand (unlike the forced `/ride`): the
-    // setup dismounts Alpha and the interact follows within a tick or two.
+    // setup dismounts Alpha and the interact follows a settled step later.
     // A player boards again at once (Paper clears a player's boarding
     // cooldown on dismount; vanilla makes them wait 60 ticks). Remounted by
     // the setup, the sneaking interact refuses instead (the mounted rider
     // climbs off: holding shift dismounts, on both servers).
+    //
+    // The interact gets a boat of its own, freshly placed beside the
+    // players: what a passenger update reaches depends on how far its
+    // vehicle is tracked, which is not what these rows test, and no
+    // wandering mob may share the boat.
+    s.quietly("kill @e[type=minecraft:oak_boat,limit=1]");
+    s.quietly("summon minecraft:oak_boat 8 -60 8 {UUID:[I;143,154,165,176]}");
+    s.quietly("tp Alpha 8 -60 8");
+    s.quietly("execute as Alpha run ride @s mount @e[type=minecraft:oak_boat,limit=1]");
+    s.settle().await;
     let boat = uuid::Uuid::from_u128((0x8f_u128 << 96) | (0x9a << 64) | (0xa5 << 32) | 0xb0);
     s.interact_after(
         "Alpha",
@@ -2542,6 +2560,9 @@ async fn commands_1_script(server: &Server) -> Report {
     )
     .await;
     s.run("Alpha", "ride @s dismount").await;
+    s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
+    s.quietly("gamerule locator_bar true");
+    s.settle().await;
 
     // `/tag`.
     for command in [
@@ -3134,6 +3155,47 @@ async fn commands_2_script(server: &Server) -> Report {
     }
     s.run("Bravo", "dialog show @s minecraft:quick_actions")
         .await;
+    // Every codec message the inline dialog validation can produce, one per
+    // branch (the exact texts are Paper's).
+    for command in [
+        // Components.
+        r#"dialog show @s {type:"minecraft:notice",title:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{foo:"bar"}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{text:"T",extra:5}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:{score:{objective:"o"}}}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",external_title:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",after_action:"bogus"}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",after_action:5}"#,
+        // Bodies.
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[5]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:plain_message"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:plain_message",contents:"C",width:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:bogus"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:item"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",body:[{type:"minecraft:item",item:"minecraft:nope"}]}"#,
+        // Inputs.
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:5}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[5]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{type:"minecraft:boolean",label:"L"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"bad name",type:"minecraft:boolean",label:"L"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:bogus"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:boolean"}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:text",label:"L",max_length:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:number_range",label:"L",start:0,end:1,step:0}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:number_range",label:"L",start:"x",end:1}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:single_option",label:"L",options:[]}]}"#,
+        r#"dialog show @s {type:"minecraft:notice",title:"T",inputs:[{key:"k",type:"minecraft:single_option",label:"L",options:[{display:"D"}]}]}"#,
+        // Buttons and actions.
+        r#"dialog show @s {type:"minecraft:confirmation",title:"T",yes:5,no:{label:"N"}}"#,
+        // Lists and the other dialog types.
+        r#"dialog show @s {type:"minecraft:dialog_list",title:"T",dialogs:["minecraft:nope"]}"#,
+        r#"dialog show @s {type:"minecraft:server_links",title:"T",columns:0}"#,
+        r#"dialog show @s {type:"minecraft:server_links",title:"T",button_width:0}"#,
+        r#"dialog show @s {type:"minecraft:multi_action",title:"T",actions:[]}"#,
+    ] {
+        s.run("Alpha", command).await;
+    }
 
     // `/stopwatch` (queries masked: the elapsed time differs).
     s.run("Alpha", "stopwatch create test:main").await;

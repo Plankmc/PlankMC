@@ -271,6 +271,92 @@ fn a_player_rider_sends_set_passengers() {
     );
 }
 
+/// `ServerPlayer.startRiding` and `removeVehicle`: the rider's own client gets the
+/// vehicle's passenger list at once, before the tracker's pass.
+#[test]
+fn a_player_rider_gets_the_direct_set_passengers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let chicken = state.summon_entity("minecraft:chicken", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    clear(&recorder);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            chicken
+        ));
+    }
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.iter().map(|v| v.0).eq([player_id])),
+        "startRiding: {sent:?}"
+    );
+    clear(&recorder);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::dismount_player(&mut world, &mut players, player_id));
+    }
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.is_empty()),
+        "removeVehicle: {sent:?}"
+    );
+}
+
+/// `AbstractBoat.getDismountLocationForPassenger` on flat ground: a full block under the
+/// beside spot is a valid floor (`getBlockFloorHeight`: an empty block above a full one is
+/// floor 0), so the rider steps off beside the boat, not onto its top.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's floor to int for block positions"
+)]
+fn a_cow_dismounts_beside_a_boat_on_flat_ground() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let boat = state.summon_entity("minecraft:oak_boat", at, None).unwrap();
+    let cow = state.summon_entity("minecraft:cow", at, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), cow, boat));
+    let (boat_pos, boat_top) = {
+        let entity = state
+            .block_changes
+            .context
+            .entities
+            .get(boat)
+            .expect("the boat");
+        (entity.base.pos, entity.base.bounding_box()[4])
+    };
+    let spot = BlockPos::new(
+        boat_pos.x.floor() as i32,
+        boat_top.floor() as i32,
+        boat_pos.z.floor() as i32 + 1,
+    );
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    assert!(state.level_blocks().set_block_default(
+        BlockPos::new(spot.x, spot.y - 1, spot.z),
+        stone,
+        UpdateFlags::CLIENTS,
+    ));
+    assert!(mount::dismount(&mut state.level_blocks(), cow));
+    let cow_pos = state
+        .block_changes
+        .context
+        .entities
+        .get(cow)
+        .unwrap()
+        .base
+        .pos;
+    assert!(
+        (cow_pos.y - f64::from(spot.y)).abs() < 1e-9,
+        "on the ground beside the boat: cow at {cow_pos:?}, spot {spot:?}"
+    );
+}
+
 /// A sneaking interact packet writes the shared shift flag (`handleInteract`'s
 /// `setShiftKeyDown`), and the riding player's next tick reads it as the
 /// dismount key: the rider climbs off without any `player_input` packet.

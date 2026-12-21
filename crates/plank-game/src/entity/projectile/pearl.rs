@@ -140,6 +140,7 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
                     PlayerChange::Teleport {
                         pos: destination,
                         keep_rotation: true,
+                        keep_delta: false,
                     },
                 );
                 // Paper rolls for an endermite after the teleport and spawns it at the owner's
