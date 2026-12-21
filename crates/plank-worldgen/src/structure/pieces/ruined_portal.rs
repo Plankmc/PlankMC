@@ -227,7 +227,7 @@ fn sample(random: &mut Random, limit: f32) -> bool {
 /// `getRandomWithinInterval(random, minPreferred, max)`.
 fn within_interval(random: &mut Random, min_preferred: i32, max: i32) -> i32 {
     if min_preferred < max {
-        random.next_int_between(min_preferred, max)
+        random.next_int_between_inclusive(min_preferred, max)
     } else {
         max
     }
@@ -383,19 +383,21 @@ fn starting_height(
     floor_limit: i32,
 ) -> i32 {
     match placement {
-        VerticalPlacement::InNether if air_pocket => random.next_int_between(32, 100),
+        VerticalPlacement::InNether if air_pocket => random.next_int_between_inclusive(32, 100),
         VerticalPlacement::InNether => {
             if random.next_float() < 0.5 {
-                random.next_int_between(27, 29)
+                random.next_int_between_inclusive(27, 29)
             } else {
-                random.next_int_between(29, 100)
+                random.next_int_between_inclusive(29, 100)
             }
         }
         VerticalPlacement::InMountain => within_interval(random, 70, surface_y - box_height),
         VerticalPlacement::Underground => {
             within_interval(random, floor_limit, surface_y - box_height)
         }
-        VerticalPlacement::PartlyBuried => surface_y - box_height + random.next_int_between(2, 8),
+        VerticalPlacement::PartlyBuried => {
+            surface_y - box_height + random.next_int_between_inclusive(2, 8)
+        }
         VerticalPlacement::OnLandSurface | VerticalPlacement::OnOceanFloor => surface_y,
     }
 }

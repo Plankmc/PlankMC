@@ -404,7 +404,7 @@ mod tests {
     /// Looting's `nextFloat`), then the iron-carrot-potato pool's chance and pick.
     fn zombie_mirror(seed: i64, killed: bool, looting: i32) -> (i32, Option<&'static str>) {
         let mut random = sequence(seed, "minecraft:entities/zombie");
-        let mut flesh = random.next_int_between(0, 2);
+        let mut flesh = random.next_int_in_range(0, 2);
         if looting > 0 {
             #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
             let grown = (looting as f32 * random.next_float() + 0.5).floor() as i32;
@@ -472,8 +472,8 @@ mod tests {
         let a = capture(&mut world, first, &by_player(), None);
         let b = capture(&mut world, second, &by_player(), None);
         let mut random = sequence(5, "minecraft:entities/zombie");
-        let n1 = random.next_int_between(0, 2);
-        let n2 = random.next_int_between(0, 2);
+        let n1 = random.next_int_in_range(0, 2);
+        let n2 = random.next_int_in_range(0, 2);
         assert_eq!(count_of(&a.items, "minecraft:rotten_flesh"), n1);
         assert_eq!(count_of(&b.items, "minecraft:rotten_flesh"), n2);
     }
@@ -490,14 +490,14 @@ mod tests {
         let mut random = crate::loot::random::LegacyRandom::new(1234);
         assert_eq!(
             count_of(&drops.items, "minecraft:rotten_flesh"),
-            random.next_int_between(0, 2)
+            random.next_int_in_range(0, 2)
         );
         // The zombie's own sequence was not touched.
         let id = world.add_mob("minecraft:zombie", AT);
         let drops = capture(&mut world, id, &by_player(), None);
         assert_eq!(
             count_of(&drops.items, "minecraft:rotten_flesh"),
-            sequence(9, "minecraft:entities/zombie").next_int_between(0, 2)
+            sequence(9, "minecraft:entities/zombie").next_int_in_range(0, 2)
         );
     }
 
@@ -551,7 +551,7 @@ mod tests {
                 .iter()
                 .find(|s| s.item() == item("minecraft:ominous_bottle"))
                 .unwrap();
-            let expected = sequence(seed, "minecraft:entities/pillager").next_int_between(0, 4);
+            let expected = sequence(seed, "minecraft:entities/pillager").next_int_in_range(0, 4);
             assert_eq!(
                 bottle.get(ComponentType::OMINOUS_BOTTLE_AMPLIFIER),
                 Some(&ComponentValue::Int(expected)),
@@ -617,12 +617,12 @@ mod tests {
             let mut random = sequence(seed, "minecraft:entities/zombie");
             assert_eq!(
                 count_of(&drops.items, "minecraft:rotten_flesh"),
-                random.next_int_between(0, 2),
+                random.next_int_in_range(0, 2),
                 "seed {seed}"
             );
             assert_eq!(
                 count_of(&drops.items, "minecraft:red_mushroom"),
-                random.next_int_between(0, 1),
+                random.next_int_in_range(0, 1),
                 "seed {seed}"
             );
             let rare = random.next_float() < 0.025;
@@ -642,12 +642,12 @@ mod tests {
             let mut random = sequence(seed, "minecraft:entities/husk");
             assert_eq!(
                 count_of(&drops.items, "minecraft:rotten_flesh"),
-                random.next_int_between(0, 2),
+                random.next_int_in_range(0, 2),
                 "seed {seed}"
             );
             assert_eq!(
                 count_of(&drops.items, "minecraft:rabbit_foot"),
-                random.next_int_between(0, 1),
+                random.next_int_in_range(0, 1),
                 "seed {seed}"
             );
         }
@@ -698,7 +698,7 @@ mod tests {
         let adult = world.add_mob("minecraft:hoglin", AT);
         hurt_by_player(&mut world, adult);
         let drops = capture(&mut world, adult, &by_player(), None);
-        let expected = sequence(4, "minecraft:entities/hoglin").next_int_between(2, 4);
+        let expected = sequence(4, "minecraft:entities/hoglin").next_int_in_range(2, 4);
         assert_eq!(
             count_of(&drops.items, "minecraft:porkchop"),
             expected,

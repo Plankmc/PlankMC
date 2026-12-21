@@ -782,8 +782,8 @@ impl DesertPyramidPiece {
         let mut roof_random = Random::legacy(level.seed())
             .fork_positional()
             .at(corner.x, corner.y, corner.z);
-        let roof_x = roof_random.next_int_between(x0, x1);
-        let roof_z = roof_random.next_int_between(z0, z1);
+        let roof_x = roof_random.next_int_between_inclusive(x0, x1);
+        let roof_z = roof_random.next_int_between_inclusive(z0, z1);
         let roof = BlockPos::new(
             header.world_x(roof_x, roof_z),
             header.world_y(y0),
@@ -898,7 +898,8 @@ fn desert_pyramid_after_place(
     );
     crate::structure::shuffle(&mut permuted_cells, &mut positional_draws);
     let candidate_total = i32::try_from(permuted_cells.len()).unwrap_or(i32::MAX);
-    let mut suspicious_allowance = candidate_total.min(5 + positional_draws.next_int_bounded(3));
+    let mut suspicious_allowance =
+        candidate_total.min(positional_draws.next_int_origin_bound(5, 8));
     let plain_sand = palette().sand;
     for cell in permuted_cells {
         if suspicious_allowance > 0 {

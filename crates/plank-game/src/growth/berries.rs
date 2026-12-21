@@ -85,7 +85,7 @@ pub fn harvest_drops(age: i32, random: &mut dyn RandomSource) -> Vec<ItemStack> 
     if age == MAX_AGE {
         stacks.push(ItemStack::of(berries, 1));
     }
-    stacks.push(ItemStack::of(berries, random.next_int_between(1, 2)));
+    stacks.push(ItemStack::of(berries, random.next_int_in_range(1, 2)));
     stacks
 }
 

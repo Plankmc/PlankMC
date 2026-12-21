@@ -553,7 +553,7 @@ fn set_avoid_target_on(cx: &mut MobCtx<'_>, own: &mut Own<'_>, target: EntityRef
 
 fn retreat_duration(cx: &mut MobCtx<'_>) -> i64 {
     let (min, max) = RETREAT_DURATION;
-    i64::from(cx.l().next_int_bounded(max - min + 1) + min)
+    i64::from(cx.l().next_int_between_inclusive(min, max))
 }
 
 /// `broadcastAttackTarget`: every visible adult hoglin not pacified takes the nearer of its

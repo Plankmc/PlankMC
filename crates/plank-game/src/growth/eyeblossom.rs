@@ -65,10 +65,15 @@ impl Draws<'_> {
     }
 
     /// `nextIntBetweenInclusive(min, max)`.
-    fn next_int_between(&mut self, world: &mut dyn BlockWorld, min: i32, max: i32) -> i32 {
+    fn next_int_between_inclusive(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        min: i32,
+        max: i32,
+    ) -> i32 {
         match self {
-            Self::Tick(random) => random.next_int_between(min, max),
-            Self::Level => world.context().random.next_int_between(min, max),
+            Self::Tick(random) => random.next_int_between_inclusive(min, max),
+            Self::Level => world.context().random.next_int_between_inclusive(min, max),
         }
     }
 }
@@ -193,7 +198,7 @@ fn cascade(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, draws: &mut Dr
         // Distances in the box are below 5, so the bounds fit.
         #[allow(clippy::cast_possible_truncation)]
         let (min, max) = ((distance * 5.0) as i32, (distance * 10.0) as i32);
-        let delay = draws.next_int_between(world, min, max);
+        let delay = draws.next_int_between_inclusive(world, min, max);
         schedule_block_tick(world, nearby, state, delay);
     }
 }
@@ -296,7 +301,7 @@ mod tests {
 
         // The random tick swaps the first one and schedules the closed eyeblossoms in its box
         // (not the open one, not the potted one, not the one 4 blocks away), each at
-        // next_int_between(⌊5d⌋, ⌊10d⌋) in scan order, after the particle's four draws.
+        // next_int_between_inclusive(⌊5d⌋, ⌊10d⌋) in scan order, after the particle's four draws.
         let mut random = SimpleRandom::new(99);
         let mut expected = random.clone();
         random_tick_at(&mut world, first, &mut random);
@@ -310,7 +315,11 @@ mod tests {
             let d = f64::from(nearby_dist_sqr(first, at)).sqrt();
             #[allow(clippy::cast_possible_truncation)]
             let (min, max) = ((d * 5.0) as i32, (d * 10.0) as i32);
-            let delay = i64::from(RandomSource::next_int_between(&mut expected, min, max));
+            let delay = i64::from(RandomSource::next_int_between_inclusive(
+                &mut expected,
+                min,
+                max,
+            ));
             assert_eq!(
                 pending(&world, at, s("closed_eyeblossom")),
                 Some(delay),

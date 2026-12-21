@@ -162,9 +162,9 @@ fn play_warden_reply_sound(world: &mut dyn BlockWorld, pos: BlockPos, warning: i
         return;
     };
     let random = &mut world.context().random;
-    let x = pos.x + random.next_int_bounded(2 * WARNING_SOUND_RADIUS + 1) - WARNING_SOUND_RADIUS;
-    let y = pos.y + random.next_int_bounded(2 * WARNING_SOUND_RADIUS + 1) - WARNING_SOUND_RADIUS;
-    let z = pos.z + random.next_int_bounded(2 * WARNING_SOUND_RADIUS + 1) - WARNING_SOUND_RADIUS;
+    let x = pos.x + random.next_int_between_inclusive(-WARNING_SOUND_RADIUS, WARNING_SOUND_RADIUS);
+    let y = pos.y + random.next_int_between_inclusive(-WARNING_SOUND_RADIUS, WARNING_SOUND_RADIUS);
+    let z = pos.z + random.next_int_between_inclusive(-WARNING_SOUND_RADIUS, WARNING_SOUND_RADIUS);
     world
         .context()
         .events

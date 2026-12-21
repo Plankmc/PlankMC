@@ -427,7 +427,7 @@ fn ram_cooldown(mob: &mut crate::entity::mob::MobCtx<'_>) -> i32 {
     } else {
         goat::TIME_BETWEEN_RAMS
     };
-    mob.l().next_int_bounded(max - min + 1) + min
+    mob.l().next_int_between_inclusive(min, max)
 }
 
 /// Whether the goat is screaming.

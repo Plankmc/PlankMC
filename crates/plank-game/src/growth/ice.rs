@@ -152,7 +152,7 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 /// Schedules frosted ice's tick 20..40 ahead (Paper's delay setting, level random).
 fn schedule_again(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
     let (min, max) = FROSTED_ICE_DELAY;
-    let delay = world.context().random.next_int_between(min, max);
+    let delay = world.context().random.next_int_in_range(min, max);
     schedule_block_tick(world, pos, state, delay);
 }
 
@@ -204,7 +204,7 @@ pub fn on_place(
 ) {
     let _ = (old_state, moved_by_piston);
     let (min, max) = FROSTED_ICE_PLACE_DELAY;
-    let delay = world.context().random.next_int_between(min, max);
+    let delay = world.context().random.next_int_in_range(min, max);
     schedule_block_tick(world, pos, state, delay);
 }
 
@@ -441,7 +441,7 @@ mod tests {
         world.context().random = LegacyRandom::new(5);
         let mut replay = world.context_ref().random.clone();
         world.set_block_default(I, frosted(0), UpdateFlags::ALL);
-        let expected = i64::from(replay.next_int_between(60, 120));
+        let expected = i64::from(replay.next_int_in_range(60, 120));
         assert_eq!(pending(&world, I), [expected]);
         assert_eq!(world.context_ref().random, replay);
 
@@ -456,8 +456,8 @@ mod tests {
             assert_eq!(world.state(I), frosted(1));
             assert_eq!(world.changed(), &[I]);
             replay.next_int_bounded(3);
-            let on_place = i64::from(replay.next_int_between(60, 120));
-            let dropped = replay.next_int_between(20, 40);
+            let on_place = i64::from(replay.next_int_in_range(60, 120));
+            let dropped = replay.next_int_in_range(20, 40);
             assert!((20..=40).contains(&dropped));
             assert_eq!(pending(&world, I), [on_place], "seed {seed}: onPlace wins");
             assert_eq!(world.context_ref().random, replay, "seed {seed}: draws");
@@ -471,7 +471,7 @@ mod tests {
         let mut replay = world.context_ref().random.clone();
         tick(&mut world, frosted(2), I);
         replay.next_int_bounded(3);
-        let delay = i64::from(replay.next_int_between(20, 40));
+        let delay = i64::from(replay.next_int_in_range(20, 40));
         assert_eq!(world.state(I), frosted(2));
         assert_eq!(pending(&world, I), [delay]);
         // Night darkening counts: brightness 15 − 11 = 4 is not above 11 − 0 − 1.

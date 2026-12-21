@@ -1086,7 +1086,7 @@ pub fn finalize_spawn(level: &mut FeatureLevel<'_>, nbt: &mut Compound, place: P
 fn piglin_finalize(level: &mut FeatureLevel<'_>, nbt: &mut Compound, kind: Kind) {
     let multiplier = generation_difficulty(level).special_multiplier();
     let random = level.region_random();
-    let ttl = i64::from(random.next_int_bounded(2400 - 600 + 1) + 600);
+    let ttl = i64::from(random.next_int_between_inclusive(600, 2400));
     set_memory(nbt, "minecraft:hunted_recently", true.into(), Some(ttl));
     if nbt.get("IsBaby") != Some(&Tag::Byte(1)) {
         for (slot, item) in [
@@ -1635,7 +1635,7 @@ mod tests {
             for seed in seeds(60) {
                 let piglin = mob(level, "minecraft:piglin", seed, Place::Elsewhere);
                 let mut replay = Random::legacy(seed);
-                let ttl = i64::from(replay.next_int_bounded(2400 - 600 + 1) + 600);
+                let ttl = i64::from(replay.next_int_between_inclusive(600, 2400));
                 let mut worn = 0;
                 for _ in 0..4 {
                     worn += i32::from(replay.next_float() < 0.1);
@@ -1671,7 +1671,7 @@ mod tests {
             nbt.insert("IsBaby", true);
             finalize_spawn(level, &mut nbt, Place::Elsewhere);
             let mut replay = Random::legacy(5);
-            let _ = replay.next_int_bounded(2400 - 600 + 1);
+            let _ = replay.next_int_between_inclusive(600, 2400);
             replay_mob_part(&mut replay);
             assert_eq!(level.region_random().next_long(), replay.next_long());
         });

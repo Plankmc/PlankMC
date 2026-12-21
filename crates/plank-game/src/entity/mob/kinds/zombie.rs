@@ -380,15 +380,6 @@ fn is_living(cx: &MobCtx<'_>, entity: EntityRef) -> bool {
     }
 }
 
-/// `Mth.nextInt(random, min, max)`.
-fn next_between(cx: &mut MobCtx<'_>, min: i32, max: i32) -> i32 {
-    if min >= max {
-        min
-    } else {
-        cx.e().next_int(max - min + 1) + min
-    }
-}
-
 /// `Zombie.hurtServer`'s reinforcement part (see the module documentation).
 #[allow(
     clippy::cast_possible_truncation,
@@ -422,8 +413,8 @@ fn reinforcements(cx: &mut MobCtx<'_>, source: &DamageSource) {
     for _ in 0..50 {
         let (xt, yt, zt) = {
             let mut offset = || {
-                let distance = next_between(cx, 7, 40);
-                distance * next_between(cx, -1, 1)
+                let distance = cx.e().next_int_in_range(7, 40);
+                distance * cx.e().next_int_in_range(-1, 1)
             };
             (x + offset(), y + offset(), z + offset())
         };

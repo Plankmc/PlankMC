@@ -607,9 +607,9 @@ pub fn update_weathering(cx: &mut MobCtx<'_>) {
     if golem.next_weather_age == UNSET_WEATHERING_TICK {
         let draw = i64::from(
             cx.l()
-                .next_int_bounded(WEATHERING_TICK_TO - WEATHERING_TICK_FROM + 1),
+                .next_int_between_inclusive(WEATHERING_TICK_FROM, WEATHERING_TICK_TO),
         );
-        set_next_weather_age(cx, game_time + i64::from(WEATHERING_TICK_FROM) + draw);
+        set_next_weather_age(cx, game_time + draw);
         return;
     }
     let oxidized = golem.weather_state == WeatherState::Oxidized;
@@ -622,9 +622,9 @@ pub fn update_weathering(cx: &mut MobCtx<'_>) {
         } else {
             let draw = i64::from(
                 cx.l()
-                    .next_int_bounded(WEATHERING_TICK_TO - WEATHERING_TICK_FROM + 1),
+                    .next_int_between_inclusive(WEATHERING_TICK_FROM, WEATHERING_TICK_TO),
             );
-            golem.next_weather_age + i64::from(WEATHERING_TICK_FROM) + draw
+            golem.next_weather_age + draw
         };
         set_next_weather_age(cx, next);
     }
@@ -653,7 +653,8 @@ pub fn turn_to_statue(cx: &mut MobCtx<'_>) {
     let Some(block) = plank_data::blocks::block("minecraft:oxidized_copper_golem_statue") else {
         return;
     };
-    let pose_index = cx.e().next_int(4).clamp(0, 3);
+    let pose_count = i32::try_from(STATUE_POSES.len()).unwrap_or(i32::MAX);
+    let pose_index = cx.e().next_int_origin_bound(0, pose_count);
     let pose = STATUE_POSES[usize::try_from(pose_index).unwrap_or(0)];
     let facing = crate::blocks::families::state::from_y_rot(f64::from(cx.base().yaw));
     let facing_name = crate::blocks::families::state::dir_name(facing);
@@ -801,10 +802,10 @@ pub fn queue_spawn_sound(world: &mut dyn BlockWorld, id: i32) {
         });
 }
 
-/// The constructor's draws after the sensor delays: `E.nextInt(40) + 60` for the transport
-/// items cooldown memory.
+/// The constructor's draws after the sensor delays: the half-open sixty to one
+/// hundred draw from `E` for the transport items cooldown memory.
 fn constructor_draws(ai: &mut MobAi, e: &mut crate::util::java_random::JavaRandom) {
-    let cooldown = e.next_int(SPAWN_COOLDOWN.1 - SPAWN_COOLDOWN.0) + SPAWN_COOLDOWN.0;
+    let cooldown = e.next_int_origin_bound(SPAWN_COOLDOWN.0, SPAWN_COOLDOWN.1);
     if let Some(brain) = ai.brain.as_deref_mut() {
         brain.memories.set(
             MemoryId::TransportItemsCooldownTicks,

@@ -783,7 +783,7 @@ impl HeightProvider {
     fn sample(self, random: &mut Random, settings: &CompiledNoiseSettings) -> i32 {
         let min = resolve_anchor(self.min, settings);
         let max = resolve_anchor(self.max, settings);
-        min + random.next_int_bounded(max - min + 1)
+        random.next_int_between_inclusive(min, max)
     }
 }
 

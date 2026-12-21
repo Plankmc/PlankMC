@@ -164,7 +164,7 @@ impl CopyMemoryWithExpiry {
             return false;
         }
         let (min, max) = self.duration;
-        let ttl = cx.mob.l().next_int_bounded(max - min + 1) + min;
+        let ttl = cx.mob.l().next_int_between_inclusive(min, max);
         memories.set_with_expiry(self.target, value, i64::from(ttl));
         true
     }

@@ -1139,7 +1139,7 @@ impl TryToSniff {
         memories.set(MemoryId::IsSniffing, MemoryValue::Bool(true));
         let cooldown = {
             let (min, max) = SNIFF_COOLDOWN;
-            cx.mob.l().next_int_bounded(max - min + 1) + min
+            cx.mob.l().next_int_between_inclusive(min, max)
         };
         memories.set_with_expiry(
             MemoryId::SniffCooldown,

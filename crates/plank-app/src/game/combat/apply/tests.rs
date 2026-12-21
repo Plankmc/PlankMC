@@ -721,7 +721,7 @@ fn looting_applies_to_projectile_and_thorns_kills() {
         // The zombie table on its sequence: flesh uniform(0, 2) plus the looting
         // bonus round(3 * nextFloat), then the rare pool's chance and pick.
         let mut random = sequence(seed, "minecraft:entities/zombie");
-        let mut expected = random.next_int_between(0, 2);
+        let mut expected = random.next_int_in_range(0, 2);
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         {
             let grown = (3.0 * random.next_float() + 0.5).floor() as i32;

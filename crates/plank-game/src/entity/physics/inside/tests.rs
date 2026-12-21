@@ -406,12 +406,12 @@ fn player_fire_ignition_level_random() {
     let mut expected = LegacyRandom::new(7);
     let mut fire = 160;
     // At 0: + nextInt(1, 3) then ignite to 160; afterwards each tick adds nextInt(1, 3).
-    let first = 1 + expected.next_int_bounded(2);
+    let first = expected.next_int_origin_bound(1, 3);
     tick(&mut host, &mut body);
     assert!((1..=2).contains(&first));
     assert_eq!(body.remaining_fire_ticks, fire);
     for _ in 0..5 {
-        fire += 1 + expected.next_int_bounded(2);
+        fire += expected.next_int_origin_bound(1, 3);
         tick(&mut host, &mut body);
         assert_eq!(body.remaining_fire_ticks, fire);
     }

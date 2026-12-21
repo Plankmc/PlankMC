@@ -707,7 +707,7 @@ fn int(provider: &IntProvider, random: &mut dyn RandomSource) -> i32 {
         IntProvider::Uniform(min, max) => {
             let min = int(min, random);
             let max = int(max, random);
-            random.next_int_between(min, max)
+            random.next_int_in_range(min, max)
         }
         IntProvider::Binomial(n, p) => {
             let n = int(n, random);

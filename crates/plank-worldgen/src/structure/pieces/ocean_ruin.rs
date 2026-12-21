@@ -229,7 +229,7 @@ impl OceanRuinGenerator {
         );
         // Draw order matters: the spots around the large ruin come first, then the count.
         let mut candidate_spots = cluster_spots(random, cluster_origin);
-        let ruin_count = random.next_int_between(4, 8);
+        let ruin_count = random.next_int_in_range(4, 8);
         for _ in 0..ruin_count {
             let Some((spot, spot_rotation)) = next_cluster_spot(&mut candidate_spots, random)
             else {
@@ -339,8 +339,8 @@ fn next_cluster_spot(
 /// `allPositions(random, origin)`: the eight cluster spots around the large ruin.
 fn cluster_spots(random: &mut Random, origin: BlockPos) -> Vec<BlockPos> {
     let mut spot = |x: (i32, i32, i32), z: (i32, i32, i32)| {
-        let dx = x.0 + random.next_int_between(x.1, x.2);
-        let dz = z.0 + random.next_int_between(z.1, z.2);
+        let dx = x.0 + random.next_int_in_range(x.1, x.2);
+        let dz = z.0 + random.next_int_in_range(z.1, z.2);
         offset(origin, dx, 0, dz)
     };
     vec![
