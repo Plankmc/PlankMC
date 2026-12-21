@@ -695,6 +695,10 @@ impl Target {
 }
 
 /// `String.format(Locale.ROOT, "%.2f", scale)`.
+fn format_scale(scale: f64) -> String {
+    format!("{scale:.2}")
+}
+
 /// The compound `/data` sees for the block entity of type `kind` at `pos`: the official
 /// server's load-and-save round trip (`loadWithComponents` then `saveWithFullMetadata`) plus
 /// the keys Paper's patched block entities read and write, since `/data` runs on Paper.
@@ -758,10 +762,6 @@ fn paper_fields(kind: u32, saved: &Compound) -> Compound {
         _ => {}
     }
     out
-}
-
-fn format_scale(scale: f64) -> String {
-    format!("{scale:.2}")
 }
 
 /// The saved data of one entity (a player's document or the record's `saveWithoutId`).
