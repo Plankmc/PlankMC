@@ -300,9 +300,12 @@ impl ParsedComponent {
             )?,
             ParsedContent::Object { info, fallback } => {
                 let fallback = match fallback {
-                    Some(fallback) => {
-                        Some(Box::new(fallback.resolve_at(source, world, depth + 1)?))
-                    }
+                    Some(fallback) => Some(Box::new(fallback.resolve_at(
+                        source,
+                        world,
+                        score_entity,
+                        depth + 1,
+                    )?)),
                     None => None,
                 };
                 TextComponent {
@@ -386,7 +389,7 @@ fn resolve_nbt(
     depth: usize,
 ) -> Result<TextComponent, CommandSyntaxError> {
     let separator = match separator {
-        Some(separator) => separator.resolve_at(source, world, depth + 1)?,
+        Some(separator) => separator.resolve_at(source, world, None, depth + 1)?,
         None => TextComponent::text(", "),
     };
     let datas: Vec<Compound> = match data_source {
@@ -413,7 +416,7 @@ fn resolve_nbt(
             if interpret {
                 // An unparsable component value contributes nothing, as vanilla's catch.
                 if let Ok(parsed) = ParsedComponent::decode(tag) {
-                    parts.push(parsed.resolve_at(source, world, depth + 1)?);
+                    parts.push(parsed.resolve_at(source, world, None, depth + 1)?);
                 }
             } else {
                 parts.push(super::nbt_pretty::to_component(tag, plain));

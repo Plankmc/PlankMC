@@ -2272,7 +2272,6 @@ impl ServerState {
                 .collect(),
             last_map_id: Some(self.map_index.last()),
         });
-        let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let Some(level_state) = self.level_world(level).map(|world| &world.level_state) else {
                 continue;

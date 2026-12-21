@@ -1739,12 +1739,13 @@ impl ChunkManager {
         storage: &dyn WorldStorage,
         generator: &dyn ChunkGenerator,
         now: u64,
+        mob_griefing: bool,
     ) -> bool {
         if self.get(pos).is_some() {
             return true;
         }
         for _ in 0..MAX_ENSURE_STEPS {
-            if self.ensure_step(pos, storage, generator, now, 0) {
+            if self.ensure_step(pos, storage, generator, now, 0, mob_griefing) {
                 if self
                     .holders
                     .get(&pos)
@@ -1770,6 +1771,7 @@ impl ChunkManager {
         generator: &dyn ChunkGenerator,
         now: u64,
         depth: usize,
+        mob_griefing: bool,
     ) -> bool {
         if self.get(pos).is_some() {
             return true;
@@ -1780,7 +1782,7 @@ impl ChunkManager {
         // A retrogen chunk waiting for a neighbour: bring the neighbour in, then let the
         // step plan again (it re-waits if the neighbour is still not resolved).
         if let Some(at) = self.retrogen_waiting_for.get(&pos).copied() {
-            if !self.ensure_step(at, storage, generator, now, depth + 1) {
+            if !self.ensure_step(at, storage, generator, now, depth + 1, mob_griefing) {
                 return false;
             }
             self.forget_waiter(pos);
@@ -1837,7 +1839,7 @@ impl ChunkManager {
                 }
                 let key = ChunkKey::new(self.level, pos);
                 let (result, entities, poi) = storage.load_chunk_blocking(key);
-                self.on_loaded_with_records(pos, result, entities, poi, now);
+                self.on_loaded_with_records(pos, result, entities, poi, now, mob_griefing);
                 if was_loading {
                     // The in-flight load's completion arrives later with this result.
                     self.consumed_loads.insert(pos);

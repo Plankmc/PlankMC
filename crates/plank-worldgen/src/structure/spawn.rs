@@ -1086,7 +1086,6 @@ pub fn finalize_spawn(
 /// an adult, the enchantment rolls, then `Mob`'s part.
 fn piglin_finalize(level: &FeatureLevel<'_>, random: &mut Random, nbt: &mut Compound, kind: Kind) {
     let multiplier = generation_difficulty(level).special_multiplier();
-    let random = level.region_random();
     let ttl = i64::from(random.next_int_between_inclusive(600, 2400));
     set_memory(nbt, "minecraft:hunted_recently", true.into(), Some(ttl));
     if nbt.get("IsBaby") != Some(&Tag::Byte(1)) {

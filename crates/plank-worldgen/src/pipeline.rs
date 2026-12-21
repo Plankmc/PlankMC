@@ -3630,6 +3630,7 @@ mod decoration_window_tests {
                                 &[Identifier::parse(structure).expect("structure id")],
                                 BlockPos::new(0, 64, 0),
                                 2048,
+                                &|_| true,
                             )
                             .unwrap_or_else(|| {
                                 panic!("a {structure} start within 2048 blocks of the origin")

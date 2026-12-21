@@ -201,13 +201,6 @@ pub trait CommandWorld {
             .find(|player| player.uuid == uuid)
     }
 
-    /// The score of `holder` in `objective` and the number format to show it with (the
-    /// score's own, else the objective's), if both the objective and the score exist
-    /// (vanilla `Scoreboard.getPlayerScoreInfo` and `Objective.numberFormatOrDefault`).
-    fn score(&self, _holder: &str, _objective: &str) -> Option<(i32, Option<NumberFormat>)> {
-        None
-    }
-
     /// The loaded level with dimension identifier `id`.
     fn level_by_id(&self, id: &Identifier) -> Option<LevelId> {
         self.levels()

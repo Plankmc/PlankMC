@@ -2665,7 +2665,10 @@ fn ensure_ready_waits_for_an_in_flight_load() {
         "{:?}",
         h.chunks.state(pos)
     );
-    assert!(h.chunks.ensure_ready(pos, &h.storage, &h.generator, h.now));
+    assert!(
+        h.chunks
+            .ensure_ready(pos, &h.storage, &h.generator, h.now, true)
+    );
     assert!(h.chunks.get(pos).is_some(), "the chunk waited for is ready");
     // The load that was in flight completes afterwards: dropped, not a second load.
     h.complete_all();

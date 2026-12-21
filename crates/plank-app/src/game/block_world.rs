@@ -308,7 +308,13 @@ impl<'a> LevelBlocks<'a> {
         generator: &dyn ChunkGenerator,
         now: u64,
     ) -> bool {
-        self.chunks.ensure_ready(pos, storage, generator, now)
+        self.chunks.ensure_ready(
+            pos,
+            storage,
+            generator,
+            now,
+            self.changes.context.rules.mob_griefing,
+        )
     }
 }
 
@@ -648,7 +654,9 @@ impl BlockWorld for LevelBlocks<'_> {
         let generator = self.generator.as_ref()?;
         let targets = eye_located_structures()?;
         generator
-            .locate_structure(&targets, pos, 100)
+            .locate_structure(&targets, pos, 100, &|chunk| {
+                self.world_border().is_chunk_in_bounds(chunk)
+            })
             .map(|(found, _)| found)
     }
 
