@@ -464,7 +464,12 @@ impl Tracking {
             let Some(viewer_player) = players.get(&viewer) else {
                 continue;
             };
-            let visible = can_see(viewer_player, entity, self.broadcast_range_percentage);
+            let visible = can_see(
+                viewer_player,
+                entity,
+                self.broadcast_range_percentage,
+                self.server_view_distance,
+            );
             let seen = tracked.seen_by.contains(&viewer);
             if visible && !seen {
                 added.push(viewer);

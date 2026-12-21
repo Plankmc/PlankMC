@@ -731,6 +731,8 @@ impl ServerState {
     fn apply_server_settings(&mut self) {
         self.tracking
             .set_broadcast_range_percentage(self.settings.broadcast_range_percentage());
+        self.tracking
+            .set_server_view_distance(i32::from(self.settings.view_distance));
         self.world
             .chunks
             .world_border

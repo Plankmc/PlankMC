@@ -1041,13 +1041,21 @@ impl Player {
         self.chunks.view()
     }
 
-    /// The send view distance its entity visibility is capped by: the
-    /// client's requested view distance in `[2, 32]` (Moonrise's send
-    /// distance for `getPlayerViewDistance`), not the server-clamped chunk
-    /// radius: an entity in a sent chunk past the server radius in blocks
-    /// (a diagonal corner) is still visible to it on the reference server.
-    pub fn send_view_distance(&self) -> i32 {
-        i32::from(self.client_view_distance.clamp(2, 32))
+    /// The send view distance its entity visibility is capped by, Moonrise's
+    /// `getPlayerViewDistance`: `getSendViewDistance(load, client,
+    /// playerSend, worldSend)` with the per-player and per-world send
+    /// distances unset (Plank has no such settings) and auto-config on is
+    /// `min(load - 1, client + 1)`; with the load distance from the server
+    /// settings (`max(tick + 1, view + 1)` where the tick distance never
+    /// exceeds the view distance) that is
+    /// `min(server view distance clamped to [2, 32], client + 1)`, and a
+    /// client that sent no distance (stored 255) gets the server distance.
+    /// Chunk sending keeps its own radius (`view_for`'s clamp of the asked
+    /// distance to the server's): one chunk narrower than this send
+    /// distance when the client asks below the server's, as measured.
+    pub fn send_view_distance(&self, server_view_distance: i32) -> i32 {
+        let server = server_view_distance.clamp(2, 32);
+        server.min(i32::from(self.client_view_distance) + 1)
     }
 
     /// Whether the chunk was sent to this player (entity tracking's chunk condition).

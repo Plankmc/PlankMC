@@ -211,13 +211,18 @@ fn block_of(pos: Vec3) -> BlockPos {
 }
 
 /// `ChunkMap.TrackedEntity.updatePlayer`'s visibility test (Paper: Spigot range, sent chunks).
-pub(super) fn can_see(viewer: &Player, entity: &Player, percentage: i32) -> bool {
+pub(super) fn can_see(
+    viewer: &Player,
+    entity: &Player,
+    percentage: i32,
+    server_view_distance: i32,
+) -> bool {
     // M12: players only see the players of their own level.
     if viewer.connection_id() == entity.connection_id() || viewer.level() != entity.level() {
         return false;
     }
-    let range =
-        scaled_range(PLAYER_TRACKING_RANGE, percentage).min(viewer.send_view_distance() * 16);
+    let range = scaled_range(PLAYER_TRACKING_RANGE, percentage)
+        .min(viewer.send_view_distance(server_view_distance) * 16);
     let dx = viewer.pos().x - entity.pos().x;
     let dz = viewer.pos().z - entity.pos().z;
     let range = f64::from(range);
@@ -244,6 +249,10 @@ pub(crate) struct Tracking {
     waypoints: Waypoints,
     /// `entity-broadcast-range-percentage`: tracking ranges scale by this percent.
     broadcast_range_percentage: i32,
+    /// The server view distance (`view-distance` setting): with each
+    /// viewer's asked distance it gives the send distance visibility is
+    /// capped by (see `Player::send_view_distance`).
+    server_view_distance: i32,
     /// The team color override per player name (`Waypoint.Icon.cloneAndAssignStyle`:
     /// a black team's color is `0x303030`, any other team's its `rgb()`), refreshed
     /// from the scoreboard by the state before the passes that send waypoints.
@@ -266,6 +275,7 @@ impl Default for Tracking {
             tracked: FxHashMap::default(),
             waypoints: Waypoints::default(),
             broadcast_range_percentage: BROADCAST_RANGE_PERCENTAGE,
+            server_view_distance: 10,
             team_rgb: FxHashMap::default(),
             team_state: FxHashMap::default(),
             entities: FxHashMap::default(),
@@ -278,6 +288,12 @@ impl Tracking {
     /// Sets the broadcast range percentage from `entity-broadcast-range-percentage`.
     pub(in crate::game) fn set_broadcast_range_percentage(&mut self, percentage: i32) {
         self.broadcast_range_percentage = percentage;
+    }
+
+    /// Sets the server view distance from `view-distance` (the send-distance
+    /// cap's server side; see `Player::send_view_distance`).
+    pub(in crate::game) fn set_server_view_distance(&mut self, view_distance: i32) {
+        self.server_view_distance = view_distance;
     }
 
     /// The game now works on `level` (`ServerState::enter_level`).

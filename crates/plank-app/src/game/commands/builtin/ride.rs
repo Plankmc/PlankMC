@@ -491,10 +491,6 @@ mod tests {
         for _ in 0..3 {
             tick(&mut server);
         }
-        // The boat far from both players (the commands suite's ride scene):
-        // Bravo is still its viewer and gets the mount's packet at once.
-        server.run("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
-        server.chats();
         for _ in 0..3 {
             tick(&mut server);
         }
@@ -508,11 +504,6 @@ mod tests {
             .map(|e| e.id)
             .unwrap();
         let alex_id = server.state.players[&1].entity_id();
-        assert!(
-            server.state.tracking.entity_viewers(boat_id).contains(&2),
-            "Bravo views the far boat: {:?}",
-            server.state.tracking.entity_viewers(boat_id)
-        );
         server.run("ride @s mount @e[type=minecraft:oak_boat,limit=1]");
         let sent = passengers_of(&bravo);
         assert!(

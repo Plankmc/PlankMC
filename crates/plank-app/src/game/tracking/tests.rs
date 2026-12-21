@@ -646,9 +646,10 @@ fn the_viewers_view_distance_limits_the_range() {
     assert_eq!(game.state.tracking.viewers(2), vec![1]);
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
 
-    // Bravo walks away; past 32 blocks Alpha gets `remove_entities`.
+    // Bravo walks away; past 48 blocks (send distance 3 = client 2 + 1,
+    // capped by the server's 10) Alpha gets `remove_entities`.
     let mark = packets(&alpha).len();
-    for x in [34.5, 38.5, 42.5] {
+    for x in [40.5, 48.5, 56.5, 60.5] {
         game.walk(2, Vec3::new(x, -60.0, 8.5), true);
         game.tick();
     }
@@ -683,8 +684,9 @@ fn send_distance_caps_diagonal_viewers_like_the_reference() {
         g.state.players[&1].is_chunk_sent(ChunkPos::new(1, 1)),
         "chunk (1, 1) is sent to Alpha"
     );
+    assert_eq!(g.player(1).send_view_distance(2), 2);
     assert!(
-        !can_see(&g.player(1), &g.player(2), 100),
+        !can_see(&g.player(1), &g.player(2), 100, 2),
         "server 2 / client 10: send 2 caps at 32 blocks"
     );
     // Server 10, client 2: send 3 (48 blocks). The same diagonal is seen.
@@ -692,22 +694,24 @@ fn send_distance_caps_diagonal_viewers_like_the_reference() {
     g.join(1, "Alpha", Some(stored_at([0.5, -60.0, 0.5], true)), 2);
     g.join(2, "Bravo", Some(stored_at([30.5, -60.0, 30.5], true)), 10);
     g.ticks(10);
+    assert_eq!(g.player(1).send_view_distance(10), 3);
     assert!(
-        can_see(&g.player(1), &g.player(2), 100),
+        can_see(&g.player(1), &g.player(2), 100, 10),
         "server 10 / client 2: send 3 caps at 48 blocks"
     );
     // Server 10, client 32: send 10 (160 blocks). A diagonal entity in a
-    // sent chunk at 226 blocks is not seen.
+    // sent chunk at 168 blocks is not seen.
     let mut g = game(10);
     g.join(1, "Alpha", Some(stored_at([0.5, -60.0, 0.5], true)), 32);
-    g.join(2, "Bravo", Some(stored_at([160.5, -60.0, 160.5], true)), 10);
-    g.ticks(10);
+    g.join(2, "Bravo", Some(stored_at([119.5, -60.0, 119.5], true)), 10);
+    g.ticks(120);
     assert!(
-        g.state.players[&1].is_chunk_sent(ChunkPos::new(10, 10)),
-        "chunk (10, 10) is sent to Alpha"
+        g.state.players[&1].is_chunk_sent(ChunkPos::new(7, 7)),
+        "chunk (7, 7) is sent to Alpha"
     );
+    assert_eq!(g.player(1).send_view_distance(10), 10);
     assert!(
-        !can_see(&g.player(1), &g.player(2), 100),
+        !can_see(&g.player(1), &g.player(2), 100, 10),
         "server 10 / client 32: send 10 caps at 160 blocks"
     );
 }
