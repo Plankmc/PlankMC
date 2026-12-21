@@ -5,11 +5,6 @@
 
 use plank_data::GameVersion;
 
-/// Every vanilla recipe keyed by id, in registry order (`recipes.json`).
-pub const RECIPES_JSON_26_3: &str = include_str!("generated/recipes_26_3.json");
-/// The 26.4 counterpart of [`RECIPES_JSON_26_3`].
-pub const RECIPES_JSON_26_4: &str = include_str!("generated/recipes_26_4.json");
-
 /// Recipe id to the criteria that unlock it, in recipe registry order (`recipe_unlocks.json`).
 pub const RECIPE_UNLOCKS_JSON_26_3: &str = include_str!("generated/recipe_unlocks_26_3.json");
 /// The 26.4 counterpart of [`RECIPE_UNLOCKS_JSON_26_3`].
@@ -37,14 +32,6 @@ pub const LOOT_ENTITIES_JSON_26_4: &str = include_str!("generated/loot_entities_
 pub const LOOT_CHESTS_JSON_26_3: &str = include_str!("generated/loot_chests_26_3.json");
 /// The 26.4 counterpart of [`LOOT_CHESTS_JSON_26_3`].
 pub const LOOT_CHESTS_JSON_26_4: &str = include_str!("generated/loot_chests_26_4.json");
-
-/// The recipes document of `version`.
-pub fn recipes_json(version: GameVersion) -> &'static str {
-    match version {
-        GameVersion::V26_3 => RECIPES_JSON_26_3,
-        GameVersion::V26_4 => RECIPES_JSON_26_4,
-    }
-}
 
 /// The recipe unlock document of `version`.
 pub fn recipe_unlocks_json(version: GameVersion) -> &'static str {

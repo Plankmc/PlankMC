@@ -115,83 +115,56 @@ fn registry_order_is_java_identifier_order() {
     assert_eq!(special, 24 + 279);
 }
 
-/// Every installed recipe is the committed document's entry, ids in the same
-/// order and parsed JSON equal, and the manager built from the installed entries
-/// is the manager built from the document, field by field.
+/// The managers decode from the installed jar recipes: both releases' counts,
+/// registry order and spot values. (The committed document this compared against
+/// left the repository with the switch to reading the jar; the counts and spots
+/// here are the jar's own figures, never a copy of that document.)
 #[test]
-fn jar_recipes_equal_the_committed_document() {
+fn jar_recipes_build_both_managers_in_registry_order() {
     for version in plank_data::game_version::ALL {
-        // The hand-over slot gives its text to exactly one taker; reinstall it
-        // here whenever another test's decode took it ahead of this one.
-        let mut installed = None;
-        for _ in 0..16 {
-            plank_mojang::testing::install_recipes().expect("official server jar");
-            if let Some(entries) = plank_data::recipes::take_recipes(version) {
-                installed = Some(entries);
-                break;
-            }
-        }
-        let installed = installed.expect("installed recipes");
-        let committed: serde_json::Value =
-            serde_json::from_str(crate::embedded::recipes_json(version)).unwrap();
-        let object = committed.as_object().unwrap();
-        assert_eq!(installed.len(), object.len(), "{version}");
-        for ((id, json), (document_id, document_value)) in installed.iter().zip(object.iter()) {
-            assert_eq!(id, document_id, "{version}");
-            let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
-            assert_eq!(&parsed, document_value, "{version}: {id}");
-        }
-        // Each release's recipes decode under its own selection: they may name
-        // items and potions the other release does not know.
-        let jar = plank_data::game_data::with_version(version, || {
-            super::RecipeManager::from_entries(installed).unwrap()
-        });
-        let document = plank_data::game_data::with_version(version, || {
-            super::RecipeManager::from_json(crate::embedded::recipes_json(version)).unwrap()
-        });
+        let manager = super::manager_of(version);
+        let (recipes, learnable, stonecutter) = match version {
+            plank_data::GameVersion::V26_3 => (2042, 1739, 351),
+            plank_data::GameVersion::V26_4 => (2107, 1791, 382),
+        };
+        assert_eq!(manager.recipes().len(), recipes, "{version}");
+        assert_eq!(manager.learnable().len(), learnable, "{version}");
+        assert_eq!(manager.stonecutter().len(), stonecutter, "{version}");
+        let ids: Vec<&str> = manager.recipes().iter().map(|r| r.id.as_str()).collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "{version} order");
+        let brewing = ids
+            .iter()
+            .rposition(|i| i.starts_with("minecraft:brewing/"))
+            .unwrap();
+        let stand = ids
+            .iter()
+            .position(|i| *i == "minecraft:brewing_stand")
+            .unwrap();
+        assert!(brewing < stand, "{version}");
+        // Spot values: the stick recipe makes four sticks, and the 26.4-only
+        // calcite pillar and ice-ball brewing recipes exist only in 26.4.
+        let stick = manager
+            .get(manager.by_id("minecraft:stick").unwrap())
+            .unwrap();
+        let super::RecipeKind::Shaped(shaped) = &stick.kind else {
+            panic!("the stick recipe is shaped")
+        };
+        assert_eq!(shaped.result.item.name(), "minecraft:stick");
+        assert_eq!(shaped.result.count, 4);
+        let calcite = manager.by_id("minecraft:calcite_pillar").is_some();
+        let ice_ball = manager
+            .by_id("minecraft:brewing/potion_awkward_ice_ball")
+            .is_some();
         assert_eq!(
-            format!("{:?}", jar.recipes()),
-            format!("{:?}", document.recipes()),
-            "{version} recipes"
-        );
-        assert_eq!(jar.displays(), document.displays(), "{version} displays");
-        assert_eq!(
-            jar.group_count(),
-            document.group_count(),
-            "{version} groups"
-        );
-        assert_eq!(
-            jar.property_sets(),
-            document.property_sets(),
-            "{version} property sets"
+            calcite,
+            version == plank_data::GameVersion::V26_4,
+            "{version}"
         );
         assert_eq!(
-            jar.stonecutter(),
-            document.stonecutter(),
-            "{version} stonecutter"
+            ice_ball,
+            version == plank_data::GameVersion::V26_4,
+            "{version}"
         );
-        assert_eq!(jar.learnable(), document.learnable(), "{version} learnable");
-        for recipe in jar.recipes() {
-            let idx = jar.by_id(&recipe.id).unwrap();
-            assert_eq!(
-                Some(idx),
-                document.by_id(&recipe.id),
-                "{version}: {}",
-                recipe.id
-            );
-            assert_eq!(
-                format!("{:?}", jar.placement(idx)),
-                format!("{:?}", document.placement(idx)),
-                "{version}: {} placement",
-                recipe.id
-            );
-            assert_eq!(
-                jar.displays_of(idx),
-                document.displays_of(idx),
-                "{version}: {} displays",
-                recipe.id
-            );
-        }
     }
 }
 

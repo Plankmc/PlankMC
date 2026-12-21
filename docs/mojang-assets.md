@@ -23,10 +23,13 @@ Two things the server needs are Mojang's:
   `minecraft:villager_trade` tags;
 - the world generation registries (`data/minecraft/worldgen/**/*.json` for the thirteen
   registries the noise generation consumes), plus the biome generation settings derived
-  from the biome files, which order each biome's carvers and placed features.
+  from the biome files, which order each biome's carvers and placed features;
+- the recipes (`data/minecraft/recipe/**/*.json`, subfolders such as `brewing/`
+  included), whose registry order fixes the recipe indices, display ids and group
+  numbers on the wire.
 
-Everything else Plank reads from the game is a fact (block states, packets, loot tables
-and recipes) and stays committed under `data/<version>/`.
+Everything else Plank reads from the game is a fact (block states, packets and loot
+tables) and stays committed under `data/<version>/`.
 
 ## Runtime
 
@@ -59,11 +62,13 @@ a start whose EULA is not accepted makes no network call and writes no jar.
 
 `plank_data::lang::install`, `plank_data::worldgen::install_worldgen`,
 `plank_data::worldgen::install_structure_templates`, the registry installers,
-`plank_data::tags::install_tags` and `plank_data::trades::install_trades` receive the
-data; all are idempotent. The dense template JSON is the same format as before, so
-world generation behaviour is unchanged. A server running the older
-release also reads the canonical release's jar at startup, because the engine runs on the
-canonical tables while serving the older one.
+`plank_data::tags::install_tags`, `plank_data::trades::install_trades` and
+`plank_data::recipes::install_recipes` receive the data; all are idempotent. The dense
+template JSON is the same format as before, so world generation behaviour is unchanged.
+A server running the older release also reads the canonical release's jar at startup,
+because the engine runs on the canonical tables while serving the older one — with one
+exception: only the running release's recipes are read there, and their text is handed
+over to the recipe decode and freed by it, so no raw recipe text stays in memory.
 
 ## Tests and tools
 
@@ -140,4 +145,8 @@ data/26.4/worldgen/structure_set.json
 data/26.4/worldgen/template_pool.json
 crates/plank-data/src/generated/worldgen_26_3.rs
 crates/plank-data/src/generated/worldgen_26_4.rs
+data/26.3/recipes.json
+data/26.4/recipes.json
+crates/plank-game/src/generated/recipes_26_3.json
+crates/plank-game/src/generated/recipes_26_4.json
 ```

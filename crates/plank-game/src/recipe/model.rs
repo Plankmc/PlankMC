@@ -1,5 +1,5 @@
-//! Typed recipes decoded from the generated `recipes.json` (vanilla `Recipe` subclasses and
-//! their map codecs, RC §1.2–1.3).
+//! Typed recipes decoded from the installed recipe entries (vanilla `Recipe` subclasses
+//! and their map codecs, RC §1.2–1.3).
 
 use plank_items::codec::Codec;
 use plank_items::components::firework::FireworkShape;

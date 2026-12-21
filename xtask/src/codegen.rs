@@ -11,7 +11,7 @@
 //!   the data probe's entity tables (M10 D12, D44).
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
 //! * Structured game data as minified JSON next to the crate that decodes it with its own codecs
-//!   (`plank-items`: item component defaults; `plank-game`: recipes, recipe unlocks and block
+//!   (`plank-items`: item component defaults; `plank-game`: recipe unlocks and block
 //!   and entity loot tables). JSON has no comments, so these copies carry no header.
 //!
 //! Tables are plain static arrays (table-driven) rather than one enum variant per entry, which
@@ -131,7 +131,6 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
     )];
     for (out, name) in [
         (&items_out, "item_components.json"),
-        (&game_out, "recipes.json"),
         (&game_out, "recipe_unlocks.json"),
         (&game_out, "loot_blocks.json"),
         (&game_out, "loot_entities.json"),

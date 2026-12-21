@@ -9,8 +9,6 @@
 //!   item has it and more than half of the items share one value; an item lists only the types
 //!   that are not in `common` or whose value differs from it. The defaults of an item are
 //!   `common` overlaid with its own entry.
-//! * `recipes.json`: every recipe of the vanilla data pack, keyed by id, in registry order
-//!   (identifier order of the resource files), values unchanged.
 //! * `recipe_unlocks.json`: recipe id → the criteria of the hidden `advancement/recipes/` tree
 //!   that unlock it (any one suffices), in recipe registry order. Each criterion is one of
 //!   `{"trigger": "minecraft:inventory_changed", "items": <item or #tag>}`,
@@ -30,6 +28,10 @@
 //!   `minecraft:chest`: the tables a `LootTable` of a container block entity or container entity
 //!   names; and the `archaeology/` tables (type `minecraft:archaeology`, ids
 //!   `minecraft:archaeology/...`) a brushable block's `LootTable` names.
+//!
+//! The recipes themselves are not extracted any more: they are read from the official
+//! server jar at startup, verified and sorted there, so this step only lists the pack's
+//! recipe ids and their registry order to order the unlocks by.
 //!
 //! Every assumption a decoder relies on is verified here, so a new version fails extraction
 //! instead of producing data the crates misread.
@@ -84,9 +86,7 @@ pub fn run(inputs: &Inputs<'_>) -> Result<()> {
     let components = item_components(inputs).context("item_components.json")?;
     write_json_minified(&inputs.out.join("item_components.json"), &components)?;
 
-    let recipes = recipes(inputs).context("recipes.json")?;
-    let unlocks = recipe_unlocks(inputs, &recipes).context("recipe_unlocks.json")?;
-    write_json_minified(&inputs.out.join("recipes.json"), &Value::Object(recipes))?;
+    let unlocks = recipe_unlocks(inputs).context("recipe_unlocks.json")?;
     write_json_minified(&inputs.out.join("recipe_unlocks.json"), &unlocks)?;
 
     let loot = loot_blocks(inputs).context("loot_blocks.json")?;
@@ -191,482 +191,17 @@ fn item_components(inputs: &Inputs<'_>) -> Result<Value> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Recipes
-// ---------------------------------------------------------------------------------------------
-
-/// How a recipe field is checked.
-#[derive(Clone, Copy)]
-enum Field {
-    /// An item id, an item `#tag` or a non-empty list of item ids; never air.
-    Ingredient,
-    /// An object of names (or pattern keys) to ingredients.
-    IngredientMap,
-    /// A non-empty list of ingredients.
-    IngredientList,
-    /// Shaped pattern rows (checked together with `key`).
-    Pattern,
-    /// `ItemStackTemplate`: `{id, count?, components?}`.
-    Template,
-    /// `TransmuteResult`: like a template, but `id` may be absent ("same item").
-    TransmuteResult,
-    /// An item and an optional potion: `{item, potion_contents?}` (brewing).
-    PotionItem,
-    /// A trim pattern id.
-    TrimPattern,
-    /// An integer in `1..=8` or `{min, max}` within it.
-    MaterialCount,
-    /// A recipe book category.
-    Category,
-    Str,
-    Bool,
-    Number,
-    PositiveInt,
-}
-
-/// Fields every recipe may carry (`Recipe.CommonInfo`, `Recipe.BookInfo`).
-const COMMON_FIELDS: &[FieldSpec] = &[
-    ("category", Field::Category, false),
-    ("group", Field::Str, false),
-    ("show_notification", Field::Bool, false),
-];
-
-/// `(field, kind, required)`.
-type FieldSpec = (&'static str, Field, bool);
-
-/// The fields of every serializer.
-const SERIALIZERS: &[(&str, &[FieldSpec])] = &[
-    (
-        "crafting_shaped",
-        &[
-            ("key", Field::IngredientMap, true),
-            ("pattern", Field::Pattern, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_shapeless",
-        &[
-            ("ingredients", Field::IngredientList, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_transmute",
-        &[
-            ("input", Field::Ingredient, true),
-            ("material", Field::Ingredient, true),
-            ("material_count", Field::MaterialCount, false),
-            ("add_material_count_to_result", Field::Bool, false),
-            ("result", Field::TransmuteResult, true),
-        ],
-    ),
-    (
-        "crafting_dye",
-        &[
-            ("target", Field::Ingredient, true),
-            ("dye", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_imbue",
-        &[
-            ("source", Field::Ingredient, true),
-            ("material", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_decorated_pot",
-        &[
-            ("back", Field::Ingredient, true),
-            ("left", Field::Ingredient, true),
-            ("right", Field::Ingredient, true),
-            ("front", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_special_bookcloning",
-        &[
-            ("source", Field::Ingredient, true),
-            ("material", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_special_mapextending",
-        &[
-            ("map", Field::Ingredient, true),
-            ("material", Field::Ingredient, true),
-            ("result", Field::TransmuteResult, true),
-        ],
-    ),
-    (
-        "crafting_special_firework_rocket",
-        &[
-            ("shell", Field::Ingredient, true),
-            ("fuel", Field::Ingredient, true),
-            ("star", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_special_firework_star",
-        &[
-            ("trail", Field::Ingredient, true),
-            ("twinkle", Field::Ingredient, true),
-            ("fuel", Field::Ingredient, true),
-            ("dye", Field::Ingredient, true),
-            ("shapes", Field::IngredientMap, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_special_firework_star_fade",
-        &[
-            ("target", Field::Ingredient, true),
-            ("dye", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_special_bannerduplicate",
-        &[
-            ("banner", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "crafting_special_shielddecoration",
-        &[
-            ("banner", Field::Ingredient, true),
-            ("target", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    ("crafting_special_repairitem", &[]),
-    (
-        "smelting",
-        &[
-            ("ingredient", Field::Ingredient, true),
-            ("result", Field::Template, true),
-            ("experience", Field::Number, false),
-            ("cookingtime", Field::PositiveInt, true),
-        ],
-    ),
-    (
-        "blasting",
-        &[
-            ("ingredient", Field::Ingredient, true),
-            ("result", Field::Template, true),
-            ("experience", Field::Number, false),
-            ("cookingtime", Field::PositiveInt, true),
-        ],
-    ),
-    (
-        "smoking",
-        &[
-            ("ingredient", Field::Ingredient, true),
-            ("result", Field::Template, true),
-            ("experience", Field::Number, false),
-            ("cookingtime", Field::PositiveInt, true),
-        ],
-    ),
-    (
-        "campfire_cooking",
-        &[
-            ("ingredient", Field::Ingredient, true),
-            ("result", Field::Template, true),
-            ("experience", Field::Number, false),
-            ("cookingtime", Field::PositiveInt, true),
-        ],
-    ),
-    (
-        "stonecutting",
-        &[
-            ("ingredient", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "smithing_transform",
-        &[
-            ("template", Field::Ingredient, true),
-            ("base", Field::Ingredient, true),
-            ("addition", Field::Ingredient, true),
-            ("result", Field::Template, true),
-        ],
-    ),
-    (
-        "smithing_trim",
-        &[
-            ("template", Field::Ingredient, true),
-            ("base", Field::Ingredient, true),
-            ("addition", Field::Ingredient, true),
-            ("pattern", Field::TrimPattern, true),
-        ],
-    ),
-    (
-        "brewing",
-        &[
-            ("input", Field::PotionItem, true),
-            ("reagent", Field::PotionItem, true),
-            ("output", Field::Template, true),
-        ],
-    ),
-];
-
-const CATEGORIES: &[&str] = &[
-    "building",
-    "redstone",
-    "equipment",
-    "misc",
-    "food",
-    "blocks",
-];
-
-fn recipes(inputs: &Inputs<'_>) -> Result<Map<String, Value>> {
-    let files = registry_files(&inputs.pack.join("recipe"))?;
-    let mut by_id: Vec<&str> = files.iter().map(|(id, _)| id.as_str()).collect();
-    by_id.sort_by(|a, b| vanilla_identifier_order(a, b));
-    ensure!(
-        by_id.iter().zip(&files).all(|(a, (b, _))| *a == b.as_str()),
-        "recipe file order differs from recipe id order; check which one vanilla uses"
-    );
-    let serializers = inputs.registry("minecraft:recipe_serializer")?;
-
-    let mut out = Map::new();
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for (id, path) in &files {
-        let recipe = read_json(path)?;
-        check_recipe(inputs, serializers, &recipe).with_context(|| format!("recipe {id}"))?;
-        *counts
-            .entry(recipe["type"].as_str().unwrap_or_default().to_owned())
-            .or_default() += 1;
-        out.insert(id.clone(), recipe);
-    }
-    println!("recipes: {} ({counts:?})", out.len());
-    Ok(out)
-}
-
-fn check_recipe(inputs: &Inputs<'_>, serializers: &BTreeSet<String>, recipe: &Value) -> Result<()> {
-    let object = recipe.as_object().context("not an object")?;
-    let ty = object
-        .get("type")
-        .and_then(Value::as_str)
-        .context("no type")?;
-    ensure!(serializers.contains(ty), "unknown serializer {ty}");
-    let name = ty.strip_prefix("minecraft:").context("type namespace")?;
-    let fields = SERIALIZERS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, f)| *f)
-        .with_context(|| {
-            format!("serializer {ty} is not described in xtask/src/extract_game.rs")
-        })?;
-    for (key, value) in object {
-        if key == "type" {
-            continue;
-        }
-        let (_, kind, _) = fields
-            .iter()
-            .chain(COMMON_FIELDS)
-            .find(|(f, _, _)| f == key)
-            .with_context(|| format!("unexpected field `{key}`"))?;
-        check_field(inputs, *kind, value).with_context(|| format!("field `{key}`"))?;
-    }
-    for (key, _, required) in fields {
-        ensure!(
-            !required || object.contains_key(*key),
-            "missing field `{key}`"
-        );
-    }
-    if name == "crafting_shaped" {
-        check_pattern(&object["pattern"], &object["key"])?;
-    }
-    Ok(())
-}
-
-fn check_field(inputs: &Inputs<'_>, kind: Field, value: &Value) -> Result<()> {
-    match kind {
-        Field::Ingredient => check_ingredient(inputs, value),
-        Field::IngredientMap => {
-            let map = value.as_object().context("expected an object")?;
-            ensure!(!map.is_empty(), "empty");
-            map.values().try_for_each(|v| check_ingredient(inputs, v))
-        }
-        Field::IngredientList => {
-            let list = value.as_array().context("expected a list")?;
-            ensure!((1..=9).contains(&list.len()), "{} ingredients", list.len());
-            list.iter().try_for_each(|v| check_ingredient(inputs, v))
-        }
-        Field::Pattern => Ok(()), // checked with `key`
-        Field::Template => check_template(inputs, value, true),
-        Field::TransmuteResult => check_template(inputs, value, false),
-        Field::PotionItem => {
-            let object = value.as_object().context("expected an object")?;
-            for (key, v) in object {
-                match key.as_str() {
-                    "item" => check_item(inputs, v)?,
-                    "potion_contents" => {
-                        let potion = v
-                            .as_object()
-                            .and_then(|o| o.get("potions"))
-                            .and_then(Value::as_str)
-                            .context("potion_contents without `potions`")?;
-                        ensure!(
-                            v.as_object().is_some_and(|o| o.len() == 1),
-                            "unexpected potion_contents fields"
-                        );
-                        ensure!(
-                            inputs.registry("minecraft:potion")?.contains(potion),
-                            "unknown potion {potion}"
-                        );
-                    }
-                    _ => bail!("unexpected field `{key}`"),
-                }
-            }
-            ensure!(object.contains_key("item"), "no item");
-            Ok(())
-        }
-        Field::TrimPattern => {
-            let id = value.as_str().context("expected a string")?;
-            ensure!(
-                inputs.registry("minecraft:trim_pattern")?.contains(id),
-                "unknown trim pattern {id}"
-            );
-            Ok(())
-        }
-        Field::MaterialCount => {
-            let in_range = |v: &Value| v.as_u64().is_some_and(|n| (1..=8).contains(&n));
-            match value {
-                Value::Object(range) => {
-                    ensure!(
-                        range.keys().all(|k| k == "min" || k == "max")
-                            && range.values().all(in_range),
-                        "bad range {value}"
-                    );
-                }
-                _ => ensure!(in_range(value), "bad count {value}"),
-            }
-            Ok(())
-        }
-        Field::Category => {
-            let category = value.as_str().context("expected a string")?;
-            ensure!(
-                CATEGORIES.contains(&category),
-                "unknown category {category}"
-            );
-            Ok(())
-        }
-        Field::Str => value.as_str().map(|_| ()).context("expected a string"),
-        Field::Bool => value.as_bool().map(|_| ()).context("expected a boolean"),
-        Field::Number => value.as_f64().map(|_| ()).context("expected a number"),
-        Field::PositiveInt => {
-            ensure!(
-                value.as_u64().is_some_and(|n| n > 0),
-                "expected a positive integer"
-            );
-            Ok(())
-        }
-    }
-}
-
-fn check_item(inputs: &Inputs<'_>, value: &Value) -> Result<()> {
-    let id = value.as_str().context("expected an item id")?;
-    ensure!(id != "minecraft:air", "air is not allowed");
-    ensure!(inputs.has_item(id), "unknown item {id}");
-    Ok(())
-}
-
-fn check_ingredient(inputs: &Inputs<'_>, value: &Value) -> Result<()> {
-    match value {
-        Value::String(s) => match s.strip_prefix('#') {
-            Some(tag) => {
-                ensure!(inputs.has_item_tag(tag), "unknown item tag #{tag}");
-                Ok(())
-            }
-            None => check_item(inputs, value),
-        },
-        Value::Array(list) => {
-            ensure!(!list.is_empty(), "empty ingredient");
-            list.iter().try_for_each(|v| check_item(inputs, v))
-        }
-        _ => bail!("malformed ingredient {value}"),
-    }
-}
-
-fn check_template(inputs: &Inputs<'_>, value: &Value, id_required: bool) -> Result<()> {
-    let object = value.as_object().context("expected an object")?;
-    for (key, v) in object {
-        match key.as_str() {
-            "id" => check_item(inputs, v)?,
-            "count" => ensure!(
-                v.as_u64().is_some_and(|n| (1..=99).contains(&n)),
-                "bad count {v}"
-            ),
-            "components" => {
-                let types = inputs.registry("minecraft:data_component_type")?;
-                for ty in v.as_object().context("components object")?.keys() {
-                    let ty = ty.strip_prefix('!').unwrap_or(ty);
-                    ensure!(types.contains(ty), "unknown component type {ty}");
-                }
-            }
-            _ => bail!("unexpected result field `{key}`"),
-        }
-    }
-    ensure!(
-        !id_required || object.contains_key("id"),
-        "result without id"
-    );
-    Ok(())
-}
-
-/// `ShapedRecipePattern.Data` rules: 1–3 rows of equal width 1–3; keys are single characters
-/// other than space; every key is used and every non-space pattern character is keyed.
-fn check_pattern(pattern: &Value, key: &Value) -> Result<()> {
-    let rows: Vec<&str> = pattern
-        .as_array()
-        .context("pattern must be a list")?
-        .iter()
-        .map(|r| r.as_str().context("pattern row must be a string"))
-        .collect::<Result<_>>()?;
-    ensure!((1..=3).contains(&rows.len()), "{} pattern rows", rows.len());
-    let width = rows[0].chars().count();
-    ensure!(
-        (1..=3).contains(&width) && rows.iter().all(|r| r.chars().count() == width),
-        "pattern rows must have equal width 1..=3"
-    );
-    let keys: BTreeSet<char> = key
-        .as_object()
-        .context("key must be an object")?
-        .keys()
-        .map(|k| {
-            let mut chars = k.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) if c != ' ' => Ok(c),
-                _ => bail!("bad key symbol {k:?}"),
-            }
-        })
-        .collect::<Result<_>>()?;
-    let used: BTreeSet<char> = rows
-        .iter()
-        .flat_map(|r| r.chars())
-        .filter(|c| *c != ' ')
-        .collect();
-    ensure!(
-        keys == used,
-        "pattern symbols {used:?} do not match keys {keys:?}"
-    );
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------------------------
 // Recipe unlocks
 // ---------------------------------------------------------------------------------------------
 
-fn recipe_unlocks(inputs: &Inputs<'_>, recipes: &Map<String, Value>) -> Result<Value> {
+fn recipe_unlocks(inputs: &Inputs<'_>) -> Result<Value> {
+    // The recipes themselves are read from the server jar at startup; here only
+    // their ids and registry order are listed, to check the rewarded recipes
+    // against and to order the unlocks by.
+    let recipe_ids: Vec<String> = registry_files(&inputs.pack.join("recipe"))?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     let files = registry_files(&inputs.pack.join("advancement/recipes"))?;
     let blocks = inputs.registry("minecraft:block")?;
     let mut by_recipe: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -685,7 +220,7 @@ fn recipe_unlocks(inputs: &Inputs<'_>, recipes: &Map<String, Value>) -> Result<V
         let (recipe, criteria) = unlock_criteria(inputs, blocks, &advancement)
             .with_context(|| format!("advancement recipes/{}", &id["minecraft:".len()..]))?;
         ensure!(
-            recipes.contains_key(&recipe),
+            recipe_ids.contains(&recipe),
             "{id}: unknown recipe {recipe}"
         );
         ensure!(
@@ -696,7 +231,7 @@ fn recipe_unlocks(inputs: &Inputs<'_>, recipes: &Map<String, Value>) -> Result<V
 
     // Recipe registry order.
     let mut out = Map::new();
-    for id in recipes.keys() {
+    for id in &recipe_ids {
         if let Some(criteria) = by_recipe.remove(id) {
             out.insert(id.clone(), Value::Array(criteria));
         }
@@ -990,6 +525,30 @@ fn loot_predicates(
     }
     predicates.sort_keys();
     Ok(predicates)
+}
+
+fn check_item(inputs: &Inputs<'_>, value: &Value) -> Result<()> {
+    let id = value.as_str().context("expected an item id")?;
+    ensure!(id != "minecraft:air", "air is not allowed");
+    ensure!(inputs.has_item(id), "unknown item {id}");
+    Ok(())
+}
+
+fn check_ingredient(inputs: &Inputs<'_>, value: &Value) -> Result<()> {
+    match value {
+        Value::String(s) => match s.strip_prefix('#') {
+            Some(tag) => {
+                ensure!(inputs.has_item_tag(tag), "unknown item tag #{tag}");
+                Ok(())
+            }
+            None => check_item(inputs, value),
+        },
+        Value::Array(list) => {
+            ensure!(!list.is_empty(), "empty ingredient");
+            list.iter().try_for_each(|v| check_item(inputs, v))
+        }
+        _ => bail!("malformed ingredient {value}"),
+    }
 }
 
 /// Checks item and tag entries and collects predicate references (string `condition`s).

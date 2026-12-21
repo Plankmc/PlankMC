@@ -1,6 +1,7 @@
 //! Recipe manager, matching, displays and unlock evaluation (D28-D31, RC).
 //!
-//! [`manager`] decodes the generated `recipes.json` once: recipes in registry (identifier)
+//! [`manager`] decodes, once, the recipes installed from the official server jar at
+//! start-up (their text is freed by the decode): recipes in registry (identifier)
 //! order, their placement infos, the 1746 recipe book displays and 113 groups, the property
 //! sets and the stonecutter list of `update_recipes`, and a per-ingredient-count index of the
 //! crafting recipes. Lookups return the first matching recipe in registry order, after the
@@ -83,7 +84,7 @@ pub struct RecipeManager {
 ///
 /// # Panics
 ///
-/// If the embedded `recipes.json` does not decode (a codegen bug caught by the tests).
+/// If the installed recipes have not been handed over yet, or do not decode.
 pub fn manager() -> &'static RecipeManager {
     manager_of(plank_data::game_data::current())
 }

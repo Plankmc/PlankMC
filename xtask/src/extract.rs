@@ -7,7 +7,7 @@
 //!    `eclipse-temurin:25-jre` container.
 //! 3. Transform the output into compact, reviewable JSON files under `data/<version>/`, verifying
 //!    every assumption the code generator relies on (contiguous ids, state ordering, ...).
-//! 4. Game data read by the domain crates (item component defaults, recipes, recipe unlocks and
+//! 4. Game data read by the domain crates (item component defaults, recipe unlocks and
 //!    block loot tables), verified and written as minified JSON (see `extract_game`).
 //!
 //! The English translations and the structure templates are Mojang's creative content and are
