@@ -386,6 +386,10 @@ impl MemoryWorld {
         let mut players = std::mem::take(&mut self.ports);
         for player in players.players.values_mut() {
             crate::living::tick::common_tick(&mut player.state);
+            player.last_hurt_by = player
+                .state
+                .last_hurt_by_mob
+                .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX)));
         }
         level::entities(self, &mut players);
         let events = self.context.events.entities.take();
@@ -834,7 +838,14 @@ impl MemoryPlayers {
             knockback,
             events: &mut player.events,
         };
-        crate::living::damage::hurt(&mut player.state, &mut ctx, source, amount)
+        let outcome = crate::living::damage::hurt(&mut player.state, &mut ctx, source, amount);
+        // The record field mirrors the pipeline memory (`setLastHurtByMob`): the domain
+        // tests read it straight off the player.
+        player.last_hurt_by = player
+            .state
+            .last_hurt_by_mob
+            .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX)));
+        outcome
     }
 }
 

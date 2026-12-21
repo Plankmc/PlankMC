@@ -1038,17 +1038,19 @@ mod tests {
             );
             world.context().random = LegacyRandom::new(seed);
             dust(&mut world, &placer, &hit, 1.0);
-            let count = world
-                .context()
-                .events
-                .events()
-                .iter()
-                .filter(|event| matches!(event, WorldEvent::Particles { .. }))
-                .count();
+            // The server dust draws but sends nothing (the brushing client draws its
+            // own): the count is the half-open draw, then two doubles per grain.
             let mut expected_random = LegacyRandom::new(seed);
-            let expected = 7 + expected_random.next_int_bounded(5);
-            assert_eq!(count, usize::try_from(expected).unwrap(), "seed {seed}");
+            let count = expected_random.next_int_origin_bound(7, 12);
+            for _ in 0..count {
+                let _ = (expected_random.next_double(), expected_random.next_double());
+            }
             assert!(count < 12, "seed {seed}");
+            assert_eq!(
+                world.context().random,
+                expected_random,
+                "seed {seed}: the dust draws"
+            );
         }
     }
 

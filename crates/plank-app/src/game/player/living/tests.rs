@@ -461,36 +461,24 @@ fn spawn_protections_match_fresh_after_op_spawn_and_level_changes() {
                     == state.world.level_state.spawn().level,
             };
             let check = |state: &mut ServerState, what: &str| {
-                if version == GameVersion::V26_4 {
-                    let expected = fresh(state);
-                    assert_eq!(
-                        state.spawn_protections().get(&1).copied(),
-                        Some(expected),
-                        "{what}, {version:?}"
-                    );
-                    let facts = state.player_facts();
-                    assert_eq!(
-                        facts
-                            .iter()
-                            .find(|f| f.uuid == uuid.as_u128())
-                            .unwrap()
-                            .spawn_protection,
-                        Some(expected),
-                        "{what} in the facts, {version:?}"
-                    );
-                } else {
-                    assert!(state.spawn_protections().is_empty(), "{what}, {version:?}");
-                    assert!(
-                        state
-                            .player_facts()
-                            .iter()
-                            .find(|f| f.uuid == uuid.as_u128())
-                            .unwrap()
-                            .spawn_protection
-                            .is_none(),
-                        "{what} in the facts, {version:?}"
-                    );
-                }
+                // Both versions carry the protections (26.4's brittle ice, and farmland
+                // trampling and turtle eggs in either).
+                let expected = fresh(state);
+                assert_eq!(
+                    state.spawn_protections().get(&1).copied(),
+                    Some(expected),
+                    "{what}, {version:?}"
+                );
+                let facts = state.player_facts();
+                assert_eq!(
+                    facts
+                        .iter()
+                        .find(|f| f.uuid == uuid.as_u128())
+                        .unwrap()
+                        .spawn_protection,
+                    Some(expected),
+                    "{what} in the facts, {version:?}"
+                );
             };
             check(&mut state, "at join");
             state.console_command("op Alex");
