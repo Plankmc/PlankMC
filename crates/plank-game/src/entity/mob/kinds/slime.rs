@@ -1090,7 +1090,11 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// `SPLIT_ON_DEATH.convert`'s rider and leash: the first rider is detached and the
-/// lead drops (a player rider cannot be detached here, this path has no player port).
+/// lead drops. A player first rider cannot be detached here (this path has no
+/// player port): the detach finds no stored record for it, the parent is removed
+/// with the player's link still pointing at it (removal does not unlink player
+/// riders either), and the player keeps a stale vehicle link where the source
+/// dismounts it onto the slime during the split.
 fn detach_rider_and_drop_lead(
     world: &mut dyn BlockWorld,
     id: i32,
