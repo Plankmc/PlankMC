@@ -9,6 +9,7 @@ pub mod bundle;
 pub mod clip;
 pub mod compass;
 pub mod consume;
+pub mod debug_stick;
 pub mod destroy_speed;
 pub mod dig;
 pub mod instrument;

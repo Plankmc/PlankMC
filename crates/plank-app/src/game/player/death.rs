@@ -460,6 +460,7 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            false,
         );
         self.spawn_from_events(spawns);
         if let Some(((), events)) = outcome {

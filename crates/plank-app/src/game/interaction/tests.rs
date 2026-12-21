@@ -763,3 +763,62 @@ fn a_broken_tool_reaches_its_objective() {
         .map_or(0, |score| score.value);
     assert_eq!(score, 1, "the broken tool is mirrored");
 }
+
+/// The digging eye point follows the pose: a crouching player's eyes are at the
+/// crouching height, not the standing one, and the submerged-mining check reads them.
+#[test]
+fn the_digging_eye_point_follows_the_crouching_pose() {
+    let (mut state, _storage, _channel, _recorder, _target) = setup(|_| {});
+    let feet = state.players[&1].pos();
+    // Water one block above the feet, at a height between the two eye points: the
+    // standing eyes are above its surface, the crouching eyes below it.
+    #[allow(clippy::cast_possible_truncation)]
+    let above = BlockPos::new(
+        feet.x.floor() as i32,
+        feet.y.floor() as i32 + 1,
+        feet.z.floor() as i32,
+    );
+    let water = plank_data::blocks::block("minecraft:water")
+        .unwrap()
+        .state_with(&[("level", "5")])
+        .unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(above, water, UpdateFlags::ALL)
+    );
+    let stack = plank_items::ItemStack::EMPTY;
+    let standing = state.digger_of(1, &stack).unwrap();
+    assert!(!standing.conditions.eyes_in_water);
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::PlayerInput(play::PlayerInput {
+                flags: play::input_flags::SHIFT,
+            }),
+        },
+        Instant::now(),
+    );
+    state.tick(Instant::now());
+    let crouching = state.digger_of(1, &stack).unwrap();
+    assert!(crouching.eyes.y < standing.eyes.y);
+    assert!(crouching.conditions.eyes_in_water);
+}
+
+/// `Player.getDestroySpeed` reads the live attributes: a base set on the player (what the
+/// attribute command does) reaches the digging conditions, instead of vanilla's defaults.
+#[test]
+fn digging_reads_the_live_mining_attributes() {
+    let (mut state, _storage, _channel, _recorder, _target) = setup(|_| {});
+    {
+        let attributes = &mut state.players.get_mut(&1).unwrap().living_mut().attributes;
+        attributes.set_base("minecraft:mining_efficiency", 5.0);
+        attributes.set_base("minecraft:block_break_speed", 2.0);
+        attributes.set_base("minecraft:submerged_mining_speed", 0.5);
+    }
+    let stack = plank_items::ItemStack::EMPTY;
+    let digger = state.digger_of(1, &stack).unwrap();
+    assert_eq!(digger.conditions.attributes.mining_efficiency, 5.0);
+    assert_eq!(digger.conditions.attributes.block_break_speed, 2.0);
+    assert_eq!(digger.conditions.attributes.submerged_mining_speed, 0.5);
+}

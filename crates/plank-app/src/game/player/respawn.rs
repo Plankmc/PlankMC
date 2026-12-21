@@ -582,11 +582,17 @@ impl ServerState {
         &mut self,
         connection: ConnectionId,
         key: &str,
+        args: &[String],
         overlay: bool,
     ) {
         if let Some(player) = self.players.get_mut(&connection) {
             player.send(&SystemChat {
-                content: TextComponent::translatable(key, vec![]),
+                content: TextComponent::translatable(
+                    key,
+                    args.iter()
+                        .map(|arg| TextComponent::text(arg.clone()))
+                        .collect(),
+                ),
                 overlay,
             });
         }

@@ -1634,6 +1634,39 @@ mod m9b {
     }
 }
 
+/// MV-B2: a wall hanging sign is checked for a support only at placement. Its shape update
+/// keeps it when the block beside it goes, because `WallHangingSignBlock` does not override
+/// `canSurvive` (always true there) and Plank used the placement rule as `canSurvive`.
+#[test]
+fn mv_b2_wall_hanging_sign_stays_when_its_support_goes() {
+    use crate::blocks::shape_update::ShapeUpdate;
+
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 0, 0);
+    // Facing south, so it hangs on the east or west side.
+    let sign = sw("oak_wall_hanging_sign", &[("facing", "south")]);
+    world.put(pos, sign);
+    // Placement still needs the attachment.
+    assert!(!super::can_survive(&world, sign, pos));
+    for (direction, neighbour) in [
+        (Direction::East, p(1, 0, 0)),
+        (Direction::West, p(-1, 0, 0)),
+        (Direction::North, p(0, 0, -1)),
+    ] {
+        let kept = super::attach::update_shape(
+            &mut world,
+            &ShapeUpdate {
+                pos,
+                state: sign,
+                direction,
+                neighbor_pos: neighbour,
+                neighbor_state: 0,
+            },
+        );
+        assert_eq!(kept, sign, "{direction:?}");
+    }
+}
+
 /// MV-B2: 26.3 also reschedules a leaf next to a log when it already holds distance 1; 26.4
 /// only reschedules when the neighbour's distance differs from the stored one.
 #[test]
@@ -1749,4 +1782,42 @@ fn a_fresh_command_block_saves_its_vanilla_defaults() {
             "{block_name}"
         );
     }
+}
+
+/// A lightning rod placed on the tip of another faces the clicked face
+/// (`LightningRodBlock.getStateForPlacement`); only the end rod flips to face back when
+/// placed on a rod that faces the clicked face (`EndRodBlock.getStateForPlacement`).
+#[test]
+fn mv_b2_lightning_rod_on_a_rod_keeps_the_clicked_face() {
+    let mut world = MemoryWorld::new();
+    let base = p(0, 0, 0);
+    let above = p(0, 1, 0);
+    let who = placer(0.0, 90.0);
+    world.put(base, sw("lightning_rod", &[("facing", "up")]));
+    place(&mut world, &who, "lightning_rod", top(base));
+    assert_eq!(get(world.state(above), "facing"), Some("up"));
+    let base = p(0, 0, 2);
+    let above = p(0, 1, 2);
+    world.put(base, sw("end_rod", &[("facing", "up")]));
+    place(&mut world, &who, "end_rod", top(base));
+    assert_eq!(get(world.state(above), "facing"), Some("down"));
+}
+
+/// A two-high item clears the cell above to water when it holds any water
+/// (`DoubleHighBlockItem.placeBlock`, `LevelReader.isWaterAt`), so a small dripleaf
+/// placed under flowing water has a waterlogged upper half.
+#[test]
+fn mv_b2_two_high_placement_over_flowing_water() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    world.put(p(0, -1, 0), s("clay"));
+    world.put(p(0, 1, 0), sw("water", &[("level", "1")]));
+    let who = placer(0.0, 0.0);
+    place(&mut world, &who, "small_dripleaf", top(p(0, -1, 0)));
+    assert_eq!(
+        super::state::name(world.state(p(0, 1, 0))),
+        "minecraft:small_dripleaf",
+        "the upper half"
+    );
+    assert!(get_bool(world.state(p(0, 1, 0)), "waterlogged"));
 }

@@ -228,7 +228,7 @@ impl ServerState {
         );
         // `ServerLevel.canSleepThroughNights`: the night can never be skipped.
         if percentage > 100 {
-            self.send_player_message(connection, "sleep.not_possible", true);
+            self.send_player_message(connection, "sleep.not_possible", &[], true);
         }
         self.update_sleeping_player_list();
         // `CriteriaTriggers.SLEPT_IN_BED.trigger(player)`, only when the bed rule can set

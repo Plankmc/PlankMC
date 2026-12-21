@@ -378,6 +378,7 @@ mod tests {
                 &mut self.state.block_changes,
                 &mut self.state.players,
                 self.state.world.level,
+                false,
             );
         }
 
@@ -443,6 +444,7 @@ mod tests {
                 &mut game.state.block_changes,
                 &mut game.state.players,
                 game.state.world.level,
+                false,
             );
             game.clear();
             game.tick();
@@ -568,6 +570,7 @@ mod tests {
                 &mut self.state.block_changes,
                 &mut self.state.players,
                 self.state.world.level,
+                false,
             );
         }
     }

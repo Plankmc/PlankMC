@@ -155,10 +155,12 @@ pub enum UseReply {
         anchor: bool,
     },
     /// A message to the user: `displayClientMessage` above the hotbar when `overlay`, else in
-    /// the chat (the bed's refusals, M10 D32).
+    /// the chat (the bed's refusals, M10 D32; the debug stick's property messages).
     Message {
         /// The translation key.
         key: &'static str,
+        /// The translation arguments, in order.
+        args: Vec<String>,
         /// Above the hotbar.
         overlay: bool,
     },
@@ -394,6 +396,39 @@ fn m9b_item_use_on(
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
+    // `DebugStickItem.useOn`: a right-click selects the block's next property (the
+    // previous one when sneaking). Without game-master rights it fails.
+    if stack.item().name() == "minecraft:debug_stick" {
+        let placer = context.placer;
+        let state = world.state(hit.pos);
+        let done = super::debug_stick::handle_interaction(
+            world,
+            stack,
+            super::debug_stick::Click {
+                pos: hit.pos,
+                state,
+                cycle: true,
+                backward: placer.secondary_use,
+            },
+            super::rules::can_use_game_master_blocks(placer.mode, placer.op_level),
+        );
+        return Some(UseOutcome {
+            result: if done.handled {
+                // `InteractionResult.SUCCESS` is client-predicted.
+                InteractionResult::Success(SwingSource::Client)
+            } else {
+                InteractionResult::Fail
+            },
+            replies: match done.message {
+                Some((key, args)) => vec![UseReply::Message {
+                    key,
+                    args,
+                    overlay: true,
+                }],
+                None => Vec::new(),
+            },
+        });
+    }
     match stack.item().name() {
         "minecraft:bone_meal" => super::bone_meal::use_on(world, context, hand, stack, hit),
         "minecraft:potion" => super::potion::use_on(world, context, hand, stack, hit),
@@ -581,6 +616,16 @@ fn block_use_item_on(
     if let Some(outcome) =
         crate::blocks::beehive::use_item_on(world, context, hand, stack, state, hit)
     {
+        return outcome;
+    }
+    // Shears carve a pumpkin (`PumpkinBlock.useItemOn`).
+    if let Some(outcome) =
+        crate::blocks::pumpkin::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
+    // An empty hand puts out a lit candle (`CandleBlock.useItemOn`).
+    if let Some(outcome) = crate::blocks::candle::use_item_on(world, context, stack, state, hit) {
         return outcome;
     }
     // M11d CG: a copper golem statue's pose cycle and the axe that gives the golem back.
@@ -1898,6 +1943,182 @@ mod tests {
             assert_eq!(posts[0].origin, block_center(gate));
             assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
         }
+    }
+
+    /// `PumpkinBlock.useItemOn`: shears carve a pumpkin into a carved pumpkin facing the
+    /// clicked side (the opposite of the player's facing from a top or bottom click),
+    /// dropping four pumpkin seeds just outside that face with the carve sound, wearing
+    /// the shears by one, posting `shear` and counting the shears used.
+    #[test]
+    fn shears_carve_a_pumpkin() {
+        let awards = crate::award::RecordingAwards::default();
+        let mut world = MemoryWorld::new();
+        world.context().award = Box::new(awards.clone());
+        let pos = p(0, 0, 0);
+        world.put(pos, s("pumpkin"));
+        world.listen(pos, 16);
+        let mut stack = item("minecraft:shears", 1);
+        // Yaw 0 faces south: from the top face the carved pumpkin faces north.
+        let who = Placer {
+            yaw: 0.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(
+            world.state(pos),
+            sw("carved_pumpkin", &[("facing", "north")])
+        );
+        assert_eq!(stack.damage(), 1);
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(
+            (heard[0].name.as_str(), heard[0].volume, heard[0].pitch),
+            ("minecraft:block.pumpkin.carve", 1.0, 1.0)
+        );
+        let drops: Vec<_> = world
+            .context()
+            .events
+            .drain()
+            .filter_map(|event| match event {
+                WorldEvent::SpawnItem {
+                    stack,
+                    pos,
+                    motion,
+                    pickup_delay,
+                    ..
+                } => Some((stack, pos, motion, pickup_delay)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].0, item("minecraft:pumpkin_seeds", 4));
+        let at = drops[0].1;
+        assert!(
+            (at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] + 0.15).abs() < 1e-9,
+            "{at:?}"
+        );
+        assert_eq!(drops[0].3, 10);
+        let motion = drops[0].2.expect("a thrown item");
+        assert_eq!(motion[1], 0.05);
+        assert!((0.0..0.02).contains(&motion[0]), "{motion:?}");
+        assert!((-0.05..-0.03).contains(&motion[2]), "{motion:?}");
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::SHEAR);
+        assert_eq!(posts[0].origin, block_center(pos));
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.iter()
+                .any(|line| line == "award:7:Used:minecraft:shears:1"),
+            "{log:?}"
+        );
+    }
+
+    /// Shears on a pumpkin's side face make the carved pumpkin face that way, and the
+    /// seeds leave that face.
+    #[test]
+    fn shears_carve_a_pumpkin_from_a_side() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(pos, s("pumpkin"));
+        let mut stack = item("minecraft:shears", 1);
+        let who = Placer {
+            yaw: 0.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let hit = Hit {
+            pos,
+            face: Direction::East,
+            location: Vec3::new(1.0, 0.5, 0.5),
+            inside: false,
+        };
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                hit,
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(
+            world.state(pos),
+            sw("carved_pumpkin", &[("facing", "east")])
+        );
+        assert_eq!(stack.damage(), 1);
+        let seed_at = world
+            .context()
+            .events
+            .drain()
+            .find_map(|event| match event {
+                WorldEvent::SpawnItem { pos, .. } => Some(pos),
+                _ => None,
+            });
+        let at = seed_at.expect("seeds from the east face");
+        assert!(
+            (at[0] - 1.15).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] - 0.5).abs() < 1e-9,
+            "{at:?}"
+        );
+    }
+
+    /// `CandleBlock.useItemOn`: an empty hand puts out a lit candle (flags 11, the
+    /// extinguish sound, a `block_change` game event from the player); a player who may
+    /// not build leaves it lit.
+    #[test]
+    fn an_empty_hand_puts_out_a_lit_candle() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(pos, sw("candle", &[("lit", "true")]));
+        world.listen(pos, 16);
+        let mut empty = ItemStack::EMPTY;
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut empty,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert!(!get_bool(world.state(pos), "lit"));
+        let heard = sounds(&world);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0].name, "minecraft:block.candle.extinguish");
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        // An adventure player may not build: the candle stays lit.
+        world.put(pos, sw("candle", &[("lit", "true")]));
+        let mut lit = ItemStack::EMPTY;
+        let who = looking_down(GameMode::Adventure, 0.5, 0.5);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut lit,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert!(!outcome.result.consumes_action(), "{outcome:?}");
+        assert!(get_bool(world.state(pos), "lit"));
     }
 
     #[test]

@@ -11,9 +11,9 @@ use plank_data::physics::SupportType;
 use plank_types::BlockPos;
 
 use super::state::{
-    self, axis, clockwise, counter_clockwise, get, get_dir, get_int, in_tag, is_horizontal,
-    is_solid, name, rotation_segment, segment_direction, sturdy, sturdy_as, supports_center,
-    to_y_rot, with, with_bool, with_dir, with_int,
+    self, axis, clockwise, counter_clockwise, get, get_dir, get_int, in_tag, is_solid, name,
+    rotation_segment, segment_direction, sturdy, sturdy_as, supports_center, to_y_rot, with,
+    with_bool, with_dir, with_int,
 };
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
@@ -268,7 +268,9 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
 }
 
 /// `updateShape` of the attachment families: the block is removed when the support on its
-/// attachment side cannot hold it any more.
+/// attachment side cannot hold it any more. A wall hanging sign never is: its
+/// `updateShape` consults `canSurvive`, which `WallHangingSignBlock` does not override
+/// (always true), so the attachment rule is a placement check only.
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     let state = update.state;
     let direction = update.direction;
@@ -283,9 +285,6 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | Family::CoralWallFan
         | Family::Ladder => facing.map(Direction::opposite) == Some(direction),
         Family::CeilingHangingSign | Family::Hanging { .. } => direction == Direction::Up,
-        Family::WallHangingSign => {
-            is_horizontal(direction) && facing.map(|f| axis(clockwise(f))) == Some(axis(direction))
-        }
         Family::FaceAttached { .. } => {
             face_connected(state).map(Direction::opposite) == Some(direction)
         }

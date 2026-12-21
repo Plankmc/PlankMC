@@ -605,6 +605,13 @@ impl PathNavigation {
             in_lava: lava_at(&*mob.world, block_pos),
             in_floatable: base.physics.in_water,
             stands_on_lava: crate::entity::mob::kinds::strider::stands_on_lava_kind(record),
+            walks_on_powder_snow: crate::living::travel::can_walk_on_powder_snow(
+                base.type_id,
+                record
+                    .mob
+                    .equipment
+                    .get(plank_items::components::equippable::EquipmentSlot::Feet),
+            ),
             step_height: mob.attribute(STEP_HEIGHT) as f32,
             malus: self.malus,
             fall: FallFacts {

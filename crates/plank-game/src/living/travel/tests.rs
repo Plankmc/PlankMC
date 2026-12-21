@@ -405,3 +405,72 @@ fn only_a_drowned_swims() {
     assert!(crate::entity::mob::kinds::drowned::swims(&world, drowned));
     assert!(!crate::entity::mob::kinds::drowned::swims(&world, zombie));
 }
+
+/// `PowderSnowBlock.canEntityWalkOnPowderSnow`: a mob of `#powder_snow_walkable_mobs` (a
+/// fox) or one in leather boots stands on powder snow; an untagged, bare-footed mob sinks
+/// into it.
+#[test]
+fn powder_snow_holds_tagged_mobs_and_leather_boots() {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    fn over_powder_snow(mob: &str) -> (MemoryWorld, i32) {
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+        for x in 64..=70 {
+            for z in 64..=70 {
+                world.put(BlockPos::new(x, 63, z), stone);
+                world.put(BlockPos::new(x, 64, z), snow);
+            }
+        }
+        let type_id = i32::from(plank_data::entities::entity_type_id(mob).unwrap());
+        let mut entity =
+            crate::entity::mob::spawn::create(&mut world, type_id, Vec3::new(67.5, 65.5, 67.5));
+        entity.base.motion = Vec3::ZERO;
+        let id = entity.base.id;
+        world.context().entities.add(entity);
+        (world, id)
+    }
+
+    fn settle(world: &mut MemoryWorld, id: i32) {
+        for _ in 0..40 {
+            let _ = tick(world, id);
+            if world.context_ref().entities.get(id).unwrap().base.on_ground {
+                break;
+            }
+        }
+    }
+
+    // A fox walks on top of the powder snow.
+    let (mut world, fox) = over_powder_snow("minecraft:fox");
+    settle(&mut world, fox);
+    assert_eq!(
+        world.context_ref().entities.get(fox).unwrap().base.pos.y,
+        65.0
+    );
+
+    // A zombie sinks in...
+    let (mut world, zombie) = over_powder_snow("minecraft:zombie");
+    settle(&mut world, zombie);
+    assert_eq!(
+        world.context_ref().entities.get(zombie).unwrap().base.pos.y,
+        64.0
+    );
+    // ... unless it wears leather boots.
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (mut world, zombie) = over_powder_snow("minecraft:zombie");
+    let boots = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:leather_boots").unwrap(),
+        1,
+    );
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(zombie).unwrap().kind
+    {
+        mob.mob.equipment.set(EquipmentSlot::Feet, boots);
+    }
+    settle(&mut world, zombie);
+    assert_eq!(
+        world.context_ref().entities.get(zombie).unwrap().base.pos.y,
+        65.0
+    );
+}

@@ -332,6 +332,7 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            true,
         );
         self.spawn_from_events(items);
         self.drain_entity_events();
@@ -518,8 +519,8 @@ impl ServerState {
                 UseReply::SetRespawn { pos, anchor } => {
                     self.set_respawn_from_block(connection, *pos, *anchor);
                 }
-                UseReply::Message { key, overlay } => {
-                    self.send_player_message(connection, key, *overlay);
+                UseReply::Message { key, args, overlay } => {
+                    self.send_player_message(connection, key, args, *overlay);
                 }
                 // The bed's sleep (M11d CT's state, started here).
                 UseReply::StartSleep { pos } => self.start_sleep(connection, *pos),

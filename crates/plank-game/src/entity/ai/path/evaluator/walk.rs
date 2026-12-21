@@ -741,6 +741,7 @@ impl WalkNodeEvaluator {
             // feet matter to the block shapes it meets.
             entity: Some(EntityRef::Stored(-1)),
             entity_bottom: mob.pos.y,
+            walks_on_powder_snow: mob.walks_on_powder_snow,
             stands_on_lava: mob.stands_on_lava,
             ..CollisionContext::empty()
         };

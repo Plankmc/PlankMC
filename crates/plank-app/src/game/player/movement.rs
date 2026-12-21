@@ -1473,12 +1473,11 @@ impl Player {
         self.movement.pose
     }
 
-    /// `getEyeHeight`: the eye height of the pose of the last entity tick, scaled by
-    /// the `minecraft:scale` attribute (a sleeping player's fixed eye height never
-    /// scales).
+    /// `getEyeHeight`: the box pose's (a crouching player included) eye height at the
+    /// player's scale.
     pub(in crate::game) fn eye_height(&self) -> f64 {
         let scale = self.living.attributes.value("minecraft:scale");
-        self.pose().eye_height(scale)
+        self.box_pose().eye_height(scale)
     }
 
     /// `LivingEntity.setPose(Pose.SLEEPING)` (a sleep started).

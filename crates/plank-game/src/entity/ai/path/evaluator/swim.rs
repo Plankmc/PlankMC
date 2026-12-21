@@ -333,6 +333,7 @@ pub(crate) mod testkit {
             stands_on_lava: false,
             step_height: 0.6,
             malus,
+            walks_on_powder_snow: false,
             fall: FallFacts::default(),
             sea_level: 63,
         }
