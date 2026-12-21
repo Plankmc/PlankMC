@@ -396,8 +396,16 @@ fn manipulate(
         let data = source.get_data(exec.state())?;
         let path = || context.argument::<NbtPath>("sourcePath");
         match mode {
-            SourceMode::Whole | SourceMode::StringWhole => vec![Tag::Compound(data)],
-            SourceMode::Path | SourceMode::StringPath => path()?.get(&Tag::Compound(data))?,
+            SourceMode::Whole => vec![Tag::Compound(data)],
+            SourceMode::Path => path()?.get(&Tag::Compound(data))?,
+            // `string` without a range still converts: every source tag becomes the text of
+            // `getAsText` (a compound, list or array is refused by it).
+            SourceMode::StringWhole => {
+                stringify(&[Tag::Compound(data)], |text| Ok(text.to_owned()))?
+            }
+            SourceMode::StringPath => stringify(&path()?.get(&Tag::Compound(data))?, |text| {
+                Ok(text.to_owned())
+            })?,
             SourceMode::StringStart => {
                 let start = get_integer(context, "start")?;
                 stringify(&path()?.get(&Tag::Compound(data))?, |text| {
@@ -1035,6 +1043,35 @@ mod tests {
         server.chats();
         server.run("data get storage test:list m");
         assert_eq!(args(&server.chats()[0]).last().unwrap(), "{x: 1}");
+    }
+
+    /// `string` without a range still converts the source tags: an int becomes the text "7",
+    /// a path selecting several values converts each, and a whole compound source is refused
+    /// (`getAsText` accepts only strings and primitives).
+    #[test]
+    fn modify_string_converts_without_a_range() {
+        let mut server = server();
+        server.run("data merge storage test:text {n:7,s:\"ab\",l:[1,2],c:{x:1}}");
+        server.chats();
+        server.run("data modify storage test:text out set string storage test:text n");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:text out");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"7\"");
+        // A string source is its own text, not its SNBT form.
+        server.run("data modify storage test:text out set string storage test:text s");
+        server.chats();
+        server.run("data get storage test:text out");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"ab\"");
+        // Every value a path selects is converted.
+        server.run("data modify storage test:text list append string storage test:text l[]");
+        server.chats();
+        server.run("data get storage test:text list");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[\"1\", \"2\"]");
+        // A compound has no text form.
+        server.run("data modify storage test:text out set string storage test:text");
+        assert_eq!(server.only_key(), "commands.data.modify.expected_value");
+        server.run("data modify storage test:text out set string storage test:text c");
+        assert_eq!(server.only_key(), "commands.data.modify.expected_value");
     }
 
     #[test]
