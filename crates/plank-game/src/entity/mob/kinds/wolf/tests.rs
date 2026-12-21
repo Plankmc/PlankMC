@@ -113,6 +113,35 @@ fn sound_events(world: &MemoryWorld) -> Vec<(u32, f32, f32)> {
         .collect()
 }
 
+/// The world outbox's particle events: particle, count, position, spread and speed.
+fn particle_events(
+    world: &MemoryWorld,
+) -> Vec<(
+    crate::world::events::Particle,
+    i32,
+    [f64; 3],
+    [f32; 3],
+    [f32; 3],
+)> {
+    world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::events::WorldEvent::Particles {
+                particle,
+                count,
+                pos,
+                dist,
+                max_speed,
+                ..
+            } => Some((*particle, *count, *pos, *dist, *max_speed)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Clears the hurt gate so the next hit on `id` lands.
 fn clear_hurt_gate(world: &mut MemoryWorld, id: i32) {
     let entity = world.context().entities.get_mut(id).unwrap();
@@ -1079,6 +1108,18 @@ fn m11d_wf_wolf_armor_crack_and_repair_sounds() {
             .count(),
         1
     );
+    // The crack also sends 20 armadillo scute item particles one block above the wolf.
+    let scute = plank_items::ItemId::from_name("minecraft:armadillo_scute").unwrap();
+    assert_eq!(
+        particle_events(&world),
+        [(
+            crate::world::events::Particle::Item(scute),
+            20,
+            [AT.x, AT.y + 1.0, AT.z],
+            [0.2, 0.1, 0.2],
+            [0.1, 0.1, 0.1]
+        )]
+    );
     // One more point stays inside the same stage: no second crack.
     clear_hurt_gate(&mut world, id);
     assert!(crate::entity::mob::living::hurt_stored(&mut world, id, &source, 1.0).hurt);
@@ -1090,6 +1131,7 @@ fn m11d_wf_wolf_armor_crack_and_repair_sounds() {
         1,
         "an unchanged crack stage is quiet"
     );
+    assert_eq!(particle_events(&world).len(), 1, "and sends no particles");
     // A silent wolf plays neither the crack ...
     if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
         mob.living.invulnerable_time = 0;
@@ -1112,6 +1154,12 @@ fn m11d_wf_wolf_armor_crack_and_repair_sounds() {
             .count(),
         1,
         "a silent wolf cracks silently"
+    );
+    // The particles are not silence-gated (the official sends them after playSound).
+    assert_eq!(
+        particle_events(&world).len(),
+        2,
+        "the stage change still bursts"
     );
     // ... nor the repair.
     edit_wolf(&mut world, id, |wolf| wolf.tame.sitting = true);

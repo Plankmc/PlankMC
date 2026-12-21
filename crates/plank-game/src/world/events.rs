@@ -238,6 +238,9 @@ pub enum Particle {
     /// `minecraft:block` (`BlockParticleOption`): the block state's global id (an armor stand's
     /// breaking particles).
     Block(u16),
+    /// `minecraft:item` (`ItemParticleOption`): the item, one of it with default components
+    /// (a wolf armor crack's armadillo scute).
+    Item(plank_items::ItemId),
 }
 
 /// Work for the light engine, in the order vanilla's chunk queued it.

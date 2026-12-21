@@ -269,6 +269,18 @@ fn particle_options(particle: &Particle) -> ParticleOptions {
         }),
         Particle::Simple(id) => ParticleOptions::Simple(i32::try_from(id).unwrap_or(0)),
         Particle::Block(state) => ParticleOptions::Block(VarInt(i32::from(state))),
+        Particle::Item(item) => ParticleOptions::Item(item_template(item)),
+    }
+}
+
+/// The wire template of one `item` with default components, in the running version.
+fn item_template(item: plank_items::ItemId) -> plank_protocol::types::EncodedStackTemplate {
+    use plank_items::wire::{Wire as _, Writer};
+    let template = plank_items::ItemStackTemplate::of(item);
+    let mut out = Vec::new();
+    match template.write(&mut Writer::new(&mut out)) {
+        Ok(()) => plank_protocol::types::EncodedStackTemplate::from_wire(out),
+        Err(_) => plank_protocol::types::EncodedStackTemplate::bare(i32::from(item.raw()), 1),
     }
 }
 

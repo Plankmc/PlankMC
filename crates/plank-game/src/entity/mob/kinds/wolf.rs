@@ -1066,6 +1066,27 @@ pub fn absorbs_hurt(
     }
     if stage_before != stage_after {
         play_sound(world, id, "minecraft:item.wolf_armor.crack");
+        // `level.sendParticles(new ItemParticleOption(ParticleTypes.ITEM,
+        // Items.ARMADILLO_SCUTE), getX(), getY() + 1.0, getZ(), 20, 0.2, 0.1, 0.2, 0.1)`.
+        if let Some(scute) = plank_items::ItemId::from_name("minecraft:armadillo_scute") {
+            let pos = world
+                .context_ref()
+                .entities
+                .get(id)
+                .map_or(Vec3::ZERO, |entity| entity.base.pos);
+            world
+                .context()
+                .events
+                .push(crate::world::events::WorldEvent::Particles {
+                    particle: crate::world::events::Particle::Item(scute),
+                    override_limiter: false,
+                    always_show: false,
+                    pos: [pos.x, pos.y + 1.0, pos.z],
+                    dist: [0.2, 0.1, 0.2],
+                    max_speed: [0.1, 0.1, 0.1],
+                    count: 20,
+                });
+        }
     }
     true
 }
