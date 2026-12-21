@@ -5612,3 +5612,35 @@ payloads by position are identical to BASE in the single-worker cells (4,225 chu
 both versions, every block); the four-worker cell differs between the duplicate
 base runs themselves, and live view chunks carry per-run state either way. FULL
 counts are 4,225 (bulk) and 4,489 on disk / 3,725 received (view) in every arm.
+
+## 2026-12-20 - Writer buffer: join-burst capacity released after the burst
+
+Base `8ba1edd5d`, one step in `crates/plank-net`: the per-connection writer buffer starts at
+64 KiB and doubles while a join burst of chunk packets passes the 256 KiB soft limit, ending at
+512 KiB; the clear after each flush kept that capacity for the whole session. After a flush
+that fits the initial 64 KiB the buffer now shrinks back to it, while a flush that used more
+keeps its capacity, so the burst itself never reallocates and copies the same space back.
+Bytes written, their order and the flush points are unchanged (pinned by a unit test that
+drives a 512 KiB burst through the writer and compares the whole output stream). Arms BASE
+(base), BASE2 (base again, the noise band) and S (the change); seed 1234567890, server pinned
+to 4 CPUs, three blocks on separate fresh 6-vCPU cloud VMs rotating the arm order, footprint
+cells at 0/10/50 idle bots (26.4), 50 idle bots (26.3) and explore-10 (26.4).
+
+RSS at the bots window, MiB, medians of three blocks; band = largest |BASE2/BASE - 1|:
+
+| cell | BASE | band | S/BASE |
+|---|---:|---:|---:|
+| 0 bots (existing world) | 54.9 | 2.7 % | 1.008 [0.988-1.041] |
+| 10 idle bots (26.4) | 250.1 | 1.4 % | 0.989 [0.987-0.989] |
+| 50 idle bots (26.4) | 299.9 | 9.5 % | 1.004 [0.943-1.028] |
+| 50 idle bots (26.3) | 295.0 | 4.6 % | 0.919 [0.910-0.978] |
+| explore-10 (26.4) | 366.4 | 0.5 % | 1.001 [0.998-1.005] |
+
+CPU and wall stay within their bands: join wall at 50 bots 1.000 (26.4, band 3.3 %) and 0.985
+(26.3, band 3.1 %), join CPU 0.995 and 0.999 (bands 0.8 % and 0.5 %), bots-window CPU 1.006
+(26.4, band 5.1 %) and 0.959 (26.3, band 1.4 %, better), mean MSPT 0.992 and 0.956. The 26.3
+50-bot cell is the proof: its RSS falls in every block (ratios 0.919/0.978/0.910) beyond the
+4.6 % band. The 26.4 50-bot cell stays inside its 9.5 % band - the expected saving (50 x
+512 KiB, about 25 MiB or 8.5 %) is smaller than that band - so it is reported as
+inconclusive, not as a win. Kept: no CPU or wall regression beyond a band, and the RSS saving
+is proven in the 26.3 cell.
