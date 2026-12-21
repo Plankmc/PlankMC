@@ -193,23 +193,16 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
 /// `TamableAnimal.tryToTame(player)`: one in three tames, the heart or smoke event and the
 /// eating sound either way.
-fn try_to_tame(cx: &mut MobCtx<'_>, tamer: i32) {
-    // Halting navigation needs the guarded ai access, kept in one place.
-    let halt_navigation = |cx: &mut MobCtx<'_>| {
+fn try_to_tame(cx: &mut MobCtx<'_>, player: i32) {
+    if cx.e().next_int(3) == 0 {
+        set_tame(cx, player);
         if let Some(ai) = cx.mob_mut().ai.as_deref_mut() {
             ai.navigation.stop();
         }
-    };
-    // One draw settles this try; the eating sound follows either outcome.
-    let won_over = cx.e().next_int(3) == 0;
-    if !won_over {
+        cx.entity_event(7);
+    } else {
         cx.entity_event(6);
-        play_eating_sound(cx);
-        return;
     }
-    set_tame(cx, tamer);
-    halt_navigation(cx);
-    cx.entity_event(7);
     play_eating_sound(cx);
 }
 
