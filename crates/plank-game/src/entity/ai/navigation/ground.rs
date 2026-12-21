@@ -97,3 +97,76 @@ pub fn trim_sun(mob: &MobCtx<'_>, path: &mut Path) {
         path.truncate(i);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::players::NoPlayers;
+    use crate::world::memory::MemoryWorld;
+
+    fn st(name: &str) -> u16 {
+        plank_data::blocks::default_state(&format!("minecraft:{name}")).unwrap()
+    }
+
+    fn surface_with(world: &mut MemoryWorld, id: i32, can_float: bool) -> i32 {
+        let mut players = NoPlayers;
+        let mut mob = MobCtx {
+            world,
+            players: &mut players,
+            id,
+        };
+        surface_y(&mob, can_float)
+    }
+
+    #[test]
+    fn surface_height_climbs_fluid_and_falls_back_to_the_rounded_height() {
+        let mut world = MemoryWorld::new();
+        for y in 61..=63 {
+            world.put(BlockPos::new(0, y, 0), st("water"));
+        }
+        let id = world.add_mob("minecraft:zombie", Vec3::new(0.5, 61.4, 0.5));
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .physics
+            .in_water = true;
+        // Floating: the climb stops at the first block without floatable fluid.
+        assert_eq!(surface_with(&mut world, id, true), 64);
+        // Not allowed to float: the rounded position height instead.
+        assert_eq!(surface_with(&mut world, id, false), 61);
+        // Out of the water: also the rounded height.
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .physics
+            .in_water = false;
+        assert_eq!(surface_with(&mut world, id, true), 61);
+    }
+
+    #[test]
+    fn surface_height_gives_up_after_the_step_limit() {
+        let mut world = MemoryWorld::new();
+        for y in 61..=95 {
+            world.put(BlockPos::new(0, y, 0), st("water"));
+        }
+        let id = world.add_mob("minecraft:zombie", Vec3::new(0.5, 61.6, 0.5));
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .physics
+            .in_water = true;
+        // More than sixteen fluid blocks above the mob's block: the mob's
+        // own block height comes back, not the climbed height.
+        assert_eq!(surface_with(&mut world, id, true), 61);
+        assert_eq!(surface_with(&mut world, id, false), 62);
+    }
+}

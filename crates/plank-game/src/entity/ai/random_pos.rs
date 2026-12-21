@@ -676,6 +676,112 @@ mod tests {
     }
 
     #[test]
+    fn direction_within_radians_pins_draw_order_and_the_height_gate() {
+        // Draw order matters: the float turn draw comes before the rooted
+        // double reach draw, and the integer height draw happens only when
+        // both projections stay inside the farthest square.
+        let mut saw_some = false;
+        let mut saw_none = false;
+        for seed in 0..50_i64 {
+            let mut world = floor_world();
+            let (id, _) = add(&mut world, "zombie");
+            world.seed_randoms(seed, 0, 0);
+            let got = run(&mut world, id, |cx| {
+                random_direction_within_radians(cx, 1.0, 5.0, 2, 3, 0.8, -0.6, 1.2)
+            });
+            let mut expected_rng = JavaRandom::new(seed);
+            let centre = crate::util::mth::atan2(-0.6, 0.8) - f64::from(HALF_PI_F);
+            let angle = centre + f64::from(2.0 * expected_rng.next_float() - 1.0) * 1.2;
+            let rooted = expected_rng.next_double().sqrt();
+            let reach = (1.0 + rooted * (5.0 - 1.0)) * f64::from(SQRT_OF_TWO);
+            let east = -reach * angle.sin();
+            let north = reach * angle.cos();
+            let expected = if east.abs() > 5.0 || north.abs() > 5.0 {
+                saw_none = true;
+                None
+            } else {
+                saw_some = true;
+                let height = expected_rng.next_int(5) - 2 + 3;
+                Some(containing(Vec3::new(east, f64::from(height), north)))
+            };
+            assert_eq!(got, expected, "seed {seed}");
+            assert_eq!(
+                world.context().entity_random.next_int(1000),
+                expected_rng.next_int(1000),
+                "seed {seed} left the draws at a different point"
+            );
+        }
+        assert!(saw_some && saw_none);
+    }
+
+    #[test]
+    fn toward_direction_pins_the_home_pull_draws() {
+        // With no home, or a reach that is not over one, nothing is drawn.
+        for (home, reach) in [(None, 10.0), (Some((BlockPos::new(0, 1, 0), 10)), 1.0)] {
+            let mut world = floor_world();
+            let (id, _) = add(&mut world, "zombie");
+            if let Some(h) = home {
+                run(&mut world, id, |cx| {
+                    cx.mob_mut().mob.home = Some(h);
+                });
+            }
+            world.seed_randoms(42, 0, 0);
+            let got = run(&mut world, id, |cx| {
+                pos_toward_direction(cx, reach, BlockPos::new(3, 2, -4))
+            });
+            assert_eq!(got, BlockPos::new(3, 3, -4));
+            assert_eq!(
+                world.context().entity_random.next_int(1000),
+                JavaRandom::new(42).next_int(1000)
+            );
+        }
+        // Inside the gate the east pull draws before the south pull; a mob
+        // past the home coordinate on an axis is pulled back on that axis,
+        // and a mob before it is pulled forward.
+        let mut world = floor_world();
+        let (id, _) = add(&mut world, "zombie");
+        run(&mut world, id, |cx| {
+            cx.mob_mut().mob.home = Some((BlockPos::new(0, 1, 0), 10));
+        });
+        world.seed_randoms(11, 0, 0);
+        let got = run(&mut world, id, |cx| {
+            pos_toward_direction(cx, 4.0, BlockPos::new(2, 0, 2))
+        });
+        let mut rng = JavaRandom::new(11);
+        let east_pull = rng.next_double() * 4.0 / 2.0;
+        let south_pull = rng.next_double() * 4.0 / 2.0;
+        let expected = containing(Vec3::new(
+            2.0 - east_pull + 0.5,
+            1.0,
+            2.0 - south_pull + 0.5,
+        ));
+        assert_eq!(got, expected);
+        assert_eq!(
+            world.context().entity_random.next_int(1000),
+            rng.next_int(1000)
+        );
+
+        let mut world = floor_world();
+        let (id, _) = add(&mut world, "zombie");
+        run(&mut world, id, |cx| {
+            cx.mob_mut().mob.home = Some((BlockPos::new(5, 1, 5), 10));
+        });
+        world.seed_randoms(11, 0, 0);
+        let got = run(&mut world, id, |cx| {
+            pos_toward_direction(cx, 6.0, BlockPos::new(0, 0, 0))
+        });
+        let mut rng = JavaRandom::new(11);
+        let east_pull = rng.next_double() * 6.0 / 2.0;
+        let south_pull = rng.next_double() * 6.0 / 2.0;
+        let expected = containing(Vec3::new(east_pull + 0.5, 1.0, south_pull + 0.5));
+        assert_eq!(got, expected);
+        assert_eq!(
+            world.context().entity_random.next_int(1000),
+            rng.next_int(1000)
+        );
+    }
+
+    #[test]
     fn move_up_out_of_solid_stops_at_the_top() {
         let solid = |p: BlockPos| p.y < 5;
         assert_eq!(

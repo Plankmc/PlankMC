@@ -182,4 +182,16 @@ mod tests {
         assert_eq!(heap.pop(&mut arena), Some(ids[2]));
         assert!(heap.is_empty());
     }
+
+    #[test]
+    fn change_cost_on_a_detached_node_still_stores_the_new_cost() {
+        // The new cost is stored even when the node has no heap slot, and
+        // the heap itself is left alone.
+        let (mut arena, ids) = arena_with(&[1.0, 2.0]);
+        let mut heap = BinaryHeap::default();
+        heap.insert(&mut arena, ids[0]);
+        heap.change_cost(&mut arena, ids[1], 7.0);
+        assert_eq!(arena.node(ids[1]).f, 7.0);
+        assert_eq!(heap.heap, vec![ids[0]]);
+    }
 }
