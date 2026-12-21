@@ -82,10 +82,6 @@ pub struct OpenerChange {
 pub struct OpenersCounter {
     open_count: i32,
     max_interaction_range: f64,
-    /// The last player whose close is waiting for its recheck (`decrementOpeners`' entity):
-    /// the recheck that then finds the container closed posts its `container_close` with
-    /// this source, as the decrement itself would have.
-    pending_closer: Option<EntityRef>,
 }
 
 impl OpenersCounter {
@@ -97,7 +93,6 @@ impl OpenersCounter {
     /// `incrementOpeners`: a player with block interaction range `range` opened it. The caller
     /// schedules a recheck when [`OpenerChange::opened`].
     pub fn increment(&mut self, range: f64) -> OpenerChange {
-        self.pending_closer = None;
         let previous = self.open_count;
         self.open_count += 1;
         self.max_interaction_range = self.max_interaction_range.max(range);
@@ -107,17 +102,6 @@ impl OpenersCounter {
             opened: previous == 0,
             closed: false,
         }
-    }
-
-    /// Records the player whose menu just closed (`decrementOpeners`' entity), for the
-    /// close its recheck may post.
-    pub fn note_closer(&mut self, closer: Option<EntityRef>) {
-        self.pending_closer = closer;
-    }
-
-    /// The recorded closer, cleared (read by the recheck that may post the close).
-    pub fn take_pending_closer(&mut self) -> Option<EntityRef> {
-        self.pending_closer.take()
     }
 
     /// The half-size of the box searched by a recheck (`maxInteractionRange + 4`).
@@ -397,8 +381,10 @@ fn openers_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut Openers
 }
 
 /// `level.gameEvent(entity, CONTAINER_OPEN/CLOSE, pos)` of the container at `pos`: the
-/// opener (or the player whose close the recheck notices) is the event's source, at the
-/// block centre; a recheck's own transition has none (`recheckOpeners` passes no entity).
+/// opener is the open's source at the block centre; the counted containers' close is
+/// posted by the recheck with no source (Paper delays their close callbacks to the
+/// recheck, and `recheckOpeners` passes no entity), while a shulker box's close names
+/// its user, as its `stopOpen` does.
 fn container_event(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -505,11 +491,8 @@ pub fn stop_open(world: &mut dyn BlockWorld, pos: BlockPos, opener: Option<Entit
             container_event(world, pos, false, opener);
         }
     } else if kind.counts_openers() && world.block_entity(pos).is_some() {
-        // The close itself is noticed by the recheck (see the module documentation); it
-        // carries this closer as its source, as `decrementOpeners` would.
-        if let Some(counter) = openers_mut(world, pos) {
-            counter.note_closer(opener);
-        }
+        // Paper delays the counted close callbacks: `decrementOpeners` only schedules
+        // the recheck, which posts the close with no entity (see the module docs).
         schedule_block_tick(world, pos, state, CLOSE_DELAY);
     }
 }
@@ -566,14 +549,12 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let Some(counter) = openers_mut(world, pos) else {
         return;
     };
-    let closer = counter.take_pending_closer();
     let change = counter.recheck(&ranges);
     if change.opened || change.closed {
         on_open_or_close(world, kind, pos, state, change.opened);
-        // A close the recheck notices names the player who closed it; an open found only
-        // by the recheck has no actor (`recheckOpeners`' null entity in both versions).
-        let source = if change.closed { closer } else { None };
-        container_event(world, pos, change.opened, source);
+        // `recheckOpeners` passes no entity for either transition (and Paper's delayed
+        // close callbacks mean the counted close always arrives this way).
+        container_event(world, pos, change.opened, None);
     }
     opener_count_changed(world, kind, pos, change);
     if change.current > 0 {
@@ -739,9 +720,10 @@ mod tests {
         assert_eq!(events(&mut world), [GameEvent::CONTAINER_CLOSE]);
     }
 
-    /// The opener rides along: the first opener's `container_open` and the close that the
-    /// recheck then notices both name the player who opened and closed (`incrementOpeners` /
-    /// `decrementOpeners` pass the entity; a recheck's own open has no source). A shulker
+    /// The opener rides along on the open: the first opener's `container_open` names the
+    /// player (`incrementOpeners` passes the entity). The counted close is only noticed
+    /// by the recheck, which posts with no source (Paper delays chest, barrel and ender
+    /// chest close callbacks to the recheck, and the recheck passes no entity). A shulker
     /// box's open and close name their container user at once.
     #[test]
     fn container_events_keep_the_opener() {
@@ -764,7 +746,7 @@ mod tests {
         // A second opener posts nothing (the count was already positive).
         start_open(&mut world, pos, 4.5, Some(EntityRef::Player(8)));
         assert!(world.take_game_events().is_empty());
-        // The close is noticed at the recheck, still naming the player who closed.
+        // The close is noticed at the recheck, with no source (Paper's delayed close).
         world.set_container_viewers(Vec::new());
         stop_open(&mut world, pos, Some(EntityRef::Player(7)));
         run_due(&mut world, pos, 105);
@@ -773,7 +755,7 @@ mod tests {
             posts.iter().map(|post| post.event).collect::<Vec<_>>(),
             [GameEvent::CONTAINER_CLOSE]
         );
-        assert_eq!(posts[0].context.source, Some(EntityRef::Player(7)));
+        assert_eq!(posts[0].context.source, None);
 
         let mut world = MemoryWorld::new();
         world.set_game_time(100);
