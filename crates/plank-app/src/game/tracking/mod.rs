@@ -532,11 +532,15 @@ impl Tracking {
     }
 
     /// One tracker tick for every player, then their entity ticks (see the module docs).
+    /// With `defer_sends` (26.4) the per-player `sendChanges` runs later, in
+    /// `send_player_changes` (vanilla's `sendEntityChanges` after the entity
+    /// tick, beside the store entities' there).
     pub(super) fn tick(
         &mut self,
         players: &mut FxHashMap<ConnectionId, Player>,
         chunks: &crate::game::chunks::ChunkManager,
         mobs: &[MobWaypointView],
+        defer_sends: bool,
     ) {
         let mut order: Vec<(i32, ConnectionId)> = self
             .tracked
@@ -550,7 +554,9 @@ impl Tracking {
             self.sync_client_options(connection, players);
             self.update_viewers(connection, &order, players);
             self.end_spin_pose(connection, players, chunks);
-            self.send_changes(connection, players);
+            if !defer_sends {
+                self.send_changes(connection, players);
+            }
         }
         for &(_, connection) in &order {
             self.entity_tick(connection, players, chunks);
@@ -566,8 +572,11 @@ impl Tracking {
             else {
                 continue;
             };
-            if tracked.waypoint_pos != player.pos() {
+            if tracked.waypoint_pos != player.pos()
+                || tracked.waypoint_spectator != player.is_spectator()
+            {
                 tracked.waypoint_pos = player.pos();
+                tracked.waypoint_spectator = player.is_spectator();
                 moved.push(connection);
             }
         }
@@ -586,6 +595,24 @@ impl Tracking {
         let mut out = Vec::new();
         self.waypoints.update_mobs(&views, mobs, &mut out);
         send_waypoints(players, out);
+    }
+
+    /// 26.4's deferred per-player `sendChanges` (see `tick`'s `defer_sends`):
+    /// every player's changes, in entity id order.
+    pub(in crate::game) fn send_player_changes(
+        &mut self,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let mut order: Vec<(i32, ConnectionId)> = self
+            .tracked
+            .iter()
+            .filter(|(connection, _)| players.contains_key(connection))
+            .map(|(connection, tracked)| (tracked.entity_id, *connection))
+            .collect();
+        order.sort_unstable();
+        for &(_, connection) in &order {
+            self.send_changes(connection, players);
+        }
     }
 
     /// A mob transmitter's links remade after its icon changed
@@ -710,6 +737,31 @@ impl Tracking {
             .filter(|(connection, _)| self.tracked.contains_key(connection))
             .map(|(connection, player)| (*connection, self.waypoint_view(player)))
             .collect()
+    }
+
+    /// Relays one player's waypoint links now (a seat teleport's
+    /// `setPosRaw`, as vanilla relays on the move itself), updating its
+    /// last-relayed position so the pass does not relay it again.
+    pub(in crate::game) fn relay_player_now(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some((pos, spectator)) = players
+            .get(&connection)
+            .map(|p| (p.pos(), p.is_spectator()))
+        else {
+            return;
+        };
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.update_waypoint(&views, connection, &mut out);
+        self.waypoints.update_player(&views, connection, &mut out);
+        send_waypoints(players, out);
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.waypoint_pos = pos;
+            tracked.waypoint_spectator = spectator;
+        }
     }
 
     /// The viewers of a player (tests).

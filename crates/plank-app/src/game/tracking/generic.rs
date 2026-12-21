@@ -870,6 +870,35 @@ impl Tracking {
         tracker.send_changes(view, extras, players)
     }
 
+    /// 26.4's chunk-source tracker tick for one entity: viewers only
+    /// (`ChunkMap.tick` there updates the players; the changes go out at
+    /// `sendEntityChanges` after the entity tick).
+    pub(in crate::game) fn update_entity_with(
+        &mut self,
+        view: &EntityView,
+        players: &mut FxHashMap<ConnectionId, Player>,
+        owner_of: &dyn Fn(u128) -> Option<i32>,
+        knot_of: &dyn Fn(BlockPos) -> Option<i32>,
+    ) {
+        if let Some(tracker) = self.entities.get_mut(&view.id) {
+            tracker.update_viewers(view, players, owner_of, knot_of);
+        }
+    }
+
+    /// 26.4's `sendEntityChanges` for one entity: its `sendChanges` only.
+    /// Returns whether its update branch ran (false for an untracked entity).
+    pub(in crate::game) fn send_entity_changes_with(
+        &mut self,
+        view: &EntityView,
+        extras: &EntityExtras,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) -> bool {
+        let Some(tracker) = self.entities.get_mut(&view.id) else {
+            return false;
+        };
+        tracker.send_changes(view, extras, players)
+    }
+
     /// `ChunkMap.move(player)`: a teleported player's pairing refresh at once (every
     /// tracked entity re-tests that one viewer now, pairing or unpairing it), instead of
     /// waiting for the next tracker pass. Without it a between-ticks broadcast (a

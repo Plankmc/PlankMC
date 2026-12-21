@@ -2723,9 +2723,12 @@ const KNOWN_1: &[Known] = &[
         paper: Expect::Has("waypoint Track"),
         plank: Expect::Has("set_passengers other [other]"),
         why: "Paper relays the seat moves as waypoint tracks and nets the \
-              passenger list within the tick; Plank's tracker passes send \
-              the dismount and remount passenger lists as they land in \
-              successive passes (its waypoint relay nets the seat move)",
+              passenger list within the tick: its RCON task and the interact \
+              packet are both processed at the tick start, before its \
+              tracker pass. Plank runs the RCON setup between ticks as it \
+              arrives, so a tracker pass sends the dismount list before the \
+              interact lands and the next sends the remount list (its \
+              waypoint relay likewise nets the seat move)",
     },
     Known {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
@@ -2734,24 +2737,6 @@ const KNOWN_1: &[Known] = &[
         why: "both end with the sneaking rider dismounted (the setup mount finds \
               Alpha already riding from the row above); the packet interleave \
               of setup and dismount differs",
-    },
-    Known {
-        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
-        paper: Expect::Has("set_passengers other [other]"),
-        plank: Expect::Has("set_passengers other [other]"),
-        why: "both sides send the seat move's waypoint track and the mount's \
-              set_passengers in this row; Paper relays the waypoint at the \
-              seat move and the passengers at its tracker pass, Plank \
-              announces the passengers with the mount and relays the \
-              waypoint at its tracker pass, so the two packets swap order",
-    },
-    Known {
-        label: "Alpha: /gamemode spectator Alpha @Bravo",
-        paper: Expect::Has("waypoint Untrack"),
-        plank: Expect::Has("player_info_update"),
-        why: "going spectator breaks Alpha's waypoint link: Paper untracks \
-              it in this row, Plank settles the link in a following row; \
-              the gamemode feedback itself agrees",
     },
     Known {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Bravo",

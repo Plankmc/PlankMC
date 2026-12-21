@@ -260,6 +260,11 @@ impl PlayerPort for GamePlayers<'_> {
 
     fn teleport_rider(&mut self, player: i32) {
         use plank_protocol::packets::play::relative;
+        // The seat teleport: the rider's packets first, then its waypoint
+        // relay (`setPosRaw`), as vanilla sends them at the mount.
+        let connection = self.players.iter().find_map(|(connection, p)| {
+            (!p.is_disconnected() && p.entity_id() == player).then_some(*connection)
+        });
         if let Some(p) = self
             .players
             .values_mut()
@@ -273,6 +278,9 @@ impl PlayerPort for GamePlayers<'_> {
                 0.0,
                 relative::Y_ROT | relative::X_ROT,
             );
+        }
+        if let Some(connection) = connection {
+            self.tracking.relay_player_now(connection, self.players);
         }
     }
 

@@ -266,18 +266,12 @@ impl ServerState {
 
     /// The player living tick's drain of what its own tick pushed since `mark`.
     ///
-    /// Measured against the reference servers, their pairing of a just-dropped
-    /// item differs by version: on 26.3 the item (and its data) goes out at its
-    /// place in the event order, before the level event the same completion
-    /// fires; on 26.4 the pairing waits until the tick's packet events have
-    /// gone out, so the level event comes first. On 26.3 the segment therefore
-    /// drains one event at a time, spawning each item where it was pushed; on
-    /// 26.4 it drains as [`ServerState::drain_phase_outbox`] does.
+    /// One event at a time, spawning each item where it was pushed: in the
+    /// official server a just-dropped item pairs at once (`addFreshEntity`
+    /// into `ChunkMap.addEntity`, whose `updatePlayers` pairing sends are
+    /// immediate on both versions), so a completion's item and its data go
+    /// out before the level event the same completion fires after the drop.
     pub(super) fn drain_living_outbox(&mut self, mark: usize) {
-        if plank_data::game_data::current() != plank_data::GameVersion::V26_3 {
-            self.drain_phase_outbox(mark);
-            return;
-        }
         if self.outbox_len() <= mark {
             return;
         }

@@ -233,8 +233,8 @@ fn entity_events(messages: &[Outbound]) -> Vec<i8> {
 /// S15 item 1: bread from food 10, Bravo three blocks away. The flags at the use (both);
 /// eat sounds to Bravo only (player source) from use tick 8 every 4 ticks, one more at the
 /// completion; the completion tick (use tick 31): entity event 9, the neutral consume sound
-/// and the burp to both, two identical `set_health 20 / 15 / 6` to Alpha, and the slot with
-/// 3 bread from that tick's menu pass; the next tick the cleared flags to both.
+/// and the burp to both, two identical `set_health 20 / 15 / 6` to Alpha; the next tick the
+/// cleared flags to both and the slot with 3 bread.
 #[test]
 fn eating_matches_s15() {
     let mut scene = Scene::new("bread", 4);
@@ -292,12 +292,12 @@ fn eating_matches_s15() {
         shown,
         [visible(&stack("bread", 4)), visible(&stack("bread", 3))]
     );
-    assert!(!decoded::<ContainerSetSlot>(alpha31).is_empty());
+    assert!(decoded::<ContainerSetSlot>(alpha31).is_empty());
     let (alpha32, bravo32) = &ticks[32];
     assert!(decoded::<SetEquipment>(bravo32).is_empty());
     assert_eq!(flags(alpha32), [0]);
     assert_eq!(flags(bravo32), [0]);
-    assert!(decoded::<ContainerSetSlot>(alpha32).is_empty());
+    assert!(!decoded::<ContainerSetSlot>(alpha32).is_empty());
     assert_eq!(scene.held(), stack("bread", 3));
 }
 

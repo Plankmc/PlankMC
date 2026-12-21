@@ -187,16 +187,9 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     // brush drops the item, fires level event 3008 and turns the block to sand;
     // later attempts in the same run brush plain sand, the generic sound).
     s.use_run("brush first", ALPHA, SAND, SOUTH, 10).await?;
-    let marks = s.begin();
-    s.session(ALPHA)?
-        .send(&PlayerAction {
-            action: PlayerActionKind::ReleaseUseItem,
-            pos: SAND,
-            face: 0,
-            sequence: VarInt(0),
-        })
-        .await?;
-    s.end("release first", &marks).await?;
+    // The release and its ticks in one stepped run (see `release_run`): no
+    // further brush attempt fires between the run and the release.
+    s.release_run("release first", ALPHA, SAND, 2).await?;
     // The saved block entity now holds the rolled item and no loot table.
     {
         let records = s.saved(&chunks_of(&[SAND])).await?;

@@ -677,16 +677,6 @@ impl ServerState {
         }
     }
 
-    /// Whether the living tick runs inside the entity phase (after the tracker
-    /// pass, before the menu and block-entity passes) this tick. Measured
-    /// against the reference servers: on 26.3 the player's use effects and
-    /// menu slots go out in the entity tick, before the next tick's block
-    /// broadcast; on 26.4 those passes come first and the living tick follows
-    /// them, as it did before.
-    pub(in crate::game) fn living_tick_in_entity_phase() -> bool {
-        plank_data::game_data::current() == plank_data::GameVersion::V26_3
-    }
-
     /// Step 6b″ (D33): the living tick of every player in connection order, each followed by
     /// the drains of what it pushed, its `set_health`, its synched values and the touch of
     /// items and orbs (arrows in M10b).
