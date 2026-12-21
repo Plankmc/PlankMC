@@ -379,8 +379,12 @@ async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     // Step one tick at a time until the generation is visible: the packet is handled
     // on a poll of its own, so a sprint of ticks can finish before it lands (the
-    // placement then happens in unrecorded settle time on either server).
-    for _ in 0..8 {
+    // placement then happens in unrecorded settle time on either server). The layout
+    // pick itself comes from the position's positional random (vanilla's
+    // `GenerationContext.random`), so it does not depend on how many level-random
+    // draws happened before; only the packet's arrival does, hence the long poll
+    // under load. The placed blocks are still compared exactly below.
+    for _ in 0..120 {
         lab.steps("the generate", 1).await?;
         if block_lines(lab, from)
             .iter()
