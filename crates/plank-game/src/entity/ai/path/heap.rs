@@ -69,19 +69,22 @@ impl BinaryHeap {
         arena.node_mut(node).heap_idx = i32::try_from(idx).unwrap_or(i32::MAX);
     }
 
-    fn up_heap(&mut self, arena: &mut NodeArena, mut idx: usize) {
-        let node = self.heap[idx];
-        let cost = arena.node(node).f;
-        while idx > 0 {
-            let parent_idx = (idx - 1) >> 1;
-            let parent = self.heap[parent_idx];
-            if !less(cost, arena.node(parent).f) {
+    fn up_heap(&mut self, node_table: &mut NodeArena, mut slot: usize) {
+        // The rising entry keeps its score while its neighbours shift down
+        // around it; a score that is not strictly below the parent score
+        // stops the rise, so equal scores never pass each other here.
+        let rising_node = self.heap[slot];
+        let rising_score = node_table.node(rising_node).f;
+        while slot > 0 {
+            let parent_slot = (slot - 1) >> 1;
+            let parent_node = self.heap[parent_slot];
+            if !less(rising_score, node_table.node(parent_node).f) {
                 break;
             }
-            self.place(arena, idx, parent);
-            idx = parent_idx;
+            self.place(node_table, slot, parent_node);
+            slot = parent_slot;
         }
-        self.place(arena, idx, node);
+        self.place(node_table, slot, rising_node);
     }
 
     fn down_heap(&mut self, arena: &mut NodeArena, mut idx: usize) {
