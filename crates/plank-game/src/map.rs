@@ -346,7 +346,9 @@ impl MapData {
             colors: vec![0; MAP_PIXELS],
             banners: BTreeMap::new(),
             frames: BTreeMap::new(),
-            dirty: false,
+            // Storing new saved data marks it dirty (`SavedDataStorage.set`), so the map is
+            // written on the next save even before anything paints it.
+            dirty: true,
         }
     }
 
@@ -375,6 +377,38 @@ impl MapData {
             banners: BTreeMap::new(),
             frames: BTreeMap::new(),
             dirty: self.dirty,
+        }
+    }
+
+    /// Restores the decorations of the saved banner and frame markers into `runtime` (the
+    /// `MapItemSavedData` constructor adds a decoration for every marker it loads, at the
+    /// marker's block position), so they are sent to viewers before any tick recomputes them.
+    pub fn seed_runtime(&self, runtime: &mut MapRuntime) {
+        for banner in self.banners.values() {
+            add_decoration(
+                self,
+                runtime,
+                banner.decoration(),
+                None,
+                &banner.id(),
+                f64::from(banner.pos.x),
+                f64::from(banner.pos.z),
+                180.0,
+                banner.name.clone(),
+            );
+        }
+        for frame in self.frames.values() {
+            add_decoration(
+                self,
+                runtime,
+                DecorationType::frame(),
+                None,
+                &frame_entity_key(frame.entity_id),
+                f64::from(frame.pos.x),
+                f64::from(frame.pos.z),
+                f64::from(frame.rotation),
+                None,
+            );
         }
     }
 
@@ -724,6 +758,9 @@ impl MapIndex {
 pub struct Viewer {
     /// The player's id.
     pub id: u64,
+    /// The player's plain-text name as last seen holding the map: the decoration key of
+    /// their marker, needed to remove it once they are gone from the lookup.
+    name: Option<String>,
     dirty_data: bool,
     min_x: i32,
     min_y: i32,
@@ -739,6 +776,7 @@ impl Viewer {
     fn new(id: u64) -> Self {
         Self {
             id,
+            name: None,
             dirty_data: true,
             min_x: 0,
             min_y: 0,
@@ -802,6 +840,18 @@ impl MapRuntime {
     /// An empty runtime.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The runtime a locked copy starts with (`MapItemSavedData.locked` copies the
+    /// decorations and the tracked count; the viewers of a fresh saved-data object start
+    /// empty, so none carry over).
+    #[must_use]
+    pub fn copied_decorations(&self) -> Self {
+        Self {
+            decorations: self.decorations.clone(),
+            tracked_count: self.tracked_count,
+            viewers: Vec::new(),
+        }
     }
 
     /// The decorations, in insertion order.
@@ -1220,9 +1270,16 @@ impl MapData {
         while i < runtime.viewers.len() {
             let id = runtime.viewers[i].id;
             let Some(other) = holders.holder(id) else {
+                // The holder is gone (disconnected): their marker goes with their viewer
+                // record, like vanilla's removed-player branch.
+                let name = runtime.viewers[i].name.take();
                 runtime.remove_viewer(id);
+                if let Some(name) = name {
+                    runtime.remove_decoration(&name);
+                }
                 continue;
             };
+            runtime.viewers[i].name = Some(other.name.clone());
             if !other.removed && (frame.is_some() || other.carried_maps.contains(&map_id)) {
                 if frame.is_none() && other.dimension == self.dimension && self.tracking_position {
                     add_decoration(

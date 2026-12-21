@@ -564,11 +564,26 @@ pub(crate) struct ServerState {
         std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
     /// Lockstep test mode (ADR 0029): `Some` only when `ServerSettings::lockstep` is set.
     lockstep: Option<lockstep::Mode>,
-    /// The server-wide map id counter (the overworld's `maps/last_id` saved data).
+    /// The server-wide map id counter (the `maps/last_id` saved data).
     map_index: plank_game::map::MapIndex,
     /// The structure template manager's cache (`StructureTemplateManager`): templates by
     /// id, `None` for an id no source has (cached, as vanilla caches the miss).
     structure_templates: FxHashMap<String, Option<structure_blocks::TemplateData>>,
+    /// The server-wide map store (`maps/<id>` saved data, one store for every level, like
+    /// the official server's server-wide `SavedDataStorage`).
+    maps: map::Maps,
+}
+
+/// The server-wide map store of an opened world: every stored map that decodes, in id order.
+fn stored_maps(info: &plank_ports::WorldInfo) -> map::Maps {
+    let mut maps = map::Maps::new();
+    for (id, stored) in &info.maps {
+        match plank_game::map::MapData::from_nbt(stored) {
+            Ok(data) => maps.insert(*id, data),
+            Err(error) => tracing::warn!("Ignoring map {id}: {error}"),
+        }
+    }
+    maps
 }
 
 impl ServerState {
@@ -691,6 +706,7 @@ impl ServerState {
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
             structure_templates: FxHashMap::default(),
+            maps: stored_maps(&info),
         };
         state.apply_server_settings();
         state.load_saved_levels(other_levels, &info, &tuning, debug_blocks);
@@ -2210,28 +2226,17 @@ impl ServerState {
         // The root `stopwatches` saved data is global, like the scoreboard.
         let mut stopwatches = self.stopwatches.take_changes(monotonic_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
-        // Maps are their own saved-data files, per level; the id counter is the overworld's.
-        let last_map_id = self.map_index.last();
-        for level in self.level_ids() {
-            let maps = self
-                .level_world_mut(level)
-                .map_or_else(Vec::new, |world| world.maps.take_dirty());
-            let overworld = level == LevelId::OVERWORLD;
-            if maps.is_empty() && !overworld {
-                continue;
-            }
-            self.storage.save_maps(MapsSave {
-                level,
-                maps: maps
-                    .into_iter()
-                    .map(|(id, data)| (id, data.to_nbt()))
-                    .collect(),
-                last_map_id: overworld.then_some(last_map_id),
-            });
-        }
-        // The shared values the levels save with are the worked level's; each level saves
-        // its own game time, clocks and weather.
-        self.sync_shared_level_state();
+        // Maps are their own saved-data files in one server-wide store, with the id counter.
+        self.storage.save_maps(MapsSave {
+            maps: self
+                .maps
+                .take_dirty()
+                .into_iter()
+                .map(|(id, data)| (id, data.to_nbt()))
+                .collect(),
+            last_map_id: Some(self.map_index.last()),
+        });
+        let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let Some(level_state) = self.level_world(level).map(|world| &world.level_state) else {
                 continue;

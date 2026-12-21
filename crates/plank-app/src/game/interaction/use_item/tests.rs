@@ -164,15 +164,15 @@ fn an_empty_map_becomes_a_filled_map() {
     let Some(ComponentValue::Int(id)) = stack.get(ComponentType::MAP_ID) else {
         panic!("no map id");
     };
-    let entry = state.world.maps.get(*id).unwrap();
+    let entry = state.maps.get(*id).unwrap();
     assert_eq!(entry.data.scale, 0);
     assert!(entry.data.tracking_position);
     assert!(!entry.data.unlimited_tracking);
     assert_eq!(entry.data.dimension.as_str(), "minecraft:overworld");
     assert_eq!((entry.data.center_x, entry.data.center_z), (0, 0));
-    // The sound and the held slot update reach the user.
+    // The entity sound and the held slot update reach the user.
     let ids: Vec<i32> = packets(&thrower).into_iter().map(|(id, _)| id).collect();
-    assert!(ids.contains(&ids::SOUND));
+    assert!(ids.contains(&ids::SOUND_ENTITY));
     assert!(ids.contains(&ids::CONTAINER_SET_SLOT));
     // `EmptyMapItem.use` counts the item's use.
     assert_eq!(
@@ -184,6 +184,26 @@ fn an_empty_map_becomes_a_filled_map() {
             )),
         1
     );
+}
+
+/// Opening an empty map broadcasts its sound as an entity sound to the players within
+/// range (the holder included), like vanilla's `playSound(null, player, ...)` — not only
+/// to the holder.
+#[test]
+fn opening_an_empty_map_sounds_to_nearby_players() {
+    let (mut state, _storage, _channel, thrower, observer) = setup("minecraft:map", 1);
+    use_item(&mut state, 1);
+    let thrower_id = state.players[&1].entity_id();
+    for (name, recorder) in [("thrower", &thrower), ("observer", &observer)] {
+        let heard: Vec<play::SoundEntity> = packets(recorder)
+            .into_iter()
+            .filter(|(id, _)| *id == ids::SOUND_ENTITY)
+            .map(|(_, body)| plank_protocol::decode_exact(&body).unwrap())
+            .collect();
+        assert_eq!(heard.len(), 1, "{name} heard {} entity sounds", heard.len());
+        assert_eq!(heard[0].entity_id.0, thrower_id);
+        assert_eq!((heard[0].volume, heard[0].pitch), (1.0, 1.0));
+    }
 }
 
 /// A held map is scanned on the next tick and its data sent (`map_item_data`).

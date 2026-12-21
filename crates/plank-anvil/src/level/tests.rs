@@ -2318,16 +2318,15 @@ fn saved_maps_and_the_id_counter_are_written_and_read_back() {
     assert!(info.maps.is_empty());
     assert_eq!(info.last_map_id, -1);
     documents.apply_maps_save(&MapsSave {
-        level: LevelId::OVERWORLD,
         maps: vec![(0, map_data()), (3, map_data())],
         last_map_id: Some(3),
     });
-    documents.write_maps(LevelId::OVERWORLD).unwrap();
+    documents.write_maps().unwrap();
 
-    let path = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/3");
+    let path = world.root_copy("minecraft:maps/3");
     assert!(path.ends_with("data/minecraft/maps/3.dat"), "{path:?}");
     assert_eq!(doc(&path).compound("data"), Some(&map_data()));
-    let index = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/last_id");
+    let index = world.root_copy("minecraft:maps/last_id");
     assert_eq!(
         doc(&index)
             .compound("data")
@@ -2344,7 +2343,7 @@ fn saved_maps_and_the_id_counter_are_written_and_read_back() {
 #[test]
 fn a_refused_map_file_is_never_rewritten() {
     let world = World::copy_of("flat");
-    let path = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/1");
+    let path = world.root_copy("minecraft:maps/1");
     put(
         &path,
         &Compound::new()
@@ -2355,12 +2354,77 @@ fn a_refused_map_file_is_never_rewritten() {
     assert!(info.maps.is_empty(), "a refused map is not read");
     assert_eq!(info.last_map_id, 1, "the counter avoids the stored id");
     documents.apply_maps_save(&MapsSave {
-        level: LevelId::OVERWORLD,
         maps: vec![(1, map_data())],
         last_map_id: None,
     });
-    documents.write_maps(LevelId::OVERWORLD).unwrap();
+    documents.write_maps().unwrap();
     assert_eq!(doc(&path).int("DataVersion"), Some(1));
+}
+
+fn map_data_at(center: i32) -> Compound {
+    let mut data = map_data();
+    data.insert("xCenter", Tag::Int(center));
+    data
+}
+
+fn put_map(path: &Path, center: i32) {
+    put(path, &saved_data::wrap(map_data_at(center)));
+}
+
+/// Maps are one server-wide store at the root `data/minecraft/maps/` folder (the official
+/// server's `SavedDataStorage` folder, and Paper's server storage folder): a map stored by
+/// an older build in a level's own folder is still read, and the root copy wins over a
+/// level copy of the same id.
+#[test]
+fn maps_are_server_wide_at_the_root_with_legacy_level_files_read() {
+    let world = World::copy_of("flat");
+    put_map(&world.root_copy("minecraft:maps/7"), 100);
+    put_map(
+        &level_file(&world, LevelId::NETHER, "minecraft:maps/5"),
+        500,
+    );
+    put_map(
+        &level_file(&world, LevelId::OVERWORLD, "minecraft:maps/8"),
+        800,
+    );
+    put_map(
+        &level_file(&world, LevelId::NETHER, "minecraft:maps/7"),
+        200,
+    );
+    // The id counter of an older build lives in the overworld's own folder.
+    put(
+        &level_file(&world, LevelId::OVERWORLD, "minecraft:maps/last_id"),
+        &saved_data::wrap(Compound::new().with("map", 42_i32)),
+    );
+    let (_, info) = world.read();
+    let centers: Vec<(i32, Option<i32>)> = info
+        .maps
+        .iter()
+        .map(|(id, data)| (*id, data.int("xCenter")))
+        .collect();
+    assert_eq!(centers, [(5, Some(500)), (7, Some(100)), (8, Some(800))]);
+    assert_eq!(info.last_map_id, 42);
+}
+
+/// A map save writes the root folder (and the root counter), never a level folder.
+#[test]
+fn a_map_save_writes_the_root_folder() {
+    let world = World::copy_of("flat");
+    let (mut documents, _info) = world.read();
+    documents.apply_maps_save(&MapsSave {
+        maps: vec![(9, map_data())],
+        last_map_id: Some(9),
+    });
+    documents.write_maps().unwrap();
+    let path = world.root_copy("minecraft:maps/9");
+    assert_eq!(doc(&path).compound("data"), Some(&map_data()));
+    let index = world.root_copy("minecraft:maps/last_id");
+    assert_eq!(
+        doc(&index)
+            .compound("data")
+            .and_then(|data| data.int("map")),
+        Some(9)
+    );
 }
 
 // --- custom boss events ---------------------------------------------------------------------

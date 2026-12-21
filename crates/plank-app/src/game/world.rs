@@ -50,8 +50,6 @@ pub(crate) struct World {
     /// The level's raids (M11e SK-W): the `minecraft:raids` saved data and its dirty flag,
     /// empty until RS loads it.
     pub raids: super::village::RaidsLevel,
-    /// The level's map saved data (`data/maps/<id>.dat`), by map id.
-    pub maps: super::map::Maps,
 }
 
 impl World {
@@ -111,13 +109,6 @@ impl World {
         for pos in forced {
             chunks.restore_forced_chunk(*pos);
         }
-        let mut maps = super::map::Maps::new();
-        for (id, stored) in info.maps_of(level) {
-            match plank_game::map::MapData::from_nbt(stored) {
-                Ok(data) => maps.insert(*id, data),
-                Err(error) => tracing::warn!("Ignoring map {id}: {error}"),
-            }
-        }
         Some(Self {
             dimension_name,
             level_name: info.level_name.clone(),
@@ -145,7 +136,6 @@ impl World {
                     .find(|data| data.level == level)
                     .and_then(|data| data.raids.as_ref())
             }),
-            maps,
         })
     }
 

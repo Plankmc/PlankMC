@@ -95,6 +95,31 @@ fn map_extending_extends_a_map_below_max_scale() {
     );
 }
 
+/// Map extending's pattern is paper around the map (`###`, `#x#`, `###`): the filled map must
+/// be the centre slot. A map in the corner with paper in the other eight slots (centre
+/// included) offers no result, even with valid map data below the largest scale.
+#[test]
+fn map_extending_requires_the_map_in_the_center() {
+    let mut cells = grid(
+        3,
+        &[
+            "filled_map",
+            "paper",
+            "paper",
+            "paper",
+            "paper",
+            "paper",
+            "paper",
+            "paper",
+            "paper",
+        ],
+    );
+    cells[0].set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    let mut input = CraftingInput::of_grid(3, 3, &cells);
+    input.map_scale = Some(0);
+    assert!(manager().find_crafting(&input, None).is_none());
+}
+
 #[test]
 fn registry_order_is_java_identifier_order() {
     let ids: Vec<&str> = manager().recipes().iter().map(|r| r.id.as_str()).collect();

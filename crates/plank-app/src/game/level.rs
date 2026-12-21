@@ -900,7 +900,6 @@ mod tests {
             forced_chunks: Vec::new(),
             raids: None,
             border: plank_ports::BorderSettings::DEFAULT,
-            maps: Vec::new(),
             weather: WeatherSnapshot {
                 rain_time: 500,
                 raining: true,

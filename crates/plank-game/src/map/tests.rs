@@ -110,6 +110,18 @@ fn fresh_maps_snap_to_the_area_grid() {
     assert!(!map.locked);
 }
 
+/// Storing new saved data marks it dirty (vanilla `SavedDataStorage.set`), so a fresh,
+/// scaled or locked map is written on the next save even if nothing painted it yet; a map
+/// read back from disk starts clean.
+#[test]
+fn fresh_scaled_and_locked_maps_start_dirty() {
+    assert!(flat_map().is_dirty());
+    assert!(flat_map().scaled().is_dirty());
+    assert!(flat_map().locked().is_dirty());
+    let read = MapData::from_nbt(&flat_map().to_nbt()).unwrap();
+    assert!(!read.is_dirty());
+}
+
 #[test]
 fn fresh_maps_offset_before_the_area_division() {
     // The 64 offset lands before the division on each axis, then the centre is the
@@ -214,6 +226,7 @@ fn saved_data_round_trips() {
         entity_id: 7,
     };
     map.frames.insert(frame.id(), frame);
+    map.mark_saved();
     let tag = map.to_nbt();
     let read = MapData::from_nbt(&tag).unwrap();
     assert_eq!(read, map);
@@ -383,6 +396,39 @@ fn players_are_tracked_as_decorations() {
     assert!(runtime.decoration("Steve").is_none());
 }
 
+/// When a holder disconnects (no longer in the lookup) while another player keeps ticking
+/// the map, the departed player's marker decoration goes with their viewer record.
+#[test]
+fn a_disconnected_players_marker_is_removed() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let mut holders = HashMap::new();
+    holders.insert(
+        1,
+        HolderFacts {
+            name: "Steve".to_owned(),
+            carried_maps: vec![0],
+            ..holder(0.0, 0.0, 0.0)
+        },
+    );
+    holders.insert(2, holder(10.0, 10.0, 0.0));
+    // Each holder ticks the map once (as their own inventory tick would), so both are
+    // viewers with markers.
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    map.tick_carried_by(&mut runtime, 0, 2, None, None, &holders, &world);
+    assert!(runtime.decoration("Steve").is_some());
+    assert!(runtime.decoration("Alex").is_some());
+    holders.remove(&2);
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    assert!(
+        runtime.decoration("Alex").is_none(),
+        "the departed player's marker stayed"
+    );
+    assert!(runtime.decoration("Steve").is_some());
+    assert!(runtime.viewers().iter().all(|v| v.id != 2));
+}
+
 fn holder(x: f64, z: f64, yaw: f32) -> HolderFacts {
     HolderFacts {
         name: "Alex".to_owned(),
@@ -501,6 +547,7 @@ fn an_out_of_range_banner_is_never_looked_up() {
         },
     );
     let mut map = flat_map();
+    map.mark_saved();
     let mut runtime = MapRuntime::new();
     assert!(!map.toggle_banner(&mut runtime, &world, pos));
     assert!(map.banners.is_empty());

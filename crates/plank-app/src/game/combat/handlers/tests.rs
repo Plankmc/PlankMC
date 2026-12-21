@@ -710,14 +710,12 @@ fn a_hit_on_a_framed_map_drops_its_marker() {
     let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
     scene
         .state
-        .world
         .maps
         .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
     scene.state.map_ticked_in_frame(1, &map, block, 0, frame);
     assert!(
         scene
             .state
-            .world
             .maps
             .get(7)
             .unwrap()
@@ -727,7 +725,7 @@ fn a_hit_on_a_framed_map_drops_its_marker() {
     );
     scene.clear();
     scene.attack(frame);
-    let entry = scene.state.world.maps.get(7).unwrap();
+    let entry = scene.state.maps.get(7).unwrap();
     assert!(entry.data.frames.is_empty());
     assert!(
         entry
