@@ -14,6 +14,12 @@
 //! (igniting them) and, after 25% of its health taken from a player, takes off. The killing
 //! blow keeps it at one health and starts the dying phase unless it is sitting.
 //!
+//! **Contact**: after the body and wings are placed and before the head and neck are, a
+//! dragon that was not hurt recently pushes the living entities in its inflated wing boxes
+//! away from its body centre (5 damage unless sitting or the victim was hurt by a mob in the
+//! last two ticks) and hurts those in its inflated head and neck boxes for 10, each with a
+//! `mob_attack` source and the post-attack effects (`EnderDragon.knockBack`, `hurt`).
+//!
 //! **Crystals** ([`movement`]'s `tend_beacon_link`): the nearest crystal within 32 blocks heals
 //! one health every ten ticks; the crystal entity is M10's static one, the fight (DF) owns its
 //! explosion and respawn.
@@ -98,9 +104,14 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// The dragon's own `travel`: the whole `aiStep` body ([`movement::ai_step`]).
-pub fn travel(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
-    movement::ai_step(world, id)
+/// The dragon's own `travel`: the whole `aiStep` body ([`movement::ai_step`]). The player
+/// port rides along for the contact hurts and pushes.
+pub fn travel(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn crate::entity::players::PlayerPort,
+    id: i32,
+) -> Option<Landing> {
+    movement::ai_step(world, players, id)
 }
 
 /// The dragon replaces `LivingEntity.travel`.
