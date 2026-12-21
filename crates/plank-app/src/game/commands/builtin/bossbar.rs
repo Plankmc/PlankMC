@@ -586,9 +586,10 @@ fn set_players(
     for player in &ids {
         bar.event.add_player(*player);
     }
-    bar.players = targets.iter().map(|target| target.name.clone()).collect();
+    // The saved audience follows the targets as UUIDs (the official stored form).
+    bar.players = targets.iter().map(|target| target.uuid.as_u128()).collect();
     let display = display_name(&bar, id);
-    let message = if targets.is_empty() {
+    let message = if bar.event.players().is_empty() {
         TextComponent::translatable("commands.bossbar.set.players.success.none", vec![display])
     } else {
         TextComponent::translatable_with(
