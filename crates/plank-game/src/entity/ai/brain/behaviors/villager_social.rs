@@ -412,30 +412,33 @@ fn show_trades_tick(
 fn find_items_to_display(
     state: &mut ShowTradesToPlayerState,
     cx: &mut AiCx<'_, '_>,
-    target: EntityRef,
+    trading_partner: EntityRef,
 ) {
-    let Some(facts) = cx.mob.living(target) else {
+    let Some(player_view) = cx.mob.living(trading_partner) else {
         return;
     };
-    let current = facts.hands[0];
-    let mut changed = false;
-    if state.player_item != Some(current) {
-        state.player_item = Some(current);
-        changed = true;
-        state.display_items.clear();
+    let held_now = player_view.hands[0];
+    // An unchanged held item keeps the current display untouched: no rebuild
+    // and no look-time reset on this tick.
+    if state.player_item == Some(held_now) {
+        return;
     }
-    if changed && current != ItemId::AIR {
-        update_display_items(state, cx);
-        if !state.display_items.is_empty() {
-            state.look_time = ShowTradesToPlayerState::MAX_LOOK_TIME;
-            display_first_item(state, cx);
-        }
+    state.player_item = Some(held_now);
+    state.display_items.clear();
+    if held_now == ItemId::AIR {
+        return;
     }
+    rebuild_display_from_offers(state, cx);
+    if state.display_items.is_empty() {
+        return;
+    }
+    state.look_time = ShowTradesToPlayerState::MAX_LOOK_TIME;
+    show_the_leading_offer(state, cx);
 }
 
 /// `updateDisplayItems`: every in-stock offer whose cost A or B is the held item, in offer
 /// order, its assembled result (`villager.getOffers()` generates the offers first).
-fn update_display_items(state: &mut ShowTradesToPlayerState, cx: &mut AiCx<'_, '_>) {
+fn rebuild_display_from_offers(state: &mut ShowTradesToPlayerState, cx: &mut AiCx<'_, '_>) {
     super::villager_job::ensure_offers(cx);
     let Some(held) = state.player_item else {
         return;
@@ -454,7 +457,7 @@ fn update_display_items(state: &mut ShowTradesToPlayerState, cx: &mut AiCx<'_, '
 }
 
 /// `displayFirstItem`.
-fn display_first_item(state: &ShowTradesToPlayerState, cx: &mut AiCx<'_, '_>) {
+fn show_the_leading_offer(state: &ShowTradesToPlayerState, cx: &mut AiCx<'_, '_>) {
     if let Some(stack) = state.display_items.first() {
         display_as_held_item(cx, stack.clone());
     }
