@@ -1,14 +1,16 @@
 //! The trade table data (M11e TR): the registered trade sets and their entries.
 //!
-//! 26.3 makes trades data-driven. The 391 default `minecraft:villager_trade` entries, their 68
-//! `minecraft:trade_set` pools and the `minecraft:villager_trade` tags are embedded from the
-//! 26.3 data pack (`VANILLA`) and decoded once. A `Trade` is the template of one offer:
+//! 26.3 makes trades data-driven. The default `minecraft:villager_trade` entries and their
+//! `minecraft:trade_set` pools are read from the official server jar at startup, installed
+//! per version, and decoded once here; the `minecraft:villager_trade` tags come resolved
+//! from the tag store of the same version. A `Trade` is the template of one offer:
 //! its costs, the result and the modifiers applied to it. A [`TradeSet`] is a pool with the
 //! number of offers to generate, the random sequence it draws from and whether duplicates are
 //! allowed (never, in the shipped data).
 //!
 //! `TagSet` resolves a holder set (`#tag`, one id or a list) against the registry tags Plank
-//! already ships (`plank_data::tags`) or, for `minecraft:villager_trade`, the embedded tag map.
+//! already ships (`plank_data::tags`) or, for `minecraft:villager_trade`, the tags decoded
+//! with the trade data.
 //! `minecraft:structure` tags are not shipped, so a structure set resolves to nothing: the
 //! exploration-map function is a hook (see `super::functions`).
 
@@ -23,9 +25,6 @@ use serde_json::{Map, Value};
 
 use super::int_provider::{ContextFloatProvider, ContextIntProvider, check_keys};
 
-/// The embedded 26.3 data: `{tags, trade_sets, trades}`.
-const VANILLA: &str = include_str!("vanilla_trades.json");
-
 /// A registry whose tags a holder set may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagRegistry {
@@ -37,7 +36,7 @@ pub enum TagRegistry {
     Potion,
     /// `minecraft:villager_type` (shipped by `plank_data`).
     VillagerType,
-    /// `minecraft:villager_trade` (embedded with the trade data).
+    /// `minecraft:villager_trade` (decoded with the trade data).
     VillagerTrade,
     /// `minecraft:structure` (not shipped: resolves to nothing).
     Structure,
@@ -415,87 +414,30 @@ impl TradeData {
     }
 }
 
-/// The shipped trade data, decoded on first use.
+/// The trade data of the version this server runs, decoded on first use from the tables
+/// installed from its server jar.
 ///
 /// # Panics
 ///
-/// When the embedded data does not decode: the data and the decoder disagree, which the tests
-/// catch first.
+/// When the installed data does not decode, or no trade data has been installed yet: the
+/// data and the decoder disagree, or startup did not install the jar data, which the
+/// tests catch first.
 pub fn trade_data() -> &'static TradeData {
-    // One cache per version: the 26.4 registrations patch the embedded 26.3 document.
+    // One cache per version: 26.3 and 26.4 each serve their own trades.
     static DATA: [OnceLock<TradeData>; 2] = [OnceLock::new(), OnceLock::new()];
     #[cfg(test)]
     plank_mojang::testing::install_registries().expect("official server jar");
-    let index = usize::from(plank_data::game_data::current() == plank_data::GameVersion::V26_4);
-    let version = if index == 1 {
-        plank_data::GameVersion::V26_4
-    } else {
-        plank_data::GameVersion::V26_3
+    let version = plank_data::game_data::current();
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &DATA[0],
+        plank_data::GameVersion::V26_4 => &DATA[1],
     };
-    DATA[index].get_or_init(|| {
-        plank_data::game_data::with_version(version, || {
-            let mut data = decode(VANILLA).unwrap_or_else(|error| panic!("trade data: {error}"));
-            if index == 1 {
-                patch_26_4(&mut data);
-            }
-            data
-        })
+    slot.get_or_init(|| {
+        decode_installed(version).unwrap_or_else(|error| panic!("trade data: {error}"))
     })
 }
 
-/// The 26.4 registrations on top of the embedded 26.3 data: the farmer's cake costs one
-/// emerald, the weaponsmith's iron sword has three uses, and the wandering trader gains the
-/// icicle and ice crystal trades (one emerald for two icicles, two for an ice crystal) at
-/// their 26.4 tag positions (the icicle after the sulfur spike, the ice crystal last).
-fn patch_26_4(data: &mut TradeData) {
-    if let Some(cake) = data.trades.get_mut("minecraft:farmer/4/emerald_cake") {
-        cake.wants.count = ContextIntProvider::exactly(1);
-    }
-    if let Some(sword) = data
-        .trades
-        .get_mut("minecraft:weaponsmith/1/emerald_enchanted_iron_sword")
-    {
-        sword.max_uses = ContextIntProvider::exactly(3);
-    }
-    for (name, trade) in [
-        (
-            "minecraft:wandering_trader/emerald_icicle",
-            serde_json::json!({
-                "wants": {"id": "minecraft:emerald"},
-                "gives": {"id": "minecraft:icicle", "count": 2},
-                "max_uses": 5,
-                "reputation_discount": 0.05
-            }),
-        ),
-        (
-            "minecraft:wandering_trader/emerald_ice_crystal",
-            serde_json::json!({
-                "wants": {"id": "minecraft:emerald", "count": 2},
-                "gives": {"id": "minecraft:ice_crystal"},
-                "max_uses": 5,
-                "reputation_discount": 0.05
-            }),
-        ),
-    ] {
-        let trade = decode_trade(&trade).unwrap_or_else(|error| panic!("trade {name}: {error}"));
-        data.trades.insert(name.to_owned(), trade);
-    }
-    let tag = data
-        .tags
-        .get_mut("minecraft:wandering_trader/common")
-        .unwrap_or_else(|| panic!("no wandering trader common tag"));
-    let index = tag
-        .iter()
-        .position(|entry| entry == "minecraft:wandering_trader/emerald_sulfur_spike")
-        .unwrap_or_else(|| panic!("no sulfur spike trade in the wandering trader common tag"));
-    tag.insert(
-        index + 1,
-        "minecraft:wandering_trader/emerald_icicle".to_owned(),
-    );
-    tag.push("minecraft:wandering_trader/emerald_ice_crystal".to_owned());
-}
-
-/// Decodes the embedded document.
+/// Decodes one trade document: `{tags, trade_sets, trades}`.
 pub fn decode(json: &str) -> Result<TradeData, String> {
     let document: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
     let document = document

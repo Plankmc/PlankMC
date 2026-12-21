@@ -757,8 +757,8 @@ fn m11e_tr_satisfied_by_and_take() {
 }
 
 /// MV-B2: the 26.4 trade registrations (cake one emerald, iron sword three uses, the
-/// wandering trader's icicle and ice crystal) are patched on top of the 26.3 data; 26.3
-/// keeps the embedded values.
+/// wandering trader's icicle and ice crystal) come from the 26.4 jar data; 26.3 keeps
+/// its own values.
 #[test]
 fn mv_b2_trades_26_4() {
     use plank_data::{GameVersion, game_data};
@@ -854,79 +854,89 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
     ids
 }
 
-/// Every 26.3 trade, trade set and `villager_trade` tag decoded from the jar equals what
-/// the embedded document decodes to, entry by entry and in tag order: the equality proof
-/// that lets the embedded document go.
+/// The trades decoded from each release's jar: the counts and ids are the jar listing's
+/// own (391 trades in 26.3, 393 in 26.4, 68 trade sets in both), one trade set and the
+/// tag order it draws from keep their shape, a tag-driven pick generates the farmer's
+/// level-4 offers at that release's cake price, and the 26.4-only icicle trade is present
+/// only in 26.4. No embedded baseline remains to compare against: the listing and spot
+/// values above are the jar's own, read through the installed tables.
 #[test]
-fn jar_26_3_trades_equal_the_embedded_document() {
+fn jar_trade_data_serves_both_versions() {
     use plank_data::GameVersion;
 
-    plank_mojang::testing::install_registries().expect("official server jar");
-    let embedded = plank_data::game_data::with_version(GameVersion::V26_3, || {
-        decode_data(include_str!("vanilla_trades.json")).expect("the embedded document decodes")
-    });
-    let jar = decode_installed(GameVersion::V26_3).expect("the jar trades decode");
-    assert_eq!(jar.trades(), 391);
-    assert_eq!(jar.sets(), 68);
-    assert_eq!(jar.trades(), embedded.trades());
-    assert_eq!(jar.sets(), embedded.sets());
-    let (trade_ids, set_ids, _, _) = jar_listing(GameVersion::V26_3);
-    for id in &trade_ids {
-        let expected = embedded
-            .trade(id)
-            .unwrap_or_else(|| panic!("the embedded document has no trade {id}"));
-        let found = jar
-            .trade(id)
-            .unwrap_or_else(|| panic!("the jar trades have no trade {id}"));
-        assert_eq!(format!("{found:?}"), format!("{expected:?}"), "trade {id}");
-    }
-    for id in &set_ids {
-        let expected = embedded
-            .trade_set(id)
-            .unwrap_or_else(|| panic!("the embedded document has no trade set {id}"));
-        let found = jar
-            .trade_set(id)
-            .unwrap_or_else(|| panic!("the jar trades have no trade set {id}"));
-        assert_eq!(
-            format!("{found:?}"),
-            format!("{expected:?}"),
-            "trade set {id}"
-        );
-    }
-    let registry = plank_data::tags::other_tags(GameVersion::V26_3)
-        .iter()
-        .find(|registry| registry.registry == "minecraft:villager_trade")
-        .expect("the villager_trade tags");
-    assert_eq!(registry.tags.len(), 73);
-    for tag in registry.tags {
-        assert_eq!(
-            jar.tag_contents(tag.name),
-            embedded.tag_contents(tag.name),
-            "tag {}",
-            tag.name
-        );
-    }
-}
-
-/// For 26.4 there is no embedded baseline: the decoded counts and ids are the jar
-/// listing's (393 trades, 68 trade sets).
-#[test]
-fn jar_26_4_trades_match_the_jar_listing() {
-    use plank_data::GameVersion;
+    use super::int_provider::ContextIntProvider;
 
     plank_mojang::testing::install_registries().expect("official server jar");
-    let (trade_ids, set_ids, listed_trades, listed_sets) = jar_listing(GameVersion::V26_4);
-    assert_eq!(listed_trades.len(), 393);
-    assert_eq!(listed_sets.len(), 68);
-    assert_eq!(sorted(trade_ids.clone()), sorted(listed_trades));
-    assert_eq!(sorted(set_ids.clone()), sorted(listed_sets));
-    let jar = decode_installed(GameVersion::V26_4).expect("the jar trades decode");
-    assert_eq!(jar.trades(), 393);
-    assert_eq!(jar.sets(), 68);
-    for id in &trade_ids {
-        assert!(jar.trade(id).is_some(), "trade {id}");
-    }
-    for id in &set_ids {
-        assert!(jar.trade_set(id).is_some(), "trade set {id}");
+    for (version, expected_trades, cake_count) in
+        [(GameVersion::V26_3, 391, 3), (GameVersion::V26_4, 393, 1)]
+    {
+        let (trade_ids, set_ids, listed_trades, listed_sets) = jar_listing(version);
+        assert_eq!(
+            listed_trades.len(),
+            expected_trades,
+            "{version} listed trades"
+        );
+        assert_eq!(listed_sets.len(), 68, "{version} listed trade sets");
+        assert_eq!(sorted(trade_ids.clone()), sorted(listed_trades));
+        assert_eq!(sorted(set_ids.clone()), sorted(listed_sets));
+        let data = decode_installed(version).expect("the jar trades decode");
+        assert_eq!(data.trades(), expected_trades, "{version} trades");
+        assert_eq!(data.sets(), 68, "{version} trade sets");
+        for id in &trade_ids {
+            assert!(data.trade(id).is_some(), "{version} trade {id}");
+        }
+        for id in &set_ids {
+            assert!(data.trade_set(id).is_some(), "{version} trade set {id}");
+        }
+
+        // One trade set whole, and the pool order its tag names.
+        let set = data
+            .trade_set("minecraft:farmer/level_4")
+            .expect("the farmer level 4 set");
+        assert_eq!(set.amount, ContextIntProvider::exactly(2));
+        assert_eq!(
+            set.random_sequence.as_deref(),
+            Some("minecraft:trade_set/farmer/level_4")
+        );
+        assert!(!set.allow_duplicates);
+        assert_eq!(
+            set.trades.names_in(&data),
+            [
+                "minecraft:farmer/4/emerald_cake",
+                "minecraft:farmer/4/emerald_suspicious_stew"
+            ]
+        );
+        // A nested tag expands where it appears: the shared smith trade comes first in
+        // the armorer's level-1 pool.
+        let armorer = data.tag_contents("minecraft:armorer/level_1");
+        assert_eq!(armorer[0], "minecraft:smith/1/coal_emerald");
+        assert_eq!(armorer[1], "minecraft:armorer/1/emerald_iron_leggings");
+
+        // The tag-driven pick: the level-4 pool always offers both trades, the cake at
+        // this release's price.
+        let mut random = Xoroshiro::new(0);
+        let offers = add_offers_from(
+            &data,
+            "minecraft:farmer/level_4",
+            &info(),
+            &mut random,
+            &NoHooks,
+            SCOPE,
+            &NoExplorationMaps,
+        );
+        assert_eq!(offers.len(), 2, "{version} farmer offers");
+        let cake = offers
+            .iter()
+            .find(|offer| offer.result.item() == item("minecraft:cake"))
+            .expect("the cake offer");
+        assert_eq!(cake.base_cost_a.count, cake_count, "{version} cake price");
+
+        // The wandering trader's icicle trade exists only in the 26.4 data.
+        let icicle = data.trade("minecraft:wandering_trader/emerald_icicle");
+        assert_eq!(icicle.is_some(), version == GameVersion::V26_4, "{version}");
+        if let Some(icicle) = icicle {
+            assert_eq!(icicle.gives.count, 2);
+            assert_eq!(icicle.gives.item, item("minecraft:icicle"));
+        }
     }
 }
