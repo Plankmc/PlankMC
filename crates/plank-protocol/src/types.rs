@@ -739,17 +739,22 @@ impl Encode for BlockHitResult {
 }
 
 impl Decode for BlockHitResult {
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+    fn decode(bytes: &mut &[u8]) -> Result<Self, DecodeError> {
+        // Wire order: block, face value, the three hit-point components, then the flags.
+        let hit_block = BlockPos::decode(bytes)?;
+        let struck_face = direction::from_3d_data_value(VarInt::decode(bytes)?.0);
+        let mut cursor = [0.0f32; 3];
+        for component in &mut cursor {
+            *component = f32::decode(bytes)?;
+        }
+        let eye_inside_block = bool::decode(bytes)?;
+        let stopped_at_border = bool::decode(bytes)?;
         Ok(Self {
-            pos: BlockPos::decode(input)?,
-            face: direction::from_3d_data_value(VarInt::decode(input)?.0),
-            cursor: [
-                f32::decode(input)?,
-                f32::decode(input)?,
-                f32::decode(input)?,
-            ],
-            inside: bool::decode(input)?,
-            world_border_hit: bool::decode(input)?,
+            pos: hit_block,
+            face: struck_face,
+            cursor,
+            inside: eye_inside_block,
+            world_border_hit: stopped_at_border,
         })
     }
 }
