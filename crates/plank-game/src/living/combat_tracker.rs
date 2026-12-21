@@ -283,6 +283,58 @@ mod tests {
         assert_eq!(full.entries.len(), MAX_ENTRIES);
     }
 
+    /// Without damage being taken the recheck changes nothing, even long after the last hit
+    /// or once dead; a reset stamps the end time, clears the entries and only a tracker that
+    /// was in combat reports a duration.
+    #[test]
+    fn recheck_guards_and_end_fields() {
+        let mut tracker = CombatTracker {
+            entries: vec![hit("minecraft:generic")],
+            in_combat: true,
+            taking_damage: false,
+            last_damage_time: 1000,
+            combat_start_time: 900,
+            combat_end_time: 950,
+        };
+        assert_eq!(tracker.recheck_status_alive(5000, true), None);
+        assert_eq!(tracker.recheck_status_alive(5000, false), None);
+        assert_eq!(tracker.entries.len(), 1);
+        assert_eq!(
+            (tracker.in_combat, tracker.combat_end_time),
+            (true, 950),
+            "the guard leaves every field alone"
+        );
+
+        // Dead while in combat: resets at once and reports the span to the recheck time.
+        let mut tracker = CombatTracker::default();
+        tracker.record(hit("minecraft:player_attack"), 2000);
+        assert!(tracker.enter_combat(true, true, 2000));
+        assert_eq!(tracker.recheck_status_alive(2100, false), Some(100));
+        assert_eq!(
+            (
+                tracker.taking_damage,
+                tracker.in_combat,
+                tracker.combat_end_time,
+                tracker.combat_duration(9999)
+            ),
+            (false, false, 2100, 100)
+        );
+        assert!(tracker.entries.is_empty());
+
+        // Expired outside combat: fields reset and the end stamped, but nothing reported.
+        let mut tracker = CombatTracker::default();
+        tracker.record(hit("minecraft:generic"), 3000);
+        assert_eq!(tracker.recheck_status(3200), None);
+        assert_eq!(
+            (
+                tracker.taking_damage,
+                tracker.in_combat,
+                tracker.combat_end_time
+            ),
+            (false, false, 3200)
+        );
+    }
+
     #[test]
     fn fall_locations_from_blocks() {
         assert_eq!(
