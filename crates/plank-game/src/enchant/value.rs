@@ -346,3 +346,114 @@ pub(crate) fn float_to_int(value: f32) -> i32 {
 pub(crate) fn double_to_int(value: f64) -> i32 {
     value as i32
 }
+
+#[cfg(test)]
+#[allow(clippy::float_cmp, reason = "exact scripted values")]
+mod tests {
+    use super::*;
+
+    /// Plays back scripted draws and counts them, so draw kind and order are pinned.
+    struct ScriptedRandom {
+        floats: Vec<f32>,
+        gaussians: Vec<f64>,
+        float_draws: usize,
+        gaussian_draws: usize,
+    }
+
+    impl ScriptedRandom {
+        fn new(floats: Vec<f32>, gaussians: Vec<f64>) -> Self {
+            Self {
+                floats,
+                gaussians,
+                float_draws: 0,
+                gaussian_draws: 0,
+            }
+        }
+    }
+
+    impl EffectRandom for ScriptedRandom {
+        fn next_float(&mut self) -> f32 {
+            let drawn = self.floats[self.float_draws];
+            self.float_draws += 1;
+            drawn
+        }
+
+        fn next_double(&mut self) -> f64 {
+            // The gaussian path is scripted directly; nothing draws a double here.
+            0.0
+        }
+
+        fn next_int_bounded(&mut self, _bound: i32) -> i32 {
+            0
+        }
+
+        fn next_gaussian(&mut self) -> f64 {
+            let drawn = self.gaussians[self.gaussian_draws];
+            self.gaussian_draws += 1;
+            drawn
+        }
+    }
+
+    /// Small counts: one float per trial in order, strictly below the chance removes, and a
+    /// fractional count still trials while the floating counter is below it.
+    #[test]
+    fn per_trial_draws_in_order() {
+        let mut random = ScriptedRandom::new(vec![0.4, 0.5, 0.49], Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 2.5), 0.5);
+        assert_eq!((random.float_draws, random.gaussian_draws), (3, 0));
+
+        let mut random = ScriptedRandom::new(vec![0.5], Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 1.0), 1.0);
+        assert_eq!(random.float_draws, 1);
+
+        let mut random = ScriptedRandom::new(Vec::new(), Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 0.0), 0.0);
+        assert_eq!(remove_binomial(0.5, &mut random, -3.0), -3.0);
+        assert_eq!(random.float_draws, 0);
+    }
+
+    /// The approximation only starts above 128 points with both expected tails at least 20:
+    /// 128 points, and 129 points expected below 20, still draw per trial.
+    #[test]
+    fn approximation_thresholds() {
+        let mut random = ScriptedRandom::new(vec![0.9; 128], Vec::new());
+        assert_eq!(remove_binomial(0.5, &mut random, 128.0), 128.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (128, 0));
+
+        let mut random = ScriptedRandom::new(vec![0.9; 129], Vec::new());
+        assert_eq!(remove_binomial(0.15, &mut random, 129.0), 129.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (129, 0));
+
+        // Each tail exactly at 20 takes the approximation: one gaussian, no floats.
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.0]);
+        assert_eq!(remove_binomial(0.1, &mut random, 200.0), 180.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (0, 1));
+
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.0]);
+        assert_eq!(remove_binomial(0.9, &mut random, 200.0), 20.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (0, 1));
+    }
+
+    /// The centre is the floor of the single-precision product widened to a double: at 1000
+    /// points and chance 0.02 that product is exactly 20, where the widened product of the
+    /// operands alone would floor to 19.
+    #[test]
+    fn approximation_narrows_before_floor() {
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.0]);
+        assert_eq!(remove_binomial(0.02, &mut random, 1000.0), 980.0);
+        assert_eq!((random.float_draws, random.gaussian_draws), (0, 1));
+    }
+
+    /// The drawn count rounds to the nearest integer and clamps to the point count.
+    #[test]
+    fn approximation_rounds_and_clamps() {
+        let mut random = ScriptedRandom::new(Vec::new(), vec![0.1]);
+        assert_eq!(remove_binomial(0.5, &mut random, 200.0), 99.0);
+
+        let mut random = ScriptedRandom::new(Vec::new(), vec![100.0]);
+        assert_eq!(remove_binomial(0.5, &mut random, 200.0), 0.0);
+
+        let mut random = ScriptedRandom::new(Vec::new(), vec![-100.0]);
+        assert_eq!(remove_binomial(0.5, &mut random, 200.0), 200.0);
+    }
+}
