@@ -578,34 +578,38 @@ impl ChargeCursor {
 /// substrate access; `None` when nothing moved.
 fn valid_movement_pos(
     world: &mut dyn BlockWorld,
-    here: BlockPos,
+    cursor_home: BlockPos,
     random: &mut LegacyRandom,
     catalyst_pos: BlockPos,
-    spreader: &SculkSpreader,
+    growth_rules: &SculkSpreader,
 ) -> Option<BlockPos> {
     // The shuffle draws are spent before any neighbour is looked at; the scan then runs
-    // in that order, and the candidate is remembered before the substrate test decides
-    // whether to stop (the reach test precedes the state read, and the obstruction test
-    // only runs for behaviour blocks).
-    let mut chosen = here;
-    for step in shuffled(&NON_CORNER_NEIGHBOURS, random) {
-        let candidate = offset_pos(here, step);
-        if !can_move_to_pos(catalyst_pos, candidate, spreader) {
+    // in that order, and a qualifying neighbour is remembered before the substrate
+    // test decides whether to stop (the reach test precedes the state read, and the
+    // obstruction test only runs for behaviour blocks).
+    let mut remembered: Option<BlockPos> = None;
+    for neighbour_step in shuffled(&NON_CORNER_NEIGHBOURS, random) {
+        let neighbour_cell = offset_pos(cursor_home, neighbour_step);
+        if !can_move_to_pos(catalyst_pos, neighbour_cell, growth_rules) {
             continue;
         }
-        let there = world.state(candidate);
-        if !is_sculk_behaviour_block(there) {
+        let neighbour_state = world.state(neighbour_cell);
+        if !is_sculk_behaviour_block(neighbour_state) {
             continue;
         }
-        if !is_movement_unobstructed(world.as_dyn(), here, candidate) {
+        if !is_movement_unobstructed(world.as_dyn(), cursor_home, neighbour_cell) {
             continue;
         }
-        chosen = candidate;
-        if crate::blocks::sculk::vein::has_substrate_access(world.as_dyn(), there, candidate) {
+        remembered = Some(neighbour_cell);
+        if crate::blocks::sculk::vein::has_substrate_access(
+            world.as_dyn(),
+            neighbour_state,
+            neighbour_cell,
+        ) {
             break;
         }
     }
-    if chosen == here { None } else { Some(chosen) }
+    remembered
 }
 
 /// Whether the block of `state` implements `SculkBehaviour` (it always does in Plank, but
