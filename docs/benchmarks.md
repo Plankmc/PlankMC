@@ -5322,7 +5322,6 @@ payload codecs themselves plus framing. Peak RSS medians moved by at most +0.3 %
 (mobs 26.3 S2; S23 +0.1 %, mobs 26.4 -0.9 %, explore +0.1 %), inside the 1 %
 allowance that applies with a clear CPU win; the mappings are a few hundred entries
 per version pair, built once and shared.
-
 ## 2026-12-19 - End biome fill: the islands erosion sampled once per chunk
 
 Base `714231981`; two steps: sample the End router's `erosion` once per biome fill
@@ -5465,3 +5464,80 @@ prefetch's seed, biome source or set table does not match the installing generat
 the 26.4 ring pins moved when the scoped searches started reading the caller's
 version instead of the process default (26.3 pins unchanged, spawn/structure goldens
 unchanged).
+
+## 2026-12-20 - Fresh start: structure templates read once and converted in parallel
+
+Base `714231981`, candidate `ca2633ecb`: at startup the jigsaw pool discovery previously read
+and decoded every template once to find its pools, and the main loop then read each template
+again to convert it, all on the main thread (~1.23 s). The discovery scan now converts each
+template it reads (collecting its pools from the same decoded form), the remaining feature and
+legacy templates are converted afterwards, and the decoding/conversion runs on scoped threads
+sized to the available processors with output ordered by id, so the converted table, the cache
+file names and every cache byte are unchanged (the pinned table and cache hashes of both
+versions are covered by a test). Measured on a 6-vCPU cloud VM with the fresh-world kit (seed
+1234567890, jar pre-seeded, template table cold; arms BASE, BASE2 duplicate, S; three blocks
+with rotated order; server pinned to 2 or 4 CPUs). Paired S/BASE ratios (median [min-max]):
+
+| cell | wall exec->Done | band wall | CPU to Done | band CPU | template phase (BASE -> S) |
+|---|---:|---:|---:|---:|---:|
+| 26.4, 2 CPU | 0.866 [0.859-0.872] | 0.6 % | 0.931 [0.925-0.942] | 0.8 % | 1.227 s -> 0.745 s |
+| 26.4, 4 CPU | 0.758 [0.654-0.769] | 14.4 % | 0.899 [0.899-0.904] | 1.0 % | 1.230 s -> 0.566 s |
+| 26.3, 2 CPU | 0.848 [0.766-0.866] | 11.2 % | 0.922 [0.907-0.943] | 3.0 % | 1.246 s -> 0.742 s |
+| 26.3, 4 CPU | 0.760 [0.754-0.766] | 2.1 % | 0.892 [0.882-0.907] | 1.7 % | 1.247 s -> 0.565 s |
+
+(The wide wall bands at 4 CPUs in 26.4 and 2 CPUs in 26.3 each carry one slow duplicate-arm
+run; the template phase itself agrees within ~1 % between the duplicate bases.) With the
+template cache warm, wall and CPU to Done are unchanged (paired SW/BASEW wall 0.997-1.061 over
+the cells, the 26.3 2-CPU median carrying two runs whose spawn segment stalled outside the
+unchanged template path; the warm template phase itself is identical). Spawn point
+(0.5, 71.0, 0.5) and the no-join disk state (0 chunk entries at Done and after a stop without a
+join) are identical in every arm, version and block, and every cache file's SHA-256 is
+identical between arms (templates files `fb182416...` for 26.3, `52496db7...` for 26.4).
+
+Peak RSS to Done (medians): lower at 2 CPUs (26.4: 87,288 vs 91,280 KiB; 26.3: 86,100 vs
+89,932), higher at 4 CPUs (26.4: 98,496 vs 91,284 KiB, +7.9 %; 26.3: 97,956 vs 90,656, +8.1 %;
+about +7.2 MiB of parallel conversion working set). In a longer session at 26.4/4 CPUs (fresh
+start, idle windows, restart, then 10 bots holding 120 s; three blocks) the session peak VmHWM
+is below the base (paired S/BASE 0.992 [0.966-0.996], band 0.7 %; medians 254,272 vs 260,408
+KiB) and the bots-window end RSS matches (0.992); the conversion transient still shows 30 s
+after Done with no player (99,240 vs 93,260 KiB, +7.0 %) without raising the session peak.
+
+## 2026-12-20 - Surface program loop: prepared conditions and slice walk (rejected)
+
+Base `714231981`; arms BASE (base), BASE2 (base again, the noise band) and S on a
+6-vCPU cloud VM, seed 1234567, server pinned to 4 CPUs, three rotated blocks. Cells:
+26.4 bulk r32 w1/w4, cold view r32, 26.3 bulk r32 w1, and a 26.4 nether bulk r16 w1
+cell driven by a measurement-only pregen change that uses the nether level's own
+generator. Primary metric: server user+sys CPU per unique chunk. Four forms of the
+surface walk were measured and none was kept. (A) Conditions prepared once per
+column in compact form (decided results for the column-fixed kinds, folded limits
+and thresholds for the rest), evaluated lazily: inlined it cost +7 % in bulk w1 and
++21 % in the nether cell (one full block, all five cells slower: bulk w1 1.072, w4
+1.038, view 1.070, 26.3 bulk 1.049); kept out of line it still cost +3.2 % in bulk w1
+and +4 to +6 % in the nether cell in single-block smokes. A whole residual program
+built per column (decided branches eliminated) cost +8.6 % in bulk w1 and +4.8 % in
+the nether cell in a smoke, because building it prepares every condition in every
+column, including branches this column's blocks never reach. (B) Walking the
+remaining ops slice instead of a bounds-checked index fetch was neutral to within
+noise in the 26.4 cells and 0.9 % slower in 26.3 bulk, beyond its band, over the
+full three blocks:
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE (slice walk) |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.99 | 1.003 [1.003-1.004], band 0.4 % | 0.997 [0.996-1.000] |
+| bulk r32 w4 (26.4) | 19.72 | 0.996 [0.992-1.000], band 0.8 % | 0.995 [0.991-1.001] |
+| view r32 default (26.4) | 17.04 | 1.000 [0.999-1.000], band 0.1 % | 1.002 [0.999-1.009] |
+| nether bulk r16 w1 (26.4) | 7.03 | 1.001 [0.994-1.007], band 0.7 % | 1.004 [0.997-1.012] |
+| bulk r32 w1 (26.3) | 14.15 | 1.000 [1.000-1.004], band 0.4 % | 1.009 [1.009-1.011] |
+
+Absolute medians (CPU ms/chunk): 26.4 bulk w1 BASE 13.99, S 13.95; w4 BASE 19.72,
+S 19.66; view BASE 17.04, S 17.16; nether BASE 7.03, S 7.06; 26.3 bulk w1 BASE
+14.15, S 14.27. Peak RSS stayed within band in every cell (S/BASE medians 0.998 to
+1.002). Decompressed chunk payloads were identical by position to BASE in the
+single-worker bulk cells (4,225 chunks in both versions, 1,089 in the nether) in
+every block; the four-worker bulk cell differed between duplicate base runs as
+well (11 to 84 chunks), and the view cell's payloads differ run to run even for
+the same binary (live chunk timestamps), with FULL counts identical (4,225 bulk,
+1,089 nether, 3,725 received and 4,489 FULL in view). The slice walk needs no
+bounds check by the builder invariant (every step moves forward), but in the
+release build it buys nothing measurable, so the loop is left as it was.
