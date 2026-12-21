@@ -114,6 +114,10 @@ fn sound_events(world: &MemoryWorld) -> Vec<(u32, f32, f32)> {
 }
 
 /// The world outbox's particle events: particle, count, position, spread and speed.
+#[allow(
+    clippy::type_complexity,
+    reason = "one flat tuple of the event's fields"
+)]
 fn particle_events(
     world: &MemoryWorld,
 ) -> Vec<(
@@ -1183,7 +1187,9 @@ fn m11d_wf_wolf_armor_crack_and_repair_sounds() {
     assert!(
         sound_events(&world)
             .iter()
-            .any(|(sound, volume, pitch)| *sound == repair && *volume == 1.0 && *pitch == 1.0)
+            .any(|(sound, volume, pitch)| *sound == repair
+                && (*volume - 1.0).abs() < f32::EPSILON
+                && (*pitch - 1.0).abs() < f32::EPSILON)
     );
 }
 

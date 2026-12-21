@@ -970,6 +970,7 @@ fn inline_consumable_sound_keeps_its_range() {
 /// (its own source, nothing when silent).
 #[test]
 fn inline_food_sound_follows_the_registry_rule() {
+    use crate::world::events::SoundSource;
     use plank_data::{GameVersion, game_data};
     use plank_items::components::records::SoundEventDirect;
     use plank_items::registry::Holder;
@@ -1013,7 +1014,6 @@ fn inline_food_sound_follows_the_registry_rule() {
             _ => None,
         })
     };
-    use crate::world::events::SoundSource;
     // 26.3: the level plays it, neutral, for a silent user too.
     assert_eq!(
         direct(&run(GameVersion::V26_3, true)),

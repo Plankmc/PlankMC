@@ -865,7 +865,7 @@ fn the_free_parrot_ambient_imitates_once_in_a_thousand() {
     let mut random = JavaRandom::new(seed);
     let picked = ambient_sound(&mut random, false).unwrap();
     assert_ne!(picked, ambient, "the rare pick is an imitation");
-    assert!(random.state() != JavaRandom::new(seed).state());
+    assert_ne!(random.state(), JavaRandom::new(seed).state());
     // Peaceful: the condition short-circuits, no draw, the ordinary ambient.
     let mut random = JavaRandom::new(seed);
     let before = random.clone();

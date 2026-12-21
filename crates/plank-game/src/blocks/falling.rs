@@ -434,9 +434,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let packed = ((3 + 16) << 16) | ((0 + 8) << 8) | (3 + 16);
+        let packed = ((3 + 16) << 16) | (8 << 8) | (3 + 16);
         assert_eq!(events, [(2015, pos, packed)]);
         assert_eq!(world.state(target), egg);
-        assert!(world.state(pos) != egg);
+        assert_ne!(world.state(pos), egg);
     }
 }

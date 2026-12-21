@@ -1101,14 +1101,15 @@ fn crack_stage(damage: i32, max: i32) -> u8 {
     #[allow(clippy::cast_precision_loss, reason = "durability values are small")]
     let fraction = (max - damage) as f32 / max as f32;
     if fraction < 0.32 {
-        3
-    } else if fraction < 0.69 {
-        2
-    } else if fraction < 0.95 {
-        1
-    } else {
-        0
+        return 3;
     }
+    if fraction < 0.69 {
+        return 2;
+    }
+    if fraction < 0.95 {
+        return 1;
+    }
+    0
 }
 
 /// `Entity.playSound(sound)` at the mob `id`: unit volume and pitch in its category, nothing

@@ -452,14 +452,11 @@ fn send_sound(
 /// blocks.
 pub(crate) fn sound_range(sound: &SoundEventRef, volume: f32) -> f64 {
     match sound {
-        SoundEventRef::Registry(_) => 16.0 * f64::from(volume.max(1.0)),
         SoundEventRef::Direct {
             fixed_range: Some(range),
             ..
         } => f64::from(*range),
-        SoundEventRef::Direct {
-            fixed_range: None, ..
-        } => 16.0 * f64::from(volume.max(1.0)),
+        _ => 16.0 * f64::from(volume.max(1.0)),
     }
 }
 

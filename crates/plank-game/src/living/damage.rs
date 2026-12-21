@@ -2202,13 +2202,14 @@ mod tests {
     }
 
     /// `LivingEntity.hurtServer` runs every effect's `onMobHurt` after a successful hurt:
-    /// an infested victim lets silverfish out on about one hurt in ten. The pipeline draws
-    /// some randoms before the roll, so the seed is searched.
+    /// an infested victim lets silverfish out on about one hurt in ten. The draws before the
+    /// roll depend on the pipeline (a player's hurt sound draws none), so the seed is
+    /// searched over a wide window.
     #[test]
     fn an_infested_victim_spawns_silverfish_through_the_pipeline() {
         let silverfish = crate::entity::types::type_id("minecraft:silverfish").unwrap();
         let mut spawned = false;
-        for seed in 0..2_000_i64 {
+        for seed in 0..20_000_i64 {
             let mut ctx = TestCtx::new();
             ctx.world.context().entity_random.set_seed(seed);
             let mut state = LivingState::new_player();

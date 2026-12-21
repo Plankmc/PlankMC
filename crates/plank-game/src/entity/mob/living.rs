@@ -558,26 +558,7 @@ fn apply_event(
                 except: None,
             });
         }
-        LivingEvent::DirectSound {
-            ref sound,
-            source,
-            pos,
-            volume,
-            pitch,
-            level_played,
-            ..
-        } => {
-            // The event's category and position; a level-played sound ignores silence
-            // (like `LevelSound`), an entity-played one does not.
-            return (level_played || !silent).then_some(EntityEvent::DirectSound {
-                sound: sound.clone(),
-                source,
-                pos,
-                volume,
-                pitch,
-                except: None,
-            });
-        }
+        LivingEvent::DirectSound { .. } => return direct_sound(event, silent),
         LivingEvent::Sound {
             sound,
             volume,
@@ -627,6 +608,31 @@ fn apply_event(
 /// `minecraft:sound_event` id of `name`.
 fn sound_id(name: &str) -> Option<u32> {
     plank_data::registry::static_registry("minecraft:sound_event")?.id_of(name)
+}
+
+/// A [`LivingEvent::DirectSound`]: the event's category and position; a level-played sound
+/// ignores silence (like [`LivingEvent::LevelSound`]), an entity-played one does not.
+fn direct_sound(event: &LivingEvent, silent: bool) -> Option<EntityEvent> {
+    let LivingEvent::DirectSound {
+        sound,
+        source,
+        pos,
+        volume,
+        pitch,
+        level_played,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    (*level_played || !silent).then_some(EntityEvent::DirectSound {
+        sound: sound.clone(),
+        source: *source,
+        pos: *pos,
+        volume: *volume,
+        pitch: *pitch,
+        except: None,
+    })
 }
 
 /// The mob's ambient, hurt or death sound: the species' own set

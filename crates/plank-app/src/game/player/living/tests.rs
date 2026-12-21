@@ -844,7 +844,10 @@ fn shoulder_parrots_play_their_ambient() {
     let sounds: Vec<play::Sound> = packets(&client);
     assert_eq!(sounds.len(), 1, "{sounds:?}");
     let ambient = plank_game::blocks::sign::sound_id("minecraft:entity.parrot.ambient").unwrap();
-    assert_eq!(sounds[0].sound, SoundEventRef::Registry(ambient as i32));
+    assert_eq!(
+        sounds[0].sound,
+        SoundEventRef::Registry(ambient.cast_signed())
+    );
     assert_eq!(sounds[0].volume, 1.0);
     assert!((0.8..1.2).contains(&sounds[0].pitch));
     // A silent parrot draws nothing and plays nothing.

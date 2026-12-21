@@ -756,8 +756,9 @@ pub fn ambient_sound(
         } else {
             keys.push("minecraft:happy_ghast");
         }
+        let bound = i32::try_from(keys.len()).unwrap_or(i32::MAX);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let pick = random.next_int(keys.len() as i32) as usize;
+        let pick = random.next_int(bound) as usize;
         return imitated_sound(keys[pick]).and_then(sound_id);
     }
     sound_id("minecraft:entity.parrot.ambient")
