@@ -2181,7 +2181,7 @@ mod tests {
         let mut props = Properties::default();
         props.set("motd", "§aHello §lWorld");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv"));
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
         let motd = &config.settings.motd;
         assert_eq!(motd.to_plain_string(), "Hello World");
         let json = motd.to_json().to_string();
