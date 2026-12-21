@@ -4,7 +4,7 @@
 //! **`convertTo`** ([`convert_to`], research M3.1–M3.3, `ConversionType.SINGLE`): the new mob
 //! is created first (its constructor draws from `E`), then it takes over the old one's
 //! position, rotation, motion, equipment with its drop chances, fall distance, gliding flag,
-//! hurt time, body yaw, ground flag, absorption, baby flag,
+//! hurt time, the recent player damage credit, body yaw, ground flag, absorption, baby flag,
 //! `CanPickUpLoot`, handedness, `NoAI`, persistence, custom name, invulnerability, silence,
 //! gravity, portal cooldown, tags and a zombie's door breaking; once it joined the level,
 //! its leash, the old mob's first rider and the old vehicle re-attach to it
@@ -441,6 +441,9 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
     mob.living.fall_flying = old_mob.living.fall_flying;
     mob.living.hurt_time = old_mob.living.hurt_time;
     mob.living.absorption = old_mob.living.absorption;
+    // `SINGLE.convert`'s `lastHurtByPlayerMemoryTime`: the recent-player-damage credit
+    // (and with it the experience window) survives the conversion.
+    mob.mob.last_hurt_by_player = old_mob.mob.last_hurt_by_player;
     mob.mob.body.body_yaw = old_mob.mob.body.body_yaw;
     mob.mob.body.old_body_yaw = old_mob.mob.body.body_yaw;
     if params.preserve_can_pick_up_loot {

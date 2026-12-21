@@ -899,6 +899,43 @@ mod tests {
         assert_eq!(experience(&mut world, jockey), 10);
     }
 
+    /// `ConversionType.SINGLE.convert` carries `lastHurtByPlayerMemoryTime`: a skeleton
+    /// hit by a player just before it turns into a stray still drops experience when
+    /// the stray dies inside the credit window.
+    #[test]
+    fn conversion_keeps_the_player_damage_credit_for_experience() {
+        let mut world = world(0);
+        let skeleton = world.add_mob("minecraft:skeleton", AT);
+        hurt_by_player(&mut world, skeleton);
+        let stray_type = crate::entity::types::type_id("minecraft:stray").unwrap();
+        let mut players = crate::entity::players::NoPlayers;
+        let stray = {
+            let mut cx = super::super::MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id: skeleton,
+            };
+            super::super::convert::convert_to_with(
+                &mut cx,
+                stray_type,
+                crate::hooks::TransformReason::Frozen,
+                super::super::convert::ConversionParams::single(true, true),
+                |_, _| {},
+            )
+            .expect("the stray")
+        };
+        assert_eq!(
+            mob(&mut world, stray).mob.last_hurt_by_player,
+            Some((0, 1, 100)),
+            "the credit record carried over"
+        );
+        assert_eq!(
+            experience(&mut world, stray),
+            5,
+            "the stray drops experience"
+        );
+    }
+
     /// `resolvePlayerResponsibleForDamage`: a tame wolf's owner (player 1, UUID 1) is
     /// remembered for 100 ticks, so the victim drops experience; a wolf that is not tame,
     /// or tame with no owner reference, clears the memory.
