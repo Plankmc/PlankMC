@@ -50,6 +50,11 @@ pub fn is_adult(cx: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
     !cx.mob.mob().is_baby()
 }
 
+/// `!isSleeping` of the body (a [`MobPredicate`]; the villager's wanted-item predicate).
+pub fn not_sleeping(cx: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
+    !cx.mob.is_sleeping()
+}
+
 // =============================================================================================
 // EraseMemoryIf
 // =============================================================================================

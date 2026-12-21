@@ -135,9 +135,10 @@ pub fn entity_inside(
     }
 }
 
-/// `canUsePortal(false)` of the entity in the pass: alive and not a fishing bobber (Plank's
-/// entities carry no riders; the end portal's credits for a player who has not seen them are
-/// not shown, so the player travels as if they had).
+/// `canUsePortal(false)` of the entity in the pass: alive (a living entity at zero health
+/// is not, `LivingEntity.isAlive`) and not a fishing bobber (Plank's entities carry no
+/// riders; the end portal's credits for a player who has not seen them are not shown, so
+/// the player travels as if they had).
 fn can_use_portal(body: &ContactBody) -> bool {
     body.alive && !is_type(body.type_id, "minecraft:fishing_bobber")
 }

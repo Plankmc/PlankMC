@@ -277,7 +277,12 @@ pub fn calculate_state(
     }
     emit_state(world, pos, (attached, powered), (was_attached, was_powered));
     if !being_destroyed {
-        world.set_block_default(pos, with_dir(fresh, "facing", direction), UpdateFlags::ALL);
+        // Paper's placement validation (on by default): the hook state is written back only
+        // when the position still holds a tripwire hook, so a hook removed while this call
+        // ran (the receiver update above sends neighbour updates first) is not resurrected.
+        if is_hook(world.state(pos)) {
+            world.set_block_default(pos, with_dir(fresh, "facing", direction), UpdateFlags::ALL);
+        }
         if can_update {
             notify_neighbors(world, fresh, pos, direction);
         }
@@ -552,6 +557,24 @@ mod tests {
             events,
             [GameEvent::BLOCK_DEACTIVATE, GameEvent::BLOCK_DEACTIVATE]
         );
+    }
+
+    /// A hook recalculation whose own position no longer holds a hook does not write the hook
+    /// state back: the position keeps whatever replaced it, while the receiving hook across
+    /// the line is still written.
+    #[test]
+    fn calculate_state_does_not_write_back_a_replaced_hook() {
+        let (mut world, west, east) = line(2);
+        let stale = world.state(west);
+        world.put(west, s("stone"));
+        calculate_state(&mut world, west, stale, false, true, -1, None);
+        assert_eq!(
+            name(world.state(west)),
+            "minecraft:stone",
+            "the replaced hook is not written back"
+        );
+        assert!(is_hook(world.state(east)));
+        assert!(get_bool(world.state(east), "attached"));
     }
 
     /// A disarmed string does not power the hooks; a gap in the line leaves them detached.
