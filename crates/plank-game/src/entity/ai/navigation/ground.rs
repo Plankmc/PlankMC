@@ -56,24 +56,27 @@ pub fn find_surface_position(world: &dyn BlockWorld, pos: BlockPos) -> BlockPos 
 /// `getSurfaceY`: in floatable fluid with `can_float`, the first block above the mob's block
 /// without floatable fluid (the mob's block y after more than 16 steps); otherwise
 /// `floor(y + 0.5)`.
-pub fn surface_y(mob: &MobCtx<'_>, can_float: bool) -> i32 {
-    let base = mob.base();
-    if base.physics.in_water && can_float {
-        let block_y = base.block_pos().y;
-        let mut surface = block_y;
-        let column = |y: i32| containing(Vec3::new(base.pos.x, f64::from(y), base.pos.z));
-        let mut steps = 0;
-        while water_at(mob.world.as_dyn(), column(surface)) {
-            surface += 1;
-            steps += 1;
-            if steps > MAX_SURFACE_STEPS {
-                return block_y;
-            }
-        }
-        surface
-    } else {
-        super::floor(base.pos.y + 0.5)
+pub fn surface_y(mob: &MobCtx<'_>, may_float: bool) -> i32 {
+    let standing = mob.base();
+    if !standing.physics.in_water || !may_float {
+        return super::floor(standing.pos.y + 0.5);
     }
+    // The fluid is re-read at every height on the way up, including the
+    // height just climbed to; running past the step limit reports the
+    // mob's own block height rather than the height climbed to.
+    let mob_block_height = standing.block_pos().y;
+    let mut fluid_top = mob_block_height;
+    let cell_at_height =
+        |height: i32| containing(Vec3::new(standing.pos.x, f64::from(height), standing.pos.z));
+    let mut climbed_steps = 0;
+    while water_at(mob.world.as_dyn(), cell_at_height(fluid_top)) {
+        fluid_top += 1;
+        climbed_steps += 1;
+        if climbed_steps > MAX_SURFACE_STEPS {
+            return mob_block_height;
+        }
+    }
+    fluid_top
 }
 
 /// `canSeeSky(pos)`: full sky light there.
@@ -110,7 +113,7 @@ mod tests {
 
     fn surface_with(world: &mut MemoryWorld, id: i32, can_float: bool) -> i32 {
         let mut players = NoPlayers;
-        let mut mob = MobCtx {
+        let mob = MobCtx {
             world,
             players: &mut players,
             id,
