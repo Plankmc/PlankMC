@@ -667,15 +667,18 @@ fn the_viewers_view_distance_limits_the_range() {
 
 /// The visibility cap is the send view distance (Moonrise:
 /// `min(load - 1, client + 1)` with the load from the server settings,
-/// here `min(server view distance, client + 1)`), not the client's asked
-/// distance clamped to [2, 32] and not the server-clamped chunk radius:
-/// a diagonal entity in a sent chunk past the cap is invisible, one
-/// inside it is seen.
+/// here `min(server view distance clamped to [3, 32], client + 1)` --
+/// Paper's per-world view distance is itself clamped to at least 3, so a
+/// server configured with 2 runs its visibility at 3), not the client's
+/// asked distance clamped to [2, 32] and not the server-clamped chunk
+/// radius: a diagonal entity in a sent chunk past the cap is invisible,
+/// one inside it is seen.
 #[test]
 fn send_distance_caps_diagonal_viewers_like_the_reference() {
     use super::can_see;
-    // Server 2, client 10: send 2 (32 blocks). Bravo diagonal in the sent
-    // chunk (1, 1) at 41 blocks is not seen.
+    // Server 2, client 10: the server distance clamps to 3, so send 3
+    // (48 blocks). Bravo diagonal in the sent chunk (1, 1) at 41 blocks
+    // is seen; past 48 blocks in a sent chunk he is not.
     let mut g = game(2);
     g.join(1, "Alpha", Some(stored_at([2.5, -60.0, 0.5], true)), 10);
     g.join(2, "Bravo", Some(stored_at([30.5, -60.0, 30.5], true)), 10);
@@ -684,10 +687,24 @@ fn send_distance_caps_diagonal_viewers_like_the_reference() {
         g.state.players[&1].is_chunk_sent(ChunkPos::new(1, 1)),
         "chunk (1, 1) is sent to Alpha"
     );
-    assert_eq!(g.player(1).send_view_distance(2), 2);
+    assert_eq!(g.player(1).send_view_distance(2), 3);
+    assert!(
+        can_see(g.player(1), g.player(2), 100, 2),
+        "server 2 / client 10: send 3 caps at 48 blocks"
+    );
+    // Past the cap, in the sent chunk (2, 1) at 50 blocks: not seen.
+    let mut g = game(2);
+    g.join(1, "Alpha", Some(stored_at([2.5, -60.0, 0.5], true)), 10);
+    g.join(2, "Bravo", Some(stored_at([42.5, -60.0, 30.5], true)), 10);
+    g.ticks(10);
+    assert!(
+        g.state.players[&1].is_chunk_sent(ChunkPos::new(2, 1)),
+        "chunk (2, 1) is sent to Alpha"
+    );
+    assert_eq!(g.player(1).send_view_distance(2), 3);
     assert!(
         !can_see(g.player(1), g.player(2), 100, 2),
-        "server 2 / client 10: send 2 caps at 32 blocks"
+        "server 2 / client 10: past 48 blocks is not seen"
     );
     // Server 10, client 2: send 3 (48 blocks). The same diagonal is seen.
     let mut g = game(10);
