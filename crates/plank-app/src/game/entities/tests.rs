@@ -807,6 +807,53 @@ mod hooks {
             );
         }
     }
+
+    /// `ServerPlayer.die` posts `entity_die` at the player (below the death-event
+    /// check, as Paper moves it): a sculk sensor beside the body activates from it.
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the player's test coordinates"
+    )]
+    fn player_death_posts_entity_die_to_a_nearby_sensor() {
+        use plank_game::world::BlockWorld;
+        use plank_game::world::flags::UpdateFlags;
+
+        let (mut state, _recorder, _hooks) = hooked();
+        let feet = state.players[&1].pos();
+        let sensor_pos = BlockPos::new(
+            feet.x.floor() as i32 + 1,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32,
+        );
+        {
+            let mut world = state.level_blocks();
+            let sensor = plank_data::blocks::default_state("minecraft:sculk_sensor").unwrap();
+            world.set_block_default(sensor_pos, sensor, UpdateFlags::ALL);
+        }
+        // Let the sensor's ticker register its listener, then die beside it.
+        for _ in 0..3 {
+            state.tick(Instant::now());
+        }
+        state.player_died_from(1, &DamageSource::of("minecraft:generic"), true);
+        for _ in 0..4 {
+            state.tick(Instant::now());
+        }
+        let written = {
+            let world = state.level_blocks();
+            world.state(sensor_pos)
+        };
+        assert_eq!(
+            plank_data::blocks::property_of(written, "sculk_sensor_phase"),
+            Some("active"),
+            "the sensor activated from the death post"
+        );
+        assert_ne!(
+            plank_data::blocks::property_of(written, "power"),
+            Some("0"),
+            "the sensor carries the death vibration's power"
+        );
+    }
 }
 
 /// M11d MH: a command block minecart's queued command runs in the entity drain with

@@ -88,6 +88,9 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     if !hit_target(world, players, id, &hit, thrown_damage) {
         return;
     }
+    // The kinds' `onHit` calls `super.onHit` first: the landing post goes out between
+    // the hit reaction above and each kind's own hit aftermath below.
+    super::hurting::land_event(world, id, &hit);
     match kind {
         Thrown::Snowball => break_and_discard(world, id),
         Thrown::IceBall => ice_ball_hit(world, id, &hit),

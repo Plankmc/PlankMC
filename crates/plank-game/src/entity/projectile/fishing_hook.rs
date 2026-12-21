@@ -587,6 +587,8 @@ fn check_collision(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id:
             set_motion(world, id, motion);
         }
     }
+    // The base `Projectile.onHit` landing post, after the hook's reaction.
+    super::hurting::land_event(world, id, &found);
 }
 
 /// `entity.isAlive() && entity instanceof ItemEntity`.

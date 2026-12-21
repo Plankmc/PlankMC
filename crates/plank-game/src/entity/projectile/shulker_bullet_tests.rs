@@ -173,6 +173,55 @@ fn any_hurt_destroys_the_bullet_and_peaceful_discards_it() {
     assert!(world.context_ref().entities.get(id).is_none());
 }
 
+/// `ShulkerBullet.destroy` posts `entity_damage` at the bullet with the bullet as its
+/// source, after the discard: from a hurt, and on a hit after `projectile_land`.
+#[test]
+fn bullet_destroy_posts_entity_damage_and_land() {
+    use crate::world::game_event::GameEvent;
+
+    let mut world = MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    world.listen(BlockPos::new(0, 70, 0), 16);
+    let id = bullet(&mut world, Vec3::new(0.5, 70.0, 0.5), None);
+    assert!(crate::entity::physics::inside::hurt_stored(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:player_attack"),
+        1.0
+    ));
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ENTITY_DAMAGE]
+    );
+    assert_eq!(posts[0].context.source, Some(EntityRef::Stored(id)));
+    assert_eq!(posts[0].origin, Vec3::new(0.5, 70.0, 0.5));
+
+    // A ground hit: land first, then the destroy post.
+    let mut world = MemoryWorld::new();
+    world.context().environment.difficulty = 2;
+    world.put(BlockPos::new(0, 60, 0), state_of("stone"));
+    world.listen(BlockPos::new(0, 60, 0), 16);
+    let id = bullet(&mut world, Vec3::new(0.5, 62.0, 0.5), None);
+    let mut players = NoPlayers;
+    for _ in 0..20 {
+        if world.context_ref().entities.get(id).is_none() {
+            break;
+        }
+        tick(&mut world, &mut players, id);
+    }
+    assert!(world.context_ref().entities.get(id).is_none());
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [
+            GameEvent::PROJECTILE_SHOOT,
+            GameEvent::PROJECTILE_LAND,
+            GameEvent::ENTITY_DAMAGE
+        ]
+    );
+}
+
 #[test]
 fn a_lost_target_is_forgotten() {
     let mut world = MemoryWorld::new();

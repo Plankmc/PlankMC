@@ -190,7 +190,10 @@ fn small_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
 
 /// `Projectile.onHit`'s `projectile_land`: at the hit location for an entity, at the block
 /// centre for a block, with the projectile as the source and the block's state for a block.
-fn land_event(world: &mut dyn BlockWorld, id: i32, hit: &MoveHit) {
+/// Shared by the kinds whose hits do not run through this module (the throwables, potions,
+/// pearls, fireworks, wind charges, llama spit, the fishing hook and the wither skull):
+/// vanilla posts it in the base `onHit` after the kind's reaction.
+pub(super) fn land_event(world: &mut dyn BlockWorld, id: i32, hit: &MoveHit) {
     let context = GameEventContext::of(EntityRef::Stored(id));
     match hit {
         MoveHit::Entity(entity) => {

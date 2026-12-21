@@ -5,6 +5,8 @@
 //! the killing hurt's `damage_event` (the totem was already tried there); the living events'
 //! dispatch calls [`ServerState::player_died_from`], which runs, in one burst:
 //!
+//! 0. the `entity_die` game event at the player (Paper moves it below its death-event
+//!    cancellation check, Plank's `ask_death`);
 //! 1. the death sound `entity.player.death` to the other players near the body (not to the
 //!    dead player; none for Paper's `silentDeath`);
 //! 2. unless `keep_inventory` (or for a spectator): every inventory stack in slot order (the
@@ -172,6 +174,20 @@ impl ServerState {
         );
         if !self.players.contains_key(&connection) {
             return;
+        }
+        // `ServerPlayer.die`'s `entity_die` at the player, itself the source: Paper
+        // moves it below its (cancellable) death event, which is Plank's `ask_death`.
+        {
+            use plank_game::world::BlockWorld as _;
+
+            let mut world = self.level_blocks();
+            world.post_game_event(
+                plank_game::world::game_event::GameEvent::ENTITY_DIE,
+                pos,
+                &plank_game::world::game_event::GameEventContext::of(
+                    plank_game::entity::EntityRef::Player(who.entity_id),
+                ),
+            );
         }
         // 1. The death sound, to the others only.
         if !silent && let Some(sound) = sound_id("minecraft:entity.player.death") {

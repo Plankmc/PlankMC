@@ -262,6 +262,9 @@ fn splash(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
         silent: entity.base.silent,
         margin: hit::margin(entity.base.tick_count),
     };
+    // `AbstractThrownPotion.onHit` calls `super.onHit` first: the landing post precedes
+    // the potion's own effects.
+    super::hurting::land_event(world, id, hit);
     let contents = contents_of(&splash.stack);
     affect_entities_around(world, players, &splash, &contents, hit);
     let cloud = if splash.lingering {

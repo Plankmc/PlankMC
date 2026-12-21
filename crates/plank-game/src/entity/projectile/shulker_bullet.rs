@@ -31,9 +31,10 @@
 //! discards the bullet. Any hurt of the bullet destroys it with the `shulker_bullet.hurt`
 //! sound ([`hurt_server`]).
 //!
-//! Not modelled: the redirect of a redirectable projectile it hits (`MOMENTUM_DEFLECT`),
-//! the particles, the game events, portals. A hurt runs the victim's post-attack
-//! enchantment effects before the levitation.
+//! Not modelled: the redirect of a redirectable projectile it hits (`MOMENTUM_DEFLECT`)
+//! and the particles. A hurt runs the victim's post-attack enchantment effects before
+//! the levitation. A hit posts `projectile_land` (through the base `onHit`) and then
+//! destroys the bullet with its `entity_damage` post; a hurt destroys it the same way.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -53,6 +54,7 @@ use crate::living::damage::DamageSource;
 use crate::living::effects::MobEffectInstance;
 use crate::util::java_random::JavaRandom;
 use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// The keys the bullet's codec owns after `Projectile`'s.
@@ -561,7 +563,25 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, fou
             play(world, id, "minecraft:entity.shulker_bullet.hit");
         }
     }
-    remove_entity(world, id, RemovalReason::Discarded);
+    // `ShulkerBullet.onHit` calls `super.onHit` first (the landing post), then destroys.
+    super::hurting::land_event(world, id, found);
+    destroy(world, id, RemovalReason::Discarded);
+}
+
+/// `ShulkerBullet.destroy`: discard, then `entity_damage` at the bullet with the bullet
+/// itself as the source.
+fn destroy(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) {
+    let pos = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or(Vec3::ZERO, |entity| entity.base.pos);
+    remove_entity(world, id, reason);
+    world.post_game_event(
+        GameEvent::ENTITY_DAMAGE,
+        pos,
+        &GameEventContext::of(EntityRef::Stored(id)),
+    );
 }
 
 /// Whether `entity` is living (a player or a mob in the store).
@@ -626,7 +646,7 @@ pub fn hurt_server(world: &mut dyn BlockWorld, id: i32) -> bool {
         return false;
     }
     play(world, id, "minecraft:entity.shulker_bullet.hurt");
-    remove_entity(world, id, RemovalReason::Killed);
+    destroy(world, id, RemovalReason::Killed);
     true
 }
 

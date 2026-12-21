@@ -889,6 +889,7 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amount: 
     {
         return false;
     }
+    let pos = base.pos;
     let Some((base, item)) = item_mut(world, id) else {
         return false;
     };
@@ -899,6 +900,17 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amount: 
     )]
     let health = (f32::from(item.health) - amount) as i32;
     item.health = i16::try_from(health).unwrap_or(i16::MIN);
+    // `hurtServer`: `entity_damage` at the item with the causing entity, before the
+    // stack's destruction at 0 health.
+    let context = match source.causing {
+        Some(causing) => crate::world::game_event::GameEventContext::of(causing),
+        None => crate::world::game_event::GameEventContext::default(),
+    };
+    world.post_game_event(
+        crate::world::game_event::GameEvent::ENTITY_DAMAGE,
+        pos,
+        &context,
+    );
     if health <= 0 {
         on_destroyed(world, id);
         discard(world, id);

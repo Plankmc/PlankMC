@@ -301,6 +301,58 @@ fn snowball_egg_event_3_then_remove() {
     });
 }
 
+/// `Projectile.onHit`'s `projectile_land` for the throwable kinds and the potions: at the
+/// block centre for a block hit, with the projectile as the source and the block's state,
+/// posted by the hit that removes them.
+#[test]
+fn projectile_land_posts_for_throwables_and_potions() {
+    use crate::entity::EntityRef;
+    use crate::world::game_event::{GameEvent, block_center};
+
+    for name in ["minecraft:snowball", "minecraft:egg"] {
+        let mut world = new_world();
+        floor(&mut world, 63);
+        world.listen(BlockPos::new(0, 63, 0), 16);
+        let id = throw(&mut world, name, v(0.5, 66.0, 0.5), v(0.0, -0.5, 0.0), None);
+        let mut port = recording(&world);
+        let _ = run_until_gone(&mut world, &mut port, id, 40);
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::PROJECTILE_SHOOT, GameEvent::PROJECTILE_LAND],
+            "{name} posts its landing"
+        );
+        assert_eq!(posts[1].origin, block_center(BlockPos::new(0, 63, 0)));
+        assert_eq!(posts[1].context.source, Some(EntityRef::Stored(id)));
+        assert!(posts[1].context.affected_state.is_some());
+    }
+
+    let mut world = new_world();
+    floor(&mut world, 63);
+    world.listen(BlockPos::new(0, 63, 0), 16);
+    let id = throw(
+        &mut world,
+        "minecraft:splash_potion",
+        v(0.5, 66.0, 0.5),
+        v(0.0, -0.5, 0.0),
+        None,
+    );
+    set_stack(
+        &mut world,
+        id,
+        potion_stack("minecraft:splash_potion", "minecraft:swiftness"),
+    );
+    let mut port = recording(&world);
+    let _ = run_until_gone(&mut world, &mut port, id, 40);
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::PROJECTILE_SHOOT, GameEvent::PROJECTILE_LAND],
+        "the splash potion posts its landing"
+    );
+    assert_eq!(posts[1].context.source, Some(EntityRef::Stored(id)));
+}
+
 /// B20 (Paper): an egg's hit draws `nextInt(8)` and always `nextInt(32)` from the entity
 /// random; this seed does not hatch, so nothing spawns.
 #[test]

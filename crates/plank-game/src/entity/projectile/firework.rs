@@ -411,6 +411,9 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
             }
         }
     }
+    // The base `Projectile.onHit` posts the landing after the rocket's reaction (the
+    // rocket itself may already have exploded and gone).
+    super::hurting::land_event(world, id, hit);
 }
 
 /// The launch sound at `pos`.

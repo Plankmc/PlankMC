@@ -1126,6 +1126,7 @@ fn m11c2_de_crystal_search_keeps_the_first_on_a_tie() {
 fn m11c2_de_death_climb_sound_draws_and_removal() {
     let mut world = crate::world::memory::MemoryWorld::new();
     let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+    world.listen(BlockPos::new(0, 64, 0), 16);
     let uuid = world.context_ref().entities.get(id).unwrap().base.uuid;
     assert_eq!(tick_death(&mut world, id), Some(false));
     assert_eq!(record::of(&world, id).unwrap().death_time, 1);
@@ -1161,8 +1162,23 @@ fn m11c2_de_death_climb_sound_draws_and_removal() {
     assert_eq!(world.context().entity_random.state(), sim.state());
     // The last tick removes the dragon and tells the fight.
     record::of_mut(&mut world, id).unwrap().death_time = 199;
+    let before = world.context_ref().entities.get(id).unwrap().base.pos;
     assert_eq!(tick_death(&mut world, id), Some(true));
     assert!(world.context_ref().entities.get(id).is_none());
+    // `tickDeath`'s finish posts `entity_die` at the dragon (after its last climb step).
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [crate::world::game_event::GameEvent::ENTITY_DIE]
+    );
+    assert_eq!(
+        posts[0].context.source,
+        Some(crate::entity::EntityRef::Stored(id))
+    );
+    assert!(
+        (posts[0].origin.y - (before.y + 0.1)).abs() < 1e-9,
+        "{posts:?}"
+    );
     assert!(
         world
             .context_ref()

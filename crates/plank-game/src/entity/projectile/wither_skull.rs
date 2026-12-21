@@ -223,6 +223,8 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         MoveHit::Block(block) => hurting::hit_block(world, &*players, id, block),
     }
     explode(world, players, id);
+    // The base `Projectile.onHit` landing post, after the skull's reaction and burst.
+    hurting::land_event(world, id, &found);
     remove_entity(world, id, RemovalReason::Discarded);
 }
 

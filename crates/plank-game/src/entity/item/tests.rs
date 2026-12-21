@@ -616,6 +616,48 @@ fn damage_health_5() {
     assert_eq!(item(&world, id).health, 2);
 }
 
+/// `ItemEntity.hurtServer`: an accepted hurt posts `entity_damage` at the item with the
+/// causing entity, between the health drop and the discard at 0; a refused hurt posts
+/// nothing.
+#[test]
+fn hurt_posts_entity_damage() {
+    use crate::entity::EntityRef;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = MemoryWorld::new();
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], stone(1), 0);
+    world.listen(plank_types::BlockPos::new(0, 70, 0), 16);
+    let mut cactus = DamageSource::of("minecraft:cactus");
+    cactus.causing = Some(EntityRef::Player(5));
+    assert!(hurt(&mut world, id, &cactus, 1.0));
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ENTITY_DAMAGE]
+    );
+    assert_eq!(posts[0].origin, Vec3::new(0.5, 70.0, 0.5));
+    assert_eq!(posts[0].context.source, Some(EntityRef::Player(5)));
+
+    base_mut(&mut world, id).invulnerable = true;
+    assert!(!hurt(&mut world, id, &cactus, 1.0));
+    assert!(
+        world.take_game_events().is_empty(),
+        "a refused hurt is silent"
+    );
+    base_mut(&mut world, id).invulnerable = false;
+    // The destroying hurt posts before the discard.
+    assert!(hurt(&mut world, id, &cactus, 99.0));
+    assert!(!exists(&world, id));
+    assert_eq!(
+        world
+            .take_game_events()
+            .iter()
+            .map(|post| post.event)
+            .collect::<Vec<_>>(),
+        [GameEvent::ENTITY_DAMAGE]
+    );
+}
+
 #[test]
 fn damage_resistant_tags() {
     let mut world = MemoryWorld::new();
