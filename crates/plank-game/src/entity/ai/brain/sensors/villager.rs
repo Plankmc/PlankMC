@@ -44,46 +44,51 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
 }
 
 /// `NearestBedSensor`: a baby's search for a reachable home, through the batch cache.
-pub fn scan_bed(search: &mut BedSearch, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+pub fn scan_bed(home_search: &mut BedSearch, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
     if !cx.mob.mob().is_baby() {
         return;
     }
-    search.tried = 0;
-    let jitter = cx.mob.world.context().random.next_int_bounded(20);
-    search.last_update = cx.mob.game_time() + i64::from(jitter);
-    let center = cx.mob.base().block_pos();
-    let last_update = search.last_update;
-    let pois = cx.mob.world.poi_find_all_with_type(
+    home_search.tried = 0;
+    let scan_delay = cx.mob.world.context().random.next_int_bounded(20);
+    home_search.last_update = cx.mob.game_time() + i64::from(scan_delay);
+    let standing_block = cx.mob.base().block_pos();
+    let scan_stamp = home_search.last_update;
+    // Cached beds are skipped without counting; the fifth fresh bed counts
+    // but is neither cached nor offered to the path search.
+    let mut consider_bed = |candidate_bed: BlockPos| {
+        let bed_key = candidate_bed.pack();
+        if home_search.contains(bed_key) {
+            return false;
+        }
+        home_search.tried += 1;
+        if home_search.tried >= 5 {
+            return false;
+        }
+        home_search.put(bed_key, scan_stamp + 40);
+        true
+    };
+    let fresh_beds = cx.mob.world.poi_find_all_with_type(
         PoiKind::Home,
-        &mut |pos| {
-            let key = pos.pack();
-            if search.contains(key) {
-                return false;
-            }
-            search.tried += 1;
-            if search.tried >= 5 {
-                return false;
-            }
-            search.put(key, last_update + 40);
-            true
-        },
-        center,
+        &mut consider_bed,
+        standing_block,
         48,
         Occupancy::Any,
     );
-    let path = crate::entity::ai::brain::behaviors::villager_daily::find_path_to_pois(
+    let route_home = crate::entity::ai::brain::behaviors::villager_daily::find_path_to_pois(
         cx,
         PoiKind::Home,
-        &pois,
+        &fresh_beds,
     );
-    if let Some(path) = path
-        && path.reached
+    if let Some(route) = route_home
+        && route.reached
     {
-        if cx.mob.world.poi_type(path.target).is_some() {
-            memories.set(MemoryId::NearestBed, MemoryValue::Pos(path.target));
+        if cx.mob.world.poi_type(route.target).is_some() {
+            memories.set(MemoryId::NearestBed, MemoryValue::Pos(route.target));
         }
-    } else if search.tried < 5 {
-        search.remove_expired(search.last_update);
+        return;
+    }
+    if home_search.tried < 5 {
+        home_search.remove_expired(home_search.last_update);
     }
 }
 
