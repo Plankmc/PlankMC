@@ -664,6 +664,54 @@ fn the_viewers_view_distance_limits_the_range() {
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
 }
 
+/// The visibility cap is the send view distance (Moonrise:
+/// `min(load - 1, client + 1)` with the load from the server settings,
+/// here `min(server view distance, client + 1)`), not the client's asked
+/// distance clamped to [2, 32] and not the server-clamped chunk radius:
+/// a diagonal entity in a sent chunk past the cap is invisible, one
+/// inside it is seen.
+#[test]
+fn send_distance_caps_diagonal_viewers_like_the_reference() {
+    use super::can_see;
+    // Server 2, client 10: send 2 (32 blocks). Bravo diagonal in the sent
+    // chunk (1, 1) at 41 blocks is not seen.
+    let mut g = game(2);
+    g.join(1, "Alpha", Some(stored_at([2.5, -60.0, 0.5], true)), 10);
+    g.join(2, "Bravo", Some(stored_at([30.5, -60.0, 30.5], true)), 10);
+    g.ticks(10);
+    assert!(
+        g.state.players[&1].is_chunk_sent(ChunkPos::new(1, 1)),
+        "chunk (1, 1) is sent to Alpha"
+    );
+    assert!(
+        !can_see(&g.player(1), &g.player(2), 100),
+        "server 2 / client 10: send 2 caps at 32 blocks"
+    );
+    // Server 10, client 2: send 3 (48 blocks). The same diagonal is seen.
+    let mut g = game(10);
+    g.join(1, "Alpha", Some(stored_at([0.5, -60.0, 0.5], true)), 2);
+    g.join(2, "Bravo", Some(stored_at([30.5, -60.0, 30.5], true)), 10);
+    g.ticks(10);
+    assert!(
+        can_see(&g.player(1), &g.player(2), 100),
+        "server 10 / client 2: send 3 caps at 48 blocks"
+    );
+    // Server 10, client 32: send 10 (160 blocks). A diagonal entity in a
+    // sent chunk at 226 blocks is not seen.
+    let mut g = game(10);
+    g.join(1, "Alpha", Some(stored_at([0.5, -60.0, 0.5], true)), 32);
+    g.join(2, "Bravo", Some(stored_at([160.5, -60.0, 160.5], true)), 10);
+    g.ticks(10);
+    assert!(
+        g.state.players[&1].is_chunk_sent(ChunkPos::new(10, 10)),
+        "chunk (10, 10) is sent to Alpha"
+    );
+    assert!(
+        !can_see(&g.player(1), &g.player(2), 100),
+        "server 10 / client 32: send 10 caps at 160 blocks"
+    );
+}
+
 #[test]
 fn spectators_are_hidden_from_other_players() {
     let mut game = game(2);
