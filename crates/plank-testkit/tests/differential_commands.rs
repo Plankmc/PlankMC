@@ -2738,39 +2738,12 @@ async fn commands_1_script(server: &Server) -> Report {
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
-        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
-        paper: Expect::Has("set_passengers other [self]"),
-        plank: Expect::Has("player_position 30.5 -60.4125 30.5"),
-        why: "the row bundles the setup dismount (RCON) and the interact back to back: \
-              both servers dismount and board again at once (Paper clears a player's \
-              boarding cooldown on dismount), but the packets interleave in \
-              queue order, which differs",
-    },
-    Known {
-        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Is("-"),
-        why: "dismount and reboard within a tick net to no passenger change for \
-              Bravo in Plank's tracker diff; Paper sends the intermediate \
-              set_passengers and waypoint steps",
-    },
-    Known {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
         paper: Expect::Has("set_passengers other []"),
         plank: Expect::Has("set_passengers other []"),
         why: "both end with the sneaking rider dismounted (the setup mount finds \
               Alpha already riding from the row above); the packet interleave \
               of setup and dismount differs",
-    },
-    Known {
-        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Bravo",
-        paper: Expect::Has("set_passengers other []"),
-        plank: Expect::Has("waypoint Update"),
-        why: "both servers relay Bravo's waypoint for the dismount in this \
-              row's window (vanilla relays on every setPosRaw, and Plank now \
-              relays server-side player movement too); Paper additionally \
-              sends the intermediate set_passengers and a waypoint track, \
-              Plank only the update",
     },
     Known {
         label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha",
