@@ -5811,3 +5811,39 @@ The cache moves 26.4 CPU by 0.3-0.7 % at the median, but only the 26.4 bulk w1 c
 narrowly beyond its band and one block there is neutral; peak RSS rises 0.4-0.8 % (8 bytes
 per paletted container, beyond its band). Not kept: no clear CPU win beyond the noise band,
 and without one the RSS rule forbids the rise.
+## 2026-12-20 - 26.4 biome upscale neighbourhood resolution: measured, not kept
+
+Base `168b0ea73` (the foundation head plus the End once-per-fill sampling). The
+candidate resolved the 3x3 neighbourhood once per upscale (own cells from the chunk
+the biomes fill just filled, neighbours from the cell cache or one fill each) and
+indexed those arrays directly, instead of asking `stored_noise_biome` per margin
+cell (3,528 calls per overworld chunk, 2,376 per End chunk: lock, hash probe and
+Arc clone each time). Two forms were measured, each in three blocks on a 6-vCPU
+cloud VM (server pinned to 4 CPUs, seed 1234567, rotated arm order, cold builds):
+a per-cell closure over the resolved arrays, then a column-by-column grid fill.
+A measurement-only counter run sized the old path: 1.11 cache-miss fills per
+upscale in bulk r32 w1, 1.06 in the End outer cell, 9 and 4 own-chunk refills in
+the windows, one clear-all in bulk whose refill burst is a few fills, so the
+eviction policy was not in scope. Concurrent duplicate fills under several
+workers were unchanged by the batching. CPU ms/chunk, paired S/BASE medians
+[range] with the BASE2/BASE noise band; End from the pregeneration tick window:
+
+| cell | round 1 (closure) | round 2 (column fill) |
+|---|---|---|
+| bulk r32 w1 (26.4) | 0.993 [0.992-0.996], band 0.8 % | 0.995 [0.994-1.000], band 0.6 % |
+| bulk r32 w4 (26.4) | 0.993 [0.991-1.002], band 1.0 % | 0.995 [0.992-0.997], band 1.2 % |
+| view r32 (26.4) | 0.996 [0.995-0.999], band 0.4 % | 0.995 [0.993-0.996], band 0.3 % |
+| bulk r32 w1 (26.3, control) | 1.001 [0.999-1.003], band 0.6 % | 1.002 [1.001-1.007], band 0.5 % |
+| End outer r16 w1 (26.4) | 0.990 [0.987-0.990], band 1.0 % | 0.987 [0.980-0.990], band 1.3 % |
+
+Absolute medians in round 2: bulk w1 14.03 to 13.95 ms/chunk, view 17.21 to
+17.12, End outer 2.764 to 2.718 (tick granularity 0.3 %). Peak RSS was unchanged
+(bulk w1 400 MiB in both arms). Every run produced the full square and the
+decompressed chunk payloads by position were identical to the base in the
+single-worker cells, so the candidate was exact; it was dropped because the
+saving (about 0.07 ms/chunk against a 0.59 ms/chunk ceiling for the whole
+stored-noise mechanism, most of which is the remaining neighbour fills) is not
+beyond the noise band in the bulk cells or the End, and only in the view cell
+by 0.2 points. The per-cell path is unchanged. A pinning test comparing whole
+chunks against the per-cell lookup over cached, uncached and reverse-order
+neighbourhoods, in both versions, was kept.
