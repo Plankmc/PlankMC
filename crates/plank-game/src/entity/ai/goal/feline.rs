@@ -924,3 +924,241 @@ impl OcelotAttack {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    reason = "test data pins exact float values"
+)]
+mod tests {
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::ai::NavRequest;
+    use crate::entity::ai::test_support::Harness;
+    use crate::loot::random::LegacyRandom;
+    use crate::util::java_random::JavaRandom;
+    use crate::world::BlockWorld;
+    use crate::world::PlayerFacts;
+
+    /// The cat flags as `(lying, sitting pose, relax state one)`.
+    fn cat_flags(h: &mut Harness) -> (bool, bool, bool) {
+        h.mob(|cx| {
+            cat::data(&cx.mob().species).map_or((false, false, false), |data| {
+                (data.lying, data.in_sitting_pose, data.relax_state_one)
+            })
+        })
+    }
+
+    /// Moves a stored mob to a new position.
+    fn move_mob(h: &mut Harness, id: i32, pos: Vec3) {
+        h.world.context().entities.get_mut(id).unwrap().base.pos = pos;
+    }
+
+    /// Sets a stored mob's health.
+    fn set_health(h: &mut Harness, id: i32, health: f32) {
+        let entity = h.world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        mob.living.health = health;
+    }
+
+    /// Counts dropped items in the harness level.
+    fn item_count(h: &Harness) -> usize {
+        h.world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| matches!(entity.kind, crate::entity::EntityKind::Item(_)))
+            .count()
+    }
+
+    #[test]
+    fn ocelot_continue_keeps_strict_range_and_navigation_short_circuit() {
+        let mut h = Harness::new("minecraft:ocelot", Vec3::new(0.5, 64.0, 0.5));
+        let prey = h
+            .world
+            .add_mob("minecraft:chicken", Vec3::new(15.5, 64.0, 0.5));
+        let prey_ref = EntityRef::Stored(prey);
+        let mut goal = OcelotAttack {
+            target: Some(prey_ref),
+            ..OcelotAttack::default()
+        };
+        // Squared gap exactly 225 still continues while navigation is running; the mob
+        // has no target of its own, so a can-use check here would end the goal.
+        assert!(h.run(|cx| goal.can_continue(cx)));
+        // Past 225 the chase ends.
+        move_mob(&mut h, prey, Vec3::new(16.0, 64.0, 0.5));
+        assert!(!h.run(|cx| goal.can_continue(cx)));
+        // A dead prey in range ends the chase.
+        move_mob(&mut h, prey, Vec3::new(1.5, 64.0, 0.5));
+        set_health(&mut h, prey, 0.0);
+        assert!(!h.run(|cx| goal.can_continue(cx)));
+        set_health(&mut h, prey, 10.0);
+        // With navigation done, the goal re-checks can-use: no mob target, no continue.
+        h.nav.done = true;
+        assert!(!h.run(|cx| goal.can_continue(cx)));
+        // Once the mob targets the prey, the done navigation continues via can-use.
+        h.run(|cx| {
+            cx.mob
+                .set_target(Some(prey_ref), crate::hooks::TargetReason::ClosestEntity);
+        });
+        assert!(h.run(|cx| goal.can_continue(cx)));
+        assert_eq!(goal.target, Some(prey_ref));
+    }
+
+    /// Runs one ocelot tick with the prey `offset` east of the ocelot.
+    fn ocelot_tick_at(offset: f64, attack_time: i32) -> (f64, i32) {
+        let mut h = Harness::new("minecraft:ocelot", Vec3::new(0.5, 64.0, 0.5));
+        let prey = h
+            .world
+            .add_mob("minecraft:chicken", Vec3::new(0.5 + offset, 64.0, 0.5));
+        let mut goal = OcelotAttack {
+            target: Some(EntityRef::Stored(prey)),
+            attack_time,
+        };
+        h.run(|cx| goal.tick(cx));
+        let speed = match h.nav.requests.last() {
+            Some(NavRequest::MoveToEntity { speed, .. }) => *speed,
+            other => panic!("a move to the prey, got {other:?}"),
+        };
+        (speed, goal.attack_time)
+    }
+
+    #[test]
+    fn ocelot_tick_speed_cases_keep_their_boundaries() {
+        // Inside the 4..16 ring (squared) the pace is the fast one, and the timer ticks.
+        let (speed, attack_time) = ocelot_tick_at(3.0, 5);
+        assert_eq!(speed.to_bits(), 1.33f64.to_bits());
+        assert_eq!(attack_time, 4);
+        // Squared gap exactly 16 is outside the fast ring.
+        let (speed, _) = ocelot_tick_at(4.0, 5);
+        assert_eq!(speed.to_bits(), 0.6f64.to_bits());
+        // Squared gap exactly 225 falls back to the far pace.
+        let (speed, _) = ocelot_tick_at(15.0, 5);
+        assert_eq!(speed.to_bits(), 0.8f64.to_bits());
+        // In bite reach the pace is the close one and the bite resets the timer.
+        let (speed, attack_time) = ocelot_tick_at(1.0, 0);
+        assert_eq!(speed.to_bits(), 0.6f64.to_bits());
+        assert_eq!(attack_time, 20);
+    }
+
+    #[test]
+    fn move_to_block_start_moves_then_draws_the_stay_length() {
+        let mut expected_rng = JavaRandom::new(42);
+        let inner = expected_rng.next_int(1200);
+        let expected_stay = expected_rng.next_int(inner + 1200) + 1200;
+        let mut h = Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5));
+        h.run(|cx| cat::set_in_sitting_pose(cx.mob, true));
+        h.world.context().entity_random = JavaRandom::new(42);
+        let mut goal = MoveToBlock::lie();
+        goal.block_pos = BlockPos::new(2, 61, 0);
+        goal.try_ticks = 77;
+        h.run(|cx| goal.start(cx));
+        assert_eq!(goal.try_ticks, 0);
+        assert_eq!(goal.max_stay_ticks, expected_stay);
+        assert!(!cat_flags(&mut h).1, "the sitting pose clears in start");
+        match h.nav.requests.as_slice() {
+            [NavRequest::MoveToPos { x, y, z, speed }] => {
+                assert_eq!(x.to_bits(), 2.5f64.to_bits());
+                assert_eq!(y.to_bits(), 62.0f64.to_bits());
+                assert_eq!(z.to_bits(), 0.5f64.to_bits());
+                assert_eq!(speed.to_bits(), 1.1f64.to_bits());
+            }
+            other => panic!("one move to the block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn relax_stop_gates_the_gift_draw_on_the_sleep_timer_threshold() {
+        // Below the threshold the chance is never rolled: the next draw is still first.
+        let mut h = Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5));
+        h.run(|cx| {
+            cat::set_lying(cx.mob, true);
+            cat::set_relax_state_one(cx.mob, true);
+        });
+        h.world.context().random = LegacyRandom::new(42);
+        let mut goal = RelaxOnOwner {
+            goal_pos: Some(BlockPos::new(2, 64, 0)),
+            on_bed_ticks: 7,
+            sleep_timer: 99,
+            ..RelaxOnOwner::default()
+        };
+        h.run(|cx| goal.stop(cx));
+        let (lying, _, relax) = cat_flags(&mut h);
+        assert!(!lying && !relax);
+        assert_eq!(goal.on_bed_ticks, 0);
+        assert_eq!(item_count(&h), 0);
+        assert!(matches!(h.nav.requests.last(), Some(NavRequest::Stop)));
+        let after = h.world.context().random.next_float();
+        let first = LegacyRandom::new(42).next_float();
+        assert_eq!(after.to_bits(), first.to_bits(), "no draw consumed");
+
+        // At the threshold the remembered timer rolls the chance and drops the gift.
+        let seed = (0..1_000_000)
+            .find(|seed| LegacyRandom::new(*seed).next_float() < 0.7)
+            .unwrap();
+        let mut h = Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5));
+        h.run(|cx| cat::set_lying(cx.mob, true));
+        h.world.context().random = LegacyRandom::new(seed);
+        let mut goal = RelaxOnOwner {
+            goal_pos: Some(BlockPos::new(2, 64, 0)),
+            sleep_timer: 100,
+            ..RelaxOnOwner::default()
+        };
+        h.run(|cx| goal.stop(cx));
+        assert!(!cat_flags(&mut h).0);
+        assert!(item_count(&h) > 0, "the morning gift drops an item");
+    }
+
+    #[test]
+    fn relax_tick_owner_distance_boundary_and_settle_counter() {
+        // Squared owner gap exactly 2.5 is not close: stand, walk, counter untouched.
+        let mut h = Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5));
+        h.run(|cx| {
+            cat::set_in_sitting_pose(cx.mob, true);
+            cat::set_lying(cx.mob, true);
+        });
+        h.world
+            .set_players(vec![PlayerFacts::standing(900, Vec3::new(2.0, 64.0, 1.0))]);
+        let mut goal = RelaxOnOwner {
+            owner: Some(900),
+            goal_pos: Some(BlockPos::new(2, 64, 0)),
+            on_bed_ticks: 5,
+            ..RelaxOnOwner::default()
+        };
+        h.run(|cx| goal.tick(cx));
+        let (lying, sitting, _) = cat_flags(&mut h);
+        assert!(!lying && !sitting);
+        assert_eq!(goal.on_bed_ticks, 5);
+        assert!(matches!(
+            h.nav.requests.as_slice(),
+            [NavRequest::MoveToPos { x, y, z, speed }]
+                if x.to_bits() == 2.0f64.to_bits()
+                    && y.to_bits() == 64.0f64.to_bits()
+                    && z.to_bits() == 0.0f64.to_bits()
+                    && speed.to_bits() == 1.1f64.to_bits()
+        ));
+
+        // Close owner: the counter must pass the halved delay before lying down.
+        let mut h = Harness::new("minecraft:cat", Vec3::new(0.5, 64.0, 0.5));
+        h.world
+            .set_players(vec![PlayerFacts::standing(900, Vec3::new(1.5, 64.0, 0.5))]);
+        let mut goal = RelaxOnOwner {
+            owner: Some(900),
+            goal_pos: Some(BlockPos::new(2, 64, 0)),
+            on_bed_ticks: 7,
+            ..RelaxOnOwner::default()
+        };
+        h.run(|cx| goal.tick(cx));
+        assert_eq!(goal.on_bed_ticks, 8);
+        let (lying, _, relax) = cat_flags(&mut h);
+        assert!(!lying && relax, "eight ticks only reaches the threshold");
+        h.run(|cx| goal.tick(cx));
+        assert_eq!(goal.on_bed_ticks, 9);
+        let (lying, _, relax) = cat_flags(&mut h);
+        assert!(lying && !relax, "the ninth tick lies down");
+    }
+}
