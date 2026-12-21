@@ -73,61 +73,60 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     ) {
         return;
     }
+    // Gravity first, then the rail cell under the cart decides how it travels: along
+    // the track (an activator rail there also switches the cart on) or off it.
     apply_gravity(world, id);
-    let pos = position(world, id);
-    let rail_pos = rail::current_block_pos_or_rail_below(world.as_dyn(), pos);
-    let state = world.state(rail_pos);
-    let on_rails = blocks::is_rail(state);
-    set_on_rails(world, id, on_rails);
-    if on_rails {
-        move_along_track(world, id, rail_pos, state);
-        if is_activator_rail(state) {
-            let powered = get_bool(state, "powered");
-            activate_minecart(world, id, rail_pos, powered);
+    let cart_pos = position(world, id);
+    let track_cell = rail::current_block_pos_or_rail_below(world.as_dyn(), cart_pos);
+    let rail_state = world.state(track_cell);
+    let on_track = blocks::is_rail(rail_state);
+    set_on_rails(world, id, on_track);
+    if on_track {
+        move_along_track(world, id, track_cell, rail_state);
+        if is_activator_rail(rail_state) {
+            activate_minecart(world, id, track_cell, get_bool(rail_state, "powered"));
         }
     } else {
         come_off_track(world, id);
     }
+    // Block contact at the cart, then the pitch is flattened before the facing is
+    // worked out from how far the cart travelled this tick.
     apply_effects_from_blocks(world, id);
     set_pitch(world, id, 0.0);
-    let (old_pos, pos) = (old_pos(world, id), position(world, id));
-    let x_diff = old_pos.x - pos.x;
-    let z_diff = old_pos.z - pos.z;
-    if x_diff * x_diff + z_diff * z_diff > 0.001 {
-        let mut yaw =
-            (crate::util::mth::atan2(z_diff, x_diff) * 180.0 / std::f64::consts::PI) as f32;
+    let previous_pos = old_pos(world, id);
+    let current_pos = position(world, id);
+    let backtrack_x = previous_pos.x - current_pos.x;
+    let backtrack_z = previous_pos.z - current_pos.z;
+    if backtrack_x * backtrack_x + backtrack_z * backtrack_z > 0.001 {
+        let mut heading = (crate::util::mth::atan2(backtrack_z, backtrack_x) * 180.0
+            / std::f64::consts::PI) as f32;
         if flipped(world, id) {
-            yaw += 180.0;
+            heading += 180.0;
         }
-        set_yaw(world, id, yaw);
+        set_yaw(world, id, heading);
     }
-    let rot_diff = wrap_degrees(yaw(world, id) - old_yaw(world, id));
-    if rot_diff < -170.0 || rot_diff >= 170.0 {
-        let turned = yaw(world, id) + 180.0;
-        set_yaw(world, id, turned);
-        let flipped = flipped(world, id);
-        set_flipped(world, id, !flipped);
+    // A near-half-turn in one tick flips the cart around and toggles its flipped
+    // marking. Both angles are then wrapped into a turn, pitch first.
+    let spin = wrap_degrees(yaw(world, id) - old_yaw(world, id));
+    if spin < -170.0 || spin >= 170.0 {
+        let spun_yaw = yaw(world, id) + 180.0;
+        set_yaw(world, id, spun_yaw);
+        let was_flipped = flipped(world, id);
+        set_flipped(world, id, !was_flipped);
     }
-    let pitch = pitch(world, id) % 360.0;
-    set_pitch(world, id, pitch);
-    let yaw = yaw(world, id) % 360.0;
-    set_yaw(world, id, yaw);
+    let wrapped_pitch = pitch(world, id) % 360.0;
+    set_pitch(world, id, wrapped_pitch);
+    let wrapped_yaw = yaw(world, id) % 360.0;
+    set_yaw(world, id, wrapped_yaw);
+    // Pushing and picking up come before the cart kind's own tick hook: a furnace
+    // burns its fuel, a TNT cart runs its fuse, a hopper pulls, a spawner spawns.
     push_and_pickup_entities(world, id);
-    // `MinecartFurnace.tick` after `super.tick`: the fuel burns and an empty tank clears the push.
-    if is_furnace(world, id) {
-        super::furnace_minecart::tick(world, id);
-    }
-    // `MinecartTNT.tick` after `super.tick`: the fuse and the wall impact.
-    if matches!(kind_of(world, id), Some(MinecartKind::Tnt)) {
-        super::tnt_minecart::tick(world, id);
-    }
-    // `MinecartHopper.tick` after `super.tick`: pull one item while enabled.
-    if matches!(kind_of(world, id), Some(MinecartKind::Hopper)) {
-        super::hopper_minecart::tick(world, id);
-    }
-    // `MinecartSpawner.tick` after `super.tick`: the cart's spawner ticks.
-    if matches!(kind_of(world, id), Some(MinecartKind::Spawner)) {
-        super::spawner_minecart::tick(world, id);
+    match kind_of(world, id) {
+        Some(MinecartKind::Furnace) => super::furnace_minecart::tick(world, id),
+        Some(MinecartKind::Tnt) => super::tnt_minecart::tick(world, id),
+        Some(MinecartKind::Hopper) => super::hopper_minecart::tick(world, id),
+        Some(MinecartKind::Spawner) => super::spawner_minecart::tick(world, id),
+        _ => {}
     }
 }
 
