@@ -1451,6 +1451,8 @@ fn item_use_boundary_vibrations() {
         posts.iter().map(|post| post.event).collect::<Vec<_>>(),
         [
             GameEvent::ITEM_INTERACT_START,
+            // Paper's forced restart in `completeUsingItem` posts the start again.
+            GameEvent::ITEM_INTERACT_START,
             GameEvent::EAT,
             GameEvent::ITEM_INTERACT_FINISH
         ]
@@ -1488,8 +1490,12 @@ fn last_consumable_posts_no_finish() {
         let posts = world.take_game_events();
         assert_eq!(
             posts.iter().map(|post| post.event).collect::<Vec<_>>(),
-            [GameEvent::ITEM_INTERACT_START, consumed],
-            "{name}: the emptied stack posts no finish"
+            [
+                GameEvent::ITEM_INTERACT_START,
+                GameEvent::ITEM_INTERACT_START,
+                consumed
+            ],
+            "{name}: the forced restart posts, the emptied stack posts no finish"
         );
         world.context().events.drain().for_each(drop);
     }

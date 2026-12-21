@@ -321,6 +321,26 @@ pub fn complete_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
         flush_use_vibrations_ctx(state, ctx);
         return;
     }
+    // Paper's `completeUsingItem` first calls `startUsingItem(hand, true)`: the forced
+    // restart bypasses the already-using guard and posts the start vibration again,
+    // before `finishUsingItem`.
+    {
+        let reference = if ctx.is_player() {
+            EntityRef::Player(ctx.entity_id())
+        } else {
+            EntityRef::Stored(ctx.entity_id())
+        };
+        let (pos, spectator, sneaking) = (ctx.position(), ctx.is_spectator(), ctx.sneaking());
+        cause_use_vibration(
+            ctx.world(),
+            reference,
+            pos,
+            spectator,
+            sneaking,
+            &held,
+            GameEvent::ITEM_INTERACT_START,
+        );
+    }
     item_use::finish_using(ctx, &held);
     let result = consume::finish_consuming(state, ctx, held.clone());
     if result != held {
