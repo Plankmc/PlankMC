@@ -137,25 +137,27 @@ pub fn neighbor_changed(
     check_if_extend(world, state, pos);
 }
 
-/// `getNeighborSignal`: whether the piston at `pos` facing `facing` is powered, with
-/// quasi-connectivity; see the module documentation.
-pub fn neighbor_signal(world: &dyn BlockWorld, piston_pos: BlockPos, front: Direction) -> bool {
-    // One scan serves both rounds below: from a cell, every side except `excluded` is
-    // asked for a signal into that cell, in `Direction::ALL` order, stopping at the
-    // first side that answers.
-    let any_live_side = |cell: BlockPos, excluded: Direction| {
-        Direction::ALL
-            .into_iter()
-            .any(|side| side != excluded && has_signal(world, relative(cell, side), side))
+/// `getNeighborSignal`: whether the piston at `piston_pos` facing `piston_facing` is
+/// powered, with quasi-connectivity; see the module documentation.
+pub fn neighbor_signal(
+    world: &dyn BlockWorld,
+    piston_pos: BlockPos,
+    piston_facing: Direction,
+) -> bool {
+    // A scan asks, in `Direction::ALL` order, every side of a cell except the omitted
+    // one for a signal into that cell, stopping at the first side that answers. The
+    // three tests below run left to right and stop at the first that answers: the
+    // piston's own neighbours (the side it faces omitted), the piston's cell itself
+    // asked from below, then the neighbours of the cell above the piston (the side
+    // below that cell omitted). That sequence is the quasi-connectivity rule.
+    let any_live_side = |neighbour_cell: BlockPos, omit_side: Direction| {
+        Direction::ALL.into_iter().any(|side| {
+            side != omit_side && has_signal(world, relative(neighbour_cell, side), side)
+        })
     };
-    if any_live_side(piston_pos, front) {
-        return true;
-    }
-    // Between the two rounds, the piston's own cell is asked from below.
-    if has_signal(world, piston_pos, Direction::Down) {
-        return true;
-    }
-    any_live_side(relative(piston_pos, Direction::Up), Direction::Down)
+    any_live_side(piston_pos, piston_facing)
+        || has_signal(world, piston_pos, Direction::Down)
+        || any_live_side(relative(piston_pos, Direction::Up), Direction::Down)
 }
 
 /// `checkIfExtend`: queues event 0, 1 or 2; see the module documentation.
