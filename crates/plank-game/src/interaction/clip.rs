@@ -310,16 +310,15 @@ pub fn approximate_nearest(eastward: f64, upward: f64, southward: f64) -> Direct
     let mut closest_face = Direction::North;
     // The smallest positive float: only a strictly larger alignment displaces north.
     let mut strongest_alignment = f32::from_bits(1);
-    let signed_component = |face: Direction| match face {
-        Direction::Down => -upward,
-        Direction::Up => upward,
-        Direction::North => -southward,
-        Direction::South => southward,
-        Direction::West => -eastward,
-        Direction::East => eastward,
-    };
     for face in Direction::ALL {
-        let alignment = signed_component(face);
+        let alignment = match face {
+            Direction::Down => -upward,
+            Direction::Up => upward,
+            Direction::North => -southward,
+            Direction::South => southward,
+            Direction::West => -eastward,
+            Direction::East => eastward,
+        };
         if alignment > strongest_alignment {
             strongest_alignment = alignment;
             closest_face = face;
