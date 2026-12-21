@@ -148,45 +148,50 @@ impl CrossbowAttackGoal {
 
     /// `tick`: see the module documentation.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = cx.mob.target() else {
+        let Some(quarry) = cx.mob.target() else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        let sees = cx.sensing.has_line_of_sight(cx.mob, target);
-        let saw = self.see_time > 0;
-        if sees != saw {
+        let has_sightline = cx.sensing.has_line_of_sight(cx.mob, quarry);
+        let had_sightline = self.see_time > 0;
+        // A change of sight restarts the counter first; then it moves
+        // with the current sightline, before the movement decision.
+        if has_sightline != had_sightline {
             self.see_time = 0;
         }
-        if sees {
+        if has_sightline {
             self.see_time += 1;
         } else {
             self.see_time -= 1;
         }
-        let dist = dist_sqr(cx.mob.base().pos, facts.pos);
-        let needs_to_move = (dist > f64::from(self.attack_radius_sqr) || self.see_time < 5)
+        let gap_sq = dist_sqr(cx.mob.base().pos, quarry_facts.pos);
+        let must_close_in = (gap_sq > f64::from(self.attack_radius_sqr) || self.see_time < 5)
             && self.attack_delay == 0;
-        if needs_to_move {
+        if must_close_in {
             self.update_path_delay -= 1;
             if self.update_path_delay <= 0 {
-                let speed = if self.state == CrossbowState::Uncharged {
+                let approach_speed = if self.state == CrossbowState::Uncharged {
                     self.speed
                 } else {
                     self.speed * 0.5
                 };
-                cx.nav.move_to_entity(cx.mob, target, speed);
-                // `TimeUtil.rangeOfSeconds(1, 2)`: 20 to 40 ticks.
+                cx.nav.move_to_entity(cx.mob, quarry, approach_speed);
+                // The next path refresh waits one to two seconds; this
+                // draw happens only when the old delay expired.
                 self.update_path_delay = 20 + cx.mob.e().next_int(21);
             }
         } else {
             self.update_path_delay = 0;
             cx.nav.stop();
         }
-        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
+        // The weapon state is handled only after moving and looking;
+        // the charging checks inside run in their fixed sequence.
         match self.state {
             CrossbowState::Uncharged => {
-                if !needs_to_move {
+                if !must_close_in {
                     crossbow::start_charging(cx.mob);
                     self.state = CrossbowState::Charging;
                 }
@@ -208,8 +213,8 @@ impl CrossbowAttackGoal {
                 }
             }
             CrossbowState::ReadyToAttack => {
-                if sees {
-                    crate::entity::mob::kinds::perform_ranged_attack(cx, target, 1.0);
+                if has_sightline {
+                    crate::entity::mob::kinds::perform_ranged_attack(cx, quarry, 1.0);
                     self.state = CrossbowState::Uncharged;
                 }
             }

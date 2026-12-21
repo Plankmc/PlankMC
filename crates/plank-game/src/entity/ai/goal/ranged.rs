@@ -207,50 +207,62 @@ impl RangedAttackGoal {
 
     /// `tick`: see the module documentation.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        let Some(target) = self.target else {
+        let Some(quarry) = self.target else {
             return;
         };
-        let Some(facts) = cx.mob.living(target) else {
+        let Some(quarry_facts) = cx.mob.living(quarry) else {
             return;
         };
-        let dist_sqr = dist_sqr(cx.mob.base().pos, facts.pos);
-        let sees = cx.sensing.has_line_of_sight(cx.mob, target);
-        if sees {
+        let gap_sq = dist_sqr(cx.mob.base().pos, quarry_facts.pos);
+        // The gap is measured once for the power and interval maths
+        // below; neither branch can move the quarry in between.
+        let gap = gap_sq.sqrt();
+        let has_sightline = cx.sensing.has_line_of_sight(cx.mob, quarry);
+        // The sight counter moves with the sightline itself, before any
+        // decision that reads it.
+        if has_sightline {
             self.see_time += 1;
         } else {
             self.see_time = 0;
         }
-        let radius_sqr = f64::from(self.attack_radius * self.attack_radius);
-        if dist_sqr <= radius_sqr && self.see_time >= 5 && self.stop_when_in_range {
+        let engage_sq = f64::from(self.attack_radius * self.attack_radius);
+        let settled_in_range = gap_sq <= engage_sq && self.see_time >= 5 && self.stop_when_in_range;
+        if settled_in_range {
             cx.nav.stop();
         } else {
-            cx.nav.move_to_entity(cx.mob, target, self.speed);
+            cx.nav.move_to_entity(cx.mob, quarry, self.speed);
         }
-        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        cx.look.set_look_at_entity(cx.mob, quarry, 30.0, 30.0);
+        // The countdown runs before the due test, every tick; only an
+        // expired timer reaches the attack or rearm maths.
         self.attack_time -= 1;
-        if self.attack_time == 0 {
-            if !sees {
-                return;
+        if self.attack_time <= 0 {
+            if self.attack_time == 0 {
+                if !has_sightline {
+                    return;
+                }
+                #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+                let closeness = gap as f32 / self.attack_radius;
+                let draw_strength = closeness.clamp(0.1, 1.0);
+                crate::entity::mob::kinds::perform_ranged_attack(cx, quarry, draw_strength);
+                let (interval_low, interval_high) = self.intervals(cx);
+                #[allow(clippy::cast_precision_loss, reason = "small intervals as floats")]
+                let interval_span = (interval_high - interval_low) as f32;
+                #[allow(clippy::cast_precision_loss, reason = "small intervals as floats")]
+                let rearmed = closeness * interval_span + interval_low as f32;
+                #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+                let rearmed = rearmed.floor() as i32;
+                self.attack_time = rearmed;
+            } else {
+                let range_ratio = gap / f64::from(self.attack_radius);
+                let (interval_low, interval_high) = self.intervals(cx);
+                let (interval_low, interval_high) =
+                    (f64::from(interval_low), f64::from(interval_high));
+                #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+                let rearmed_wait =
+                    (interval_low + range_ratio * (interval_high - interval_low)).floor() as i32;
+                self.attack_time = rearmed_wait;
             }
-            #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-            let dist = dist_sqr.sqrt() as f32 / self.attack_radius;
-            let power = dist.clamp(0.1, 1.0);
-            crate::entity::mob::kinds::perform_ranged_attack(cx, target, power);
-            let (min, max) = self.intervals(cx);
-            #[allow(clippy::cast_precision_loss, reason = "small intervals as floats")]
-            let span = (max - min) as f32;
-            #[allow(clippy::cast_precision_loss, reason = "small intervals as floats")]
-            let next = dist * span + min as f32;
-            #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
-            let next = next.floor() as i32;
-            self.attack_time = next;
-        } else if self.attack_time < 0 {
-            let ratio = dist_sqr.sqrt() / f64::from(self.attack_radius);
-            let (min, max) = self.intervals(cx);
-            let (min, max) = (f64::from(min), f64::from(max));
-            #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
-            let next = (min + ratio * (max - min)).floor() as i32;
-            self.attack_time = next;
         }
     }
 
