@@ -516,48 +516,7 @@ impl PlayerPort for GamePlayers<'_> {
                 }
             }
             PlayerChange::DamageEquipment { slot, amount } => {
-                // `change_item_damage` (Thorns): `hurtAndBreak` on the slot through
-                // the level random, the break event to the player and its viewers.
-                if amount != 0
-                    && let Some(p) = self.players.get_mut(&connection)
-                {
-                    let infinite = p.game_mode() == GameMode::Creative;
-                    let Some(mut stack) = p.inventory().items.equipment_slot(slot).stack().cloned()
-                    else {
-                        return;
-                    };
-                    let before = stack.clone();
-                    let entity_id = p.entity_id();
-                    let result = plank_game::inventory::durability::hurt_and_break(
-                        &mut stack,
-                        amount,
-                        infinite,
-                        &mut world.context().random,
-                    );
-                    if result != plank_game::inventory::durability::Durability::Unchanged {
-                        super::super::player::living::write_equipment(p, slot, stack);
-                        if result == plank_game::inventory::durability::Durability::Broke {
-                            if let Some(bytes) = encode(&EntityEventPacket {
-                                entity_id,
-                                event: super::super::player::living::break_event(slot),
-                            }) {
-                                self.tracking.send_to_player_viewers_and_self(
-                                    connection,
-                                    &bytes,
-                                    self.players,
-                                );
-                            }
-                            // `ServerPlayer.onEquippedItemBroken`: the broken item's
-                            // statistic after the entity event.
-                            world.context().award.award(
-                                entity_id,
-                                plank_game::stat::StatKind::Broken,
-                                before.item().name(),
-                                1,
-                            );
-                        }
-                    }
-                }
+                self.damage_equipment(world, connection, slot, amount);
             }
             change => {
                 if let Some(p) = self.players.get_mut(&connection) {
@@ -634,6 +593,56 @@ enum Knockback {
 
 impl GamePlayers<'_> {
     /// The connection of the player with entity id `id` (in the level: connected).
+    /// `change_item_damage` (Thorns): `hurtAndBreak` on the slot through the level
+    /// random, the break event to the player and its viewers.
+    fn damage_equipment(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        connection: plank_ports::ConnectionId,
+        slot: plank_items::components::equippable::EquipmentSlot,
+        amount: i32,
+    ) {
+        if amount != 0
+            && let Some(p) = self.players.get_mut(&connection)
+        {
+            let infinite = p.game_mode() == GameMode::Creative;
+            let Some(mut stack) = p.inventory().items.equipment_slot(slot).stack().cloned() else {
+                return;
+            };
+            let before = stack.clone();
+            let entity_id = p.entity_id();
+            let result = plank_game::inventory::durability::hurt_and_break(
+                &mut stack,
+                amount,
+                infinite,
+                &mut world.context().random,
+            );
+            if result != plank_game::inventory::durability::Durability::Unchanged {
+                super::super::player::living::write_equipment(p, slot, stack);
+                if result == plank_game::inventory::durability::Durability::Broke {
+                    if let Some(bytes) = encode(&EntityEventPacket {
+                        entity_id,
+                        event: super::super::player::living::break_event(slot),
+                    }) {
+                        self.tracking.send_to_player_viewers_and_self(
+                            connection,
+                            &bytes,
+                            self.players,
+                        );
+                    }
+                    // `ServerPlayer.onEquippedItemBroken`: the broken item's statistic
+                    // after the entity event.
+                    world.context().award.award(
+                        entity_id,
+                        plank_game::stat::StatKind::Broken,
+                        before.item().name(),
+                        1,
+                    );
+                }
+            }
+        }
+    }
+
     fn connection_of(&self, id: i32) -> Option<ConnectionId> {
         self.players
             .iter()
