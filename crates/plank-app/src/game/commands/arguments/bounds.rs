@@ -16,10 +16,7 @@ fn read_number<T>(
     invalid: fn(&str) -> CommandSyntaxError,
 ) -> Result<Option<T>, CommandSyntaxError> {
     let scan_begin = input.cursor();
-    loop {
-        if !input.can_read() || !is_allowed_input_char(input) {
-            break;
-        }
+    while input.can_read() && is_allowed_input_char(input) {
         input.skip();
     }
     let scanned = input.substring(scan_begin, input.cursor());
