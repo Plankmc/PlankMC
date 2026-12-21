@@ -551,13 +551,8 @@ impl Target {
                     .block_entity(*pos)
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
                 // `BlockDataAccessor.getData`: `saveWithFullMetadata` of the loaded entity,
-                // i.e. only the fields its type knows. The same load-and-save round trip the
-                // template placement uses writes them.
-                Ok(plank_game::block_entity::template::saved_template_entity(
-                    entity.kind,
-                    &entity.nbt,
-                    *pos,
-                ))
+                // i.e. only the fields its type knows (Paper's own keys included).
+                Ok(block_data(entity.kind, &entity.nbt, *pos))
             }
             Self::Storage(id) => Ok(state.command_storage().get(id)),
             Self::Entity(target) => {
@@ -587,8 +582,7 @@ impl Target {
                 let kind = entity.kind;
                 // `BlockDataAccessor.setData`: `loadWithComponents(tag)` on the live entity;
                 // its save then writes only what the type reads back.
-                entity.nbt =
-                    plank_game::block_entity::template::saved_template_entity(kind, &data, *pos);
+                entity.nbt = block_data(kind, &data, *pos);
                 world.block_changed(*pos);
                 Ok(())
             }
@@ -701,6 +695,71 @@ impl Target {
 }
 
 /// `String.format(Locale.ROOT, "%.2f", scale)`.
+/// The compound `/data` sees for the block entity of type `kind` at `pos`: the official
+/// server's load-and-save round trip (`loadWithComponents` then `saveWithFullMetadata`) plus
+/// the keys Paper's patched block entities read and write, since `/data` runs on Paper.
+fn block_data(kind: u32, saved: &Compound, pos: BlockPos) -> Compound {
+    let mut data = plank_game::block_entity::template::saved_template_entity(kind, saved, pos);
+    for (key, value) in paper_fields(kind, saved).iter() {
+        data.insert(key, value.clone());
+    }
+    data
+}
+
+/// The keys Paper's block entity save writes on top of vanilla's: the persistent data
+/// container every type keeps, and the per-type keys of Paper's patches, loaded with their
+/// defaults and saved every time (the sculk sensor's range only when it is set and differs
+/// from the default 8).
+fn paper_fields(kind: u32, saved: &Compound) -> Compound {
+    let name = plank_game::blocks::families::block_entity::kind_name(kind);
+    let mut out = Compound::new();
+    // `BlockEntity.loadAdditional`/`saveAdditional`: the container is replaced on load and
+    // written when it is not empty.
+    if let Some(values) = saved.compound("PublicBukkitValues")
+        && !values.is_empty()
+    {
+        out.insert("PublicBukkitValues", Tag::Compound(values.clone()));
+    }
+    match name {
+        "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace" => {
+            out.insert(
+                "Paper.CookSpeedMultiplier",
+                Tag::Double(saved.double("Paper.CookSpeedMultiplier").unwrap_or(1.0)),
+            );
+        }
+        "minecraft:campfire" => {
+            let mut stop = [0_i8; 4];
+            if let Some(Tag::ByteArray(bytes)) = saved.get("Paper.StopCooking") {
+                for (slot, byte) in stop.iter_mut().zip(bytes.iter()) {
+                    *slot = i8::from(*byte == 1);
+                }
+            }
+            out.insert("Paper.StopCooking", Tag::ByteArray(stop.to_vec()));
+        }
+        "minecraft:beehive" => {
+            out.insert(
+                "Bukkit.MaxEntities",
+                Tag::Int(saved.int("Bukkit.MaxEntities").unwrap_or(3)),
+            );
+        }
+        "minecraft:beacon" => {
+            out.insert(
+                "Paper.Range",
+                Tag::Double(saved.double("Paper.Range").unwrap_or(-1.0)),
+            );
+        }
+        "minecraft:sculk_sensor" | "minecraft:calibrated_sculk_sensor" => {
+            if let Some(range) = saved.int("Paper.ListenerRange")
+                && range != 8
+            {
+                out.insert("Paper.ListenerRange", Tag::Int(range));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 fn format_scale(scale: f64) -> String {
     format!("{scale:.2}")
 }
@@ -1146,6 +1205,64 @@ mod tests {
         server.chats();
         server.run("data get block 0 -60 0 CustomName");
         assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"Box\"");
+    }
+
+    /// Paper's own block entity keys survive `/data`: the persistent data container every
+    /// type keeps, and the keys Paper's patched loaders read and write again.
+    #[test]
+    fn paper_block_entity_keys_survive_data_round_trips() {
+        let mut server = server();
+        for (pos, block) in [
+            ("0 -60 0", "chest"),
+            ("1 -60 0", "furnace"),
+            ("2 -60 0", "campfire"),
+            ("3 -60 0", "beehive"),
+            ("4 -60 0", "beacon"),
+        ] {
+            server.run(&format!("setblock {pos} {block}"));
+        }
+        server.chats();
+        for command in [
+            "data merge block 0 -60 0 {PublicBukkitValues:{\"plugin:key\":1}}",
+            "data merge block 1 -60 0 {Paper.CookSpeedMultiplier:2.0d}",
+            "data merge block 2 -60 0 {Paper.StopCooking:[B;1b,0b,1b,0b]}",
+            "data merge block 3 -60 0 {Bukkit.MaxEntities:5}",
+            "data merge block 4 -60 0 {Paper.Range:12.0d}",
+        ] {
+            server.run(command);
+            assert_eq!(
+                server.only_key(),
+                "commands.data.block.modified",
+                "{command}"
+            );
+        }
+        for (pos, path, expected) in [
+            ("0 -60 0", "PublicBukkitValues.\"plugin:key\"", "1"),
+            ("1 -60 0", "\"Paper.CookSpeedMultiplier\"", "2.0d"),
+            ("2 -60 0", "\"Paper.StopCooking\"", "[B; 1b, 0b, 1b, 0b]"),
+            ("3 -60 0", "\"Bukkit.MaxEntities\"", "5"),
+            ("4 -60 0", "\"Paper.Range\"", "12.0d"),
+        ] {
+            server.run(&format!("data get block {pos} {path}"));
+            assert_eq!(args(&server.chats()[0]).last().unwrap(), expected, "{path}");
+        }
+        // modify, execute store and remove go through the same accessor.
+        server.run("data modify block 1 -60 0 \"Paper.CookSpeedMultiplier\" set value 3.0d");
+        server.chats();
+        server.run("data get block 1 -60 0 \"Paper.CookSpeedMultiplier\"");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "3.0d");
+        server.run(
+            "execute store result block 1 -60 0 \"Paper.CookSpeedMultiplier\" double 1 run \
+             data get block 3 -60 0 \"Bukkit.MaxEntities\"",
+        );
+        server.chats();
+        server.run("data get block 1 -60 0 \"Paper.CookSpeedMultiplier\"");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "5.0d");
+        server.run("data remove block 3 -60 0 \"Bukkit.MaxEntities\"");
+        server.chats();
+        server.run("data get block 3 -60 0 \"Bukkit.MaxEntities\"");
+        // The save writes the default back.
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "3");
     }
 
     /// A failed `set` on a typed array reports no change and is not written back: the block
