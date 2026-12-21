@@ -25,7 +25,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use plank_items::slot::{decode_slot_list, encode_slot_list};
-use plank_items::{ItemSlot, ItemStack};
+use plank_items::{ComponentType, ComponentValue, ItemSlot, ItemStack};
 use plank_nbt::Tag;
 use plank_types::BlockPos;
 
@@ -590,7 +590,17 @@ pub fn use_item_on(
         removed.clone()
     };
     write_slots(world, pos, &slots);
-    set_changed(world, pos, Some(GameEvent::ITEM_INTERACT_FINISH));
+    // `swapSingleItem`'s event: suppressed when the stack now in the selected hotbar
+    // slot (`*stack`) has use effects with interaction vibrations off (a spear).
+    let suppressed = matches!(
+        stack.get(ComponentType::USE_EFFECTS),
+        Some(ComponentValue::UseEffects(effects)) if !effects.interact_vibrations
+    );
+    set_changed(
+        world,
+        pos,
+        (!suppressed).then_some(GameEvent::ITEM_INTERACT_FINISH),
+    );
     let sound = if !removed.is_empty() {
         if held.is_empty() {
             "minecraft:block.shelf.take_item"
@@ -1067,5 +1077,72 @@ mod tests {
             hit_slot(&at(Direction::South, 0.1, 1.0), Direction::North),
             None
         );
+    }
+
+    /// `swapSingleItem`: the finish vibration is suppressed when the stack landing in
+    /// the selected hotbar slot has use effects that disable interaction vibrations
+    /// (a spear taken from the shelf); bread taken the same way still posts it.
+    #[test]
+    fn single_swap_suppresses_the_finish_for_a_spear() {
+        let mut world = MemoryWorld::new();
+        let shelf = plank_data::blocks::block("minecraft:oak_shelf")
+            .unwrap()
+            .state_with(&[("facing", "south")])
+            .unwrap();
+        world.set_block_default(MIDDLE, shelf, UpdateFlags::ALL);
+        world.listen(MIDDLE, 16);
+        world.context().events.drain().for_each(drop);
+
+        // Put a spear in the west slot and bread in the east slot.
+        let mut spear = stack("minecraft:iron_spear", 1);
+        click(
+            &mut world,
+            GameMode::Survival,
+            Hand::Main,
+            &mut spear,
+            front(MIDDLE, 0.1),
+        );
+        let mut bread = stack("minecraft:bread", 1);
+        click(
+            &mut world,
+            GameMode::Survival,
+            Hand::Main,
+            &mut bread,
+            front(MIDDLE, 0.9),
+        );
+        world.take_game_events();
+        take_sounds(&mut world);
+
+        // Taking the spear back: no finish post.
+        let mut empty = ItemStack::EMPTY;
+        click(
+            &mut world,
+            GameMode::Survival,
+            Hand::Main,
+            &mut empty,
+            front(MIDDLE, 0.1),
+        );
+        assert_eq!(empty, stack("minecraft:iron_spear", 1));
+        assert!(
+            world.take_game_events().is_empty(),
+            "the spear suppresses the finish vibration"
+        );
+
+        // Taking the bread back: the finish posts with the shelf's state.
+        let mut empty = ItemStack::EMPTY;
+        click(
+            &mut world,
+            GameMode::Survival,
+            Hand::Main,
+            &mut empty,
+            front(MIDDLE, 0.9),
+        );
+        assert_eq!(empty, stack("minecraft:bread", 1));
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::ITEM_INTERACT_FINISH]
+        );
+        assert_eq!(posts[0].context.affected_state, Some(world.state(MIDDLE)));
     }
 }

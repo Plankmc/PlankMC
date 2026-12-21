@@ -734,6 +734,23 @@ fn sign_use_item_on(
     if !sign::apply(world, pos, front, applicator) {
         return InteractionResult::TryWithEmptyHand;
     }
+    // `SignBlock.useItemOn` after a successful apply: the item-used statistic, then
+    // `block_change` at the sign with the player and the sign's state (this handler
+    // returns before the shared award below, so it awards here, once).
+    world.context().award.award(
+        placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
+    world.post_game_event(
+        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+        crate::world::game_event::block_center(pos),
+        &crate::world::game_event::GameEventContext::of_entity_and_state(
+            crate::entity::EntityRef::Player(placer.entity_id),
+            state,
+        ),
+    );
     if !placer.infinite_materials() {
         stack.shrink(1);
     }
@@ -1788,5 +1805,68 @@ mod tests {
             assert_eq!(heard.len(), 1);
             assert_eq!((heard[0].name.as_str(), heard[0].except), (sound, Some(ME)));
         }
+    }
+
+    /// `SignBlock.useItemOn`: a dye that changes the text colour awards the item-used
+    /// statistic and posts `block_change` at the sign with the player and the sign's
+    /// state, before the dye is consumed.
+    #[test]
+    fn sign_dye_posts_block_change_and_awards_the_use() {
+        use plank_nbt::Tag;
+
+        use crate::award::RecordingAwards;
+        use crate::entity::EntityRef;
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        let sign_state = sw("oak_sign", &[("rotation", "0")]);
+        world.put(pos, sign_state);
+        let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of("minecraft:sign"))
+            .unwrap();
+        let mut entity =
+            crate::blocks::families::block_entity::new_with_defaults(kind, pos.x, pos.y, pos.z)
+                .unwrap();
+        let mut front = crate::blocks::sign::text(&entity.nbt, true);
+        front.insert("messages", Tag::List(vec![Tag::String("Hello".to_owned())]));
+        entity.nbt.insert("front_text", Tag::Compound(front));
+        world.put_block_entity(pos, entity);
+        world.listen(pos, 16);
+        let awards = RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+
+        let who = looking_down(GameMode::Survival, 0.5, 3.5);
+        let mut dye = item("minecraft:red_dye", 2);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut dye,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(dye.count(), 1, "the dye is consumed");
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE]
+        );
+        assert_eq!(posts[0].origin, block_center(pos));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        assert_eq!(posts[0].context.affected_state, Some(sign_state));
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.contains(&"award:7:Used:minecraft:red_dye:1".to_owned()),
+            "the item-used statistic is awarded once: {log:?}"
+        );
+        assert_eq!(
+            log.iter().filter(|line| line.contains(":Used:")).count(),
+            1,
+            "exactly one item-used award: {log:?}"
+        );
     }
 }

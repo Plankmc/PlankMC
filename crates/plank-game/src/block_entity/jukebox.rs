@@ -746,7 +746,18 @@ pub fn use_item_on(
         stack.shrink(1);
     }
     if set_the_item(world, hit.pos, inserted) {
-        // `JukeboxPlayable.tryInsertIntoJukebox`: the player who inserted the disc.
+        // `JukeboxPlayable.tryInsertIntoJukebox` after `setTheItem`: a second
+        // `block_change` at the jukebox with the player and the prior (record-less)
+        // state, then the play-record statistic. (In 26.4 playlist mode the first,
+        // state-only post is suppressed; this one still fires.)
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(hit.pos),
+            &GameEventContext::of_entity_and_state(
+                crate::entity::EntityRef::Player(context.placer.entity_id),
+                state,
+            ),
+        );
         world.context().award.award_stat(
             context.placer.entity_id,
             crate::award::stat::PLAY_RECORD,
@@ -1072,7 +1083,20 @@ mod tests {
             insert(&mut world, GameMode::Survival, &mut disc),
             InteractionResult::Success(SwingSource::Client)
         );
-        assert_eq!(events(&mut world), [GameEvent::BLOCK_CHANGE]);
+        // `setTheItem`'s state-only post, then `tryInsertIntoJukebox`'s second post with
+        // the player and the prior (record-less) state.
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE, GameEvent::BLOCK_CHANGE]
+        );
+        assert_eq!(posts[0].context.source, None);
+        assert_eq!(posts[0].context.affected_state, Some(world.state(POS)));
+        assert_eq!(
+            posts[1].context.source,
+            Some(crate::entity::EntityRef::Player(7))
+        );
+        assert_eq!(posts[1].context.affected_state, Some(jukebox));
         world.step(1);
         assert_eq!(events(&mut world), [GameEvent::JUKEBOX_PLAY]);
         world.step(20);
@@ -1741,9 +1765,10 @@ mod tests {
         });
     }
 
-    /// 26.4 playlist particles and eject: inserting posts no `block_change` game event
-    /// while in playlist mode, the note particle floats one block higher, and the ejected
-    /// disc drops above the chest at the centre.
+    /// 26.4 playlist particles and eject: inserting in playlist mode posts no state-only
+    /// `block_change` (only `tryInsertIntoJukebox`'s player post remains), the note
+    /// particle floats one block higher, and the ejected disc drops above the chest at
+    /// the centre.
     #[test]
     fn playlist_particles_and_eject_height_in_26_4() {
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
@@ -1754,14 +1779,15 @@ mod tests {
                 insert(&mut world, GameMode::Survival, &mut disc),
                 InteractionResult::Success(SwingSource::Client)
             );
-            let posted: Vec<GameEvent> = world
-                .take_game_events()
-                .iter()
-                .map(|post| post.event)
-                .collect();
-            assert!(
-                posted.is_empty(),
-                "no block_change while inserting in playlist: {posted:?}"
+            let posts = world.take_game_events();
+            assert_eq!(
+                posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+                [GameEvent::BLOCK_CHANGE],
+                "only the inserting player's block_change posts in playlist mode"
+            );
+            assert_eq!(
+                posts[0].context.source,
+                Some(crate::entity::EntityRef::Player(7))
             );
             world.step(1);
             let particles: Vec<WorldEvent> = world
@@ -1871,7 +1897,7 @@ mod tests {
                 .iter()
                 .map(|post| post.event)
                 .collect();
-            assert_eq!(posted, [GameEvent::BLOCK_CHANGE]);
+            assert_eq!(posted, [GameEvent::BLOCK_CHANGE, GameEvent::BLOCK_CHANGE]);
             world.step(1);
             let particles: Vec<WorldEvent> = world
                 .context()
