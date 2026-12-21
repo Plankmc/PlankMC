@@ -130,42 +130,50 @@ pub fn ignite(world: &mut dyn BlockWorld, pos: BlockPos, random: &mut dyn Random
     if !can_spread_fire_around(world.as_dyn(), pos) {
         return;
     }
-    let loaded = |world: &dyn BlockWorld, at: BlockPos| world.in_bounds(at) && world.is_loaded(at);
-    let passes = random.next_int_bounded(3);
-    if passes > 0 {
-        let mut test = pos;
-        for _ in 0..passes {
-            let dx = random.next_int_bounded(3) - 1;
-            let dz = random.next_int_bounded(3) - 1;
-            test = BlockPos::new(test.x + dx, test.y + 1, test.z + dz);
-            if !loaded(world.as_dyn(), test) {
+    let reachable =
+        |world: &dyn BlockWorld, at: BlockPos| world.in_bounds(at) && world.is_loaded(at);
+    let climbing_passes = random.next_int_bounded(3);
+    if climbing_passes > 0 {
+        // The probe climbs from where the last attempt left it. Draw order is pinned: the
+        // x offset comes before the z offset in every attempt.
+        let mut climbing = pos;
+        for _ in 0..climbing_passes {
+            let x_step = random.next_int_bounded(3) - 1;
+            let z_step = random.next_int_bounded(3) - 1;
+            climbing = BlockPos::new(climbing.x + x_step, climbing.y + 1, climbing.z + z_step);
+            if !reachable(world.as_dyn(), climbing) {
                 return;
             }
-            let state = world.state(test);
-            if plank_data::blocks::is_air(state) {
-                if has_flammable_neighbours(world.as_dyn(), test) {
-                    let fire = fire::place::get_state(world.as_dyn(), test);
-                    world.set_block_default(test, fire, UpdateFlags::ALL);
-                    return;
-                }
-            } else if fire::blocks_lava_fire_spread(state) {
+            let seen = world.state(climbing);
+            if plank_data::blocks::is_air(seen)
+                && has_flammable_neighbours(world.as_dyn(), climbing)
+            {
+                let fire = fire::place::get_state(world.as_dyn(), climbing);
+                world.set_block_default(climbing, fire, UpdateFlags::ALL);
+                return;
+            }
+            if !plank_data::blocks::is_air(seen) && fire::blocks_lava_fire_spread(seen) {
                 return;
             }
         }
     } else {
+        // The flat probes restart from the lava itself each time, x drawn before z.
         for _ in 0..3 {
-            let dx = random.next_int_bounded(3) - 1;
-            let dz = random.next_int_bounded(3) - 1;
-            let test = BlockPos::new(pos.x + dx, pos.y, pos.z + dz);
-            if !loaded(world.as_dyn(), test) {
+            let x_step = random.next_int_bounded(3) - 1;
+            let z_step = random.next_int_bounded(3) - 1;
+            let probe = BlockPos::new(pos.x + x_step, pos.y, pos.z + z_step);
+            if !reachable(world.as_dyn(), probe) {
                 return;
             }
-            let above = relative(test, Direction::Up);
-            if plank_data::blocks::is_air(world.state(above)) && is_flammable(world.as_dyn(), test)
-            {
-                let fire = fire::place::get_state(world.as_dyn(), test);
-                world.set_block_default(above, fire, UpdateFlags::ALL);
+            let above_probe = relative(probe, Direction::Up);
+            if !plank_data::blocks::is_air(world.state(above_probe)) {
+                continue;
             }
+            if !is_flammable(world.as_dyn(), probe) {
+                continue;
+            }
+            let fire = fire::place::get_state(world.as_dyn(), probe);
+            world.set_block_default(above_probe, fire, UpdateFlags::ALL);
         }
     }
 }
