@@ -989,6 +989,26 @@ fn farmland_and_paths_are_dirt_under_solid_blocks() {
     assert_eq!(world.state(p(4, 0, 0)), s("dirt_path"));
 }
 
+/// `DirtPathBlock.tick` (through the family) posts `BLOCK_CHANGE` with the dirt state.
+#[test]
+fn path_to_dirt_posts_the_block_change_vibration() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    world.put(p(0, 0, 0), s("dirt_path"));
+    world.put(p(0, 1, 0), s("stone"));
+    world.listen(p(0, 0, 0), 16);
+    let path = world.state(p(0, 0, 0));
+    crate::blocks::families::ticked::tilled(&mut world, path, p(0, 0, 0));
+    assert_eq!(world.state(p(0, 0, 0)), s("dirt"));
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(
+        posts[0].event,
+        crate::world::game_event::GameEvent::BLOCK_CHANGE
+    );
+    assert_eq!(posts[0].context.affected_state, Some(s("dirt")));
+}
+
 #[test]
 fn sugar_cane_needs_water_beside_its_soil_and_cactus_open_sides() {
     let mut world = MemoryWorld::new();

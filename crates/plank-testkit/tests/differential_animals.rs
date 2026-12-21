@@ -237,6 +237,32 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.require_lines(from, "the bottle emptying the hive", |l| {
         l.starts_with("block_update")
     })?;
+
+    // Two bottles in hand: the filled bottle goes into the inventory and only the
+    // remaining bottle stays in the hand (no item entity while there is room).
+    lab.cmds(&[
+        "setblock 5 -60 2 minecraft:beehive[honey_level=5]",
+        "item replace entity Alpha hotbar.0 with minecraft:glass_bottle 2",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.s
+        .use_on_step("bottle2", ALPHA, BlockPos::new(5, -60, 2), 1)
+        .await?;
+    lab.steps("after", 3).await?;
+    lab.window("stacked bottles on a full hive", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
+        if l.starts_with("add_entity ") {
+            return spawn_shape(l);
+        }
+        sound_shape(l).or_else(|| Some(pin_animal_line(l)))
+    });
+    lab.require_lines(from, "the stacked bottle emptying the hive", |l| {
+        l.starts_with("block_update")
+    })?;
     Ok(())
 }
 

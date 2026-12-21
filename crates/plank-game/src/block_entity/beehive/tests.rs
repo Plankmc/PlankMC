@@ -262,6 +262,67 @@ fn hive(world: &mut MemoryWorld, pos: BlockPos) -> BeehiveLive {
     }
 }
 
+/// `CampfireBlock.isSmokeyPos`: a lit campfire within five blocks below sedates, but the
+/// first block whose collision shape meets the central smoke column stops the scan, and only
+/// the block directly below it is then checked (stone can hide a campfire).
+#[test]
+fn m11d_be_smoke_is_blocked_by_a_collision_shape() {
+    use crate::redstone::interact::testing::{p, s, sw};
+
+    let mut world = MemoryWorld::new();
+    let hive = p(0, 70, 0);
+    let lit = sw("campfire", &[("lit", "true")]);
+    // A lit campfire five blocks down is smoke; a stone above it is not in the way.
+    world.put(p(0, 65, 0), lit);
+    assert!(is_sedated(world.as_dyn(), hive));
+    // Stone directly below the hive hides it: the official check stops there.
+    world.put(p(0, 69, 0), s("stone"));
+    assert!(
+        !is_sedated(world.as_dyn(), hive),
+        "stone hides the campfire"
+    );
+    // A campfire directly below the obstruction still counts.
+    world.put(p(0, 68, 0), lit);
+    assert!(is_sedated(world.as_dyn(), hive));
+    // One block further down does not: the check reads only that block below.
+    world.put(p(0, 68, 0), s("stone"));
+    world.put(p(0, 67, 0), lit);
+    assert!(!is_sedated(world.as_dyn(), hive));
+    // An unlit campfire never sedates.
+    let mut world = MemoryWorld::new();
+    world.put(p(0, 65, 0), sw("campfire", &[("lit", "false")]));
+    assert!(!is_sedated(world.as_dyn(), hive));
+}
+
+/// `BEES_STAY_IN_HIVE` is an environment attribute: the Overworld's `day` timeline keeps bees
+/// in at night and the weather layer in rain, but the Nether and the End tag none of those
+/// timelines (`#in_nether` and `#in_end` hold only `#universal`), so their hives release bees
+/// at Overworld midnight (`EnvironmentAttributes.BEES_STAY_IN_HIVE`; the day timeline).
+#[test]
+fn m11d_be_bees_stay_in_hive_only_in_the_overworld() {
+    use crate::redstone::interact::testing::p;
+
+    let mut world = MemoryWorld::new();
+    world.context().environment.day_time = 18_000;
+    assert!(
+        bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)),
+        "the overworld keeps bees in at night"
+    );
+    world.context().environment.dimension = "minecraft:the_nether";
+    assert!(
+        !bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)),
+        "the nether has no day timeline"
+    );
+    world.context().environment.dimension = "minecraft:the_end";
+    assert!(!bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)));
+    // Rain sets it only where the dimension can have weather.
+    world.context().environment.day_time = 1000;
+    world.context().environment.rain_level = 0.5;
+    assert!(!bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)));
+    world.context().environment.dimension = "minecraft:overworld";
+    assert!(bees_stay_in_hive(world.as_dyn(), p(0, 64, 0)));
+}
+
 /// The `V` line of tick `t`.
 fn v_line(
     world: &mut MemoryWorld,

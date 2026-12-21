@@ -190,6 +190,13 @@ pub fn on_place(
             if hatch_boost(world.as_dyn(), pos) {
                 level_event(world, EGG_CRACK, pos, 0);
             }
+            // `gameEvent(BLOCK_PLACE, pos, Context.of(state))`: on every state change.
+            post_block_event(
+                world,
+                crate::world::game_event::GameEvent::BLOCK_PLACE,
+                pos,
+                state,
+            );
             schedule_sniffer_tick(world, state, pos);
         }
         FROGSPAWN => schedule_frogspawn_tick(world, state, pos),
@@ -218,6 +225,13 @@ fn turtle_egg(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mu
             CRACK_VOLUME,
             pitch,
         );
+        // `gameEvent(BLOCK_CHANGE, pos, Context.of(state))`: the old state.
+        post_block_event(
+            world,
+            crate::world::game_event::GameEvent::BLOCK_CHANGE,
+            pos,
+            state,
+        );
     } else {
         hatch_turtle_eggs(world, state, pos, random);
     }
@@ -242,6 +256,13 @@ fn hatch_turtle_eggs(
         pitch,
     );
     crate::world::remove_block(world, pos, false);
+    // `gameEvent(BLOCK_DESTROY, pos, Context.of(state))`: the old state.
+    post_block_event(
+        world,
+        crate::world::game_event::GameEvent::BLOCK_DESTROY,
+        pos,
+        state,
+    );
     let Some(type_id) = crate::entity::types::type_id("minecraft:turtle") else {
         return;
     };
@@ -416,6 +437,22 @@ fn level_event(world: &mut dyn BlockWorld, event: i32, pos: BlockPos, data: i32)
     });
 }
 
+/// `level.gameEvent(event, pos, Context.of(state))` at the block's centre.
+fn post_block_event(
+    world: &mut dyn BlockWorld,
+    event: crate::world::game_event::GameEvent,
+    pos: BlockPos,
+    state: u16,
+) {
+    use crate::world::game_event::{GameEventContext, block_center, post_game_event};
+    post_game_event(
+        world,
+        event,
+        block_center(pos),
+        &GameEventContext::of_state(state),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::{block, default_state};
@@ -508,6 +545,52 @@ mod tests {
 
     fn hatch(world: &MemoryWorld) -> i32 {
         get_int(world.state(AT), "hatch").unwrap()
+    }
+
+    /// `TurtleEggBlock.randomTick` posts `BLOCK_CHANGE` with the old state on a crack and
+    /// `BLOCK_DESTROY` with it on the final hatch; `SnifferEggBlock.onPlace` posts `BLOCK_PLACE`
+    /// with the new state (it runs on every state change, the hatch advance included).
+    #[test]
+    fn egg_stages_post_block_vibrations() {
+        let mut world = MemoryWorld::new();
+        world.put(p(8, 63, 8), s("sand"));
+        let egg = s("turtle_egg");
+        world.put(AT, egg);
+        world.listen(AT, 16);
+        world.context().environment.turtle_egg_hatch_chance = 1.0;
+        let mut random = SimpleRandom::new(1);
+        random_tick_at(&mut world, AT, &mut random);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].event,
+            crate::world::game_event::GameEvent::BLOCK_CHANGE
+        );
+        assert_eq!(posts[0].context.affected_state, Some(egg));
+        // The final hatch: the block removed, BLOCK_DESTROY with the old state.
+        let hatched = sw("turtle_egg", &[("hatch", "2")]);
+        world.put(AT, hatched);
+        random_tick_at(&mut world, AT, &mut random);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].event,
+            crate::world::game_event::GameEvent::BLOCK_DESTROY
+        );
+        assert_eq!(posts[0].context.affected_state, Some(hatched));
+
+        // Sniffer eggs: onPlace posts BLOCK_PLACE with the state.
+        let mut world = MemoryWorld::new();
+        world.put(AT, s("sniffer_egg"));
+        world.listen(AT, 16);
+        on_place(&mut world, s("sniffer_egg"), AT, 0, false);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].event,
+            crate::world::game_event::GameEvent::BLOCK_PLACE
+        );
+        assert_eq!(posts[0].context.affected_state, Some(s("sniffer_egg")));
     }
 
     #[test]

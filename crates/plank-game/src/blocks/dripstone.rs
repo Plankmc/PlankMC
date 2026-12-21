@@ -167,6 +167,13 @@ pub fn maybe_transfer_fluid(world: &mut dyn BlockWorld, state: u16, pos: BlockPo
                 above.pos,
             );
             world.set_block_default(above.pos, clay, UpdateFlags::ALL);
+            // `gameEvent(BLOCK_CHANGE, pos, Context.of(newState))`, then the drip event.
+            crate::world::game_event::post_game_event(
+                world,
+                crate::world::game_event::GameEvent::BLOCK_CHANGE,
+                crate::world::game_event::block_center(above.pos),
+                &crate::world::game_event::GameEventContext::of_state(clay),
+            );
         }
         level_event(world, LEVEL_EVENT_DRIP, tip);
     } else if let Some(cauldron_pos) = find_fillable_cauldron_below(world.as_dyn(), tip, fluid) {
@@ -1052,6 +1059,25 @@ mod tests {
         let start = world.state(p(71));
         maybe_transfer_fluid(&mut world, start, p(71), 0.1);
         assert!(level_events(&world).is_empty());
+    }
+
+    /// `PointedDripstoneBlock.maybeTransferFluid` posts `BLOCK_CHANGE` with the clay state
+    /// after drying mud, before the drip level event.
+    #[test]
+    fn mud_drying_posts_the_block_change_vibration() {
+        let (mut world, _tip) = cave(2, 60);
+        world.put(p(73), s("mud"));
+        world.listen(p(73), 16);
+        let start = world.state(p(71));
+        maybe_transfer_fluid(&mut world, start, p(71), 0.1);
+        assert_eq!(world.state(p(73)), s("clay"));
+        let posts = world.game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].event,
+            crate::world::game_event::GameEvent::BLOCK_CHANGE
+        );
+        assert_eq!(posts[0].context.affected_state, Some(s("clay")));
     }
 
     #[test]

@@ -163,9 +163,19 @@ fn body_of(world: &dyn BlockWorld, entity: EntityRef) -> Option<ContactBody> {
     }
 }
 
-/// A living entity that may break blocks by moving: a player, or any with `mob_griefing`.
-fn griefs(world: &dyn BlockWorld, entity: EntityRef, body: &ContactBody) -> bool {
-    body.living && (entity.is_player() || world.context_ref().rules.mob_griefing)
+/// A living entity that may break `pos` by moving: a player outside the spawn protection
+/// (`mayInteract`), or any other living entity with `mob_griefing` (`FarmlandBlock.fallOn`,
+/// `TurtleEggBlock.canDestroyEgg`).
+fn griefs(world: &dyn BlockWorld, entity: EntityRef, body: &ContactBody, pos: BlockPos) -> bool {
+    if !body.living {
+        return false;
+    }
+    if entity.is_player() {
+        return body
+            .spawn_protection
+            .is_none_or(|protection| !protection.protects(pos));
+    }
+    world.context_ref().rules.mob_griefing
 }
 
 /// `FarmlandBlock.fallOn`'s trampling (the damage is the base `fallOn`'s); see the module
@@ -185,18 +195,42 @@ pub fn farmland_fall_on(
     let Some(body) = body_of(world.as_dyn(), entity) else {
         return;
     };
-    if griefs(world.as_dyn(), entity, &body) && body.width * body.width * body.height > 0.512 {
-        turn_to_dirt(world, state, pos);
+    if griefs(world.as_dyn(), entity, &body, pos) && body.width * body.width * body.height > 0.512 {
+        let flags = crate::world::game_event::SourceFlags {
+            spectator: false,
+            stepping_carefully: body.sneaking,
+            dampens_vibrations: false,
+        };
+        turn_to_dirt(world, state, pos, Some((entity, flags)));
     }
 }
 
-/// `FarmlandBlock.turnToDirt`: dirt (the entities lifted), flags 3.
-pub fn turn_to_dirt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+/// `FarmlandBlock.turnToBaseBlock`: dirt (the entities lifted), flags 3, then a `BLOCK_CHANGE`
+/// game event with the new state (the source entity of a trampling, none of a random tick).
+pub fn turn_to_dirt(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    source: Option<(EntityRef, crate::world::game_event::SourceFlags)>,
+) {
     let Some(dirt) = default_of("minecraft:dirt") else {
         return;
     };
     let dirt = push_entities_up(world, state, dirt, pos);
     world.set_block_default(pos, dirt, UpdateFlags::ALL);
+    let context = source.map_or_else(
+        || crate::world::game_event::GameEventContext::of_state(dirt),
+        |(entity, flags)| {
+            crate::world::game_event::GameEventContext::of_entity_and_state(entity, dirt)
+                .with_flags(flags)
+        },
+    );
+    crate::world::game_event::post_game_event(
+        world,
+        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+        crate::world::game_event::block_center(pos),
+        &context,
+    );
 }
 
 /// `TurtleEggBlock.stepOn`: one time in 100, unless the entity steps carefully or is a
@@ -271,7 +305,7 @@ fn destroy_egg(
     let Some(body) = body_of(world.as_dyn(), entity) else {
         return;
     };
-    if !griefs(world.as_dyn(), entity, &body) {
+    if !griefs(world.as_dyn(), entity, &body, pos) {
         return;
     }
     if world.context().random.next_int_bounded(chance) == 0 {
@@ -404,6 +438,80 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, EntityEvent::PlayerTeleportRelative { target: 9, .. }))
         );
+    }
+
+    /// `FarmlandBlock.turnToBaseBlock` posts `BLOCK_CHANGE` with the dirt state and the falling
+    /// entity as its source.
+    #[test]
+    fn farmland_trample_posts_the_block_change_vibration() {
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 64, 0);
+        world.put(pos, s("farmland"));
+        world.add_player(PlayerFacts::standing(9, Vec3::new(0.5, 64.9375, 0.5)));
+        world.listen(pos, 16);
+        farmland_fall_on(&mut world, s("farmland"), pos, EntityRef::Player(9), 1.5);
+        assert_eq!(world.state(pos), s("dirt"));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].origin, block_center(pos));
+        assert_eq!(posts[0].context.affected_state, Some(s("dirt")));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(9)));
+    }
+
+    /// `FarmlandBlock.fallOn` asks `mayInteract` for a player: inside the spawn protection
+    /// (radius 16 around the spawn, an op exempt, no exemption for a mob) the farmland is
+    /// not trampled; `TurtleEggBlock.canDestroyEgg` has the same player rule.
+    #[test]
+    fn farmland_and_turtle_eggs_honour_spawn_protection() {
+        let protection = crate::interaction::rules::SpawnProtection {
+            spawn: p(0, 64, 0),
+            radius: 16,
+            any_ops: true,
+            is_op: false,
+            in_spawn_dimension: true,
+        };
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 64, 0);
+        world.put(pos, s("farmland"));
+        let mut protected = PlayerFacts::standing(9, Vec3::new(0.5, 64.9375, 0.5));
+        protected.spawn_protection = Some(protection);
+        world.add_player(protected);
+        farmland_fall_on(&mut world, s("farmland"), pos, EntityRef::Player(9), 1.5);
+        assert_eq!(world.state(pos), s("farmland"), "protected farmland stays");
+
+        // The same player as an op is not protected.
+        let mut world = MemoryWorld::new();
+        world.put(pos, s("farmland"));
+        let mut op = PlayerFacts::standing(9, Vec3::new(0.5, 64.9375, 0.5));
+        op.spawn_protection = Some(crate::interaction::rules::SpawnProtection {
+            is_op: true,
+            ..protection
+        });
+        world.add_player(op);
+        farmland_fall_on(&mut world, s("farmland"), pos, EntityRef::Player(9), 1.5);
+        assert_eq!(world.state(pos), s("dirt"));
+
+        // Turtle eggs: a protected player's fall leaves them; an unprotected one breaks one.
+        for (protected, left) in [(true, true), (false, false)] {
+            let mut world = MemoryWorld::new();
+            let egg = sw("turtle_egg", &[("eggs", "1")]);
+            world.put(pos, egg);
+            let mut player = PlayerFacts::standing(9, Vec3::new(0.5, 64.4375, 0.5));
+            player.spawn_protection = protected.then_some(protection);
+            world.add_player(player);
+            // Falling breaks one time in three: three falls with any draw can still miss, so
+            // a long sequence of falls pins both sides (the draw is the level random).
+            for _ in 0..200 {
+                if world.state(pos) != egg {
+                    break;
+                }
+                turtle_egg_fall_on(&mut world, egg, pos, EntityRef::Player(9));
+            }
+            assert_eq!(world.state(pos) != egg, !left);
+        }
     }
 
     /// D40: turtle eggs: a player falling breaks one egg one time in 3 (the draw decides),

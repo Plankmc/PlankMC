@@ -201,6 +201,9 @@ pub struct ContactBody {
     pub can_freeze: bool,
     /// `isSteppingCarefully` / `isSuppressingBounce`: sneaking.
     pub sneaking: bool,
+    /// The spawn protection as it applies to a player (`mayInteract`); `None` for a stored
+    /// entity or an unprotected player.
+    pub spawn_protection: Option<crate::interaction::rules::SpawnProtection>,
     /// Has the weaving effect (cobwebs hold less).
     pub weaving: bool,
     /// `isPushedByFluid` (players: not flying).
@@ -255,6 +258,7 @@ impl Default for ContactBody {
             fire_immune: false,
             can_freeze: true,
             sneaking: false,
+            spawn_protection: None,
             weaving: false,
             pushed_by_fluid: true,
             burning_time: 1.0,
@@ -364,6 +368,7 @@ impl ContactBody {
             living: true,
             can_freeze: !facts.spectator,
             sneaking: facts.sneaking,
+            spawn_protection: facts.spawn_protection,
             pushed_by_fluid: !facts.creative_flying,
             ..Self::default()
         }
