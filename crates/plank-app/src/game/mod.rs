@@ -1584,11 +1584,14 @@ impl ServerState {
         let connection = request.connection;
         let enforces_secure_chat = self.enforces_secure_chat();
 
-        let mut player = Player::new(request, entity_id, spawn, now, self.tick_count);
-        // `chat-spam-threshold-seconds`: vanilla builds the throttler at login.
-        player
-            .chat_spam_mut()
-            .set_threshold(self.settings.chat_spam_threshold_seconds.saturating_mul(20));
+        let mut player = Player::new(
+            request,
+            entity_id,
+            spawn,
+            now,
+            self.tick_count,
+            self.settings.chat_spam_threshold_seconds,
+        );
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);

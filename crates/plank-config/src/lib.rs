@@ -183,6 +183,11 @@ pub struct ServerProperties {
     pub broadcast_console_to_ops: bool,
     /// `broadcast-rcon-to-ops`: RCON command feedback is shown to online ops.
     pub broadcast_rcon_to_ops: bool,
+    /// `command-spam-threshold-seconds` (vanilla default 10): the command spam counter rises
+    /// by 20 per command and a non-operator at 20 × this is kicked.
+    pub command_spam_threshold_seconds: i32,
+    /// `chat-spam-threshold-seconds` (vanilla default 10): the same for chat messages.
+    pub chat_spam_threshold_seconds: i32,
     /// `enable-rcon`.
     pub enable_rcon: bool,
     /// `rcon.port`.
@@ -818,6 +823,41 @@ mod tests {
         let parsed = ServerProperties::from_properties(&props).unwrap();
         assert_eq!(parsed.allowed_connection_ids, "abc,def,,ghi");
         assert_eq!(parsed.status_contact_details, "admin@example.org");
+    }
+
+    #[test]
+    fn spam_thresholds_are_read_and_written_with_vanilla_defaults() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        let props =
+            parse("command-spam-threshold-seconds=30\nchat-spam-threshold-seconds=5\n").unwrap();
+        assert_eq!(props.command_spam_threshold_seconds, 30);
+        assert_eq!(props.chat_spam_threshold_seconds, 5);
+        // An unparsable number falls back to the default, as the official settings
+        // number reader does.
+        assert_eq!(
+            parse("chat-spam-threshold-seconds=soon\n")
+                .unwrap()
+                .chat_spam_threshold_seconds,
+            10
+        );
+
+        let defaults = ServerProperties::from_properties(&Properties::default()).unwrap();
+        assert_eq!(defaults.command_spam_threshold_seconds, 10);
+        assert_eq!(defaults.chat_spam_threshold_seconds, 10);
+
+        let dir = TempDir::new("spam");
+        let path = dir.0.join("server.properties");
+        ServerProperties::load_or_create(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.lines().any(|l| l == "chat-spam-threshold-seconds=10"),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l == "command-spam-threshold-seconds=10"),
+            "{text}"
+        );
     }
 
     #[test]
