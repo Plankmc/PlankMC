@@ -143,6 +143,40 @@ fn frame_survives_only_with_support() {
     assert!(!hanging::survives(&w, &s, ty, None));
 }
 
+/// 26.4 moved the world border check out of `HangingEntity.survives` into `canBePlaced`: a
+/// frame the border shrank over survives the 101-tick check but cannot be placed; 26.3 pops
+/// it.
+#[test]
+fn the_world_border_pops_hanging_entities_only_when_placing_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    use crate::world::WorldBorder;
+
+    let at = BlockPos::new(6, 64, 0);
+    let ty = crate::entity::types::type_id("minecraft:item_frame").unwrap();
+    // Facing south: it hangs on the north side, against z = -1.
+    let s = spec(StaticKind::ItemFrame, at, 3, 0, 0);
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut w = world();
+            stone(&mut w, 6, 64, -1);
+            let mut border = WorldBorder::new();
+            // x and z in -6..=6: the frame's box crosses x = 6.
+            border.set_size(12.0);
+            w.set_border(border);
+            assert_eq!(
+                hanging::survives(&w, &s, ty, None),
+                version == GameVersion::V26_4,
+                "survives in {version:?}"
+            );
+            assert!(
+                !hanging::can_be_placed(&w, &s, ty, None),
+                "cannot be placed in {version:?}"
+            );
+        });
+    }
+}
+
 #[test]
 fn two_frames_cannot_share_a_face() {
     let mut w = world();

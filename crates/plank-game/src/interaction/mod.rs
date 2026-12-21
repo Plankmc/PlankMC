@@ -15,6 +15,7 @@ pub mod item_use;
 pub mod lead;
 pub mod place;
 pub mod place_context;
+pub mod potion;
 pub mod rules;
 pub mod shoot;
 pub mod use_on;

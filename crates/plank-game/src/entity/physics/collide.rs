@@ -571,12 +571,13 @@ fn step_heights(aabb: &Aabb, colliders: &Colliders, step_height: f32, skip: f32)
 /// `Level.noCollision(entity, box)`: whether `aabb` intersects no block collision shape (and
 /// not the world border).
 pub fn no_collision(world: &dyn BlockWorld, aabb: &Aabb, context: &CollisionContext) -> bool {
-    let border = world.world_border();
-    if border_collides(&border, aabb, bottom_centre(aabb))
-        && Voxels::world_border(&border).intersects(aabb)
-    {
-        return false;
-    }
+    no_border_collision(world, aabb, bottom_centre(aabb))
+        && no_block_collision(world, aabb, context)
+}
+
+/// `Level.noBlockCollision(entity, box)`: whether `aabb` intersects no block collision shape
+/// (the world border is not a block collision).
+pub fn no_block_collision(world: &dyn BlockWorld, aabb: &Aabb, context: &CollisionContext) -> bool {
     let mut free = true;
     for_each_block_shape(world, context, aabb, |pos, _, shape| {
         if !free {
@@ -596,6 +597,13 @@ pub fn no_collision(world: &dyn BlockWorld, aabb: &Aabb, context: &CollisionCont
         free = !hit;
     });
     free
+}
+
+/// `Level.noBorderCollision(entity, box)` (26.4): whether the world border's shape misses
+/// `aabb` for an entity at `position`.
+pub fn no_border_collision(world: &dyn BlockWorld, aabb: &Aabb, position: Vec3) -> bool {
+    let border = world.world_border();
+    !(border_collides(&border, aabb, position) && Voxels::world_border(&border).intersects(aabb))
 }
 
 /// `CollisionGetter.findFreePosition` (Moonrise's form): the point of `allowed` (the allowed

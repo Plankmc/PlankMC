@@ -12,7 +12,8 @@
 //!   tracker pass after each start, stop and living tick ([`ServerState::sync_use_flags`]);
 //! - after each living tick ([`ServerState::after_item_use`]): a remainder beyond the hand goes
 //!   into the inventory (or is thrown); chorus fruit teleports (`player_position`, entity
-//!   event 46, the teleport sound at the destination, level event 2017 at the origin) and the
+//!   event 46, the teleport sound at the destination, level event 2017 at the origin with the
+//!   packed direction when its effect asks for directional particles) and the
 //!   `cooldown <group> <ticks>` follows, all in the tick of the completion;
 //! - the cake slices a block use ate are fed to the player ([`ServerState::feed_cake_slices`]):
 //!   Paper's immediate `set_health`, the tick's follows.
@@ -38,7 +39,7 @@ use plank_protocol::packets::play::entity::{EquipmentEntry, SetEquipment};
 use plank_protocol::packets::play::{Cooldown, EntityDataItem, EntityDataValue, SetHealth};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{BlockPos, GameMode, Identifier};
+use plank_types::{BlockPos, GameMode, Identifier, Vec3};
 
 use super::super::ServerState;
 use super::Player;
@@ -301,7 +302,11 @@ impl ServerState {
         for work in std::mem::take(&mut player.living.use_state.after_use) {
             match work {
                 AfterUse::Give(stack) => self.give_remainder(connection, stack),
-                AfterUse::Teleport { diameter } => self.teleport_randomly(connection, diameter),
+                AfterUse::Teleport {
+                    diameter,
+                    directional_particles,
+                    silent,
+                } => self.teleport_randomly(connection, diameter, directional_particles, silent),
                 // It runs since the completion, before this tick's countdown.
                 AfterUse::Cooldown { group, ticks } => {
                     self.send_cooldown(connection, &group, ticks);
@@ -348,9 +353,16 @@ impl ServerState {
     }
 
     /// `TeleportRandomlyConsumeEffect.apply` for a player: the search, then `player_position`,
-    /// entity event 46 to the trackers and the player, the teleport sound at the destination,
-    /// level event 2017 at the origin; the fall distance is reset.
-    fn teleport_randomly(&mut self, connection: ConnectionId, diameter: f32) {
+    /// entity event 46 to the trackers and the player, the teleport sound at the destination
+    /// (unless a silent 26.4 user), level event 2017 at the origin with the packed direction
+    /// (only when `directional_particles`); the fall distance is reset.
+    fn teleport_randomly(
+        &mut self,
+        connection: ConnectionId,
+        diameter: f32,
+        directional_particles: bool,
+        silent: bool,
+    ) {
         let Some(origin) = self.players.get(&connection).map(Player::pos) else {
             return;
         };
@@ -375,7 +387,7 @@ impl ServerState {
             self.tracking
                 .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
         }
-        if let Some(sound) = consume::named_sound(consume::CHORUS_TELEPORT_SOUND) {
+        if !silent && let Some(sound) = consume::named_sound(consume::CHORUS_TELEPORT_SOUND) {
             crate::game::inventory::play_sound_now(
                 self,
                 sound,
@@ -386,18 +398,20 @@ impl ServerState {
             );
         }
         // At once: the cooldown's packet follows it.
-        let mark = self.outbox_len();
-        self.block_changes
-            .context
-            .events
-            .push(WorldEvent::LevelEvent {
-                event: CHORUS_ORIGIN_EVENT,
-                pos: BlockPos::new(floor(origin.x), floor(origin.y), floor(origin.z)),
-                data: 0,
-                global: false,
-                except: None,
-            });
-        self.drain_phase_outbox(mark);
+        if let Some((origin, data)) = teleport_origin_event(origin, target, directional_particles) {
+            let mark = self.outbox_len();
+            self.block_changes
+                .context
+                .events
+                .push(WorldEvent::LevelEvent {
+                    event: CHORUS_ORIGIN_EVENT,
+                    pos: origin,
+                    data,
+                    global: false,
+                    except: None,
+                });
+            self.drain_phase_outbox(mark);
+        }
     }
 
     /// The cake eater of a block use by `connection` (lent in the level's context).
@@ -449,6 +463,31 @@ pub(in crate::game) fn send_health_now(player: &mut Player) {
 )]
 fn floor(value: f64) -> i32 {
     value.floor() as i32
+}
+
+/// The origin level event of a teleport: `None` when the effect does not ask for directional
+/// particles, else the origin block and the packed direction to the target block.
+fn teleport_origin_event(
+    origin: Vec3,
+    target: Vec3,
+    directional_particles: bool,
+) -> Option<(BlockPos, i32)> {
+    if !directional_particles {
+        return None;
+    }
+    let origin = BlockPos::new(floor(origin.x), floor(origin.y), floor(origin.z));
+    let target = BlockPos::new(floor(target.x), floor(target.y), floor(target.z));
+    Some((origin, pack_difference_in_position(origin, target)))
+}
+
+/// `BlockUtil.clampedPackDifferenceInPosition(origin, target, 127, 127, 127)`: each
+/// coordinate difference clamped to ±127, offset by its radius and packed into one byte
+/// (`(x & 0xFF) << 16 | (y & 0xFF) << 8 | z & 0xFF`).
+fn pack_difference_in_position(origin: BlockPos, target: BlockPos) -> i32 {
+    let x = (target.x - origin.x).clamp(-127, 127);
+    let y = (target.y - origin.y).clamp(-127, 127);
+    let z = (target.z - origin.z).clamp(-127, 127);
+    ((x + 127) & 0xFF) << 16 | ((y + 127) & 0xFF) << 8 | ((z + 127) & 0xFF)
 }
 
 fn encode<P: Packet + Encode>(packet: &P) -> Option<bytes::Bytes> {

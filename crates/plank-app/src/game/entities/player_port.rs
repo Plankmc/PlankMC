@@ -829,7 +829,11 @@ impl GamePlayers<'_> {
                     source,
                     volume,
                     pitch,
-                } => send_sound(self.players, None, &sound(id, source, at, volume, pitch)),
+                    exclude_self,
+                } => {
+                    let except = exclude_self.then_some(entity_id);
+                    send_sound(self.players, except, &sound(id, source, at, volume, pitch));
+                }
                 LivingEvent::OthersSound {
                     sound: id,
                     source,

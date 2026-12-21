@@ -36,7 +36,9 @@
 //!
 //! * where water evaporates (`gameplay/water_evaporates`), water vanishes with the
 //!   `block.fire.extinguish` sound (volume 0.5, pitch `2.6 + (r − r) × 0.8` of the level
-//!   random); the smoke particles are not sent (the outbox has no particle event);
+//!   random); the smoke particles are not sent (the outbox has no particle event). 26.4
+//!   only does this inside the level's valid bounds (`isInValidBounds`): outside, nothing
+//!   happens and the bucket keeps its water (26.3 has no such check);
 //! * a container takes water through `placeLiquid` (waterlogging, campfires and candles put
 //!   out), even when it was waterlogged already;
 //! * anything else replaceable and not a liquid is destroyed with its drops first, then the
@@ -398,6 +400,12 @@ fn pour(
     }
     let except = user.map(|u| u.entity_id);
     if is_water_type(content) && world.context_ref().environment.water_evaporates {
+        // 26.4: only inside the level's valid bounds; outside, the bucket keeps its water.
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            && !world.in_bounds(pos)
+        {
+            return false;
+        }
         let random = &mut world.context().random;
         let (a, b) = (random.next_float(), random.next_float());
         let pitch = 2.6 + (a - b) * 0.8;
@@ -1194,6 +1202,32 @@ mod tests {
         let mut stack = item("lava_bucket", 1);
         assert_eq!(click(&mut world, &who, &mut stack), (SUCCESS, None));
         assert_eq!(world.state(p(0, 0, 0)), s("lava"));
+    }
+
+    /// R2-B3: 26.4 only evaporates inside the level's valid bounds; outside, nothing happens
+    /// and the bucket keeps its water (26.3 empties it anywhere).
+    #[test]
+    fn evaporating_water_outside_the_world_bounds_is_kept_only_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let mut world = floor();
+                world.context().environment.water_evaporates = true;
+                let outside = p(0, world.min_y() - 1, 0);
+                let stack = item("water_bucket", 1);
+                let poured = empty_contents(&mut world, Some(&survival()), &stack, outside, None);
+                let sounds = heard(&mut world);
+                if version == GameVersion::V26_4 {
+                    assert!(!poured);
+                    assert!(sounds.is_empty());
+                } else {
+                    assert!(poured);
+                    assert_eq!(sounds.len(), 1);
+                    assert_eq!(sounds[0].name, "minecraft:block.fire.extinguish");
+                }
+            });
+        }
     }
 
     #[test]
