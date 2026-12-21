@@ -1214,8 +1214,8 @@ fn play_sound_at(world: &mut dyn BlockWorld, sound: &str, pos: Vec3) {
 // =============================================================================================
 
 /// `LeadItem.bindPlayerMobs`: attaches every leashable within 32 blocks held by the player to
-/// the knot at `pos` (created when missing). Returns whether one attached (the caller plays the
-/// placement sound and the game event).
+/// the knot at `pos` (created when missing); when one attached it plays the placement sound
+/// and posts `block_attach` at the fence centre. Returns whether one attached.
 pub fn bind_player_mobs(world: &mut dyn BlockWorld, player_uuid: u128, pos: BlockPos) -> bool {
     let centre = Vec3::new(
         f64::from(pos.x) + 0.5,
@@ -1251,6 +1251,19 @@ pub fn bind_player_mobs(world: &mut dyn BlockWorld, player_uuid: u128, pos: Bloc
     }
     if any {
         play_sound_at(world, "minecraft:item.lead.tied", centre);
+        // `bindPlayerMobs` after the placement sound: `block_attach` at the fence centre
+        // with the player as the source.
+        let context = match player_ref {
+            Some(player) => {
+                crate::world::game_event::GameEventContext::of(EntityRef::Player(player.entity_id))
+            }
+            None => crate::world::game_event::GameEventContext::default(),
+        };
+        world.post_game_event(
+            crate::world::game_event::GameEvent::BLOCK_ATTACH,
+            centre,
+            &context,
+        );
     } else if existing.is_none() {
         remove_entity(world, knot, RemovalReason::Discarded);
     }
@@ -1420,10 +1433,14 @@ pub fn interact_knot(
         return false;
     };
     let player_ref = player_ref_of(world.as_dyn(), player);
+    // Read before the transfers: releasing the knot's last mob discards the knot record,
+    // but the post and the sound still happen at where it stood (vanilla keeps the
+    // entity object).
+    let knot_position = position(world.as_dyn(), knot);
     let mut attached = false;
     for mob in leashables_in_area(
         world.as_dyn(),
-        position(world.as_dyn(), knot).unwrap_or(Vec3::ZERO),
+        knot_position.unwrap_or(Vec3::ZERO),
         Holder::Entity(player_uuid),
     ) {
         let Some(view) = stored_view(world.as_dyn(), knot) else {
@@ -1462,8 +1479,15 @@ pub fn interact_knot(
         }
     }
     if (attached || dropped)
-        && let Some(pos) = position(world.as_dyn(), knot)
+        && let Some(pos) = knot_position
     {
+        // `LeashFenceKnotEntity.interact`: `block_attach` at the knot with the player as
+        // the source (attach and release alike), then the tied sound.
+        world.post_game_event(
+            crate::world::game_event::GameEvent::BLOCK_ATTACH,
+            pos,
+            &crate::world::game_event::GameEventContext::of(player),
+        );
         play_sound_at(world, "minecraft:item.lead.tied", pos);
     }
     attached || dropped
@@ -1717,6 +1741,62 @@ mod tests {
         ));
         assert!(find_knot(&world, BlockPos::new(2, 64, 2)).is_none());
         assert_eq!(dropped_leads(&world), 1);
+    }
+
+    /// Tying a led mob to a fence posts `block_attach` at the fence centre with the
+    /// player (`LeadItem.bindPlayerMobs`); using the knot posts it again at the knot,
+    /// both when the mob moves to the player and when it moves back to the knot
+    /// (`LeashFenceKnotEntity.interact` posts the same event for both directions).
+    #[test]
+    fn fence_lead_attach_posts_block_attach() {
+        use crate::world::PlayerFacts;
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = flat();
+        let pos = BlockPos::new(2, 64, 2);
+        world.put(pos, fence());
+        world.listen(pos, 16);
+        world.add_player(PlayerFacts::standing(42, Vec3::new(2.5, 64.0, 1.5)));
+        let mob = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, mob);
+        store_leash(&mut world, mob, Some(LeashData::new(Holder::Entity(42))));
+
+        assert!(bind_player_mobs(&mut world, 42, pos));
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_ATTACH]
+        );
+        assert_eq!(posts[0].origin, block_center(pos));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(42)));
+
+        let knot = find_knot(&world, pos).expect("a knot");
+        let knot_pos = position(&world, knot).unwrap();
+        // Release at the knot: the mob returns to the player; the same event posts.
+        assert!(interact_knot(
+            &mut world,
+            knot,
+            EntityRef::Player(42),
+            false,
+            true
+        ));
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_ATTACH]
+        );
+        assert_eq!(posts[0].origin, knot_pos);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(42)));
+
+        // The knot discarded itself when its last mob left; tying the mob to the fence
+        // again (a fresh knot) posts at the fence centre once more.
+        assert!(bind_player_mobs(&mut world, 42, pos));
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_ATTACH]
+        );
+        assert_eq!(posts[0].origin, block_center(pos));
     }
 
     #[test]
