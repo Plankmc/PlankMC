@@ -2738,6 +2738,15 @@ async fn commands_1_script(server: &Server) -> Report {
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
+        label: "Alpha: interact 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
+        paper: Expect::Has("player_position 8.5 -60.4125 8.5"),
+        plank: Expect::Has("player_position 8.5 -60.4125 9.80"),
+        why: "both dismount and board again at once (Paper clears a player's \
+              boarding cooldown on dismount) and the packets agree except the \
+              seat spot: the boat stands about a block further on in Plank at \
+              this moment (the boat-seat difference noted at the team rows)",
+    },
+    Known {
         label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
         paper: Expect::Has("set_passengers other []"),
         plank: Expect::Has("set_passengers other []"),
@@ -2795,6 +2804,15 @@ const KNOWN_1: &[Known] = &[
         paper: Expect::Has("commands.spectate.success.stopped"),
         plank: Expect::Has("commands.spectate.success.stopped"),
         why: "stopping also teleports the spectator to its own (the cow's) spot first",
+    },
+    Known {
+        label: "Alpha: /spectate @Alpha #3",
+        paper: Expect::Has("waypoint Track"),
+        plank: Expect::Has("commands.spectate.not_spectator"),
+        why: "Paper relays the waypoint track in this row while Plank's relay \
+              lands in a later row (the player-tick-order change, not in this \
+              batch, alters the mount packet and waypoint relay timing); the \
+              spectate refusal itself agrees",
     },
     Known {
         label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Bravo",
