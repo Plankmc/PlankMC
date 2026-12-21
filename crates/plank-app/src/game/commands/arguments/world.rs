@@ -269,7 +269,7 @@ impl CommandWorld for TestWorld {
             return Some(formatted.clone());
         }
         let objective = self.scoreboard.objective(objective)?;
-        let score = self.scoreboard.score(objective, holder)?;
+        let score = self.scoreboard.score(&objective.name, holder)?;
         Some(crate::game::scoreboard::format_score_value(
             score.value,
             score.number_format.as_ref(),

@@ -273,8 +273,6 @@ impl LaunchConfig {
                 props.entity_broadcast_range_percentage,
             )
             .unwrap_or(100),
-            command_spam_threshold_seconds: props.command_spam_threshold_seconds,
-            chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
             bug_report_link: validated_bug_link(&props.bug_report_link),
             resource_pack: server_resource_pack(props),
             portal_search_radius: radius(plank.portals.portal_search_radius),
