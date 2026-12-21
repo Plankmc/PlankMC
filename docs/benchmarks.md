@@ -5644,3 +5644,57 @@ CPU and wall stay within their bands: join wall at 50 bots 1.000 (26.4, band 3.3
 512 KiB, about 25 MiB or 8.5 %) is smaller than that band - so it is reported as
 inconclusive, not as a win. Kept: no CPU or wall regression beyond a band, and the RSS saving
 is proven in the 26.3 cell.
+## 2026-12-20 - Density volume scratch buffers: rejected after confirmation
+
+Three steps on the density interpolation and noise sampling core, measured on base
+`714231981` and then confirmed on the merged head `8ba1edd5d`. Step 1: the volume
+combinators, slices, splines, interpolation corners and cache cells took a fresh
+buffer per call; a per-context pool preferring an already correctly sized buffer
+(and cache cells reusing their stored buffer) was to replace the allocations, with
+the same per-element operations in the same order. Step 2 (loop restructure: slice
+iteration, stride-based corner reads, slice scatters) regressed every cell by
+1.4-1.9 % on top of step 1 in the first measurement, beyond every band and in the
+same direction in every block, and was dropped. Step 3 (a vectorisable perlin loop
+split into constant-gradient runs) was neutral on top of step 2 and was dropped
+with it. Exactness was pinned before and after by reference-loop oracles and
+captured full-volume bit hashes for every noise setting in both versions (the
+pinning tests stay, and pass in release builds too); no golden was regenerated.
+A first version of step 1 also regressed (any pooled buffer resized per take, plus
+a stack buffer for the per-Y noise inputs: about +1-2 % in bulk and view) and was
+revised before the confirmation measurement below.
+
+First measurement (base `714231981`): seed 1234567, server pinned to 4 CPUs, three
+blocks per cell with rotated arm order, on a 6-vCPU cloud VM. Primary metric:
+server user+sys CPU per unique chunk. The revised step 1 measured S1/BASE
+0.994 [0.994-0.999] in bulk r32 w1 (band 0.5 %), 0.989 [0.987-0.995] in bulk r32
+w4 (band 1.0 %), 0.996 [0.994-1.002] in view (band 0.4 %) and 1.000 [0.991-1.013]
+in the nether cell (band 0.9 %): a marginal win in the two bulk cells only, just
+beyond their bands, no regression beyond band elsewhere, RSS at most +0.3 %.
+
+Confirmation (merged head `8ba1edd5d`, same protocol, arms BASE / BASE2 / S in
+26.4 and BASE263 / BASE2632 / S263 in 26.3): CPU ms/chunk, paired ratios
+(median [min-max] over blocks):
+
+| cell | BASE | BASE2/BASE (noise) | S/BASE |
+|---|---:|---:|---:|
+| bulk r32 w1 (26.4) | 13.98 | 1.001 [1.000-1.001], band 0.1 % | 1.003 [1.000-1.014] |
+| bulk r32 w4 (26.4) | 19.57 | 1.001 [1.000-1.004], band 0.4 % | 1.000 [0.999-1.004] |
+| bulk r32 w1 (26.3) | 14.19 | 0.997 [0.997-1.000], band 0.3 % | 0.997 [0.995-1.002] |
+
+The keep rule for the confirmation (beyond the band in both 26.4 cells, and 26.3
+not worse than its band) is not met: bulk w1 is a small regression and bulk w4 is
+neutral, so the scratch pool was dropped (reverted; the pinning tests stay).
+Peak RSS in the confirmation: bulk w1 BASE 400 MiB, S 401 (1.003, band 0.2 %);
+bulk w4 BASE 531, S 544 (1.024 [0.998-1.025], band 2.1 %); 26.3 BASE 373, S 374
+(1.002, band 0.5 %). Region files: 40.4 MiB in every 26.4 arm and 36.3 MiB in
+26.3.
+
+Payload identity: the sha256 of every chunk's decompressed region payload, by
+position (region tree only), is identical across all arms and blocks in the
+deterministic bulk w1 cells of both measurement rounds (combined hashes
+2d6d7d8a... in 26.4 and 39ec404b... in 26.3, 4,225 chunks in every run); in the
+first measurement the nether cell was likewise identical across arms
+(20a78829..., 1,089 chunks). In bulk w4 the payloads already differ between
+duplicate-base runs of the identical binary, so whole-chunk identity is not
+measurable there; chunk counts are identical (4,225 FULL; view, measured in the
+first round only, 3,725 received and 4,489 FULL).

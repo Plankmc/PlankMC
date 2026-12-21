@@ -2972,3 +2972,740 @@ mod end_islands_volume_tests {
         }
     }
 }
+
+/// Oracles for the volume loops: transcriptions of the original loop shapes, kept so a
+/// loop restructure or a buffer-reuse change is caught bit for bit. The operand volumes
+/// are evaluated with the production code; what is pinned here is how the loops under
+/// test combine, broadcast and interpolate them.
+#[cfg(test)]
+mod volume_reference_tests {
+    use std::sync::Arc;
+
+    use super::{
+        DensityVolume, Sampler, SamplerContext, interpolate_blocks, interpolate_volume, lerp,
+    };
+    use crate::density::{Axis, DensityContext};
+    use crate::noise::{Noise, NormalNoise};
+    use crate::random::Random;
+
+    type Ref = Arc<Sampler>;
+
+    /// `(size, min, step, cell_xz, cell_y)` for the interpolation shapes.
+    type Shape = ([i32; 3], [i32; 3], [i32; 3], i32, i32);
+
+    type Expected = Box<dyn Fn(&DensityVolume) -> Vec<f32>>;
+
+    /// The per-position lerp choice of the volume loops, transcribed: the first value
+    /// at alpha 0, the second at alpha 1, otherwise the plain lerp.
+    #[allow(clippy::float_cmp, reason = "vanilla compares the blend alpha exactly")]
+    fn reference_lerp_choice(alpha: f32, first: f32, second: f32) -> f32 {
+        if alpha == 0.0 {
+            first
+        } else if alpha == 1.0 {
+            second
+        } else {
+            first + alpha * (second - first)
+        }
+    }
+
+    fn noise_sampler(seed: i64) -> Ref {
+        let parity = NormalNoise::create_parity(-2, &[1.0, 1.0, 1.0]);
+        let mut random = Random::xoroshiro(seed);
+        Arc::new(Sampler::Noise {
+            noise: Arc::new(parity.create(&mut random)),
+            xz_scale: 0.013,
+            y_scale: 0.007,
+        })
+    }
+
+    fn gradient_y() -> Ref {
+        Arc::new(Sampler::Gradient {
+            axis: Axis::Y,
+            from: -64,
+            min: -64,
+            max: 320,
+            from_value: -0.35,
+            factor: 0.013,
+        })
+    }
+
+    fn gradient_x() -> Ref {
+        Arc::new(Sampler::Gradient {
+            axis: Axis::X,
+            from: -32,
+            min: -32,
+            max: 64,
+            from_value: 0.2,
+            factor: -0.007,
+        })
+    }
+
+    fn volume_of(sampler: &Sampler, volume: &DensityVolume) -> Vec<f32> {
+        let cx = SamplerContext::uncached(DensityContext::EMPTY);
+        let mut buffer = vec![f32::NAN; volume.size()];
+        sampler.volume(&cx, &mut buffer, volume);
+        buffer
+    }
+
+    fn assert_bits(got: &[f32], expected: &[f32], what: &str) {
+        assert_eq!(got.len(), expected.len(), "{what}: length");
+        for (i, (got, expected)) in got.iter().zip(expected).enumerate() {
+            assert_eq!(got.to_bits(), expected.to_bits(), "{what}: sample {i}");
+        }
+    }
+
+    /// The original `interpolate_blocks` loop: corner volume, then per cell a Z lerp, an
+    /// X lerp and a Y walk that adds the step repeatedly.
+    #[allow(clippy::too_many_arguments)]
+    fn reference_interpolate_blocks(
+        cx: &SamplerContext<'_>,
+        input: &Sampler,
+        cell_xz: i32,
+        cell_y: i32,
+        inv_xz: f32,
+        inv_y: f32,
+        out: &mut [f32],
+        volume: &DensityVolume,
+    ) {
+        let min_cell_x = volume.min_x.div_euclid(cell_xz);
+        let min_cell_y = volume.min_y.div_euclid(cell_y);
+        let min_cell_z = volume.min_z.div_euclid(cell_xz);
+        let count_x = volume.max_x().div_euclid(cell_xz) - min_cell_x + 1;
+        let count_y = volume.max_y().div_euclid(cell_y) - min_cell_y + 1;
+        let count_z = volume.max_z().div_euclid(cell_xz) - min_cell_z + 1;
+        let extra = |max: i32, cell: i32, count: i32| {
+            if max.rem_euclid(cell) == 0 {
+                count
+            } else {
+                count + 1
+            }
+        };
+        let cells = DensityVolume::with_steps(
+            [
+                extra(volume.max_x(), cell_xz, count_x),
+                extra(volume.max_y(), cell_y, count_y),
+                extra(volume.max_z(), cell_xz, count_z),
+            ],
+            [
+                min_cell_x * cell_xz,
+                min_cell_y * cell_y,
+                min_cell_z * cell_xz,
+            ],
+            [cell_xz, cell_y, cell_xz],
+        );
+        let mut corners = vec![0.0; cells.size()];
+        input.volume(cx, &mut corners, &cells);
+        let corner = |x: i32, y: i32, z: i32| corners[cells.index(x, y, z)];
+        for cell_z in 0..count_z {
+            let next_z = (cell_z + 1).min(cells.size_z - 1);
+            for cell_x in 0..count_x {
+                let next_x = (cell_x + 1).min(cells.size_x - 1);
+                let mut v000 = corner(cell_x, 0, cell_z);
+                let mut v100 = corner(next_x, 0, cell_z);
+                let mut v001 = corner(cell_x, 0, next_z);
+                let mut v101 = corner(next_x, 0, next_z);
+                for row in 0..count_y {
+                    let next_y = (row + 1).min(cells.size_y - 1);
+                    let v010 = corner(cell_x, next_y, cell_z);
+                    let v110 = corner(next_x, next_y, cell_z);
+                    let v011 = corner(cell_x, next_y, next_z);
+                    let v111 = corner(next_x, next_y, next_z);
+                    let output_x = cells.block_x(cell_x) - volume.min_x;
+                    let output_y = cells.block_y(row) - volume.min_y;
+                    let output_z = cells.block_z(cell_z) - volume.min_z;
+                    let x0 = (-output_x).max(0);
+                    let y0 = (-output_y).max(0);
+                    let z0 = (-output_z).max(0);
+                    let x1 = cell_xz.min(volume.size_x - output_x) - 1;
+                    let y1 = cell_y.min(volume.size_y - output_y) - 1;
+                    let z1 = cell_xz.min(volume.size_z - output_z) - 1;
+                    #[allow(clippy::cast_precision_loss, reason = "small in-cell offsets")]
+                    for z in z0..=z1 {
+                        let alpha_z = z as f32 * inv_xz;
+                        let v00 = lerp(alpha_z, v000, v001);
+                        let v01 = lerp(alpha_z, v010, v011);
+                        let v10 = lerp(alpha_z, v100, v101);
+                        let v11 = lerp(alpha_z, v110, v111);
+                        for x in x0..=x1 {
+                            let alpha_x = x as f32 * inv_xz;
+                            let v0 = lerp(alpha_x, v00, v10);
+                            let v1 = lerp(alpha_x, v01, v11);
+                            let step = (v1 - v0) * inv_y;
+                            let mut value = v0 + step * y0 as f32;
+                            let first = volume.index(output_x + x, output_y + y0, output_z + z);
+                            #[allow(clippy::cast_sign_loss, reason = "y1 >= y0 - 1")]
+                            for slot in &mut out[first..first + (y1 - y0 + 1) as usize] {
+                                *slot = value;
+                                value += step;
+                            }
+                        }
+                    }
+                    v000 = v010;
+                    v100 = v110;
+                    v001 = v011;
+                    v101 = v111;
+                }
+            }
+        }
+    }
+
+    /// The original `interpolate_volume` branch structure on top of the reference loop.
+    #[allow(clippy::too_many_arguments)]
+    fn reference_interpolate_volume(
+        cx: &SamplerContext<'_>,
+        input: &Sampler,
+        cell_xz: i32,
+        cell_y: i32,
+        inv_xz: f32,
+        inv_y: f32,
+        out: &mut [f32],
+        volume: &DensityVolume,
+    ) {
+        let aligned = (volume.step_x == cell_xz || volume.size_x == 1)
+            && (volume.step_y == cell_y || volume.size_y == 1)
+            && (volume.step_z == cell_xz || volume.size_z == 1)
+            && volume.min_x.rem_euclid(cell_xz) == 0
+            && volume.min_y.rem_euclid(cell_y) == 0
+            && volume.min_z.rem_euclid(cell_xz) == 0;
+        if aligned {
+            input.volume(cx, out, volume);
+        } else if volume.step_x == 1 && volume.step_y == 1 && volume.step_z == 1 {
+            reference_interpolate_blocks(cx, input, cell_xz, cell_y, inv_xz, inv_y, out, volume);
+        } else {
+            let blocks = DensityVolume::new(
+                [
+                    volume.size_x * volume.step_x,
+                    volume.size_y * volume.step_y,
+                    volume.size_z * volume.step_z,
+                ],
+                [volume.min_x, volume.min_y, volume.min_z],
+            );
+            let mut buffer = vec![0.0; blocks.size()];
+            reference_interpolate_blocks(
+                cx,
+                input,
+                cell_xz,
+                cell_y,
+                inv_xz,
+                inv_y,
+                &mut buffer,
+                &blocks,
+            );
+            for z in 0..volume.size_z {
+                for x in 0..volume.size_x {
+                    for y in 0..volume.size_y {
+                        out[volume.index(x, y, z)] = buffer
+                            [blocks.index(x * volume.step_x, y * volume.step_y, z * volume.step_z)];
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of interpolation shapes")]
+    fn interpolated_volumes_match_the_reference_loops() {
+        let cached_noise = Arc::new(Sampler::Cache {
+            id: 0,
+            input: noise_sampler(99),
+            flat_y: false,
+        });
+        let inputs: Vec<Ref> = vec![
+            Arc::new(Sampler::Add(noise_sampler(1234), gradient_y())),
+            Arc::new(Sampler::ConstMul(
+                Arc::new(Sampler::Clamp(
+                    Arc::new(Sampler::Add(cached_noise.clone(), gradient_x())),
+                    -1.0,
+                    1.0,
+                )),
+                2.5,
+            )),
+            Arc::new(Sampler::Mul(
+                Arc::new(Sampler::Square(noise_sampler(-7))),
+                gradient_x(),
+            )),
+        ];
+        // (size, min, step, cell_xz, cell_y)
+        let shapes: [Shape; 8] = [
+            ([16, 48, 16], [3, -64, -5], [1, 1, 1], 4, 8),
+            ([5, 9, 5], [-1, -65, 0], [1, 1, 1], 4, 8),
+            ([1, 1, 1], [7, 3, -9], [1, 1, 1], 4, 8),
+            ([17, 33, 13], [-32, -64, -32], [1, 1, 1], 4, 8),
+            ([9, 9, 9], [2, 2, 2], [1, 1, 1], 16, 16),
+            ([8, 16, 8], [-8, -16, -8], [1, 1, 1], 1, 1),
+            ([3, 5, 3], [0, 0, 0], [1, 1, 1], 2, 3),
+            ([3, 4, 3], [1, -60, 1], [2, 3, 2], 4, 8),
+        ];
+        let cached_cx = SamplerContext::cached(DensityContext::EMPTY);
+        for (input_index, input) in inputs.iter().enumerate() {
+            for (shape_index, &(size, min, step, cell_xz, cell_y)) in shapes.iter().enumerate() {
+                let volume = DensityVolume::with_steps(size, min, step);
+                #[allow(clippy::cast_precision_loss, reason = "small positive cell sizes")]
+                let (inv_xz, inv_y) = (1.0 / cell_xz as f32, 1.0 / cell_y as f32);
+                let what = format!("input {input_index} shape {shape_index}");
+                // Direct blocks path on the unit-step shapes.
+                if step == [1, 1, 1] {
+                    let cx = SamplerContext::uncached(DensityContext::EMPTY);
+                    let mut got = vec![f32::NAN; volume.size()];
+                    interpolate_blocks(
+                        &cx, input, cell_xz, cell_y, inv_xz, inv_y, &mut got, &volume,
+                    );
+                    let mut expected = vec![f32::NAN; volume.size()];
+                    reference_interpolate_blocks(
+                        &cx,
+                        input,
+                        cell_xz,
+                        cell_y,
+                        inv_xz,
+                        inv_y,
+                        &mut expected,
+                        &volume,
+                    );
+                    assert_bits(&got, &expected, &format!("{what} blocks"));
+                }
+                // The volume dispatcher, through a cached context shared across shapes
+                // (the second input carries a cache node).
+                let mut got = vec![f32::NAN; volume.size()];
+                interpolate_volume(
+                    &cached_cx, input, cell_xz, cell_y, inv_xz, inv_y, &mut got, &volume,
+                );
+                let cx = SamplerContext::uncached(DensityContext::EMPTY);
+                let mut expected = vec![f32::NAN; volume.size()];
+                reference_interpolate_volume(
+                    &cx,
+                    input,
+                    cell_xz,
+                    cell_y,
+                    inv_xz,
+                    inv_y,
+                    &mut expected,
+                    &volume,
+                );
+                assert_bits(&got, &expected, &format!("{what} volume"));
+                // An aligned stepped shape takes the direct input volume.
+                if shape_index == 7 {
+                    let aligned = DensityVolume::with_steps([3, 5, 3], [0, -64, 0], [4, 8, 4]);
+                    let mut got = vec![f32::NAN; aligned.size()];
+                    interpolate_volume(
+                        &cached_cx, input, cell_xz, cell_y, inv_xz, inv_y, &mut got, &aligned,
+                    );
+                    assert_bits(
+                        &got,
+                        &volume_of(input, &aligned),
+                        &format!("{what} aligned"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of volume combinator cases"
+    )]
+    fn volume_combinators_match_their_elementwise_reference() {
+        let left = noise_sampler(4321);
+        let right = gradient_x();
+        let float_right = Arc::new(Sampler::ConstMul(
+            Arc::new(Sampler::Add(left.clone(), gradient_y())),
+            -1.75,
+        ));
+        let unary = |input: Ref, operation: fn(f32) -> f32| -> Expected {
+            Box::new(move |volume| {
+                volume_of(&input, volume)
+                    .into_iter()
+                    .map(operation)
+                    .collect()
+            })
+        };
+        let binary = |l: Ref, r: Ref, operation: fn(f32, f32) -> f32| -> Expected {
+            Box::new(move |volume| {
+                let left_buffer = volume_of(&l, volume);
+                let right_buffer = volume_of(&r, volume);
+                left_buffer
+                    .into_iter()
+                    .zip(right_buffer)
+                    .map(|(a, b)| operation(a, b))
+                    .collect()
+            })
+        };
+        let cases: Vec<(&str, Ref, Expected)> = vec![
+            (
+                "abs",
+                Arc::new(Sampler::Abs(left.clone())),
+                unary(left.clone(), f32::abs),
+            ),
+            (
+                "square",
+                Arc::new(Sampler::Square(left.clone())),
+                unary(left.clone(), |v| v * v),
+            ),
+            (
+                "cube",
+                Arc::new(Sampler::Cube(left.clone())),
+                unary(left.clone(), |v| v * v * v),
+            ),
+            (
+                "negate",
+                Arc::new(Sampler::Negate(left.clone())),
+                unary(left.clone(), |v| -v),
+            ),
+            (
+                "squeeze",
+                Arc::new(Sampler::Squeeze(left.clone())),
+                unary(left.clone(), super::squeeze),
+            ),
+            (
+                "leaky",
+                Arc::new(Sampler::LeakyRelu(left.clone(), 0.25)),
+                unary(left.clone(), |v| super::leaky_relu(0.25, v)),
+            ),
+            (
+                "clamp",
+                Arc::new(Sampler::Clamp(left.clone(), -0.8, 0.9)),
+                unary(left.clone(), |v| super::clamp(v, -0.8, 0.9)),
+            ),
+            (
+                "const-add",
+                Arc::new(Sampler::ConstAdd(left.clone(), 1.25)),
+                unary(left.clone(), |v| v + 1.25),
+            ),
+            (
+                "const-sub",
+                Arc::new(Sampler::ConstSub(2.0, left.clone())),
+                unary(left.clone(), |v| 2.0 - v),
+            ),
+            (
+                "const-mul",
+                Arc::new(Sampler::ConstMul(left.clone(), -3.0)),
+                unary(left.clone(), |v| v * -3.0),
+            ),
+            (
+                "const-div",
+                Arc::new(Sampler::ConstDiv(5.0, left.clone())),
+                unary(left.clone(), |v| 5.0 / v),
+            ),
+            (
+                "const-min",
+                Arc::new(Sampler::ConstMin(left.clone(), 0.25)),
+                unary(left.clone(), |v| if 0.25 < v { 0.25 } else { v }),
+            ),
+            (
+                "const-max",
+                Arc::new(Sampler::ConstMax(left.clone(), -0.25)),
+                unary(left.clone(), |v| if -0.25 > v { -0.25 } else { v }),
+            ),
+            (
+                "add",
+                Arc::new(Sampler::Add(left.clone(), right.clone())),
+                binary(left.clone(), right.clone(), |l, r| l + r),
+            ),
+            (
+                "sub",
+                Arc::new(Sampler::Sub(left.clone(), right.clone())),
+                binary(left.clone(), right.clone(), |l, r| l + -r),
+            ),
+            (
+                "mul",
+                Arc::new(Sampler::Mul(left.clone(), right.clone())),
+                binary(left.clone(), right.clone(), |l, r| l * r),
+            ),
+            (
+                "div",
+                Arc::new(Sampler::Div(left.clone(), right.clone())),
+                binary(left.clone(), right.clone(), |l, r| l / r),
+            ),
+            (
+                "min",
+                Arc::new(Sampler::Min(left.clone(), right.clone(), 0.0)),
+                binary(
+                    left.clone(),
+                    right.clone(),
+                    |l, r| if r < l { r } else { l },
+                ),
+            ),
+            (
+                "max",
+                Arc::new(Sampler::Max(left.clone(), right.clone(), 0.0)),
+                binary(
+                    left.clone(),
+                    right.clone(),
+                    |l, r| if r > l { r } else { l },
+                ),
+            ),
+            (
+                "range-choice",
+                Arc::new(Sampler::RangeChoice {
+                    input: left.clone(),
+                    min: -0.2,
+                    max: 0.3,
+                    inside: right.clone(),
+                    outside: float_right.clone(),
+                }),
+                Box::new({
+                    let (inside, input, outside) =
+                        (right.clone(), left.clone(), float_right.clone());
+                    move |volume| {
+                        let mut out = volume_of(&inside, volume);
+                        let input_buffer = volume_of(&input, volume);
+                        let outside_buffer = volume_of(&outside, volume);
+                        for i in 0..out.len() {
+                            let value = input_buffer[i];
+                            if value.is_nan() || value < -0.2 || value >= 0.3 {
+                                out[i] = outside_buffer[i];
+                            }
+                        }
+                        out
+                    }
+                }),
+            ),
+            (
+                "lerp-const-first",
+                Arc::new(Sampler::LerpConstFirst {
+                    alpha: left.clone(),
+                    first: 0.5,
+                    second: float_right.clone(),
+                }),
+                Box::new({
+                    let (alpha, second) = (left.clone(), float_right.clone());
+                    move |volume| {
+                        let alpha_buffer = volume_of(&alpha, volume);
+                        let second_buffer = volume_of(&second, volume);
+                        alpha_buffer
+                            .into_iter()
+                            .zip(second_buffer)
+                            .map(|(a, s)| reference_lerp_choice(a, 0.5, s))
+                            .collect()
+                    }
+                }),
+            ),
+            (
+                "lerp-const-second",
+                Arc::new(Sampler::LerpConstSecond {
+                    alpha: left.clone(),
+                    first: right.clone(),
+                    second: -0.75,
+                }),
+                Box::new({
+                    let (alpha, first) = (left.clone(), right.clone());
+                    move |volume| {
+                        let alpha_buffer = volume_of(&alpha, volume);
+                        let first_buffer = volume_of(&first, volume);
+                        alpha_buffer
+                            .into_iter()
+                            .zip(first_buffer)
+                            .map(|(a, f)| reference_lerp_choice(a, f, -0.75))
+                            .collect()
+                    }
+                }),
+            ),
+            (
+                "lerp",
+                Arc::new(Sampler::Lerp {
+                    alpha: left.clone(),
+                    first: right.clone(),
+                    second: float_right.clone(),
+                }),
+                Box::new({
+                    let (alpha, first, second) = (left.clone(), right.clone(), float_right.clone());
+                    move |volume| {
+                        let alpha_buffer = volume_of(&alpha, volume);
+                        let first_buffer = volume_of(&first, volume);
+                        let second_buffer = volume_of(&second, volume);
+                        alpha_buffer
+                            .into_iter()
+                            .zip(first_buffer)
+                            .zip(second_buffer)
+                            .map(|((a, f), s)| reference_lerp_choice(a, f, s))
+                            .collect()
+                    }
+                }),
+            ),
+            (
+                "threshold",
+                Arc::new(Sampler::SingleThreshold {
+                    input: left.clone(),
+                    threshold: 0.1,
+                    below: right.clone(),
+                    above: float_right.clone(),
+                }),
+                Box::new({
+                    let (input, below, above) = (left.clone(), right.clone(), float_right.clone());
+                    move |volume| {
+                        let mut out = volume_of(&input, volume);
+                        let below_buffer = volume_of(&below, volume);
+                        let above_buffer = volume_of(&above, volume);
+                        for i in 0..out.len() {
+                            out[i] = if out[i] < 0.1 {
+                                below_buffer[i]
+                            } else {
+                                above_buffer[i]
+                            };
+                        }
+                        out
+                    }
+                }),
+            ),
+        ];
+        let volumes = [
+            DensityVolume::new([7, 11, 5], [-9, -20, 13]),
+            DensityVolume::with_steps([4, 6, 3], [-16, -64, 8], [4, 8, 4]),
+            DensityVolume::new([1, 9, 1], [3, -100, -7]),
+        ];
+        for (name, sampler, expected) in &cases {
+            for (index, volume) in volumes.iter().enumerate() {
+                let got = volume_of(sampler, volume);
+                assert_bits(&got, &expected(volume), &format!("{name} volume {index}"));
+            }
+        }
+        // Slices broadcast one inner volume; the reference builds that inner volume and
+        // scatters it with the original index arithmetic.
+        let slice_cases: Vec<(&str, Ref, Expected)> = vec![
+            (
+                "slice-x",
+                Arc::new(Sampler::SliceX(left.clone(), 5)),
+                Box::new({
+                    let input = left.clone();
+                    move |volume: &DensityVolume| {
+                        let inner = DensityVolume::with_steps(
+                            [1, volume.size_y, volume.size_z],
+                            [5, volume.min_y, volume.min_z],
+                            [volume.step_x, volume.step_y, volume.step_z],
+                        );
+                        let buffer = volume_of(&input, &inner);
+                        let mut out = vec![0.0; volume.size()];
+                        let mut index = 0;
+                        for z in 0..volume.size_z {
+                            for _ in 0..volume.size_x {
+                                for y in 0..volume.size_y {
+                                    out[index] = buffer[inner.index(0, y, z)];
+                                    index += 1;
+                                }
+                            }
+                        }
+                        out
+                    }
+                }),
+            ),
+            (
+                "slice-y",
+                Arc::new(Sampler::SliceY(left.clone(), -33)),
+                Box::new({
+                    let input = left.clone();
+                    move |volume: &DensityVolume| {
+                        let inner = DensityVolume::with_steps(
+                            [volume.size_x, 1, volume.size_z],
+                            [volume.min_x, -33, volume.min_z],
+                            [volume.step_x, volume.step_y, volume.step_z],
+                        );
+                        let buffer = volume_of(&input, &inner);
+                        let mut out = vec![0.0; volume.size()];
+                        for z in 0..volume.size_z {
+                            for x in 0..volume.size_x {
+                                let value = buffer[inner.index(x, 0, z)];
+                                let start = volume.index(x, 0, z);
+                                #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
+                                let slice = &mut out[start..start + volume.size_y as usize];
+                                slice.fill(value);
+                            }
+                        }
+                        out
+                    }
+                }),
+            ),
+            (
+                "slice-z",
+                Arc::new(Sampler::SliceZ(left.clone(), 19)),
+                Box::new({
+                    let input = left.clone();
+                    move |volume: &DensityVolume| {
+                        let inner = DensityVolume::with_steps(
+                            [volume.size_x, volume.size_y, 1],
+                            [volume.min_x, volume.min_y, 19],
+                            [volume.step_x, volume.step_y, volume.step_z],
+                        );
+                        let buffer = volume_of(&input, &inner);
+                        let mut out = vec![0.0; volume.size()];
+                        let mut index = 0;
+                        for _ in 0..volume.size_z {
+                            for x in 0..volume.size_x {
+                                for y in 0..volume.size_y {
+                                    out[index] = buffer[inner.index(x, y, 0)];
+                                    index += 1;
+                                }
+                            }
+                        }
+                        out
+                    }
+                }),
+            ),
+            (
+                "slice-xz",
+                Arc::new(Sampler::SliceXz(left.clone(), 5, 19)),
+                Box::new({
+                    let input = left.clone();
+                    move |volume: &DensityVolume| {
+                        let inner = DensityVolume::with_steps(
+                            [1, volume.size_y, 1],
+                            [5, volume.min_y, 19],
+                            [volume.step_x, volume.step_y, volume.step_z],
+                        );
+                        let buffer = volume_of(&input, &inner);
+                        let mut out = vec![0.0; volume.size()];
+                        for z in 0..volume.size_z {
+                            for x in 0..volume.size_x {
+                                for y in 0..volume.size_y {
+                                    out[volume.index(x, y, z)] = buffer[inner.index(0, y, 0)];
+                                }
+                            }
+                        }
+                        out
+                    }
+                }),
+            ),
+        ];
+        for (name, sampler, expected) in &slice_cases {
+            for (index, volume) in volumes.iter().enumerate() {
+                let got = volume_of(sampler, volume);
+                assert_bits(&got, &expected(volume), &format!("{name} volume {index}"));
+            }
+        }
+        // The shifted noise evaluates its two shift volumes, then samples per position.
+        let parity = NormalNoise::create_parity(-2, &[1.0, 1.0, 1.0]);
+        let mut random = Random::xoroshiro(777);
+        let shifted_stack = Arc::new(parity.create(&mut random));
+        let shifted = Sampler::ShiftedXz {
+            shift_x: gradient_x(),
+            shift_z: gradient_y(),
+            noise: shifted_stack.clone(),
+            xz_scale: 0.013,
+            y_scale: 0.007,
+        };
+        for (index, volume) in volumes.iter().enumerate() {
+            let shift_x = volume_of(&gradient_x(), volume);
+            let shift_z = volume_of(&gradient_y(), volume);
+            let mut expected = vec![0.0; volume.size()];
+            let mut at = 0;
+            for z in 0..volume.size_z {
+                let base_z = f64::from(volume.block_z(z)) * 0.013;
+                for x in 0..volume.size_x {
+                    let base_x = f64::from(volume.block_x(x)) * 0.013;
+                    for y in 0..volume.size_y {
+                        expected[at] = shifted_stack.get(
+                            base_x + f64::from(shift_x[at]),
+                            f64::from(volume.block_y(y)) * 0.007,
+                            base_z + f64::from(shift_z[at]),
+                        );
+                        at += 1;
+                    }
+                }
+            }
+            assert_bits(
+                &volume_of(&shifted, volume),
+                &expected,
+                &format!("shifted volume {index}"),
+            );
+        }
+    }
+}
