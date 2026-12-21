@@ -656,6 +656,48 @@ fn commands_move_players_across_levels() {
     assert_eq!(state.player_level(1), Some(LevelId::OVERWORLD));
 }
 
+/// `/tp` of a non-player entity across dimensions (official 26.3 and 26.4
+/// `TeleportCommand.performTeleport` → `Entity.teleportCrossDimension`): a tagged cow in
+/// the overworld moves into the nether at the absolute destination, and is gone from the
+/// overworld's store.
+#[test]
+fn tp_moves_a_non_player_across_levels() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    state.console_command("summon minecraft:cow 0.5 -59.5 0.5 {Tags:[\"transfer_test\"]}");
+    let cows = |state: &mut ServerState, level: LevelId| {
+        state
+            .in_level(level, false, |state| {
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .filter(|e| {
+                        plank_game::entity::types::type_name(e.base.type_id)
+                            == Some("minecraft:cow")
+                    })
+                    .map(|e| e.base.pos)
+                    .collect::<Vec<Vec3>>()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(cows(&mut state, LevelId::OVERWORLD).len(), 1);
+    state.console_command(
+        "execute as @e[type=minecraft:cow,tag=transfer_test,limit=1] \
+         in minecraft:the_nether run tp @s 0.0 80.0 0.0",
+    );
+    assert!(
+        cows(&mut state, LevelId::OVERWORLD).is_empty(),
+        "the cow left the overworld"
+    );
+    assert_eq!(
+        cows(&mut state, LevelId::NETHER),
+        [Vec3::new(0.0, 80.0, 0.0)]
+    );
+}
+
 /// `/give` drops what does not fit at a player in the nether, in the nether.
 #[test]
 fn console_give_overflow_drops_in_the_players_level() {

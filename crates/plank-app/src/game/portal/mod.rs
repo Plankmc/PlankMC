@@ -998,7 +998,7 @@ impl ServerState {
             });
             return;
         }
-        self.move_entity_cross(from, id, arrival);
+        self.move_entity_cross(from, id, arrival, false);
     }
 
     /// The cross-dimension half of [`Self::move_entity`]: the entity and, before it, every
@@ -1010,7 +1010,13 @@ impl ServerState {
         clippy::too_many_lines,
         reason = "one vanilla cross-dimension teleport, kept in its order"
     )]
-    fn move_entity_cross(&mut self, from: LevelId, id: i32, arrival: Arrival) -> Option<i32> {
+    fn move_entity_cross(
+        &mut self,
+        from: LevelId,
+        id: i32,
+        arrival: Arrival,
+        command_tail: bool,
+    ) -> Option<i32> {
         let change = Placement {
             pos: arrival.pos,
             motion: Vec3::ZERO,
@@ -1079,7 +1085,14 @@ impl ServerState {
                     pitch: removed.base.pitch,
                 };
                 let placed = forcer::calculate_absolute(source, change, arrival.relatives);
-                place_base(&mut copy.base, placed);
+                if command_tail && let EntityKind::Static(stored) = &mut copy.kind {
+                    let (pos, block) = stored.teleport_target(source.pos, placed.pos);
+                    let placed = Placement { pos, ..placed };
+                    place_base(&mut copy.base, placed);
+                    stored.write_base(&copy.base, block);
+                } else {
+                    place_base(&mut copy.base, placed);
+                }
                 copy.base.portal_cooldown = removed.base.portal_cooldown;
                 copy.base.portal = removed.base.portal;
                 // The passengers travel as their own arrivals and ride again below; the
@@ -1096,6 +1109,20 @@ impl ServerState {
             let new_id = view.context().entity_ids.next();
             copy.base.id = new_id;
             add_fresh_entity(&mut view, *copy);
+            if command_tail
+                && let Some(entity) = state.block_changes.context.entities.get_mut(new_id)
+            {
+                let plank_game::entity::Entity { base, kind } = entity;
+                let fall_flying = matches!(kind, EntityKind::Mob(mob) if mob.living.fall_flying);
+                if !fall_flying {
+                    base.motion.y = 0.0;
+                    base.on_ground = true;
+                }
+                if let EntityKind::Static(stored) = kind {
+                    let block = stored.block_pos();
+                    stored.write_base(base, block);
+                }
+            }
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
@@ -1155,7 +1182,7 @@ impl ServerState {
                     pitch,
                 } => {
                     let Some(new_passenger) =
-                        self.move_entity_cross(from, pid, pass_arrival(offset, yaw, pitch))
+                        self.move_entity_cross(from, pid, pass_arrival(offset, yaw, pitch), false)
                     else {
                         continue;
                     };
@@ -1215,6 +1242,33 @@ impl ServerState {
             }
         }
         Some(new_id)
+    }
+
+    /// A command teleport of the stored entity `id` of level `from` into `level`
+    /// (`TeleportCommand.performTeleport` with `Entity.teleportCrossDimension`): the
+    /// absolute placement from `pos` and the angles (each an offset from the entity's own
+    /// when its flag is in `relatives`), the cross-dimension copy of
+    /// [`Self::move_entity_cross`], and `performTeleport`'s tail. Returns the copy's id in
+    /// `level`, `None` when the entity or the level is missing.
+    pub(in crate::game) fn teleport_stored_across(
+        &mut self,
+        from: LevelId,
+        id: i32,
+        level: LevelId,
+        pos: Vec3,
+        rot: (f32, f32),
+        relatives: i32,
+    ) -> Option<i32> {
+        let arrival = Arrival {
+            level,
+            pos,
+            yaw: rot.0,
+            pitch: rot.1,
+            relatives,
+            missing_respawn_block: false,
+            after: AfterTransition::Nothing,
+        };
+        self.move_entity_cross(from, id, arrival, true)
     }
 
     /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the
