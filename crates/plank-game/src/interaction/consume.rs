@@ -168,11 +168,15 @@ fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable, stack: &ItemStac
             "minecraft:entity.wandering_trader.drink_potion"
         })
     });
-    let holder_id = consumable.sound.as_ref().and_then(sound_id);
+    let holder = consumable.sound.as_ref().map(held_sound);
     let drink = consumable.animation == ItemUseAnimation::Drink;
     let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
     let (volume, pitch, sound) = if in_26_4 {
-        let Some(sound) = override_id.flatten().or(holder_id) else {
+        let Some(sound) = override_id
+            .flatten()
+            .map(HeldSound::Registry)
+            .or_else(|| holder.clone())
+        else {
             return;
         };
         let random = &mut ctx.world().context().entity_random;
@@ -189,7 +193,11 @@ fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable, stack: &ItemStac
         let eat_volume = if random.next_boolean() { 0.5 } else { 1.0 };
         let eat_pitch = triangle(random, 1.0, 0.2);
         let drink_pitch = random.next_float() * 0.1 + 0.9;
-        let Some(sound) = override_id.flatten().or(holder_id) else {
+        let Some(sound) = override_id
+            .flatten()
+            .map(HeldSound::Registry)
+            .or_else(|| holder.clone())
+        else {
             return;
         };
         if drink {
@@ -198,12 +206,46 @@ fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable, stack: &ItemStac
             (eat_volume, eat_pitch, sound)
         }
     };
-    ctx.events().push(LivingEvent::Sound {
-        sound,
-        volume,
-        pitch,
-        exclude_self: true,
-    });
+    match sound {
+        HeldSound::Registry(sound) => ctx.events().push(LivingEvent::Sound {
+            sound,
+            volume,
+            pitch,
+            exclude_self: true,
+        }),
+        HeldSound::Direct(sound) => {
+            let pos = ctx.position();
+            ctx.events().push(LivingEvent::DirectSound {
+                sound,
+                source: crate::world::events::SoundSource::Players,
+                pos,
+                volume,
+                pitch,
+                except_self: true,
+            });
+        }
+    }
+}
+
+/// A held sound resolved for playback: a registry id or an inline event.
+#[derive(Debug, Clone, PartialEq)]
+enum HeldSound {
+    /// A `minecraft:sound_event` registry id.
+    Registry(u32),
+    /// An inline event with its optional fixed range.
+    Direct(crate::world::events::DirectSound),
+}
+
+/// Resolves a component's sound holder: a reference by its id, a direct event by its own
+/// data (never by looking its name up in the registry).
+fn held_sound(holder: &SoundHolder) -> HeldSound {
+    match holder {
+        Holder::Reference(sound) => HeldSound::Registry(sound.id()),
+        Holder::Direct(direct) => HeldSound::Direct(crate::world::events::DirectSound {
+            location: direct.sound_id.clone(),
+            fixed_range: direct.range,
+        }),
+    }
 }
 
 /// `Consumable.onConsume`: the effects, then the shrunk stack and its remainder (bowls,
@@ -312,26 +354,52 @@ fn eat_food(
     let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
     if let Some(holder) = consumable.sound.as_ref() {
         let pitch = triangle(&mut ctx.world().context().entity_random, 1.0, 0.4);
-        if let Some(sound) = sound_id(holder) {
-            if in_26_4 {
-                if !ctx.is_silent() {
-                    let source = ctx.sound_source();
-                    ctx.events().push(LivingEvent::SourcedSound {
+        let pos = ctx.position();
+        let source = ctx.sound_source();
+        let silent = ctx.is_silent();
+        match held_sound(holder) {
+            HeldSound::Registry(sound) => {
+                if in_26_4 {
+                    if !silent {
+                        ctx.events().push(LivingEvent::SourcedSound {
+                            sound,
+                            source,
+                            volume: 1.0,
+                            pitch,
+                        });
+                    }
+                } else {
+                    ctx.events().push(LivingEvent::LevelSound {
                         sound,
-                        source,
+                        source: SoundSource::Neutral,
+                        pos,
                         volume: 1.0,
                         pitch,
                     });
                 }
-            } else {
-                let pos = ctx.position();
-                ctx.events().push(LivingEvent::LevelSound {
-                    sound,
-                    source: SoundSource::Neutral,
-                    pos,
-                    volume: 1.0,
-                    pitch,
-                });
+            }
+            HeldSound::Direct(sound) => {
+                if in_26_4 {
+                    if !silent {
+                        ctx.events().push(LivingEvent::DirectSound {
+                            sound,
+                            source,
+                            pos,
+                            volume: 1.0,
+                            pitch,
+                            except_self: false,
+                        });
+                    }
+                } else {
+                    ctx.events().push(LivingEvent::DirectSound {
+                        sound,
+                        source: SoundSource::Neutral,
+                        pos,
+                        volume: 1.0,
+                        pitch,
+                        except_self: false,
+                    });
+                }
             }
         }
     }
@@ -456,26 +524,33 @@ fn apply_consume_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect
             });
         }
         ConsumeEffect::PlaySound(sound) => {
-            if let Some(sound) = sound_id(sound) {
-                // `level.playSound(null, entity.blockPosition(), sound, entity.getSoundSource())`:
-                // at the centre of the entity's block, not at the entity.
-                let block = crate::block_entity::spawner::containing(ctx.position());
-                ctx.world()
-                    .context()
-                    .events
-                    .push(crate::world::events::WorldEvent::Sound {
-                        sound,
-                        source: crate::world::events::SoundSource::Players,
-                        pos: [
-                            f64::from(block.x) + 0.5,
-                            f64::from(block.y) + 0.5,
-                            f64::from(block.z) + 0.5,
-                        ],
-                        volume: 1.0,
-                        pitch: 1.0,
-                        except: None,
-                    });
-            }
+            // `level.playSound(null, entity.blockPosition(), sound, entity.getSoundSource())`:
+            // at the centre of the entity's block, not at the entity.
+            let block = crate::block_entity::spawner::containing(ctx.position());
+            let pos = [
+                f64::from(block.x) + 0.5,
+                f64::from(block.y) + 0.5,
+                f64::from(block.z) + 0.5,
+            ];
+            let event = match held_sound(sound) {
+                HeldSound::Registry(sound) => crate::world::events::WorldEvent::Sound {
+                    sound,
+                    source: crate::world::events::SoundSource::Players,
+                    pos,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    except: None,
+                },
+                HeldSound::Direct(sound) => crate::world::events::WorldEvent::DirectSound {
+                    sound,
+                    source: crate::world::events::SoundSource::Players,
+                    pos,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    except: None,
+                },
+            };
+            ctx.world().context().events.push(event);
         }
     }
 }
@@ -497,15 +572,6 @@ fn instance_of(effect: u32, details: &EffectDetails) -> MobEffectInstance {
 /// `RandomSource.triangle(float, float)`.
 fn triangle(random: &mut crate::util::java_random::JavaRandom, mode: f32, deviation: f32) -> f32 {
     mode + deviation * (random.next_float() - random.next_float())
-}
-
-/// The `minecraft:sound_event` id of a sound holder (a direct holder by its name, when that
-/// is a registry entry).
-fn sound_id(holder: &SoundHolder) -> Option<u32> {
-    match holder {
-        Holder::Reference(sound) => Some(sound.id()),
-        Holder::Direct(direct) => named_sound(&direct.sound_id.to_string()),
-    }
 }
 
 /// The `minecraft:sound_event` id of `name`.

@@ -193,7 +193,10 @@ pub fn trigger_event(
             return false;
         };
         world.context().events.push(WorldEvent::DirectSound {
-            location,
+            sound: crate::world::events::DirectSound {
+                location,
+                fixed_range: None,
+            },
             source: SoundSource::Records,
             pos: [
                 f64::from(pos.x) + 0.5,
@@ -548,12 +551,12 @@ mod tests {
             .iter()
             .filter_map(|event| match event {
                 WorldEvent::DirectSound {
-                    location,
+                    sound,
                     source,
                     volume,
                     pitch,
                     ..
-                } => Some((location.to_string(), *source, *volume, *pitch)),
+                } => Some((sound.location.to_string(), *source, *volume, *pitch)),
                 _ => None,
             })
             .collect()

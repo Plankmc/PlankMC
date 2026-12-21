@@ -1078,3 +1078,63 @@ fn blocking_sequence_matches_x2_s5() {
     assert_eq!(state.health, 9.0);
     assert!(has(&events, hurt_animation));
 }
+
+/// A resource pack's inline block and disable sounds keep their location and fixed range:
+/// `BlocksAttacks` plays the component's event as it is, not a registry lookup of its name.
+#[test]
+fn inline_block_sounds_keep_their_fixed_range() {
+    use plank_items::components::records::SoundEventDirect;
+    let direct = |name: &str| {
+        Holder::Direct(Box::new(SoundEventDirect {
+            sound_id: Identifier::parse(name).unwrap(),
+            range: Some(4.0),
+        }))
+    };
+    let mut component = blocks_attacks(&shield()).unwrap().clone();
+    component.block_sound = Some(direct("plank:custom.block"));
+    component.disabled_sound = Some(direct("plank:custom.disable"));
+    let stack = custom_shield(component);
+    let mut ctx = TestCtx::new();
+    let mut state = LivingState::new_player();
+    raise(&mut state, &mut ctx, stack.clone(), 10);
+    on_blocked(&mut ctx, &stack);
+    let events = ctx.take();
+    let [
+        LivingEvent::DirectSound {
+            sound,
+            source,
+            pos,
+            volume,
+            pitch,
+            except_self,
+        },
+    ] = events.as_slice()
+    else {
+        panic!("one inline block sound: {events:?}");
+    };
+    assert_eq!(
+        sound.location,
+        Identifier::parse("plank:custom.block").unwrap()
+    );
+    assert_eq!(sound.fixed_range, Some(4.0));
+    assert_eq!(*source, SoundSource::Players);
+    assert_eq!(*pos, VICTIM_AT);
+    assert_eq!(*volume, 1.0);
+    assert!((0.8..1.2).contains(pitch));
+    assert!(!except_self);
+    // The disable sound, at 0.8 volume.
+    disable(&mut state, &mut ctx, 5.0);
+    let events = ctx.take();
+    assert!(
+        has(&events, |e| matches!(e,
+            LivingEvent::DirectSound { sound, volume, .. }
+                if sound.location == Identifier::parse("plank:custom.disable").unwrap()
+                    && sound.fixed_range == Some(4.0)
+                    && *volume == DISABLED_SOUND_VOLUME)),
+        "{events:?}"
+    );
+    assert!(
+        !has(&events, |e| matches!(e, LivingEvent::OthersSound { .. })),
+        "no registry sound for an inline one: {events:?}"
+    );
+}

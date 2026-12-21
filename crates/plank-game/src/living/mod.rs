@@ -399,6 +399,23 @@ pub enum LivingEvent {
         /// Pitch.
         pitch: f32,
     },
+    /// An inline sound at `pos` (`Holder.Direct`: a resource pack's own event): the direct
+    /// event with its optional fixed range, in `source`, heard by everyone in range, the
+    /// entity itself left out when `except_self`.
+    DirectSound {
+        /// The inline event.
+        sound: crate::world::events::DirectSound,
+        /// Category.
+        source: crate::world::events::SoundSource,
+        /// Where.
+        pos: Vec3,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+        /// The entity itself does not hear it.
+        except_self: bool,
+    },
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).
     MotionToTrackers(Vec3),

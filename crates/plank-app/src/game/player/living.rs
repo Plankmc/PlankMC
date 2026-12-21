@@ -1311,6 +1311,7 @@ impl ServerState {
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
+                | LivingEvent::DirectSound { .. }
                 | LivingEvent::MotionToTrackers(_)
                 | LivingEvent::DropItem { .. } => {}
                 // A shield-blocked hurt's triggers fired inside the hurt: their awards
@@ -1377,6 +1378,17 @@ impl ServerState {
                 volume,
                 pitch,
             } => self.send_sourced_sound_near(None, *sound, *source, *pos, *volume, *pitch),
+            LivingEvent::DirectSound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except_self,
+            } => {
+                let except = except_self.then_some(connection);
+                self.send_direct_sound_near(except, sound, *source, *pos, *volume, *pitch);
+            }
             LivingEvent::MotionToTrackers(motion) => {
                 let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
                     return true;
@@ -1428,6 +1440,39 @@ impl ServerState {
         let Some(sound) = SoundEventRef::registry(sound) else {
             return;
         };
+        self.send_sound_event_near(except, sound, source, pos, volume, pitch);
+    }
+
+    /// An inline sound (`SoundEvent` direct form) in `source`: to every player but `except`
+    /// within its range (the fixed one when it has it), in connection order.
+    pub(in crate::game) fn send_direct_sound_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: &plank_game::world::events::DirectSound,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let sound = SoundEventRef::Direct {
+            location: sound.location.clone(),
+            fixed_range: sound.fixed_range,
+        };
+        self.send_sound_event_near(except, sound, source, pos, volume, pitch);
+    }
+
+    /// [`Self::send_sourced_sound_near`] for an encoded holder: the packet goes to the
+    /// players in the event's range.
+    fn send_sound_event_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: SoundEventRef,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let range = crate::game::broadcast::sound_range(&sound, volume);
         let packet = Sound {
             sound,
             source: VarInt(source as i32),
@@ -1438,7 +1483,6 @@ impl ServerState {
             pitch,
             seed: self.block_changes.next_seed(),
         };
-        let range = 16.0 * f64::from(volume.max(1.0));
         // M12: only the players of the level worked on (a movement packet does not set the
         // other levels' players aside).
         let level = self.world.level;

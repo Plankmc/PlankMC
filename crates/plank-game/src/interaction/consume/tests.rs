@@ -912,3 +912,55 @@ fn a_copied_component_effect_drops_its_hidden_chain() {
     assert_eq!((applied.duration, applied.amplifier), (100, 1));
     assert!(applied.hidden.is_none(), "the hidden chain is dropped");
 }
+
+/// A resource pack's inline consumable sound is kept with its fixed range, in both
+/// versions: the direct event is not looked up by name in the registry.
+#[test]
+fn inline_consumable_sound_keeps_its_range() {
+    use plank_data::{GameVersion, game_data};
+    use plank_items::components::records::SoundEventDirect;
+    use plank_items::registry::Holder;
+
+    let apple = stack("apple", 1);
+    let mut component = consumable(&apple).unwrap().as_ref().clone();
+    let location = plank_types::Identifier::parse("plank:custom.eat").unwrap();
+    component.sound = Some(Holder::Direct(Box::new(SoundEventDirect {
+        sound_id: location.clone(),
+        range: Some(4.0),
+    })));
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.context().entity_random = JavaRandom::new(11);
+            let mut ctx = Ctx {
+                world: &mut world,
+                main: apple.clone(),
+                off: ItemStack::EMPTY,
+                empty: ItemStack::EMPTY,
+                abilities: Abilities::default(),
+                events: LivingEvents::new(),
+                silent: false,
+                kind: "minecraft:player",
+            };
+            emit_sound(&mut ctx, &component, &apple);
+            let events = ctx.events.take();
+            let [
+                LivingEvent::DirectSound {
+                    sound,
+                    source,
+                    volume,
+                    except_self,
+                    ..
+                },
+            ] = events.as_slice()
+            else {
+                panic!("{version:?}: one inline sound: {events:?}");
+            };
+            assert_eq!(sound.location, location);
+            assert_eq!(sound.fixed_range, Some(4.0));
+            assert_eq!(*source, crate::world::events::SoundSource::Players);
+            assert!(*volume == 0.5 || *volume == 1.0);
+            assert!(*except_self);
+        });
+    }
+}

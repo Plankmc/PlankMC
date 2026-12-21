@@ -455,9 +455,6 @@ pub fn on_blocked(ctx: &mut dyn LivingCtx, stack: &ItemStack) {
 
 /// A sound at the entity in its sound source (players: `players`), heard by everyone in range.
 fn play_at_entity(ctx: &mut dyn LivingCtx, sound: &SoundHolder, volume: f32) {
-    let Some(sound) = sound_id(sound) else {
-        return;
-    };
     let source = if ctx.is_player() {
         SoundSource::Players
     } else {
@@ -465,23 +462,26 @@ fn play_at_entity(ctx: &mut dyn LivingCtx, sound: &SoundHolder, volume: f32) {
     };
     let pos = ctx.position();
     let pitch = 0.8 + ctx.world().context().random.next_float() * 0.4;
-    ctx.events().push(LivingEvent::OthersSound {
-        sound,
-        source,
-        pos,
-        volume,
-        pitch,
-        except_self: false,
-    });
-}
-
-/// The `minecraft:sound_event` id of a sound holder.
-fn sound_id(holder: &SoundHolder) -> Option<u32> {
-    match holder {
-        Holder::Reference(sound) => Some(sound.id()),
-        Holder::Direct(direct) => {
-            crate::interaction::consume::named_sound(&direct.sound_id.to_string())
-        }
+    match sound {
+        Holder::Reference(sound) => ctx.events().push(LivingEvent::OthersSound {
+            sound: sound.id(),
+            source,
+            pos,
+            volume,
+            pitch,
+            except_self: false,
+        }),
+        Holder::Direct(direct) => ctx.events().push(LivingEvent::DirectSound {
+            sound: crate::world::events::DirectSound {
+                location: direct.sound_id.clone(),
+                fixed_range: direct.range,
+            },
+            source,
+            pos,
+            volume,
+            pitch,
+            except_self: false,
+        }),
     }
 }
 

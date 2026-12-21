@@ -407,8 +407,8 @@ fn broadcast_global_level_event(
     }
 }
 
-/// `playSeededSound`: `sound` to the players within its range (`SoundEvent.getRange`: 16
-/// blocks, more for louder sounds; Plank models no fixed-range event) but `except`.
+/// `playSeededSound`: `sound` to the players within its range (`SoundEvent.getRange`: the
+/// event's fixed range, else 16 blocks, more for louder sounds) but `except`.
 #[allow(clippy::too_many_arguments)] // the packet's fields
 fn send_sound(
     players: &mut FxHashMap<ConnectionId, Player>,
@@ -420,6 +420,7 @@ fn send_sound(
     except: Option<i32>,
     seed: i64,
 ) {
+    let range = sound_range(&sound, volume);
     let Some(packet) = encode(&Sound {
         sound,
         source: VarInt(source as i32),
@@ -432,8 +433,22 @@ fn send_sound(
     }) else {
         return;
     };
-    let range = 16.0 * f64::from(volume.max(1.0));
     broadcast_near(players, except, pos, range, &packet);
+}
+
+/// `SoundEvent.getRange(volume)`: a direct event's fixed range, else `16 × max(volume, 1)`
+/// blocks.
+pub(crate) fn sound_range(sound: &SoundEventRef, volume: f32) -> f64 {
+    match sound {
+        SoundEventRef::Registry(_) => 16.0 * f64::from(volume.max(1.0)),
+        SoundEventRef::Direct {
+            fixed_range: Some(range),
+            ..
+        } => f64::from(*range),
+        SoundEventRef::Direct {
+            fixed_range: None, ..
+        } => 16.0 * f64::from(volume.max(1.0)),
+    }
 }
 
 /// Sends the outbox's packet side effects, in push order (see the module documentation), and
@@ -485,7 +500,7 @@ pub(crate) fn dispatch_events(
                 }
             }
             WorldEvent::DirectSound {
-                location,
+                sound,
                 source,
                 pos,
                 volume,
@@ -493,8 +508,8 @@ pub(crate) fn dispatch_events(
                 except,
             } => {
                 let sound = SoundEventRef::Direct {
-                    location,
-                    fixed_range: None,
+                    location: sound.location.clone(),
+                    fixed_range: sound.fixed_range,
                 };
                 let seed = changes.next_seed();
                 send_sound(players, sound, source, pos, volume, pitch, except, seed);

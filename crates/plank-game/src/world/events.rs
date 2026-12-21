@@ -37,6 +37,26 @@ pub enum SoundSource {
     Ui = 10,
 }
 
+/// An inline sound event (vanilla `SoundEvent` direct form): its location and optional fixed
+/// audible range, as a resource pack's component can hold one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectSound {
+    /// The sound's identifier.
+    pub location: Identifier,
+    /// `range`: a fixed audible range in blocks, over the volume rule when present.
+    pub fixed_range: Option<f32>,
+}
+
+impl DirectSound {
+    /// `SoundEvent.getRange(volume)`: the fixed range, or 16 blocks (more when louder).
+    pub fn range(&self, volume: f32) -> f64 {
+        match self.fixed_range {
+            Some(range) => f64::from(range),
+            None => 16.0 * f64::from(volume.max(1.0)),
+        }
+    }
+}
+
 /// One side effect, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorldEvent {
@@ -69,13 +89,13 @@ pub enum WorldEvent {
         /// Entity id of the player the sound is not sent to.
         except: Option<i32>,
     },
-    /// A sound event sent inline by name (`playSeededSound` with a direct holder of a
-    /// variable-range event: the packet's holder id 0, the name and no fixed range), whether or
-    /// not the name is a registry entry; heard within `16 × max(volume, 1)` blocks. A player
-    /// head's `note_block_sound` plays this way.
+    /// A sound event sent inline by name (`playSeededSound` with a direct holder: the
+    /// packet's holder id 0, the name and its fixed range when it has one), whether or not
+    /// the name is a registry entry; heard within the event's range ([`DirectSound::range`]).
+    /// A player head's `note_block_sound` plays this way.
     DirectSound {
-        /// The sound's identifier.
-        location: Identifier,
+        /// The inline event.
+        sound: DirectSound,
         /// Category.
         source: SoundSource,
         /// Position.

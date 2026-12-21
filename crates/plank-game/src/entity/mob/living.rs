@@ -558,6 +558,21 @@ fn apply_event(
                 except: None,
             });
         }
+        LivingEvent::DirectSound {
+            ref sound,
+            volume,
+            pitch,
+            ..
+        } => {
+            return (!silent).then_some(EntityEvent::DirectSound {
+                sound: sound.clone(),
+                source: category,
+                pos,
+                volume,
+                pitch,
+                except: None,
+            });
+        }
         LivingEvent::Sound {
             sound,
             volume,
