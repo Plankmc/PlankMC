@@ -14,6 +14,7 @@ plank-protocol.workspace = true
 plank-ports.workspace = true
 base64.workspace = true
 hmac.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

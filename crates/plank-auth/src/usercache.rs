@@ -3,7 +3,9 @@
 //! Vanilla remembers the last name of every player so a rename can be reported on the next
 //! join. [`UserCacheFile`] reads the file once at startup (pruning expired entries), answers
 //! [`UserCache::previous_name`] from memory, and persists [`UserCache::record`] calls on its own
-//! thread with a temp-file + rename so a crash never leaves a half-written cache.
+//! thread with a temp-file + rename so a crash never leaves a half-written cache. Entries
+//! expire one calendar month after they are written and a save keeps the most recently used
+//! ones up to Paper's `settings.user-cache-size` (1000), like `CachedUserNameToIdResolver`.
 //!
 //! The file is advisory: a corrupt or unreadable cache logs and starts empty, and a failed
 //! write only logs. This adapter never decides who may join and never records at login; the
@@ -17,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use jiff::tz::TimeZone;
 use plank_ports::UserCache;
 use plank_types::GameProfile;
 use serde::Deserialize;
@@ -26,8 +29,9 @@ use uuid::Uuid;
 const FILE_NAME: &str = "usercache.json";
 /// The temporary file used for the atomic replace; vanilla uses the same convention.
 const TEMP_NAME: &str = "usercache.json.tmp";
-/// How long a recorded name is trusted, matching vanilla's one-month entries.
-const ENTRY_LIFETIME: Duration = Duration::from_hours(24 * 30);
+/// The most entries a save writes when nothing else is configured: Paper's
+/// `settings.user-cache-size` in `spigot.yml`.
+const DEFAULT_USER_CACHE_SIZE: usize = 1_000;
 /// How long [`Drop`] waits for the writer thread before detaching it.
 const STOP_TIMEOUT: Duration = Duration::from_millis(500);
 /// The writer thread name, visible in thread dumps.
@@ -37,17 +41,35 @@ const THREAD_NAME: &str = "plank-auth-usercache";
 struct Entry {
     name: String,
     expires_on: i64,
+    /// Vanilla's `lastAccess`: a save keeps the highest values up to the cache size.
+    last_access: u64,
 }
 
-/// The name map, shared between the cache and its writer thread.
-struct Names(Mutex<HashMap<Uuid, Entry>>);
+/// The name map, shared between the cache and its writer thread, and the counter that orders
+/// its entries by use.
+struct Names {
+    entries: Mutex<HashMap<Uuid, Entry>>,
+    operations: AtomicU64,
+}
 
 impl Names {
+    fn new(entries: HashMap<Uuid, Entry>, operations: u64) -> Self {
+        Self {
+            entries: Mutex::new(entries),
+            operations: AtomicU64::new(operations),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Entry>> {
-        match self.0.lock() {
+        match self.entries.lock() {
             Ok(names) => names,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+
+    /// The next `lastAccess` value (vanilla's `getNextOperation`).
+    fn next_access(&self) -> u64 {
+        self.operations.fetch_add(1, Ordering::Relaxed) + 1
     }
 }
 
@@ -67,15 +89,21 @@ impl UserCacheFile {
     }
 
     fn open_handle(dir: &Path) -> Arc<Self> {
-        let names = Arc::new(Names(Mutex::new(load(dir))));
-        let writer = Some(Writer::start(dir.to_path_buf(), Arc::clone(&names)));
+        Self::open_with_size(dir, DEFAULT_USER_CACHE_SIZE)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by the user cache tests"))]
+    fn open_with_size(dir: &Path, size: usize) -> Arc<Self> {
+        let (entries, operations) = load(dir);
+        let names = Arc::new(Names::new(entries, operations));
+        let writer = Some(Writer::start(dir.to_path_buf(), Arc::clone(&names), size));
         Arc::new(Self { names, writer })
     }
 
     /// Creates an empty in-memory cache with no writer thread.
     pub fn in_memory() -> Arc<dyn UserCache> {
         Arc::new(Self {
-            names: Arc::new(Names(Mutex::new(HashMap::new()))),
+            names: Arc::new(Names::new(HashMap::new(), 0)),
             writer: None,
         })
     }
@@ -112,34 +140,46 @@ impl UserCacheFile {
 
 impl UserCache for UserCacheFile {
     fn previous_name(&self, uuid: Uuid) -> Option<String> {
-        self.names.lock().get(&uuid).map(|entry| entry.name.clone())
+        let mut names = self.names.lock();
+        let access = self.names.next_access();
+        let entry = names.get_mut(&uuid)?;
+        entry.last_access = access;
+        Some(entry.name.clone())
     }
 
     fn by_name(&self, name: &str) -> Option<GameProfile> {
         let wanted = name.to_lowercase();
         let now = unix_now();
-        self.names
-            .lock()
-            .iter()
-            .find(|(_, entry)| entry.expires_on >= now && entry.name.to_lowercase() == wanted)
-            .map(|(uuid, entry)| GameProfile {
-                id: *uuid,
-                name: entry.name.clone(),
-                properties: Vec::new(),
-            })
+        let mut names = self.names.lock();
+        let access = self.names.next_access();
+        let (uuid, entry) = names
+            .iter_mut()
+            .find(|(_, entry)| entry.expires_on >= now && entry.name.to_lowercase() == wanted)?;
+        entry.last_access = access;
+        Some(GameProfile {
+            id: *uuid,
+            name: entry.name.clone(),
+            properties: Vec::new(),
+        })
     }
 
     fn record(&self, name: &str, uuid: Uuid) {
         {
             let mut names = self.names.lock();
-            if names.get(&uuid).is_some_and(|entry| entry.name == name) {
+            let access = self.names.next_access();
+            if let Some(entry) = names.get_mut(&uuid)
+                && entry.name == name
+            {
+                // The same name: only its recency changes, so nothing is written.
+                entry.last_access = access;
                 return;
             }
             names.insert(
                 uuid,
                 Entry {
                     name: name.to_owned(),
-                    expires_on: unix_now().saturating_add(entry_lifetime_seconds()),
+                    expires_on: one_month_later_in(unix_now(), &TimeZone::system()),
+                    last_access: access,
                 },
             );
         }
@@ -166,6 +206,8 @@ struct Writer {
 struct WriterInner {
     dir: PathBuf,
     names: Arc<Names>,
+    /// The most entries a save writes (Paper's `settings.user-cache-size`).
+    size: usize,
     state: Mutex<WriterState>,
     wake: Condvar,
     writes: AtomicU64,
@@ -192,10 +234,11 @@ struct WriterState {
 }
 
 impl Writer {
-    fn start(dir: PathBuf, names: Arc<Names>) -> Self {
+    fn start(dir: PathBuf, names: Arc<Names>, size: usize) -> Self {
         let inner = Arc::new(WriterInner {
             dir,
             names,
+            size,
             state: Mutex::new(WriterState::default()),
             wake: Condvar::new(),
             writes: AtomicU64::new(0),
@@ -340,7 +383,7 @@ fn write_loop(inner: &WriterInner) {
 fn write_once(inner: &WriterInner) -> io::Result<()> {
     let bytes = {
         let names = inner.names.lock();
-        serialize_names(&names)?
+        serialize_names(&names, inner.size)?
     };
     #[cfg(test)]
     pause_before_write(inner);
@@ -364,10 +407,16 @@ fn pause_before_write(inner: &WriterInner) {
     }
 }
 
-/// Builds the JSON array vanilla reads, sorted so the file is deterministic.
-fn serialize_names(names: &HashMap<Uuid, Entry>) -> io::Result<Vec<u8>> {
+/// Builds the JSON array vanilla reads: the `limit` most recently used entries, newest
+/// first (ties broken by UUID so the file is deterministic).
+fn serialize_names(names: &HashMap<Uuid, Entry>, limit: usize) -> io::Result<Vec<u8>> {
     let mut entries: Vec<(&Uuid, &Entry)> = names.iter().collect();
-    entries.sort_by_key(|(uuid, _)| uuid.as_u128());
+    entries.sort_by(|(uuid_a, a), (uuid_b, b)| {
+        b.last_access
+            .cmp(&a.last_access)
+            .then_with(|| uuid_a.as_u128().cmp(&uuid_b.as_u128()))
+    });
+    entries.truncate(limit);
     let document: Vec<WrittenEntry<'_>> = entries
         .into_iter()
         .map(|(uuid, entry)| WrittenEntry {
@@ -397,24 +446,27 @@ struct CacheEntry {
     expires_on: Option<String>,
 }
 
-/// Reads and prunes the cache; every failure is advisory and starts an empty map.
-fn load(dir: &Path) -> HashMap<Uuid, Entry> {
+/// Reads and prunes the cache; every failure is advisory and starts an empty map. The
+/// operation counter continues from the file's size so the first entry in the file (which
+/// vanilla loads last, after reversing) is the most recently used one.
+fn load(dir: &Path) -> (HashMap<Uuid, Entry>, u64) {
     let body = match std::fs::read(dir.join(FILE_NAME)) {
         Ok(body) => body,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return HashMap::new(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return (HashMap::new(), 0),
         Err(error) => {
             tracing::warn!("could not read the user cache: {error}");
-            return HashMap::new();
+            return (HashMap::new(), 0);
         }
     };
     let Ok(rows) = serde_json::from_slice::<Vec<CacheEntry>>(&body) else {
         tracing::warn!("ignoring a corrupt user cache");
-        return HashMap::new();
+        return (HashMap::new(), 0);
     };
     let now = unix_now();
     let mut names = HashMap::with_capacity(rows.len());
     let mut pruned = 0usize;
-    for row in rows {
+    let mut operations = 0u64;
+    for row in rows.into_iter().rev() {
         let (Some(name), Some(uuid), Some(expires_on)) = (row.name, row.uuid, row.expires_on)
         else {
             continue;
@@ -429,12 +481,20 @@ fn load(dir: &Path) -> HashMap<Uuid, Entry> {
             pruned += 1;
             continue;
         }
-        names.insert(uuid, Entry { name, expires_on });
+        operations += 1;
+        names.insert(
+            uuid,
+            Entry {
+                name,
+                expires_on,
+                last_access: operations,
+            },
+        );
     }
     if pruned > 0 {
         tracing::debug!(pruned, "pruned expired user cache entries");
     }
-    names
+    (names, operations)
 }
 
 /// Replaces `target` with `bytes`: write a temporary file, then rename over the old one.
@@ -462,8 +522,17 @@ fn unix_now() -> i64 {
         })
 }
 
-fn entry_lifetime_seconds() -> i64 {
-    i64::try_from(ENTRY_LIFETIME.as_secs()).unwrap_or(i64::MAX)
+/// One calendar month after `unix` in `zone`, as Java's `Calendar.add(Calendar.MONTH, 1)`:
+/// the day is clamped to the target month's length (Jan 31 -> Feb 28/29) and the wall-clock
+/// time is kept across a DST change. A timestamp jiff cannot represent is returned unchanged.
+fn one_month_later_in(unix: i64, zone: &TimeZone) -> i64 {
+    let Ok(timestamp) = jiff::Timestamp::from_second(unix) else {
+        return unix;
+    };
+    let zoned = timestamp.to_zoned(zone.clone());
+    zoned
+        .checked_add(jiff::Span::new().months(1))
+        .map_or(unix, |later| later.timestamp().as_second())
 }
 
 /// Formats a timestamp as vanilla's `yyyy-MM-dd HH:mm:ss +0000`.
@@ -945,5 +1014,87 @@ mod tests {
             cache.previous_name(Uuid::from_u128(7)),
             Some("Alex".to_owned())
         );
+    }
+
+    /// The saved cache as JSON objects, in file order.
+    fn saved_entries(dir: &Path) -> Vec<serde_json::Value> {
+        let body = std::fs::read(dir.join(FILE_NAME)).expect("read saved cache");
+        serde_json::from_slice(&body).expect("the cache is a JSON array")
+    }
+
+    fn saved_uuids(dir: &Path) -> Vec<String> {
+        saved_entries(dir)
+            .iter()
+            .map(|entry| entry["uuid"].as_str().expect("uuid string").to_owned())
+            .collect()
+    }
+
+    /// Java's `Calendar.add(MONTH, 1)` is a calendar month, not 30 days: the day is clamped
+    /// to the target month's length (Jan 31 -> Feb 28/29) and the time of day is kept.
+    #[test]
+    fn an_entry_expires_one_calendar_month_later() {
+        let zone = jiff::tz::TimeZone::UTC;
+        let noon = 12 * 3_600;
+        for ((year, month, day), (end_year, end_month, end_day)) in [
+            ((2024, 1, 31), (2024, 2, 29)),
+            ((2023, 1, 31), (2023, 2, 28)),
+            ((2024, 2, 29), (2024, 3, 29)),
+            ((2024, 12, 31), (2025, 1, 31)),
+            ((2024, 3, 15), (2024, 4, 15)),
+        ] {
+            let start = days_from_civil(year, month, day) * 86_400 + noon;
+            assert_eq!(
+                one_month_later_in(start, &zone),
+                days_from_civil(end_year, end_month, end_day) * 86_400 + noon,
+                "{year}-{month}-{day}"
+            );
+        }
+    }
+
+    /// Paper saves the most recently used entries up to `settings.user-cache-size`
+    /// (default 1000), not every entry ever seen.
+    #[test]
+    fn the_saved_cache_keeps_the_most_recent_entries_up_to_the_cap() {
+        let dir = TempDir::new("cap");
+        let cache = UserCacheFile::open_with_size(dir.path(), 3);
+        for i in 0..5u128 {
+            cache.record(&format!("Name{i}"), Uuid::from_u128(i));
+        }
+        cache.flush();
+
+        let saved = saved_uuids(dir.path());
+        assert_eq!(saved.len(), 3);
+        for i in 0..2u128 {
+            assert!(
+                !saved.contains(&Uuid::from_u128(i).to_string()),
+                "the oldest entries are the ones dropped (entry {i} survived)"
+            );
+        }
+        assert!(saved.contains(&Uuid::from_u128(4).to_string()));
+    }
+
+    /// The cap keeps the most recently *used* entries: a read makes an old entry recent.
+    #[test]
+    fn the_saved_cache_keeps_the_most_recently_used_entries() {
+        let dir = TempDir::new("mru");
+        let cache = UserCacheFile::open_with_size(dir.path(), 3);
+        for i in 0..3u128 {
+            cache.record(&format!("Name{i}"), Uuid::from_u128(i));
+        }
+        cache.flush();
+
+        assert_eq!(
+            cache.previous_name(Uuid::from_u128(0)),
+            Some("Name0".to_owned())
+        );
+        cache.record("Newest", Uuid::from_u128(3));
+        cache.flush();
+
+        let saved = saved_uuids(dir.path());
+        assert_eq!(saved.len(), 3);
+        let has = |i: u128| saved.contains(&Uuid::from_u128(i).to_string());
+        assert!(has(0), "the entry read last must be kept");
+        assert!(has(3), "the entry recorded last must be kept");
+        assert!(!has(1), "the least recently used entry must be dropped");
     }
 }
