@@ -145,37 +145,42 @@ pub struct LocalCoordinates {
 impl LocalCoordinates {
     /// The position `source` plus this offset along `rotation` (`(pitch, yaw)`), as vanilla's
     /// `LocalCoordinates.apply`.
-    pub fn apply(&self, source: Vec3, rotation: (f32, f32)) -> Vec3 {
-        let (pitch, yaw) = rotation;
-        // `(float)(Math.PI / 180.0)`, as vanilla computes the radians.
+    pub fn apply(&self, origin: Vec3, view: (f32, f32)) -> Vec3 {
+        let (tilt, heading) = view;
+        // The degrees factor is computed once in double, then narrowed to float.
         #[allow(clippy::cast_possible_truncation, reason = "Java's float cast")]
-        let to_radians = (std::f64::consts::PI / 180.0) as f32;
-        let y_cos = mth::cos((yaw + 90.0) * to_radians);
-        let y_sin = mth::sin((yaw + 90.0) * to_radians);
-        let x_cos = mth::cos(-pitch * to_radians);
-        let x_sin = mth::sin(-pitch * to_radians);
-        let x_cos_up = mth::cos((-pitch + 90.0) * to_radians);
-        let x_sin_up = mth::sin((-pitch + 90.0) * to_radians);
-        let forwards = Vec3::new(
+        let degrees_to_radians = (std::f64::consts::PI / 180.0) as f32;
+        let y_cos = mth::cos((heading + 90.0) * degrees_to_radians);
+        let y_sin = mth::sin((heading + 90.0) * degrees_to_radians);
+        let x_cos = mth::cos(-tilt * degrees_to_radians);
+        let x_sin = mth::sin(-tilt * degrees_to_radians);
+        let x_cos_up = mth::cos((-tilt + 90.0) * degrees_to_radians);
+        let x_sin_up = mth::sin((-tilt + 90.0) * degrees_to_radians);
+        let forward_axis = Vec3::new(
             f64::from(y_cos * x_cos),
             f64::from(x_sin),
             f64::from(y_sin * x_cos),
         );
-        let up = Vec3::new(
+        let up_axis = Vec3::new(
             f64::from(y_cos * x_cos_up),
             f64::from(x_sin_up),
             f64::from(y_sin * x_cos_up),
         );
-        let cross = Vec3::new(
-            forwards.y * up.z - forwards.z * up.y,
-            forwards.z * up.x - forwards.x * up.z,
-            forwards.x * up.y - forwards.y * up.x,
+        // The right axis is the cross product; left is its negation.
+        let right_axis = Vec3::new(
+            forward_axis.y * up_axis.z - forward_axis.z * up_axis.y,
+            forward_axis.z * up_axis.x - forward_axis.x * up_axis.z,
+            forward_axis.x * up_axis.y - forward_axis.y * up_axis.x,
         );
-        let left = Vec3::new(-cross.x, -cross.y, -cross.z);
+        let left_axis = Vec3::new(-right_axis.x, -right_axis.y, -right_axis.z);
+        // Per-axis sums keep the forwards, up, left addition order.
         Vec3::new(
-            source.x + (forwards.x * self.forwards + up.x * self.up + left.x * self.left),
-            source.y + (forwards.y * self.forwards + up.y * self.up + left.y * self.left),
-            source.z + (forwards.z * self.forwards + up.z * self.up + left.z * self.left),
+            origin.x
+                + (forward_axis.x * self.forwards + up_axis.x * self.up + left_axis.x * self.left),
+            origin.y
+                + (forward_axis.y * self.forwards + up_axis.y * self.up + left_axis.y * self.left),
+            origin.z
+                + (forward_axis.z * self.forwards + up_axis.z * self.up + left_axis.z * self.left),
         )
     }
 
