@@ -196,28 +196,30 @@ fn check_pressed(
     kind: PlateKind,
     plate_state: u16,
     plate_pos: BlockPos,
-    previous_signal: i32,
+    signal_before: i32,
     triggering_entity: Option<EntityRef>,
 ) {
-    let fresh_signal = signal_strength(world.as_dyn(), kind, plate_pos);
-    let previously_on = previous_signal > 0;
-    let now_on = fresh_signal > 0;
-    if previous_signal != fresh_signal {
-        let updated_state = set_signal_for_state(kind, plate_state, fresh_signal);
+    let measured_signal = signal_strength(world.as_dyn(), kind, plate_pos);
+    let was_on_before = signal_before > 0;
+    let is_on_now = measured_signal > 0;
+    let level_changed = signal_before != measured_signal;
+    if level_changed {
+        let updated_state = set_signal_for_state(kind, plate_state, measured_signal);
         world.set_block_default(plate_pos, updated_state, UpdateFlags::CLIENTS);
         update_neighbours(world, updated_state, plate_pos);
     }
-    if now_on != previously_on {
+    let on_off_switched = is_on_now != was_on_before;
+    if on_off_switched {
         announce_transition(
             world,
             kind,
             plate_state,
             plate_pos,
-            now_on,
+            is_on_now,
             triggering_entity,
         );
     }
-    if now_on {
+    if is_on_now {
         schedule_block_tick(world, plate_pos, plate_state, pressed_time(kind));
     }
 }

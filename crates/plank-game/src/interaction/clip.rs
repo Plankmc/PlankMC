@@ -304,27 +304,27 @@ pub fn view_vector(pitch: f32, yaw: f32) -> Vec3 {
 
 /// `Direction.getApproximateNearest(dx, dy, dz)`: the direction whose normal has the largest
 /// positive dot product with the vector (in `f32`), north when none is positive.
-pub fn approximate_nearest(dx: f64, dy: f64, dz: f64) -> Direction {
+pub fn approximate_nearest(eastward: f64, upward: f64, southward: f64) -> Direction {
     #[allow(clippy::cast_possible_truncation)]
-    let (dx, dy, dz) = (dx as f32, dy as f32, dz as f32);
-    let mut result = Direction::North;
-    // Java's `Float.MIN_VALUE`: the smallest positive float.
-    let mut highest = f32::from_bits(1);
-    for direction in Direction::ALL {
-        let dot = match direction {
-            Direction::Down => -dy,
-            Direction::Up => dy,
-            Direction::North => -dz,
-            Direction::South => dz,
-            Direction::West => -dx,
-            Direction::East => dx,
+    let (eastward, upward, southward) = (eastward as f32, upward as f32, southward as f32);
+    let mut closest_face = Direction::North;
+    // The smallest positive float: only a strictly larger alignment displaces north.
+    let mut strongest_alignment = f32::from_bits(1);
+    for face in Direction::ALL {
+        let alignment = match face {
+            Direction::Down => -upward,
+            Direction::Up => upward,
+            Direction::North => -southward,
+            Direction::South => southward,
+            Direction::West => -eastward,
+            Direction::East => eastward,
         };
-        if dot > highest {
-            highest = dot;
-            result = direction;
+        if alignment > strongest_alignment {
+            strongest_alignment = alignment;
+            closest_face = face;
         }
     }
-    result
+    closest_face
 }
 
 /// One cell of the walk: the block's outline hit (with its interaction override) and the
@@ -675,6 +675,30 @@ mod tests {
         assert_ne!(view_vector(30.0, 10.0), view_vector(30.0, 370.0));
         assert_eq!(approximate_nearest(0.0, 0.0, 0.0), Direction::North);
         assert_eq!(approximate_nearest(0.1, -0.5, 0.2), Direction::Down);
+    }
+
+    #[test]
+    fn approximate_nearest_ties_threshold_and_narrowing() {
+        // Ties keep the earliest face in the iteration order: up before east
+        // and south, south before east.
+        assert_eq!(approximate_nearest(1.0, 1.0, 0.0), Direction::Up);
+        assert_eq!(approximate_nearest(0.0, 1.0, 1.0), Direction::Up);
+        assert_eq!(approximate_nearest(1.0, 0.0, 1.0), Direction::South);
+        assert_eq!(approximate_nearest(-1.0, -1.0, -1.0), Direction::Down);
+        // The bar starts at the smallest positive float: a dot equal to it
+        // does not win, one step above it does.
+        let smallest = f64::from(f32::from_bits(1));
+        assert_eq!(approximate_nearest(smallest, 0.0, 0.0), Direction::North);
+        assert_eq!(
+            approximate_nearest(f64::from(f32::from_bits(2)), 0.0, 0.0),
+            Direction::East
+        );
+        // Inputs narrow to single precision first: a difference below the
+        // float spacing at 1.0 ties (so up, visited earlier, wins), and a
+        // value below the smallest float becomes zero and wins nothing.
+        let just_above_one = 1.0 + 1.0 / 33_554_432.0;
+        assert_eq!(approximate_nearest(just_above_one, 1.0, 0.0), Direction::Up);
+        assert_eq!(approximate_nearest(1.0e-50, 0.0, 0.0), Direction::North);
     }
 
     #[test]
