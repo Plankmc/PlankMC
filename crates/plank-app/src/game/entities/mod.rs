@@ -879,6 +879,13 @@ impl ServerState {
             )
             .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
             .collect();
+        // Each vehicle's passenger list, for a rider's pairing bundle (the packet is
+        // built from the vehicle, so it names every passenger, not only the rider).
+        let passenger_lists: rustc_hash::FxHashMap<i32, Vec<i32>> = store
+            .iter()
+            .filter(|entity| !entity.base.passenger_ids.is_empty())
+            .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
+            .collect();
         for id in ids {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;
@@ -891,6 +898,11 @@ impl ServerState {
             let Some((mut view, mut extras)) = tracked(entity) else {
                 continue;
             };
+            if let Some(vehicle) = view.pairing.vehicle
+                && let Some(list) = passenger_lists.get(&vehicle)
+            {
+                view.pairing.vehicle_passengers.clone_from(list);
+            }
             if range > view.range {
                 view.range = range;
             }
@@ -1138,6 +1150,21 @@ impl ServerState {
                 plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), id);
                 // M11e: a raider loaded with a saved RaidId rejoins its raid.
                 self.rejoin_saved_raid(id);
+            }
+        }
+        // The chunks that became Ready since the last entity phase have their villagers
+        // in the store now: their saved POI tickets are reconciled against the living
+        // villagers' memories, freeing the tickets no villager remembers. A chunk whose
+        // POI search range is not fully loaded yet waits, so a holder in an unloaded
+        // neighbouring chunk is counted first.
+        let pending = self.world.chunks.take_ready_poi_reconcile();
+        if !pending.is_empty() {
+            let claims = {
+                let world = self.level_blocks();
+                plank_game::entity::mob::kinds::villager::poi_holders(&world)
+            };
+            for pos in pending {
+                self.world.chunks.reconcile_poi_holders(pos, &claims);
             }
         }
         self.push_chunk_levels();

@@ -464,7 +464,9 @@ pub(super) fn hurt(
             };
             players.hurt(world, player, &hit).hurt
         }
-        EntityRef::Stored(record) => inside::hurt_stored(world, record, &source, amount),
+        EntityRef::Stored(record) => {
+            inside::hurt_stored_with_players(world, players, record, &source, amount)
+        }
     }
 }
 

@@ -1968,6 +1968,33 @@ impl ServerState {
         }
     }
 
+    /// The players' tracker tick (step 6b's tracking half): team colours first, then
+    /// viewers, pairing and changes, with each vehicle's passenger list for the
+    /// pairing bundles.
+    fn tick_player_tracking(&mut self) {
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        let mob_waypoints = self.mob_waypoint_views();
+        let vehicle_passengers = self.vehicle_passenger_lists();
+        self.tracking.tick(
+            &mut self.players,
+            &self.world.chunks,
+            &mob_waypoints,
+            &vehicle_passengers,
+        );
+    }
+
+    /// Each stored vehicle's passenger list by its entity id, for a rider's pairing
+    /// bundle (`sendPairingData` builds the packet from the vehicle).
+    fn vehicle_passenger_lists(&self) -> rustc_hash::FxHashMap<i32, Vec<i32>> {
+        self.block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|entity| !entity.base.passenger_ids.is_empty())
+            .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
+            .collect()
+    }
+
     /// Steps 4b to 6d of a tick for the level worked on, with only its players in view.
     fn tick_level(&mut self, now: Instant) {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
@@ -2083,10 +2110,7 @@ impl ServerState {
         // the chunk batches, so a chunk sent this tick can pair its players at once. The
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
-        self.tracking.set_team_colors(&self.scoreboard.board);
-        let mob_waypoints = self.mob_waypoint_views();
-        self.tracking
-            .tick(&mut self.players, &self.world.chunks, &mob_waypoints);
+        self.tick_player_tracking();
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
@@ -2237,6 +2261,10 @@ impl ServerState {
             save.border = self
                 .level_world(level)
                 .map(|world| crate::game::world::border_settings(&world.border()));
+            // The one-time POI repair record, when it ran in this level this session.
+            save.poi_ticket_repair_done = self
+                .level_world(level)
+                .and_then(|world| world.chunks.poi_repair_done_pending().then_some(true));
             self.storage.save_level(save);
         }
     }

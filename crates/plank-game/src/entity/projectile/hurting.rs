@@ -726,7 +726,7 @@ pub(super) fn hurt_entity(
                 world.context_ref().entities.get(other).map(|e| &e.kind),
                 Some(EntityKind::Mob(_))
             );
-            is_mob && inside::hurt_stored(world, other, &source, amount)
+            is_mob && inside::hurt_stored_with_players(world, players, other, &source, amount)
         }
     }
 }

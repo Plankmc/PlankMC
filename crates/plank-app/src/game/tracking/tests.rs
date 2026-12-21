@@ -1465,7 +1465,8 @@ fn sprinting_sets_the_flag_and_the_speed_modifier() {
         ]
     );
     // A new viewer's bundle carries the modifier too.
-    let pairing = game.state.tracking.tracked[&2].pairing_bundle(game.player(2));
+    let pairing = game.state.tracking.tracked[&2]
+        .pairing_bundle(game.player(2), &rustc_hash::FxHashMap::default());
     assert_eq!(pairing.len(), 5);
 }
 
@@ -2383,7 +2384,12 @@ fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
         world,
         ..
     } = &mut game.state;
-    tracking.tick(players, &world.chunks, &[]);
+    tracking.tick(
+        players,
+        &world.chunks,
+        &[],
+        &rustc_hash::FxHashMap::default(),
+    );
     let sent = packets(&alpha).into_iter().skip(mark).collect();
     (game, alpha, entity, sent)
 }
@@ -2697,6 +2703,72 @@ fn a_riding_players_pairing_bundle_names_his_vehicle() {
             .any(|b| bundle_has_passengers(b, bravo_id, boat, &[bravo_id])),
         "the rider's pairing bundle names his vehicle: {bundles:?}"
     );
+}
+
+/// Two players ride one boat; a third player who starts tracking them afterwards gets
+/// each rider's pairing bundle naming the boat with **both** passengers, the vehicle's
+/// full list (`ServerEntity.sendPairingData` builds the packet from the vehicle), not
+/// a one-entry list with only the rider being paired.
+#[test]
+fn a_late_viewer_gets_both_riders_in_each_rider_pairing_bundle() {
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let at = game.player(1).pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 3.0, at.y, at.z),
+            None,
+        )
+        .unwrap();
+    let alpha_id = game.entity_id(1);
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            alpha_id,
+            boat
+        ));
+    }
+    game.ticks(2);
+    let passengers: Vec<i32> = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(boat)
+        .unwrap()
+        .base
+        .passenger_ids
+        .clone();
+    assert_eq!(passengers.len(), 2, "both players ride the boat");
+
+    let charlie = game.join(
+        3,
+        "Charlie",
+        Some(stored_at([at.x + 4.0, at.y, at.z], true)),
+        10,
+    );
+    game.walk(3, Vec3::new(at.x + 4.0, at.y, at.z), true);
+    game.ticks(3);
+    let bundles = bundles_since(&charlie, 0);
+    for rider in [alpha_id, bravo_id] {
+        assert!(
+            bundles
+                .iter()
+                .any(|b| bundle_has_passengers(b, rider, boat, &passengers)),
+            "the late viewer's bundle for rider {rider} names the boat with \
+             both passengers {passengers:?}: {bundles:?}"
+        );
+    }
 }
 
 #[test]

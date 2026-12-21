@@ -10,6 +10,9 @@
 //!   invalid stored sections are rebuilt keeping their tickets, valid ones are left alone;
 //! * [`PoiLevel::on_block_changed`] keeps the records of a loaded chunk current
 //!   (`ServerLevel.updatePOIOnBlockStateChange`);
+//! * [`PoiLevel::reconcile_chunk`] frees a loaded chunk's tickets that no living
+//!   villager remembers, once its villagers have joined the store (a repair for
+//!   tickets an older build took without a holder; see the game manager);
 //! * [`PoiLevel::dirty_sections`] and [`PoiLevel::on_chunk_unload`] hand the changed sections
 //!   back, which the caller stores with the chunk's POI record (valid sections with their
 //!   tickets).
@@ -42,6 +45,13 @@ pub(crate) struct PoiLevel {
     releases: Vec<PoiClaim>,
     /// Records of chunks that were only read to give a place back, waiting to be stored.
     released: Vec<(ChunkKey, PoiSave)>,
+    /// Whether this world may be repaired at all: a Plank build saved it before (its
+    /// brand is in `level.dat`) and the one-time repair record is absent. Set once at
+    /// level open; worlds the official server or Paper wrote are never eligible.
+    repair_eligible: bool,
+    /// Whether the repair ran in this session and the record still has to reach the
+    /// next save (see [`PoiLevel::poi_repair_done_pending`]).
+    repair_ran: bool,
 }
 
 impl PoiLevel {
@@ -114,6 +124,39 @@ impl PoiLevel {
                 });
         }
         self.run_releases(pos);
+    }
+
+    /// Whether the one-time POI ticket repair may run on this world (see the field).
+    pub(crate) fn set_poi_repair_eligible(&mut self, eligible: bool) {
+        self.repair_eligible = eligible;
+    }
+
+    /// Whether the repair is eligible on this world.
+    pub(crate) fn poi_repair_eligible(&self) -> bool {
+        self.repair_eligible
+    }
+
+    /// Whether the repair ran in this session: the next level save records it, so it
+    /// never runs twice on one world.
+    pub(crate) fn poi_repair_done_pending(&self) -> bool {
+        self.repair_ran
+    }
+
+    /// The chunk's villagers are in the store: frees the tickets of its records that
+    /// no living villager remembers (the repair [`PoiManager::reconcile_chunk`] does;
+    /// see there). Returns the number of tickets freed.
+    ///
+    /// Gated to the one-time repair: on a world that is not eligible (never branded
+    /// by Plank, or the repair already recorded) nothing is freed and nothing is
+    /// recorded. The caller also waits until the chunk's neighbourhood is loaded, so
+    /// a holder in a nearby unloaded chunk is counted before any ticket is freed.
+    pub(crate) fn reconcile_chunk(&mut self, pos: ChunkPos, claims: &[PoiClaim]) -> usize {
+        if !self.repair_eligible {
+            return 0;
+        }
+        let freed = self.manager.reconcile_chunk(pos, claims);
+        self.repair_ran = true;
+        freed
     }
 
     /// A block of a loaded chunk changed from `old` to `new` (vanilla's
@@ -601,6 +644,131 @@ mod tests {
         assert_eq!(level.release(bed, 1), Some(true));
         assert_eq!(level.free_tickets(bed), Some(1));
         assert_eq!(level.on_chunk_unload(pos).len(), 1);
+    }
+
+    /// A workstation whose only ticket was taken by an older build's wrong claim (the
+    /// holder's memory was erased without a release, so the saved record has no free
+    /// ticket) becomes claimable again when the chunk's tickets are reconciled against
+    /// the living villagers' memories at load; a ticket a villager still holds as its
+    /// job site stays taken.
+    #[test]
+    fn a_leaked_workstation_ticket_is_claimable_after_load() {
+        use plank_game::entity::ai::brain::memory::MemoryId;
+
+        let profession = |name: &str| {
+            plank_data::registry::static_registry("minecraft:villager_profession")
+                .unwrap()
+                .id_of(name)
+                .unwrap()
+        };
+        let pos = ChunkPos::new(0, 0);
+        let composter = BlockPos::new(1, 70, 2);
+        let farmer_claim = PoiClaim {
+            pos: composter,
+            memory: MemoryId::JobSite,
+            profession: profession("minecraft:farmer"),
+            villager: 7,
+        };
+
+        let mut chunk = chunk(pos);
+        chunk.set_block_state(1, 70, 2, state("minecraft:composter"));
+
+        // No living villager remembers the composter: the leaked ticket is freed and
+        // the workstation can be claimed again. The world is an old Plank world (the
+        // repair is eligible) and the chunk's neighbourhood is loaded.
+        let mut level = PoiLevel::new();
+        level.set_poi_repair_eligible(true);
+        level.load_section(
+            pos,
+            4,
+            section_data(&[(composter, PoiKind::Farmer, 0)], true),
+        );
+        level.on_chunk_ready(&chunk);
+        assert_eq!(level.free_tickets(composter), Some(0));
+        assert_eq!(level.reconcile_chunk(pos, &[]), 1);
+        assert_eq!(level.free_tickets(composter), Some(1));
+        assert!(
+            level.acquire_job_site(composter, 8, 3).is_some(),
+            "the freed workstation is claimable"
+        );
+
+        // A farmer still holding the composter as his job site keeps its ticket.
+        let mut level = PoiLevel::new();
+        level.set_poi_repair_eligible(true);
+        level.load_section(
+            pos,
+            4,
+            section_data(&[(composter, PoiKind::Farmer, 0)], true),
+        );
+        level.on_chunk_ready(&chunk);
+        assert_eq!(level.reconcile_chunk(pos, &[farmer_claim]), 0);
+        assert_eq!(level.free_tickets(composter), Some(0));
+        assert!(
+            level.acquire_job_site(composter, 8, 3).is_none(),
+            "the held workstation stays taken"
+        );
+    }
+
+    /// A world no Plank build ever wrote (no Plank brand in its `level.dat`) is never
+    /// repaired: a holderless-looking taken ticket stays taken even though no loaded
+    /// villager remembers it, because its holder may sit in an unloaded chunk of a
+    /// Paper or vanilla world, where such a ticket is not a leak.
+    #[test]
+    fn a_world_without_the_plank_marker_keeps_its_tickets() {
+        let pos = ChunkPos::new(0, 0);
+        let composter = BlockPos::new(1, 70, 2);
+        let mut chunk = chunk(pos);
+        chunk.set_block_state(1, 70, 2, state("minecraft:composter"));
+        let mut level = PoiLevel::new();
+        level.load_section(
+            pos,
+            4,
+            section_data(&[(composter, PoiKind::Farmer, 0)], true),
+        );
+        level.on_chunk_ready(&chunk);
+        assert_eq!(level.free_tickets(composter), Some(0));
+        assert_eq!(level.reconcile_chunk(pos, &[]), 0, "no marker, no repair");
+        assert_eq!(level.free_tickets(composter), Some(0));
+        assert!(
+            !level.poi_repair_done_pending(),
+            "nothing ran, so nothing is recorded"
+        );
+    }
+
+    /// The repair runs once per world: the session that ran it reports the record for
+    /// the next save, and a world opened with the record present is no longer eligible,
+    /// so a ticket taken later (or held from an unloaded chunk) is left alone.
+    #[test]
+    fn the_poi_repair_runs_once_per_world() {
+        let pos = ChunkPos::new(0, 0);
+        let composter = BlockPos::new(1, 70, 2);
+        let mut chunk = chunk(pos);
+        chunk.set_block_state(1, 70, 2, state("minecraft:composter"));
+
+        let mut level = PoiLevel::new();
+        level.set_poi_repair_eligible(true);
+        level.load_section(
+            pos,
+            4,
+            section_data(&[(composter, PoiKind::Farmer, 0)], true),
+        );
+        level.on_chunk_ready(&chunk);
+        assert_eq!(level.reconcile_chunk(pos, &[]), 1);
+        assert!(
+            level.poi_repair_done_pending(),
+            "the run is recorded for the next save"
+        );
+
+        // The next open reads the record back: not eligible any more.
+        let mut reopened = PoiLevel::new();
+        reopened.load_section(
+            pos,
+            4,
+            section_data(&[(composter, PoiKind::Farmer, 0)], true),
+        );
+        reopened.on_chunk_ready(&chunk);
+        assert_eq!(reopened.reconcile_chunk(pos, &[]), 0);
+        assert_eq!(reopened.free_tickets(composter), Some(0));
     }
 
     #[test]

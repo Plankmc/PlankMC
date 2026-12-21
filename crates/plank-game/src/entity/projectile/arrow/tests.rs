@@ -1196,6 +1196,79 @@ fn arrow_hurts_a_mob_with_count_and_punch() {
     assert!(entity.base.motion.x > 0.1, "{:?}", entity.base.motion);
 }
 
+/// A player kills a zombie with an arrow from an off-hand crossbow while a Looting
+/// sword is in the main hand: through the real projectile damage path, the death
+/// drops count the sword's Looting (`enchanted_count_increase` reads the attacking
+/// entity's equipment, as vanilla's loot context does), not the crossbow's lack of it.
+#[test]
+fn an_arrow_kill_counts_the_shooters_looting_sword() {
+    use crate::loot::random::{LegacyRandom, RandomSource};
+
+    // A death-table seed whose zombie roll grows flesh by Looting III.
+    let seed = (0..1000)
+        .find(|seed| {
+            let mut random = LegacyRandom::new(*seed);
+            let _base = random.next_int_between(0, 2);
+            (3.0 * random.next_float() + 0.5).floor() >= 1.0
+        })
+        .unwrap();
+    let mut mirror = LegacyRandom::new(seed);
+    let base = mirror.next_int_between(0, 2);
+    #[allow(clippy::cast_possible_truncation, reason = "the mirror's (int) cast")]
+    let grown = (3.0 * mirror.next_float() + 0.5).floor() as i32;
+    assert!(grown > 0, "seed {seed} must grow");
+
+    let mut world = world();
+    player(&mut world, 500, v(0.5, -60.0, 0.5));
+    world.memory_players_mut().get_mut(500).unwrap().equipment[0] =
+        tool("minecraft:diamond_sword", &[("looting", 3)]);
+    let zombie = world.add_mob("minecraft:zombie", v(5.5, -60.0, 0.5));
+    {
+        let entity = world.context().entities.get_mut(zombie).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a mob");
+        };
+        mob.living.health = 1.0;
+        mob.mob.death_loot_table = Some(("minecraft:entities/zombie".to_owned(), seed));
+    }
+    let id = spawn(
+        &mut world,
+        "minecraft:arrow",
+        v(0.5, -59.0, 0.5),
+        v(1.0, 0.0, 0.0),
+        |base, projectile| {
+            base.no_gravity = true;
+            projectile.common.owner = Some(500);
+            projectile.kind.arrow_mut().unwrap().weapon = Some(tool("minecraft:crossbow", &[]));
+        },
+    );
+    step_until_gone(&mut world, id, 20);
+    for _ in 0..20 {
+        if !exists(&world, zombie) {
+            break;
+        }
+        world.step(1);
+    }
+    let flesh: i32 = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(item)
+                if item.stack().item() == ItemId::from_name("minecraft:rotten_flesh").unwrap() =>
+            {
+                Some(item.stack().count())
+            }
+            _ => None,
+        })
+        .sum();
+    assert_eq!(
+        flesh,
+        base + grown,
+        "seed {seed}: the arrow kill counts the main-hand sword's Looting"
+    );
+}
+
 /// A trident hit on a mob hurts it and goes through the same side effects.
 #[test]
 fn trident_hurts_a_mob() {

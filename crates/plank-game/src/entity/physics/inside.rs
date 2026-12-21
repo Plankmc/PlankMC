@@ -61,6 +61,7 @@ use super::movement::{
 use super::support::{self, LEGACY_OFFSET};
 use crate::blocks::families::state::{get_int, is_air, name};
 use crate::entity::events::EntityEvent;
+use crate::entity::players::PlayerPort;
 use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
@@ -704,6 +705,32 @@ pub fn hurt_stored(
         remove_entity(world, id, RemovalReason::Discarded);
     }
     true
+}
+
+/// [`hurt_stored`] with the causing player's main-hand stack (through the port) in
+/// the killer-weapon scratch for the duration: a death in this hurt reads it as the
+/// killer's weapon (Looting, `smelts_loot`), whatever the direct entity — a player's
+/// projectile counts the sword in his main hand, not the bow he fired with, exactly
+/// as the official loot context reads the attacking entity's equipment. The scratch
+/// the application set around its own hurt is restored afterwards. Projectile paths
+/// that hold the port hurt through here.
+pub fn hurt_stored_with_players(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    source: &DamageSource,
+    amount: f32,
+) -> bool {
+    let previous = world.context().mob_tick.killer_weapon.take();
+    if let Some(EntityRef::Player(player)) = source.causing
+        && let Some(stack) = players.equipment(player).first().cloned()
+        && !stack.is_empty()
+    {
+        world.context().mob_tick.killer_weapon = Some((player, stack));
+    }
+    let hurt = hurt_stored(world, id, source, amount);
+    world.context().mob_tick.killer_weapon = previous;
+    hurt
 }
 
 /// Whether the stored entity `id` is still in the level.

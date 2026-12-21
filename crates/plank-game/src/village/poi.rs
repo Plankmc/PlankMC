@@ -38,6 +38,8 @@
 use plank_types::{BlockPos, ChunkPos, SectionPos};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::entity::ai::brain::behaviors::villager_job::poi_releasable;
+use crate::entity::mob::kinds::villager::PoiClaim;
 use crate::loot::random::RandomSource;
 
 /// One point-of-interest type, in `minecraft:point_of_interest_type` registry order.
@@ -1176,6 +1178,53 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         Some(released)
     }
 
+    /// Frees the tickets of `chunk`'s records that no living villager's memory holds:
+    /// each record returns to as many free tickets as it has holders fewer than its
+    /// capacity. A holder is a claim whose memory's type predicate accepts the record's
+    /// kind (`Villager.POI_MEMORIES`, as [`PoiClaim::release_in`] tests); a memory a
+    /// profession cannot hold counts for nothing.
+    ///
+    /// This is a repair, not vanilla behaviour: the official server frees a ticket only
+    /// from its holder (`releasePoi`), so a record saved with a taken ticket and no
+    /// holder — an older build claimed a workstation for a villager that could not hold
+    /// it, then erased the memory without releasing — would stay occupied for ever. A
+    /// world the official server or Paper saved has a holder for every taken ticket in
+    /// its loaded chunks, so reconciliation changes nothing there. The hooks see each
+    /// freed ticket with entity `-1`: no villager gave it back.
+    ///
+    /// Returns the number of tickets freed.
+    pub fn reconcile_chunk(&mut self, chunk: ChunkPos, claims: &[PoiClaim]) -> usize {
+        let mut excess: Vec<(BlockPos, i32)> = Vec::new();
+        for section in self.sections.values() {
+            for record in section.records(|_| true, Occupancy::Any) {
+                if record.pos.chunk() != chunk {
+                    continue;
+                }
+                let holders = claims
+                    .iter()
+                    .filter(|claim| {
+                        claim.pos == record.pos
+                            && poi_releasable(claim.memory, record.kind, claim.profession)
+                    })
+                    .count();
+                let taken = record.kind.max_tickets() - record.free_tickets;
+                let freed = taken.saturating_sub(i32::try_from(holders).unwrap_or(i32::MAX));
+                if freed > 0 {
+                    excess.push((record.pos, freed));
+                }
+            }
+        }
+        let mut total = 0usize;
+        for (pos, freed) in excess {
+            for _ in 0..freed {
+                if self.release(pos, -1) == Some(true) {
+                    total += 1;
+                }
+            }
+        }
+        total
+    }
+
     /// `PoiManager.getRandom`: the first accepted record after shuffling the in-range ones
     /// with `random` (`Util.toShuffledList`: Java's backward Fisher-Yates, `size - 1` draws,
     /// then the position filter).
@@ -1445,6 +1494,59 @@ mod tests {
             PoiRecord::restored(pos(0, 64, 0), PoiKind::Home, -3).free_tickets(),
             0
         );
+    }
+
+    /// A ticket taken in a saved record whose holder memory is already gone (an older
+    /// build's wrong claim, erased without a release) is freed by reconciliation to the
+    /// holder count; a ticket a living villager still holds stays taken, and a memory
+    /// whose type its profession cannot hold is no holder.
+    #[test]
+    fn leaked_tickets_are_freed_to_the_holder_count() {
+        use crate::entity::ai::brain::memory::MemoryId;
+        use crate::entity::mob::kinds::villager::PoiClaim;
+
+        fn profession(name: &str) -> u32 {
+            plank_data::registry::static_registry("minecraft:villager_profession")
+                .unwrap()
+                .id_of(name)
+                .unwrap()
+        }
+        fn claim(pos: BlockPos, memory: MemoryId, profession: u32) -> PoiClaim {
+            PoiClaim {
+                pos,
+                memory,
+                profession,
+                villager: 7,
+            }
+        }
+        fn stored(composter: BlockPos) -> PoiManager {
+            let mut manager = PoiManager::new();
+            manager.mark_loaded(composter.chunk());
+            manager.insert_section(
+                composter.section(),
+                PoiSection::unpack(PoiSectionData {
+                    valid: true,
+                    records: vec![PoiRecord::restored(composter, PoiKind::Farmer, 0)],
+                }),
+            );
+            manager
+        }
+
+        let composter = pos(1, 70, 2);
+        let mut manager = stored(composter);
+        assert_eq!(manager.free_tickets(composter), Some(0));
+        assert_eq!(manager.reconcile_chunk(composter.chunk(), &[]), 1);
+        assert_eq!(manager.free_tickets(composter), Some(1));
+
+        let mut manager = stored(composter);
+        let farmer = claim(composter, MemoryId::JobSite, profession("minecraft:farmer"));
+        assert_eq!(manager.reconcile_chunk(composter.chunk(), &[farmer]), 0);
+        assert_eq!(manager.free_tickets(composter), Some(0));
+
+        let mut manager = stored(composter);
+        let nitwit = claim(composter, MemoryId::JobSite, profession("minecraft:nitwit"));
+        assert_eq!(manager.reconcile_chunk(composter.chunk(), &[nitwit]), 1);
+        assert_eq!(manager.free_tickets(composter), Some(1));
     }
 
     #[test]

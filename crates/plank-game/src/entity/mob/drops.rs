@@ -10,8 +10,10 @@
 //! The loot context carries the dying mob, the damage source's causing and direct entities
 //! and whether a player hurt the mob within the last 100 ticks (`killed_by_player`). Looting
 //! reads the attacker's main hand: a stored mob attacker has it in its equipment; a player's
-//! main-hand stack is not in the world facts (only its item id), so callers that know it pass
-//! it to [`capture`].
+//! main-hand stack is not in the world facts (only its item id), so a caller that knows it
+//! passes it to [`capture`], and the game damage paths that hold the player port (the
+//! projectiles) fill the killer-weapon scratch from it instead
+//! ([`crate::entity::physics::inside::hurt_stored_with_players`]).
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ComponentValue, ItemStack};

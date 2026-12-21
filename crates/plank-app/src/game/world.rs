@@ -79,6 +79,9 @@ impl World {
         let dimension_name = level.name()?;
         let dimension = dimension_type(dimension_name)?;
         let mut chunks = ChunkManager::new(level, dimension, view_distance, tuning);
+        // The one-time POI ticket repair runs only on a world a Plank build saved
+        // before (its brand) and only until its record says it ran.
+        chunks.set_poi_repair_eligible(info.written_by_plank && !info.poi_ticket_repair_done);
         // M12 Q3: the stored `portal` tickets come back (`activateAllDeactivatedTickets`).
         let stored = if level == LevelId::OVERWORLD {
             Some(&info.portal_tickets)

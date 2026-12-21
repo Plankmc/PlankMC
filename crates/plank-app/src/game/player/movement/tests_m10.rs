@@ -1030,9 +1030,12 @@ fn entity_phase_marks_wait_for_the_travel() {
     }
     rig.player().movement.travel_on_ground = Some(true);
     let before = motions(&rig).len();
-    rig.state
-        .tracking
-        .tick(&mut rig.state.players, &rig.state.world.chunks, &[]);
+    rig.state.tracking.tick(
+        &mut rig.state.players,
+        &rig.state.world.chunks,
+        &[],
+        &rustc_hash::FxHashMap::default(),
+    );
     assert_eq!(motions(&rig).len(), before, "nothing at the tracker pass");
     assert_eq!(
         rig.state.players[&1]
@@ -1060,9 +1063,12 @@ fn entity_phase_marks_wait_for_the_travel() {
     let sent = motions(&rig);
     assert_eq!(sent.len(), before + 1);
     assert!((sent.last().unwrap().velocity.0.x - 0.4).abs() < 1e-3);
-    rig.state
-        .tracking
-        .tick(&mut rig.state.players, &rig.state.world.chunks, &[]);
+    rig.state.tracking.tick(
+        &mut rig.state.players,
+        &rig.state.world.chunks,
+        &[],
+        &rustc_hash::FxHashMap::default(),
+    );
     assert_eq!(motions(&rig).len(), before + 1);
 }
 

@@ -337,6 +337,50 @@ fn a_load_between_two_ticks_sees_the_place_given_back() {
     assert_eq!(h.chunks.poi.free_tickets(PLACE), Some(1));
 }
 
+/// A leaked ticket in an eligible (old Plank) world still waits until every chunk
+/// within the villagers' POI search range is loaded: until then a holder may sit in
+/// one of the unloaded chunks, and freeing the ticket would hand the workstation to
+/// a competitor. Once the neighbourhood is loaded and no holder is found, it frees.
+#[test]
+fn a_leaked_ticket_waits_for_its_neighbouring_chunks() {
+    let mut h = harness(0);
+    // The composter's chunk answers at once; its neighbours are only asked for, so
+    // they are still generating when the ticket would first be considered.
+    h.chunks.add_player(1, CHUNK, h.now);
+    h.chunks.issue_loads_now(&h.storage);
+    h.complete_all();
+    assert!(h.chunks.is_ready(CHUNK));
+    h.chunks.poi.set_poi_repair_eligible(true);
+    h.chunks.reconcile_poi(CHUNK);
+    assert!(
+        h.chunks.take_ready_poi_reconcile().is_empty(),
+        "the neighbouring chunks are not loaded yet: deferred"
+    );
+    assert_eq!(h.chunks.poi.free_tickets(PLACE), Some(0));
+    // The player's loaded square (view distance 2 plus its margin) covers the range.
+    for _ in 0..80 {
+        tick(&mut h);
+        h.complete_all();
+        let loaded = (-3..=3).all(|dx| {
+            (-3..=3).all(|dz| h.chunks.is_ready(ChunkPos::new(CHUNK.x + dx, CHUNK.z + dz)))
+        });
+        if loaded {
+            break;
+        }
+    }
+    assert!(
+        (-3..=3).all(|dx| {
+            (-3..=3).all(|dz| h.chunks.is_ready(ChunkPos::new(CHUNK.x + dx, CHUNK.z + dz)))
+        }),
+        "the whole search range loaded"
+    );
+    let ready = h.chunks.take_ready_poi_reconcile();
+    assert!(ready.contains(&CHUNK), "the chunk is due now: {ready:?}");
+    h.chunks.reconcile_poi_holders(CHUNK, &[]);
+    assert_eq!(h.chunks.poi.free_tickets(PLACE), Some(1));
+    assert!(h.chunks.poi.poi_repair_done_pending());
+}
+
 /// The chunk was only queued when the place was given back, and its player left before the
 /// load went out: the chunk is read for the place all the same.
 #[test]
