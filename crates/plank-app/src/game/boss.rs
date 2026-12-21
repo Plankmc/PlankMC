@@ -246,52 +246,41 @@ fn uuid_from_ints(values: &[i32]) -> Option<u128> {
     Some(u128::from_be_bytes(bytes))
 }
 
-/// The UUIDs of a saved `Players` tag: the official int stream (`IntArray`, or a list of
-/// numbers), or the names an old Plank save wrote. A name maps through the offline profile,
-/// the only mapping a server can make without a profile lookup; a joining player of an
-/// offline-mode server then matches it exactly.
+/// The UUIDs of a saved `Players` tag: the official list of int streams (one int array
+/// per UUID), or the names an old Plank save wrote. A name maps through the offline
+/// profile, the only mapping a server can make without a profile lookup; a joining player
+/// of an offline-mode server then matches it exactly.
 fn saved_players(tag: &Tag) -> Vec<u128> {
-    let ints: Vec<i32> = match tag {
-        Tag::IntArray(values) => values.clone(),
-        Tag::List(entries) => {
-            let ints: Option<Vec<i32>> = entries
-                .iter()
-                .map(|entry| match entry {
-                    Tag::Int(value) => Some(*value),
-                    _ => None,
-                })
-                .collect();
-            match ints {
-                Some(ints) => ints,
-                // An old Plank save stored the viewers as names.
-                None => {
-                    return entries
-                        .iter()
-                        .filter_map(Tag::as_str)
-                        .map(|name| plank_types::offline_uuid(name).as_u128())
-                        .collect();
-                }
-            }
-        }
-        _ => return Vec::new(),
-    };
-    // One UUID per four ints (`UUIDUtil.CODEC` in a list).
-    ints.as_chunks::<4>()
-        .0
-        .iter()
-        .filter_map(|values| uuid_from_ints(values))
-        .collect()
+    match tag {
+        // `UUIDUtil.CODEC_SET` is a list of UUID int streams.
+        Tag::List(entries) => entries
+            .iter()
+            .flat_map(|entry| match entry {
+                Tag::IntArray(values) => uuid_from_ints(values),
+                Tag::String(name) => Some(plank_types::offline_uuid(name).as_u128()),
+                _ => None,
+            })
+            .collect(),
+        // Tolerated: one int array holding every UUID's four ints.
+        Tag::IntArray(values) => values
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter_map(|values| uuid_from_ints(values))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The `custom_boss_events` saved-data compound vanilla writes, from the custom bars
-/// (`CustomBossEvent.Packed.CODEC`: every field, the viewers as the official int stream).
+/// (`CustomBossEvent.Packed.CODEC`: every field, the viewers as the official list of int streams).
 pub(crate) fn write_custom_boss_bars(bars: &BTreeMap<String, CustomBossBar>) -> Compound {
     let mut root = Compound::new();
     for (id, bar) in bars {
-        let players: Vec<i32> = bar
+        let players: Vec<Tag> = bar
             .players
             .iter()
-            .flat_map(|uuid| uuid_to_ints(*uuid))
+            .map(|uuid| Tag::IntArray(uuid_to_ints(*uuid)))
             .collect();
         let entry = Compound::new()
             .with("Name", plank_protocol::text::to_nbt(bar.event.name()))
@@ -303,7 +292,7 @@ pub(crate) fn write_custom_boss_bars(bars: &BTreeMap<String, CustomBossBar>) -> 
             .with("DarkenScreen", bar.event.darken_screen())
             .with("PlayBossMusic", bar.event.play_boss_music())
             .with("CreateWorldFog", bar.event.create_world_fog())
-            .with("Players", Tag::IntArray(players));
+            .with("Players", Tag::List(players));
         root.insert(id.clone(), entry);
     }
     root
@@ -427,11 +416,14 @@ mod custom_bar_tests {
 
     #[test]
     fn an_official_save_keeps_its_values_and_uuid_viewers() {
-        // What the official server writes: an int array of four ints per viewer, no clamps
-        // (value 150 over max 100), visible omitted (false by default).
+        // What the official server writes: a list of int streams, four ints per viewer,
+        // no clamps (value 150 over max 100), visible omitted (false by default).
         let alex = uuid_of("Alex");
         let bravo = uuid_of("Bravo");
-        let ints: Vec<i32> = [alex, bravo].into_iter().flat_map(uuid_to_ints).collect();
+        let ints: Vec<Tag> = [alex, bravo]
+            .into_iter()
+            .map(|uuid| Tag::IntArray(uuid_to_ints(uuid)))
+            .collect();
         let saved = entry(
             Compound::new()
                 .with(
@@ -440,7 +432,7 @@ mod custom_bar_tests {
                 )
                 .with("Value", 150_i32)
                 .with("Max", 100_i32)
-                .with("Players", Tag::IntArray(ints)),
+                .with("Players", Tag::List(ints)),
         );
         let bars = read_custom_boss_bars(Some(&saved));
         let bar = &bars["demo:bar"];
@@ -449,14 +441,18 @@ mod custom_bar_tests {
         assert_eq!(bar.progress(), 1.0);
         assert_eq!(bar.players, [alex, bravo].into_iter().collect());
         assert!(!bar.event.visible(), "an omitted Visible is false");
-        // A list of ints is the same int stream.
+        // An element that is not an int stream is skipped, as the codec drops it.
         let listed = entry(Compound::new().with(
             "Players",
-            Tag::List(vec![Tag::Int(1), Tag::Int(2), Tag::Int(3), Tag::Int(4)]),
+            Tag::List(vec![
+                Tag::IntArray(vec![1, 2, 3, 4]),
+                Tag::Int(5),
+                Tag::String("Alex".to_owned()),
+            ]),
         ));
         assert_eq!(
             read_custom_boss_bars(Some(&listed))["demo:bar"].players,
-            [uuid_from_ints(&[1, 2, 3, 4]).unwrap()]
+            [uuid_from_ints(&[1, 2, 3, 4]).unwrap(), alex]
                 .into_iter()
                 .collect()
         );
@@ -476,13 +472,13 @@ mod custom_bar_tests {
         let players = rewritten
             .compound("demo:bar")
             .unwrap()
-            .int_array("Players")
+            .list("Players")
             .unwrap();
-        assert_eq!(players, uuid_to_ints(uuid_of("Alex")));
-        // The int stream is the UUID's four big-endian halves.
+        assert_eq!(players, [Tag::IntArray(uuid_to_ints(uuid_of("Alex")))]);
+        // Each int stream is the UUID's four big-endian halves.
         let literal = entry(Compound::new().with(
             "Players",
-            Tag::IntArray(vec![0x1234_5678, 0x1234_5678, -1, -2]),
+            Tag::List(vec![Tag::IntArray(vec![0x1234_5678, 0x1234_5678, -1, -2])]),
         ));
         let uuid = read_custom_boss_bars(Some(&literal))["demo:bar"]
             .players

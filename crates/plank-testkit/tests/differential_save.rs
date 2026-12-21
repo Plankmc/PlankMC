@@ -694,28 +694,40 @@ impl WorldFacts {
         )
     }
 
-    /// The saved audience of a custom boss bar (`CustomBossEvent.Packed`: an int stream of
-    /// four ints per player UUID), as UUIDs.
+    /// The saved audience of a custom boss bar (`CustomBossEvent.Packed`: a list of int
+    /// streams, four ints per player UUID), as UUIDs.
     fn boss_viewers(&self, id: &str) -> Vec<u128> {
         let Some(document) = self.saved(None, "minecraft:custom_boss_events") else {
             return Vec::new();
         };
-        let Some(data) = document.compound("data") else {
-            return Vec::new();
-        };
-        let Some(values) = data
-            .compound(id)
-            .and_then(|entry| entry.int_array("Players"))
+        let Some(tag) = document
+            .compound("data")
+            .and_then(|data| data.compound(id))
+            .and_then(|entry| entry.get("Players"))
         else {
             return Vec::new();
         };
-        values
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|chunk| {
+        let streams: Vec<&[i32]> = match tag {
+            Tag::List(items) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Tag::IntArray(values) => Some(values.as_slice()),
+                    _ => None,
+                })
+                .collect(),
+            Tag::IntArray(values) => values
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| v.as_slice())
+                .collect(),
+            _ => Vec::new(),
+        };
+        streams
+            .into_iter()
+            .map(|stream| {
                 let mut bytes = [0_u8; 16];
-                for (part, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(chunk) {
+                for (part, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(stream) {
                     part.copy_from_slice(&value.to_be_bytes());
                 }
                 u128::from_be_bytes(bytes)
