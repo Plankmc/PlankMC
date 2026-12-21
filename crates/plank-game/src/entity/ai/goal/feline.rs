@@ -403,17 +403,21 @@ impl MoveToBlock {
 
     /// `start`: walks to the block and rolls the stay cap.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        let block = self.block_pos;
+        let chosen_block = self.block_pos;
+        let resting_spot = plank_types::Vec3::new(
+            f64::from(chosen_block.x) + 0.5,
+            f64::from(chosen_block.y) + 1.0,
+            f64::from(chosen_block.z) + 0.5,
+        );
         cx.nav.move_to_pos(
             cx.mob,
-            f64::from(block.x) + 0.5,
-            f64::from(block.y) + 1.0,
-            f64::from(block.z) + 0.5,
+            resting_spot.x,
+            resting_spot.y,
+            resting_spot.z,
             self.speed,
         );
         self.try_ticks = 0;
-        let inner = cx.mob.e().next_int(1200);
-        self.max_stay_ticks = cx.mob.e().next_int(inner + 1200) + 1200;
+        self.max_stay_ticks = super::block::stay_ticks(cx.mob.e());
         cat::set_in_sitting_pose(cx.mob, false);
     }
 
