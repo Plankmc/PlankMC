@@ -63,20 +63,22 @@ pub fn params(environment: Environment) -> Params {
 pub fn spread_delay(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
-    old: FluidState,
-    new: FluidState,
-    delay: i32,
+    previous: FluidState,
+    incoming: FluidState,
+    base_delay: i32,
 ) -> i32 {
-    if !old.is_empty()
-        && !new.is_empty()
-        && !old.falling
-        && !new.falling
-        && new.height(world.as_dyn(), pos) > old.height(world.as_dyn(), pos)
-        && world.context().random.next_int_bounded(4) != 0
-    {
-        delay * 4
+    // Guard order is pinned: a missing or falling flow on either side keeps the plain
+    // delay, then the heights are read, and only a rising flow draws from the random.
+    if previous.is_empty() || incoming.is_empty() || previous.falling || incoming.falling {
+        return base_delay;
+    }
+    if incoming.height(world.as_dyn(), pos) <= previous.height(world.as_dyn(), pos) {
+        return base_delay;
+    }
+    if world.context().random.next_int_bounded(4) == 0 {
+        base_delay
     } else {
-        delay
+        base_delay * 4
     }
 }
 
@@ -459,5 +461,54 @@ mod tests {
         let mut script = Script::new(&[1, 1, 1]);
         ignite(&mut world, L, &mut script);
         assert!(script.done());
+    }
+
+    /// The spread delay's draw is pinned: the level random is not touched unless both flows
+    /// are present and level and the new flow is higher; then exactly one bounded draw
+    /// decides the plain or quadrupled delay.
+    #[test]
+    fn spread_delay_draws_only_for_a_rising_flow() {
+        use crate::fluids::LAVA;
+        use crate::loot::random::LegacyRandom;
+
+        let run = |old: FluidState, new: FluidState, above_lava: bool, seed: i64| {
+            let mut world = MemoryWorld::new();
+            if above_lava {
+                world.put(p(8, 65, 8), s("lava"));
+            }
+            world.context().random = LegacyRandom::new(seed);
+            let result = spread_delay(&mut world, p(8, 64, 8), old, new, 30);
+            (result, world.context_ref().random.clone())
+        };
+        let flowing = |amount: u8, falling: bool| FluidState::flowing(LAVA, amount, falling);
+        // Not rising (or not both present and level): plain delay and no draw at all.
+        for (old, new, above_lava) in [
+            (FluidState::NONE, flowing(8, false), false),
+            (flowing(2, false), FluidState::NONE, false),
+            (flowing(2, true), flowing(8, false), false),
+            (flowing(2, false), flowing(8, true), false),
+            (flowing(7, false), flowing(2, false), false),
+            (flowing(7, false), flowing(7, false), false),
+            // Lava above lifts both heights to full, so amount 8 over amount 2 is not higher.
+            (flowing(2, false), flowing(8, false), true),
+        ] {
+            let (result, random) = run(old, new, above_lava, 42);
+            assert_eq!(result, 30, "{old:?} -> {new:?} above={above_lava}");
+            assert_eq!(random, LegacyRandom::new(42), "{old:?} -> {new:?}");
+        }
+        // Rising: exactly one draw, and the delay is quadrupled exactly when it is not zero.
+        for wanted_zero in [true, false] {
+            let seed = (0..100_000)
+                .find(|seed| {
+                    LegacyRandom::new(*seed).next_int_bounded(4) == i32::from(!wanted_zero)
+                })
+                .unwrap();
+            let mut expected_random = LegacyRandom::new(seed);
+            let drawn = expected_random.next_int_bounded(4);
+            assert_eq!(drawn == 0, wanted_zero);
+            let (result, random) = run(flowing(2, false), flowing(7, false), false, seed);
+            assert_eq!(result, if drawn == 0 { 30 } else { 120 });
+            assert_eq!(random, expected_random);
+        }
     }
 }
