@@ -285,9 +285,7 @@ fn outdoor_position(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
     let feet_height = cx.mob.base().pos.y;
     let side_reach = SKY_SPOT_SIDE_SPAN / 2;
     let vertical_reach = SKY_SPOT_VERTICAL_SPAN / 2;
-    let mut tries_left = SKY_SPOT_TRIES;
-    while tries_left > 0 {
-        tries_left -= 1;
+    for _try in 0..SKY_SPOT_TRIES {
         // Draw order matters: sideways, vertical, then the other sideways axis.
         let offset = {
             let e = cx.mob.e();
