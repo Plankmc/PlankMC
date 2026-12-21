@@ -474,8 +474,9 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
 
 /// `triggerOnDeathMobEffects` of the stored mob `id`: every active effect's
 /// `onMobRemoved` at the body (weaving's cobwebs, wind charged's burst, oozing's slimes;
-/// oozing keeps its own call with the mob's real box).
-fn death_effects_on_removed(world: &mut dyn BlockWorld, id: i32) {
+/// oozing keeps its own call with the mob's real box). The caller is a removal as killed, or
+/// a species' own death path that runs it before a discard (the creeper's explosion).
+pub(crate) fn death_effects_on_removed(world: &mut dyn BlockWorld, id: i32) {
     oozing_on_removed(world, id);
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;

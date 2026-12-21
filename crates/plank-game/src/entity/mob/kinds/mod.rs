@@ -724,6 +724,14 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
     }
 }
 
+/// `Entity.setCustomName`'s species part (the override): a vindicator named "Johnny"
+/// becomes a Johnny, whose target goal then hunts every attackable living entity.
+pub fn set_custom_name(species: &mut Species, name: &plank_types::TextComponent) {
+    if let Species::Vindicator(data) = species {
+        vindicator::set_custom_name(data, name);
+    }
+}
+
 /// `setItemSlot`'s species part: the skeleton's `reassessWeaponGoal`.
 pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot) {
     match Which::of(&cx.mob().species) {

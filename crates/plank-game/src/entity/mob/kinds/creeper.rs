@@ -18,7 +18,9 @@
 //! explosion at the creeper's feet with the mob interaction (`mob_griefing`,
 //! `mob_explosion_drop_decay`) and `player_explosion` damage caused by the creeper, a lingering
 //! cloud of the creeper's effects (radius 2.5, −0.5 per use, wait 10, duration 300, durations
-//! scaled by 0.25) and the creeper's removal (Paper's cause `EXPLODE`, a discard).
+//! scaled by 0.25) and the creeper's removal (Paper's cause `EXPLODE`, a discard) after its
+//! effects' death behaviour (`triggerOnDeathMobEffects`, as the official `explodeCreeper`
+//! runs it before the discard).
 //!
 //! **Ignition** ([`interact`]): an item of `#creeper_igniters` (flint and steel, fire charges)
 //! plays its use sound for everyone but the player with the pitch `E.nextFloat() × 0.4 + 0.8`,
@@ -37,8 +39,7 @@
 //! **Lightning** (M11c1 LT, [`thunder_hit`]): the base hit, then the charge through Paper's
 //! `CreeperPowerEvent`; a charged creeper's kill drops one head per creeper ([`charged_skull`]).
 //!
-//! Known gaps: `triggerOnDeathMobEffects` has no death-path seam yet; `gameEvent(PRIME_FUSE)` is
-//! not emitted (no game events in the domain).
+//! Known gaps: `gameEvent(PRIME_FUSE)` is not emitted (no game events in the domain).
 
 use plank_items::codec::Codec;
 use plank_items::components::potion::{
@@ -336,6 +337,10 @@ pub fn explode(cx: &mut MobCtx<'_>) -> bool {
     };
     explosion::explode(cx.world, params);
     spawn_lingering_cloud(cx);
+    // `triggerOnDeathMobEffects(KILLED)`, then `discard()`: the creeper still dies through
+    // its death path (its effects run) even though the removal is a discard (Paper's cause
+    // `EXPLODE`).
+    super::super::death_effects_on_removed(cx.world, cx.id);
     super::super::remove_mob(cx.world, cx.id, RemovalReason::Discarded);
     true
 }
