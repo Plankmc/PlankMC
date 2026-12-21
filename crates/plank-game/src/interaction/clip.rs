@@ -304,27 +304,28 @@ pub fn view_vector(pitch: f32, yaw: f32) -> Vec3 {
 
 /// `Direction.getApproximateNearest(dx, dy, dz)`: the direction whose normal has the largest
 /// positive dot product with the vector (in `f32`), north when none is positive.
-pub fn approximate_nearest(dx: f64, dy: f64, dz: f64) -> Direction {
+pub fn approximate_nearest(eastward: f64, upward: f64, southward: f64) -> Direction {
     #[allow(clippy::cast_possible_truncation)]
-    let (dx, dy, dz) = (dx as f32, dy as f32, dz as f32);
-    let mut result = Direction::North;
-    // Java's `Float.MIN_VALUE`: the smallest positive float.
-    let mut highest = f32::from_bits(1);
-    for direction in Direction::ALL {
-        let dot = match direction {
-            Direction::Down => -dy,
-            Direction::Up => dy,
-            Direction::North => -dz,
-            Direction::South => dz,
-            Direction::West => -dx,
-            Direction::East => dx,
-        };
-        if dot > highest {
-            highest = dot;
-            result = direction;
+    let (eastward, upward, southward) = (eastward as f32, upward as f32, southward as f32);
+    let mut closest_face = Direction::North;
+    // The smallest positive float: only a strictly larger alignment displaces north.
+    let mut strongest_alignment = f32::from_bits(1);
+    let signed_component = |face: Direction| match face {
+        Direction::Down => -upward,
+        Direction::Up => upward,
+        Direction::North => -southward,
+        Direction::South => southward,
+        Direction::West => -eastward,
+        Direction::East => eastward,
+    };
+    for face in Direction::ALL {
+        let alignment = signed_component(face);
+        if alignment > strongest_alignment {
+            strongest_alignment = alignment;
+            closest_face = face;
         }
     }
-    result
+    closest_face
 }
 
 /// One cell of the walk: the block's outline hit (with its interaction override) and the
