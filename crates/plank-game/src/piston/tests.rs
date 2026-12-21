@@ -180,6 +180,25 @@ fn quasi_connectivity_budding() {
     assert!(!base::neighbor_signal(&scene.world, piston, Direction::Up));
 }
 
+/// Between the two neighbour scans, the piston's own cell is asked for a signal
+/// downwards: a source sitting in that cell powers the piston even when no neighbour
+/// does (a real piston block emits nothing itself, so this pins the middle test's
+/// place in the sequence only).
+#[test]
+fn pinned_neighbor_signal_source_at_the_piston_cell() {
+    let mut scene = Scene::new();
+    let piston = at(0, 0);
+    scene.world.put(piston, s("redstone_block"));
+    assert!(base::neighbor_signal(&scene.world, piston, Direction::East));
+
+    let scene = Scene::new();
+    assert!(!base::neighbor_signal(
+        &scene.world,
+        piston,
+        Direction::East
+    ));
+}
+
 #[test]
 fn events_0_1_2_and_handling_tick() {
     let mut scene = Scene::new();
