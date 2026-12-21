@@ -226,8 +226,10 @@ fn parse_overlay(name: &str) -> Option<GameOverlay> {
 /// significant first.
 fn uuid_to_ints(uuid: u128) -> Vec<i32> {
     uuid.to_be_bytes()
-        .chunks_exact(4)
-        .map(|bytes| i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| i32::from_be_bytes(*bytes))
         .collect()
 }
 
@@ -238,7 +240,7 @@ fn uuid_from_ints(values: &[i32]) -> Option<u128> {
         return None;
     };
     let mut bytes = [0_u8; 16];
-    for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
+    for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
         chunk.copy_from_slice(&value.to_be_bytes());
     }
     Some(u128::from_be_bytes(bytes))
@@ -274,7 +276,11 @@ fn saved_players(tag: &Tag) -> Vec<u128> {
         _ => return Vec::new(),
     };
     // One UUID per four ints (`UUIDUtil.CODEC` in a list).
-    ints.chunks_exact(4).filter_map(uuid_from_ints).collect()
+    ints.as_chunks::<4>()
+        .0
+        .iter()
+        .filter_map(|values| uuid_from_ints(values))
+        .collect()
 }
 
 /// The `custom_boss_events` saved-data compound vanilla writes, from the custom bars

@@ -710,10 +710,12 @@ impl WorldFacts {
             return Vec::new();
         };
         values
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| {
                 let mut bytes = [0_u8; 16];
-                for (part, value) in bytes.chunks_exact_mut(4).zip(chunk) {
+                for (part, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(chunk) {
                     part.copy_from_slice(&value.to_be_bytes());
                 }
                 u128::from_be_bytes(bytes)
