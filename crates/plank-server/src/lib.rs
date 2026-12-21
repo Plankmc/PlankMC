@@ -664,16 +664,22 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     let running = plank_data::game_data::current();
     let assets = jar(plank_mojang::current())?;
     plank_data::lang::install(assets.lang_subset()?);
-    install_registries(&assets, running)?;
+    install_registries(&assets, running, true)?;
     // One server runs one version mode. In the older mode the engine still runs on the
     // canonical tables, so the canonical release's jar is read as well; in the canonical
-    // mode the running jar already is that jar.
+    // mode the running jar already is that jar. Its recipes are not read: nobody
+    // decodes the canonical release's recipe manager in this mode.
     if running == plank_data::GameVersion::V26_3 {
         let canonical = plank_data::translation::canonical_version();
         let release = plank_mojang::game_version(canonical.name())
             .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
-        install_registries(&jar(release)?, canonical)?;
+        install_registries(&jar(release)?, canonical, false)?;
     }
+    // The running release's recipes decode now, after they and the tags are
+    // installed: a recipe that does not decode stops the start here, before the
+    // world opens, instead of failing at the first crafting lookup.
+    plank_game::recipe::try_manager_of(running)
+        .map_err(|error| anyhow!("decoding the recipes of {}: {error}", running.name()))?;
     Ok(assets)
 }
 
@@ -691,13 +697,14 @@ fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
 }
 
 /// Reads one release's synchronized registry data, dimension types, providers,
-/// villager trades and worldgen tables from its jar and installs them (the dimension
-/// types only for the canonical release, whose tables the engine runs on).
+/// villager trades, worldgen tables and recipes from its jar and installs them (the
+/// dimension types only for the canonical release, whose tables the engine runs on).
 fn install_registries(
     assets: &plank_mojang::Assets,
     version: plank_data::GameVersion,
+    recipes: bool,
 ) -> Result<()> {
-    let loaded = assets.registry_data()?;
+    let loaded = assets.registry_data_with_recipes(recipes)?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
     plank_data::tags::install_tags(version, loaded.tags);
     plank_data::providers::install_context_providers(
@@ -712,6 +719,9 @@ fn install_registries(
     );
     plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
     plank_data::worldgen::install_worldgen(version, loaded.worldgen);
+    if recipes {
+        plank_data::recipes::install_recipes(version, loaded.recipes);
+    }
     if version == plank_data::translation::canonical_version() {
         plank_data::dimension::install_dimension_types(loaded.dimension_types);
     }

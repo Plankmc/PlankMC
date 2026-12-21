@@ -89,18 +89,84 @@ pub fn manager() -> &'static RecipeManager {
 }
 
 /// The vanilla recipe manager of `version`, decoded on first use.
+///
+/// # Panics
+///
+/// If `version`'s recipes have not been installed yet, or do not decode.
 pub fn manager_of(version: plank_data::GameVersion) -> &'static RecipeManager {
+    try_manager_of(version).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The vanilla recipe manager of `version`, decoded on first use, with the failure
+/// returned instead of panicking: the server start path builds it right after the
+/// recipes and the tags are installed, so a recipe that does not decode stops the
+/// start before the world opens. The decode takes the recipes out of their
+/// hand-over slot in `plank_data` and frees the text as it goes; the manager built
+/// here is the one [`manager_of`] later hands out, so once it stands every lookup
+/// is the same lock-free read it always was.
+pub fn try_manager_of(version: plank_data::GameVersion) -> Result<&'static RecipeManager, String> {
+    let slot = manager_slot(version);
+    if let Some(manager) = slot.get() {
+        return Ok(manager);
+    }
+    build_manager(version, slot)
+}
+
+/// The manager cache slot of `version`.
+fn manager_slot(version: plank_data::GameVersion) -> &'static OnceLock<RecipeManager> {
     static MANAGERS: [OnceLock<RecipeManager>; 2] = [OnceLock::new(), OnceLock::new()];
-    #[cfg(test)]
-    plank_mojang::testing::install_registries().expect("official server jar");
-    let slot = match version {
+    match version {
         plank_data::GameVersion::V26_3 => &MANAGERS[0],
         plank_data::GameVersion::V26_4 => &MANAGERS[1],
-    };
-    slot.get_or_init(|| {
-        RecipeManager::from_json(crate::embedded::recipes_json(version))
-            .unwrap_or_else(|e| panic!("recipes.json: {e}"))
-    })
+    }
+}
+
+/// The message of a manager asked for before its recipes were handed over.
+fn not_installed(version: plank_data::GameVersion) -> String {
+    format!(
+        "the recipes of {} were read before they were installed: server start-up loads them \
+         from the official server jar; tests call plank_mojang::testing::install_recipes()",
+        version.name()
+    )
+}
+
+/// Takes `version`'s handed-over recipe text and decodes the manager from it, in
+/// the tests reinstalling the text first whenever another test took it ahead. The
+/// decode runs under `version`'s selection: names the recipes mention (items,
+/// potions) resolve in the release they were written for, which may know entries
+/// the running release does not.
+#[cfg(test)]
+fn build_manager(
+    version: plank_data::GameVersion,
+    slot: &'static OnceLock<RecipeManager>,
+) -> Result<&'static RecipeManager, String> {
+    for _ in 0..16 {
+        if let Some(manager) = slot.get() {
+            return Ok(manager);
+        }
+        plank_mojang::testing::install_recipes().expect("official server jar");
+        if let Some(entries) = plank_data::recipes::take_recipes(version) {
+            let built = plank_data::game_data::with_version(version, || {
+                RecipeManager::from_entries(entries)
+            })?;
+            return Ok(slot.get_or_init(|| built));
+        }
+    }
+    Err(not_installed(version))
+}
+
+/// Takes `version`'s handed-over recipe text and decodes the manager from it under
+/// `version`'s selection, as in the test build above.
+#[cfg(not(test))]
+fn build_manager(
+    version: plank_data::GameVersion,
+    slot: &'static OnceLock<RecipeManager>,
+) -> Result<&'static RecipeManager, String> {
+    let entries =
+        plank_data::recipes::take_recipes(version).ok_or_else(|| not_installed(version))?;
+    let built =
+        plank_data::game_data::with_version(version, || RecipeManager::from_entries(entries))?;
+    Ok(slot.get_or_init(|| built))
 }
 
 /// The property set keys, in the order Plank sends them.
@@ -180,13 +246,40 @@ impl RecipeManager {
         let value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
         let object = value.as_object().ok_or("not an object")?;
-        let mut recipes = Vec::with_capacity(object.len());
-        for (id, value) in object {
-            recipes.push(decode(id, value).map_err(|e| format!("{id}: {e}"))?);
-        }
+        let mut entries: Vec<(&str, &serde_json::Value)> = object
+            .iter()
+            .map(|(id, value)| (id.as_str(), value))
+            .collect();
         // Registry order is identifier order (namespace, then path, compared as Java strings;
         // for these ASCII ids that is byte order, so `brewing/x` sorts before `brewing_stand`).
-        recipes.sort_by(|a, b| a.id.cmp(&b.id));
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        Self::from_values(entries)
+    }
+
+    /// Decodes recipes given as `(id, JSON)` pairs already in registry order and
+    /// finalises them in that order, without re-sorting: the order the pairs arrive
+    /// in is the order the recipe indices are assigned in. Each entry's text is
+    /// dropped as soon as its recipe stands decoded, so the text is never held
+    /// whole beside the manager being built.
+    fn from_entries(entries: Vec<(String, String)>) -> Result<Self, String> {
+        let mut recipes = Vec::with_capacity(entries.len());
+        for (id, json) in entries {
+            let value: serde_json::Value =
+                serde_json::from_str(&json).map_err(|e| format!("{id}: invalid JSON: {e}"))?;
+            recipes.push(decode(&id, &value).map_err(|e| format!("{id}: {e}"))?);
+        }
+        Ok(Self::finalize(recipes))
+    }
+
+    /// Decodes `(id, value)` pairs in the order given and finalises them.
+    fn from_values<'a>(
+        entries: impl IntoIterator<Item = (&'a str, &'a serde_json::Value)>,
+    ) -> Result<Self, String> {
+        let entries: Vec<(&str, &serde_json::Value)> = entries.into_iter().collect();
+        let mut recipes = Vec::with_capacity(entries.len());
+        for (id, value) in entries {
+            recipes.push(decode(id, value).map_err(|e| format!("{id}: {e}"))?);
+        }
         Ok(Self::finalize(recipes))
     }
 

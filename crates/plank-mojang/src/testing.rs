@@ -147,6 +147,7 @@ fn install_registries_once() -> Result<()> {
         );
         plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
         plank_data::worldgen::install_worldgen(version, loaded.worldgen);
+        plank_data::recipes::install_recipes(version, loaded.recipes);
         if version == plank_data::translation::canonical_version() {
             plank_data::dimension::install_dimension_types(loaded.dimension_types);
         }
@@ -165,6 +166,25 @@ pub fn install_providers() -> Result<()> {
 /// same pass over the jar as the registry data, so this installs that data with them.
 pub fn install_worldgen() -> Result<()> {
     install_registries()
+}
+
+/// Installs the recipes of every supported release that awaits no decoding yet.
+/// They are read in the same pass over the jar as the registry data, so this
+/// installs that data with them (once). The recipe hand-over slot is emptied by
+/// the decode that takes the recipes out of it, so a test that needs the raw
+/// recipes again after that gets them reinstalled here; the server never does.
+pub fn install_recipes() -> Result<()> {
+    install_registries()?;
+    for version in plank_data::game_version::ALL {
+        if plank_data::recipes::recipes_installed(version) {
+            continue;
+        }
+        let release = game_version(version.name())
+            .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+        let loaded = ensure_locked(release)?.registry_data()?;
+        plank_data::recipes::install_recipes(version, loaded.recipes);
+    }
+    Ok(())
 }
 
 /// Installs the translations, the templates and the registry data, once.

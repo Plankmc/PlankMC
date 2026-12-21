@@ -6,18 +6,18 @@
 //! redistribute and for the data-driven registry data: the English translations
 //! (`assets/minecraft/lang/en_us.json`), the structure templates
 //! (`data/minecraft/structure/**/*.nbt`), the synchronized registry entries, the context
-//! and enchantment providers, the resolved tags, the villager trades and the worldgen
-//! registries. The jar is
+//! and enchantment providers, the resolved tags, the villager trades, the worldgen
+//! registries and the recipes. The jar is
 //! downloaded from Mojang's launcher manifest into `cache/mojang_<version>.jar` next to the
 //! server, verified against the release's pinned SHA-1, and read with a zip reader (no
 //! Java); see [`cache`]. [`lang`] filters the translations, [`templates`] converts the
 //! templates into the dense-grid JSON the world generation layers use, and [`registry_data`]
-//! reads the registry entries, the worldgen registries and the derived biome generation
-//! settings of the built-in data pack.
+//! reads the registry entries, the worldgen registries, the derived biome generation
+//! settings and the recipes of the built-in data pack.
 //!
-//! Everything else Plank needs from the game (block states, packets, loot and recipes)
+//! Everything else Plank needs from the game (block states, packets and loot tables)
 //! are facts committed under `data/<version>/`. The translations, templates, registry
-//! data, providers, tags, trades and worldgen registries are not: a server starts
+//! data, providers, tags, trades, worldgen registries and recipes are not: a server starts
 //! without them only by failing, before the world opens, with a message saying which
 //! jar is missing and where it belongs.
 //!

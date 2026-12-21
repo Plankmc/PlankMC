@@ -20,7 +20,13 @@
 //! thirteen worldgen registries the noise generation consumes (values unchanged) and
 //! derives the biome generation settings from the biome files: the carvers, written as
 //! one string by the nether biomes, become a list, and the features are kept as they
-//! stand. Everything else (recipes, loot, ...) is another loader's concern.
+//! stand. The same pass reads every recipe of the built-in data pack
+//! (`data/minecraft/recipe/**`, subfolders included), keeps each entry's JSON whole,
+//! verifies it the way the extraction step used to (a known serializer carrying
+//! exactly its fields, each field of the shape its serializer reads, a well-formed
+//! shaped pattern, and items, item tags, potions, trim patterns and component types
+//! that exist), and sorts the entries in registry order. Everything else (loot, ...)
+//! is another loader's concern.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts
@@ -87,6 +93,9 @@ pub struct LoadedRegistries {
     /// The worldgen registries of the release and the derived biome generation
     /// settings, each `(id, minified JSON)` sorted by id.
     pub worldgen: plank_data::worldgen::WorldgenData,
+    /// Every recipe of the release, `(id, minified JSON)` in registry order:
+    /// identifier order of the recipe files, `.json` suffix included.
+    pub recipes: Vec<(String, String)>,
 }
 
 /// The villager trade registries read from one release's server jar in the same pass as
@@ -122,8 +131,17 @@ enum ProviderRow {
 }
 
 impl Assets {
-    /// Reads the registry data of this release from the inner server jar in one pass.
+    /// Reads the registry data of this release from the inner server jar in one pass,
+    /// recipes included.
     pub fn registry_data(&self) -> Result<LoadedRegistries> {
+        self.registry_data_with_recipes(true)
+    }
+
+    /// Reads the registry data of this release from the inner server jar in one pass.
+    /// With `recipes` false the recipe entries are not read at all and the loaded
+    /// recipes are empty: a server that runs another release reads this release's
+    /// jar only for its canonical registry lists, and nobody decodes its recipes.
+    pub fn registry_data_with_recipes(&self, recipes: bool) -> Result<LoadedRegistries> {
         let version = plank_data::GameVersion::parse(self.version().id)
             .with_context(|| format!("{} is not a supported release", self.version().id))?;
         let synced_names: Vec<&'static str> =
@@ -139,6 +157,7 @@ impl Assets {
         let mut dynamic: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut collections = CollectedEntries::default();
         let mut all_predicates: Vec<(String, String)> = Vec::new();
+        let mut recipe_texts: Vec<(String, String)> = Vec::new();
         let mut tag_files: Vec<(String, Value)> = Vec::new();
 
         for index in 0..archive.len() {
@@ -156,6 +175,17 @@ impl Assets {
                 let value = read_value(&mut entry, &name)?;
                 drop(entry);
                 all_predicates.push((id, minified(&value, &name)?));
+                continue;
+            }
+            if recipes && let Some(id) = recipe_id(&name) {
+                // Only the compact text is kept, one parsed entry at a time; the
+                // verification below parses each text again on its own. (Without
+                // recipes the entries fall through: `classify` ignores the recipe
+                // folder unread.)
+                let value = read_value(&mut entry, &name)?;
+                let text = minified(&value, &name)?;
+                drop(entry);
+                recipe_texts.push((id, text));
                 continue;
             }
             let Some((registry, id)) = classify(&name) else {
@@ -201,6 +231,11 @@ impl Assets {
         dimension_types.sort_by_key(|data| format!("{}.json", data.name));
 
         let synced_out = finish_synced(synced_names, &mut synced, &dynamic)?;
+        let recipes = if recipes {
+            finish_recipes(recipe_texts, version, &dynamic, &tag_files)?
+        } else {
+            Vec::new()
+        };
         let tags = finish_tags(version, &dynamic, &synced_out, tag_files)?;
 
         Ok(LoadedRegistries {
@@ -211,6 +246,7 @@ impl Assets {
             tags,
             trades,
             worldgen,
+            recipes,
         })
     }
 }
@@ -473,6 +509,16 @@ fn vanilla_order(a: &str, b: &str) -> Ordering {
 /// included, whose paths do not start with that folder).
 fn predicate_id(entry_name: &str) -> Option<String> {
     let rest = entry_name.strip_prefix("data/minecraft/predicate/")?;
+    let id_path = rest.strip_suffix(".json")?;
+    Some(format!("minecraft:{id_path}"))
+}
+
+/// The recipe identifier of one jar entry of the built-in data pack's `recipe`
+/// folder (subfolders such as `brewing/` included), or `None` for every other entry
+/// (the experimental packs under `datapacks/` included, whose paths do not start
+/// with that folder).
+fn recipe_id(entry_name: &str) -> Option<String> {
+    let rest = entry_name.strip_prefix("data/minecraft/recipe/")?;
     let id_path = rest.strip_suffix(".json")?;
     Some(format!("minecraft:{id_path}"))
 }
@@ -883,6 +929,548 @@ fn finish_trades(
     trades.sort_by(|a, b| a.0.cmp(&b.0));
     trade_sets.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(LoadedTrades { trades, trade_sets })
+}
+
+/// How a recipe field is verified.
+#[derive(Clone, Copy)]
+enum RecipeField {
+    /// An item id, an item `#tag` or a non-empty list of item ids; never air.
+    Ingredient,
+    /// An object of names (or pattern keys) to ingredients.
+    IngredientMap,
+    /// A non-empty list of ingredients, at most nine.
+    IngredientList,
+    /// Shaped pattern rows (verified together with `key`).
+    Pattern,
+    /// `ItemStackTemplate`: `{id, count?, components?}`.
+    Template,
+    /// `TransmuteResult`: like a template, but `id` may be absent ("same item").
+    TransmuteResult,
+    /// An item and an optional potion: `{item, potion_contents?}` (brewing).
+    PotionItem,
+    /// A trim pattern id.
+    TrimPattern,
+    /// An integer in `1..=8` or `{min, max}` within it.
+    MaterialCount,
+    /// A recipe book category.
+    Category,
+    /// A string.
+    Str,
+    /// A boolean.
+    Bool,
+    /// A number.
+    Number,
+    /// A positive integer.
+    PositiveInt,
+}
+
+/// `(field, kind, required)` of one recipe serializer.
+type RecipeFieldSpec = (&'static str, RecipeField, bool);
+
+/// Fields every recipe may carry.
+const RECIPE_COMMON_FIELDS: &[RecipeFieldSpec] = &[
+    ("category", RecipeField::Category, false),
+    ("group", RecipeField::Str, false),
+    ("show_notification", RecipeField::Bool, false),
+];
+
+/// The fields of every recipe serializer, with the required ones marked. A recipe
+/// whose `type` is not `minecraft:` followed by one of these names, or that carries
+/// a field outside its serializer's list and the common fields, fails loudly.
+const RECIPE_SERIALIZERS: &[(&str, &[RecipeFieldSpec])] = &[
+    (
+        "crafting_shaped",
+        &[
+            ("key", RecipeField::IngredientMap, true),
+            ("pattern", RecipeField::Pattern, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_shapeless",
+        &[
+            ("ingredients", RecipeField::IngredientList, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_transmute",
+        &[
+            ("input", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("material_count", RecipeField::MaterialCount, false),
+            ("add_material_count_to_result", RecipeField::Bool, false),
+            ("result", RecipeField::TransmuteResult, true),
+        ],
+    ),
+    (
+        "crafting_dye",
+        &[
+            ("target", RecipeField::Ingredient, true),
+            ("dye", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_imbue",
+        &[
+            ("source", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_decorated_pot",
+        &[
+            ("back", RecipeField::Ingredient, true),
+            ("left", RecipeField::Ingredient, true),
+            ("right", RecipeField::Ingredient, true),
+            ("front", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_bookcloning",
+        &[
+            ("source", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_mapextending",
+        &[
+            ("map", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("result", RecipeField::TransmuteResult, true),
+        ],
+    ),
+    (
+        "crafting_special_firework_rocket",
+        &[
+            ("shell", RecipeField::Ingredient, true),
+            ("fuel", RecipeField::Ingredient, true),
+            ("star", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_firework_star",
+        &[
+            ("trail", RecipeField::Ingredient, true),
+            ("twinkle", RecipeField::Ingredient, true),
+            ("fuel", RecipeField::Ingredient, true),
+            ("dye", RecipeField::Ingredient, true),
+            ("shapes", RecipeField::IngredientMap, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_firework_star_fade",
+        &[
+            ("target", RecipeField::Ingredient, true),
+            ("dye", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_bannerduplicate",
+        &[
+            ("banner", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_shielddecoration",
+        &[
+            ("banner", RecipeField::Ingredient, true),
+            ("target", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    ("crafting_special_repairitem", &[]),
+    (
+        "smelting",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "blasting",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "smoking",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "campfire_cooking",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "stonecutting",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "smithing_transform",
+        &[
+            ("template", RecipeField::Ingredient, true),
+            ("base", RecipeField::Ingredient, true),
+            ("addition", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "smithing_trim",
+        &[
+            ("template", RecipeField::Ingredient, true),
+            ("base", RecipeField::Ingredient, true),
+            ("addition", RecipeField::Ingredient, true),
+            ("pattern", RecipeField::TrimPattern, true),
+        ],
+    ),
+    (
+        "brewing",
+        &[
+            ("input", RecipeField::PotionItem, true),
+            ("reagent", RecipeField::PotionItem, true),
+            ("output", RecipeField::Template, true),
+        ],
+    ),
+];
+
+/// The recipe book categories a `category` field may name.
+const RECIPE_CATEGORIES: &[&str] = &[
+    "building",
+    "redstone",
+    "equipment",
+    "misc",
+    "food",
+    "blocks",
+];
+
+/// The entry sets the recipe verification checks existence against: the items,
+/// potions and component types of the static registries (the jar ships no potion
+/// files), the item tags whose files this pass collected, and the trim pattern ids
+/// the jar listing holds.
+struct RecipeChecks {
+    items: HashSet<String>,
+    item_tags: HashSet<String>,
+    potions: HashSet<String>,
+    trim_patterns: HashSet<String>,
+    component_types: HashSet<String>,
+}
+
+impl RecipeChecks {
+    /// The sets of `version`, from its static registries, the tag files collected in
+    /// this pass and its dynamic listing.
+    fn collect(
+        version: plank_data::GameVersion,
+        dynamic: &BTreeMap<String, Vec<String>>,
+        tag_files: &[(String, Value)],
+    ) -> Result<Self> {
+        let static_set = |name: &str| -> Result<HashSet<String>> {
+            let registry = plank_data::registry::static_registry_for(version, name)
+                .with_context(|| format!("registry {name} missing from the static registries"))?;
+            Ok(registry
+                .entries
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .collect())
+        };
+        let dynamic_set = |name: &str| -> Result<HashSet<String>> {
+            let entries = dynamic
+                .get(name)
+                .with_context(|| format!("registry {name} missing from the server jar"))?;
+            Ok(entries.iter().cloned().collect())
+        };
+        Ok(Self {
+            items: static_set("minecraft:item")?,
+            item_tags: tag_files
+                .iter()
+                .filter_map(|(path, _)| path.strip_prefix("item/"))
+                .map(|tag| format!("minecraft:{tag}"))
+                .collect(),
+            potions: static_set("minecraft:potion")?,
+            trim_patterns: dynamic_set("minecraft:trim_pattern")?,
+            component_types: static_set("minecraft:data_component_type")?,
+        })
+    }
+}
+
+/// Verifies and finishes the recipe texts collected in this pass: each text is
+/// parsed on its own, checked, and dropped again as a value, so at most one recipe
+/// is ever held parsed; the texts are then sorted in registry order (identifier
+/// order of the recipe files, `.json` suffix included, so `brewing/x` precedes
+/// `brewing_stand`). An empty read or a duplicated id fails loudly: an empty table
+/// must never look like the jar's data.
+fn finish_recipes(
+    mut recipes: Vec<(String, String)>,
+    version: plank_data::GameVersion,
+    dynamic: &BTreeMap<String, Vec<String>>,
+    tag_files: &[(String, Value)],
+) -> Result<Vec<(String, String)>> {
+    ensure!(!recipes.is_empty(), "recipe: no entries in the server jar");
+    let checks = RecipeChecks::collect(version, dynamic, tag_files)?;
+    for (id, text) in &recipes {
+        let value: Value =
+            serde_json::from_str(text).with_context(|| format!("parsing recipe {id}"))?;
+        check_recipe(&checks, &value).with_context(|| format!("recipe {id}"))?;
+    }
+    recipes.sort_by(|a, b| vanilla_order(&format!("{}.json", a.0), &format!("{}.json", b.0)));
+    ensure!(
+        recipes.windows(2).all(|w| w[0].0 != w[1].0),
+        "recipe: a recipe id appears twice in the server jar"
+    );
+    Ok(recipes)
+}
+
+/// Verifies one recipe against its serializer's fields: a known serializer, no
+/// field outside the serializer's list and the common fields, every required field
+/// present, each field of the shape its kind is read as, and (for shaped recipes)
+/// a pattern that matches its key.
+fn check_recipe(checks: &RecipeChecks, recipe: &Value) -> Result<()> {
+    let object = recipe.as_object().context("not an object")?;
+    let ty = object
+        .get("type")
+        .and_then(Value::as_str)
+        .context("no type")?;
+    let name = ty
+        .strip_prefix("minecraft:")
+        .with_context(|| format!("type {ty} is not a minecraft serializer"))?;
+    let fields = RECIPE_SERIALIZERS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, f)| *f)
+        .with_context(|| format!("unknown serializer {ty}"))?;
+    for (key, value) in object {
+        if key == "type" {
+            continue;
+        }
+        let (_, kind, _) = fields
+            .iter()
+            .chain(RECIPE_COMMON_FIELDS)
+            .find(|(f, _, _)| f == key)
+            .with_context(|| format!("unexpected field `{key}`"))?;
+        check_recipe_field(checks, *kind, value).with_context(|| format!("field `{key}`"))?;
+    }
+    for (key, _, required) in fields {
+        ensure!(
+            !required || object.contains_key(*key),
+            "missing field `{key}`"
+        );
+    }
+    if name == "crafting_shaped" {
+        check_recipe_pattern(&object["pattern"], &object["key"])?;
+    }
+    Ok(())
+}
+
+/// Verifies one recipe field of the given kind.
+#[allow(clippy::too_many_lines)] // one arm per field kind
+fn check_recipe_field(checks: &RecipeChecks, kind: RecipeField, value: &Value) -> Result<()> {
+    match kind {
+        RecipeField::Ingredient => check_recipe_ingredient(checks, value),
+        RecipeField::IngredientMap => {
+            let map = value.as_object().context("expected an object")?;
+            ensure!(!map.is_empty(), "empty");
+            map.values()
+                .try_for_each(|v| check_recipe_ingredient(checks, v))
+        }
+        RecipeField::IngredientList => {
+            let list = value.as_array().context("expected a list")?;
+            ensure!((1..=9).contains(&list.len()), "{} ingredients", list.len());
+            list.iter()
+                .try_for_each(|v| check_recipe_ingredient(checks, v))
+        }
+        RecipeField::Pattern => Ok(()), // checked with `key`
+        RecipeField::Template => check_recipe_template(checks, value, true),
+        RecipeField::TransmuteResult => check_recipe_template(checks, value, false),
+        RecipeField::PotionItem => check_recipe_potion_item(checks, value),
+        RecipeField::TrimPattern => {
+            let id = value.as_str().context("expected a string")?;
+            ensure!(
+                checks.trim_patterns.contains(id),
+                "unknown trim pattern {id}"
+            );
+            Ok(())
+        }
+        RecipeField::MaterialCount => {
+            let in_range = |v: &Value| v.as_u64().is_some_and(|n| (1..=8).contains(&n));
+            match value {
+                Value::Object(range) => ensure!(
+                    range.keys().all(|k| k == "min" || k == "max") && range.values().all(in_range),
+                    "bad range {value}"
+                ),
+                _ => ensure!(in_range(value), "bad count {value}"),
+            }
+            Ok(())
+        }
+        RecipeField::Category => {
+            let category = value.as_str().context("expected a string")?;
+            ensure!(
+                RECIPE_CATEGORIES.contains(&category),
+                "unknown category {category}"
+            );
+            Ok(())
+        }
+        RecipeField::Str => value.as_str().map(|_| ()).context("expected a string"),
+        RecipeField::Bool => value.as_bool().map(|_| ()).context("expected a boolean"),
+        RecipeField::Number => value.as_f64().map(|_| ()).context("expected a number"),
+        RecipeField::PositiveInt => {
+            ensure!(
+                value.as_u64().is_some_and(|n| n > 0),
+                "expected a positive integer"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Verifies an item id: a known item, never air.
+fn check_recipe_item(checks: &RecipeChecks, value: &Value) -> Result<()> {
+    let id = value.as_str().context("expected an item id")?;
+    ensure!(id != "minecraft:air", "air is not allowed");
+    ensure!(checks.items.contains(id), "unknown item {id}");
+    Ok(())
+}
+
+/// Verifies an ingredient: an item id, a known item `#tag`, or a non-empty list of
+/// item ids.
+fn check_recipe_ingredient(checks: &RecipeChecks, value: &Value) -> Result<()> {
+    match value {
+        Value::String(text) => match text.strip_prefix('#') {
+            Some(tag) => {
+                ensure!(checks.item_tags.contains(tag), "unknown item tag #{tag}");
+                Ok(())
+            }
+            None => check_recipe_item(checks, value),
+        },
+        Value::Array(list) => {
+            ensure!(!list.is_empty(), "empty ingredient");
+            list.iter().try_for_each(|v| check_recipe_item(checks, v))
+        }
+        _ => bail!("malformed ingredient {value}"),
+    }
+}
+
+/// Verifies a result template: `{id, count?, components?}` with a known item, a
+/// count in `1..=99` and known component types; the id is required unless the
+/// result may stand for the input item itself.
+fn check_recipe_template(checks: &RecipeChecks, value: &Value, id_required: bool) -> Result<()> {
+    let object = value.as_object().context("expected an object")?;
+    for (key, v) in object {
+        match key.as_str() {
+            "id" => check_recipe_item(checks, v)?,
+            "count" => ensure!(
+                v.as_u64().is_some_and(|n| (1..=99).contains(&n)),
+                "bad count {v}"
+            ),
+            "components" => {
+                let components = v.as_object().context("components object")?;
+                for ty in components.keys() {
+                    let ty = ty.strip_prefix('!').unwrap_or(ty);
+                    ensure!(
+                        checks.component_types.contains(ty),
+                        "unknown component type {ty}"
+                    );
+                }
+            }
+            _ => bail!("unexpected result field `{key}`"),
+        }
+    }
+    ensure!(
+        !id_required || object.contains_key("id"),
+        "result without id"
+    );
+    Ok(())
+}
+
+/// Verifies a brewing potion ingredient: an item and an optional potion contents
+/// holding exactly one known potion.
+fn check_recipe_potion_item(checks: &RecipeChecks, value: &Value) -> Result<()> {
+    let object = value.as_object().context("expected an object")?;
+    for (key, v) in object {
+        match key.as_str() {
+            "item" => check_recipe_item(checks, v)?,
+            "potion_contents" => {
+                let potion = v
+                    .as_object()
+                    .and_then(|o| o.get("potions"))
+                    .and_then(Value::as_str)
+                    .context("potion_contents without `potions`")?;
+                ensure!(
+                    v.as_object().is_some_and(|o| o.len() == 1),
+                    "unexpected potion_contents fields"
+                );
+                ensure!(checks.potions.contains(potion), "unknown potion {potion}");
+            }
+            _ => bail!("unexpected field `{key}`"),
+        }
+    }
+    ensure!(object.contains_key("item"), "no item");
+    Ok(())
+}
+
+/// The shaped pattern rules: 1-3 rows of equal width 1-3; keys are single
+/// characters other than space; every key is used and every non-space pattern
+/// character is keyed.
+fn check_recipe_pattern(pattern: &Value, key: &Value) -> Result<()> {
+    let rows: Vec<&str> = pattern
+        .as_array()
+        .context("pattern must be a list")?
+        .iter()
+        .map(|r| r.as_str().context("pattern row must be a string"))
+        .collect::<Result<_>>()?;
+    ensure!((1..=3).contains(&rows.len()), "{} pattern rows", rows.len());
+    let width = rows[0].chars().count();
+    ensure!(
+        (1..=3).contains(&width) && rows.iter().all(|r| r.chars().count() == width),
+        "pattern rows must have equal width 1..=3"
+    );
+    let keys: BTreeSet<char> = key
+        .as_object()
+        .context("key must be an object")?
+        .keys()
+        .map(|k| {
+            let mut chars = k.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c != ' ' => Ok(c),
+                _ => bail!("bad key symbol {k:?}"),
+            }
+        })
+        .collect::<Result<_>>()?;
+    let used: BTreeSet<char> = rows
+        .iter()
+        .flat_map(|r| r.chars())
+        .filter(|c| *c != ' ')
+        .collect();
+    ensure!(
+        keys == used,
+        "pattern symbols {used:?} do not match keys {keys:?}"
+    );
+    Ok(())
 }
 
 /// Collects the predicate ids one context provider names in its conditions. A string
@@ -2101,5 +2689,332 @@ mod tests {
             message.contains(&format!("mojang_{}.jar", version.id)),
             "{message}"
         );
+    }
+
+    /// The recipes are read through the same cached jar as the registry data, in the
+    /// same pass: without a verified jar installing from an empty cache fails with the
+    /// expected SHA-1 and jar path, never with empty recipe tables.
+    #[test]
+    fn installing_recipes_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn recipe_ids_come_from_the_recipe_folder() {
+        assert_eq!(
+            recipe_id("data/minecraft/recipe/stick.json"),
+            Some("minecraft:stick".to_owned())
+        );
+        assert_eq!(
+            recipe_id("data/minecraft/recipe/brewing/potion.json"),
+            Some("minecraft:brewing/potion".to_owned())
+        );
+        // The built-in pack only: the shipped experimental packs are not recipes here.
+        assert_eq!(
+            recipe_id("data/minecraft/datapacks/trade_rebalance/data/minecraft/recipe/stick.json"),
+            None
+        );
+        assert_eq!(recipe_id("data/minecraft/recipe/stick.txt"), None);
+        assert_eq!(recipe_id("data/minecraft/loot_table/stick.json"), None);
+        assert_eq!(recipe_id("data/other/recipe/stick.json"), None);
+    }
+
+    /// The existence sets of the synthetic checks below.
+    fn recipe_checks() -> RecipeChecks {
+        let set = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect();
+        RecipeChecks {
+            items: set(&["minecraft:stick", "minecraft:blaze_rod", "minecraft:paper"]),
+            item_tags: set(&["minecraft:planks"]),
+            potions: set(&["minecraft:water"]),
+            trim_patterns: set(&["minecraft:sentry"]),
+            component_types: set(&["minecraft:enchantments"]),
+        }
+    }
+
+    #[test]
+    fn recipe_checks_accept_a_well_formed_shaped_recipe() {
+        let checks = recipe_checks();
+        let recipe = serde_json::json!({
+            "type": "minecraft:crafting_shaped",
+            "group": "sticks",
+            "key": {"#": "#minecraft:planks"},
+            "pattern": ["#", "#"],
+            "result": {"id": "minecraft:stick", "count": 4},
+        });
+        check_recipe(&checks, &recipe).unwrap();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // one rejected recipe per line of the table
+    fn recipe_checks_reject_what_the_extraction_step_rejected() {
+        let checks = recipe_checks();
+        let shaped = |extra: serde_json::Map<String, Value>| {
+            let mut recipe = serde_json::json!({
+                "type": "minecraft:crafting_shaped",
+                "key": {"#": "#minecraft:planks"},
+                "pattern": ["#"],
+                "result": {"id": "minecraft:stick"},
+            });
+            recipe.as_object_mut().unwrap().extend(extra);
+            recipe
+        };
+        let with = |key: &str, value: Value| {
+            let mut map = serde_json::Map::new();
+            map.insert(key.to_owned(), value);
+            shaped(map)
+        };
+        let bad: Vec<(&str, Value)> = vec![
+            (
+                "unknown serializer",
+                serde_json::json!({"type": "minecraft:nope"}),
+            ),
+            (
+                "serializer without the minecraft namespace",
+                serde_json::json!({
+                    "type": "crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            ("unexpected field", with("bogus", serde_json::json!(1))),
+            (
+                "missing result",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                }),
+            ),
+            (
+                "unused pattern key",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks", "X": "minecraft:stick"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unkeyed pattern symbol",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#S"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "ragged pattern",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["##", "#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unknown ingredient item",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "minecraft:nope"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unknown ingredient tag",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:nope"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "air ingredient",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "minecraft:air"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "result count out of range",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick", "count": 100},
+                }),
+            ),
+            (
+                "unknown result component type",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick",
+                               "components": {"minecraft:nope": {}}},
+                }),
+            ),
+            (
+                "unexpected result field",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick", "bogus": 1},
+                }),
+            ),
+            (
+                "unknown category",
+                with("category", serde_json::json!("nope")),
+            ),
+            (
+                "group of the wrong type",
+                with("group", serde_json::json!(7)),
+            ),
+            (
+                "show_notification of the wrong type",
+                with("show_notification", serde_json::json!("yes")),
+            ),
+            (
+                "zero cooking time",
+                serde_json::json!({
+                    "type": "minecraft:smelting",
+                    "ingredient": "minecraft:stick",
+                    "result": {"id": "minecraft:stick"},
+                    "cookingtime": 0,
+                }),
+            ),
+            (
+                "material count below one",
+                serde_json::json!({
+                    "type": "minecraft:crafting_transmute",
+                    "input": "minecraft:stick",
+                    "material": "minecraft:paper",
+                    "material_count": {"min": 0, "max": 2},
+                    "result": {},
+                }),
+            ),
+            (
+                "material count with an unknown bound",
+                serde_json::json!({
+                    "type": "minecraft:crafting_transmute",
+                    "input": "minecraft:stick",
+                    "material": "minecraft:paper",
+                    "material_count": {"min": 1, "bogus": 2},
+                    "result": {},
+                }),
+            ),
+            (
+                "unknown trim pattern",
+                serde_json::json!({
+                    "type": "minecraft:smithing_trim",
+                    "template": "minecraft:paper",
+                    "base": "minecraft:stick",
+                    "addition": "minecraft:blaze_rod",
+                    "pattern": "minecraft:nope",
+                }),
+            ),
+            (
+                "smithing transform without a template",
+                serde_json::json!({
+                    "type": "minecraft:smithing_transform",
+                    "base": "minecraft:stick",
+                    "addition": "minecraft:blaze_rod",
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unknown brewing potion",
+                serde_json::json!({
+                    "type": "minecraft:brewing",
+                    "input": {"item": "minecraft:paper",
+                              "potion_contents": {"potions": "minecraft:nope"}},
+                    "reagent": {"item": "minecraft:blaze_rod"},
+                    "output": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "brewing potion contents with an extra field",
+                serde_json::json!({
+                    "type": "minecraft:brewing",
+                    "input": {"item": "minecraft:paper",
+                              "potion_contents": {"potions": "minecraft:water",
+                                                    "effects": []}},
+                    "reagent": {"item": "minecraft:blaze_rod"},
+                    "output": {"id": "minecraft:stick"},
+                }),
+            ),
+        ];
+        for (why, recipe) in bad {
+            assert!(
+                check_recipe(&checks, &recipe).is_err(),
+                "{why}: {recipe} must fail"
+            );
+        }
+    }
+
+    #[test]
+    fn finishing_recipes_sorts_in_registry_order_and_fails_on_duplicates() {
+        let dynamic: BTreeMap<String, Vec<String>> = [
+            (
+                "minecraft:potion".to_owned(),
+                vec!["minecraft:water".to_owned()],
+            ),
+            (
+                "minecraft:trim_pattern".to_owned(),
+                vec!["minecraft:sentry".to_owned()],
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let repair = || {
+            serde_json::to_string(
+                &serde_json::json!({"type": "minecraft:crafting_special_repairitem"}),
+            )
+            .unwrap()
+        };
+        let recipes: Vec<(String, String)> = [
+            "minecraft:brewing_stand",
+            "minecraft:a",
+            "minecraft:brewing/x",
+            "minecraft:a-b",
+        ]
+        .iter()
+        .map(|id| ((*id).to_owned(), repair()))
+        .collect();
+        let finished =
+            finish_recipes(recipes, plank_data::GameVersion::V26_3, &dynamic, &[]).unwrap();
+        let ids: Vec<&str> = finished.iter().map(|(id, _)| id.as_str()).collect();
+        // Identifier order of the files, `.json` included: `a-b.json` precedes
+        // `a.json`, and the brewing folder precedes `brewing_stand`.
+        assert_eq!(
+            ids,
+            [
+                "minecraft:a-b",
+                "minecraft:a",
+                "minecraft:brewing/x",
+                "minecraft:brewing_stand"
+            ]
+        );
+        // An empty read and a duplicated id fail instead of looking like jar data.
+        assert!(finish_recipes(Vec::new(), plank_data::GameVersion::V26_3, &dynamic, &[]).is_err());
+        let duplicated = vec![
+            ("minecraft:a".to_owned(), repair()),
+            ("minecraft:a".to_owned(), repair()),
+        ];
+        assert!(finish_recipes(duplicated, plank_data::GameVersion::V26_3, &dynamic, &[]).is_err());
     }
 }
