@@ -173,11 +173,10 @@ impl ServerState {
         if !self.players.contains_key(&connection) {
             return;
         }
-        // 1. The death sound, to the others only.
+        // 1. The death sound, to the others only. A player's voice pitch is fixed at one
+        // (`Player.getVoicePitch`, no draw).
         if !silent && let Some(sound) = sound_id("minecraft:entity.player.death") {
-            let random = &mut self.block_changes.context.entity_random;
-            let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
-            self.send_sound_near(Some(connection), sound, pos, 1.0, pitch);
+            self.send_sound_near(Some(connection), sound, pos, 1.0, 1.0);
             if let Some(sound) = secondary_hurt_sound(source) {
                 self.send_sound_near(None, sound, pos, 1.0, 1.0);
             }

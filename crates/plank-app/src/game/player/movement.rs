@@ -170,6 +170,10 @@ pub(super) struct Movement {
     move_dist: f32,
     /// `nextStep`: the walked distance of the next step sound.
     next_step: f32,
+    /// `crystalSoundIntensity`: the amethyst chime's rising intensity.
+    crystal_sound_intensity: f32,
+    /// `lastCrystalSoundPlayTick`: the tick count of the last amethyst chime.
+    last_crystal_sound_play_tick: i32,
     /// The step sounds the server-side travel and the accepted moves played, not sent yet.
     step_sounds: Vec<StepSound>,
     /// The movement game events the moves posted, not handed to the level yet (the level's
@@ -274,6 +278,8 @@ impl Movement {
             wall_damage: Vec::new(),
             move_dist: 0.0,
             next_step: 1.0,
+            crystal_sound_intensity: 0.0,
+            last_crystal_sound_play_tick: 0,
             step_sounds: Vec::new(),
             game_events: Vec::new(),
             vehicle: VehicleMove::default(),
@@ -1162,8 +1168,9 @@ impl Player {
         let mut vibrated = steps_on(legacy_state);
         if vibrated {
             // `walkingStepSound`: `playStepSound` (the player's: water, or the primary step
-            // block above a carpet or snow layer).
+            // block above a carpet or snow layer), then the amethyst chime.
             self.play_step_sound(world, at, legacy, legacy_state, in_water, swim_motion);
+            self.play_amethyst_step(at, legacy_state);
         }
         if on_pos != legacy {
             vibrated |= steps_on(supporting_state);
@@ -1273,6 +1280,40 @@ impl Player {
                 pitch: sound_type.pitch * pitch_factor,
             });
         }
+    }
+
+    /// `Entity.walkingStepSound`'s amethyst chime: on a crystal sound block, at most once
+    /// per 20 ticks. The intensity decays by 0.997 per tick since the last chime, rises by
+    /// 0.07 (capped at one), and sets the volume `0.1 + 1.2 × intensity` and the pitch
+    /// `0.5 + intensity × U × 1.2`.
+    fn play_amethyst_step(&mut self, at: Vec3, state: u16) {
+        use plank_game::blocks::families::state::in_tag;
+        if !in_tag(state, "minecraft:crystal_sound_blocks") {
+            return;
+        }
+        let tick = self.movement.vitals.body.tick_count;
+        let last = self.movement.last_crystal_sound_play_tick;
+        if tick < last + 20 {
+            return;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a tick difference")]
+        let decay = 0.997_f32.powf((tick - last) as f32);
+        let intensity = (self.movement.crystal_sound_intensity * decay + 0.07).min(1.0);
+        self.movement.crystal_sound_intensity = intensity;
+        self.movement.last_crystal_sound_play_tick = tick;
+        let Some(sound) =
+            plank_game::blocks::sign::sound_id("minecraft:block.amethyst_block.chime")
+        else {
+            return;
+        };
+        let pitch = 0.5 + intensity * random_unit() * 1.2;
+        let volume = 0.1 + intensity * 1.2;
+        self.movement.step_sounds.push(StepSound {
+            sound,
+            pos: at,
+            volume,
+            pitch,
+        });
     }
 
     /// Queues a movement game event of this player at `origin` with the block `state` it
@@ -2445,6 +2486,15 @@ fn split_exp(text: &str) -> (String, i32) {
         digits.pop();
     }
     (digits, exponent.parse().unwrap_or(0))
+}
+
+/// One uniform float in `[0, 1)`: this read-only move path has no entity random, so it draws
+/// from fresh UUID bits (as the swim sound's pitch does).
+fn random_unit() -> f32 {
+    let bits = uuid::Uuid::new_v4().as_u128();
+    #[allow(clippy::cast_precision_loss, reason = "24 bits fit an f32 exactly")]
+    let unit = ((bits >> 40) & 0xFF_FFFF) as f32 / 16_777_216.0;
+    unit
 }
 
 #[cfg(test)]

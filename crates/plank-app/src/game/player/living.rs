@@ -833,6 +833,11 @@ impl ServerState {
         if player.body_removed() {
             return;
         }
+        // `playShoulderEntityAmbientSound` for both shoulders, before the drop check.
+        self.play_shoulder_ambient_sounds(connection);
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
         let falling = player.living().fall_distance > 0.5;
         let flying = player.is_flying();
         let sleeping = player.sleeping().is_some();
@@ -876,6 +881,76 @@ impl ServerState {
         );
         for tag in [shoulders.left, shoulders.right] {
             self.respawn_shoulder_entity(&tag, pos, owner);
+        }
+    }
+
+    /// `ServerPlayer.playShoulderEntityAmbientSound` for the left then the right shoulder:
+    /// a non-empty, non-silent entity gets one draw in 200; a parrot then tries a nearby
+    /// imitation (half the time, a random imitable mob nearby at 0.7 volume) and otherwise
+    /// plays its ambient at unit volume, both at the player with the parrot pitch.
+    fn play_shoulder_ambient_sounds(&mut self, connection: ConnectionId) {
+        use plank_game::entity::mob::kinds::parrot;
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let shoulders = [
+            player.shoulders().left.clone(),
+            player.shoulders().right.clone(),
+        ];
+        let pos = player.pos();
+        let area = {
+            let b = player.pose_box(pos);
+            [
+                b[0] - 20.0,
+                b[1] - 20.0,
+                b[2] - 20.0,
+                b[3] + 20.0,
+                b[4] + 20.0,
+                b[5] + 20.0,
+            ]
+        };
+        let peaceful = self.block_changes.context.environment.difficulty == 0;
+        let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        // `level.getEntitiesOfClass(Mob.class, box, NOT_PARROT_PREDICATE)`: the imitable mobs
+        // (26.4's predicate drops the silent ones).
+        let mut mobs: Vec<(i32, bool)> = Vec::new();
+        self.block_changes
+            .context
+            .entities
+            .query_each(&area, |_, record| {
+                if let Some(entity) = record
+                    && matches!(entity.kind, plank_game::entity::EntityKind::Mob(_))
+                    && plank_game::entity::types::type_name(entity.base.type_id)
+                        .is_some_and(|name| parrot::imitated_sound(name).is_some())
+                    && !(version_26_4 && entity.base.silent)
+                {
+                    mobs.push((entity.base.type_id, entity.base.silent));
+                }
+            });
+        let mut played = Vec::new();
+        {
+            let random = &mut self.block_changes.context.entity_random;
+            for tag in shoulders {
+                if tag.is_empty() || tag.byte("Silent").is_some_and(|silent| silent != 0) {
+                    continue;
+                }
+                if random.next_int(200) != 0 {
+                    continue;
+                }
+                if tag.string("id") != Some("minecraft:parrot") {
+                    continue;
+                }
+                let sound = parrot::imitate_mobs_sound(random, &mobs).or_else(|| {
+                    parrot::ambient_sound(random, peaceful)
+                        .map(|sound| (sound, 1.0, parrot::pitch(random)))
+                });
+                if let Some(sound) = sound {
+                    played.push(sound);
+                }
+            }
+        }
+        for (sound, volume, pitch) in played {
+            self.send_sound_near(None, sound, pos, volume, pitch);
         }
     }
 

@@ -131,6 +131,9 @@ pub struct MovementEmissionFacts {
     pub stepping_carefully: bool,
     /// `dampensVibrations()` (a warden digging, an item entity).
     pub dampens_vibrations: bool,
+    /// The `onFlap` sound of a flapping entity (the parrot's `entity.parrot.fly`, played at
+    /// 0.15 volume and pitch 1); a chicken's flap plays none.
+    pub flap_sound: Option<u32>,
 }
 
 impl MovementEmissionFacts {
@@ -148,6 +151,7 @@ impl MovementEmissionFacts {
         spectator: false,
         stepping_carefully: false,
         dampens_vibrations: false,
+        flap_sound: None,
     };
 
     /// The facts of a living entity: `MovementEmission.ALL` unless a species overrides it
@@ -168,6 +172,10 @@ impl MovementEmissionFacts {
             on_ground: entity.base.on_ground,
             // `Warden.dampensVibrations`: while digging or emerging.
             dampens_vibrations: mob.is_digging_or_emerging(),
+            // `Parrot.onFlap`: the fly sound (a chicken's flap is silent).
+            flap_sound: matches!(type_name, Some("minecraft:parrot"))
+                .then(|| crate::entity::mob::sounds::sound_id("minecraft:entity.parrot.fly"))
+                .flatten(),
             ..Self::default()
         }
     }
@@ -1178,11 +1186,49 @@ fn apply_movement_emission(
     } else if plank_data::blocks::is_air(supporting_state) {
         flap = true;
         if emission.events && is_flapping(emission, state, on_ground) {
+            // `onFlap`: the species' flap sound (the parrot's fly), before the game event.
+            if let Some(sound) = emission.flap_sound {
+                play_entity_sound(world, id, sound, pos, 0.15, 1.0);
+            }
             let context = emission_context(emission, EntityRef::Stored(id), None);
             world.post_game_event(GameEvent::FLAP, pos, &context);
         }
     }
     flap
+}
+
+/// `Entity.playSound(sound, volume, pitch)` at the stored entity `id`: in its category,
+/// unless it is silent.
+fn play_entity_sound(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    sound: u32,
+    pos: Vec3,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if entity.base.silent {
+        return;
+    }
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let source = mob.sound_source();
+    world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
+            source,
+            pos,
+            volume,
+            pitch,
+            except: None,
+        });
 }
 
 /// `Entity.nextStep()`: `(int) moveDist + 1`.
@@ -2683,6 +2729,44 @@ mod tests {
             Vec3::new(0.5, 0.0, 0.0),
         );
         assert!(outcome.flap);
+        assert_eq!(events(&world), [GameEvent::FLAP]);
+    }
+
+    /// `Parrot.onFlap` plays `entity.parrot.fly` at 0.15 volume and pitch 1 when its
+    /// distance flap fires (a chicken's flap is silent).
+    #[test]
+    fn a_flapping_parrot_plays_its_fly_sound() {
+        let mut world = MemoryWorld::new();
+        listen(&mut world);
+        let id = world.add_mob("minecraft:parrot", Vec3::new(0.5, 5.0, 0.5));
+        let facts = {
+            let entity = world.context_ref().entities.get(id).unwrap();
+            MoveFacts::of(entity)
+        };
+        assert_eq!(facts.emission.flap, FlapRule::ByDistance);
+        let mut state = MoveState {
+            fly_dist: 2.0,
+            ..MoveState::default()
+        };
+        let outcome = move_with(
+            &mut world,
+            id,
+            &mut state,
+            &facts,
+            MoverType::SelfMove,
+            Vec3::new(0.5, 0.0, 0.0),
+        );
+        assert!(outcome.flap);
+        let fly = crate::entity::mob::sounds::sound_id("minecraft:entity.parrot.fly").unwrap();
+        let sounds = world.context().events.entities.take();
+        assert!(
+            sounds.iter().any(|event| matches!(
+                event,
+                crate::entity::events::EntityEvent::Sound { sound, volume, pitch, .. }
+                    if *sound == fly && *volume == 0.15 && *pitch == 1.0
+            )),
+            "{sounds:?}"
+        );
         assert_eq!(events(&world), [GameEvent::FLAP]);
     }
 

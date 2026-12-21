@@ -796,3 +796,77 @@ fn player_snapshot_matches_the_stack_building_path() {
         assert_eq!(old, new, "round {round}");
     }
 }
+
+/// `playShoulderEntityAmbientSound`: one draw in 200 per non-silent shoulder entity; a
+/// parrot then plays its ambient at the player, a silent one draws and plays nothing.
+#[test]
+fn shoulder_parrots_play_their_ambient() {
+    use plank_game::entity::mob::shoulder::ShoulderData;
+    use plank_game::util::java_random::JavaRandom;
+    use plank_protocol::packets::play::block::SoundEventRef;
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let client = join(&mut state, &storage, &channel, "Alex");
+    clear(&client);
+    // No nearby mob: the imitation finds an empty list and the ambient follows.
+    let ids: Vec<i32> = state
+        .level_blocks()
+        .context_ref()
+        .entities
+        .iter()
+        .map(|entity| entity.base.id)
+        .collect();
+    for id in ids {
+        plank_game::entity::remove_entity(
+            &mut state.level_blocks(),
+            id,
+            plank_game::entity::RemovalReason::Discarded,
+        );
+    }
+    let seed = (0..100_000)
+        .find(|seed| {
+            let mut random = JavaRandom::new(*seed);
+            random.next_int(200) == 0 && {
+                random.next_int(2);
+                random.next_int(1000) != 0
+            }
+        })
+        .unwrap();
+    let now = state.game_time();
+    let player = state.players.get_mut(&1).unwrap();
+    player.set_shoulders(ShoulderData {
+        left: Compound::new().with("id", "minecraft:parrot"),
+        right: Compound::new(),
+    });
+    player.set_shoulder_time(now);
+    state.block_changes.context.entity_random = JavaRandom::new(seed);
+    state.handle_player_shoulders(1);
+    let sounds: Vec<play::Sound> = packets(&client);
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    let ambient = plank_game::blocks::sign::sound_id("minecraft:entity.parrot.ambient").unwrap();
+    assert_eq!(sounds[0].sound, SoundEventRef::Registry(ambient as i32));
+    assert_eq!(sounds[0].volume, 1.0);
+    assert!((0.8..1.2).contains(&sounds[0].pitch));
+    // A silent parrot draws nothing and plays nothing.
+    clear(&client);
+    let silent = Compound::new()
+        .with("id", "minecraft:parrot")
+        .with("Silent", Tag::Byte(1));
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .set_shoulders(ShoulderData {
+            left: silent,
+            right: Compound::new(),
+        });
+    let reference = JavaRandom::new(seed);
+    state.block_changes.context.entity_random = JavaRandom::new(seed);
+    state.handle_player_shoulders(1);
+    assert!(packets::<play::Sound>(&client).is_empty());
+    assert_eq!(
+        state.block_changes.context.entity_random.state(),
+        reference.state(),
+        "no draw for a silent shoulder entity"
+    );
+}

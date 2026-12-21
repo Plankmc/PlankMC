@@ -1766,7 +1766,7 @@ pub fn heal(state: &mut LivingState, ctx: &mut dyn LivingCtx, amount: f32) {
 
 /// The hurt sound: the damage type's `effects` sound for players (the player itself does not
 /// hear it), `entity.generic.hurt` otherwise; volume 1, pitch `1 + (r1 − r2) × 0.2` from the
-/// entity random (`getVoicePitch`).
+/// entity random (`getVoicePitch`, which a player fixes at 1 without drawing).
 fn play_hurt_sound(ctx: &mut dyn LivingCtx, kind: &DamageType) {
     let player = ctx.is_player();
     let name = if player {
@@ -1777,8 +1777,12 @@ fn play_hurt_sound(ctx: &mut dyn LivingCtx, kind: &DamageType) {
     let Some(sound) = sound_id(name) else {
         return;
     };
-    let random = &mut ctx.world().context().entity_random;
-    let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
+    let pitch = if player {
+        1.0
+    } else {
+        let random = &mut ctx.world().context().entity_random;
+        (random.next_float() - random.next_float()) * 0.2 + 1.0
+    };
     ctx.events().push(LivingEvent::Sound {
         sound,
         volume: 1.0,
@@ -2916,7 +2920,8 @@ mod tests {
             };
             assert_eq!(id, sound(name), "{kind}");
             assert_eq!(volume, 1.0);
-            assert!((0.8..=1.2).contains(&pitch));
+            // `Player.getVoicePitch` is fixed at one (no draw), unlike another living.
+            assert_eq!(pitch, 1.0, "{kind}");
             assert!(exclude_self);
         }
         let mut ctx = TestCtx::new();

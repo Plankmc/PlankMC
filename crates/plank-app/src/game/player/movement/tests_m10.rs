@@ -1908,3 +1908,49 @@ fn submerged_steps_play_the_swim_and_muffled_step() {
     assert!((muffled.volume - stone.volume * 0.05).abs() < 1e-6);
     assert!((muffled.pitch - stone.pitch * 0.8).abs() < 1e-6);
 }
+
+/// Amethyst steps chime: at most every 20 ticks, with an intensity that decays since the
+/// last chime and rises by 0.07 (volume `0.1 + 1.2 × intensity`).
+#[test]
+fn amethyst_steps_chime_with_rising_intensity() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    #[allow(clippy::cast_possible_truncation, reason = "small block coordinates")]
+    let (x, z) = (start.x.floor() as i32, start.z.floor() as i32);
+    rig.set_block(BlockPos::new(x, FLOOR_Y, z), "minecraft:amethyst_block");
+    let chime = plank_game::blocks::sign::sound_id("minecraft:block.amethyst_block.chime").unwrap();
+    let run = |rig: &mut Rig, tick: i32| {
+        rig.player().movement.vitals.body.tick_count = tick;
+        rig.player().movement.next_step = 0.0;
+        let start = rig.pos();
+        let state = &mut rig.state;
+        let world = ChunkBlocks::new(&state.world.chunks, None);
+        state.players.get_mut(&1).unwrap().movement_emission(
+            &world,
+            start,
+            Vec3::new(0.3, 0.0, 0.0),
+            true,
+            None,
+        );
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .take_step_sounds()
+            .into_iter()
+            .find(|step| step.sound == chime)
+    };
+    let first = run(&mut rig, 20).expect("the first chime");
+    assert!(
+        (first.volume - (0.1 + 0.07 * 1.2)).abs() < 1e-5,
+        "{first:?}"
+    );
+    assert!((0.5..0.6).contains(&first.pitch), "{first:?}");
+    assert!(run(&mut rig, 21).is_none(), "20 ticks between chimes");
+    let second = run(&mut rig, 40).expect("the second chime");
+    let intensity = 0.07 * 0.997_f32.powi(20) + 0.07;
+    assert!(
+        (second.volume - (0.1 + intensity * 1.2)).abs() < 1e-5,
+        "{second:?}"
+    );
+}

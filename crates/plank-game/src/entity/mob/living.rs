@@ -708,6 +708,22 @@ pub fn voice_pitch(random: &mut JavaRandom, baby: bool) -> f32 {
     if baby { spread + 1.5 } else { spread + 1.0 }
 }
 
+/// `getVoicePitch` of a living entity of the type `type_id`: the species' overrides first
+/// (the happy ghast fixes one without drawing, a baby zombie villager centres at two), else
+/// [`voice_pitch`] times the species factor.
+pub fn voice_pitch_of(random: &mut JavaRandom, type_id: i32, baby: bool) -> f32 {
+    match crate::entity::types::type_name(type_id).unwrap_or("") {
+        // `HappyGhast.getVoicePitch`: one, babies included, no draw.
+        "minecraft:happy_ghast" => 1.0,
+        // `ZombieVillager.getVoicePitch`: a baby centred at two.
+        "minecraft:zombie_villager" => {
+            let spread = (random.next_float() - random.next_float()) * 0.2;
+            if baby { spread + 2.0 } else { spread + 1.0 }
+        }
+        _ => voice_pitch(random, baby) * pitch_factor(type_id),
+    }
+}
+
 #[cfg(test)]
 #[path = "living_effect_tests.rs"]
 mod effect_tests;

@@ -216,8 +216,12 @@ impl BreakDoorGoal {
             }
             cx.mob
                 .set_block(self.door_pos, replacement, UpdateFlags::ALL);
-            level_event(cx.mob, 1021, self.door_pos, 0);
             let silent = cx.mob.base().silent;
+            // 26.4 guards the crash with the breaker's silence (`BreakDoorGoal.tick`);
+            // 26.3 sends it unconditionally.
+            if !silent || plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+                level_event(cx.mob, 1021, self.door_pos, 0);
+            }
             crate::world::destroy_particles_event(cx.mob.world, silent, self.door_pos, old);
         }
     }

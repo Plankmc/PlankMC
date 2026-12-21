@@ -853,3 +853,22 @@ fn mv_b2_imitation_map_and_silent_filter_in_26_4() {
         assert!(!can_imitate(&facts(&world)), "26.4 filters before the pick");
     });
 }
+
+/// `Parrot.getAmbient`: one draw in 1,000 picks an imitation (not in peaceful, where it
+/// draws nothing), else the ordinary ambient.
+#[test]
+fn the_free_parrot_ambient_imitates_once_in_a_thousand() {
+    let ambient = sound_id("minecraft:entity.parrot.ambient").unwrap();
+    let seed = (0..100_000)
+        .find(|seed| JavaRandom::new(*seed).next_int(1000) == 0)
+        .unwrap();
+    let mut random = JavaRandom::new(seed);
+    let picked = ambient_sound(&mut random, false).unwrap();
+    assert_ne!(picked, ambient, "the rare pick is an imitation");
+    assert!(random.state() != JavaRandom::new(seed).state());
+    // Peaceful: the condition short-circuits, no draw, the ordinary ambient.
+    let mut random = JavaRandom::new(seed);
+    let before = random.clone();
+    assert_eq!(ambient_sound(&mut random, true), Some(ambient));
+    assert_eq!(random.state(), before.state());
+}
