@@ -54,6 +54,12 @@ const HIDE_STAY_TICKS: i32 = 15 * 20;
 const HIDE_CLOSE_ENOUGH: i32 = 3;
 /// The raid package's speed (`getRaidPackage(speedModifier)` with the villager's 0.5).
 const RAID_SPEED: f32 = 0.5;
+/// How many candidate spots the sky search draws before giving up.
+const SKY_SPOT_TRIES: i32 = 10;
+/// The sideways span of the sky search offsets, from which the reach is halved.
+const SKY_SPOT_SIDE_SPAN: i32 = 20;
+/// The vertical span of the sky search offsets, from which the reach is halved.
+const SKY_SPOT_VERTICAL_SPAN: i32 = 6;
 
 /// `LocateHidingPlace.create(radius, speedModifier, closeEnoughDist)`: the parameters of its
 /// two call sites (the raid package and the hide package).
@@ -275,21 +281,29 @@ pub fn move_to_sky_seeing_spot(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -
 /// `MoveToSkySeeingSpot.getOutdoorPosition`: the first of ten random offsets whose column has
 /// nothing above the body.
 fn outdoor_position(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
-    let body_pos = cx.mob.base().block_pos();
-    let body_y = cx.mob.base().pos.y;
-    for _ in 0..10 {
-        let (dx, dy, dz) = {
+    let standing_block = cx.mob.base().block_pos();
+    let feet_height = cx.mob.base().pos.y;
+    let side_reach = SKY_SPOT_SIDE_SPAN / 2;
+    let vertical_reach = SKY_SPOT_VERTICAL_SPAN / 2;
+    for _try in 0..SKY_SPOT_TRIES {
+        // Draw order matters: sideways, vertical, then the other sideways axis.
+        let offset = {
             let e = cx.mob.e();
-            (e.next_int(20) - 10, e.next_int(6) - 3, e.next_int(20) - 10)
+            (
+                e.next_int(SKY_SPOT_SIDE_SPAN) - side_reach,
+                e.next_int(SKY_SPOT_VERTICAL_SPAN) - vertical_reach,
+                e.next_int(SKY_SPOT_SIDE_SPAN) - side_reach,
+            )
         };
-        let random_pos = BlockPos::new(
-            body_pos.x.wrapping_add(dx),
-            body_pos.y.wrapping_add(dy),
-            body_pos.z.wrapping_add(dz),
+        let candidate = BlockPos::new(
+            standing_block.x.wrapping_add(offset.0),
+            standing_block.y.wrapping_add(offset.1),
+            standing_block.z.wrapping_add(offset.2),
         );
-        if has_no_blocks_above(&*cx.mob.world, body_y, random_pos) {
-            return Some(bottom_center(random_pos));
+        if !has_no_blocks_above(&*cx.mob.world, feet_height, candidate) {
+            continue;
         }
+        return Some(bottom_center(candidate));
     }
     None
 }
