@@ -1026,3 +1026,60 @@ fn pick_block_selects_or_adds_the_clone_item() {
     assert_eq!(slots.len(), 1);
     assert_eq!(slots[0].slot, 36);
 }
+
+/// `AbstractBannerBlock.getCloneItemStack` reads the banner's block entity even when the
+/// client asks for no block data: the picked item keeps the banner's patterns (and name).
+#[test]
+fn pick_block_keeps_banner_patterns() {
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+    use plank_items::components::deep::BannerLayer;
+    use plank_items::components::scalar::DyeColor;
+    use plank_items::ops::NbtOps;
+    use plank_items::registry::{BannerPatterns, Holder, Ref};
+    use plank_items::{ComponentType, ComponentValue};
+
+    let mut game = Game::new(None);
+    for _ in 0..3 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    let pos = BlockPos::new(2, -60, 0);
+    let banner = plank_data::blocks::default_state("minecraft:white_banner").unwrap();
+    assert!(
+        game.state
+            .level_blocks()
+            .set_block_default(pos, banner, UpdateFlags::ALL)
+    );
+    let pattern =
+        plank_items::registry::id_of("minecraft:banner_pattern", "minecraft:stripe_top").unwrap();
+    let layer = BannerLayer {
+        pattern: Holder::Reference(Ref::<BannerPatterns>::from_id(pattern).unwrap()),
+        color: DyeColor::Red,
+    };
+    let patterns = ComponentValue::BannerPatterns(Arc::new(vec![layer.clone()]))
+        .encode(ComponentType::BANNER_PATTERNS, &NbtOps)
+        .unwrap();
+    game.state
+        .level_blocks()
+        .block_entity_mut(pos)
+        .unwrap()
+        .nbt
+        .insert("patterns", patterns);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game.take();
+    game.packet(play::Serverbound::PickItemFromBlock(PickItemFromBlock {
+        pos,
+        include_data: false,
+    }));
+    let mut expected = ItemStack::of(ItemId::from_name("minecraft:white_banner").unwrap(), 1);
+    expected.set(
+        ComponentType::BANNER_PATTERNS,
+        ComponentValue::BannerPatterns(Arc::new(vec![layer])),
+    );
+    assert_eq!(game.inv().stack(0).unwrap(), expected);
+}

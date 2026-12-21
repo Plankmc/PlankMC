@@ -526,6 +526,8 @@ impl PlayerPort for GamePlayers<'_> {
                     else {
                         return;
                     };
+                    let before = stack.clone();
+                    let entity_id = p.entity_id();
                     let result = plank_game::inventory::durability::hurt_and_break(
                         &mut stack,
                         amount,
@@ -534,16 +536,24 @@ impl PlayerPort for GamePlayers<'_> {
                     );
                     if result != plank_game::inventory::durability::Durability::Unchanged {
                         super::super::player::living::write_equipment(p, slot, stack);
-                        if result == plank_game::inventory::durability::Durability::Broke
-                            && let Some(bytes) = encode(&EntityEventPacket {
-                                entity_id: p.entity_id(),
+                        if result == plank_game::inventory::durability::Durability::Broke {
+                            if let Some(bytes) = encode(&EntityEventPacket {
+                                entity_id,
                                 event: super::super::player::living::break_event(slot),
-                            })
-                        {
-                            self.tracking.send_to_player_viewers_and_self(
-                                connection,
-                                &bytes,
-                                self.players,
+                            }) {
+                                self.tracking.send_to_player_viewers_and_self(
+                                    connection,
+                                    &bytes,
+                                    self.players,
+                                );
+                            }
+                            // `ServerPlayer.onEquippedItemBroken`: the broken item's
+                            // statistic after the entity event.
+                            world.context().award.award(
+                                entity_id,
+                                plank_game::stat::StatKind::Broken,
+                                before.item().name(),
+                                1,
                             );
                         }
                     }

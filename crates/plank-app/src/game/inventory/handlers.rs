@@ -380,7 +380,9 @@ fn within_pick_range(eye: [f64; 3], pos: BlockPos, creative: bool) -> bool {
     distance_sqr < range * range
 }
 
-/// `handlePickItemFromBlock` with the probe's clone items (D25).
+/// `handlePickItemFromBlock` with the probe's clone items (D25): the clone stack's
+/// implicit components first (a banner's patterns and name, with or without data), then
+/// the block-owned data when the client asked for it in creative, as vanilla orders them.
 fn pick_item_from_block(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -409,6 +411,16 @@ fn pick_item_from_block(
         return;
     };
     let mut stack = ItemStack::of(item, 1);
+    // `BlockState.getCloneItemStack` first: a banner keeps its patterns and name even
+    // when no block data was asked for (`AbstractBannerBlock.getCloneItemStack`).
+    {
+        let blocks = state.level_blocks();
+        if let Some(entity) = blocks.block_entity(packet.pos) {
+            plank_game::blocks::families::block_entity::apply_implicit_components(
+                entity, &mut stack,
+            );
+        }
+    }
     // `includeData = hasInfiniteMaterials() && packet.includeData()`.
     if creative && packet.include_data {
         add_block_data_to_item(state, packet.pos, &mut stack);

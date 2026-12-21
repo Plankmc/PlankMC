@@ -398,3 +398,17 @@ fn container_items(stack: &ItemStack) -> Tag {
     }
     Tag::List(items)
 }
+
+/// `BlockEntity.collectImplicitComponents` for a clone stack (`BlockState.getCloneItemStack`
+/// without the data modifier): a banner's item keeps what its block entity collects, its
+/// patterns and its custom name (`AbstractBannerBlock.getCloneItemStack` returns
+/// `BannerBlockEntity.getItem`, which applies them). Every other block entity's item is the
+/// block's plain one.
+pub fn apply_implicit_components(entity: &BlockEntity, stack: &mut ItemStack) {
+    if kind_name(entity.kind) != "minecraft:banner" {
+        return;
+    }
+    for (ty, value) in crate::loot::components::block_entity_components(entity) {
+        stack.set(ty, value);
+    }
+}
