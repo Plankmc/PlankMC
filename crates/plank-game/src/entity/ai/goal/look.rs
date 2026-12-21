@@ -70,25 +70,31 @@ impl LookAtPlayerGoal {
     /// of the class in the box (distance, ±3), non-combat conditions within the distance,
     /// measured from the mob's (x, eye y, z).
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
+        // The probability roll is drawn first; everything else follows it.
         if cx.mob.e().next_float() >= self.probability {
             return false;
         }
-        if let Some(target) = cx.mob.target() {
-            self.look_at = Some(target);
+        if let Some(current_target) = cx.mob.target() {
+            self.look_at = Some(current_target);
         }
-        let distance = f64::from(self.look_distance);
-        let conditions = TargetingConditions::non_combat().range(distance);
-        let pos = cx.mob.base().pos;
-        let from = Vec3::new(pos.x, cx.mob.eye_pos().y, pos.z);
-        let candidates = if self.class == EntityClass::Player {
-            players(cx.mob)
-        } else {
-            let area = inflate(cx.mob.base().bounding_box(), distance, 3.0, distance);
-            let class = self.class;
-            cx.mob
-                .living_in(&area, &mut |facts| class.matches(facts.type_id))
+        let sight_range = f64::from(self.look_distance);
+        let viewer_conditions = TargetingConditions::non_combat().range(sight_range);
+        let mob_pos = cx.mob.base().pos;
+        let viewpoint = Vec3::new(mob_pos.x, cx.mob.eye_pos().y, mob_pos.z);
+        let possible_subjects = match self.class {
+            EntityClass::Player => players(cx.mob),
+            _ => {
+                let search_area =
+                    inflate(cx.mob.base().bounding_box(), sight_range, 3.0, sight_range);
+                let wanted_class = self.class;
+                cx.mob.living_in(&search_area, &mut |facts| {
+                    wanted_class.matches(facts.type_id)
+                })
+            }
         };
-        self.look_at = super::target::nearest(cx, &candidates, &conditions, from).map(|f| f.entity);
+        let viewed = super::target::nearest(cx, &possible_subjects, &viewer_conditions, viewpoint)
+            .map(|found| found.entity);
+        self.look_at = viewed;
         self.look_at.is_some()
     }
 
