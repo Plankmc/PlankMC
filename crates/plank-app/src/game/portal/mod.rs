@@ -11,7 +11,9 @@
 //! chunks it needs on the spot. Plank never blocks the tick: the source half (the destination
 //! level, the scaled position, the entry rectangle and the entity's place in it) is taken when
 //! the portal fires, then the journey waits for its destination chunks and resumes once per
-//! tick after every level ticked ([`ServerState::tick_portal_journeys`]):
+//! tick after every level ticked ([`ServerState::tick_portal_journeys`]); while it waits, a
+//! stored-entity traveller does not tick in the source level (it stands unticked where the
+//! portal fired, instead of falling on or being picked up meanwhile):
 //!
 //! * nether portal: the chunks within `floorDiv(radius, 16)` of the scaled position are read
 //!   into the level's [`PortalIndex`] (vanilla's `ensureLoadedAndValid`: probes that never
@@ -38,11 +40,14 @@
 //! **Moving.** A player moves through `change_level` (`player::dimension`). A stored entity
 //! moves within its level like a command teleport; into another level it is copied the way
 //! vanilla's `restoreFrom` does (its saved form read back into a new record with a new id,
-//! keeping its portal cooldown and process), removed from the old level as `CHANGED_DIMENSION`
-//! and added to the new one. Its passengers cross with it (tracking review 4): each one
-//! arrives at its offset against the vehicle and rides the new vehicle again, a player
-//! passenger through an `asPassenger` level change that keeps the riding link, and a
-//! passenger never starts a journey of its own. Ender pearls cross every portal (M12 Q3); leaving the end
+//! keeping its portal cooldown and process; the copy carries no rider list, as vanilla
+//! ejects the riders before copying, and a leash whose holder is loaded in the source
+//! drops its lead there first, as Paper does), removed from the old level as
+//! `CHANGED_DIMENSION` and added to the new one. Its passengers cross with it (tracking
+//! review 4): vanilla teleports each ejected passenger as its own arrival at its offset
+//! against the vehicle, and it rides the new vehicle again, a player passenger through an
+//! `asPassenger` level change that keeps the riding link, and a passenger never starts a
+//! journey of its own. Ender pearls cross every portal (M12 Q3); leaving the end
 //! through its portal needs a player owner that saw the credits (`ThrownEnderpearl.canTeleport`),
 //! and a pearl that travelled gets a portal ticket on its arrival block
 //! (`ThrownEnderpearl.teleport`). Its owner is looked up in every level
@@ -54,7 +59,7 @@ pub(crate) use index::{PoiKind, PortalIndex};
 
 use plank_game::blocks::families::state::Axis;
 use plank_game::entity::events::EntityEvent;
-use plank_game::entity::nbt::{Decoded, decode, encode};
+use plank_game::entity::nbt::{Decoded, decode, encode_copy};
 use plank_game::entity::physics::inside::is_type;
 use plank_game::entity::physics::shapes::CollisionContext;
 use plank_game::entity::projectile::ProjectileKind;
@@ -78,6 +83,23 @@ use super::player::{AfterTransition, LevelChange, LevelTransition, Player};
 #[derive(Debug, Default)]
 pub(crate) struct Journeys {
     pending: Vec<Journey>,
+}
+
+impl Journeys {
+    /// The stored-entity travellers waiting in `from`: their tick is held in the source
+    /// level until the journey lands or ends, so a waiting traveller does not fall, land
+    /// or get picked up meanwhile (vanilla moves it in the tick the portal fires; Plank
+    /// cannot block on the destination loads, so it stands unticked instead).
+    pub(crate) fn held_travellers(&self, from: LevelId) -> Vec<i32> {
+        self.pending
+            .iter()
+            .filter(|journey| journey.from == from)
+            .filter_map(|journey| match journey.traveller {
+                Traveller::Entity(id) => Some(id),
+                Traveller::Player(_) => None,
+            })
+            .collect()
+    }
 }
 
 /// A passenger snapshot taken before its vehicle leaves the level (tracking review 4):
@@ -536,7 +558,7 @@ impl ServerState {
                         .context
                         .entities
                         .get(id)
-                        .is_some_and(|e| e.base.is_alive())
+                        .is_some_and(plank_game::entity::portal_alive)
                 })
                 .unwrap_or(false),
         }
@@ -1093,8 +1115,11 @@ impl ServerState {
         let copied = self
             .in_level(from, false, |state| {
                 let mut view = state.level_blocks();
+                // Paper drops the lead at the source when the holder is loaded there, so
+                // the copy arrives unleashed; an unresolved holder is kept on the copy.
+                plank_game::entity::mob::leash::drop_leash_at_dimension_change(&mut view, id);
                 let removed = remove_entity(&mut view, id, RemovalReason::ChangedDimension)?;
-                let saved = encode(&removed)?;
+                let saved = encode_copy(&removed)?;
                 let Decoded::Record(mut copy) = decode(&saved) else {
                     return None;
                 };
