@@ -686,7 +686,7 @@ fn send_distance_caps_diagonal_viewers_like_the_reference() {
     );
     assert_eq!(g.player(1).send_view_distance(2), 2);
     assert!(
-        !can_see(&g.player(1), &g.player(2), 100, 2),
+        !can_see(g.player(1), g.player(2), 100, 2),
         "server 2 / client 10: send 2 caps at 32 blocks"
     );
     // Server 10, client 2: send 3 (48 blocks). The same diagonal is seen.
@@ -696,7 +696,7 @@ fn send_distance_caps_diagonal_viewers_like_the_reference() {
     g.ticks(10);
     assert_eq!(g.player(1).send_view_distance(10), 3);
     assert!(
-        can_see(&g.player(1), &g.player(2), 100, 10),
+        can_see(g.player(1), g.player(2), 100, 10),
         "server 10 / client 2: send 3 caps at 48 blocks"
     );
     // Server 10, client 32: send 10 (160 blocks). A diagonal entity in a
@@ -711,7 +711,7 @@ fn send_distance_caps_diagonal_viewers_like_the_reference() {
     );
     assert_eq!(g.player(1).send_view_distance(10), 10);
     assert!(
-        !can_see(&g.player(1), &g.player(2), 100, 10),
+        !can_see(g.player(1), g.player(2), 100, 10),
         "server 10 / client 32: send 10 caps at 160 blocks"
     );
 }
