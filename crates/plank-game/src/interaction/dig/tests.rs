@@ -286,6 +286,61 @@ fn breaking_a_full_bee_nest_awards_its_trigger() {
     assert_eq!(facts.block_state, Some(state("minecraft:bee_nest")));
 }
 
+/// A survival break of an unopened shulker box unpacks its loot table with the player
+/// (rolled contents in the dropped box) and clears the pending table from the box.
+#[test]
+fn a_survival_break_unpacks_a_shulker_box_and_clears_its_table() {
+    let mut s = Session::new("minecraft:shulker_box");
+    s.world.put(POS, 0);
+    s.world.set_block_default(
+        POS,
+        state("minecraft:shulker_box"),
+        crate::world::flags::UpdateFlags::ALL,
+    );
+    crate::block_entity::ensure(&mut s.world, POS);
+    {
+        let entity = s.world.block_entity_mut(POS).unwrap();
+        entity.nbt.insert(
+            "LootTable",
+            plank_nbt::Tag::String("minecraft:chests/simple_dungeon".to_owned()),
+        );
+        entity.nbt.insert("LootTableSeed", 42_i64);
+    }
+    let pickaxe = stack("minecraft:diamond_pickaxe");
+    let d = digger(GameMode::Survival, &pickaxe);
+    s.act(&d, DigAction::Start);
+    s.tick(&d, START + 60);
+    let out = s.act(&d, DigAction::Stop);
+    assert!(out.broke, "the box broke");
+    assert_eq!(s.block(), 0);
+    let events = events(&mut s.world);
+    let stacks: Vec<&ItemStack> = events
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::SpawnItem { stack, .. } => Some(stack),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stacks.len(), 1, "{events:?}");
+    let stack = stacks[0];
+    assert_eq!(stack.item().name(), "minecraft:shulker_box");
+    assert!(
+        stack
+            .get(plank_items::ComponentType::CONTAINER_LOOT)
+            .is_none(),
+        "the pending table is cleared on the dropped box"
+    );
+    let Some(plank_items::ComponentValue::Container(contents)) =
+        stack.get(plank_items::ComponentType::CONTAINER)
+    else {
+        panic!("rolled contents in the box: {stack:?}");
+    };
+    assert!(
+        contents.items.iter().any(Option::is_some),
+        "the loot was rolled into the box"
+    );
+}
+
 #[test]
 fn stop_is_judged_by_wall_clock_from_0_7() {
     // Stone by hand: 1/150 per tick; STOP needs (ticks + 1) / 150 ≥ 0.7, i.e. 104 ticks.

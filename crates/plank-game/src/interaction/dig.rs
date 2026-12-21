@@ -523,6 +523,9 @@ pub fn destroy_block(
         return false;
     }
     let adjusted = player_will_destroy(world, digger, pos, state, block_entity.as_ref());
+    // `playerWillDestroy` may have unpacked the live block entity (a survival shulker
+    // break): the drops below read the current one, as vanilla's do.
+    let block_entity = world.block_entity(pos).cloned().or(block_entity);
     let changed = world::remove_block(world, pos, false);
     if changed {
         world
@@ -569,7 +572,8 @@ pub fn destroy_block(
 }
 
 /// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first;
-/// a creative player's piston head destroys its fitting base first without drops
+/// a survival player's break of a shulker box unpacks its pending loot table with the
+/// player; a creative player's piston head destroys its fitting base first without drops
 /// ([`piston::head::player_will_destroy`]); a door's upper half, a two-high plant's upper half
 /// or a bed's foot broken without drops removes the other half first without drops
 /// ([`double::prevent_other_half_drop`]); then the block's own part runs
@@ -588,6 +592,23 @@ fn player_will_destroy(
         && let Some(entity) = block_entity
     {
         drops::creative_shulker_drop(world, pos, state, entity);
+    }
+    if !instabuild(digger.mode)
+        && let Some(entity) = block_entity
+        && plank_items::registry::entry_of("minecraft:block_entity_type", entity.kind)
+            == Some("minecraft:shulker_box")
+    {
+        // `ShulkerBoxBlock.playerWillDestroy`: a survival break unpacks the pending loot
+        // table with the player, so the dropped box carries the rolled contents and no
+        // pending table (Paper force-clears it on the stack).
+        crate::loot::container::unpack_block_entity(
+            world,
+            pos,
+            Some(crate::loot::container::Looter {
+                entity: digger.entity_id,
+                luck: 0.0,
+            }),
+        );
     }
     if instabuild(digger.mode) && piston::is_head(state) {
         piston::head::player_will_destroy(world, state, pos);
