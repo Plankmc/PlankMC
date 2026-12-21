@@ -515,6 +515,7 @@ mod use_start_tests {
                     source: SoundSource::Records,
                     volume: 16.0,
                     pitch: 1.0,
+                    exclude_self: false,
                 },
                 LivingEvent::ItemCooldown {
                     group: "minecraft:goat_horn".to_owned(),

@@ -1037,8 +1037,7 @@ mod tests {
                 loot_nbt("minecraft:archaeology/desert_well", 3),
             );
             world.context().random = LegacyRandom::new(seed);
-            let state = world.state(POS);
-            dust(&mut world, &placer, &hit, state, 1.0);
+            dust(&mut world, &placer, &hit, 1.0);
             let count = world
                 .context()
                 .events

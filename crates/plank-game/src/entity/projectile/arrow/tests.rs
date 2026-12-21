@@ -1208,12 +1208,12 @@ fn an_arrow_kill_counts_the_shooters_looting_sword() {
     let seed = (0..1000)
         .find(|seed| {
             let mut random = LegacyRandom::new(*seed);
-            let _base = random.next_int_between(0, 2);
+            let _base = random.next_int_in_range(0, 2);
             (3.0 * random.next_float() + 0.5).floor() >= 1.0
         })
         .unwrap();
     let mut mirror = LegacyRandom::new(seed);
-    let base = mirror.next_int_between(0, 2);
+    let base = mirror.next_int_in_range(0, 2);
     #[allow(clippy::cast_possible_truncation, reason = "the mirror's (int) cast")]
     let grown = (3.0 * mirror.next_float() + 0.5).floor() as i32;
     assert!(grown > 0, "seed {seed} must grow");
