@@ -254,24 +254,27 @@ pub fn relative_position(
     width: f32,
     height: f32,
 ) -> Vec3 {
-    let free_width = f64::from(rectangle.axis1_size) - f64::from(width);
-    let free_height = f64::from(rectangle.axis2_size) - f64::from(height);
-    let bottom = rectangle.min_corner;
-    let right = if free_width > 0.0 {
-        let start = f64::from(coordinate(bottom, axis)) + f64::from(width) / 2.0;
-        ((component(pos, axis) - start) / free_width).clamp(0.0, 1.0)
+    // Free spans first (rectangle size minus the entity's), then the right share with
+    // its half-width start, the up share, and the forward offset from the middle of
+    // the corner cell on the opposite axis; divisions and clamps keep their order.
+    let side_slack = f64::from(rectangle.axis1_size) - f64::from(width);
+    let rise_slack = f64::from(rectangle.axis2_size) - f64::from(height);
+    let corner = rectangle.min_corner;
+    let along_start = f64::from(coordinate(corner, axis)) + f64::from(width) / 2.0;
+    let along = clamped_share(component(pos, axis), along_start, side_slack, 0.5);
+    let heightwise = clamped_share(pos.y, f64::from(corner.y), rise_slack, 0.0);
+    let front_axis = if axis == Axis::X { Axis::Z } else { Axis::X };
+    let front = component(pos, front_axis) - (f64::from(coordinate(corner, front_axis)) + 0.5);
+    Vec3::new(along, heightwise, front)
+}
+
+/// The share of `value` past `start` within the free span, clamped to 0..1 (or `fallback` with no free span).
+fn clamped_share(value: f64, start: f64, free: f64, fallback: f64) -> f64 {
+    if free > 0.0 {
+        ((value - start) / free).clamp(0.0, 1.0)
     } else {
-        0.5
-    };
-    let up = if free_height > 0.0 {
-        ((pos.y - f64::from(bottom.y)) / free_height).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let forward_axis = if axis == Axis::X { Axis::Z } else { Axis::X };
-    let forward =
-        component(pos, forward_axis) - (f64::from(coordinate(bottom, forward_axis)) + 0.5);
-    Vec3::new(right, up, forward)
+        fallback
+    }
 }
 
 /// The relative position an entity keeps from its entry block `entry` (vanilla's
