@@ -1439,7 +1439,10 @@ async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
         "gamemode survival Alpha",
     ])
     .await?;
-    lab.steps("arrival", 20).await?;
+    // The level change restarts the client-load timer (60 ticks): wait it out (or the
+    // client's own player_loaded, whichever lands first) so the head hurt is not
+    // refused as not-yet-loaded under load.
+    lab.steps("arrival", 80).await?;
     lab.cmd(
         "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 79 12 \
          {Tags:[\"d\"],DragonPhase:10,PersistenceRequired:1b,Rotation:[0f,0f]}",
