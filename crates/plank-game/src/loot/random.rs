@@ -323,6 +323,8 @@ impl LegacyRandom {
         Self {
             seed: state & LCG_MASK,
             float_double: false,
+            gaussian_cache: 0.0,
+            gaussian_cached: false,
         }
     }
 

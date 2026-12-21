@@ -305,7 +305,7 @@ impl MetaWorker {
     }
 
     /// Writes the server-wide map documents at shutdown.
-    fn write_maps(&self) -> Result<(), StorageError> {
+    fn write_map_documents(&self) -> Result<(), StorageError> {
         self.documents.write_maps().map_err(|e| {
             error!("Failed to save map data to {}: {e}", e.path().display());
             file_error(&e, "map data")
@@ -332,7 +332,7 @@ impl MetaWorker {
             };
         }
         if std::mem::take(&mut self.maps_failed) {
-            match catch_unwind(AssertUnwindSafe(|| self.write_maps())) {
+            match catch_unwind(AssertUnwindSafe(|| self.write_map_documents())) {
                 Ok(Ok(())) => counters.level_writes.fetch_add(1, Ordering::SeqCst),
                 _ => counters.failures.fetch_add(1, Ordering::SeqCst),
             };

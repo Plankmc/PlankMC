@@ -218,6 +218,7 @@ pub fn start(
                     source: SoundSource::Records,
                     volume: instrument.range / 16.0,
                     pitch: 1.0,
+                    exclude_self: false,
                 });
             }
             let id = ctx.entity_id();
@@ -338,6 +339,7 @@ fn play_use_sound(ctx: &mut dyn LivingCtx, name: &str, source: SoundSource) {
             source,
             volume: 1.0,
             pitch: 1.0,
+            exclude_self: false,
         });
     }
 }

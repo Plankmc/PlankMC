@@ -1054,7 +1054,6 @@ impl OtherLevelDocuments {
                 border: stored_border,
                 portal_tickets,
                 forced_chunks,
-                maps: stored_maps,
                 weather: stored_weather,
                 clocks: stored_clocks,
                 game_time: stored_game_time,

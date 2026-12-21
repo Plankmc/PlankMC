@@ -1681,17 +1681,6 @@ pub fn equip_item_at(world: &mut dyn BlockWorld, id: i32, held: &ItemStack) -> b
     equip_item(&mut cx, held.copy_with_count(1))
 }
 
-/// `primeTime(false)` for a dispenser (no player stands behind it): whether the cube `id`
-/// primed (its fuse started). `IgniteDispenseBehavior` asks the first explosive cube in
-/// front; a cube that cannot explode answers `false` here without priming.
-pub fn prime_time_at(world: &mut dyn BlockWorld, id: i32) -> bool {
-    let is_cube =
-        world.context_ref().entities.get(id).is_some_and(
-            |entity| matches!(&entity.kind, EntityKind::Mob(mob) if data(mob).is_some()),
-        );
-    if !is_cube {
-        return false;
-    }
     let mut cx = MobCtx {
         world: &mut *world,
         players: &mut crate::entity::players::NoPlayers,

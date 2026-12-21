@@ -224,10 +224,6 @@ pub struct ServerProperties {
     /// `entity-broadcast-range-percentage`: tracking ranges scaled by this percent,
     /// clamped to 10..=1000 like vanilla's validator.
     pub entity_broadcast_range_percentage: i32,
-    /// `command-spam-threshold-seconds`: burst allowance of the command spam throttler.
-    pub command_spam_threshold_seconds: i32,
-    /// `chat-spam-threshold-seconds`: burst allowance of the chat spam throttler.
-    pub chat_spam_threshold_seconds: i32,
     /// `bug-report-link`: the bug report server link as written (validated where the
     /// settings are mapped, matching vanilla's startup parse).
     pub bug_report_link: String,
