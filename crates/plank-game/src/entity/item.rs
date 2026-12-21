@@ -147,11 +147,14 @@ pub fn pop_resource(
     random: &mut dyn crate::loot::random::RandomSource,
 ) -> SpawnSpec {
     let half_height = SIZE / 2.0;
-    let x = f64::from(pos.x) + 0.5 + random.next_double_between(-0.25, 0.25);
-    let y = f64::from(pos.y) + 0.5 + random.next_double_between(-0.25, 0.25) - half_height;
-    let z = f64::from(pos.z) + 0.5 + random.next_double_between(-0.25, 0.25);
+    // One jittered centre coordinate per axis; draw order matters: x, then y, then z.
+    let mut near_centre =
+        |axis: i32| f64::from(axis) + 0.5 + random.next_double_between(-0.25, 0.25);
+    let east = near_centre(pos.x);
+    let up = near_centre(pos.y) - half_height;
+    let north = near_centre(pos.z);
     SpawnSpec {
-        pos: [x, y, z],
+        pos: [east, up, north],
         motion: RANDOM_MOTION,
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
