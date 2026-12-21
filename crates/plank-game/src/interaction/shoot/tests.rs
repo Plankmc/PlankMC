@@ -1251,9 +1251,35 @@ fn trident_release_10_ticks_spawn_then_sound_entity() {
     assert_eq!(body.main, stack("minecraft:trident", 1));
     match kind_of(records(&world)[0]) {
         ProjectileKind::Trident(trident) => {
+            // `setOwner` turns the constructor's disallowed pickup into an allowed one for a
+            // player owner, and `releaseUsing` then sets creative-only for infinite
+            // materials (the thrown copy is a second trident in creative).
             assert_eq!(trident.arrow.pickup, Pickup::CreativeOnly);
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// `AbstractArrow`'s constructor with `intangible_projectile`: the pickup is creative-only
+/// (the owner setter keeps it, it only turns `DISALLOWED` into `ALLOWED`), and the pickup
+/// stack loses the component. `releaseUsing`'s creative override gives the same pickup.
+#[test]
+fn trident_intangible_pickup_is_creative_only() {
+    for creative in [false, true] {
+        let mut world = world();
+        let mut trident = stack("minecraft:trident", 1);
+        trident.set(ComponentType::INTANGIBLE_PROJECTILE, ComponentValue::Unit);
+        let mut body = Body::new(trident);
+        body.creative = creative;
+        body.start(&mut world);
+        body.release_after(&mut world, 10);
+        match kind_of(records(&world)[0]) {
+            ProjectileKind::Trident(trident) => {
+                assert_eq!(trident.arrow.pickup, Pickup::CreativeOnly, "{creative}");
+                assert!(!trident.arrow.item.has(ComponentType::INTANGIBLE_PROJECTILE));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 
@@ -1365,4 +1391,52 @@ fn spin_attack_hits_player() {
     // No spin: nothing.
     body.run(&mut world, spin_attack_tick);
     assert!(world.context().events.entities.take().is_empty());
+}
+
+/// `FishingRodItem.use`: a cast posts `item_interact_start` only when the rod's
+/// `use_effects.interact_vibrations` allows it.
+#[test]
+fn fishing_cast_vibration_follows_use_effects() {
+    use crate::world::game_event::GameEvent;
+
+    let mut world = world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    let mut rod = stack("minecraft:fishing_rod", 1);
+    use_in_air(
+        &mut world,
+        GameMode::Survival,
+        &mut rod,
+        ShooterMotion::default(),
+    );
+    assert!(
+        world
+            .take_game_events()
+            .iter()
+            .any(|post| post.event == GameEvent::ITEM_INTERACT_START)
+    );
+
+    let mut world = self::world();
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    let mut rod = stack("minecraft:fishing_rod", 1);
+    let mut effects = match rod.get(ComponentType::USE_EFFECTS) {
+        Some(ComponentValue::UseEffects(effects)) => (**effects).clone(),
+        other => panic!("{other:?}"),
+    };
+    effects.interact_vibrations = false;
+    rod.set(
+        ComponentType::USE_EFFECTS,
+        ComponentValue::UseEffects(std::sync::Arc::new(effects)),
+    );
+    use_in_air(
+        &mut world,
+        GameMode::Survival,
+        &mut rod,
+        ShooterMotion::default(),
+    );
+    assert!(
+        !world
+            .take_game_events()
+            .iter()
+            .any(|post| post.event == GameEvent::ITEM_INTERACT_START)
+    );
 }

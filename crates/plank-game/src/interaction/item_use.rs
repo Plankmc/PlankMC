@@ -90,8 +90,16 @@ pub fn kind(stack: &ItemStack) -> UseKind {
         "minecraft:spyglass" => return UseKind::Spyglass,
         "minecraft:goat_horn" => return UseKind::GoatHorn,
         "minecraft:brush" => return UseKind::Brush,
-        "minecraft:bundle" => return UseKind::Bundle,
         _ => {}
+    }
+    // Every bundle item has the bundle class, dyed ones included: its default
+    // `bundle_contents` component says so, not the item name.
+    if stack
+        .defaults()
+        .get(ComponentType::BUNDLE_CONTENTS)
+        .is_some()
+    {
+        return UseKind::Bundle;
     }
     if consume::consumable(stack).is_some() {
         UseKind::Consumable
@@ -130,6 +138,22 @@ fn instrument_ticks(stack: &ItemStack) -> i32 {
     instrument::of(stack).map_or(0, |instrument| {
         (instrument.use_duration * 20.0).floor() as i32
     })
+}
+
+/// Whether the item's class overrides `Item.use`, so the default consumable action never
+/// runs for it: the items [`kind`] starts for their own use (a bow, a trident, a bundle, ...).
+/// The instant classes (throwers, a fishing rod, a bucket, ...) are asked where they live.
+pub fn overrides_default_use(stack: &ItemStack) -> bool {
+    matches!(
+        kind(stack),
+        UseKind::Bow
+            | UseKind::Crossbow
+            | UseKind::Trident
+            | UseKind::Spyglass
+            | UseKind::GoatHorn
+            | UseKind::Brush
+            | UseKind::Bundle
+    )
 }
 
 /// Whether a crossbow holds charged projectiles (`CrossbowItem.isCharged`).
@@ -244,18 +268,26 @@ pub fn start(
     UseStart::Started
 }
 
-/// `Item.onUseTick` of the stack in use, `remaining` ticks before the countdown (B32): the
-/// consumable's sounds, the crossbow's charge, the spear's kinetic charge.
+/// `ItemStack.onUseTick` of the stack in use, `remaining` ticks before the countdown (B32):
+/// the consumable's sounds for any stack carrying one, then the kinetic weapon's hits when
+/// the stack has one, else the item's own per-tick work (the crossbow's charge, the brush,
+/// the bundle's throws).
 pub fn on_use_tick(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     stack: &ItemStack,
     remaining: i32,
 ) {
+    // `Consumable.shouldEmitParticlesAndSounds` runs before the item's own tick and is not
+    // exclusive with it.
+    consume::on_use_tick(state, ctx, stack);
+    // `if (kineticWeapon != null && !level.isClientSide()) ... else getItem().onUseTick(...)`.
+    if stack.has(ComponentType::KINETIC_WEAPON) {
+        crate::combat::spear::kinetic_tick(state, ctx, stack, remaining);
+        return;
+    }
     match kind(stack) {
-        UseKind::Consumable => consume::on_use_tick(state, ctx, stack),
         UseKind::Crossbow => shoot::crossbow_use_tick(state, ctx, stack, remaining),
-        UseKind::Spear => crate::combat::spear::kinetic_tick(state, ctx, stack, remaining),
         UseKind::Brush => crate::block_entity::brushable::on_use_tick(state, ctx, stack, remaining),
         UseKind::Bundle => bundle::on_use_tick(state, ctx, stack, remaining),
         _ => {}
@@ -351,6 +383,13 @@ mod tests {
             assert_eq!(kind(&item), expected, "{name}");
             assert_eq!(use_duration(&item), duration, "{name}");
         }
+        // A dyed bundle is a bundle item too: its default components say so, not its name.
+        let red = stack("minecraft:red_bundle");
+        assert_eq!(kind(&red), UseKind::Bundle);
+        assert_eq!(
+            use_duration(&red),
+            Some(crate::interaction::bundle::USE_DURATION)
+        );
         assert_eq!(kind(&ItemStack::EMPTY), UseKind::None);
         assert!(!is_charged(&stack("minecraft:crossbow")));
         assert!(UseKind::Crossbow.use_on_release());

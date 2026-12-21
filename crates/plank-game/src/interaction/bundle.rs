@@ -52,6 +52,7 @@ pub fn on_use_tick(
 
 /// `BundleItem.dropContent`: one entry out of the bundle in the hand, if it holds any.
 fn drop_content(state: &mut LivingState, ctx: &mut dyn LivingCtx, stack: &ItemStack) {
+    let item = stack.item().name();
     let Some(ComponentValue::BundleContents(contents)) = stack.get(ComponentType::BUNDLE_CONTENTS)
     else {
         return;
@@ -101,14 +102,13 @@ fn drop_content(state: &mut LivingState, ctx: &mut dyn LivingCtx, stack: &ItemSt
             pitch,
         });
     }
-    // `player.awardStat(Stats.ITEM_USED.get(this))`.
+    // `player.awardStat(Stats.ITEM_USED.get(this))`: the item being used, a dyed bundle
+    // included.
     let entity_id = ctx.entity_id();
-    ctx.world().context().award.award(
-        entity_id,
-        crate::stat::StatKind::Used,
-        "minecraft:bundle",
-        1,
-    );
+    ctx.world()
+        .context()
+        .award
+        .award(entity_id, crate::stat::StatKind::Used, item, 1);
 }
 
 #[cfg(test)]
@@ -119,6 +119,7 @@ mod tests {
 
     use super::*;
     use crate::living::{Abilities, LivingEvents};
+    use crate::world::BlockWorld;
     use crate::world::memory::MemoryWorld;
 
     struct Ctx<'a> {
@@ -171,13 +172,17 @@ mod tests {
     }
 
     fn bundle_with(items: &[ItemStack]) -> ItemStack {
+        bundle_of("bundle", items)
+    }
+
+    fn bundle_of(name: &str, items: &[ItemStack]) -> ItemStack {
         use plank_items::components::container::BundleContents;
         use plank_items::{ComponentType, ComponentValue, ItemStackTemplate};
         let templates: Vec<ItemStackTemplate> = items
             .iter()
             .filter_map(ItemStackTemplate::from_stack)
             .collect();
-        let mut bundle = item("bundle", 1);
+        let mut bundle = item(name, 1);
         bundle.set(
             ComponentType::BUNDLE_CONTENTS,
             ComponentValue::BundleContents(Arc::new(BundleContents::new(templates))),
@@ -321,5 +326,29 @@ mod tests {
         plank_mojang::testing::install_registries().expect("official server jar");
         let (_, events) = tick(bundle_with(&[]), USE_DURATION);
         assert!(events.is_empty());
+    }
+
+    /// `Stats.ITEM_USED` names the used bundle's own item, a dyed bundle included.
+    #[test]
+    fn a_dyed_bundle_awards_its_own_used_statistic() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let mut world = MemoryWorld::new();
+        let awards = crate::award::RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        let mut ctx = Ctx {
+            world: &mut world,
+            main: bundle_of("red_bundle", &[item("dirt", 1)]),
+            events: LivingEvents::new(),
+        };
+        let mut state = LivingState::new_player();
+        state.use_state.start(
+            crate::interaction::place_context::Hand::Main,
+            ctx.main.clone(),
+            USE_DURATION,
+        );
+        let stack = ctx.main.clone();
+        on_use_tick(&mut state, &mut ctx, &stack, USE_DURATION);
+        let log = awards.log.lock().unwrap().clone();
+        assert_eq!(log, ["award:5:Used:minecraft:red_bundle:1"]);
     }
 }
