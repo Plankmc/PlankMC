@@ -1107,6 +1107,9 @@ pub fn render_summary(report: &RunReport) -> String {
     }
     if let Some(stats) = &report.stats {
         lines.push(format!("stats: {}", stats.summary_line()));
+        for line in stats.detail_lines() {
+            lines.push(format!("  {line}"));
+        }
     }
     if !report.errors.is_empty() {
         lines.push(format!(
