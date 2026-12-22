@@ -803,4 +803,24 @@ mod tests {
         assert_eq!(trim_prefix("//list"), "/list");
         assert_eq!(trim_prefix("list"), "list");
     }
+
+    /// One failed branch is reported as it is even when nothing matched; several failures
+    /// with nothing matched are an unknown command, at the cursor.
+    #[test]
+    fn a_single_branch_error_wins_over_the_empty_match() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+        let mut dispatcher = plank_brigadier::CommandDispatcher::new();
+        dispatcher.register(argument("n", integer()).executes(|_| Ok(1)));
+        let error = parse_error(&dispatcher.parse("x", console())).expect("an error");
+        assert_eq!(error.error_type().translation_key(), "parsing.int.expected");
+
+        dispatcher.register(argument("m", integer()).executes(|_| Ok(1)));
+        let error = parse_error(&dispatcher.parse("x", console())).expect("an error");
+        assert_eq!(
+            error.error_type().translation_key(),
+            "command.unknown.command"
+        );
+        assert_eq!(error.cursor(), Some(0));
+        assert!(parse_error(&dispatcher.parse("", console())).is_none());
+    }
 }

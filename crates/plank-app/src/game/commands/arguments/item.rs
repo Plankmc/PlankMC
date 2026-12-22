@@ -1449,4 +1449,26 @@ mod tests {
             Some("minecraft:item_predicate".into())
         );
     }
+
+    #[test]
+    fn a_named_component_is_refused_before_it_is_handled() {
+        for text in [
+            "apple[!food,!food]",
+            "apple[!food,food={}]",
+            "stick[damage=1,!damage]",
+            "stick[damage=1,damage",
+        ] {
+            let (key, _, _) = failure(&ItemArgument, text);
+            assert_eq!(key, "arguments.item.component.repeated", "{text}");
+        }
+        let suggest = |text: &str| {
+            texts(
+                &ItemArgument::suggest(&SuggestionsBuilder::new(text, 0)),
+                text,
+            )
+        };
+        assert!(suggest("apple[!food").contains(&"apple[!food]".to_owned()));
+        assert!(suggest("stick[damage=1,").contains(&"stick[damage=1,!".to_owned()));
+        assert!(suggest("stick[damage=").is_empty());
+    }
 }

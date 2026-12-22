@@ -941,6 +941,7 @@ fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::Harness;
+    use crate::world::BlockWorld;
 
     /// The official tiny-target limit is `2.5000003E-7F` compared as a double, not
     /// the plain double literal (which is larger): a squared gap between the two is no
@@ -1000,5 +1001,35 @@ mod tests {
             turned.expect("a gap above the widened float turns the pitch");
         assert_ne!(pitch, 0.0);
         assert_eq!(vertical_input, 1.0);
+    }
+
+    /// The hover search's candidate is pulled towards the home by two draws, x before z,
+    /// and a mob with no home draws nothing.
+    #[test]
+    fn hover_candidate_is_pulled_home_by_x_then_z_draws() {
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        for home in [None, Some((BlockPos::new(20, 64, -20), 40))] {
+            let mut h = Harness::new("minecraft:allay", at);
+            h.world.context().entity_random.set_seed(11);
+            let found = h.mob(|cx| {
+                cx.mob_mut().mob.home = home;
+                let nav = crate::entity::ai::RecordingNavigator::new();
+                land_candidate(cx, &nav, 8.0, false, BlockPos::new(2, 1, 2))
+            });
+            let mut sim = crate::util::java_random::JavaRandom::new(11);
+            let (mut x, mut z) = (2.0, 2.0);
+            if home.is_some() {
+                x += sim.next_double() * 8.0 / 2.0;
+                z -= sim.next_double() * 8.0 / 2.0;
+            }
+            assert_eq!(
+                found,
+                Some(BlockPos::new(floor(x + 0.5), 65, floor(z + 0.5)))
+            );
+            assert_eq!(
+                h.world.context().entity_random.next_int(1000),
+                sim.next_int(1000)
+            );
+        }
     }
 }
