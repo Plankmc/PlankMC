@@ -332,6 +332,9 @@ pub struct RunOptions {
     pub diff: DiffOptions,
     /// Skip the disk comparison (and `paper-gen`/`plank-gen`).
     pub skip_disk: bool,
+    /// Pregenerate a second Paper world of the same seed and list every judged group against
+    /// the spread of the two ([`crate::spread`]).
+    pub paper_twice: bool,
     /// Plank's side of the disk comparison is the Anvil world the server writes.
     pub plank_anvil: bool,
     /// With `plank_anvil`: the server runs with `[light] write-trusted` (D36), so its light
