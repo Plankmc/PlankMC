@@ -173,6 +173,7 @@ use crate::living::LivingCtx;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 use plank_items::ItemStack;
 use plank_types::Vec3;
 
@@ -796,16 +797,37 @@ pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32) -> bool {
 }
 
 /// The entity interaction with a mob: first the generic equipment-shearing path (shears
-/// take a shearable worn item off, ahead of every kind's own branches), then `mobInteract`:
-/// milking and brushing, else the breeding core for animals. A kind
-/// that answers [`InteractionResult::PassNoSuper`] returned without calling its
-/// super, so the breeding core is skipped and the caller sees a plain `Pass`.
+/// take a shearable worn item off, ahead of every kind's own branches), then `mobInteract`,
+/// which posts `entity_interact` at a living mob when it consumes the click.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     // The entity interaction's equipment-shearing branch, ahead of every kind's own
     // interaction (mounting included), as the official path is.
     if super::equipment_shear::interact(cx, player, hand) {
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
+    // Read first: the interaction may take the mob out of the level (a bucketed fish).
+    let position = cx
+        .entity()
+        .filter(|_| cx.is_alive())
+        .map(|entity| entity.base.pos);
+    let result = mob_interact(cx, player, hand);
+    if result.consumes_action()
+        && let Some(position) = position
+    {
+        super::leash::post_by_player(
+            cx.world,
+            GameEvent::ENTITY_INTERACT,
+            position,
+            EntityRef::Player(player),
+        );
+    }
+    result
+}
+
+/// `mobInteract`: milking and brushing, else the breeding core for animals. A kind
+/// that answers [`InteractionResult::PassNoSuper`] returned without calling its
+/// super, so the breeding core is skipped and the caller sees a plain `Pass`.
+fn mob_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let which = Which::of(&cx.mob().species);
     let result = match which {
         Which::Cow => cow::interact(cx, player, hand),
