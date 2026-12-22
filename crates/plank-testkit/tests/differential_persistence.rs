@@ -372,9 +372,10 @@ fn mid_fall_relogin_takes_the_saved_fall() {
         let _world = server.stop().unwrap();
         // The whole 20-block fall: 17 damage, so 3 health on every server and version (measured
         // with natural regeneration off); a reset fall distance would leave about 13.
-        assert!(
-            health.is_some_and(|h| (2.0..=6.5).contains(&h)),
-            "{label}: landing after the rejoin takes the whole fall's damage, health {health:?}"
+        assert_eq!(
+            health,
+            Some(3.0),
+            "{label}: landing after the rejoin takes the whole fall's damage"
         );
         println!("{label}: mid-fall relogin landed at {health:?} health");
     }
