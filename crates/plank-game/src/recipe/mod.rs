@@ -1,7 +1,8 @@
 //! Recipe manager, matching, displays and unlock evaluation (D28-D31, RC).
 //!
-//! [`manager`] decodes, once, the recipes installed from the official server jar at
-//! start-up (their text is freed by the decode): recipes in registry (identifier)
+//! At start-up the installed recipes are only validated one by one (see
+//! [`validate_recipes`]); [`manager`] decodes the manager from their compact
+//! block on first use and frees the block: recipes in registry (identifier)
 //! order, their placement infos, the 1746 recipe book displays and 113 groups, the property
 //! sets and the stonecutter list of `update_recipes`, and a per-ingredient-count index of the
 //! crafting recipes. Lookups return the first matching recipe in registry order, after the
@@ -99,14 +100,15 @@ pub fn manager_of(version: plank_data::GameVersion) -> &'static RecipeManager {
 }
 
 /// The vanilla recipe manager of `version`, decoded on first use, with the failure
-/// returned instead of panicking: the server start path builds it right after the
-/// recipes and the tags are installed, so a recipe that does not decode stops the
-/// start before the world opens. The decode takes the recipes out of their
-/// hand-over slot in `plank_data` and frees the text as it goes; the manager built
-/// here is the one [`manager_of`] later hands out, so once it stands every lookup
-/// is the same lock-free read it always was. Callers that arrive while the first
-/// decode is still running wait for it under a lock taken only here, and then
-/// find the manager standing.
+/// returned instead of panicking. The decode takes the compact recipe block out
+/// of its hand-over slot in `plank_data`, streams the entries out of it, and
+/// frees the block once the manager stands; the manager built here is the one
+/// [`manager_of`] later hands out, so once it stands every lookup is the same
+/// lock-free read it always was. Callers that arrive while the first decode is
+/// still running wait for it under a lock taken only here, and then find the
+/// manager standing. (The server start path does not build a manager at all: it
+/// only validates the recipes, see [`validate_recipes`], so an idle server
+/// carries no decoded recipes.)
 pub fn try_manager_of(version: plank_data::GameVersion) -> Result<&'static RecipeManager, String> {
     let slot = manager_slot(version);
     if let Some(manager) = slot.get() {
@@ -147,11 +149,12 @@ fn build_lock(version: plank_data::GameVersion) -> &'static Mutex<()> {
 }
 
 /// Builds the manager of `version` under its build lock: takes the handed-over
-/// recipe text and decodes it, publishing the manager before the lock is released
-/// so every waiting thread finds it cached. The decode runs under `version`'s
-/// selection: names the recipes mention (items, potions) resolve in the release
-/// they were written for, which may know entries the running release does not. A
-/// decode failure is returned as it is; the text is not put back.
+/// compact block, streams its entries out and decodes them, and publishes the
+/// manager before the lock is released (and the block dropped) so every waiting
+/// thread finds it cached. The decode runs under `version`'s selection: names
+/// the recipes mention (items, potions) resolve in the release they were written
+/// for, which may know entries the running release does not. A decode failure is
+/// returned as it is; the block is not put back.
 fn build_manager(
     version: plank_data::GameVersion,
     slot: &'static OnceLock<RecipeManager>,
@@ -164,11 +167,38 @@ fn build_manager(
     }
     #[cfg(test)]
     plank_mojang::testing::install_recipes().expect("official server jar");
-    let entries =
-        plank_data::recipes::take_recipes(version).ok_or_else(|| not_installed(version))?;
-    let built =
-        plank_data::game_data::with_version(version, || RecipeManager::from_entries(entries))?;
+    let block = plank_data::recipes::take_recipes(version).ok_or_else(|| not_installed(version))?;
+    let built = plank_data::game_data::with_version(version, || {
+        RecipeManager::from_entries(plank_data::packed::unpack_entries(&block))
+    })?;
     Ok(slot.get_or_init(|| built))
+}
+
+/// Validates the installed recipes of `version` without building or keeping a
+/// manager: streams every entry out of the compact block in its hand-over slot,
+/// decodes it on its own, and drops it, so the server start proves every recipe
+/// decodes (before the world opens) while an idle server carries no decoded
+/// recipes. What the first [`manager_of`] later reads is exactly this block.
+/// Returns the naming error of the first entry that does not unpack or decode.
+pub fn validate_recipes(version: plank_data::GameVersion) -> Result<(), String> {
+    if manager_slot(version).get().is_some() {
+        return Ok(());
+    }
+    #[cfg(test)]
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    plank_data::game_data::with_version(version, || {
+        let validated = plank_data::recipes::with_recipe_block(version, |block| {
+            for entry in plank_data::packed::unpack_entries(block) {
+                let (id, json) = entry?;
+                decode_entry(&id, &json)?;
+            }
+            Ok::<(), String>(())
+        });
+        match validated {
+            Some(result) => result,
+            None => Err(not_installed(version)),
+        }
+    })
 }
 
 /// The property set keys, in the order Plank sends them.
@@ -242,6 +272,13 @@ fn idx(i: usize) -> RecipeIdx {
     RecipeIdx::try_from(i).unwrap_or(RecipeIdx::MAX)
 }
 
+/// Decodes one recipe entry and names it in any failure.
+fn decode_entry(id: &str, json: &str) -> Result<Recipe, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("{id}: invalid JSON: {e}"))?;
+    decode(id, &value).map_err(|e| format!("{id}: {e}"))
+}
+
 impl RecipeManager {
     /// Decodes the recipes (an object keyed by id) and finalises them in registry order.
     pub fn from_json(json: &str) -> Result<Self, String> {
@@ -258,17 +295,18 @@ impl RecipeManager {
         Self::from_values(entries)
     }
 
-    /// Decodes recipes given as `(id, JSON)` pairs already in registry order and
-    /// finalises them in that order, without re-sorting: the order the pairs arrive
-    /// in is the order the recipe indices are assigned in. Each entry's text is
-    /// dropped as soon as its recipe stands decoded, so the text is never held
-    /// whole beside the manager being built.
-    fn from_entries(entries: Vec<(String, String)>) -> Result<Self, String> {
-        let mut recipes = Vec::with_capacity(entries.len());
-        for (id, json) in entries {
-            let value: serde_json::Value =
-                serde_json::from_str(&json).map_err(|e| format!("{id}: invalid JSON: {e}"))?;
-            recipes.push(decode(&id, &value).map_err(|e| format!("{id}: {e}"))?);
+    /// Decodes recipes streamed as `(id, JSON)` pairs already in registry order
+    /// and finalises them in that order, without re-sorting: the order the pairs
+    /// arrive in is the order the recipe indices are assigned in. Each entry's
+    /// text is dropped as soon as its recipe stands decoded, so the texts are
+    /// never held whole beside the manager being built.
+    fn from_entries(
+        entries: impl Iterator<Item = Result<(String, String), String>>,
+    ) -> Result<Self, String> {
+        let mut recipes = Vec::new();
+        for entry in entries {
+            let (id, json) = entry?;
+            recipes.push(decode_entry(&id, &json)?);
         }
         Ok(Self::finalize(recipes))
     }

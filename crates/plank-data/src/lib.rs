@@ -36,6 +36,7 @@ pub mod lang;
 pub mod light;
 pub mod map_color;
 pub mod mob_data;
+pub mod packed;
 pub mod physics;
 pub mod providers;
 pub mod recipes;

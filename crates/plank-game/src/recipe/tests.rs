@@ -207,6 +207,45 @@ fn concurrent_first_use_decodes_one_manager_per_version() {
     assert!(!std::ptr::eq(results[0][0], results[0][1]));
 }
 
+/// The start-up validation proves every installed recipe decodes without
+/// building (or keeping) a manager: after it, no manager stands yet, and the
+/// first use builds it from the same compact block.
+#[test]
+fn start_validation_decodes_without_building_a_manager() {
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    for version in plank_data::game_version::ALL {
+        super::validate_recipes(version).unwrap();
+        assert!(
+            super::manager_slot(version).get().is_none(),
+            "{version}: validation must not build the manager"
+        );
+        let manager = super::manager_of(version);
+        assert!(manager.by_id("minecraft:stick").is_some(), "{version}");
+        assert!(
+            super::manager_slot(version).get().is_some(),
+            "{version}: first use builds the manager"
+        );
+    }
+}
+
+/// A recipe that does not decode fails the validation with an error naming it.
+/// (Own process under nextest, so no manager stands for the version yet.)
+#[test]
+fn start_validation_names_the_recipe_that_does_not_decode() {
+    let bad = vec![(
+        "minecraft:bad_recipe".to_owned(),
+        "{\"type\":\"minecraft:crafting_shaped\",\"key\":{\"#\":\"minecraft:stick\"},\
+         \"pattern\":[\"#\"]}"
+            .to_owned(),
+    )];
+    assert!(plank_data::recipes::install_recipes(
+        plank_data::GameVersion::V26_3,
+        bad
+    ));
+    let error = super::validate_recipes(plank_data::GameVersion::V26_3).unwrap_err();
+    assert!(error.contains("minecraft:bad_recipe"), "{error}");
+}
+
 #[test]
 fn display_count_1746_and_113_groups() {
     let m = manager();

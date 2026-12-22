@@ -675,11 +675,13 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
             .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
         install_registries(&jar(release)?, canonical, false)?;
     }
-    // The running release's recipes decode now, after they and the tags are
-    // installed: a recipe that does not decode stops the start here, before the
-    // world opens, instead of failing at the first crafting lookup.
-    plank_game::recipe::try_manager_of(running)
-        .map_err(|error| anyhow!("decoding the recipes of {}: {error}", running.name()))?;
+    // The running release's recipes are validated now, after they and the tags
+    // are installed: every recipe must decode (one at a time, keeping nothing
+    // decoded), so a bad one stops the start here, before the world opens,
+    // instead of failing at the first crafting lookup. An idle server carries
+    // only the compact block; the manager is built at the first use.
+    plank_game::recipe::validate_recipes(running)
+        .map_err(|error| anyhow!("validating the recipes of {}: {error}", running.name()))?;
     Ok(assets)
 }
 
