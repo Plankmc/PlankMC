@@ -203,11 +203,15 @@ pub fn ignores_push(world: &dyn BlockWorld, entry: IndexEntry) -> bool {
         IndexEntry::Player(id) => {
             player_facts(world, id).is_none_or(|f| f.creative_flying || f.spectator)
         }
-        IndexEntry::Entity(id) => world
-            .context_ref()
-            .entities
-            .get(id)
-            .is_none_or(|e| matches!(e.kind, EntityKind::Static(_)) || !e.base.is_alive()),
+        IndexEntry::Entity(id) => world.context_ref().entities.get(id).is_none_or(|e| {
+            matches!(
+                e.kind,
+                EntityKind::Static(_)
+                    | EntityKind::Display(_)
+                    | EntityKind::Interaction(_)
+                    | EntityKind::Marker
+            ) || !e.base.is_alive()
+        }),
     }
 }
 

@@ -16,6 +16,7 @@ use plank_items::codec::Codec;
 use plank_items::components::text::{decode_component, encode_component};
 use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
+use plank_types::Vec3;
 use plank_types::text::TextComponent;
 
 use super::EntityBase;
@@ -124,6 +125,9 @@ pub struct TextContent {
     pub text: TextComponent,
     /// A loaded `text` not yet resolved; it is saved as it is until then.
     pub pending: Option<Tag>,
+    /// Where the waiting text was loaded, as position and `(pitch, yaw)`: its selectors are
+    /// read from there (a summon loads the entity before it moves it into place).
+    pub loaded_at: (Vec3, (f32, f32)),
     /// `line_width`.
     pub line_width: i32,
     /// `background`.
@@ -139,6 +143,7 @@ impl Default for TextContent {
         Self {
             text: TextComponent::text(""),
             pending: None,
+            loaded_at: (Vec3::ZERO, (0.0, 0.0)),
             line_width: DEFAULT_LINE_WIDTH,
             background: DEFAULT_BACKGROUND,
             opacity: -1,
@@ -281,6 +286,45 @@ impl Display {
                 *context = named(stored, "item_display", &ITEM_CONTEXTS).unwrap_or(0);
             }
             Content::Text(text) => read_text(text, stored),
+        }
+    }
+
+    /// The loaded text of a text display that is not resolved yet, with where it was loaded
+    /// ([`TextContent::loaded_at`]).
+    pub fn pending_text(&self) -> Option<(&Tag, Vec3, (f32, f32))> {
+        let Content::Text(content) = &self.content else {
+            return None;
+        };
+        let (pos, rot) = content.loaded_at;
+        Some((content.pending.as_ref()?, pos, rot))
+    }
+
+    /// The stack of an item display, its one slot.
+    pub const fn item(&self) -> Option<&ItemStack> {
+        match &self.content {
+            Content::Item { stack, .. } => Some(stack),
+            Content::Block(_) | Content::Text(_) => None,
+        }
+    }
+
+    /// Shows `item` in an item display and syncs it; a stack that is set is sent again even
+    /// when it equals the one before. `false` for another kind of display.
+    pub fn set_item(&mut self, base: &mut EntityBase, item: ItemStack) -> bool {
+        let Content::Item { stack, .. } = &mut self.content else {
+            return false;
+        };
+        *stack = item;
+        self.sync(base);
+        self.resend_stack(base);
+        true
+    }
+
+    /// Marks a non-empty stack for sending: a stack is told apart by identity, not value.
+    fn resend_stack(&self, base: &mut EntityBase) {
+        if self.item().is_some_and(|stack| !stack.is_empty())
+            && let Some(index) = data::index(base.type_id, "DATA_ITEM_STACK_ID")
+        {
+            base.data.mark_dirty(index);
         }
     }
 
@@ -429,12 +473,7 @@ impl Display {
         ) {
             base.data.mark_dirty(index);
         }
-        if let Content::Item { stack, .. } = &self.content
-            && !stack.is_empty()
-            && let Some(index) = data::index(type_id, "DATA_ITEM_STACK_ID")
-        {
-            base.data.mark_dirty(index);
-        }
+        self.resend_stack(base);
     }
 }
 
@@ -475,6 +514,21 @@ fn read_text(content: &mut TextContent, stored: &Compound) {
         && decode_component(&NbtOps, text, 0).is_ok()
     {
         content.pending = Some(text.clone());
+        let number = |key, i| {
+            stored
+                .numbers(key)
+                .and_then(|values| values.get(i).copied())
+                .unwrap_or(0.0)
+        };
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a saved rotation is floats"
+        )]
+        let rot = (number("Rotation", 1) as f32, number("Rotation", 0) as f32);
+        content.loaded_at = (
+            Vec3::new(number("Pos", 0), number("Pos", 1), number("Pos", 2)),
+            rot,
+        );
     }
 }
 

@@ -25,6 +25,9 @@
 //! keeps the default); Plank's own earlier `name[key=value]` strings still read; any other tag
 //! (Paper ignores a `{Name: …}` compound) reads as the kind's default block.
 //!
+//! A display, an interaction and a marker are records too ([`super::display`],
+//! [`super::interaction`]; a marker has only the common keys).
+//!
 //! M10b (design B14): the 13 projectile types decode and encode through
 //! [`super::projectile::nbt`] and `minecraft:area_effect_cloud` through [`super::cloud`]; their
 //! codecs read the common keys with `decode_common`.
@@ -34,7 +37,9 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
+use super::display::Display;
 use super::falling_block::FallingBlockEntity;
+use super::interaction::{self, Interaction};
 use super::item::{ItemEntity, uuid_tag};
 use super::orb::ExperienceOrb;
 use super::tnt::{DEFAULT_EXPLOSION_POWER, DEFAULT_FUSE, PrimedTnt};
@@ -272,6 +277,15 @@ fn load_record(entity: &mut Entity, decoded: Entity, document: &Compound) {
                 super::mob::sync_sleep_data(type_id, &mut entity.base.data, mob.mob.sleeping_pos);
             }
         }
+        // A text the document lacks keeps its value, so a display is read in place.
+        EntityKind::Display(display) => {
+            display.read(document);
+            display.sync_loaded(&mut entity.base);
+        }
+        EntityKind::Interaction(interaction) => {
+            interaction.read(document);
+            interaction.sync(&mut entity.base);
+        }
         kind => *kind = loaded_kind,
     }
     if matches!(&entity.kind, EntityKind::Mob(_)) {
@@ -491,6 +505,29 @@ fn decode_record_inner(stored: &Compound, e: &mut JavaRandom, load: bool) -> Opt
         }
         "minecraft:ominous_item_spawner" => {
             return super::ominous_item_spawner::decode(stored, type_id).map(DecodedRecord::Record);
+        }
+        "minecraft:block_display" | "minecraft:item_display" | "minecraft:text_display" => {
+            let mut display = Display::of_type(name)?;
+            let mut base = decode_common(stored, type_id, display.keys())?;
+            display.read(stored);
+            display.sync_loaded(&mut base);
+            let kind = EntityKind::Display(Box::new(display));
+            return Some(DecodedRecord::Record(Box::new(Entity { base, kind })));
+        }
+        "minecraft:interaction" => {
+            let mut interaction = Interaction::default();
+            let mut base = decode_common(stored, type_id, interaction::KEYS)?;
+            interaction.read(stored);
+            interaction.sync(&mut base);
+            let kind = EntityKind::Interaction(interaction);
+            return Some(DecodedRecord::Record(Box::new(Entity { base, kind })));
+        }
+        "minecraft:marker" => {
+            let mut base = decode_common(stored, type_id, &[])?;
+            // Nothing can ride a marker: the passengers it lists are dropped.
+            base.passengers.clear();
+            let kind = EntityKind::Marker;
+            return Some(DecodedRecord::Record(Box::new(Entity { base, kind })));
         }
         _ => {
             let entity = static_entity::decode(stored)?;
@@ -1153,9 +1190,11 @@ fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
 mod tests {
     use super::*;
 
-    /// Stored displays, interactions and markers are kept as they are: opaque and unchanged.
+    /// Stored displays, interactions and markers load as records: keys Plank does not own
+    /// are kept, only an interaction takes its box from `width`, a marker drops listed
+    /// passengers, and a compound without a position stays opaque.
     #[test]
-    fn displays_interactions_and_markers_stay_as_stored() {
+    fn displays_interactions_and_markers_load_as_records() {
         for name in [
             "minecraft:block_display",
             "minecraft:item_display",
@@ -1163,24 +1202,67 @@ mod tests {
             "minecraft:interaction",
             "minecraft:marker",
         ] {
-            let stored = Compound::new()
-                .with("id", name)
+            let unplaced = Compound::new().with("id", name);
+            assert_eq!(decode(&unplaced), Decoded::Opaque(unplaced.clone()));
+            let rider = Compound::new().with("id", "minecraft:item_display");
+            let stored = unplaced
                 .with(
                     "Pos",
                     Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
                 )
                 .with("width", 2.5_f32)
-                .with("data", Compound::new().with("x", 1_i32));
-            assert_eq!(decode(&stored), Decoded::Opaque(stored.clone()), "{name}");
+                .with("data", Compound::new().with("x", 1_i32))
+                .with("Paper.Origin", 1_i32)
+                .with("Passengers", Tag::List(vec![Tag::Compound(rider)]));
+            let Decoded::Record(record) = decode(&stored) else {
+                panic!("{name} is a record");
+            };
+            let riders = usize::from(name != "minecraft:marker");
+            assert_eq!(record.base.passengers.len(), riders, "{name}");
+            let width = if name == "minecraft:interaction" {
+                2.5
+            } else {
+                0.0
+            };
+            assert!((record.base.width - width).abs() < f32::EPSILON, "{name}");
+            let out = encode(&record).unwrap();
+            assert_eq!(out.int("Paper.Origin"), Some(1), "{name}");
+            assert_eq!(out.float("width"), Some(2.5), "{name}");
+            assert!(out.compound("data").is_some(), "{name}");
+        }
+    }
+
+    /// A load forces the interpolation start into the first update; a display with every
+    /// default sends nothing else.
+    #[test]
+    fn a_default_display_sends_only_the_interpolation_start() {
+        use super::super::data::DataValue;
+
+        for name in [
+            "minecraft:block_display",
+            "minecraft:item_display",
+            "minecraft:text_display",
+        ] {
+            let stored = Compound::new().with("id", name).with(
+                "Pos",
+                Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+            );
+            let Decoded::Record(mut record) = decode(&stored) else {
+                panic!("{name} is a record");
+            };
+            let type_id = record.base.type_id;
+            assert!(record.base.data.values().is_empty(), "{name}");
+            assert_eq!(
+                record.base.data.pack_dirty_typed(type_id),
+                [(8, DataValue::Int(0))],
+                "{name}"
+            );
         }
     }
 
     /// The typed records of those types save the common keys and their own.
     #[test]
     fn display_interaction_and_marker_records_save_their_keys() {
-        use super::super::display::Display;
-        use super::super::interaction::Interaction;
-
         let record = |name: &str, kind: EntityKind| {
             let type_id = types::type_id(name).unwrap();
             let pos = Vec3::new(0.5, 64.0, 0.5);

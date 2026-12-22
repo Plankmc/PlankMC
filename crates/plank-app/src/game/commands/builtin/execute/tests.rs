@@ -1819,3 +1819,60 @@ fn if_blocks_ignores_block_entity_positions() {
         stone()
     );
 }
+
+/// `on attacker` and `on target` of an interaction name the player of its last attack and
+/// its last use, while that player is in the same level.
+#[test]
+fn on_attacker_and_target_name_the_players_of_an_interaction() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add hit dummy");
+    levels.rcon("summon minecraft:interaction 0.5 -60 2.5");
+    let click = |name: &str| {
+        let uuid = GameProfile::offline(name).id.as_u128().to_be_bytes();
+        let words: Vec<String> = uuid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| i32::from_be_bytes(*word).to_string())
+            .collect();
+        format!("{{player:[I;{}],timestamp:0L}}", words.join(","))
+    };
+    let score = |levels: &Levels, name: &str| {
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("hit", name)
+            .map(|score| score.value)
+    };
+    let run = |levels: &mut Levels, relation: &str, add: i32| {
+        levels.rcon(&format!(
+            "execute as @e[type=interaction] on {relation} run scoreboard players add @s hit {add}"
+        ));
+    };
+    levels.rcon(&format!(
+        "data merge entity @e[type=interaction,limit=1] {{attack:{}}}",
+        click("Alex")
+    ));
+    run(&mut levels, "attacker", 1);
+    run(&mut levels, "target", 10);
+    assert_eq!(score(&levels, "Alex"), Some(1), "no use yet");
+
+    levels.rcon(&format!(
+        "data merge entity @e[type=interaction,limit=1] {{interaction:{}}}",
+        click("Alex")
+    ));
+    run(&mut levels, "target", 10);
+    assert_eq!(score(&levels, "Alex"), Some(11));
+
+    // Bravo is in the nether.
+    levels.rcon(&format!(
+        "data merge entity @e[type=interaction,limit=1] {{attack:{},interaction:{}}}",
+        click("Bravo"),
+        click("Bravo")
+    ));
+    run(&mut levels, "attacker", 1);
+    run(&mut levels, "target", 10);
+    assert_eq!(score(&levels, "Bravo"), None);
+    assert_eq!(score(&levels, "Alex"), Some(11));
+}
