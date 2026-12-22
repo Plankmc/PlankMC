@@ -216,34 +216,20 @@ impl StackParser<'_> {
     fn read_components(&mut self) -> Result<(), CommandSyntaxError> {
         self.reader.expect(START_COMPONENTS)?;
         self.suggestions = StackSuggest::ComponentAssignmentOrRemoval;
-        let mut visited: Vec<ComponentType> = Vec::new();
+        let mut named: Vec<ComponentType> = Vec::new();
         while self.reader.can_read() && self.reader.peek() != END_COMPONENTS {
             self.reader.skip_whitespace();
             if self.reader.can_read() && self.reader.peek() == REMOVED {
                 self.reader.skip();
                 self.suggestions = StackSuggest::Component;
-                let ty = read_component_type(self.reader)?;
-                if visited.contains(&ty) {
-                    return Err(repeated(ty));
-                }
-                visited.push(ty);
-                self.patch.remove(ty);
+                let dropped = self.read_fresh_type(&mut named)?;
+                self.patch.remove(dropped);
                 self.suggestions = StackSuggest::Nothing;
-                self.reader.skip_whitespace();
             } else {
-                let ty = read_component_type(self.reader)?;
-                if visited.contains(&ty) {
-                    return Err(repeated(ty));
-                }
-                visited.push(ty);
-                self.suggestions = StackSuggest::Assignment;
-                self.reader.skip_whitespace();
-                self.reader.expect(ASSIGNMENT)?;
-                self.suggestions = StackSuggest::Nothing;
-                self.reader.skip_whitespace();
-                self.read_component(ty)?;
-                self.reader.skip_whitespace();
+                let assigned = self.read_fresh_type(&mut named)?;
+                self.read_component(assigned)?;
             }
+            self.reader.skip_whitespace();
             self.suggestions = StackSuggest::NextOrEndComponents;
             if !self.reader.can_read() || self.reader.peek() != SEPARATOR {
                 break;
@@ -251,6 +237,7 @@ impl StackParser<'_> {
             self.reader.skip();
             self.reader.skip_whitespace();
             self.suggestions = StackSuggest::ComponentAssignmentOrRemoval;
+            // A separator promises another entry.
             if !self.reader.can_read() {
                 return Err(expected_component(self.reader));
             }
@@ -260,7 +247,26 @@ impl StackParser<'_> {
         Ok(())
     }
 
+    /// Reads a component type this list has not named yet and records it in `named`.
+    fn read_fresh_type(
+        &mut self,
+        named: &mut Vec<ComponentType>,
+    ) -> Result<ComponentType, CommandSyntaxError> {
+        let ty = read_component_type(self.reader)?;
+        if named.contains(&ty) {
+            return Err(repeated(ty));
+        }
+        named.push(ty);
+        Ok(ty)
+    }
+
+    /// Reads the `=value` that follows a component's type and sets it in the patch.
     fn read_component(&mut self, ty: ComponentType) -> Result<(), CommandSyntaxError> {
+        self.suggestions = StackSuggest::Assignment;
+        self.reader.skip_whitespace();
+        self.reader.expect(ASSIGNMENT)?;
+        self.suggestions = StackSuggest::Nothing;
+        self.reader.skip_whitespace();
         let start = self.reader.cursor();
         let tag = read_tag(self.reader)?;
         match ComponentValue::decode(ty, &NbtOps, &tag) {
