@@ -5,7 +5,8 @@
 use plank_items::ItemId;
 use plank_types::{BlockPos, Vec3};
 
-use super::camel;
+use super::{camel, wolf};
+use crate::entity::mob::species::Species;
 use crate::entity::mob::{Mob, MobCtx, kinds};
 use crate::entity::players::NoPlayers;
 use crate::entity::{EntityKind, EntityRef};
@@ -56,6 +57,17 @@ fn mob_mut(world: &mut MemoryWorld, id: i32) -> &mut Mob {
     }
 }
 
+/// Past its first tick, so a changed equipment slot is announced.
+fn ticked(world: &mut MemoryWorld, id: i32) {
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .tick_count = 1;
+}
+
 /// The events posted since the last call, each at the mob with the mob as its source.
 fn posted(world: &mut MemoryWorld, id: i32) -> Vec<GameEvent> {
     world
@@ -103,4 +115,30 @@ fn a_camel_announces_a_meal_that_did_something() {
     mob_mut(&mut world, id).living.health = 1.0;
     interact(&mut world, id);
     assert_eq!(posted(&mut world, id), [GameEvent::EAT]);
+}
+
+/// `Wolf.tick`: the shake announces itself on its first frame only.
+#[test]
+fn a_wolf_announces_the_start_of_its_shake() {
+    let (mut world, id) = level("minecraft:wolf", "minecraft:air");
+    if let Species::Wolf(data) = &mut mob_mut(&mut world, id).species {
+        data.is_shaking = true;
+    }
+    with_mob(&mut world, id, wolf::post_tick);
+    assert_eq!(posted(&mut world, id), [GameEvent::ENTITY_ACTION]);
+    with_mob(&mut world, id, wolf::post_tick);
+    assert_eq!(posted(&mut world, id), []);
+}
+
+#[test]
+fn wolf_armor_put_on_by_the_owner_is_an_equip() {
+    let (mut world, id) = level("minecraft:wolf", "minecraft:wolf_armor");
+    if let Species::Wolf(data) = &mut mob_mut(&mut world, id).species {
+        data.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        data.tame.tame = true;
+    }
+    ticked(&mut world, id);
+    interact(&mut world, id);
+    assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
 }
