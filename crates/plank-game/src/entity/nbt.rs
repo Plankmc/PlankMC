@@ -199,8 +199,13 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
     let Some(entity) = world.context().entities.get_mut(id) else {
         return AppliedLoad::Invalid;
     };
+    let cube_size = super::mob::kinds::slime::size_in(entity);
     load_record(entity, *decoded, &document);
+    let resized = super::mob::kinds::slime::size_in(entity) != cube_size;
     world.context().entities.moved(id);
+    if resized {
+        super::physics::fluid::splash_after_resize(world, id);
+    }
     AppliedLoad::Kept
 }
 

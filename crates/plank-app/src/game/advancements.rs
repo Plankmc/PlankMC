@@ -907,21 +907,21 @@ impl AwardSink for SharedAwards {
 
 impl ServerState {
     /// The `minecraft:entity_type` id of an entity reference (players are `minecraft:player`).
+    /// `None` when the entity is gone: no type is invented for an entity that is not
+    /// there (a kill credit for a removed mob must never read `minecraft:unknown`).
     pub(in crate::game) fn entity_type_name(
         &self,
         entity: plank_game::entity::EntityRef,
-    ) -> String {
+    ) -> Option<String> {
         if entity.is_player() {
-            return "minecraft:player".to_owned();
+            return Some("minecraft:player".to_owned());
         }
         self.block_changes
             .context
             .entities
             .get(entity.id())
-            .map(|entity| entity.base.type_id)
-            .and_then(plank_game::entity::types::type_name)
-            .unwrap_or("minecraft:unknown")
-            .to_owned()
+            .and_then(|entity| plank_game::entity::types::type_name(entity.base.type_id))
+            .map(str::to_owned)
     }
 
     /// Applies what the world rules awarded this tick, then sends the advancement updates and
@@ -1390,7 +1390,7 @@ impl ServerState {
             });
             if let Some(vehicle_id) = player.vehicle() {
                 fact.vehicle_type =
-                    Some(self.entity_type_name(plank_game::entity::EntityRef::Stored(vehicle_id)));
+                    self.entity_type_name(plank_game::entity::EntityRef::Stored(vehicle_id));
                 if let Some(vehicle) = self.block_changes.context.entities.get(vehicle_id) {
                     fact.passenger_type = vehicle
                         .base
@@ -1398,7 +1398,9 @@ impl ServerState {
                         .iter()
                         .copied()
                         .find(|&id| id != player.entity_id())
-                        .map(|id| self.entity_type_name(plank_game::entity::EntityRef::Stored(id)));
+                        .and_then(|id| {
+                            self.entity_type_name(plank_game::entity::EntityRef::Stored(id))
+                        });
                 }
             }
             fact

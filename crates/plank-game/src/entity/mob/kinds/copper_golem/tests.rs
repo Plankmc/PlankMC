@@ -1057,3 +1057,51 @@ fn navigation_line(path: &str) -> String {
     }
     line
 }
+
+/// The antenna leaving the golem posts `unequip`, then the player's `shear`; a cancelled
+/// shear posts neither.
+#[test]
+fn shearing_the_antenna_posts_unequip_then_shear() {
+    use crate::world::game_event::GameEvent;
+
+    for cancelled in [false, true] {
+        let mut h = harness();
+        let id = h.id;
+        let poppy = ItemId::from_name("minecraft:poppy").unwrap();
+        let record = h.world.context().entities.get_mut(id).unwrap();
+        record.base.tick_count = 1;
+        mob_in(&mut h.world, id)
+            .mob
+            .equipment
+            .set(ANTENNA_SLOT, ItemStack::of(poppy, 1));
+        if cancelled {
+            let hooks = std::sync::Arc::new(crate::hooks::recording::RecordingHooks::new());
+            hooks.answer(
+                crate::hooks::HookId::ShearEntity,
+                crate::hooks::recording::Answer::Cancel,
+            );
+            h.world.context().hooks = hooks;
+        }
+        give(&mut h.world, "minecraft:shears");
+        h.world.listen(plank_types::BlockPos::new(0, 64, 0), 16);
+        let result = h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+        let posts: Vec<_> = h
+            .world
+            .take_game_events()
+            .into_iter()
+            .map(|post| (post.event, post.context.source))
+            .collect();
+        if cancelled {
+            assert_eq!(result, InteractionResult::Pass);
+            assert_eq!(posts, []);
+        } else {
+            assert_eq!(
+                posts,
+                [
+                    (GameEvent::UNEQUIP, Some(EntityRef::Stored(id))),
+                    (GameEvent::SHEAR, Some(EntityRef::Player(PLAYER))),
+                ]
+            );
+        }
+    }
+}

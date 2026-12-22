@@ -20,6 +20,7 @@ use crate::entity::ai::brain::memory::{
 use crate::entity::data::{DataValue, index};
 use crate::entity::mob::kinds::frog;
 use crate::loot::random::RandomSource;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `Pose.STANDING`'s enum id.
 pub const POSE_STANDING: i32 = 0;
@@ -368,6 +369,11 @@ impl TryLaySpawnOnFluidNearLand {
             };
             cx.mob
                 .set_block(spawn_pos, new_state, crate::world::flags::UpdateFlags::ALL);
+            let context =
+                GameEventContext::of_entity_and_state(EntityRef::Stored(cx.mob.id), new_state);
+            cx.mob
+                .world
+                .post_game_event(GameEvent::BLOCK_PLACE, block_center(spawn_pos), &context);
             if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.frog.lay_spawn") {
                 cx.mob.sound(sound, 1.0, 1.0);
             }

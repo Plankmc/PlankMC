@@ -490,14 +490,94 @@ fn vehicle_hurt_posts_entity_damage() {
     world.listen(BlockPos::new(0, -60, 0), 16);
     assert!(tick::hurt(&mut world, id, &attack, 5.0, false));
     assert!(world.context_ref().entities.get(id).is_none());
+    let posts = world.take_game_events();
     assert_eq!(
-        world
-            .take_game_events()
-            .iter()
-            .map(|post| post.event)
-            .collect::<Vec<_>>(),
-        [GameEvent::ENTITY_DAMAGE],
-        "the destroying hit posts before the vehicle drops"
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ENTITY_DAMAGE, GameEvent::ENTITY_DIE],
+        "the destroying hit posts before the vehicle is killed"
+    );
+    assert_eq!(posts[1].origin, Vec3::new(0.5, -60.0, 0.5));
+    assert_eq!(posts[1].context.source, Some(EntityRef::Stored(id)));
+}
+
+/// `AbstractBoat.onAboveBubbleColumn`: each of the two block effect passes of a tick gives a
+/// column block one chance in a hundred of a `splash` at the boat, by the player steering
+/// it; none under water.
+#[test]
+fn boat_over_a_bubble_column_posts_splashes() {
+    use super::boat::bubble_step;
+    use super::record::{BoatStatus, VehicleData};
+    use crate::entity::EntityRef;
+    use crate::util::java_random::JavaRandom;
+    use crate::world::game_event::GameEvent;
+    use plank_types::BlockPos;
+
+    let column = plank_data::blocks::default_state("minecraft:bubble_column").unwrap();
+    let column = crate::blocks::families::state::with_bool(column, "drag", false);
+    let (mut world, id) = boat_world();
+    world.listen(BlockPos::new(0, -56, 0), 16);
+    let feet = Vec3::new(0.5, -60.0, 0.5);
+    world.add_player(crate::world::PlayerFacts::standing(5, feet));
+    let mut players = world.memory_players().clone();
+    assert!(mount::mount_player(&mut world, &mut players, 5, id));
+    // The column goes in after boarding: an eye in water refuses a passenger.
+    world.put(BlockPos::new(0, -60, 0), column);
+    let boat_pos = world.context_ref().entities.get(id).unwrap().base.pos;
+    world.take_game_events();
+
+    world.context().entity_random = JavaRandom::new(3);
+    let mut expected = JavaRandom::new(3);
+    let mut splashes = 0;
+    for _ in 0..400 {
+        let mut cx = tick::VehicleCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        bubble_step(&mut cx);
+        for _pass in 0..2 {
+            if expected.next_int(100) == 0 {
+                // The sound's pitch and the particle's x and z.
+                for _ in 0..3 {
+                    expected.next_float();
+                }
+                splashes += 1;
+            }
+        }
+    }
+    assert!(splashes > 0);
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), splashes);
+    for post in &posts {
+        assert_eq!(post.event, GameEvent::SPLASH);
+        assert_eq!(post.origin, boat_pos);
+        assert_eq!(post.context.source, Some(EntityRef::Player(5)));
+    }
+    assert_eq!(
+        world.context().entity_random.next_long(),
+        expected.next_long()
+    );
+
+    // Under water: no draw and no event.
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Vehicle(vehicle) = &mut entity.kind
+        && let VehicleData::Boat(data) = &mut vehicle.data
+    {
+        data.status = Some(BoatStatus::UnderWater);
+    }
+    world.context().entity_random = JavaRandom::new(3);
+    for _ in 0..50 {
+        let mut cx = tick::VehicleCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        bubble_step(&mut cx);
+    }
+    assert!(world.take_game_events().is_empty());
+    assert_eq!(
+        world.context().entity_random.next_long(),
+        JavaRandom::new(3).next_long()
     );
 }
 

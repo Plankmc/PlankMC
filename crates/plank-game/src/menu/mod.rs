@@ -217,6 +217,18 @@ pub enum MenuAward {
     },
 }
 
+/// An equipment slot the player set through a menu (`onEquipItem`): its game event is told
+/// by the application, which knows where the player is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuEquip {
+    /// The equipment slot.
+    pub slot: EquipmentSlot,
+    /// What it held.
+    pub previous: ItemStack,
+    /// What it holds now.
+    pub new: ItemStack,
+}
+
 /// What a menu operation produced besides state changes, in order of occurrence per kind.
 #[derive(Debug, Default)]
 pub struct MenuOutput {
@@ -233,6 +245,8 @@ pub struct MenuOutput {
     pub refused_locked: bool,
     /// Advancement awards the operation fired, in order.
     pub awards: Vec<MenuAward>,
+    /// Equipment slots the player changed, in order.
+    pub equips: Vec<MenuEquip>,
 }
 
 impl MenuOutput {
@@ -240,6 +254,18 @@ impl MenuOutput {
     pub fn push_drop(&mut self, drop: ItemDrop) {
         self.drop_marks.push(self.packets.len());
         self.drops.push(drop);
+    }
+
+    /// Records that `slot` went from `previous` to `new`; nothing when the item and its
+    /// components stay.
+    pub fn record_equip(&mut self, slot: EquipmentSlot, previous: ItemStack, new: ItemStack) {
+        if !previous.is_same_item_same_components(&new) {
+            self.equips.push(MenuEquip {
+                slot,
+                previous,
+                new,
+            });
+        }
     }
 }
 
@@ -449,6 +475,7 @@ impl Access<'_> {
         let previous = self.stack(slot).unwrap_or_default();
         if let Some(equipment) = slot.equipment_slot() {
             on_equip_item(equipment, &previous, &stack, out);
+            out.record_equip(equipment, previous, stack.clone());
         }
         self.put(slot, stack);
     }
@@ -1499,6 +1526,25 @@ mod tests {
     use plank_items::{ItemId, ItemStack};
 
     use super::*;
+
+    /// A slot is recorded only when its item or components change.
+    #[test]
+    fn only_a_changed_equipment_slot_is_recorded() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let item = plank_items::ItemId::from_name("minecraft:iron_helmet").expect("item");
+        let helmet = ItemStack::of(item, 1);
+        let mut out = MenuOutput::default();
+        out.record_equip(Slot::Head, helmet.clone(), helmet.clone());
+        out.record_equip(Slot::Head, ItemStack::EMPTY, helmet.clone());
+        assert_eq!(
+            out.equips,
+            [MenuEquip {
+                slot: Slot::Head,
+                previous: ItemStack::EMPTY,
+                new: helmet,
+            }]
+        );
+    }
 
     /// An equippable without a sound plays nothing (26.4 leaves the field empty).
     #[test]

@@ -210,7 +210,8 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
     // M11d MH: a container minecart scatters its contents before it goes
     // (`AbstractMinecartContainer.dropContents`).
     super::hopper_minecart::drop_contents(world, id);
-    remove_entity(world, id, RemovalReason::Killed);
+    // `Entity.kill`: removed, then `entity_die` at the vehicle, before its item drops.
+    crate::entity::static_entity::kill_entity(world, id, None);
     if !world.context_ref().rules.entity_drops {
         return;
     }

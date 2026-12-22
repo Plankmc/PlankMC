@@ -27,6 +27,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use super::super::anger::{self, NeutralAnger};
+use super::super::pickup::set_item_slot;
 use super::super::species::{
     CLASSIC, DEFAULT_COLLAR, PALE, Species, WOLF_SOUND_VARIANTS, WOLF_VARIANTS,
 };
@@ -50,6 +51,7 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::hooks::TargetReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
+use crate::world::game_event::GameEvent;
 
 /// `Wolf`'s fields: the tamable base, the sitting pose, the anger, the collar and the two
 /// variants.
@@ -404,10 +406,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
         // Wolf armour: equip into an empty body slot, or repair a damaged one while sitting.
         if equippable_in_body(item) && body.is_empty() && owned && !cx.mob().is_baby() {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::of(item, 1));
+            let armor = ItemStack::of(item, 1);
+            set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
         if wolf.tame.sitting
@@ -957,6 +957,7 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
             if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.wolf.shake") {
                 cx.sound(sound, 0.4, pitch);
             }
+            cx.game_event(GameEvent::ENTITY_ACTION);
         }
         wolf.shake_anim_o = wolf.shake_anim;
         wolf.shake_anim += 0.05;

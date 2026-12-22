@@ -702,10 +702,7 @@ fn allowed_entity(
 /// equippable's sound (one `E.nextLong` seeds it when the ghast is not silent).
 fn equip_harness(cx: &mut MobCtx<'_>, item: ItemId) {
     let stack = plank_items::ItemStack::of(item, 1);
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Body, stack.clone());
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, stack.clone());
     cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
     if cx.base().silent {
         return;

@@ -138,14 +138,24 @@ pub fn set_age_of(entity: &mut Entity, age: i32) -> bool {
 /// [`set_age_of`] on the stored mob `id`, running the gift-loot boundary drops (the
 /// turtle's scute) of a crossing.
 pub(crate) fn set_age(world: &mut dyn BlockWorld, id: i32, age: i32) {
+    let size = cube_size(world, id);
     let crossed = world
         .context()
         .entities
         .get_mut(id)
         .is_some_and(|entity| set_age_of(entity, age));
+    if size != cube_size(world, id) {
+        crate::entity::physics::fluid::splash_after_resize(world, id);
+    }
     if crossed {
         super::kinds::turtle::age_boundary_reached(world, id);
     }
+}
+
+/// The size of the stored cube `id`; `None` for another mob.
+fn cube_size(world: &dyn BlockWorld, id: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(id)?;
+    super::kinds::slime::size_in(entity)
 }
 
 /// The ageable fields of the stored mob `id`, mutable.

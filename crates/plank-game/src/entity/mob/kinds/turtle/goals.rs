@@ -14,6 +14,7 @@
 use plank_types::{BlockPos, Vec3};
 
 use super::{closer, data, in_water, set};
+use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::goal::{
     Flags, GoalKind, JUMP, MOVE, adjusted_tick_delay,
@@ -28,6 +29,7 @@ use crate::entity::ai::random_pos;
 use crate::entity::mob::MobCtx;
 use crate::hooks::{Decision, EntityChangeBlock, TurtleGoHome, TurtleLayEgg, TurtleStartDigging};
 use crate::loot::random::RandomSource;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// One turtle goal.
 #[derive(Debug, Clone, PartialEq)]
@@ -693,6 +695,13 @@ impl LayEgg {
                     egg_pos,
                     state,
                     crate::world::flags::UpdateFlags::ALL,
+                );
+                let turtle = EntityRef::Stored(cx.mob.id);
+                let context = GameEventContext::of_entity_and_state(turtle, state);
+                cx.mob.world.post_game_event(
+                    GameEvent::BLOCK_PLACE,
+                    block_center(egg_pos),
+                    &context,
                 );
             }
             // The bookkeeping runs even when an event cancelled the placement.

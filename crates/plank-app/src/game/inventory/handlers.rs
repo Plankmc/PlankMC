@@ -502,7 +502,134 @@ fn try_pick_item(state: &mut ServerState, connection: ConnectionId, stack: ItemS
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use plank_game::entity::EntityRef;
+    use plank_game::world::PlayerEquipmentUpdate;
+    use plank_game::world::game_event::GameEvent;
+    use plank_items::ItemSlot;
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_ports::{JoinRequest, WorldInfo};
+    use plank_types::{Difficulty, GameProfile};
+
     use super::*;
+    use crate::game::Inbound;
+    use crate::game::tests::{Recorder, pump, state_with};
+
+    /// A server with player 1 placed and loaded, and a capture of the events around it.
+    fn capturing() -> ServerState {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let spawn = plank_ports::SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+            ..Default::default()
+        };
+        let world = WorldInfo::transient("world", 5, spawn, Difficulty::Easy, false);
+        let (mut state, storage, channel) = state_with(2, |_| {}, world);
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection: 1,
+                profile: GameProfile::offline("Alex"),
+                client_info: None,
+                latency_ms: 0,
+                address: None,
+                sink: Box::new(Recorder::default()),
+            }),
+            Instant::now(),
+        );
+        pump(&mut state, &storage, &channel);
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+        state.tick(Instant::now());
+        state.handle_packet(1, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+        let feet = state.players[&1].pos();
+        state.capture_game_events(feet);
+        state
+    }
+
+    fn helmet() -> ItemStack {
+        ItemStack::of(ItemId::from_name("minecraft:iron_helmet").expect("item"), 1)
+    }
+
+    fn click(state: &mut ServerState, slot: i16, input: ClickType) {
+        let packet = ContainerClick {
+            container_id: plank_protocol::types::VarInt(0),
+            state_id: plank_protocol::types::VarInt(0),
+            slot,
+            button: 0,
+            input,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        };
+        state.handle_packet(1, play::Serverbound::ContainerClick(packet));
+    }
+
+    /// What was posted: the event, and whether the player is its source.
+    fn posted(state: &mut ServerState) -> Vec<(GameEvent, bool)> {
+        let player = Some(EntityRef::Player(state.players[&1].entity_id()));
+        state
+            .take_captured_game_events()
+            .into_iter()
+            .filter(|post| post.event == GameEvent::EQUIP || post.event == GameEvent::UNEQUIP)
+            .map(|post| (post.event, post.context.source == player))
+            .collect()
+    }
+
+    fn give(state: &mut ServerState, index: usize, stack: ItemStack) {
+        let player = state.players.get_mut(&1).expect("player");
+        player
+            .inventory_mut()
+            .items
+            .set(index, ItemSlot::from_stack(stack));
+    }
+
+    #[test]
+    fn armor_clicks_post_equip_and_unequip() {
+        let mut state = capturing();
+        give(&mut state, 0, helmet());
+        posted(&mut state);
+
+        // Shift-click from the hotbar onto the head.
+        click(&mut state, 36, ClickType::QuickMove);
+        assert_eq!(posted(&mut state), [(GameEvent::EQUIP, true)]);
+        // Taken off with the cursor, put back on.
+        click(&mut state, 5, ClickType::Pickup);
+        assert_eq!(posted(&mut state), [(GameEvent::UNEQUIP, true)]);
+        click(&mut state, 5, ClickType::Pickup);
+        assert_eq!(posted(&mut state), [(GameEvent::EQUIP, true)]);
+        // Shift-click off the head.
+        click(&mut state, 5, ClickType::QuickMove);
+        assert_eq!(posted(&mut state), [(GameEvent::UNEQUIP, true)]);
+    }
+
+    #[test]
+    fn the_off_hand_slot_posts_nothing_for_a_player() {
+        let mut state = capturing();
+        give(&mut state, 0, helmet());
+        posted(&mut state);
+        click(&mut state, 36, ClickType::Pickup);
+        click(&mut state, 45, ClickType::Pickup);
+        assert_eq!(posted(&mut state), []);
+    }
+
+    #[test]
+    fn a_dispensed_helmet_posts_equip_for_the_player() {
+        let mut state = capturing();
+        posted(&mut state);
+        let player = state.players[&1].entity_id();
+        state
+            .block_changes
+            .context
+            .player_equipment_updates
+            .push(PlayerEquipmentUpdate {
+                player,
+                slot: EquipmentSlot::Head,
+                stack: helmet(),
+            });
+        state.drain_player_equipment_updates();
+        assert_eq!(posted(&mut state), [(GameEvent::EQUIP, true)]);
+    }
 
     #[test]
     fn pick_range_is_measured_to_the_block_box() {

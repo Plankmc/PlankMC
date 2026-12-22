@@ -497,13 +497,14 @@ fn quick_move(
 /// `tryRemove(amount, maxAmount)`: `Slot.remove` (the storage's `removeItem`: the stack
 /// shrinks in place and a block-entity container counts one `setChanged`), then, when the slot
 /// is left empty, `setByPlayer(EMPTY)` (`Slot.set`: `setItem` and `Slot.setChanged`; an
-/// emptied armor slot plays no equip sound).
+/// emptied armor slot plays no equip sound and records the change).
 pub fn try_remove(
     access: &mut Access<'_>,
     slot: &Slot,
     player: &PlayerState,
     amount: i32,
     max_amount: i32,
+    out: &mut MenuOutput,
 ) -> Option<ItemStack> {
     let mut item = access.stack(slot)?;
     if !slot.may_pickup(&item, player) {
@@ -528,6 +529,9 @@ pub fn try_remove(
     access.remove(slot, item);
     if emptied {
         access.put(slot, ItemStack::EMPTY);
+        if let Some(equipment) = slot.equipment_slot() {
+            out.record_equip(equipment, result.clone(), ItemStack::EMPTY);
+        }
     }
     Some(result)
 }
@@ -545,7 +549,7 @@ pub fn safe_take(
     max_amount: i32,
 ) -> ItemStack {
     let slot = core.slots[index];
-    match try_remove(access, &slot, player, amount, max_amount) {
+    match try_remove(access, &slot, player, amount, max_amount, out) {
         Some(taken) => {
             logic.on_take(core, access, index, &taken, out);
             taken
@@ -617,7 +621,7 @@ fn pickup(
             } else {
                 (clicked.count() + 1) / 2
             };
-            if let Some(taken) = try_remove(access, &slot, player, amount, i32::MAX) {
+            if let Some(taken) = try_remove(access, &slot, player, amount, i32::MAX, out) {
                 core.carried = taken.clone();
                 logic.on_take(core, access, index, &taken, out);
             }
@@ -632,7 +636,7 @@ fn pickup(
             }
         } else if clicked.is_same_item_same_components(&core.carried) {
             let room = core.carried.max_stack_size() - core.carried.count();
-            if let Some(taken) = try_remove(access, &slot, player, clicked.count(), room) {
+            if let Some(taken) = try_remove(access, &slot, player, clicked.count(), room, out) {
                 core.carried.grow(taken.count());
                 logic.on_take(core, access, index, &taken, out);
             }

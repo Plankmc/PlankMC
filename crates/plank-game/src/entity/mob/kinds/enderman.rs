@@ -80,7 +80,7 @@ use crate::hooks::{
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
-use crate::world::game_event::{GameEvent, GameEventContext};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `SPEED_MODIFIER_ATTACKING_ID`.
 const ATTACKING: &str = "minecraft:attacking";
@@ -1129,6 +1129,7 @@ fn take_block_tick(cx: &mut AiCx<'_, '_>) {
     }
     cx.mob
         .set_block(spot, replacement, crate::world::flags::UpdateFlags::ALL);
+    post_block_event(cx.mob, GameEvent::BLOCK_DESTROY, spot, sampled);
     let carried = plank_data::blocks::block_of_state(sampled).map_or(sampled, |b| b.default_state);
     set_carried(cx.mob, Some(carried));
 }
@@ -1166,7 +1167,15 @@ fn leave_block_tick(cx: &mut AiCx<'_, '_>) {
     }
     cx.mob
         .set_block(at, carried, crate::world::flags::UpdateFlags::ALL);
+    post_block_event(cx.mob, GameEvent::BLOCK_PLACE, at, carried);
     set_carried(cx.mob, None);
+}
+
+/// `event` at the centre of the block at `pos`, the enderman as the source and `state` as the
+/// block it is about.
+fn post_block_event(cx: &mut MobCtx<'_>, event: GameEvent, pos: BlockPos, state: u16) {
+    let context = GameEventContext::of(EntityRef::Stored(cx.id)).with_state(state);
+    cx.world.post_game_event(event, block_center(pos), &context);
 }
 
 /// `level.getEntities(enderman, unit box at pos).isEmpty()`: no other entity (players

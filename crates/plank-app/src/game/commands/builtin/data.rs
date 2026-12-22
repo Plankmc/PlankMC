@@ -17,6 +17,7 @@ use plank_brigadier::{
     ArgumentType, CommandSyntaxError, Requirement, argument, arguments::double_arg,
     arguments::get_double, arguments::get_integer, arguments::integer, literal,
 };
+use plank_game::blocks::shelf;
 use plank_game::entity::nbt as entity_nbt;
 use plank_game::world::BlockWorld;
 use plank_items::components::predicate::to_snbt;
@@ -565,6 +566,7 @@ impl Target {
                     .block_entity_mut(*pos)
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
                 entity.nbt = data;
+                shelf::data_changed(&mut world, *pos);
                 world.block_changed(*pos);
                 Ok(())
             }

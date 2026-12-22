@@ -774,7 +774,7 @@ pub fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
     }
     let mut one = stack.clone();
     one.set_count(1);
-    cx.mob_mut().mob.equipment.set(EquipmentSlot::Mainhand, one);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, one);
     // `setGuaranteedDrop(MAINHAND)`.
     cx.mob_mut()
         .mob
@@ -1073,10 +1073,7 @@ impl super::d1::Hooks for Hooks {
         if stack.is_empty() {
             return;
         }
-        cx.mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, ItemStack::EMPTY);
         super::chicken::spawn_at_location(cx, stack);
     }
 

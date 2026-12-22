@@ -88,6 +88,7 @@ use crate::world::BlockWorld;
 use crate::world::explosion::{
     self, BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals,
 };
+use crate::world::game_event::GameEvent;
 
 /// `PICKUP_TIMER_DURATION`.
 pub const PICKUP_TIMER_DURATION: i32 = 100;
@@ -747,18 +748,14 @@ pub fn refresh_body(cx: &mut MobCtx<'_>) -> bool {
 /// `setItemSlotAndDropWhenKilled(BODY, stack)`: the body slot, an always-dropped slot, then the
 /// archetype state at once.
 fn set_body_item(cx: &mut MobCtx<'_>, stack: ItemStack) {
-    let mob = cx.mob_mut();
-    mob.mob.equipment.set(EquipmentSlot::Body, stack);
-    mob.mob.drop_chances.set(EquipmentSlot::Body, 2.0);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, stack);
+    cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
     refresh_body(cx);
 }
 
 /// `setItemSlot(BODY, EMPTY)`.
 fn clear_body_item(cx: &mut MobCtx<'_>) {
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Body, ItemStack::EMPTY);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, ItemStack::EMPTY);
     refresh_body(cx);
 }
 
@@ -825,6 +822,7 @@ pub fn prime_time(cx: &mut MobCtx<'_>, imminent: bool) -> bool {
     cx.base_mut().invulnerable = true;
     set_fuse(cx, fuse_time, true);
     make_sound(cx, "minecraft:entity.tnt.primed");
+    cx.game_event(GameEvent::PRIME_FUSE);
     true
 }
 
@@ -1586,6 +1584,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
         if is_swallowable(item) {
             return if equip_item(cx, ItemStack::of(item, 1)) {
+                cx.game_event(GameEvent::ENTITY_INTERACT);
                 InteractionResult::Success(SwingSource::Server)
             } else {
                 InteractionResult::Pass
@@ -1626,6 +1625,7 @@ fn shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
     let fact = super::super::tame::fact_of_cx(cx);
     eject_body_item(cx);
+    cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
     cx.world.context().award.trigger_facts(
         player,
         crate::award::trigger::PLAYER_SHEARED_EQUIPMENT,

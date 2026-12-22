@@ -78,10 +78,7 @@ fn equip_saddle_with_sound(cx: &mut MobCtx<'_>, sound: bool) -> bool {
     let Some(saddle) = saddle_item() else {
         return false;
     };
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Saddle, ItemStack::of(saddle, 1));
+    super::pickup::replace_item_slot(cx, EquipmentSlot::Saddle, ItemStack::of(saddle, 1));
     if sound && let Some(sound) = sound_id(saddle_sound(cx.mob())) {
         cx.sound(sound, 1.0, 1.0);
     }

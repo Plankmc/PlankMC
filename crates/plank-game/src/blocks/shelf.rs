@@ -467,6 +467,15 @@ fn set_changed(world: &mut dyn BlockWorld, pos: BlockPos, event: Option<GameEven
     }
 }
 
+/// `ShelfBlockEntity.setChanged()` with no event given, as a command that writes the
+/// shelf's data runs it: `block_activate` with the shelf's state. Nothing where there is no
+/// shelf.
+pub fn data_changed(world: &mut dyn BlockWorld, pos: BlockPos) {
+    if has_shelf(world.as_dyn(), pos) {
+        set_changed(world, pos, Some(GameEvent::BLOCK_ACTIVATE));
+    }
+}
+
 /// `SelectableSlotContainer.getSection`: which of `sections` equal parts of 16 pixels
 /// `coordinate` (0 to 1) falls in, clamped.
 fn section(coordinate: f32, sections: i32) -> i32 {
@@ -1146,6 +1155,27 @@ mod tests {
             posts.iter().map(|post| post.event).collect::<Vec<_>>(),
             [GameEvent::ITEM_INTERACT_FINISH]
         );
+        assert_eq!(posts[0].context.affected_state, Some(world.state(MIDDLE)));
+    }
+
+    /// `setChanged()` after a command wrote the data: `block_activate` with the shelf's
+    /// state and no source, only where a shelf is.
+    #[test]
+    fn written_data_posts_block_activate() {
+        let mut world = MemoryWorld::new();
+        let shelf = plank_data::blocks::default_state("minecraft:oak_shelf").expect("shelf");
+        world.set_block_default(MIDDLE, shelf, UpdateFlags::ALL);
+        world.listen(MIDDLE, 16);
+        world.take_game_events();
+
+        data_changed(&mut world, MIDDLE);
+        data_changed(&mut world, EAST);
+
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_ACTIVATE);
+        assert_eq!(posts[0].origin, block_center(MIDDLE));
+        assert_eq!(posts[0].context.source, None);
         assert_eq!(posts[0].context.affected_state, Some(world.state(MIDDLE)));
     }
 }

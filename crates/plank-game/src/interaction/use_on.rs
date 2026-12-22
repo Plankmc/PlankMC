@@ -61,7 +61,7 @@ use crate::entity::EntityRef;
 use crate::loot::random::{RandomSequences, RandomSource};
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
-use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+use crate::world::game_event::{GameEvent, GameEventContext, SourceFlags, block_center};
 use crate::world::{BlockWorld, Direction, relative, remove_block};
 use crate::{fire, redstone};
 
@@ -256,6 +256,16 @@ impl UseContext<'_, '_> {
             None => &mut *self.random,
         }
     }
+}
+
+/// The game event context of the player using an item: the source with the spectator and
+/// sneaking facts listeners filter on.
+pub(super) fn player_event_context(placer: &Placer) -> GameEventContext {
+    GameEventContext::of(EntityRef::Player(placer.entity_id)).with_flags(SourceFlags {
+        spectator: placer.mode == GameMode::Spectator,
+        stepping_carefully: placer.secondary_use,
+        dampens_vibrations: false,
+    })
 }
 
 /// `ServerPlayerGameMode.useItemOn` (see the module documentation). `stack` is the stack in
@@ -498,21 +508,22 @@ fn m9b_item_use_on(
         _ if crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
             .is_some() =>
         {
-            minecart_item_use_on(world, stack, hit)
+            minecart_item_use_on(world, context.placer, stack, hit)
         }
         _ => None,
     }
 }
 
 /// `MinecartItem.useOn`: a minecart item clicked on a rail spawns its cart at the rail's
-/// centre (0.0625 above it, half a block more on a slope) and is used; on anything else the
-/// use fails. In creative the count is restored by [`use_item_on`].
+/// centre (0.0625 above it, half a block more on a slope), posts `entity_place` at the rail
+/// with the state under it, and is used; on anything else the use fails. In creative the count is restored by [`use_item_on`].
 #[allow(
     clippy::unnecessary_wraps,
     reason = "the caller's dispatch is by item name; the outcome is always produced here"
 )]
 fn minecart_item_use_on(
     world: &mut dyn BlockWorld,
+    placer: &Placer,
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
@@ -534,13 +545,18 @@ fn minecart_item_use_on(
         f64::from(hit.pos.y) + 0.0625 + offset,
         f64::from(hit.pos.z) + 0.5,
     );
-    crate::entity::vehicle::minecart::spawn_from_stack(
+    let added = crate::entity::vehicle::minecart::spawn_from_stack(
         world,
         kind,
         pos,
         plank_types::Vec3::ZERO,
         stack,
     );
+    if added.is_some() {
+        let below = world.state(relative(hit.pos, Direction::Down));
+        let context = player_event_context(placer).with_state(below);
+        world.post_game_event(GameEvent::ENTITY_PLACE, block_center(hit.pos), &context);
+    }
     stack.shrink(1);
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
@@ -2615,5 +2631,52 @@ mod tests {
             1,
             "exactly one item-used award: {log:?}"
         );
+    }
+
+    /// `BoatItem.use` and `MinecartItem.useOn` post `entity_place`: the boat at the ray's
+    /// hit with no state, the cart at the rail's block centre with the state under the rail.
+    #[test]
+    fn boats_and_minecarts_post_entity_place() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        world.listen(p(0, 4, 0), 16);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("oak_boat", 1);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::ENTITY_PLACE);
+        assert!(posts[0].origin.distance_squared(Vec3::new(0.5, 0.0, 0.5)) < 1.0e-8);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        assert_eq!(posts[0].context.affected_state, None);
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("white_wool"));
+        world.put(p(0, 0, 0), s("rail"));
+        world.listen(p(0, 4, 0), 16);
+        let who = Placer {
+            secondary_use: true,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let mut stack = item("minecart", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, 0, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::ENTITY_PLACE);
+        assert_eq!(posts[0].origin, block_center(p(0, 0, 0)));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        assert_eq!(posts[0].context.affected_state, Some(s("white_wool")));
+        assert!(posts[0].context.source_flags.stepping_carefully);
     }
 }

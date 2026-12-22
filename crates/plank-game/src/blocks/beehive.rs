@@ -6,12 +6,13 @@
 //! The dispenser rows are the redstone package's; this file is the player's click.
 
 use plank_items::ItemStack;
-use plank_types::BlockPos;
+use plank_types::{BlockPos, GameMode};
 
 use crate::block_entity::LiveState;
 use crate::block_entity::beehive::{self, BeeReleaseStatus};
 use crate::blocks::families::state::{get_int, in_tag};
 use crate::blocks::sign::{play_block_sound, sound_id};
+use crate::entity::EntityRef;
 use crate::entity::ai::goal::target::inflate;
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::interaction::use_on::{
@@ -20,6 +21,7 @@ use crate::interaction::use_on::{
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::game_event::{GameEvent, GameEventContext, SourceFlags, block_center};
 
 /// The honeycomb a harvested beehive drops (`harvest/beehive`: a constant count).
 pub const HARVEST_HONEYCOMB: i32 = 3;
@@ -61,6 +63,7 @@ pub fn use_item_on(
             context.random,
             &mut Vec::new(),
         );
+        post_harvest(world, GameEvent::SHEAR, pos, placer);
         emptied = true;
     } else if name == "minecraft:glass_bottle" {
         stack.shrink(1);
@@ -89,6 +92,7 @@ pub fn use_item_on(
                 });
             }
         }
+        post_harvest(world, GameEvent::FLUID_PICKUP, pos, placer);
         emptied = true;
     }
     if !emptied {
@@ -101,6 +105,17 @@ pub fn use_item_on(
         result: InteractionResult::Success(SwingSource::Client),
         replies,
     })
+}
+
+/// The game event of a harvest: at the hive, with the player as the source.
+fn post_harvest(world: &mut dyn BlockWorld, event: GameEvent, pos: BlockPos, placer: &Placer) {
+    let context =
+        GameEventContext::of(EntityRef::Player(placer.entity_id)).with_flags(SourceFlags {
+            spectator: placer.mode == GameMode::Spectator,
+            stepping_carefully: placer.secondary_use,
+            dampens_vibrations: false,
+        });
+    world.post_game_event(event, block_center(pos), &context);
 }
 
 /// The harvest after the item was taken: anger and release, or the honey reset under smoke.
