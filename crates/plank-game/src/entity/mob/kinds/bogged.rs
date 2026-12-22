@@ -11,6 +11,7 @@
 //! The mob is an `AbstractSkeleton`: the goals, `reassessWeaponGoal`, the bow shot and the
 //! finalize are [`super::skeleton`]'s; this file holds what the kind adds.
 
+use super::cow::DispenserShear;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::Vec3;
@@ -325,11 +326,14 @@ pub const SHEARING_SEQUENCE: &str = "minecraft:shearing/bogged";
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player,
 /// no `player.shear_entity` hook): the shear sound in the blocks category, the
 /// mushrooms at its height, the sheared flag. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if sheared(cx) {
         return false;
     }
     let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
     if let Some(sound) = sound_id("minecraft:entity.bogged.shear") {
         let entity = cx.id;
         cx.world

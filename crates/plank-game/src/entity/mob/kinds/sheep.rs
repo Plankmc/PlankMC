@@ -36,6 +36,7 @@
 //! **Lambs** ([`mixed_color`]): the colour the two parents' dyes craft into (a 2×1 crafting
 //! grid), else either parent's by `L.nextBoolean()`.
 
+use super::cow::DispenserShear;
 use plank_items::components::scalar::DyeColor;
 use plank_items::{ItemId, ItemStack};
 use plank_types::Vec3;
@@ -215,11 +216,14 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser (no player, no
 /// `player.shear_entity` hook): the shear sound in the blocks category, the wool drops
 /// with their jitter, the sheared flag. Whether the sheep was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !ready_for_shearing(cx) {
         return false;
     }
     let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
     if let Some(sound) = sound_id("minecraft:entity.sheep.shear") {
         let entity = cx.id;
         cx.world

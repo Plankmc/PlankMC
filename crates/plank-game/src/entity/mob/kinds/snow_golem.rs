@@ -15,6 +15,7 @@
 //!
 //! **Attack** ([`perform_ranged_attack`]): a snowball thrown at the target, then the shoot
 //! sound at a drawn pitch.
+use super::cow::DispenserShear;
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
@@ -324,11 +325,15 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the
 /// pumpkin comes off. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !has_pumpkin(cx.mob()) {
         return false;
     }
-    shear(cx, crate::world::events::SoundSource::Blocks);
+    let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
+    shear_with(cx, crate::world::events::SoundSource::Blocks, drops);
     true
 }
 

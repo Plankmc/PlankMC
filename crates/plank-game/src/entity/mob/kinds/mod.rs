@@ -750,8 +750,9 @@ pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot
 /// as its species' shear does it — for the copper golem and the sulfur cube that
 /// takes a worn item off (the antenna, the body item). The generic equipment
 /// shearing of the player interaction is player-only and does not run here, as
-/// officially. Whether anything was sheared.
-pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32) -> bool {
+/// officially. Paper's `block.shear_entity` hook is asked for `by` first; a cancel shears
+/// nothing. Whether anything was sheared.
+pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32, by: cow::DispenserShear) -> bool {
     let shearable = world
         .context_ref()
         .entities
@@ -781,12 +782,12 @@ pub fn shear_for_dispenser(world: &mut dyn BlockWorld, id: i32) -> bool {
         id,
     };
     match &cx.mob().species {
-        Species::Sheep(_) => sheep::shear_for_dispenser(&mut cx),
-        Species::Mooshroom(_) => mooshroom::shear_for_dispenser(&mut cx),
-        Species::SnowGolem(_) => snow_golem::shear_for_dispenser(&mut cx),
-        Species::CopperGolem(_) => copper_golem::shear_for_dispenser(&mut cx),
-        Species::Bogged(_) => bogged::shear_for_dispenser(&mut cx),
-        Species::SulfurCube(_) => sulfur_cube::shear_for_dispenser(&mut cx),
+        Species::Sheep(_) => sheep::shear_for_dispenser(&mut cx, by),
+        Species::Mooshroom(_) => mooshroom::shear_for_dispenser(&mut cx, by),
+        Species::SnowGolem(_) => snow_golem::shear_for_dispenser(&mut cx, by),
+        Species::CopperGolem(_) => copper_golem::shear_for_dispenser(&mut cx, by),
+        Species::Bogged(_) => bogged::shear_for_dispenser(&mut cx, by),
+        Species::SulfurCube(_) => sulfur_cube::shear_for_dispenser(&mut cx, by),
         _ => false,
     }
 }

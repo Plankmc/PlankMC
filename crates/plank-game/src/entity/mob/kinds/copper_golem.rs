@@ -38,6 +38,7 @@
 //! block change) and the advancement trigger are not implemented; a thrown item's velocity
 //! toward the player is the shared item throw helper's.
 
+use super::cow::DispenserShear;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::{Compound, Tag};
@@ -531,8 +532,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the
 /// antenna comes off. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !ready_for_shearing(cx.mob()) {
+        return false;
+    }
+    if !super::cow::may_dispense_shear(cx, by) {
         return false;
     }
     shear(cx, crate::world::events::SoundSource::Blocks);

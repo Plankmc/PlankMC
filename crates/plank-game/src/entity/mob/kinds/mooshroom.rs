@@ -24,6 +24,7 @@
 //! **Breeding** ([`get_breed_offspring`]): a mooshroom baby; two parents of the same variant
 //! have a one-in-1024 chance of the other variant, else `E.nextBoolean` picks a parent's. A
 //! cow and a mooshroom are different classes and cannot mate.
+use super::cow::DispenserShear;
 use plank_items::ItemId;
 use plank_items::components::potion::StewEffect;
 use plank_items::registry::{MobEffects, Ref};
@@ -356,11 +357,15 @@ pub fn ready_for_shearing(cx: &MobCtx<'_>) -> bool {
 
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: an adult
 /// mooshroom shears into a cow. Whether it was ready.
-pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
     if !ready_for_shearing(cx) {
         return false;
     }
-    shear(cx, SoundSource::Blocks);
+    let drops = shearing_drops(cx);
+    if !super::cow::may_dispense_shear(cx, by) {
+        return false;
+    }
+    shear_with(cx, SoundSource::Blocks, &drops);
     true
 }
 

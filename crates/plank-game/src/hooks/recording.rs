@@ -17,10 +17,10 @@ use super::{
     Unleash, WitchPotion, WitchThrowPotion,
 };
 use super::{
-    BellResonate, BellRing, EndermanAttackPlayer, EndermanEscape, EntityChangeBlock,
-    EntityFertilizeEgg, EntityTeleport, RaidTrigger, SkeletonHorseTrap, SlimePathfind, SlimeSplit,
-    TurtleGoHome, TurtleLayEgg, TurtleStartDigging, VillagerAcquireTrade, VillagerCareerChange,
-    VillagerReplenishTrade,
+    BellResonate, BellRing, BlockShearEntity, EndermanAttackPlayer, EndermanEscape,
+    EntityChangeBlock, EntityFertilizeEgg, EntityTeleport, RaidTrigger, SkeletonHorseTrap,
+    SlimePathfind, SlimeSplit, TurtleGoHome, TurtleLayEgg, TurtleStartDigging,
+    VillagerAcquireTrade, VillagerCareerChange, VillagerReplenishTrade,
 };
 use crate::entity::EntityRef;
 
@@ -118,6 +118,8 @@ pub enum Call {
     // M11b WPS.
     /// `player.shear_entity`.
     ShearEntity(Scope, ShearEntity),
+    /// `block.shear_entity`.
+    BlockShearEntity(Scope, BlockShearEntity),
     /// `entity.sheep_dye_wool`.
     SheepDyeWool(Scope, SheepDyeWool),
     /// `entity.sheep_regrow_wool`.
@@ -210,6 +212,7 @@ impl Call {
             Self::BucketEntity(..) => HookId::BucketEntity,
             Self::PufferFishStateChange(..) => HookId::PufferFishStateChange,
             Self::ShearEntity(..) => HookId::ShearEntity,
+            Self::BlockShearEntity(..) => HookId::BlockShearEntity,
             Self::SheepDyeWool(..) => HookId::SheepDyeWool,
             Self::SheepRegrowWool(..) => HookId::SheepRegrowWool,
             Self::WitchReadyPotion(..) => HookId::WitchReadyPotion,
@@ -593,6 +596,10 @@ impl GameHooks for RecordingHooks {
 
     fn shear_entity(&self, scope: Scope, event: &ShearEntity) -> Decision {
         self.record(Call::ShearEntity(scope, *event), |_| None)
+    }
+
+    fn block_shear_entity(&self, scope: Scope, event: &BlockShearEntity) -> Decision {
+        self.record(Call::BlockShearEntity(scope, *event), |_| None)
     }
 
     fn sheep_dye_wool(&self, scope: Scope, event: &SheepDyeWool) -> Decision<u8> {

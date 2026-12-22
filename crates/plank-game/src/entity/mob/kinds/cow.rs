@@ -29,7 +29,9 @@ use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::events::EntityEvent;
-use crate::hooks::{BucketFill, Decision, ItemRef, PlayerRef, ShearEntity};
+use plank_types::BlockPos;
+
+use crate::hooks::{BlockShearEntity, BucketFill, Decision, ItemRef, PlayerRef, ShearEntity};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::world::events::SoundSource;
@@ -100,6 +102,30 @@ pub(crate) fn may_shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
     let scope = cx.world.context_ref().hook_scope();
     !hooks
         .ask(|hooks| hooks.shear_entity(scope, &event))
+        .is_cancelled()
+}
+
+/// The dispenser shearing a mob, for Paper's `block.shear_entity` hook.
+#[derive(Debug, Clone, Copy)]
+pub struct DispenserShear {
+    /// The dispenser.
+    pub block: BlockPos,
+    /// The shears.
+    pub item: ItemRef,
+}
+
+/// Paper's `block.shear_entity` hook (`BlockShearEntityEvent`), asked after the drops are
+/// rolled: `false` when it is cancelled, and the mob is then left as it is.
+pub(crate) fn may_dispense_shear(cx: &mut MobCtx<'_>, by: DispenserShear) -> bool {
+    let event = BlockShearEntity {
+        block: by.block,
+        entity: cx.id,
+        item: by.item,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    !hooks
+        .ask(|hooks| hooks.block_shear_entity(scope, &event))
         .is_cancelled()
 }
 
