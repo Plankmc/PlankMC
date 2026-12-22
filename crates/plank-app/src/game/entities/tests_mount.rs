@@ -678,7 +678,7 @@ fn lethal_hit(state: &mut ServerState, id: i32, attacker: i32) {
 }
 
 /// Confirms the latest teleport the dismount sent, so the next move counts.
-fn confirm_teleports(state: &mut ServerState, recorder: &Recorder) {
+pub(super) fn confirm_teleports(state: &mut ServerState, recorder: &Recorder) {
     use plank_protocol::packets::play::PlayerPosition;
 
     let latest = packets(recorder)

@@ -498,60 +498,7 @@ fn m11d_ha_random_stand_goal_draws_and_rears() {
 }
 
 #[test]
-fn m11d_ha_ridden_input_halves_sideways_and_quarters_backwards() {
-    use crate::entity::riding::RideInput;
-    let mut world = MemoryWorld::new();
-    let id = world.add_mob("minecraft:horse", AT);
-    {
-        let entity = world.context().entities.get_mut(id).unwrap();
-        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
-            panic!()
-        };
-        mob.mob.equipment.set(
-            EquipmentSlot::Saddle,
-            ItemStack::of(item("minecraft:saddle"), 1),
-        );
-    }
-    let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
-    else {
-        panic!()
-    };
-    let input = RideInput {
-        forward: true,
-        right: true,
-        ..RideInput::default()
-    };
-    assert_eq!(ridden_input(mob.as_ref(), input), Vec3::new(0.5, 0.0, 1.0));
-    let input = RideInput {
-        backward: true,
-        left: true,
-        ..RideInput::default()
-    };
-    assert_eq!(
-        ridden_input(mob.as_ref(), input),
-        Vec3::new(-0.5, 0.0, -0.25)
-    );
-}
-
-#[test]
-fn m11d_ha_unsaddled_horse_is_not_steered() {
-    use crate::entity::riding::RideInput;
-    let mut world = MemoryWorld::new();
-    let id = world.add_mob("minecraft:horse", AT);
-    let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
-    else {
-        panic!()
-    };
-    let input = RideInput {
-        forward: true,
-        ..RideInput::default()
-    };
-    assert_eq!(ridden_input(mob.as_ref(), input), Vec3::ZERO);
-    assert_eq!(ridden_speed(mob), 0.0);
-}
-
-#[test]
-fn m11d_ha_jump_bar_hooks_charge_and_launch() {
+fn m11d_ha_jump_bar_start_rears() {
     let mut world = MemoryWorld::new();
     let id = world.add_mob("minecraft:horse", AT);
     edit_horse(&mut world, id, |data| data.tame.tame = true);
@@ -570,13 +517,7 @@ fn m11d_ha_jump_bar_hooks_charge_and_launch() {
         id,
     };
     assert!(can_jump(cx.mob()));
-    on_player_jump(&mut cx, 90);
-    assert_eq!(
-        horse_of(cx.world, id).player_jump_pending_scale,
-        1.0,
-        "a full charge"
-    );
-    handle_start_jump(&mut cx, 1.0);
+    handle_start_jump(&mut cx);
     assert!(horse_of(cx.world, id).is_standing());
 }
 
@@ -628,7 +569,7 @@ fn m11d_ha_ridden_jump_sound_follows_the_kind() {
             players: &mut players,
             id,
         };
-        crate::entity::mob::kinds::handle_start_jump(&mut cx, 1.0);
+        crate::entity::mob::kinds::handle_start_jump(&mut cx);
         let played: Vec<(u32, f32, f32)> = cx
             .world
             .context_ref()
@@ -929,45 +870,6 @@ fn m11d_ha_tame_keys_are_the_abstract_horse_ones() {
         TameKeys::ABSTRACT_HORSE,
     );
     assert!(tame.tame);
-}
-
-#[test]
-fn m11d_ha_jump_impulse_uses_the_jump_strength() {
-    let mut world = MemoryWorld::new();
-    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
-    let id = world.add_mob("minecraft:horse", AT);
-    edit_horse(&mut world, id, |data| {
-        data.tame.tame = true;
-        data.player_jump_pending_scale = 1.0;
-    });
-    {
-        let entity = world.context().entities.get_mut(id).unwrap();
-        entity.base.on_ground = true;
-        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
-            panic!()
-        };
-        mob.mob.equipment.set(
-            EquipmentSlot::Saddle,
-            ItemStack::of(item("minecraft:saddle"), 1),
-        );
-    }
-    let mut players = world.memory_players().clone();
-    let mut cx = MobCtx {
-        world: &mut world,
-        players: &mut players,
-        id,
-    };
-    // The player faces yaw 0, so the forward push is +z.
-    tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, 1.0));
-    let motion = cx.base().motion;
-    assert_eq!(
-        motion.y,
-        f64::from(0.7_f32),
-        "the jump strength in the open air"
-    );
-    assert_eq!(motion.z, f64::from(0.4_f32));
-    assert_eq!(motion.x, 0.0);
-    assert_eq!(horse_of(cx.world, id).player_jump_pending_scale, 0.0);
 }
 
 /// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
@@ -2022,7 +1924,7 @@ fn gallop_counter_resets_on_client_input_in_26_4() {
                 players: &mut players,
                 id,
             };
-            tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, 1.0));
+            tick_ridden(&mut cx, PLAYER);
             assert_eq!(
                 horse_of(cx.world, id).gallop_sound_counter,
                 if resets { 0 } else { 7 },

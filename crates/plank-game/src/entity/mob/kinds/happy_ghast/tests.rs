@@ -10,7 +10,6 @@ use super::*;
 use crate::entity::EntityKind;
 use crate::entity::mob::Mob;
 use crate::entity::mob::tests::{a_line, digest, spawn_line};
-use crate::entity::riding::RideInput;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::PlayerFacts;
@@ -186,40 +185,7 @@ fn m11d_hg_takes_four_riders() {
 }
 
 #[test]
-fn m11d_hg_ridden_input_reads_the_look() {
-    let (mut world, ghast) = world_with_ghast();
-    if let Some(data) = data_mut(mob_in_mut(&mut world, ghast)) {
-        data.rider_pitch = 30.0;
-    }
-    let input = RideInput {
-        forward: true,
-        jump: true,
-        ..RideInput::default()
-    };
-    let mob = mob_in(&world, ghast);
-    let driven = ridden_input(mob, input);
-    let flying = mob.living.attributes.value("minecraft:flying_speed");
-    let pitch = 30.0_f32 * (std::f32::consts::PI / 180.0);
-    let factor = f64::from(RIDDEN_INPUT_SCALE) * flying;
-    assert_eq!(driven.x, 0.0);
-    assert!((driven.z - f64::from(crate::util::mth::cos(pitch)) * factor).abs() < 1e-9);
-    assert!(
-        (driven.y - f64::from(-crate::util::mth::sin(pitch) + 0.5) * factor).abs() < 1e-9,
-        "{driven:?}"
-    );
-    // Sneak pushes down.
-    let down = ridden_input(
-        mob,
-        RideInput {
-            sneak: true,
-            ..RideInput::default()
-        },
-    );
-    assert!(down.y < 0.0);
-}
-
-#[test]
-fn m11d_hg_ridden_travel_moves_along_the_look() {
+fn m11d_hg_a_ridden_ghast_has_no_travel_input() {
     let (mut world, ghast) = world_with_ghast();
     world.add_player(PlayerFacts::standing(PLAYER, AT));
     let mut players = world.memory_players().clone();
@@ -239,32 +205,12 @@ fn m11d_hg_ridden_travel_moves_along_the_look() {
         assert!(crate::entity::mount::mount_player(
             cx.world, cx.players, PLAYER, ghast
         ));
-        cx.players.set_ride_input(
-            PLAYER,
-            RideInput {
-                forward: true,
-                ..RideInput::default()
-            },
-        );
-        let input = ridden_input(
-            cx.mob(),
-            RideInput {
-                forward: true,
-                ..RideInput::default()
-            },
-        );
-        tick_ridden(&mut cx, PLAYER, input);
+        tick_ridden(&mut cx, PLAYER);
     }
     travel(&mut world, ghast);
     let end = world.context_ref().entities.get(ghast).unwrap().base.pos;
-    assert!(
-        end.z > start.z,
-        "forward at yaw 0 goes +z: {start:?} -> {end:?}"
-    );
-    assert!(
-        (end.x - start.x).abs() < 0.01,
-        "no strafe: {start:?} -> {end:?}"
-    );
+    // The travel has no input of its own: a ghast at rest stays.
+    assert_eq!(end, start);
 }
 
 #[test]
@@ -284,8 +230,8 @@ fn m11d_hg_unharnessed_ghast_is_not_ridden() {
             cx.world, cx.players, PLAYER, ghast
         ));
     }
-    let drive = crate::entity::riding::ridden_drive(world.as_dyn(), &players, ghast);
-    assert!(drive.is_none());
+    let rider = crate::entity::riding::controlling_player(world.as_dyn(), &players, ghast);
+    assert!(rider.is_none());
     let start = world.context_ref().entities.get(ghast).unwrap().base.pos;
     travel(&mut world, ghast);
     let end = world.context_ref().entities.get(ghast).unwrap().base.pos;

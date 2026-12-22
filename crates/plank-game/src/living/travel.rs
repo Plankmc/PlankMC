@@ -124,9 +124,6 @@ pub struct Drive {
     pub jumping: bool,
     /// Whether the navigation floats (`getNavigation().canFloat()`).
     pub can_float: bool,
-    /// Whether a player controls the mob (`getControllingPassenger() instanceof Player`):
-    /// its flying speed is then `speed * 0.1` instead of 0.02.
-    pub player_ridden: bool,
     /// `isSwimming()` (the shared swimming flag, modelled for the drowned).
     pub swimming: bool,
     /// Whether a mob controls it (`getControllingPassenger()` is a Mob): the mount is not
@@ -419,13 +416,7 @@ fn travel_in_air(body: &mut dyn TravelBody, input: &TravelInput, state: &mut Tra
     };
     let on_ground = state.on_ground;
     state.motion = drive_relative(input, state.motion, |drive| {
-        // `getFlyingSpeed`: a player-controlled mob flies at a tenth of its speed.
-        let flying_speed = if drive.player_ridden {
-            drive.speed * 0.1
-        } else {
-            0.02
-        };
-        friction_influenced_speed(on_ground, drive.speed, block_friction, flying_speed)
+        friction_influenced_speed(on_ground, drive.speed, block_friction, 0.02)
     });
     if climbing_before {
         body.reset_fall_distance();
@@ -701,11 +692,12 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         result
     };
     // `jumpOutOfFluid`: against a wall with room 0.6 higher, the motion climbs out. 26.4
-    // requires jumping, swimming or a controlling passenger; 26.3 always climbs.
+    // requires jumping, swimming or a controlling mob (a player-steered mob does not travel
+    // here); 26.3 always climbs.
     let climbs = plank_data::game_data::current() != plank_data::GameVersion::V26_4
-        || input.drive.is_some_and(|drive| {
-            drive.jumping || drive.swimming || drive.player_ridden || drive.mob_ridden
-        });
+        || input
+            .drive
+            .is_some_and(|drive| drive.jumping || drive.swimming || drive.mob_ridden);
     if result.horizontal && climbs {
         let probe = body.out_of_fluid_probe(start_pos, &start_box, &result, state.motion);
         let world = body.world();

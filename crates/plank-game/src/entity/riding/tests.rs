@@ -8,9 +8,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_types::Vec3;
 
-use super::{
-    RiddenDrive, RideInput, controlling_player, on_player_input, ridden_drive, rider_input_of,
-};
+use super::{RideInput, controlling_player, on_player_input, rider_input_of};
 use crate::entity::mob::kinds;
 use crate::entity::mount::{controlling_passenger, mount, mount_player};
 use crate::entity::players::{PlayerChange, PlayerHit, PlayerLiving, PlayerPort};
@@ -106,7 +104,6 @@ fn input(forward: bool, left: bool) -> RideInput {
         sprint: false,
         backward: false,
         right: false,
-        rider_pitch: 0.0,
     }
 }
 
@@ -239,11 +236,6 @@ fn m11d_seam_riding_horse_player_control_needs_a_saddle() {
         controlling_player(&world, world.memory_players(), horse),
         None
     );
-    assert_eq!(
-        ridden_drive(&world, world.memory_players(), horse),
-        None,
-        "the horse keeps its own AI"
-    );
     mob_mut(&mut world, horse).mob.equipment.set(
         EquipmentSlot::Saddle,
         ItemStack::of(item("minecraft:saddle"), 1),
@@ -252,7 +244,6 @@ fn m11d_seam_riding_horse_player_control_needs_a_saddle() {
         controlling_player(&world, world.memory_players(), horse),
         Some(PLAYER)
     );
-    assert!(ridden_drive(&world, world.memory_players(), horse).is_some());
     // A zombie has no override: a player on it is no controller.
     let zombie = world.add_mob("minecraft:zombie", AT);
     let mut players = world.memory_players().clone();
@@ -306,91 +297,11 @@ fn m11d_seam_riding_neutral_kind_hooks_do_nothing() {
     // A cow has no riding package: its kind hooks are the neutral defaults.
     let (world, cow) = ridden_world("minecraft:cow");
     let cow_record = mob(&world, cow);
-    let given = input(true, true);
-    // The default ridden input is the rider's own strafe and forward.
-    assert_eq!(
-        kinds::ridden_input(cow_record, given, 0),
-        Vec3::new(-1.0, 0.0, 1.0)
-    );
-    assert_eq!(kinds::ridden_speed(cow_record, false), 0.0);
     assert!(!kinds::can_use_saddle(cow_record));
 }
 
 #[test]
-fn m11d_seam_riding_ridden_drive_reads_the_kind_and_the_rider() {
-    let (mut world, pig) = ridden_world("minecraft:pig");
-    world
-        .memory_players_mut()
-        .set_ride_input(PLAYER, input(true, false));
-    let speed = mob(&world, pig)
-        .living
-        .attributes
-        .value("minecraft:movement_speed");
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "the test compares the f32 hook"
-    )]
-    let expected = (speed * 0.225) as f32;
-    let drive = ridden_drive(&world, world.memory_players(), pig).unwrap();
-    assert_eq!(
-        drive,
-        RiddenDrive {
-            rider: PLAYER,
-            // The pig steers forward only, whatever the keys are.
-            input: Vec3::new(0.0, 0.0, 1.0),
-            speed: expected,
-            jumping: true,
-        }
-    );
-    // Not ridden by a player: no drive.
-    let unridden = world.add_mob("minecraft:pig", AT);
-    assert!(ridden_drive(&world, world.memory_players(), unridden).is_none());
-}
-
-#[test]
-fn m11d_seam_riding_ridden_travel_follows_the_rider_input() {
-    // Forward at yaw 0 moves toward +Z.
-    let (mut world, pig) = ridden_world("minecraft:pig");
-    world
-        .memory_players_mut()
-        .set_ride_input(PLAYER, input(true, false));
-    let start = entity(&world, pig).base.pos;
-    world.step(5);
-    let moved = entity(&world, pig).base.pos;
-    assert!(
-        moved.z > start.z + 0.1,
-        "forward moved it: {start:?} -> {moved:?}"
-    );
-
-    // The pig steers forward even with no key held.
-    let (mut still, pig) = ridden_world("minecraft:pig");
-    still
-        .memory_players_mut()
-        .set_ride_input(PLAYER, RideInput::default());
-    let start = entity(&still, pig).base.pos;
-    still.step(5);
-    let moved = entity(&still, pig).base.pos;
-    assert!(
-        moved.z > start.z + 0.1,
-        "a pig always pushes forward: {start:?} -> {moved:?}"
-    );
-
-    // A neutral kind follows the keys: no input, no horizontal move.
-    let (mut neutral, cow) = ridden_world("minecraft:cow");
-    neutral
-        .memory_players_mut()
-        .set_ride_input(PLAYER, RideInput::default());
-    let start = entity(&neutral, cow).base.pos;
-    neutral.step(5);
-    let moved = entity(&neutral, cow).base.pos;
-    assert!(
-        (moved.z - start.z).abs() < 1.0e-3,
-        "no input, no horizontal move: {moved:?}"
-    );
-}
-
-#[test]
-fn m11d_seam_riding_jump_power_is_stored_and_the_curve_is_vanilla() {
+fn m11d_seam_riding_jump_power_is_stored() {
     let mut world = world();
     world.add_player(PlayerFacts::standing(PLAYER, AT));
     let players = world.memory_players_mut();
@@ -400,11 +311,6 @@ fn m11d_seam_riding_jump_power_is_stored_and_the_curve_is_vanilla() {
     // An unknown player is ignored.
     players.set_jump_power(999, 10.0);
     assert_eq!(players.jump_power(999), 0.0);
-    // `getPlayerJumpPendingScale`: 0.4 at 0, linear to 0.8 just below 90, full at 90.
-    assert_eq!(super::jump_pending_scale(0), 0.4);
-    assert_eq!(super::jump_pending_scale(45), 0.6);
-    assert_eq!(super::jump_pending_scale(90), 1.0);
-    assert_eq!(super::jump_pending_scale(100), 1.0);
 }
 
 #[test]

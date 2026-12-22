@@ -29,7 +29,6 @@ pub(crate) fn ride_input(flags: u8) -> RideInput {
         sneak: flags & input_flags::SHIFT != 0,
         sprint: flags & input_flags::SPRINT != 0,
         // The pitch is a look value the level fills from the rider before steering.
-        rider_pitch: 0.0,
     }
 }
 

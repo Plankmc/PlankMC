@@ -12,7 +12,7 @@
 //! adult with an empty body slot; a harnessed happy ghast takes up to four riders
 //! ([`MAX_PASSENGERS`]) and a right-click with no item mounts the player.
 //!
-//! **Riding** ([`ridden_input`], [`tick_ridden`], [`travel`]): the controlling player looks to
+//! **Riding** ([`tick_ridden`]): the controlling player looks to
 //! steer, jump goes up and sneak goes down; the look pitch feeds the input, the yaw turns at
 //! an eighth of the difference and the pitch is halved.
 //!
@@ -39,7 +39,6 @@ use crate::entity::ai::control::{JumpControl, MoveControl, MoveOperation};
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::entity::riding::RideInput;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::util::java_random::JavaRandom;
@@ -74,9 +73,6 @@ pub const SMALL_RESTRICTION_RADIUS: i32 = 32;
 pub const LARGE_RESTRICTION_RADIUS: i32 = 64;
 /// `HappyGhast.RESTRICTION_RADIUS_BUFFER`.
 pub const RESTRICTION_RADIUS_BUFFER: i32 = 16;
-/// The speed multiplier of the ridden movement (`3.9 * flying_speed` on the input, then the
-/// travel's own `flying_speed * 5 / 3`).
-const RIDDEN_INPUT_SCALE: f32 = 3.9;
 /// `HappyGhast`'s fields.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HappyGhastData {
@@ -86,10 +82,6 @@ pub struct HappyGhastData {
     pub leash_holder_time: i32,
     /// `GhastMoveControl.floatDuration` (not saved).
     pub float_duration: i32,
-    /// The rider input of this tick (the travel reads it, not saved).
-    pub ridden_input: Option<Vec3>,
-    /// The rider's pitch in degrees (the look input of the next tick, not saved).
-    pub rider_pitch: f32,
     /// The baby state the last tick saw (the age boundary detection, not saved).
     pub was_baby: Option<bool>,
     /// The passenger count the last tick saw (the add/remove passenger rules, not saved).
@@ -303,16 +295,8 @@ impl super::d1::Hooks for Hooks {
         super::DEFAULT_MAX_HEAD_YAW
     }
 
-    fn ridden_input(&self, mob: &Mob, input: RideInput, _game_time: i64) -> Vec3 {
-        ridden_input(mob, input)
-    }
-
-    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
-        mob.mob.body.speed
-    }
-
-    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-        tick_ridden(cx, rider, input);
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32) {
+        tick_ridden(cx, rider);
     }
 
     fn player_controls(&self, mob: &Mob, _hands: &[ItemId]) -> bool {
@@ -1013,49 +997,9 @@ pub fn player_controls(mob: &Mob) -> bool {
         && !is_on_still_timeout(mob)
 }
 
-/// `getRiddenInput(controller, selfInput)`: the strafe, the pitch-look forward and up, the
-/// jump up and the sneak down, scaled by `3.9 * flying_speed`.
-pub fn ridden_input(mob: &Mob, input: RideInput) -> Vec3 {
-    let rider_pitch = data(mob).map_or(0.0, |data| data.rider_pitch);
-    // The look only counts while the rider pushes forward or back; a backward push
-    // meets the look halfway, in both components.
-    let push = input.zza();
-    let (forward, mut up) = if push == 0.0 {
-        (0.0_f32, 0.0_f32)
-    } else {
-        pitch_look_components(rider_pitch, push < 0.0)
-    };
-    if input.jump {
-        up += 0.5;
-    }
-    if input.sneak {
-        up -= 0.5;
-    }
-    let flying_speed = mob.living.attributes.value("minecraft:flying_speed");
-    let factor = f64::from(RIDDEN_INPUT_SCALE) * flying_speed;
-    scale(
-        Vec3::new(f64::from(input.xxa()), f64::from(up), f64::from(forward)),
-        factor,
-    )
-}
-
-/// The forward and up components of the rider's pitch look: the pitch converted to
-/// radians once, then its cosine forward and negated sine up, both halved against a
-/// backward push.
-fn pitch_look_components(rider_pitch: f32, backward: bool) -> (f32, f32) {
-    let pitch = rider_pitch * (std::f32::consts::PI / 180.0);
-    let mut forward_look = crate::util::mth::cos(pitch);
-    let mut up_look = -crate::util::mth::sin(pitch);
-    if backward {
-        forward_look *= -0.5;
-        up_look *= -0.5;
-    }
-    (forward_look, up_look)
-}
-
 /// `tickRidden(controller, riddenInput)`: the yaw turns an eighth of the way to the rider's,
-/// the pitch takes half of it, the body and head follow; the input is kept for the travel.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+/// the pitch takes half of it, the body and head follow.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     let Some(living) = cx.players.living(rider) else {
         return;
     };
@@ -1078,32 +1022,11 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
         body.body_yaw = yaw;
         body.old_body_yaw = yaw;
     }
-    with_data(cx, |data| {
-        data.ridden_input = Some(input);
-        data.rider_pitch = living.pitch;
-    });
-}
-
-/// The player directly controlling the stored mob `id`, if any (the first passenger is a
-/// player of the level).
-fn player_controller(world: &dyn BlockWorld, id: i32) -> Option<i32> {
-    let first = *world
-        .context_ref()
-        .entities
-        .get(id)?
-        .base
-        .passenger_ids
-        .first()?;
-    world
-        .players()
-        .iter()
-        .any(|player| player.entity_id == first)
-        .then_some(first)
 }
 
 /// `HappyGhast.travel`: `travelFlying(input, speed, speed, speed)` with
-/// `speed = flying_speed * 5 / 3`; the input is the ridden one when a player controls it,
-/// zero otherwise (the AI's motion comes from the move control). No landing is reported:
+/// `speed = flying_speed * 5 / 3`; no input of its own (the AI's motion comes from the move
+/// control, and a player's client moves the one it steers). No landing is reported:
 /// `checkFallDamage` does nothing.
 pub fn travel(
     world: &mut dyn BlockWorld,
@@ -1111,27 +1034,15 @@ pub fn travel(
 ) -> Option<crate::entity::physics::movement::Landing> {
     use crate::entity::physics::movement::{self, MoveFacts, MoverType};
 
-    let (in_water, in_lava, motion, yaw, input, speed) = {
+    let (in_water, in_lava, motion, yaw, speed) = {
         let entity = world.context_ref().entities.get(id)?;
         let first_tick = entity.base.tick_count <= 1;
         let lava = !first_tick
             && crate::entity::physics::fluid::lava_height(world.as_dyn(), id)
                 .is_some_and(|height| height > 0.0);
-        let ridden = player_controller(world.as_dyn(), id).is_some();
-        let (input, flying_speed) = match &entity.kind {
-            EntityKind::Mob(mob) => {
-                let flying_speed = mob.living.attributes.value("minecraft:flying_speed");
-                let input = if ridden {
-                    match &mob.species {
-                        Species::HappyGhast(data) => data.ridden_input.unwrap_or(Vec3::ZERO),
-                        _ => Vec3::ZERO,
-                    }
-                } else {
-                    Vec3::ZERO
-                };
-                (input, flying_speed)
-            }
-            _ => (Vec3::ZERO, 0.0),
+        let flying_speed = match &entity.kind {
+            EntityKind::Mob(mob) => mob.living.attributes.value("minecraft:flying_speed"),
+            _ => 0.0,
         };
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's float cast")]
         let speed = (flying_speed as f32) * 5.0 / 3.0;
@@ -1140,11 +1051,10 @@ pub fn travel(
             lava,
             entity.base.motion,
             entity.base.yaw,
-            input,
             speed,
         )
     };
-    let moved = crate::living::travel::move_relative(motion, speed, input, yaw);
+    let moved = crate::living::travel::move_relative(motion, speed, Vec3::ZERO, yaw);
     let entity = world.context().entities.get_mut(id)?;
     let facts = MoveFacts::of(entity);
     let mut state = std::mem::take(&mut entity.base.physics);

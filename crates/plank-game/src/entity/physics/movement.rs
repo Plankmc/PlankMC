@@ -694,12 +694,21 @@ pub fn move_with(
         }
     }
 
+    // A player-controlled entity is client-authoritative (`isLocalInstanceAuthoritative` is
+    // false); a living one also steps a full block up (`LivingEntity.maxUpStep`).
+    let client_authoritative =
+        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
+    let max_up_step = if client_authoritative && facts.living {
+        facts.max_up_step.max(1.0)
+    } else {
+        facts.max_up_step
+    };
     let movement = collide_entity(
         world.as_dyn(),
         &aabb,
         delta,
         &context,
-        facts.max_up_step,
+        max_up_step,
         start.on_ground,
     );
     outcome.movement = movement;
@@ -767,11 +776,8 @@ pub fn move_with(
     let effect_state = world.state(effect_pos);
     // 26.3 runs the fall step here, inside `move`; 26.4 runs it from the block effects pass
     // (`inside::apply_effects_to_body`) after the block effects, and `move` leaves the fall
-    // distance alone. A player-controlled entity is client-authoritative
-    // (`isLocalInstanceAuthoritative` is false), so neither version runs it here: the
+    // distance alone. For a client-authoritative entity neither version runs it here: the
     // move-vehicle packet does.
-    let client_authoritative =
-        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
     if plank_data::game_data::current() != plank_data::GameVersion::V26_4 && !client_authoritative {
         if facts.living && !state.in_water {
             // 26.3 `LivingEntity.checkFallDamage` updates the fluids first when not in

@@ -12,11 +12,8 @@
 //!   the rule for a mob rider; `Mob`'s `NoAI` gate belongs to that fallback only, since an
 //!   override answers before it.
 //! * [`rider_input_of`] reads that player's stored input.
-//! * [`ridden_drive`] is the kind's steering of a controlled mob: `getRiddenInput` and
-//!   `getRiddenSpeed` (the hooks in [`super::mob::kinds`]). [`super::mob::tick`] uses it
-//!   instead of the mob's own AI drive, after the kind's `tickRidden`.
-
-use plank_types::Vec3;
+//! * A mob a player steers is simulated by that player's client: [`super::mob::tick`] runs
+//!   only the kind's `tickRidden` for it (no AI, no travel, no motion).
 
 use super::EntityKind;
 use super::mob::{MobCtx, kinds};
@@ -44,10 +41,6 @@ pub struct RideInput {
     pub sneak: bool,
     /// The sprint key.
     pub sprint: bool,
-    /// The rider's look pitch, not part of the packet: [`ridden_drive`] fills it from the
-    /// controlling player's facts before the kind's `ridden_input` reads it (the nautilus
-    /// steers up and down by it).
-    pub rider_pitch: f32,
 }
 
 impl RideInput {
@@ -144,69 +137,6 @@ pub fn rider_input_of(world: &dyn BlockWorld, players: &dyn PlayerPort, vehicle:
         .map_or_else(RideInput::default, |player| players.ride_input(player))
 }
 
-/// `getRiddenSpeed(controller)` of the stored mob `id` now (after its `tickRidden`): `None`
-/// for a mob no player controls.
-pub fn ridden_speed_of(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> Option<f32> {
-    let rider = controlling_player(world, players, id)?;
-    let entity = world.context_ref().entities.get(id)?;
-    let EntityKind::Mob(mob) = &entity.kind else {
-        return None;
-    };
-    let sprinting =
-        super::mob::steer::player_facts(world, rider).is_some_and(|facts| facts.sprinting);
-    Some(super::mob::kinds::ridden_speed(mob, sprinting))
-}
-
-/// A controlled mob's steering for one travel tick (`getRiddenInput` and `getRiddenSpeed`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RiddenDrive {
-    /// The controlling player.
-    pub rider: i32,
-    /// `(xxa, yya, zza)` from the kind's ridden input.
-    pub input: Vec3,
-    /// The kind's ridden speed.
-    pub speed: f32,
-    /// Whether the rider holds the jump key.
-    pub jumping: bool,
-}
-
-/// The ridden steering of the stored mob `id` when a player controls it: the rider's stored
-/// input through the kind's `ridden_input` and `ridden_speed` hooks; `None` for a mob no
-/// player controls.
-pub fn ridden_drive(
-    world: &dyn BlockWorld,
-    players: &dyn PlayerPort,
-    id: i32,
-) -> Option<RiddenDrive> {
-    let rider = controlling_player(world, players, id)?;
-    let mut input = players.ride_input(rider);
-    input.rider_pitch = players.living(rider).map_or(0.0, |living| living.pitch);
-    let entity = world.context_ref().entities.get(id)?;
-    let EntityKind::Mob(mob) = &entity.kind else {
-        return None;
-    };
-    Some(RiddenDrive {
-        rider,
-        input: super::mob::kinds::ridden_input(mob, input, world.game_time()),
-        speed: super::mob::kinds::ridden_speed(
-            mob,
-            super::mob::steer::player_facts(world, rider).is_some_and(|facts| facts.sprinting),
-        ),
-        jumping: input.jump,
-    })
-}
-
-/// `PlayerRideableJumping.getPlayerJumpPendingScale`: the vanilla jump charge curve (below
-/// 90 it scales linearly from 0.4, at 90 and above it is full).
-#[allow(clippy::cast_precision_loss, reason = "the charge is 0 to 100")]
-pub fn jump_pending_scale(power: i32) -> f32 {
-    if power >= 90 {
-        1.0
-    } else {
-        0.4 + 0.4 * power.max(0) as f32 / 90.0
-    }
-}
-
 /// `ServerGamePacketListenerImpl.handlePlayerCommand`'s riding-jump actions for `player`:
 /// `START_RIDING_JUMP` stores the charge (0 to 100) and, on a jumpable controlled mob, runs
 /// the kind's `onPlayerJump` and `handleStartJump`; `STOP_RIDING_JUMP` clears it and runs
@@ -256,8 +186,7 @@ pub fn on_jump_command(
         players,
         id: vehicle,
     };
-    kinds::on_player_jump(&mut cx, power);
-    kinds::handle_start_jump(&mut cx, jump_pending_scale(power));
+    kinds::handle_start_jump(&mut cx);
     true
 }
 
