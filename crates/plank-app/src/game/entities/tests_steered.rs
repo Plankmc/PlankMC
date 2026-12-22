@@ -758,8 +758,9 @@ fn a_rider_in_a_berry_bush_is_hurt_while_its_mount_moves() {
     assert!(ridden.state.players[&1].living().health < before);
 }
 
-/// A saddled horse 0.3 above a slime floor, moved by its client onto it.
-fn landed_on_slime() -> (Scene, i32) {
+/// A saddled horse 0.3 above a slime floor, moved by its client onto it while it holds the
+/// downward motion `falling`.
+fn landed_on_slime(falling: f64) -> (Scene, i32) {
     let (mut ridden, id) = scene("minecraft:horse", &saddled(), None, 0.0, false);
     floor(&mut ridden.state, id);
     let ground = base(&ridden.state, id).pos.y;
@@ -777,24 +778,43 @@ fn landed_on_slime() -> (Scene, i32) {
             y = ground.floor() - 1.0,
         ),
     );
-    vehicle_move(&mut ridden.state, Vec3::new(at.x, at.y - 0.6, at.z), true);
+    ridden
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .motion
+        .y = falling;
+    // Just past the floor: the move collides, and the client's position is kept.
+    vehicle_move(
+        &mut ridden.state,
+        Vec3::new(at.x, ground - 0.001, at.z),
+        true,
+    );
     let landed = base(&ridden.state, id);
     assert!(landed.vertical_collision_below);
-    assert_eq!(landed.pos.y, ground, "the horse did not land");
+    assert!(
+        (landed.pos.y - ground).abs() < 0.01,
+        "not landed: {:?}",
+        landed.pos
+    );
     (ridden, id)
 }
 
 /// `Entity.move`: the bounce of a client-moved entity is its client's (`canSimulateMovement`).
 #[test]
 fn a_vehicle_move_onto_slime_does_not_bounce() {
-    let (ridden, id) = landed_on_slime();
-    assert_eq!(base(&ridden.state, id).motion, Vec3::ZERO);
+    let (ridden, id) = landed_on_slime(-0.5);
+    assert_eq!(base(&ridden.state, id).motion, Vec3::new(0.0, -0.5, 0.0));
 }
 
 /// `Entity.move`: a client's move with no vertical part keeps the supporting block.
 #[test]
 fn a_flat_vehicle_move_keeps_its_supporting_block() {
-    let (mut ridden, id) = landed_on_slime();
+    let (mut ridden, id) = landed_on_slime(0.0);
     let landed = base(&ridden.state, id);
     let (at, support) = (landed.pos, landed.physics.support.block);
     assert!(support.is_some());
