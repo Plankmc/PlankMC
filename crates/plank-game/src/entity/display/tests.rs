@@ -37,7 +37,7 @@ fn base_of(name: &str) -> EntityBase {
 
 fn loaded(name: &str, stored: &Compound) -> Display {
     // Item stacks are read against the registries of the running version.
-    plank_mojang::testing::install_registries();
+    plank_mojang::testing::install_registries().unwrap();
     let mut display = Display::of_type(name).unwrap();
     display.read(stored);
     display.resolve_text(|tag| tag.as_str().map(TextComponent::text));
@@ -384,7 +384,7 @@ fn a_value_back_at_its_default_is_sent_and_an_unchanged_one_is_not() {
 
 #[test]
 fn an_emptied_stack_and_text_are_sent() {
-    plank_mojang::testing::install_registries();
+    plank_mojang::testing::install_registries().unwrap();
     let mut base = base_of("minecraft:item_display");
     let stone = ItemId::from_name("minecraft:stone").unwrap();
     let mut display = Display::new(Content::Item {
