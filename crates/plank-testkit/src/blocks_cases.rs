@@ -15,9 +15,9 @@
 //!
 //! * entity ids become names: players by the names given, every other entity `e1`, `e2`, ...
 //!   in order of first appearance in the step;
-//! * sound seeds are dropped and pitches kept to tenths (many sounds draw their pitch from the
-//!   level random); entity positions are floored to the block (drop offsets and velocities
-//!   are random);
+//! * sound seeds are dropped; a pitch drawn at random ([`random_pitch`]) is kept to tenths,
+//!   every other one is exact; entity positions are floored to the block (drop offsets and
+//!   velocities are random); spawn rotations show as [`spawn_rotation`];
 //! * hash orders are sets: the changes of a `section_blocks_update` are sorted, block entity
 //!   NBT is written with sorted keys, and in a run of consecutive block updates the chunks
 //!   come in a fixed order (Paper broadcasts chunk by chunk in hash order; the order inside a
@@ -54,6 +54,7 @@ use plank_types::BlockPos;
 
 use crate::client::{ADD_ENTITY_MOTION, Captured, JoinTrace, SystemMessage};
 use crate::compare::ChunkView;
+use crate::comparison_rules::{random_pitch, spawn_rotation};
 use crate::stacks;
 
 /// What one player received during one step, normalised (see the module documentation).
@@ -543,15 +544,18 @@ fn entity_line(packet: &Captured, labels: &mut Labels<'_>) -> Option<String> {
             Err(e) => e,
         },
         cb::ADD_ENTITY => match decoded::<AddEntity>(body) {
-            Ok(a) => format!(
-                "add_entity {} {} at ({}, {}, {}) data {}",
-                labels.label(a.entity_id.0),
-                entry("minecraft:entity_type", a.entity_type.0),
-                floor(a.x),
-                floor(a.y),
-                floor(a.z),
-                a.data.0
-            ),
+            Ok(a) => {
+                let kind = entry("minecraft:entity_type", a.entity_type.0);
+                format!(
+                    "add_entity {} {kind} at ({}, {}, {}) data {}{}",
+                    labels.label(a.entity_id.0),
+                    floor(a.x),
+                    floor(a.y),
+                    floor(a.z),
+                    a.data.0,
+                    spawn_rotation(&kind, &a)
+                )
+            }
             Err(e) => e,
         },
         cb::SET_ENTITY_DATA => match decoded::<SetEntityData>(body) {
@@ -630,7 +634,7 @@ fn section_line(body: &[u8]) -> String {
     }
 }
 
-/// A `sound` without its seed, the pitch in tenths (rounded down).
+/// A `sound` without its seed; a random pitch ([`random_pitch`]) in tenths, rounded down.
 fn sound_line(body: &[u8]) -> String {
     match decoded::<Sound>(body) {
         Ok(s) => {
@@ -638,15 +642,19 @@ fn sound_line(body: &[u8]) -> String {
                 SoundEventRef::Registry(id) => entry("minecraft:sound_event", *id),
                 SoundEventRef::Direct { location, .. } => location.to_string(),
             };
+            let pitch = if random_pitch(&sound, s.pitch) {
+                format!("{:.1}", (f64::from(s.pitch) * 10.0 + 1e-3).floor() / 10.0)
+            } else {
+                // The shortest form that gives the exact value back (`1.0`, `0.8`).
+                format!("{:?}", s.pitch)
+            };
             format!(
-                "sound {sound} source {} at ({}, {}, {}) volume {} pitch {:.1}",
+                "sound {sound} source {} at ({}, {}, {}) volume {} pitch {pitch}",
                 s.source.0,
                 f64::from(s.x) / 8.0,
                 f64::from(s.y) / 8.0,
                 f64::from(s.z) / 8.0,
-                s.volume,
-                // Many sounds pick their pitch from the level random: tenths, rounded down.
-                (f64::from(s.pitch) * 10.0 + 1e-3).floor() / 10.0
+                s.volume
             )
         }
         Err(e) => e,
@@ -1213,6 +1221,29 @@ mod tests {
         let mut text = plank_nbt::Compound::new();
         text.insert("text", Tag::String("Hello".to_owned()));
         assert_eq!(canon(&Tag::Compound(text)), r#""Hello""#);
+    }
+
+    #[test]
+    fn a_fixed_sound_pitch_is_exact() {
+        let line = |name: &str, pitch: f32| {
+            let sound = plank_protocol::packets::play::Sound {
+                sound: SoundEventRef::Direct {
+                    location: name.parse().unwrap(),
+                    fixed_range: None,
+                },
+                source: VarInt(4),
+                x: 0,
+                y: 0,
+                z: 0,
+                volume: 1.0,
+                pitch,
+                seed: 1,
+            };
+            step_view(&[captured(cb::SOUND, &sound)], 0, &BTreeMap::new()).blocks[0].clone()
+        };
+        assert!(line("minecraft:block.lever.click", 0.55).ends_with("pitch 0.55"));
+        assert!(line("minecraft:block.lever.click", 1.0).ends_with("pitch 1.0"));
+        assert!(line("minecraft:block.piston.extend", 0.62).ends_with("pitch 0.6"));
     }
 
     #[test]

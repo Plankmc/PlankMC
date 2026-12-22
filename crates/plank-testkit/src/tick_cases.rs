@@ -28,7 +28,7 @@
 //! * [`render`] turns the packets of a step into lines, in arrival order: block changes
 //!   (`block_update`, `section_blocks_update` with its changes sorted, runs of consecutive
 //!   updates sorted by chunk because Paper broadcasts chunk by chunk in hash order), block
-//!   entity data, level events, sounds (without their seed; the pitch can be hidden for sounds
+//!   entity data, level events, sounds (without their seed; a pitch drawn at random can be hidden for sounds
 //!   that draw it from the level random), block events and debug events (`neighbor_update`).
 //!   Everything else (chunks, keep-alives, time, entities, chat, acknowledgements, light) is
 //!   left out.
@@ -141,6 +141,7 @@ use plank_types::{BlockPos, ChunkPos};
 
 use crate::blocks_cases::{canon, pos_text, state_name};
 use crate::client::{ADD_ENTITY_MOTION, Captured, JoinTrace, Session, operators_json};
+use crate::comparison_rules::{HeldData, data_entries, data_line, random_pitch, spawn_rotation};
 use crate::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch, with_dimensions,
@@ -722,8 +723,9 @@ impl TickServer {
 /// What [`render`] shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderOptions {
-    /// Show sound pitches (three decimals). Off for suites whose sounds draw their pitch from
-    /// the level random (pistons, doors, dispensers), which differs between servers.
+    /// Show every sound pitch (three decimals). Off for suites with sounds whose pitch is
+    /// drawn at random: those sounds ([`random_pitch`]) then show `-`, every other one its
+    /// pitch.
     pub pitch: bool,
     /// Show `debug/event`s (one `neighbor_update` line per reported position).
     pub debug_events: bool,
@@ -880,7 +882,7 @@ pub fn render_full(
         }
         let text = if is_rendered(packet.id, options) {
             Some(line(packet, options))
-        } else if let Some(text) = entity_line(packet, entities, labels) {
+        } else if let Some(text) = entity_line(packet, options, entities, labels) {
             Some(text)
         } else {
             extra_line(packet, extras, &mut items)
@@ -1401,6 +1403,7 @@ fn sync_text(m: &EntityPositionSync, labels: &EntityLabels) -> String {
 /// An entity packet as a line (`None`: not an entity packet, or `entities` is off).
 fn entity_line(
     packet: &Captured,
+    options: RenderOptions,
     entities: EntityRender,
     labels: &mut EntityLabels,
 ) -> Option<String> {
@@ -1424,11 +1427,12 @@ fn entity_line(
             } else {
                 String::new()
             };
+            let kind = entry("minecraft:entity_type", add.entity_type.0);
             format!(
-                "add_entity {label} {} at {} data {}{owner}{motion}",
-                entry("minecraft:entity_type", add.entity_type.0),
+                "add_entity {label} {kind} at {} data {}{owner}{motion}{}",
                 exact3(add.x, add.y, add.z),
-                add.data.0
+                add.data.0,
+                spawn_rotation(&kind, &add)
             )
         }),
         cb::SET_ENTITY_DATA => Ok(match decode_exact::<SetEntityData>(body) {
@@ -1502,14 +1506,18 @@ fn entity_line(
         _ if entities.projectiles && is_projectile_signal(packet.id) => {
             return projectile_line(packet, labels);
         }
-        _ => return other_entity_line(packet, labels),
+        _ => return other_entity_line(packet, options, labels),
     };
     Some(text.unwrap_or_else(|e| format!("{} {e}", packet.name())))
 }
 
 /// The entity packets [`entity_line`] leaves to this function: teleports, pickups, removals,
 /// explosions, transient blocks, entity events and sounds, experience.
-fn other_entity_line(packet: &Captured, labels: &EntityLabels) -> Option<String> {
+fn other_entity_line(
+    packet: &Captured,
+    options: RenderOptions,
+    labels: &EntityLabels,
+) -> Option<String> {
     let body = packet.body.as_slice();
     let text = match packet.id {
         cb::TELEPORT_ENTITY => decoded::<TeleportEntity>(body).map(|t| {
@@ -1548,9 +1556,10 @@ fn other_entity_line(packet: &Captured, labels: &EntityLabels) -> Option<String>
         cb::ENTITY_EVENT => decoded::<EntityEvent>(body)
             .map(|e| format!("entity_event {} {}", labels.label(e.entity_id), e.event)),
         cb::SOUND_ENTITY => decoded::<SoundEntity>(body).map(|s| {
+            let sound = sound_name(&s.sound);
+            let pitch = pitch_text(&sound, s.pitch, options);
             format!(
-                "sound_entity {} {} at {} volume {}",
-                sound_name(&s.sound),
+                "sound_entity {sound} {} at {} volume {} pitch {pitch}",
                 source_name(s.source.0),
                 labels.label(s.entity_id.0),
                 s.volume
@@ -1708,11 +1717,7 @@ fn line(packet: &Captured, options: RenderOptions) -> String {
                 SoundEventRef::Registry(id) => entry("minecraft:sound_event", *id),
                 SoundEventRef::Direct { location, .. } => location.to_string(),
             };
-            let pitch = if options.pitch {
-                format!("{:.3}", s.pitch)
-            } else {
-                "-".to_owned()
-            };
+            let pitch = pitch_text(&sound, s.pitch, options);
             format!(
                 "sound {sound} {} at ({}, {}, {}) volume {} pitch {pitch}",
                 source_name(s.source.0),
@@ -1749,6 +1754,15 @@ fn line(packet: &Captured, options: RenderOptions) -> String {
         _ => Ok(packet.name().trim_start_matches("minecraft:").to_owned()),
     };
     result.unwrap_or_else(|e| format!("{} {e}", packet.name()))
+}
+
+/// A sound's pitch as a line shows it (see [`RenderOptions::pitch`]).
+fn pitch_text(sound: &str, pitch: f32, options: RenderOptions) -> String {
+    if options.pitch || !random_pitch(sound, pitch) {
+        format!("{pitch:.3}")
+    } else {
+        "-".to_owned()
+    }
 }
 
 /// A boss bar operation as text, without its (random per server) bar UUID.
@@ -3024,17 +3038,24 @@ impl<'a> TickScript<'a> {
     /// example [`debug_trace::without_updates`](crate::debug_trace::without_updates), so a
     /// suite compares the `neighbor_updates` traces apart from the packets).
     pub fn report_with(&self, keep: impl Fn(&[String]) -> Vec<String>) -> Report {
+        self.report_by_player(|_, lines| keep(lines))
+    }
+
+    /// [`TickScript::report_with`] where `keep` also gets the player's name, for a filter
+    /// that follows each client from record to record ([`EventFilter`]): it sees each
+    /// player's lines in the order they arrived.
+    pub fn report_by_player(&self, mut keep: impl FnMut(&str, &[String]) -> Vec<String>) -> Report {
         let mut report = Report::default();
         for record in self.records.iter().filter(|r| r.label != SAVE_LABEL) {
             for player in &record.players {
-                let early = keep(&player.early);
+                let early = keep(&player.name, &player.early);
                 if !early.is_empty() {
                     report.put(
                         format!("{} (before ticking_step) @{}", record.label, player.name),
                         early.join(" | "),
                     );
                 }
-                let lines = keep(&player.lines);
+                let lines = keep(&player.name, &player.lines);
                 let value = if lines.is_empty() {
                     "-".to_owned()
                 } else {
@@ -3339,39 +3360,139 @@ impl TickScript<'_> {
     }
 }
 
-/// The event lines of a rendered record (M10 design D8, amended after S1): the entity movement
-/// a tracker sends on its own slot is left out (`motion`, `move`, `rot` and `sync` lines, and
-/// `entity_data` outside a spawn bundle: an item's stack resent with its first update, a moving
-/// TNT's fuse), so what remains (spawn bundles, removals, pickups, explosions, transient blocks,
-/// teleports, entity events, sounds, block lines) is comparable step by step.
-pub fn event_lines(lines: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_bundle = false;
-    for line in lines {
-        if line == "bundle" {
-            in_bundle = !in_bundle;
-            out.push(line.clone());
-            continue;
-        }
-        let tracker = ["motion ", "move ", "rot ", "sync "]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
-            || (!in_bundle && line.starts_with("entity_data "));
-        if !tracker {
-            out.push(line.clone());
-        }
-    }
-    out
+/// The event lines of a rendered record (M10 design D8, amended after S1), with what one client
+/// holds of the entities' synched data followed from record to record: give it every record of
+/// one player, in order.
+///
+/// Left out is what a tracker sends on its own slot (Paper's runs on the wall clock in frozen
+/// ticks, so the step such a line lands in differs between runs):
+///
+/// * the movement lines (`motion`, `move`, `rot` and `sync`);
+/// * outside a spawn bundle, a synched value the client holds already (an item's stack, or
+///   any value set before the pairing, resent with the entity's first update), which changes
+///   nothing for the client;
+/// * outside a spawn bundle, the fuse of primed TNT (a new value every tick).
+///
+/// Every other synched value stays, a reset to the default included.
+#[derive(Debug, Clone, Default)]
+pub struct EventFilter {
+    held: HeldData,
+    /// The labels of primed TNT.
+    tnt: BTreeSet<String>,
 }
 
-/// Whether a rendered line is a tracker update of an entity: movement (`motion`, `move`,
-/// `rot`, `sync`), synched data or a hurting projectile's `projectile_power` (Paper bundles the
-/// power with the motion of every tracker pass).
-fn is_tracker_line(line: &str) -> bool {
-    is_movement_line(line)
-        || ["entity_data ", "projectile_power "]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
+impl EventFilter {
+    /// The event lines of the next record: spawn bundles, removals, pickups, explosions,
+    /// transient blocks, teleports, entity events, sounds, block lines and the synched values
+    /// that change.
+    pub fn event_lines(&mut self, lines: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut in_bundle = false;
+        for line in lines {
+            if line == "bundle" {
+                in_bundle = !in_bundle;
+                out.push(line.clone());
+                continue;
+            }
+            if is_movement_line(line) {
+                continue;
+            }
+            if let Some(line) = self.follow(line, in_bundle) {
+                out.push(line);
+            }
+        }
+        out
+    }
+
+    /// The event lines of the next record rendered with [`EntityRender::projectiles`] (M10b
+    /// design §4, the projectile suite): like [`EventFilter::event_lines`], with the tracker's
+    /// own bundles taken apart. A bundle holding an `add_entity` is a spawn and stays whole
+    /// except for its movement lines (its synched data and `projectile_power` are part of the
+    /// pairing); any other bundle is a tracker pass (a hurting projectile's motion bundled with
+    /// its power), so its delimiters, movement and `projectile_power` lines go. Outside
+    /// bundles, `projectile_power` is left out too.
+    pub fn projectile_event_lines(&mut self, lines: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut group: Option<Vec<&String>> = None;
+        for line in lines {
+            if line == "bundle" {
+                match group.take() {
+                    Some(open) => self.flush(&open, &mut out),
+                    None => group = Some(Vec::new()),
+                }
+                continue;
+            }
+            match &mut group {
+                Some(open) => open.push(line),
+                None => self.tracked(line, &mut out),
+            }
+        }
+        if let Some(open) = group {
+            self.flush(&open, &mut out);
+        }
+        out
+    }
+
+    /// A tracker bundle or a spawn bundle of [`EventFilter::projectile_event_lines`].
+    fn flush(&mut self, group: &[&String], out: &mut Vec<String>) {
+        if group.iter().any(|l| l.starts_with("add_entity ")) {
+            out.push("bundle".to_owned());
+            for line in group.iter().filter(|l| !is_movement_line(l)) {
+                out.extend(self.follow(line, true));
+            }
+            out.push("bundle".to_owned());
+        } else {
+            for line in group {
+                self.tracked(line, out);
+            }
+        }
+    }
+
+    /// A line outside a spawn bundle of [`EventFilter::projectile_event_lines`].
+    fn tracked(&mut self, line: &str, out: &mut Vec<String>) {
+        if !is_movement_line(line) && !line.starts_with("projectile_power ") {
+            out.extend(self.follow(line, false));
+        }
+    }
+
+    /// `line` as an event line (`None` when nothing of it is one), following the spawns and
+    /// the synched values.
+    fn follow(&mut self, line: &str, paired: bool) -> Option<String> {
+        if let Some(rest) = line.strip_prefix("add_entity ") {
+            let mut words = rest.split(' ');
+            if let (Some(label), Some(kind)) = (words.next(), words.next()) {
+                self.held.spawned(label);
+                if kind == "tnt" {
+                    self.tnt.insert(label.to_owned());
+                } else {
+                    self.tnt.remove(label);
+                }
+            }
+        }
+        let Some((label, entries)) = data_entries(line) else {
+            return Some(line.to_owned());
+        };
+        let mut kept = Vec::new();
+        for &(index, value) in &entries {
+            let fuse = index == "8" && self.tnt.contains(label) && value.parse::<i32>().is_ok();
+            if paired || !(fuse || self.held.holds(label, index, value)) {
+                kept.push((index, value));
+            }
+            self.held.set(label, index, value);
+        }
+        if kept.len() == entries.len() {
+            Some(line.to_owned())
+        } else if kept.is_empty() {
+            None
+        } else {
+            Some(data_line(label, &kept))
+        }
+    }
+}
+
+/// [`EventFilter::event_lines`] of one record on its own.
+pub fn event_lines(lines: &[String]) -> Vec<String> {
+    EventFilter::default().event_lines(lines)
 }
 
 /// Whether a rendered line is entity movement (`motion`, `move`, `rot`, `sync`).
@@ -3381,43 +3502,9 @@ fn is_movement_line(line: &str) -> bool {
         .any(|prefix| line.starts_with(prefix))
 }
 
-/// The event lines of a record rendered with [`EntityRender::projectiles`] (M10b design §4,
-/// the projectile suite): like [`event_lines`], with the tracker's own bundles taken apart. A
-/// bundle holding an `add_entity` is a spawn and stays whole except for its movement lines (its
-/// synched data and `projectile_power` are part of the pairing); any other bundle is a tracker
-/// pass (a hurting projectile's motion bundled with its power, sent on the wall clock while the
-/// game is frozen), so its delimiters and tracker lines go and only event lines in it remain.
-/// Outside bundles, tracker lines ([`event_lines`]' plus `projectile_power`) are left out.
+/// [`EventFilter::projectile_event_lines`] of one record on its own.
 pub fn projectile_event_lines(lines: &[String]) -> Vec<String> {
-    fn flush(group: Vec<String>, out: &mut Vec<String>) {
-        if group.iter().any(|l| l.starts_with("add_entity ")) {
-            out.push("bundle".to_owned());
-            out.extend(group.into_iter().filter(|l| !is_movement_line(l)));
-            out.push("bundle".to_owned());
-        } else {
-            out.extend(group.into_iter().filter(|l| !is_tracker_line(l)));
-        }
-    }
-    let mut out = Vec::new();
-    let mut group: Option<Vec<String>> = None;
-    for line in lines {
-        if line == "bundle" {
-            match group.take() {
-                Some(open) => flush(open, &mut out),
-                None => group = Some(Vec::new()),
-            }
-            continue;
-        }
-        match &mut group {
-            Some(open) => open.push(line.clone()),
-            None if is_tracker_line(line) => {}
-            None => out.push(line.clone()),
-        }
-    }
-    if let Some(open) = group {
-        flush(open, &mut out);
-    }
-    out
+    EventFilter::default().projectile_event_lines(lines)
 }
 
 /// An offline player's UUID as the SNBT int array an entity's `Owner` key holds
@@ -3615,7 +3702,58 @@ mod tests {
             },
         );
         assert_eq!(hidden.len(), 6);
-        assert!(hidden[4].ends_with("pitch -"));
+        // Sound 7 has a fixed pitch: it stays. A drawn one shows `-`.
+        assert!(hidden[4].ends_with("pitch 0.500"), "{}", hidden[4]);
+        let options = RenderOptions {
+            pitch: false,
+            debug_events: false,
+        };
+        assert_eq!(pitch_text("block.piston.extend", 0.7, options), "-");
+        assert_eq!(pitch_text("block.lever.click", 0.6, options), "0.600");
+        assert_eq!(
+            pitch_text("block.piston.extend", 0.5, RenderOptions::default()),
+            "0.500"
+        );
+    }
+
+    #[test]
+    fn event_lines_keep_resets_and_drop_resends() {
+        let record =
+            |lines: &[&str]| -> Vec<String> { lines.iter().map(|l| (*l).to_owned()).collect() };
+        let mut filter = EventFilter::default();
+        let spawn = record(&[
+            "bundle",
+            "add_entity E1 armadillo at (0.5, -60, 0.5) data 0",
+            "entity_data E1 [18=scared]",
+            "bundle",
+            "add_entity E2 item at (1.5, -60, 0.5) data 0",
+            "entity_data E2 [8=1 dirt]",
+            "add_entity E3 tnt at (2.5, -60, 0.5) data 0",
+        ]);
+        assert_eq!(filter.event_lines(&spawn), spawn);
+        // The resent stack and the fuse go, also records later; the reset stays.
+        let later = record(&[
+            "entity_data E1 [18=idle]",
+            "entity_data E2 [8=1 dirt]",
+            "entity_data E3 [8=60]",
+            "entity_data E2 [8=2 dirt]",
+            "entity_data E1 [9=20f, 18=idle]",
+        ]);
+        assert_eq!(
+            filter.event_lines(&later),
+            [
+                "entity_data E1 [18=idle]",
+                "entity_data E2 [8=2 dirt]",
+                "entity_data E1 [9=20f]",
+            ]
+        );
+        // A carried block that goes away is a change.
+        let carried = record(&[
+            "add_entity E4 enderman at (0.5, -60, 0.5) data 0",
+            "entity_data E4 [16=grass_block]",
+            "entity_data E4 [16=-]",
+        ]);
+        assert_eq!(filter.event_lines(&carried), carried);
     }
 
     #[test]
@@ -4235,6 +4373,7 @@ mod tests {
         let lines: Vec<String> = [
             "bundle",
             "add_entity E1 small_fireball at (0.5, -60, 0.5) data 0",
+            "entity_data E1 [8=1 fire_charge]",
             "motion E1 (0.1000, 0.0000, 0.0000)",
             "projectile_power E1 0.1",
             "bundle",
@@ -4244,6 +4383,7 @@ mod tests {
             "bundle",
             "projectile_power E1 0.1",
             "entity_data E1 [8=1 fire_charge]",
+            "entity_data E1 [8=-]",
             "sync E1 at (1, 2, 3) rot 0 0",
             "entity_event E1 3",
             "remove [E1]",
@@ -4255,8 +4395,10 @@ mod tests {
             [
                 "bundle",
                 "add_entity E1 small_fireball at (0.5, -60, 0.5) data 0",
+                "entity_data E1 [8=1 fire_charge]",
                 "projectile_power E1 0.1",
                 "bundle",
+                "entity_data E1 [8=-]",
                 "entity_event E1 3",
                 "remove [E1]",
             ]

@@ -60,6 +60,7 @@ use plank_types::BlockPos;
 use crate::client::{
     ADD_ENTITY_MOTION, Captured, JoinTrace, KnownPacks, SystemMessage, TestClient, teleported,
 };
+use crate::comparison_rules::{spawn_rotation, without_random_pitch};
 use crate::inventory_cases::encoded_text;
 use crate::rcon::Rcon;
 use crate::stacks::{self, MenuView};
@@ -1087,10 +1088,28 @@ impl LivingCrew {
 /// How often a scene build retries a command whose area is not loaded yet (every 250 ms).
 const BUILD_RETRIES: u32 = 40;
 
-/// The synched data a normalised timeline keeps: shared flags (on fire, sneaking), air, pose,
-/// frozen ticks, living flags (using an item), health, the effect particles, ambience and
-/// absorption. Arrows, stingers, skin parts, the main arm and the score are left out.
-pub const KEPT_DATA: &[u8] = &[0, 1, 6, 7, 8, 9, 10, 11, 17];
+/// The synched data indices of a player that its client chooses in its settings: the main arm
+/// and the skin parts.
+const CLIENT_CHOSEN: &[u8] = &[15, 16];
+
+/// Whether a normalised timeline keeps the synched value `index` of an entity: everything but
+/// what a player's client chooses ([`CLIENT_CHOSEN`]).
+fn kept_data(index: u8, player: bool) -> bool {
+    !(player && CLIENT_CHOSEN.contains(&index))
+}
+
+/// Whether the entity `id` is a player: the receiver, or named in `names` with something else
+/// than a spawn label (`E<n>`) or the tick clock's name.
+fn is_player(id: i32, own: i32, names: &BTreeMap<i32, String>) -> bool {
+    let spawn_label = |name: &str| {
+        name.strip_prefix('E')
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+    };
+    id == own
+        || names
+            .get(&id)
+            .is_some_and(|name| name != "clock" && !spawn_label(name))
+}
 
 /// Sounds whose volume is drawn at random (the per-tick consume sounds: 0.5 or 1.0).
 const RANDOM_VOLUME_SOUNDS: &[&str] = &[
@@ -1215,9 +1234,11 @@ impl LivingCrew {
     /// The packets `name` received since `marks`, normalised for a comparison between two
     /// servers (M10 design §4): the noise of [`is_noise`] left out; entities other than the
     /// players named by spawn order (`E1`, `E2`, … for each `add_entity` since `marks`);
-    /// sounds without pitch (and without volume where it is random); `update_attributes`
+    /// sounds without the pitch where it is random (nor the volume where that is);
+    /// `update_attributes`
     /// with its attributes sorted (Paper's order is a per-start hash order, D21); synched
-    /// data reduced to [`KEPT_DATA`] (a packet left with nothing is dropped) with the effect
+    /// data without a player's client settings ([`kept_data`]; a packet left with nothing is
+    /// dropped) with the effect
     /// particles sorted; items and orbs spawned without their random velocity; each run of
     /// consecutive `update_mob_effect`/`remove_mob_effect` lines sorted (Paper ticks a
     /// player's effects in hash-map order, D27); and each run of `remove_entities` sorted (a
@@ -1411,7 +1432,7 @@ pub fn normalized_line(
             let values: Vec<String> = d
                 .items
                 .iter()
-                .filter(|i| KEPT_DATA.contains(&i.index))
+                .filter(|i| kept_data(i.index, is_player(d.entity_id.0, own, names)))
                 .map(|i| {
                     let value = match &i.value {
                         EntityDataValue::Particles(list) => {
@@ -1479,10 +1500,7 @@ pub fn normalized_line(
         }
         cb::SOUND | cb::SOUND_ENTITY => {
             let line = render_line(packet, own, names, damage_types);
-            let line = line
-                .rsplit_once(" pitch ")
-                .map_or(line.as_str(), |(head, _)| head)
-                .to_owned();
+            let line = without_random_pitch(&line).to_owned();
             if RANDOM_VOLUME_SOUNDS.iter().any(|s| line.contains(s)) {
                 return Some(
                     line.rsplit_once(" vol ")
@@ -1499,11 +1517,12 @@ pub fn normalized_line(
             let kind = entry("minecraft:entity_type", a.entity_type.0);
             if kind == "item" || kind == "experience_orb" {
                 return Some(format!(
-                    "add_entity {} {kind} at ({:.2}, {:.2}, {:.2})",
+                    "add_entity {} {kind} at ({:.2}, {:.2}, {:.2}){}",
                     w(a.entity_id.0),
                     a.x,
                     a.y,
-                    a.z
+                    a.z,
+                    spawn_rotation(&kind, &a)
                 ));
             }
             Some(render_line(packet, own, names, damage_types))
@@ -2018,16 +2037,17 @@ fn try_render(
         }
         cb::ADD_ENTITY => {
             let a: AddEntity = decoded(packet)?;
+            let kind = entry("minecraft:entity_type", a.entity_type.0);
             format!(
-                "add_entity {} {} at ({:.3}, {:.3}, {:.3}) vel ({:.3}, {:.3}, {:.3})",
+                "add_entity {} {kind} at ({:.3}, {:.3}, {:.3}) vel ({:.3}, {:.3}, {:.3}){}",
                 w(a.entity_id.0),
-                entry("minecraft:entity_type", a.entity_type.0),
                 a.x,
                 a.y,
                 a.z,
                 a.velocity.0.x,
                 a.velocity.0.y,
-                a.velocity.0.z
+                a.velocity.0.z,
+                spawn_rotation(&kind, &a)
             )
         }
         cb::REMOVE_ENTITIES => {
@@ -2336,6 +2356,24 @@ mod tests {
         assert!(!is_noise(cb::SET_HEALTH));
         assert!(is_living_packet(cb::RESPAWN));
         assert!(!is_living_packet(cb::LEVEL_CHUNK_WITH_LIGHT));
+    }
+
+    #[test]
+    fn only_a_players_client_settings_are_left_out() {
+        let names = BTreeMap::from([
+            (2, "Bravo".to_owned()),
+            (3, "E1".to_owned()),
+            (4, "clock".to_owned()),
+        ]);
+        assert!(is_player(1, 1, &names) && is_player(2, 1, &names));
+        assert!(!is_player(3, 1, &names) && !is_player(4, 1, &names));
+        assert!(!is_player(9, 1, &names));
+        // Arrows, stingers, the sleeping position and the score are kept.
+        for index in [12, 13, 14, 18] {
+            assert!(kept_data(index, true), "{index}");
+        }
+        assert!(!kept_data(15, true) && !kept_data(16, true));
+        assert!(kept_data(15, false) && kept_data(16, false));
     }
 
     #[test]

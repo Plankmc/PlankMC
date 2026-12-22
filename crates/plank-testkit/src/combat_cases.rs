@@ -68,6 +68,7 @@ use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, Vec3};
 
 use crate::client::{ADD_ENTITY_MOTION, Captured, Kicked, LoginOptions, Session, SystemMessage};
+use crate::comparison_rules::{spawn_rotation, without_random_pitch};
 use crate::interaction::Click;
 pub use crate::inventory_cases::Kind;
 use crate::inventory_cases::{Row, clip, encoded_text};
@@ -1517,12 +1518,14 @@ pub fn render_packet_with(packet: &Captured, names: &Names, extra: &[i32]) -> Op
             Kicked::from_body(State::Play, body)
         )),
         cb::ADD_ENTITY => decoded::<AddEntity>(body).map(|a| {
+            let kind = entry("minecraft:entity_type", a.entity_type.0);
             format!(
-                "add_entity {} at ({}, {}, {})",
+                "add_entity {} at ({}, {}, {}){}",
                 n(a.entity_id.0),
                 a.x,
                 a.y,
-                a.z
+                a.z,
+                spawn_rotation(&kind, &a)
             )
         }),
         cb::REMOVE_ENTITIES => decoded::<RemoveEntities>(body).map(|r| {
@@ -1615,15 +1618,12 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// One rendered line made comparable between two servers (the differential suites, M10 design
-/// §4): sound pitches (random) are dropped, entities other than the players lose their id
+/// §4): the sound pitches drawn at random ([`without_random_pitch`]) are dropped, entities other than the players lose their id
 /// (`item#41` → `item`, an unknown `#41` → `#?`), and the attributes of an `update_attributes`
 /// line are sorted (Paper's order inside the packet is a hash order that changes between server
 /// starts, D21). Health, motion and every other number stay exact.
 pub fn comparable(line: &str) -> String {
-    let line = match line.find(" pitch ") {
-        Some(at) if line.starts_with("sound") => &line[..at],
-        _ => line,
-    };
+    let line = without_random_pitch(line);
     let mut out = String::with_capacity(line.len());
     for (index, word) in line.split(' ').enumerate() {
         if index > 0 {
@@ -2112,7 +2112,7 @@ mod tests {
             comparable(
                 "sound entity.player.attack.strong player at (1, -60, 0.5) volume 1 pitch 0.913"
             ),
-            "sound entity.player.attack.strong player at (1, -60, 0.5) volume 1"
+            "sound entity.player.attack.strong player at (1, -60, 0.5) volume 1 pitch 0.913"
         );
         assert_eq!(
             comparable("add_entity item#41 at (0.5, -59, 3.5)"),
