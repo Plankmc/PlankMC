@@ -71,7 +71,7 @@ pub(crate) fn entity_access(
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = exec.source().clone();
     let state = exec.state();
-    let entities = state.command_entities();
+    let entities = state.command_entities_for(&selector, &source);
     selector
         .target(&source, &StateWorld::new(state), &entities)
         .map(Target::Entity)

@@ -298,7 +298,7 @@ impl SelectorPredicate {
 )]
 impl SelectorPredicate {
     /// Whether the non-player entity `entity` passes this filter (M10 D43).
-    pub(crate) fn test_entity(&self, entity: &EntityTargetView) -> bool {
+    pub(crate) fn test_entity(&self, entity: &EntityTargetView, world: &dyn CommandWorld) -> bool {
         match self {
             Self::Alive => entity.alive,
             Self::Name { name, inverted } => (entity.name == *name) != *inverted,
@@ -319,10 +319,10 @@ impl SelectorPredicate {
                 found != *inverted
             }
             Self::Nbt { compound, inverted } => {
-                let matched = entity.nbt.as_ref().is_some_and(|nbt| {
+                let matched = world.entity_nbt(entity).is_some_and(|nbt| {
                     plank_game::interaction::rules::compare_nbt(
                         &plank_nbt::Tag::Compound(compound.clone()),
-                        &plank_nbt::Tag::Compound(nbt.clone()),
+                        &plank_nbt::Tag::Compound(nbt),
                     )
                 });
                 matched != *inverted
@@ -408,6 +408,16 @@ impl EntitySelector {
     /// Whether it is `@s`.
     pub fn is_self_selector(&self) -> bool {
         self.current_entity
+    }
+
+    /// The UUID it names, when it is one.
+    pub(crate) fn single_uuid(&self) -> Option<Uuid> {
+        self.entity_uuid
+    }
+
+    /// Whether it is a player name.
+    pub(crate) fn names_a_player(&self) -> bool {
+        self.player_name.is_some()
     }
 
     /// Whether only the source's level is searched.
@@ -661,8 +671,14 @@ impl EntitySelector {
     reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
 )]
 impl EntitySelector {
-    fn test_entity(&self, entity: &EntityTargetView, origin: Vec3, aabb: Option<&Aabb>) -> bool {
-        self.predicates.iter().all(|p| p.test_entity(entity))
+    fn test_entity(
+        &self,
+        entity: &EntityTargetView,
+        world: &dyn CommandWorld,
+        origin: Vec3,
+        aabb: Option<&Aabb>,
+    ) -> bool {
+        self.predicates.iter().all(|p| p.test_entity(entity, world))
             && aabb.is_none_or(|aabb| aabb.intersects(&entity_box(entity)))
             && self
                 .range
@@ -734,7 +750,7 @@ impl EntitySelector {
                 return Ok(entities
                     .iter()
                     .find(|entity| entity.id == id)
-                    .filter(|entity| self.test_entity(entity, origin, aabb.as_ref()))
+                    .filter(|entity| self.test_entity(entity, world, origin, aabb.as_ref()))
                     .cloned()
                     .map(SelectorTarget::Entity)
                     .into_iter()
@@ -790,7 +806,7 @@ impl EntitySelector {
                     }
                     Found::Entity(entity) => {
                         if wants(entity.type_id.as_str())
-                            && self.test_entity(entity, origin, aabb.as_ref())
+                            && self.test_entity(entity, world, origin, aabb.as_ref())
                         {
                             result.push(SelectorTarget::Entity(entity.clone()));
                         }

@@ -137,6 +137,13 @@ impl CommandWorld for StateWorld<'_> {
         self.state.selector_entities()
     }
 
+    fn entity_nbt(
+        &self,
+        entity: &crate::game::entities::EntityTargetView,
+    ) -> Option<plank_nbt::Compound> {
+        self.state.entity_saved_nbt(entity.id)
+    }
+
     fn tracked_holders(&self) -> Vec<String> {
         self.state.scoreboard.board.tracked_holders()
     }

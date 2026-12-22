@@ -150,6 +150,18 @@ impl ServerState {
         })
     }
 
+    /// The entity store of every loaded level, the one worked on first.
+    pub(crate) fn entity_stores(
+        &self,
+    ) -> impl Iterator<Item = (LevelId, &plank_game::entity::store::EntityStore)> {
+        std::iter::once((self.world.level, &self.block_changes.context.entities)).chain(
+            self.levels
+                .parked
+                .iter()
+                .map(|(level, parked)| (*level, &parked.changes.context.entities)),
+        )
+    }
+
     /// Whether `level` is loaded.
     pub(crate) fn has_level(&self, level: LevelId) -> bool {
         self.world.level == level || self.levels.parked.contains_key(&level)

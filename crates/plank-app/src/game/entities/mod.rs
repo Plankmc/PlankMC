@@ -107,7 +107,7 @@ pub(crate) use summon::{SummonError, spawn_egg_type};
 
 use super::ServerState;
 use super::advancements::TriggerEvent;
-use super::commands::arguments::{ParsedComponent, PlayerView};
+use super::commands::arguments::{EntitySelector, ParsedComponent, PlayerView};
 use super::commands::world_impl::StateWorld;
 use super::commands::{Anchor, CommandSource, PermissionSet, Sender, render_english};
 use super::player::Player;
@@ -149,7 +149,8 @@ pub(crate) struct EntityTargetView {
     /// The entity's scores by objective (only the objectives holding one), for `scores=`.
     /// The holder name is the entity's UUID string.
     pub scores: std::collections::BTreeMap<String, i32>,
-    /// The entity's saved NBT without the id, for `nbt=`.
+    /// Saved NBT given with the view (test worlds); a live world encodes it only when a
+    /// reader asks `CommandWorld::entity_nbt`.
     pub nbt: Option<plank_nbt::Compound>,
     /// Eye height above the feet (`getEyeHeight`: pose, baby and scale aware).
     pub eye_height: f64,
@@ -2393,68 +2394,104 @@ impl ServerState {
             .context
             .entities
             .iter()
-            .filter_map(|entity| {
-                let info = type_info(entity.base.type_id)?;
-                let type_id = Identifier::parse(info.name).ok()?;
-                let name = plain_name(entity, info.name);
-                let inner = name_component(entity, info.name);
-                let shown = display_name(inner.clone(), &type_id, entity.base.uuid);
-                let holder = Uuid::from_u128(entity.base.uuid).to_string();
-                let team =
-                    crate::game::scoreboard::team_for_holder(&self.scoreboard.board, &holder);
-                let shown = match &team {
-                    Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, team),
-                    None => shown,
-                };
-                // An interaction's box is its own, not its type's.
-                let (width, height) = match entity.kind {
-                    EntityKind::Interaction(_) => (entity.base.width, entity.base.height),
-                    _ => (info.width, info.height),
-                };
-                let mut nbt = plank_game::entity::nbt::encode(entity);
-                if let Some(data) = &mut nbt {
-                    data.remove("id");
-                }
-                Some(EntityTargetView {
-                    id: entity.base.id,
-                    uuid: Uuid::from_u128(entity.base.uuid),
-                    display_name: shown,
-                    type_id,
-                    name,
-                    pos: entity.base.pos,
-                    rot: (entity.base.pitch, entity.base.yaw),
-                    width: f64::from(width),
-                    height: f64::from(height),
-                    level,
-                    tags: entity.base.tags.clone(),
-                    alive: entity.base.is_alive(),
-                    team_name: team.map_or_else(String::new, |team| team.name.clone()),
-                    scores: self.scoreboard.board.scores_of(&holder),
-                    nbt,
-                    // `getEyeHeight`: the pose/baby/scale-aware eye height, not the
-                    // type's base eye height.
-                    eye_height: f64::from(plank_game::entity::mob::eye_height_of(entity)),
-                })
-            })
+            .filter_map(|entity| self.view_of(entity, level))
             .collect();
         out.sort_by_key(|view| view.id);
         out
     }
 
+    /// The selector view of the record `entity` of `level`.
+    fn view_of(&self, entity: &Entity, level: LevelId) -> Option<EntityTargetView> {
+        let info = type_info(entity.base.type_id)?;
+        let type_id = Identifier::parse(info.name).ok()?;
+        let name = plain_name(entity, info.name);
+        let inner = name_component(entity, info.name);
+        let shown = display_name(inner.clone(), &type_id, entity.base.uuid);
+        let holder = Uuid::from_u128(entity.base.uuid).to_string();
+        let team = crate::game::scoreboard::team_for_holder(&self.scoreboard.board, &holder);
+        let shown = match &team {
+            Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, team),
+            None => shown,
+        };
+        // An interaction's box is its own, not its type's.
+        let (width, height) = match entity.kind {
+            EntityKind::Interaction(_) => (entity.base.width, entity.base.height),
+            _ => (info.width, info.height),
+        };
+        Some(EntityTargetView {
+            id: entity.base.id,
+            uuid: Uuid::from_u128(entity.base.uuid),
+            display_name: shown,
+            type_id,
+            name,
+            pos: entity.base.pos,
+            rot: (entity.base.pitch, entity.base.yaw),
+            width: f64::from(width),
+            height: f64::from(height),
+            level,
+            tags: entity.base.tags.clone(),
+            alive: entity.base.is_alive(),
+            team_name: team.map_or_else(String::new, |team| team.name.clone()),
+            scores: self.scoreboard.board.scores_of(&holder),
+            nbt: None,
+            // `getEyeHeight`: the pose/baby/scale-aware eye height, not the type's base
+            // eye height.
+            eye_height: f64::from(plank_game::entity::mob::eye_height_of(entity)),
+        })
+    }
+
+    /// The view of the stored entity `id`, of whichever level has it.
+    pub(crate) fn entity_view(&self, id: i32) -> Option<EntityTargetView> {
+        self.entity_stores()
+            .find_map(|(level, store)| self.view_of(store.get(id)?, level))
+    }
+
+    /// The view of the stored entity with `uuid`, of whichever level has it.
+    fn entity_view_by_uuid(&self, uuid: Uuid) -> Option<EntityTargetView> {
+        self.entity_stores().find_map(|(level, store)| {
+            let id = store.id_of_uuid(uuid.as_u128())?;
+            self.view_of(store.get(id)?, level)
+        })
+    }
+
+    /// The saved NBT without the id of the stored entity `id` (`nbt=` and `nbt` components).
+    pub(crate) fn entity_saved_nbt(&self, id: i32) -> Option<plank_nbt::Compound> {
+        let mut data = plank_game::entity::nbt::encode(self.stored_in_any_level(id)?)?;
+        data.remove("id");
+        Some(data)
+    }
+
+    /// The entities `selector` can pick from for `source`: only the executing or the named
+    /// one for `@s`, a UUID or a player name, so resolving those views no other entity.
+    pub(crate) fn command_entities_for(
+        &mut self,
+        selector: &EntitySelector,
+        source: &CommandSource,
+    ) -> Vec<EntityTargetView> {
+        if selector.is_self_selector() {
+            return source
+                .store_entity
+                .and_then(|id| self.entity_view(id))
+                .into_iter()
+                .collect();
+        }
+        if let Some(uuid) = selector.single_uuid() {
+            return self.entity_view_by_uuid(uuid).into_iter().collect();
+        }
+        if selector.names_a_player() {
+            return Vec::new();
+        }
+        self.command_entities()
+    }
+
     /// `Entity.getDisplayName` of the non-player entity `id`, if it exists.
     pub(crate) fn entity_display_name(&self, id: i32) -> Option<TextComponent> {
-        self.selector_entities()
-            .into_iter()
-            .find(|view| view.id == id)
-            .map(|view| view.display_name)
+        self.entity_view(id).map(|view| view.display_name)
     }
 
     /// The non-player entity `id` as a selector target, if it exists.
     pub(crate) fn selector_target_by_id(&self, id: i32) -> Option<SelectorTarget> {
-        self.selector_entities()
-            .into_iter()
-            .find(|view| view.id == id)
-            .map(SelectorTarget::Entity)
+        self.entity_view(id).map(SelectorTarget::Entity)
     }
 
     /// Whether any entity (record or player) has the UUID `uuid`.

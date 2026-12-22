@@ -1876,3 +1876,32 @@ fn on_attacker_and_target_name_the_players_of_an_interaction() {
     assert_eq!(score(&levels, "Bravo"), None);
     assert_eq!(score(&levels, "Alex"), Some(11));
 }
+
+/// Selectors serialise no entity until something reads its NBT: an `nbt=` filter and an
+/// `nbt` text component still see the saved data.
+#[test]
+fn selector_views_encode_nbt_only_when_it_is_read() {
+    use crate::game::commands::builtin::setblock::test_support::server;
+
+    let mut server = server();
+    server.run("summon minecraft:marker 0 -60 0 {data:{a:1}}");
+    server.chats();
+    assert!(
+        server
+            .state
+            .command_entities()
+            .iter()
+            .all(|view| view.nbt.is_none())
+    );
+    server.run("execute if entity @e[type=marker,nbt={data:{a:1}}]");
+    assert_eq!(server.only_key(), "commands.execute.conditional.pass_count");
+    server.run("execute if entity @e[type=marker,nbt={data:{a:2}}]");
+    assert_eq!(server.only_key(), "commands.execute.conditional.fail");
+    server.run("execute as @e[type=marker] if entity @s[nbt={data:{a:1}}]");
+    assert_eq!(server.only_key(), "commands.execute.conditional.pass_count");
+    server.run("tellraw @a {nbt:\"data.a\",entity:\"@e[type=marker,limit=1]\"}");
+    let chats = server.chats();
+    assert_eq!(chats.len(), 1);
+    let shown = format!("{:?}", chats[0]);
+    assert!(shown.contains("\"1\""), "{shown}");
+}

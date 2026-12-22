@@ -85,7 +85,7 @@ fn optional_entities(
     let selector = context.argument::<EntitySelector>(argument)?.clone();
     let source = context.source().clone();
     let state = exec.state();
-    let entities = state.command_entities();
+    let entities = state.command_entities_for(&selector, &source);
     selector.find_targets(&source, &StateWorld::new(state), &entities)
 }
 
@@ -204,7 +204,7 @@ fn first_entity(
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = context.source().clone();
     let state = exec.state();
-    let entities = state.command_entities();
+    let entities = state.command_entities_for(&selector, &source);
     let found = selector.find_targets(&source, &StateWorld::new(state), &entities)?;
     Ok(found.into_iter().next())
 }

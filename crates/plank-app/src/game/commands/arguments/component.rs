@@ -416,7 +416,7 @@ fn resolve_nbt(
             .iter()
             .filter_map(|target| match target {
                 SelectorTarget::Player(player) => player.nbt.clone(),
-                SelectorTarget::Entity(entity) => entity.nbt.clone(),
+                SelectorTarget::Entity(entity) => world.entity_nbt(entity),
             })
             .collect(),
         NbtSource::Block(_, coordinates) => world
