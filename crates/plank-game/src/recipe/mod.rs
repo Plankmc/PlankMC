@@ -138,8 +138,8 @@ fn not_installed(version: plank_data::GameVersion) -> String {
 /// The lock that serializes the first decode of `version`: threads that arrive
 /// while the first one is decoding wait here, so none of them can find the
 /// hand-over slot already emptied by a decode it cannot see yet. Taken only on
-/// the way into [`build_manager`]; once the manager stands, [`try_manager_of`]'s
-/// lock-free read serves every lookup.
+/// the way into [`build_manager`] and by the start-up validation; once the manager
+/// stands, [`try_manager_of`]'s lock-free read serves every lookup.
 fn build_lock(version: plank_data::GameVersion) -> &'static Mutex<()> {
     static LOCKS: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
     match version {
@@ -181,6 +181,12 @@ fn build_manager(
 /// recipes. What the first [`manager_of`] later reads is exactly this block.
 /// Returns the naming error of the first entry that does not unpack or decode.
 pub fn validate_recipes(version: plank_data::GameVersion) -> Result<(), String> {
+    // Under the build lock, so a first decode running for another server of this
+    // process is waited for: between taking the block and publishing the manager
+    // neither of the two could be found here.
+    let _guard = build_lock(version)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if manager_slot(version).get().is_some() {
         return Ok(());
     }

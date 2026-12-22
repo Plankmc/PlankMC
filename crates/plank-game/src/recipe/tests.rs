@@ -4,6 +4,7 @@ use plank_items::components::scalar::DyeColor;
 use plank_items::ops::JsonOps;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
+use sha2::{Digest, Sha256};
 
 use super::book::{RecipeBook, TypeSettings};
 use super::ingredient::Ingredient;
@@ -244,6 +245,76 @@ fn start_validation_names_the_recipe_that_does_not_decode() {
     ));
     let error = super::validate_recipes(plank_data::GameVersion::V26_3).unwrap_err();
     assert!(error.contains("minecraft:bad_recipe"), "{error}");
+}
+
+/// The start-up validation waits for a first decode that is running for another server
+/// of the same process. In the middle of that decode the block is already taken and no
+/// manager stands yet; a validation that looked then would find neither. Here the decode
+/// is held at exactly that point, and the validation must come out with the manager the
+/// decode published, without asking for the recipes again. (Own process under nextest.)
+#[test]
+fn start_validation_waits_for_a_running_first_decode() {
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    let version = plank_data::GameVersion::V26_3;
+    let decoding = super::build_lock(version).lock().unwrap();
+    let block = plank_data::recipes::take_recipes(version).expect("installed");
+    std::thread::scope(|scope| {
+        let (entering, entered) = std::sync::mpsc::channel();
+        let validation = scope.spawn(move || {
+            entering.send(()).unwrap();
+            super::validate_recipes(version)
+        });
+        entered.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let built = plank_data::game_data::with_version(version, || {
+            super::RecipeManager::from_entries(plank_data::packed::unpack_entries(&block))
+        })
+        .unwrap();
+        assert!(super::manager_slot(version).set(built).is_ok());
+        drop(decoding);
+        validation.join().unwrap().unwrap();
+    });
+    assert!(
+        !plank_data::recipes::recipes_installed(version),
+        "the validation looked for the recipes while they were being decoded"
+    );
+}
+
+/// Every recipe's id and content, in manager order, through one digest per release. The
+/// expected digests were computed from the recipe tables that were committed before the
+/// recipes were read from the server jar, not from what the loader gives.
+#[test]
+fn recipes_keep_the_ids_content_and_order_of_the_former_tables() {
+    for (version, count, expected) in [
+        (
+            plank_data::GameVersion::V26_3,
+            2042,
+            "84dd0af20aa55ecef3930f579590da800789de6db2cd31b22c1056451aa621c1",
+        ),
+        (
+            plank_data::GameVersion::V26_4,
+            2107,
+            "6053348ff89bac8b8cec9eb441bffd9f8334aa45a6fd4acdbe8bc9ac37181949",
+        ),
+    ] {
+        let release = plank_mojang::game_version(version.name()).expect("a listed release");
+        let texts: std::collections::HashMap<String, String> =
+            plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data")
+                .recipes
+                .into_iter()
+                .collect();
+        let recipes = super::manager_of(version).recipes();
+        assert_eq!(recipes.len(), count, "{version}");
+        assert_eq!(texts.len(), count, "{version}");
+        let mut hash = Sha256::new();
+        for recipe in recipes {
+            hash.update(format!("{}\n{}\n", recipe.id, texts[&recipe.id]));
+        }
+        assert_eq!(format!("{:x}", hash.finalize()), expected, "{version}");
+    }
 }
 
 #[test]

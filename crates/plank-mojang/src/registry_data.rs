@@ -2791,10 +2791,10 @@ mod tests {
         let checks = recipe_checks();
         let recipe = serde_json::json!({
             "type": "minecraft:crafting_shaped",
-            "group": "sticks",
-            "key": {"#": "#minecraft:planks"},
-            "pattern": ["#", "#"],
-            "result": {"id": "minecraft:stick", "count": 4},
+            "group": "example",
+            "key": {"a": "#minecraft:planks", "b": "minecraft:blaze_rod"},
+            "pattern": ["ab", "ba"],
+            "result": {"id": "minecraft:paper", "count": 7},
         });
         check_recipe(&checks, &recipe).unwrap();
     }
