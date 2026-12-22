@@ -793,17 +793,6 @@ impl ServerState {
             && is_end_crystal_item(&before)
         {
             outcome.result = self.use_end_crystal(connection, hand, hit.pos);
-            // `ItemStack.useOn`: a successful item interaction counts the item's use.
-            if matches!(outcome.result, InteractionResult::Success(_)) {
-                self.award_stat(
-                    connection,
-                    plank_game::stat::StatKey::new(
-                        plank_game::stat::StatKind::Used,
-                        "minecraft:end_crystal",
-                    ),
-                    1,
-                );
-            }
         }
         // M12: a working anchor that is already the spawn answers `CONSUME`.
         self.anchor_use_result(connection, &mut outcome);
@@ -903,7 +892,8 @@ impl ServerState {
 
     /// `EndCrystalItem.useOn` at `pos`: on obsidian or bedrock with an empty block above and
     /// no entity in the two blocks there, a crystal is placed (bottom hidden) and the fight
-    /// checks whether it completes the respawn ritual. The item is consumed.
+    /// checks whether it completes the respawn ritual. The item is consumed and, as
+    /// `ItemStack.useOn` does for a successful item interaction, its use is counted.
     fn use_end_crystal(
         &mut self,
         connection: ConnectionId,
@@ -946,6 +936,14 @@ impl ServerState {
         }
         self.consume_hand_item(connection, hand);
         self.try_respawn_end_dragon();
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                "minecraft:end_crystal",
+            ),
+            1,
+        );
         InteractionResult::Success(SwingSource::Client)
     }
 }

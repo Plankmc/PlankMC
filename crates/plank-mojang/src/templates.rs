@@ -875,6 +875,8 @@ mod tests {
     /// start reading the cache must give the same table.
     #[test]
     fn template_table_and_cache_are_pinned_for_both_versions() {
+        // The template selection reads the worldgen tables, which come from the jar.
+        crate::testing::install_worldgen().expect("official server jar");
         // (version id, table hash, cache file hash)
         const PINNED: [(&str, &str, &str); 2] = [
             (
