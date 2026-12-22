@@ -440,7 +440,11 @@ impl SpearRetreat {
 mod tests {
     use plank_types::Vec3;
 
-    use super::charge_speed_modifier;
+    use super::{SpearApproach, SpearAttack, SpearRetreat, charge_speed_modifier, set_point};
+    use crate::entity::EntityRef;
+    use crate::entity::ai::NavRequest;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
+    use crate::entity::ai::test_support::Harness;
     use crate::entity::mob::MobCtx;
     use crate::entity::mount;
     use crate::entity::players::NoPlayers;
@@ -468,5 +472,69 @@ mod tests {
             let got = charge_speed_modifier(&cx);
             assert!((got - expected).abs() < f64::EPSILON, "{kind}: {got}");
         }
+    }
+
+    /// The three behaviors move at the mount's charge speed: approach, charge and flee.
+    #[test]
+    fn the_spear_behaviors_move_at_the_mounts_speed() {
+        let mut h = Harness::new("minecraft:piglin", Vec3::new(0.5, 64.0, 0.5));
+        let horse = h
+            .world
+            .add_mob("minecraft:zombie_horse", Vec3::new(0.5, 64.0, 0.5));
+        let id = h.id;
+        assert!(mount::mount(&mut h.world, id, horse));
+        let target = EntityRef::Stored(
+            h.world
+                .add_mob("minecraft:villager", Vec3::new(20.5, 64.0, 0.5)),
+        );
+        let modifier = f64::from(1.4_f32);
+        let away = Vec3::new(-4.5, 64.0, 0.5);
+        let mut memories = Memories::default();
+        for id in [
+            MemoryId::AttackTarget,
+            MemoryId::LookTarget,
+            MemoryId::SpearEngageTime,
+            MemoryId::SpearChargePosition,
+            MemoryId::SpearFleeingPosition,
+            MemoryId::SpearFleeingTime,
+        ] {
+            memories.register(id);
+        }
+        memories.set(MemoryId::AttackTarget, MemoryValue::Entity(target));
+
+        let mut approach = SpearApproach {
+            speed: 0.5,
+            approach_distance_sqr: 4.0,
+        };
+        h.run(|cx| approach.tick(cx, &mut memories, 0));
+        let mut attack = SpearAttack {
+            charging_speed: 1.0,
+            repositioning_speed: 0.5,
+            in_range_sqr: 4.0,
+        };
+        h.run(|cx| attack.tick(cx, &mut memories, 0));
+        set_point(&mut memories, MemoryId::SpearFleeingPosition, Some(away));
+        let mut retreat = SpearRetreat { speed: 0.5 };
+        h.run(|cx| retreat.tick(cx, &mut memories, 0));
+
+        assert_eq!(
+            h.nav.requests,
+            [
+                NavRequest::MoveToEntity {
+                    target,
+                    speed: modifier * 0.5
+                },
+                NavRequest::MoveToEntity {
+                    target,
+                    speed: modifier
+                },
+                NavRequest::MoveToPos {
+                    x: away.x,
+                    y: away.y,
+                    z: away.z,
+                    speed: modifier * 0.5
+                },
+            ]
+        );
     }
 }

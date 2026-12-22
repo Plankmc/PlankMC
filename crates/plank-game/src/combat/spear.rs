@@ -156,9 +156,23 @@ pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool
                     .iter()
                     .any(|p| p.entity_id == id && p.alive && !p.spectator)
         }
-        EntityRef::Stored(_) => can_be_hit_by_projectile(world, &NoPlayers, target),
+        EntityRef::Stored(_) => {
+            can_be_hit_by_projectile(world, &NoPlayers, target) && !dying(world, target)
+        }
     };
     hit && !same_stack(world, attacker, target.id())
+}
+
+/// `!LivingEntity.isAlive`: a mob (or the parent of a part) with no health left, which stays
+/// in the level for its death animation.
+fn dying(world: &dyn BlockWorld, target: EntityRef) -> bool {
+    let store = &world.context_ref().entities;
+    store
+        .resolve(target.id())
+        .and_then(|record| store.get(record))
+        .is_some_and(
+            |entity| matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.health <= 0.0),
+        )
 }
 
 /// `Entity.isInvulnerableToPiercingWeapon`: `isInvulnerable` (the `Invulnerable` flag or the

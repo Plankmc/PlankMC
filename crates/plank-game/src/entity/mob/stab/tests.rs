@@ -7,10 +7,12 @@
 use plank_items::components::equippable::EquipmentSlot;
 use plank_types::Vec3;
 
+use crate::entity::data::DataValue;
 use crate::entity::events::EntityEvent;
 use crate::entity::mob::Mob;
 use crate::entity::{EntityKind, EntityRef, mount};
 use crate::interaction::place_context::Hand;
+use crate::living::damage::DamageSource;
 use crate::loot::tests::tool;
 use crate::world::memory::MemoryWorld;
 use crate::world::{BlockWorld, PlayerFacts};
@@ -164,6 +166,111 @@ fn a_mob_remembers_its_contacts_for_one_use() {
     assert!(mob(&mut world, victim).living.health < hurt);
 }
 
+/// `LivingEntity.die` calls `stopUsingItem`: a killed zombie lowers its spear, sends the
+/// flag, and a player walking into it during the death animation is not stabbed.
+#[test]
+fn a_dead_zombie_does_not_stab() {
+    let (mut world, zombie) = charging_zombie();
+    tick(&mut world, zombie);
+    let slot = 8;
+    let data = |world: &MemoryWorld| {
+        let base = &world.context_ref().entities.get(zombie).unwrap().base;
+        base.data.get(slot).cloned()
+    };
+    assert_eq!(data(&world), Some(DataValue::Byte(1)));
+    crate::entity::mob::death::die(
+        &mut world,
+        zombie,
+        &DamageSource::of("minecraft:generic_kill"),
+    );
+    mob(&mut world, zombie).living.health = 0.0;
+    assert!(!mob(&mut world, zombie).living.use_state.is_using());
+    assert_eq!(data(&world), Some(DataValue::Byte(0)));
+    // The player walks west, into the corpse, faster than a mob's thresholds.
+    let mut walker = PlayerFacts::standing(1000, Vec3::new(2.5, Y, 0.5));
+    walker.known_movement = Vec3::new(-0.215, 0.0, 0.0);
+    world.add_player(walker);
+    for _ in 0..30 {
+        if world.context_ref().entities.get(zombie).is_none() {
+            break;
+        }
+        tick(&mut world, zombie);
+        assert!((health(&world, 1000) - 20.0).abs() < 1e-4);
+    }
+}
+
+/// Both pushes of `stabAttack` move the target: 0.4, then half the attack knockback, along
+/// the mob's yaw (east), each halving what the victim already had.
+#[test]
+fn a_mob_charge_pushes_twice() {
+    let (mut world, zombie) = charging_zombie();
+    let victim = still(&mut world, "minecraft:skeleton", 2.5);
+    mob(&mut world, zombie)
+        .living
+        .attributes
+        .set_base(crate::attribute::definitions::names::ATTACK_KNOCKBACK, 1.0);
+    moving(&mut world, zombie, 0.3);
+    tick(&mut world, zombie);
+    let motion = world
+        .context_ref()
+        .entities
+        .get(victim)
+        .unwrap()
+        .base
+        .motion;
+    assert!((motion.x - (0.4 / 2.0 + 0.5)).abs() < 1e-6, "{motion:?}");
+    assert!(motion.z.abs() < 1e-6, "{motion:?}");
+}
+
+/// A mob's spear does not wear (`hurtEnemy` alone).
+#[test]
+fn a_mobs_spear_does_not_wear() {
+    let (mut world, zombie) = charging_zombie();
+    let victim = still(&mut world, "minecraft:skeleton", 2.5);
+    moving(&mut world, zombie, 0.3);
+    tick(&mut world, zombie);
+    assert!(mob(&mut world, victim).living.health < 20.0);
+    let record = mob(&mut world, zombie);
+    let spear = record.mob.equipment.get(EquipmentSlot::Mainhand);
+    assert_eq!(spear.damage(), 0);
+}
+
+/// A dying mob is not alive: the charge goes through it.
+#[test]
+fn a_corpse_is_no_target() {
+    let (mut world, zombie) = charging_zombie();
+    let victim = still(&mut world, "minecraft:skeleton", 2.5);
+    mob(&mut world, victim).living.health = 0.0;
+    moving(&mut world, zombie, 0.3);
+    tick(&mut world, zombie);
+    let events = events_of(&mut world, zombie);
+    assert!(!events.contains(&2), "{events:?}");
+    assert_eq!(mob(&mut world, zombie).living.last_hurt_mob, None);
+}
+
+/// `cannot_be_dismounted_by_item_usage` holds only the interaction entity: the stab leaves
+/// one on its vehicle and takes a zombie off.
+#[test]
+fn a_tagged_rider_is_not_dismounted() {
+    let mut world = MemoryWorld::new();
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    let pig = still(&mut world, "minecraft:pig", 2.5);
+    let rider = still(&mut world, "minecraft:zombie", 2.5);
+    assert!(mount::mount(&mut world, rider, pig));
+    let target = EntityRef::Stored(rider);
+    assert!(crate::combat::spear::can_be_dismounted(&world, target));
+    let interaction = crate::entity::types::type_id("minecraft:interaction").unwrap();
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .type_id = interaction;
+    assert!(!crate::combat::spear::can_be_dismounted(&world, target));
+}
+
 /// A piglin's raised spear is seen: the using-item flag follows its use state.
 #[test]
 fn a_piglin_sends_the_using_item_flag() {
@@ -180,5 +287,5 @@ fn a_piglin_sends_the_using_item_flag() {
     record.living.use_state.start(Hand::Main, spear, 72_000);
     tick(&mut world, piglin);
     let data = &world.context_ref().entities.get(piglin).unwrap().base.data;
-    assert_eq!(data.get(8), Some(&crate::entity::data::DataValue::Byte(1)));
+    assert_eq!(data.get(8), Some(&DataValue::Byte(1)));
 }

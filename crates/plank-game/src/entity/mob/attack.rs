@@ -5,19 +5,21 @@
 //! effects (Sharpness, Smite and Bane of Arthropods read the victim's type), the hurt with
 //! `mob_attack` (direct and causing entity the mob), and on a hit the extra knockback
 //! (`attack_knockback` through the weapon's `knockback` effects, halved, along the mob's
-//! yaw; the mob's own motion slows to 0.6 laterally), the weapon's durability
-//! (`hurtEnemy`), the post-attack effects (Fire Aspect, Thorns) and, for a zombie or a husk
+//! yaw; the mob's own motion slows to 0.6 laterally), the post-attack effects (Fire Aspect, Thorns) and, for a zombie or a husk
 //! with an empty hand that burns, the ignite roll (`entity.combust`). `setLastHurtMob` and
 //! the attack sound have no state or sound events in the domain and are skipped (no M11a mob
 //! has an attack sound or reads `getLastHurtMob`); a husk then adds its Hunger
 //! ([`super::kinds::husk::after_hurt_target`]).
+//!
+//! A mob's weapon does not wear by hitting: `doHurtTarget` runs `hurtEnemy` alone, and the
+//! durability is in `postHurtEnemy`, which only a player runs.
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 
 use super::{MobCtx, living};
 use crate::attribute::definitions::names;
-use crate::combat::attack::{weapon_damage, yaw_direction};
+use crate::combat::attack::yaw_direction;
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::effects::{PostAttackEffect, PostAttackTarget};
 use crate::enchant::location::facts_from_world;
@@ -95,7 +97,6 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
         let motion = cx.base().motion;
         cx.base_mut().motion = plank_types::Vec3::new(motion.x * 0.6, motion.y, motion.z * 0.6);
     }
-    hurt_weapon(cx, &weapon);
     post_attack(cx, target, &weapon, &source);
     ignite_if_burning_zombie(cx, target);
     super::kinds::husk::after_hurt_target(cx, target);
@@ -207,26 +208,6 @@ pub(crate) fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, 
                 apply_knockback(state, ctx, strength, x, z)
             });
         }
-    }
-}
-
-/// `hurtEnemy`: the weapon loses the durability of one attack (through Unbreaking, from the
-/// level random); a broken weapon leaves the hand.
-fn hurt_weapon(cx: &mut MobCtx<'_>, weapon: &ItemStack) {
-    let Some(amount) = weapon_damage(weapon) else {
-        return;
-    };
-    let mut worn = weapon.clone();
-    let outcome = hurt_and_break(&mut worn, amount, false, &mut cx.world.context().random);
-    if outcome != crate::inventory::durability::Durability::Unchanged
-        && let Some(EntityKind::Mob(mob)) = cx
-            .world
-            .context()
-            .entities
-            .get_mut(cx.id)
-            .map(|e| &mut e.kind)
-    {
-        mob.mob.equipment.set(EquipmentSlot::Mainhand, worn);
     }
 }
 
@@ -570,9 +551,10 @@ mod tests {
         assert!(victim1.z > victim0.z + 0.2, "{victim1:?} vs {victim0:?}");
     }
 
-    /// Fire Aspect on the weapon sets a mob victim on fire, and the weapon wears by one.
+    /// Fire Aspect on the weapon sets a mob victim on fire; a mob's hit does not wear it
+    /// (`Mob.doHurtTarget` never runs `postHurtEnemy`).
     #[test]
-    fn fire_aspect_ignites_and_the_weapon_wears() {
+    fn fire_aspect_ignites_and_the_weapon_does_not_wear() {
         let (mut world, a, v) = arena("minecraft:skeleton", "minecraft:cow");
         armed(
             &mut world,
@@ -595,7 +577,7 @@ mod tests {
             .equipment
             .get(EquipmentSlot::Mainhand)
             .clone();
-        assert_eq!(worn.damage(), 1);
+        assert_eq!(worn.damage(), 0);
     }
 
     /// Bane of Arthropods on a mob's weapon slows an arthropod victim (amplifier 3) and leaves

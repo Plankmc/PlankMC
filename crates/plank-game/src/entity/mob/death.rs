@@ -177,6 +177,10 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
             });
         }
     }
+    // `stopUsingItem`, after the death event and before the killing blow: a dying mob draws,
+    // drinks and charges nothing (a mob's spear would stab on through the death animation).
+    cx.mob_mut().living.use_state.stop();
+    super::kinds::skeleton::sync_living_flags(&mut cx);
     // The species' own killing blow (the ender dragon keeps one health and starts dying).
     if !super::kinds::handle_killing_blow(&mut cx) {
         cx.mob_mut().living.dead = true;
