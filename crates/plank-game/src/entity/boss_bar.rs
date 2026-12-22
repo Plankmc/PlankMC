@@ -286,9 +286,13 @@ impl ServerBossEvent {
     /// Queues `operation` for every viewer, when the bar is visible (`ServerBossEvent
     /// .broadcast`).
     fn broadcast(&mut self, operation: &BossBarOperation) {
-        if !self.visible {
-            return;
+        if self.visible {
+            self.send_to_viewers(operation);
         }
+    }
+
+    /// Queues `operation` for every viewer in join order, whether or not the bar is shown.
+    fn send_to_viewers(&mut self, operation: &BossBarOperation) {
         let id = self.id;
         self.updates
             .extend(self.players.iter().map(|&player| BossBarUpdate {
@@ -384,15 +388,13 @@ impl ServerBossEvent {
             return;
         }
         self.visible = visible;
-        let players = self.players.clone();
-        for player in players {
-            if visible {
-                let operation = self.add_operation();
-                self.send(player, operation);
-            } else {
-                self.send(player, BossBarOperation::Remove);
-            }
-        }
+        // The flag is stored first: the add operation is built from the shown bar.
+        let operation = if visible {
+            self.add_operation()
+        } else {
+            BossBarOperation::Remove
+        };
+        self.send_to_viewers(&operation);
     }
 
     /// `ServerBossEvent.addPlayer`: tracks the player and sends it the bar when visible; a
