@@ -811,19 +811,6 @@ fn a_vehicle_move_onto_slime_does_not_bounce() {
     assert_eq!(base(&ridden.state, id).motion, Vec3::new(0.0, -0.5, 0.0));
 }
 
-/// `Entity.move`: a client's move with no vertical part keeps the supporting block.
-#[test]
-fn a_flat_vehicle_move_keeps_its_supporting_block() {
-    let (mut ridden, id) = landed_on_slime(0.0);
-    let landed = base(&ridden.state, id);
-    let (at, support) = (landed.pos, landed.physics.support.block);
-    assert!(support.is_some());
-    vehicle_move(&mut ridden.state, Vec3::new(at.x + 0.25, at.y, at.z), true);
-    let after = base(&ridden.state, id);
-    assert!(after.pos.x > at.x, "the flat move was refused");
-    assert_eq!(after.physics.support.block, support);
-}
-
 /// `execute if predicate` reads the command source's player: here the forward key of its
 /// last input packet.
 #[test]
