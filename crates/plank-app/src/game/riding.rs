@@ -9,6 +9,7 @@ use plank_game::entity::RemovalReason;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::riding::RideInput;
 use plank_game::entity::store::EntityStore;
+use plank_game::entity::vehicle::record::VehicleKind;
 use plank_game::world::BlockWorld as _;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
@@ -55,25 +56,29 @@ pub(crate) fn on_jump_command(
     state.refresh_store_records();
 }
 
-/// `handlePlayerCommand`'s `OPEN_INVENTORY`: the ridden mount's custom screen (a horse's or a
-/// camel's) when it has one.
+/// `handlePlayerCommand`'s `OPEN_INVENTORY`: the ridden vehicle's custom screen (a horse's
+/// or a camel's, a chest boat's chest) when it has one.
 pub(crate) fn on_open_inventory(state: &mut ServerState, connection: ConnectionId) {
     let Some(vehicle) = state.players.get(&connection).and_then(Player::vehicle) else {
         return;
     };
-    let opens = state
-        .block_changes
-        .context
-        .entities
-        .get(vehicle)
-        .is_some_and(|entity| match &entity.kind {
-            plank_game::entity::EntityKind::Mob(mob) => {
-                plank_game::entity::mob::kinds::horse::opens_mount_screen(mob)
-            }
-            _ => false,
-        });
-    if opens {
-        super::containers::open_mount_screen(state, connection, vehicle);
+    let Some(entity) = state.block_changes.context.entities.get(vehicle) else {
+        return;
+    };
+    match &entity.kind {
+        plank_game::entity::EntityKind::Mob(mob)
+            if plank_game::entity::mob::kinds::horse::opens_mount_screen(mob) =>
+        {
+            super::containers::open_mount_screen(state, connection, vehicle);
+        }
+        plank_game::entity::EntityKind::Vehicle(record)
+            if matches!(record.kind, VehicleKind::Boat { chest: true, .. }) =>
+        {
+            super::containers::open_and_announce(state, connection, vehicle, |state| {
+                super::containers::open_chest_boat(state, connection, vehicle);
+            });
+        }
+        _ => {}
     }
 }
 

@@ -59,7 +59,7 @@ use crate::entity::static_entity::{StaticEntity, StaticKind};
 use crate::entity::{self, EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use crate::hooks::{Decision, Leash, PlayerRef, Unleash};
 use crate::world::events::SoundSource;
-use crate::world::game_event::{GameEvent, GameEventContext};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, PlayerFacts};
 
 /// Why a leash was cut, for Paper's leash events.
@@ -1191,6 +1191,26 @@ pub fn is_fence(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     crate::blocks::families::state::in_tag(world.state(pos), "minecraft:fences")
 }
 
+/// Posts `event` at `pos` as `player`'s doing, with the spectator and sneaking facts
+/// listeners filter on.
+pub(super) fn post_by_player(
+    world: &mut dyn BlockWorld,
+    event: GameEvent,
+    pos: Vec3,
+    player: EntityRef,
+) {
+    let mut context = GameEventContext::of(player);
+    if let Some(facts) = world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == player.id())
+    {
+        context.source_flags.spectator = facts.spectator;
+        context.source_flags.stepping_carefully = facts.sneaking;
+    }
+    world.post_game_event(event, pos, &context);
+}
+
 /// Plays a sound at `pos` for everyone.
 fn play_sound_at(world: &mut dyn BlockWorld, sound: &str, pos: Vec3) {
     let Some(sound) = entity::mob::sounds::sound_id(sound) else {
@@ -1292,6 +1312,51 @@ impl LeashOutcome {
     }
 }
 
+/// Moves the leashes of the mobs the player holds nearby to the mob `id`, posting
+/// `entity_action` at its block when one moved. Returns whether one did.
+fn tie_held_mobs(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    player: EntityRef,
+    player_uuid: u128,
+    main_hand: bool,
+) -> bool {
+    let player_ref = player_ref_of(world.as_dyn(), player);
+    let Some(pos) = position(world.as_dyn(), id) else {
+        return false;
+    };
+    let mut any = false;
+    for mob in leashables_in_area(world.as_dyn(), pos, Holder::Entity(player_uuid)) {
+        let Some(view) = stored_view(world.as_dyn(), id) else {
+            continue;
+        };
+        if can_have_leash_attached_to(world.as_dyn(), mob, &view)
+            && leash_allowed(
+                world.as_dyn(),
+                player_ref,
+                mob,
+                EntityRef::Stored(id),
+                main_hand,
+            )
+        {
+            set_leashed_to(world, mob, EntityRef::Stored(id));
+            any = true;
+        }
+    }
+    if any {
+        if let Some(block) = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| entity.base.block_pos())
+        {
+            post_by_player(world, GameEvent::ENTITY_ACTION, block_center(block), player);
+        }
+        play_sound_at(world, "minecraft:item.lead.tied", pos);
+    }
+    any
+}
+
 /// The leash part of a player's interaction with the mob `id` (`Entity.interact`): attaching,
 /// detaching or moving mobs. `sneaking` is the secondary use; `stack` is the hand's item.
 /// Returns the outcome, or `None` when the leash rules did not take it.
@@ -1313,35 +1378,11 @@ pub fn interact(
     if sneaking
         && mob_alive(world.as_dyn(), id)
         && !is_baby(world.as_dyn(), id)
-        && let Some(pos) = position(world.as_dyn(), id)
+        && tie_held_mobs(world, id, player, player_uuid, main_hand)
     {
-        let held = leashables_in_area(world.as_dyn(), pos, Holder::Entity(player_uuid));
-        if !held.is_empty() {
-            let mut any = false;
-            for mob in held {
-                let Some(view) = stored_view(world.as_dyn(), id) else {
-                    continue;
-                };
-                if can_have_leash_attached_to(world.as_dyn(), mob, &view)
-                    && leash_allowed(
-                        world.as_dyn(),
-                        player_ref,
-                        mob,
-                        EntityRef::Stored(id),
-                        main_hand,
-                    )
-                {
-                    set_leashed_to(world, mob, EntityRef::Stored(id));
-                    any = true;
-                }
-            }
-            if any {
-                play_sound_at(world, "minecraft:item.lead.tied", pos);
-                return Some(LeashOutcome::plain(InteractionResult::Success(
-                    SwingSource::Server,
-                )));
-            }
-        }
+        return Some(LeashOutcome::plain(InteractionResult::Success(
+            SwingSource::Server,
+        )));
     }
 
     let item = stack.item().name();
@@ -1363,6 +1404,7 @@ pub fn interact(
             return Some(LeashOutcome::plain(InteractionResult::Pass));
         }
         if let Some(pos) = position(world.as_dyn(), id) {
+            post_by_player(world, GameEvent::ENTITY_INTERACT, pos, player);
             play_sound_at(world, "minecraft:item.lead.untied", pos);
         }
         return Some(LeashOutcome::plain(InteractionResult::Success(
@@ -2076,6 +2118,48 @@ mod tests {
         // The holder-gone reason ignores the cancel.
         assert!(drop_leash(&mut world, mob, true, UnleashReason::HolderGone));
         assert!(leash_of(&world, mob).is_none());
+    }
+
+    /// Sneaking at a mob with held ones ties them to it and posts `entity_action` at the
+    /// centre of its block; taking a lead off posts `entity_interact` at the mob.
+    #[test]
+    fn leash_clicks_post_the_players_events() {
+        use crate::world::PlayerFacts;
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = flat();
+        world.listen(BlockPos::new(2, 64, 2), 16);
+        let mut facts = PlayerFacts::standing(7, Vec3::new(2.5, 64.0, 1.5));
+        facts.sneaking = true;
+        world.add_player(facts);
+        let led = spawn(&mut world, "minecraft:cow", 1.5, 1.5);
+        drop_goals(&mut world, led);
+        store_leash(&mut world, led, Some(LeashData::new(Holder::Entity(42))));
+        let target = spawn(&mut world, "minecraft:cow", 3.25, 1.75);
+        drop_goals(&mut world, target);
+        world.take_game_events();
+        let player = EntityRef::Player(7);
+        let empty = ItemStack::EMPTY;
+
+        interact(&mut world, target, player, 42, true, true, &empty).expect("tied");
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::ENTITY_ACTION);
+        assert_eq!(posts[0].origin, block_center(BlockPos::new(3, 64, 1)));
+        assert_eq!(posts[0].context.source, Some(player));
+        assert!(posts[0].context.source_flags.stepping_carefully);
+
+        store_leash(&mut world, target, Some(LeashData::new(Holder::Entity(42))));
+        let at = base(&world, target).pos;
+        interact(&mut world, target, player, 42, false, true, &empty).expect("untied");
+        let posts = world.take_game_events();
+        let interactions: Vec<_> = posts
+            .iter()
+            .filter(|post| post.event == GameEvent::ENTITY_INTERACT)
+            .collect();
+        assert_eq!(interactions.len(), 1, "{posts:?}");
+        assert_eq!(interactions[0].origin, at);
+        assert_eq!(interactions[0].context.source, Some(player));
     }
 
     #[test]

@@ -75,6 +75,7 @@ use plank_game::interaction::rules::{distance_to_box_squared, within_world_borde
 use plank_game::interaction::use_on::{InteractionResult, SwingSource};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
+use plank_game::world::game_event::GameEvent;
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::creative::is_item_enabled;
@@ -720,6 +721,8 @@ impl ServerState {
             && names
             && self.name_tag_on(connection, id, place_hand, stack)
         {
+            // The item's own use of the stand (`interactLivingEntity`).
+            self.post_entity_interact(connection, id);
             // `sidedSuccess`: the client already swung its arm.
             return;
         }
@@ -841,7 +844,9 @@ impl ServerState {
             Use::Pass => {}
             Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
             Use::OpenContainer => {
-                super::super::containers::open_entity_container(self, connection, id);
+                super::super::containers::open_and_announce(self, connection, id, |state| {
+                    super::super::containers::open_entity_container(state, connection, id);
+                });
                 self.swing_for_server(connection, hand);
             }
             // The command block cart's editor is the client's, opened from the cart's
@@ -894,7 +899,9 @@ impl ServerState {
         if !sneaking && can_board {
             return false;
         }
-        super::super::containers::open_chest_boat(self, connection, id);
+        super::super::containers::open_and_announce(self, connection, id, |state| {
+            super::super::containers::open_chest_boat(state, connection, id);
+        });
         true
     }
 
@@ -946,6 +953,8 @@ impl ServerState {
         // M11d HA: a sneaking player opens an adult mount's screen (`HasCustomInventoryScreen`)
         // instead of using the item on it.
         if sneaking && self.open_mount_screen_on_use(connection, id) {
+            // Vanilla opens it from `mobInteract`, so the click was consumed.
+            self.post_entity_interact(connection, id);
             self.swing_for_server(connection, hand);
             return;
         }
@@ -965,6 +974,7 @@ impl ServerState {
                 .spawn_egg_offspring(connection, id, place_hand)
                 .is_some()
             {
+                self.post_entity_interact(connection, id);
                 InteractionResult::Success(SwingSource::Server)
             } else {
                 InteractionResult::Pass
@@ -1053,6 +1063,7 @@ impl ServerState {
             let result = if matches!(result, InteractionResult::Pass | InteractionResult::Fail)
                 && self.name_tag_on(connection, id, place_hand, stack)
             {
+                self.post_entity_interact(connection, id);
                 // `sidedSuccess`: the client already swung, nothing is sent to it.
                 InteractionResult::Success(SwingSource::Client)
             } else {
@@ -1189,6 +1200,21 @@ impl ServerState {
             self.swing_for_server(connection, hand);
         }
         true
+    }
+
+    /// `entity_interact` at the entity `id`, for a click that consumed outside the entity's
+    /// own interaction: a name tag or spawn egg, a mount screen.
+    fn post_entity_interact(&mut self, connection: ConnectionId, id: i32) {
+        let Some(at) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(|entity| entity.base.pos)
+        else {
+            return;
+        };
+        self.post_player_game_event(connection, GameEvent::ENTITY_INTERACT, at, None);
     }
 
     /// The stack in `hand` of the player on `connection`.
