@@ -109,7 +109,7 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
 
 /// `ItemStack.getDamageSource(mob)`: the weapon's `damage_type` component when it has one,
 /// else the mob's own `mob_attack` source, with the mob as direct and causing entity.
-fn mob_damage_source(weapon: &ItemStack, me: EntityRef) -> DamageSource {
+pub(crate) fn mob_damage_source(weapon: &ItemStack, me: EntityRef) -> DamageSource {
     let kind = match weapon.get(plank_items::ComponentType::DAMAGE_TYPE) {
         Some(plank_items::ComponentValue::Ref(id)) => {
             plank_items::registry::entry_of("minecraft:damage_type", *id)
@@ -193,7 +193,7 @@ pub fn swing_for_attack(cx: &mut MobCtx<'_>) {
 }
 
 /// `LivingEntity.knockback(strength, x, z)` of `target`.
-fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, x: f64, z: f64) {
+pub(crate) fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, x: f64, z: f64) {
     match target {
         EntityRef::Player(player) => {
             cx.players.apply(

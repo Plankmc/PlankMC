@@ -670,3 +670,33 @@ fn players_of_one_vehicle_stack_do_not_push_each_other() {
         assert_eq!((motion.x, motion.z), (0.0, 0.0), "{connection}");
     }
 }
+
+/// A charge fast enough for the dismount condition takes the target off its mount, a player
+/// as well as a mob.
+#[test]
+fn a_kinetic_charge_dismounts_its_target() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 3.5);
+    let pig = arena
+        .state
+        .summon_entity("minecraft:pig", Vec3::new(3.5, -60.0, 0.5), None)
+        .unwrap();
+    let victim = arena.id(VICTIM);
+    let (mut world, mut players) = arena.state.entity_phase_parts();
+    assert!(plank_game::entity::mount::mount_player(
+        &mut world,
+        &mut players,
+        victim,
+        pig
+    ));
+    let player = arena.state.players.get_mut(&ATTACKER).unwrap();
+    player.vitals_mut().known_movement = Vec3::new(0.8, 0.0, 0.0);
+    let living = player.living_mut();
+    living.use_state.start(
+        plank_game::interaction::place_context::Hand::Main,
+        stack("minecraft:iron_spear", &[]),
+        72_000,
+    );
+    living.weapons.kinetic_due = Some(13);
+    arena.state.kinetic_charge(ATTACKER);
+    assert_eq!(arena.state.players[&VICTIM].vehicle(), None);
+}

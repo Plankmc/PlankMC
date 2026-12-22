@@ -12,20 +12,22 @@
 //! - **Retreat** (retreat): it flees to a point 9 to 11 blocks away for at most 100 ticks (and
 //!   at most 100 ticks of fleeing time), then forgets the status.
 //!
-//! The vehicle's charge speed modifier is 1. The charge and flee points are stored as point
-//! trackers.
+//! Every speed is times the root vehicle's `chargeSpeedModifier`
+//! ([`charge_speed_modifier`]). The charge and flee points are stored as point trackers.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ComponentValue};
 use plank_types::Vec3;
 
 use super::distance_sqr;
-use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::behavior::{BehaviorKind, BehaviorNode, Timed};
 use crate::entity::ai::brain::memory::{
     Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker,
 };
+use crate::entity::mob::MobCtx;
+use crate::entity::mob::species::Species;
+use crate::entity::{EntityKind, EntityRef};
 use crate::interaction::place_context::Hand;
 
 /// `SpearAttack.SpearStatus.APPROACH`.
@@ -80,6 +82,21 @@ fn look_at(memories: &mut Memories, target: EntityRef) {
         MemoryId::LookTarget,
         MemoryValue::Look(PositionTracker::Entity(target, true)),
     );
+}
+
+/// `chargeSpeedModifier` of the mob's root vehicle: a zombie horse's 1.4, a camel husk's
+/// 4.0, else 1 (also for a mob that rides nothing).
+pub(crate) fn charge_speed_modifier(mob: &MobCtx<'_>) -> f64 {
+    let world = mob.world.as_dyn();
+    let root = crate::entity::mob::push::root_vehicle(world, mob.id);
+    match world.context_ref().entities.get(root).map(|e| &e.kind) {
+        Some(EntityKind::Mob(vehicle)) => match vehicle.species {
+            Species::ZombieHorse(_) => f64::from(1.4_f32),
+            Species::CamelHusk(_) => 4.0,
+            _ => 1.0,
+        },
+        _ => 1.0,
+    }
 }
 
 fn mount_distance(cx: &AiCx<'_, '_>) -> f64 {
@@ -198,7 +215,8 @@ impl SpearApproach {
             return;
         };
         look_at(memories, target);
-        cx.nav.move_to_entity(cx.mob, target, self.speed);
+        let speed = charge_speed_modifier(cx.mob) * self.speed;
+        cx.nav.move_to_entity(cx.mob, target, speed);
     }
 
     /// `stop`.
@@ -287,14 +305,16 @@ impl SpearAttack {
         look_at(memories, target);
         let engage = memories.int(MemoryId::SpearEngageTime).unwrap_or(0) - 1;
         memories.set(MemoryId::SpearEngageTime, MemoryValue::Int(engage));
+        let modifier = charge_speed_modifier(cx.mob);
         if let Some(away) = point(memories, MemoryId::SpearChargePosition) {
-            cx.nav
-                .move_to_pos(cx.mob, away.x, away.y, away.z, self.repositioning_speed);
+            let speed = modifier * self.repositioning_speed;
+            cx.nav.move_to_pos(cx.mob, away.x, away.y, away.z, speed);
             if cx.nav.is_done() {
                 memories.erase(MemoryId::SpearChargePosition);
             }
         } else {
-            cx.nav.move_to_entity(cx.mob, target, self.charging_speed);
+            cx.nav
+                .move_to_entity(cx.mob, target, modifier * self.charging_speed);
             if dist < f64::from(self.in_range_sqr) || cx.nav.is_done() {
                 let distance = dist.sqrt();
                 let away = land_pos_away(
@@ -400,8 +420,8 @@ impl SpearRetreat {
         let time = memories.int(MemoryId::SpearFleeingTime).unwrap_or(0) + 1;
         memories.set(MemoryId::SpearFleeingTime, MemoryValue::Int(time));
         if let Some(away) = point(memories, MemoryId::SpearFleeingPosition) {
-            cx.nav
-                .move_to_pos(cx.mob, away.x, away.y, away.z, self.speed);
+            let speed = charge_speed_modifier(cx.mob) * self.speed;
+            cx.nav.move_to_pos(cx.mob, away.x, away.y, away.z, speed);
         }
     }
 
@@ -413,5 +433,40 @@ impl SpearRetreat {
         memories.erase(MemoryId::SpearFleeingTime);
         memories.erase(MemoryId::SpearFleeingPosition);
         memories.erase(MemoryId::SpearStatus);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::Vec3;
+
+    use super::charge_speed_modifier;
+    use crate::entity::mob::MobCtx;
+    use crate::entity::mount;
+    use crate::entity::players::NoPlayers;
+    use crate::world::memory::MemoryWorld;
+
+    /// `chargeSpeedModifier` of the root vehicle: zombie horse 1.4, camel husk 4.0, else 1.
+    #[test]
+    fn a_rider_charges_at_its_mounts_speed() {
+        for (kind, expected) in [
+            ("minecraft:zombie_horse", f64::from(1.4_f32)),
+            ("minecraft:camel_husk", 4.0),
+            ("minecraft:pig", 1.0),
+        ] {
+            let mut world = MemoryWorld::new();
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            let vehicle = world.add_mob(kind, at);
+            let rider = world.add_mob("minecraft:zombie", at);
+            assert!(mount::mount(&mut world, rider, vehicle));
+            let mut players = NoPlayers;
+            let cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id: rider,
+            };
+            let got = charge_speed_modifier(&cx);
+            assert!((got - expected).abs() < f64::EPSILON, "{kind}: {got}");
+        }
     }
 }

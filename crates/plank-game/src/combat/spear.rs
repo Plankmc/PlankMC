@@ -13,17 +13,20 @@
 //!   when anything was affected, the attack sound to all but the attacker and the STAB swing
 //!   to the trackers. The handler (`game/combat/stab.rs`) checks spectators, the full charge
 //!   (a punch or a previous jab resets it, X2 S12) and the `piercing_weapon`.
-//! * The kinetic charge: [`use_start`] plays the use sound to the others; each use tick past
-//!   `delay_ticks` ([`kinetic_tick`]) marks the charge due, which the application runs after
-//!   the living tick through [`kinetic_hits`] (it knows every player's known movement): per
-//!   target on the same ray not stabbed in the last `contact_cooldown_ticks`, the relative
+//! * The kinetic charge of players and mobs ([`Wielder`]): [`use_start`] plays the use sound to
+//!   the others (a player's `Item.use`; a mob's `startUsingItem` plays none); each use tick past
+//!   `delay_ticks` ([`kinetic_tick`]) marks the charge due, which runs through [`kinetic_hits`]
+//!   (the application after a player's living tick, [`crate::entity::mob::stab`] after a mob's
+//!   use tick): per target on the same ray not stabbed in the last `contact_cooldown_ticks`, the relative
 //!   speed `max(0, attacker − target)` along the look in blocks per second decides dismount,
-//!   knockback and damage by their conditions; damage `base attack_damage (1) + ⌊relative ×
-//!   damage_multiplier⌋`; a stab without the hit sound or swing; entity event 2 when any
+//!   knockback and damage by their conditions (a mob's speed thresholds are a fifth of a
+//!   player's); damage `base attack_damage + ⌊relative × damage_multiplier⌋`; a stab without the hit sound or swing; entity event 2 when any
 //!   target was affected (X2 S13).
 //!
-//! Not modelled: dismounting (the `dismounts` flag), interaction entities, the
-//! `spear_mobs` advancement trigger (D4), Paper's damage events (no plugins).
+//! A stab that dismounts takes a passenger off its vehicle unless its type is in
+//! `cannot_be_dismounted_by_item_usage` ([`can_be_dismounted`]).
+//!
+//! Not modelled: interaction entities, Paper's damage events (no plugins).
 
 use plank_data::shapes::Aabb;
 use plank_items::components::equippable::EquipmentSlot;
@@ -36,10 +39,11 @@ use super::attack::{
 };
 use crate::enchant::condition::{EntityFacts, PlayerFactsPart};
 use crate::enchant::effects::{PiercingEffect, post_piercing_attack};
+use crate::enchant::location::facts_from_world;
 use crate::entity::players::NoPlayers;
 use crate::entity::projectile::hit::{AlongHit, hit_entities_along};
 use crate::entity::projectile::{can_be_hit_by_projectile, entity_box};
-use crate::entity::{EntityKind, EntityRef};
+use crate::entity::{EntityKind, EntityRef, riding};
 use crate::living::{LivingCtx, LivingEvent, LivingState};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
@@ -50,7 +54,27 @@ pub const STAB_KNOCKBACK: f32 = 0.4;
 /// A kinetic hit's entity event on the attacker.
 pub const KINETIC_HIT_EVENT: i8 = 2;
 
-/// What the jab reads about the attacking player beyond the melee snapshot (B45).
+/// Whose stab it is: a player (`Player.stabAttack`) or a mob (`LivingEntity.stabAttack`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wielder {
+    /// A player.
+    Player,
+    /// A stored mob.
+    Mob,
+}
+
+impl Wielder {
+    /// `damageEntities`' action factor: what the condition's speed thresholds are multiplied
+    /// by (`0.2F` for a mob).
+    pub fn action_factor(self) -> f64 {
+        match self {
+            Self::Player => 1.0,
+            Self::Mob => f64::from(0.2_f32),
+        }
+    }
+}
+
+/// What the stab reads about the attacker beyond the melee snapshot (B45).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StabAttacker {
     /// The melee snapshot (weapon, damage, knockback, position, ...).
@@ -73,13 +97,25 @@ pub struct StabAttacker {
     pub using_main_hand: bool,
     /// The food level (Lunge's requirement).
     pub food_level: i32,
+    /// A player or a mob.
+    pub wielder: Wielder,
 }
 
-/// The reach `(min, max, margin)` of `stack` for a player (`getAttackRangeWith`): the item's
-/// `attack_range` (its creative reach for a creative player), else `0`,
-/// `entity_interaction_range` and no margin.
-pub fn reach(stack: &ItemStack, creative: bool, interaction_range: f64) -> (f64, f64, f64) {
+/// The reach `(min, max, margin)` of `stack` (`getAttackRangeWith`): the item's
+/// `attack_range` (its creative reach for a creative player, both reaches times `mob_factor`
+/// for a mob), else `0`, `entity_interaction_range` and no margin.
+pub fn reach(
+    stack: &ItemStack,
+    wielder: Wielder,
+    creative: bool,
+    interaction_range: f64,
+) -> (f64, f64, f64) {
     match stack.get(ComponentType::ATTACK_RANGE) {
+        Some(ComponentValue::AttackRange(range)) if wielder == Wielder::Mob => (
+            f64::from(range.min_reach * range.mob_factor),
+            f64::from(range.max_reach * range.mob_factor),
+            f64::from(range.hitbox_margin),
+        ),
         Some(ComponentValue::AttackRange(range)) if creative => (
             f64::from(range.min_creative_reach),
             f64::from(range.max_creative_reach),
@@ -210,7 +246,12 @@ pub fn targets(
     attacker: &StabAttacker,
     stack: &ItemStack,
 ) -> Vec<(EntityRef, Aabb)> {
-    let (min, max, margin) = reach(stack, attacker.creative, attacker.interaction_range);
+    let (min, max, margin) = reach(
+        stack,
+        attacker.wielder,
+        attacker.creative,
+        attacker.interaction_range,
+    );
     let look = attacker.look;
     let from = add(attacker.eyes, look, min);
     let along = dot(attacker.known_movement, look);
@@ -275,13 +316,14 @@ struct StabDeal {
     damage: f32,
     deals_damage: bool,
     deals_knockback: bool,
+    dismounts: bool,
     slot: EquipmentSlot,
 }
 
-/// `Player.stabAttack(slot, target, damage, dealsDamage, dealsKnockback, dismounts)` as a
-/// [`StabHit`]; `None` when the target cannot be attacked or the stab neither damages nor
-/// knocks back. The damage context's draws use a scratch random: no vanilla damage or
-/// knockback effect draws.
+/// `stabAttack(slot, target, damage, dealsDamage, dealsKnockback, dismounts)` as a
+/// [`StabHit`]; `None` when a player's target cannot be attacked or the stab neither
+/// damages, knocks back nor dismounts. The damage context's draws use a scratch random: no
+/// vanilla damage or knockback effect draws.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "vanilla reads the attributes as floats"
@@ -293,7 +335,19 @@ fn stab_hit(
     (target, target_box): (EntityRef, Aabb),
     deal: &StabDeal,
 ) -> Option<StabHit> {
-    if !attackable(world, target) || !(deal.deals_damage || deal.deals_knockback) {
+    if !(deal.deals_damage || deal.deals_knockback || deal.dismounts) {
+        return None;
+    }
+    if attacker.wielder == Wielder::Mob {
+        return Some(mob_stab_hit(
+            world,
+            attacker,
+            weapon,
+            (target, target_box),
+            deal,
+        ));
+    }
+    if !attackable(world, target) {
         return None;
     }
     let snapshot = &attacker.attacker;
@@ -326,6 +380,7 @@ fn stab_hit(
         source,
         damage: deal.deals_damage.then_some(base + magic),
         knockback,
+        dismount: deal.dismounts,
         direction: yaw_direction(snapshot.yaw),
         magic: magic > 0.0,
         slot: deal.slot,
@@ -335,6 +390,93 @@ fn stab_hit(
             None
         },
     })
+}
+
+/// `LivingEntity.stabAttack` of a mob: the weapon's source (`mob_attack` without a
+/// `damage_type`), the damage and `getKnockback` through the weapon's enchantments with the
+/// attacker's facts, no strength scale and no durability (`hurtEnemy` alone wears nothing).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla reads the attributes as floats"
+)]
+fn mob_stab_hit(
+    world: &dyn BlockWorld,
+    attacker: &StabAttacker,
+    weapon: &ItemStack,
+    (target, target_box): (EntityRef, Aabb),
+    deal: &StabDeal,
+) -> StabHit {
+    let me = EntityRef::Stored(attacker.attacker.id);
+    let source = crate::entity::mob::attack::mob_damage_source(weapon, me);
+    let mine = facts_from_world(world, me);
+    let theirs = facts_from_world(world, target);
+    let enchanted = |component: &str, value: f32| {
+        crate::enchant::modify_damage_with(
+            component,
+            weapon,
+            theirs.as_ref(),
+            mine.as_ref(),
+            mine.as_ref(),
+            &source,
+            value,
+            &mut JavaRandom::new(0),
+            Some(world),
+        )
+    };
+    let damage = deal.deals_damage.then(|| enchanted("damage", deal.damage));
+    let knockback = deal.deals_knockback.then(|| {
+        let base = attacker.attacker.attack_knockback as f32;
+        f64::from(enchanted("knockback", base) / 2.0)
+    });
+    StabHit {
+        target,
+        target_box,
+        source,
+        damage,
+        knockback,
+        dismount: deal.dismounts,
+        direction: yaw_direction(attacker.attacker.yaw),
+        magic: false,
+        slot: deal.slot,
+        weapon_damage: None,
+    }
+}
+
+/// Whether a dismounting stab takes `target` off a vehicle: it rides one and its type is not
+/// in `cannot_be_dismounted_by_item_usage`.
+pub fn can_be_dismounted(world: &dyn BlockWorld, target: EntityRef) -> bool {
+    match target {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .any(|p| p.entity_id == id && p.vehicle.is_some()),
+        EntityRef::Stored(id) => world.context_ref().entities.get(id).is_some_and(|entity| {
+            entity.base.vehicle.is_some()
+                && !crate::entity::mob::tick::type_tagged(
+                    entity.base.type_id,
+                    "minecraft:cannot_be_dismounted_by_item_usage",
+                )
+        }),
+    }
+}
+
+/// `KineticWeapon.getMotion` of a stab's target, blocks per tick: a player's known speed;
+/// otherwise a passenger's root vehicle's, and a dragon part stands for its parent.
+pub fn target_speed(world: &dyn BlockWorld, target: EntityRef) -> Vec3 {
+    match target {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|p| p.entity_id == id)
+            .map_or(Vec3::ZERO, |p| {
+                riding::player_known_speed(world, id, p.vehicle, p.known_movement)
+            }),
+        EntityRef::Stored(id) => {
+            let part = world.context_ref().entities.part(id);
+            let id = part.map_or(id, |part| part.parent);
+            riding::known_speed(world, root_vehicle(world, id))
+        }
+    }
 }
 
 /// The facts Lunge's requirements read of the jabbing player (B47): no vehicle, its gliding,
@@ -389,6 +531,7 @@ pub fn stab(world: &dyn BlockWorld, attacker: &StabAttacker) -> Vec<AttackEffect
         damage: attacker.attacker.attack_damage as f32,
         deals_damage: true,
         deals_knockback: piercing.deals_knockback,
+        dismounts: piercing.dismounts,
         slot: EquipmentSlot::Mainhand,
     };
     let mut out: Vec<AttackEffect> = targets(world, attacker, weapon)
@@ -465,14 +608,14 @@ pub fn use_start(ctx: &mut dyn LivingCtx, stack: &ItemStack) {
 /// `recentKineticEnemies`: when each target was last stabbed by the current use (B46).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KineticMemory {
-    /// The game time the current use started (a new use forgets the contacts).
+    /// The key of the current use (a new use forgets the contacts).
     use_start: Option<i64>,
     /// The targets and the game time of their last stab.
     contacts: Vec<(EntityRef, i64)>,
 }
 
 impl KineticMemory {
-    /// The use that started at `use_start` (`startUsingItem` makes a new map).
+    /// The use with the key `use_start` (`startUsingItem` makes a new map).
     pub fn begin(&mut self, use_start: i64) {
         if self.use_start != Some(use_start) {
             self.use_start = Some(use_start);
@@ -529,18 +672,18 @@ pub fn kinetic_tick(
     }
 }
 
-/// `KineticWeapon.Condition.test(ticksUsed, attackerSpeed, relativeSpeed, 1.0)` (a player's
-/// action factor is 1).
+/// `KineticWeapon.Condition.test(ticksUsed, attackerSpeed, relativeSpeed, actionFactor)`.
 fn condition_holds(
     condition: Option<&plank_items::components::deep::KineticCondition>,
     ticks: i32,
     attacker_speed: f64,
     relative_speed: f64,
+    factor: f64,
 ) -> bool {
     condition.is_some_and(|c| {
         ticks <= c.max_duration_ticks
-            && attacker_speed >= f64::from(c.min_speed)
-            && relative_speed >= f64::from(c.min_relative_speed)
+            && attacker_speed >= f64::from(c.min_speed) * factor
+            && relative_speed >= f64::from(c.min_relative_speed) * factor
     })
 }
 
@@ -567,6 +710,12 @@ pub struct KineticAttacker {
     pub slot: EquipmentSlot,
     /// `getAttributeBaseValue(attack_damage)` (1 for players).
     pub base_attack_damage: f64,
+    /// `getLookAngle`, the body's: the direction the speeds are projected on (the ray follows
+    /// the head, [`StabAttacker::look`]; they differ for a mob).
+    pub heading: Vec3,
+    /// What tells this use from the next: another value forgets the contacts
+    /// (`startUsingItem` makes a new map).
+    pub use_key: i64,
 }
 
 /// `KineticWeapon.damageEntities` for the charge due after `ticks_used` ticks of use (B46):
@@ -587,12 +736,13 @@ pub fn kinetic_hits(
     else {
         return Vec::new();
     };
-    memory.begin(now - i64::from(ticks_used));
+    memory.begin(attacker.use_key);
     if ticks_used < kinetic.delay_ticks {
         return Vec::new();
     }
     let ticks = ticks_used - kinetic.delay_ticks;
-    let look = attacker.stab.look;
+    let look = attacker.heading;
+    let factor = attacker.stab.wielder.action_factor();
     let speed = |movement: Vec3| {
         dot(
             look,
@@ -612,18 +762,21 @@ pub fn kinetic_hits(
             ticks,
             attacker_speed,
             relative,
+            factor,
         );
         let knockback = condition_holds(
             kinetic.knockback_conditions.as_ref(),
             ticks,
             attacker_speed,
             relative,
+            factor,
         );
         let damage = condition_holds(
             kinetic.damage_conditions.as_ref(),
             ticks,
             attacker_speed,
             relative,
+            factor,
         );
         if !(dismount || knockback || damage) {
             continue;
@@ -636,6 +789,7 @@ pub fn kinetic_hits(
             ),
             deals_damage: damage,
             deals_knockback: knockback,
+            dismounts: dismount,
             slot: attacker.slot,
         };
         if let Some(hit) = stab_hit(world, &attacker.stab, stack, (target, target_box), &deal) {

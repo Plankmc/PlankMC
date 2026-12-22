@@ -43,6 +43,7 @@ pub mod sounds;
 pub mod spawn;
 pub mod spawn_data;
 pub mod species;
+pub mod stab;
 pub mod state;
 pub mod steer;
 pub mod tame;

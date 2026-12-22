@@ -23,13 +23,11 @@
 
 use plank_game::attribute::definitions::names;
 use plank_game::combat::attack::{COMBAT_EXHAUSTION, StabHit, mid_height, sound_id, sounds};
-use plank_game::combat::spear::{self, KineticAttacker, STAB_KNOCKBACK, StabAttacker};
+use plank_game::combat::spear::{self, KineticAttacker, STAB_KNOCKBACK, StabAttacker, Wielder};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, StrengthEvent};
-use plank_game::entity::mob::push;
 use plank_game::entity::projectile::deflect::{Deflector, deflect_by_attack};
-use plank_game::entity::{EntityKind, EntityRef, riding};
+use plank_game::entity::{EntityKind, EntityRef, mount};
 use plank_game::interaction::clip::view_vector;
-use plank_game::world::BlockWorld;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::EntityEvent;
@@ -91,6 +89,7 @@ impl ServerState {
             interaction_range: living.attributes.value(names::ENTITY_INTERACTION_RANGE),
             using_main_hand: using.is_using() && using.slot() == EquipmentSlot::Mainhand,
             food_level: living.food.food_level,
+            wielder: Wielder::Player,
         })
     }
 
@@ -115,35 +114,18 @@ impl ServerState {
         };
         stab.attacker.weapon = stack;
         stab.using_main_hand = slot == EquipmentSlot::Mainhand;
+        let now = self.game_time();
         let attacker = KineticAttacker {
+            heading: stab.look,
+            use_key: now - i64::from(ticks_used),
             stab,
             slot,
             base_attack_damage,
         };
-        let moves: Vec<(i32, Option<i32>, Vec3)> = self
-            .players
-            .values()
-            .map(|p| (p.entity_id(), p.vehicle(), p.vitals().known_movement))
-            .collect();
-        let now = self.game_time();
         let facts = self.player_facts();
         let effects = {
             let world = self.level_blocks().with_players(facts);
-            let speed = |target: EntityRef| match target {
-                EntityRef::Player(id) => moves
-                    .iter()
-                    .find(|(entity, _, _)| *entity == id)
-                    .map_or(Vec3::ZERO, |&(_, vehicle, own)| {
-                        riding::player_known_speed(&world, id, vehicle, own)
-                    }),
-                // `KineticWeapon.getMotion`: a passenger that is no player has its root
-                // vehicle's speed; a dragon part stands for its parent.
-                EntityRef::Stored(id) => {
-                    let part = world.context_ref().entities.part(id);
-                    let id = part.map_or(id, |part| part.parent);
-                    riding::known_speed(&world, push::root_vehicle(&world, id))
-                }
-            };
+            let speed = |target: EntityRef| spear::target_speed(&world, target);
             spear::kinetic_hits(&world, &attacker, &mut memory, ticks_used, now, &speed)
         };
         let living_count = i32::try_from(
@@ -232,7 +214,8 @@ impl ServerState {
                 self.sync_victim_motion(remembered);
             }
         }
-        if !hurt && !knocked {
+        let dismounted = hit.dismount && self.stab_dismount(hit.target);
+        if !hurt && !knocked && !dismounted {
             return false;
         }
         if hit.magic {
@@ -246,6 +229,31 @@ impl ServerState {
         }
         self.damage_indicators(connection, remembered, mid_height(&hit.target_box));
         self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
+        true
+    }
+
+    /// `stopRiding` of a stabbed passenger ([`spear::can_be_dismounted`]); whether it was
+    /// one.
+    fn stab_dismount(&mut self, target: EntityRef) -> bool {
+        let facts = self.player_facts();
+        let rides = {
+            let world = self.level_blocks().with_players(facts);
+            spear::can_be_dismounted(&world, target)
+        };
+        if !rides {
+            return false;
+        }
+        match target {
+            EntityRef::Player(id) => {
+                let (mut world, mut players) = self.entity_phase_parts();
+                mount::dismount_player(&mut world, &mut players, id);
+            }
+            EntityRef::Stored(id) => {
+                mount::dismount(&mut self.level_blocks(), id);
+                self.drain_entity_events();
+            }
+        }
+        self.refresh_store_records();
         true
     }
 
@@ -276,8 +284,13 @@ impl ServerState {
             self.nodamage_to_others(connection);
             return true;
         }
+        let dismounts = hit.dismount;
         let Some(extra) = hit.knockback else {
-            return false;
+            let dismounted = dismounts && self.stab_dismount(hit.target);
+            if dismounted {
+                self.attacker_exhaustion(connection, COMBAT_EXHAUSTION);
+            }
+            return dismounted;
         };
         let (x, z) = hit.direction;
         for strength in [f64::from(STAB_KNOCKBACK), extra] {
@@ -293,6 +306,9 @@ impl ServerState {
                 }
                 self.slow_attacker(connection);
             }
+        }
+        if dismounts {
+            self.stab_dismount(hit.target);
         }
         if hit.magic {
             self.animate(connection, hit.target, 2);
@@ -329,7 +345,8 @@ impl ServerState {
                 self.sync_ridden_mount_motion(id, motion_before);
             }
         }
-        if !hurt && !knocked {
+        let dismounted = hit.dismount && self.stab_dismount(hit.target);
+        if !hurt && !knocked && !dismounted {
             return false;
         }
         if hit.magic {

@@ -1645,9 +1645,12 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
     false
 }
 
-/// The species part of `tick` after the living tick.
+/// The species part of `tick` after the living tick: the using-item flags a spear charge
+/// set.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The species part of `actuallyHurt` after a hurt.

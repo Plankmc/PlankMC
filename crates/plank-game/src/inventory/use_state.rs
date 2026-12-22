@@ -77,6 +77,8 @@ pub struct UseState {
     sent_flags: u8,
     /// What completed uses left for the application, in order.
     pub after_use: Vec<AfterUse>,
+    /// How many uses have started: what tells one use from the next.
+    pub starts: u32,
 }
 
 impl UseState {
@@ -91,6 +93,7 @@ impl UseState {
         if stack.is_empty() || self.is_using() {
             return;
         }
+        self.starts = self.starts.wrapping_add(1);
         self.item = stack;
         self.hand = hand;
         self.remaining = duration;

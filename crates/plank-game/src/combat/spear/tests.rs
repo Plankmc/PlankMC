@@ -50,6 +50,7 @@ fn jabber(weapon: ItemStack) -> StabAttacker {
         interaction_range: 3.0,
         using_main_hand: false,
         food_level: 20,
+        wielder: Wielder::Player,
     }
 }
 
@@ -159,8 +160,14 @@ fn stab_creative_range_65() {
     assert!(hit_targets(&world, &creative).is_empty());
     creative.creative = true;
     assert_eq!(hit_targets(&world, &creative), [EntityRef::Player(2)]);
-    assert_eq!(reach(&iron_spear(), true, 5.0), (2.0, 6.5, 0.125));
-    assert_eq!(reach(&ItemStack::EMPTY, false, 3.0), (0.0, 3.0, 0.0));
+    assert_eq!(
+        reach(&iron_spear(), Wielder::Player, true, 5.0),
+        (2.0, 6.5, 0.125)
+    );
+    assert_eq!(
+        reach(&ItemStack::EMPTY, Wielder::Player, false, 3.0),
+        (0.0, 3.0, 0.0)
+    );
 }
 
 #[test]
@@ -444,6 +451,8 @@ fn charger(per_tick: f64) -> KineticAttacker {
         stab,
         slot: EquipmentSlot::Mainhand,
         base_attack_damage: 1.0,
+        heading: view_vector(0.0, -90.0),
+        use_key: 0,
     }
 }
 
@@ -454,7 +463,9 @@ fn charge(
     ticks_used: i32,
     now: i64,
 ) -> Vec<AttackEffect> {
-    kinetic_hits(world, attacker, memory, ticks_used, now, &|_| Vec3::ZERO)
+    let mut attacker = attacker.clone();
+    attacker.use_key = now - i64::from(ticks_used);
+    kinetic_hits(world, &attacker, memory, ticks_used, now, &|_| Vec3::ZERO)
 }
 
 #[test]
