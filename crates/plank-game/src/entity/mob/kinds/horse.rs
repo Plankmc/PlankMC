@@ -26,13 +26,13 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
+use super::super::pickup::replace_item_slot;
 use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::abstract_horse::{self, HorseData};
 use super::horse::goals::{HorseGoal, MountPanicGoal, RandomStandGoal, RunAroundLikeCrazyGoal};
 use crate::attribute::map::AttributeMap;
-use crate::entity::EntityRef;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, TemptGoal};
@@ -44,7 +44,7 @@ use crate::entity::riding::jump_pending_scale;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::world::BlockWorld;
-use crate::world::game_event::{GameEvent, post_equip_event};
+use crate::world::game_event::GameEvent;
 
 /// `Horse.Variant` ids: seven coat colours.
 pub const VARIANTS: usize = 7;
@@ -470,10 +470,7 @@ pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
         }
         if equippable_in_body(item) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
             let armor = ItemStack::of(item, 1);
-            let equipment = &mut cx.mob_mut().mob.equipment;
-            let old = equipment.set(EquipmentSlot::Body, armor.clone());
-            let wearer = EntityRef::Stored(cx.id);
-            post_equip_event(&mut *cx.world, wearer, EquipmentSlot::Body, &old, &armor);
+            replace_item_slot(cx, EquipmentSlot::Body, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
     }

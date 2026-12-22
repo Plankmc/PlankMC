@@ -27,6 +27,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use super::super::anger::{self, NeutralAnger};
+use super::super::pickup::replace_item_slot;
 use super::super::species::{
     CLASSIC, DEFAULT_COLLAR, PALE, Species, WOLF_SOUND_VARIANTS, WOLF_VARIANTS,
 };
@@ -50,7 +51,7 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::hooks::TargetReason;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
-use crate::world::game_event::{GameEvent, post_equip_event};
+use crate::world::game_event::GameEvent;
 
 /// `Wolf`'s fields: the tamable base, the sitting pose, the anger, the collar and the two
 /// variants.
@@ -406,10 +407,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         // Wolf armour: equip into an empty body slot, or repair a damaged one while sitting.
         if equippable_in_body(item) && body.is_empty() && owned && !cx.mob().is_baby() {
             let armor = ItemStack::of(item, 1);
-            let equipment = &mut cx.mob_mut().mob.equipment;
-            let old = equipment.set(EquipmentSlot::Body, armor.clone());
-            let wearer = EntityRef::Stored(cx.id);
-            post_equip_event(&mut *cx.world, wearer, EquipmentSlot::Body, &old, &armor);
+            replace_item_slot(cx, EquipmentSlot::Body, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
         if wolf.tame.sitting

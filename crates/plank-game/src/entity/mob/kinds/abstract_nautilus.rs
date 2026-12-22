@@ -18,13 +18,13 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 
+use super::super::pickup::replace_item_slot;
 use super::super::saddle;
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::tame::TameData;
 use super::super::{Mob, MobCtx};
 use super::cow::{hand_item, item_tagged};
-use crate::entity::EntityRef;
 use crate::entity::ai::Navigator;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::mount::mount_player;
@@ -33,7 +33,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
-use crate::world::game_event::{GameEvent, post_equip_event};
+use crate::world::game_event::GameEvent;
 
 /// `AbstractNautilus`'s shared fields.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -179,10 +179,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             && tame
         {
             let armor = ItemStack::of(item, 1);
-            let equipment = &mut cx.mob_mut().mob.equipment;
-            let old = equipment.set(EquipmentSlot::Body, armor.clone());
-            let wearer = EntityRef::Stored(cx.id);
-            post_equip_event(&mut *cx.world, wearer, EquipmentSlot::Body, &old, &armor);
+            replace_item_slot(cx, EquipmentSlot::Body, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
     }

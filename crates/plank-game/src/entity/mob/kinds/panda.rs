@@ -30,11 +30,13 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::super::breeding::{self, BreedOffspring};
+use super::super::pickup::replace_item_slot;
 use super::super::sounds::MobSoundSet;
 use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::attribute::map::AttributeMap;
+use crate::entity::EntityKind;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::{FollowParentGoal, TemptGoal};
@@ -42,13 +44,12 @@ use crate::entity::ai::goal::look::RandomLookAroundGoal;
 use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::entity::{EntityKind, EntityRef};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
-use crate::world::game_event::{GameEvent, post_equip_event};
+use crate::world::game_event::GameEvent;
 
 pub mod genes;
 pub mod goals;
@@ -358,21 +359,12 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
     if !can_pick_up_and_eat_item(cx, stack) {
         return false;
     }
-    set_hand(cx, stack);
+    replace_item_slot(cx, EquipmentSlot::Mainhand, stack.clone());
     cx.mob_mut()
         .mob
         .drop_chances
         .set(EquipmentSlot::Mainhand, 2.0);
     true
-}
-
-/// `setItemSlot(MAINHAND, stack)`: the change is announced, and the old stack returned.
-fn set_hand(cx: &mut MobCtx<'_>, stack: &ItemStack) -> ItemStack {
-    let equipment = &mut cx.mob_mut().mob.equipment;
-    let old = equipment.set(EquipmentSlot::Mainhand, stack.clone());
-    let wearer = EntityRef::Stored(cx.id);
-    post_equip_event(&mut *cx.world, wearer, EquipmentSlot::Mainhand, &old, stack);
-    old
 }
 
 /// The ids of the panda-eatable item entities within `range` of `cx`'s mob's box.
@@ -465,7 +457,8 @@ fn settle_for_snack(
     }
     try_to_sit(cx);
     update(cx, |posture| posture.eat(true));
-    let displaced_stack = set_hand(cx, &ItemStack::of(offered_item, 1));
+    let snack = ItemStack::of(offered_item, 1);
+    let displaced_stack = replace_item_slot(cx, EquipmentSlot::Mainhand, snack);
     drop_displaced_snack(cx, player, displaced_stack);
     InteractionResult::Success(SwingSource::Server)
 }
@@ -893,7 +886,7 @@ fn attempt_meal_finish(cx: &mut MobCtx<'_>, posture: &mut PandaData, snack: &Ite
     if posture.eat_counter > 100 && item_tagged(snack.item(), "minecraft:panda_eats_from_ground") {
         // A from-ground snack is finished with: out of the hand, and the panda
         // stands up with it.
-        set_hand(cx, &ItemStack::EMPTY);
+        replace_item_slot(cx, EquipmentSlot::Mainhand, ItemStack::EMPTY);
         cx.game_event(GameEvent::EAT);
         posture.sit(false);
     }
