@@ -634,7 +634,10 @@ fn rider_effect(
     let change = if removed {
         Err(effect)
     } else {
-        Ok(mob.living.effects.take_wire(effect)?)
+        // `sendEffectToPassengers` sends it without the blend bit.
+        let mut wire = mob.living.effects.take_wire(effect)?;
+        wire.blend = false;
+        Ok(wire)
     };
     (!riders.is_empty()).then_some(EntityEvent::RiderEffect {
         vehicle: id,

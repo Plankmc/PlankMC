@@ -1342,6 +1342,14 @@ fn a_living_mounts_effects_reach_its_rider_and_leave_with_it() {
         dismount_packets(&alex, horse),
         [Sent::Effect(wire(strength))]
     );
+    // `sendEffectToPassengers` never asks the client to blend the effect in.
+    let blended = packets(&alex)
+        .iter()
+        .filter(|(kind, _)| *kind == cb::UPDATE_MOB_EFFECT)
+        .any(|(_, body)| {
+            decode::<plank_protocol::packets::play::UpdateMobEffect>(body).flags & 8 != 0
+        });
+    assert!(!blended, "no blend bit for a passenger");
     clear(&alex);
     assert!(living::clear_effect(
         &mut state.level_blocks(),
