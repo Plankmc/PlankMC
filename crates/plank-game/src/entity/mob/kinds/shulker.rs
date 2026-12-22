@@ -77,6 +77,7 @@ use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::events::WorldEvent;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// `Shulker`'s fields.
@@ -247,24 +248,25 @@ fn set_peek_data(cx: &mut MobCtx<'_>, amount: i8) {
 }
 
 /// `setRawPeekAmount(amount)`: the `covered` armor modifier replaced (added at 0), the close
-/// or open sound, then the raw peek.
+/// or open sound, the container game event, then the raw peek.
 pub fn set_raw_peek(cx: &mut MobCtx<'_>, amount: i8) {
     let armor = crate::attribute::definitions::names::ARMOR;
     let attributes = &mut cx.mob_mut().living.attributes;
     attributes.remove_modifier(armor, COVERED_ARMOR_MODIFIER);
-    let sound = if amount == 0 {
+    let (sound, event) = if amount == 0 {
         attributes.add_modifier(
             armor,
             AttributeModifier::new(COVERED_ARMOR_MODIFIER, COVERED_ARMOR, Operation::AddValue),
             true,
         );
-        "minecraft:entity.shulker.close"
+        ("minecraft:entity.shulker.close", GameEvent::CONTAINER_CLOSE)
     } else {
-        "minecraft:entity.shulker.open"
+        ("minecraft:entity.shulker.open", GameEvent::CONTAINER_OPEN)
     };
     if let Some(sound) = sound_id(sound) {
         cx.sound(sound, 1.0, 1.0);
     }
+    cx.game_event(event);
     set_peek_data(cx, amount);
 }
 
@@ -686,6 +688,10 @@ pub fn teleport_somewhere(cx: &mut MobCtx<'_>) -> bool {
             f64::from(target.z) + 0.5,
         );
         cx.world.context().entities.moved(id);
+        // The vibration comes from the block that was left.
+        let context = GameEventContext::of(EntityRef::Stored(id));
+        cx.world
+            .post_game_event(GameEvent::TELEPORT, block_center(old), &context);
         let new = cx.base().block_pos();
         let pack = |d: i32| (d + MAX_TELEPORT_DISTANCE) & 0xFF;
         let data = pack(new.x - old.x) << 16 | pack(new.y - old.y) << 8 | pack(new.z - old.z);
