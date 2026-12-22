@@ -143,6 +143,7 @@ fn install_registries_once() -> Result<()> {
             version,
             loaded.providers.enchantment_providers,
         );
+        plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
         if version == plank_data::translation::canonical_version() {
             plank_data::dimension::install_dimension_types(loaded.dimension_types);
         }
