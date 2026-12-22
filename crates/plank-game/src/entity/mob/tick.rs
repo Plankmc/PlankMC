@@ -338,9 +338,13 @@ fn decay_stuck(world: &mut dyn BlockWorld, id: i32) {
         ("DATA_ARROW_COUNT_ID", mob.living.arrow_count),
         ("DATA_STINGER_COUNT_ID", mob.living.stinger_count),
     ];
+    let type_id = entity.base.type_id;
     for (name, count) in counts {
-        if let Some(slot) = crate::entity::data::index(entity.base.type_id, name) {
-            entity.base.data.set(slot, DataValue::Int(count));
+        if let Some(slot) = crate::entity::data::index(type_id, name) {
+            entity
+                .base
+                .data
+                .set_typed(type_id, slot, DataValue::Int(count));
         }
     }
 }
