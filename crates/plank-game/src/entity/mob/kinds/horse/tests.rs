@@ -2104,3 +2104,55 @@ fn gallop_counter_reset_reads_only_the_client_input_in_26_4() {
         });
     }
 }
+
+/// `AbstractHorse.handleEating`: a used food is an `eat` event; an unused one and a llama's
+/// meal post nothing.
+#[test]
+fn feeding_a_horse_by_hand_posts_eat() {
+    use crate::interaction::place_context::Hand;
+    use crate::world::game_event::GameEvent;
+
+    let feed = |kind: &str, food: &str, tame: bool| -> Vec<GameEvent> {
+        let mut world = MemoryWorld::new();
+        let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+        facts.hands[0] = item(food);
+        world.add_player(facts);
+        let id = world.add_mob(kind, AT);
+        if tame {
+            edit_horse(&mut world, id, |data| data.tame.tame = true);
+        }
+        world.listen(plank_types::BlockPos::new(8, 64, 8), 16);
+        world.take_game_events();
+        let mut players = world.memory_players().clone();
+        kinds_interact(
+            &mut MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            },
+            Hand::Main,
+        );
+        world
+            .take_game_events()
+            .iter()
+            .map(|post| {
+                assert_eq!(post.origin, AT);
+                assert_eq!(
+                    post.context.source,
+                    Some(crate::entity::EntityRef::Stored(id))
+                );
+                post.event
+            })
+            .collect()
+    };
+    assert_eq!(
+        feed("minecraft:horse", "minecraft:wheat", false),
+        [GameEvent::EAT]
+    );
+    assert_eq!(
+        feed("minecraft:horse", "minecraft:wheat", true),
+        [],
+        "tamed, grown and at full health"
+    );
+    assert_eq!(feed("minecraft:llama", "minecraft:hay_block", false), []);
+}

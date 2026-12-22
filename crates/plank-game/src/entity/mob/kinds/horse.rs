@@ -32,6 +32,7 @@ use super::super::{Mob, MobCtx};
 use super::abstract_horse::{self, HorseData};
 use super::horse::goals::{HorseGoal, MountPanicGoal, RandomStandGoal, RunAroundLikeCrazyGoal};
 use crate::attribute::map::AttributeMap;
+use crate::entity::EntityRef;
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::{BreedGoal, FollowParentGoal, TemptGoal};
@@ -43,6 +44,7 @@ use crate::entity::riding::jump_pending_scale;
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, post_equip_event};
 
 /// `Horse.Variant` ids: seven coat colours.
 pub const VARIANTS: usize = 7;
@@ -467,10 +469,11 @@ pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
             return InteractionResult::Success(SwingSource::Client);
         }
         if equippable_in_body(item) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::of(item, 1));
+            let armor = ItemStack::of(item, 1);
+            let equipment = &mut cx.mob_mut().mob.equipment;
+            let old = equipment.set(EquipmentSlot::Body, armor.clone());
+            let wearer = EntityRef::Stored(cx.id);
+            post_equip_event(&mut *cx.world, wearer, EquipmentSlot::Body, &old, &armor);
             return InteractionResult::Success(SwingSource::Client);
         }
     }
@@ -519,7 +522,7 @@ fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult
 
 /// `handleEating`: a golden carrot or apple puts a tamed adult in love (that alone uses
 /// the item), then heal, age a foal up and raise the temper; `true` when the item was
-/// used, with the eat sound played last.
+/// used, with the eat sound and the `eat` event last.
 fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     let Some((heal, age_up, temper)) = abstract_horse::food_values(item) else {
         return false;
@@ -562,6 +565,7 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     }
     if used {
         eating(cx);
+        cx.game_event(GameEvent::EAT);
     }
     used
 }

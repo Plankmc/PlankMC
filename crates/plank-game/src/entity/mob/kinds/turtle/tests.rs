@@ -945,3 +945,120 @@ fn mv_b2_lay_egg_sound_is_a_blocks_sound_at_the_turtle_and_respects_silence() {
         });
     }
 }
+
+/// `Turtle.aiStep`: every fifth tick of laying on sand throws up the sand (level event 2001
+/// with its state) and is an entity action.
+#[test]
+fn digging_turtle_posts_every_fifth_tick() {
+    use crate::world::events::WorldEvent;
+    use crate::world::game_event::GameEvent;
+
+    fn particles(world: &MemoryWorld) -> usize {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter(|e| matches!(e, WorldEvent::LevelEvent { event: 2001, .. }))
+            .count()
+    }
+
+    let mut h = harness();
+    let sand = plank_data::blocks::default_state("minecraft:sand").unwrap();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    h.world.put(BlockPos::new(8, 63, 8), sand);
+    h.world.listen(BlockPos::new(8, 64, 8), 16);
+    h.world.take_game_events();
+    let dig = |h: &mut Harness, counter: i32| -> (Vec<GameEvent>, usize) {
+        h.mob(|cx| {
+            set(cx, |turtle| {
+                turtle.laying_egg = counter > 0;
+                turtle.lay_egg_counter = counter;
+            });
+        });
+        let before = particles(&h.world);
+        h.mob(crate::entity::mob::kinds::ai_step);
+        let id = h.id;
+        let posts = h
+            .world
+            .take_game_events()
+            .iter()
+            .map(|post| {
+                assert_eq!(post.origin, AT);
+                assert_eq!(
+                    post.context.source,
+                    Some(crate::entity::EntityRef::Stored(id))
+                );
+                post.event
+            })
+            .collect();
+        (posts, particles(&h.world) - before)
+    };
+    assert_eq!(dig(&mut h, 0), (vec![], 0));
+    assert_eq!(dig(&mut h, 4), (vec![], 0));
+    assert_eq!(dig(&mut h, 5), (vec![GameEvent::ENTITY_ACTION], 1));
+    let at = BlockPos::new(8, 64, 8);
+    assert!(
+        h.world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .any(|e| matches!(e,
+        WorldEvent::LevelEvent { event: 2001, pos, data, .. }
+            if *pos == at && *data == i32::from(sand)))
+    );
+    h.world.put(BlockPos::new(8, 63, 8), stone);
+    assert_eq!(dig(&mut h, 10), (vec![], 0), "no sand below");
+}
+
+/// `TurtleLayEggGoal.tick`: the placed egg is a block place at its block with the egg state;
+/// a cancelled event places and posts nothing.
+#[test]
+fn laid_eggs_post_a_block_place() {
+    use std::sync::Arc;
+
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+    use crate::world::game_event::GameEvent;
+
+    for cancel in [true, false] {
+        let mut h = harness();
+        let sand = plank_data::blocks::default_state("minecraft:sand").unwrap();
+        h.world.put(BlockPos::new(8, 63, 8), sand);
+        h.world.listen(BlockPos::new(8, 64, 8), 16);
+        h.mob(|cx| {
+            set(cx, |turtle| {
+                turtle.has_egg = true;
+                turtle.home_pos = BlockPos::new(8, 64, 8);
+            });
+        });
+        let hooks = Arc::new(RecordingHooks::new());
+        if cancel {
+            hooks.answer(HookId::TurtleLayEgg, Answer::Cancel);
+        }
+        h.world.context().hooks = hooks;
+        let mut goal = TurtleGoal::LayEgg(LayEgg::new(1.0));
+        assert!(h.run(|cx| goal.can_use(cx)));
+        h.run(|cx| goal.start(cx));
+        h.mob(|cx| set(cx, |turtle| turtle.lay_egg_counter = 202));
+        h.world.take_game_events();
+        h.run(|cx| goal.tick(cx));
+        let posts = h.world.take_game_events();
+        if cancel {
+            assert!(posts.is_empty(), "{posts:?}");
+            continue;
+        }
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_PLACE);
+        assert_eq!(posts[0].origin, Vec3::new(8.5, 64.5, 8.5));
+        assert_eq!(
+            posts[0].context.source,
+            Some(crate::entity::EntityRef::Stored(h.id))
+        );
+        assert_eq!(
+            posts[0].context.affected_state,
+            Some(h.world.state(BlockPos::new(8, 64, 8)))
+        );
+    }
+}
