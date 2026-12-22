@@ -170,3 +170,25 @@ fn horse_armor_put_on_by_hand_is_an_equip() {
     interact(&mut world, id);
     assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
 }
+
+/// `MushroomCow.mobInteract`: the shear event comes from where the mooshroom stood, with the
+/// player as its source.
+#[test]
+fn shearing_a_mooshroom_is_the_players_shear() {
+    let (mut world, id) = level("minecraft:mooshroom", "minecraft:shears");
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(9.5, 64.0, 8.5));
+    facts.hands[0] = item("minecraft:shears");
+    facts.sneaking = true;
+    world.set_players(vec![facts]);
+    interact(&mut world, id);
+    let shears: Vec<_> = world
+        .take_game_events()
+        .into_iter()
+        .filter(|post| post.event == GameEvent::SHEAR)
+        .collect();
+    assert_eq!(shears.len(), 1);
+    assert_eq!(shears[0].origin, AT);
+    assert_eq!(shears[0].context.source, Some(EntityRef::Player(PLAYER)));
+    assert!(shears[0].context.source_flags.stepping_carefully);
+    assert!(!shears[0].context.source_flags.spectator);
+}
