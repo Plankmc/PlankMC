@@ -21,7 +21,8 @@
 //! after the items. A broken furnace pays its `RecipesUsed` the same way after its contents
 //! ([`pre_remove_side_effects`]).
 
-use plank_items::{ItemId, ItemStack};
+use plank_items::components::records::BlockStateProperties;
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::BlockPos;
 use plank_world::BlockEntity;
 
@@ -341,15 +342,6 @@ pub fn pre_remove_side_effects(
             let stack = slot.stack().cloned().unwrap_or(ItemStack::EMPTY);
             scatter(random, &mut events, pos, stack);
         }
-    } else if name == "minecraft:beehive" {
-        // M11d BE: BeehiveBlock.playerDestroy releases the bees as an emergency.
-        crate::block_entity::beehive::empty_all_living(
-            world,
-            pos,
-            old_state,
-            None,
-            crate::block_entity::beehive::BeeReleaseStatus::Emergency,
-        );
     } else if name == "minecraft:jukebox" {
         // `popOutTheItem`: the song stops and the disc drops, in order with its events.
         crate::block_entity::jukebox::pop_on_removal(world, random, pos, old_state, nbt);
@@ -413,6 +405,50 @@ pub fn on_block_entity_removed(
     );
     let mut random = LegacyRandom::new(seed.cast_signed());
     pre_remove_side_effects(world, &mut random, pos, old_state, entity);
+}
+
+/// `BeehiveBlock.playerWillDestroy` for a creative player: a hive with bees or honey drops
+/// itself with them (its components and honey level) at the block's corner.
+pub fn creative_hive_drop(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    hive: &BlockEntity,
+) {
+    if !crate::blocks::beehive::is_hive(state) {
+        return;
+    }
+    let honey = plank_data::blocks::property_of(state, "honey_level").unwrap_or("0");
+    let empty = crate::block_entity::beehive::BeehiveLive::decode(&hive.nbt).is_empty();
+    if empty && honey == "0" {
+        return;
+    }
+    let Some(item) = plank_data::physics::block_of_state(state)
+        .and_then(|b| ItemId::from_raw(u32::from(b.item)))
+        .filter(|item| !item.is_air())
+    else {
+        return;
+    };
+    let mut stack = ItemStack::of(item, 1);
+    for (ty, value) in block_entity_components(hive) {
+        stack.set(ty, value);
+    }
+    let mut properties = BlockStateProperties::default();
+    properties
+        .properties
+        .insert("honey_level".to_owned(), honey.to_owned());
+    stack.set(
+        ComponentType::BLOCK_STATE,
+        ComponentValue::BlockState(std::sync::Arc::new(properties)),
+    );
+    world.context().events.push(WorldEvent::SpawnItem {
+        pos: [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)],
+        stack,
+        motion: None,
+        pickup_delay: DEFAULT_PICKUP_DELAY,
+        thrower: None,
+        owner: None,
+    });
 }
 
 /// `ShulkerBoxBlock.playerWillDestroy` for a creative player: a non-empty shulker box drops
@@ -504,6 +540,15 @@ pub fn resolve_drop_resources(
             out.push(event);
             continue;
         };
+        // `BeehiveBlock.getDrops`: the break of a wither (and the like) lets the bees out.
+        if let Some(entity) = breaker
+            && let Some(hive) = &block_entity
+            && crate::blocks::beehive::is_hive(state)
+            && crate::block_entity::beehive::releases_on_drops(world.as_dyn(), entity)
+        {
+            crate::block_entity::beehive::release_removed(world, pos, state, &hive.nbt, None);
+            out.extend(world.context().events.drain());
+        }
         let stacks = block_drops(
             world.as_dyn(),
             random,

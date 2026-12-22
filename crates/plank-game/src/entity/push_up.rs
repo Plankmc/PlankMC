@@ -315,7 +315,7 @@ fn destroy_egg(
 }
 
 /// `decreaseEggs`: the break sound, then one egg less or the block destroyed (no drops).
-fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, silent: bool) {
+pub(crate) fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, silent: bool) {
     let pitch = 0.9 + world.context().random.next_float() * 0.2;
     crate::redstone::interact::play_sound(
         world,

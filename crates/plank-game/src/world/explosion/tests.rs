@@ -1673,3 +1673,99 @@ fn far_player_is_in_reach_but_out_of_the_explode_packet() {
         }
     });
 }
+
+/// A bee nest with two bees inside, a bee beside it and a player a few blocks off.
+fn hive_world() -> (MemoryWorld, BlockPos) {
+    let mut world = seeded(9);
+    let pos = BlockPos::new(8, 64, 8);
+    world.set_block_default(pos, s("bee_nest"), crate::world::flags::UpdateFlags::ALL);
+    crate::block_entity::ensure(&mut world, pos);
+    {
+        let live = world.context().block_entities.get_mut(pos).unwrap();
+        let crate::block_entity::LiveState::Beehive(hive) = &mut live.state else {
+            panic!("a beehive live state");
+        };
+        hive.stored = (0..2)
+            .map(|_| crate::block_entity::beehive::Occupant {
+                entity_data: plank_nbt::Compound::new().with("id", "minecraft:bee"),
+                ticks_in_hive: 0,
+                min_ticks_in_hive: 600,
+                exit_tick_counter: 0,
+            })
+            .collect();
+    }
+    crate::block_entity::write_through(&mut world, pos);
+    world.add_player(PlayerFacts::standing(900, Vec3::new(8.5, 64.0, 15.5)));
+    world.add_mob("minecraft:bee", Vec3::new(14.5, 64.0, 8.5));
+    (world, pos)
+}
+
+fn bee_targets(world: &MemoryWorld) -> Vec<Option<EntityRef>> {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Mob(mob) if crate::entity::mob::kinds::bee::is_bee(&mob.species) => {
+                Some(mob.mob.target)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `BeehiveBlock.onExplosionHit`: every explosion that reaches a hive angers the bees around
+/// it, a wind charge's too; the bees inside come out only when the drops are those of TNT,
+/// a creeper, a wither or a wither skull.
+#[test]
+fn explosions_anger_bees_and_some_release_them() {
+    const BESIDE: Vec3 = Vec3::new(8.5, 64.5, 9.5);
+    let angry = Some(EntityRef::Player(900));
+
+    let (mut world, pos) = hive_world();
+    explode(&mut world, ExplosionParams::wind_charge(BESIDE, None));
+    assert_eq!(
+        world.state(pos),
+        s("bee_nest"),
+        "a wind charge breaks nothing"
+    );
+    assert_eq!(bee_targets(&world), [angry]);
+
+    for (source, bees) in [
+        (None, 1),
+        (Some("minecraft:cow"), 1),
+        (Some("minecraft:creeper"), 3),
+        (Some("minecraft:wither"), 3),
+        (Some("minecraft:tnt"), 3),
+    ] {
+        let (mut world, pos) = hive_world();
+        let mut blast = params(BESIDE, 2.0, BlockInteraction::Destroy);
+        blast.source = source.map(|name| {
+            let far = Vec3::new(8.5, 64.0, 40.5);
+            let id = if name == "minecraft:tnt" {
+                let tnt = tnt::new_entity(&mut world, far, None);
+                crate::entity::add_fresh_entity(&mut world, tnt)
+            } else {
+                world.add_mob(name, far)
+            };
+            EntityRef::Stored(id)
+        });
+        explode(&mut world, blast);
+        assert_eq!(world.state(pos), 0, "{source:?}: the nest broke");
+        assert_eq!(bee_targets(&world), vec![angry; bees], "{source:?}");
+    }
+}
+
+/// An explosion takes a whole turtle egg clutch: only a player's break leaves eggs behind.
+#[test]
+fn an_explosion_takes_the_whole_egg_clutch() {
+    let mut world = seeded(4);
+    let pos = BlockPos::new(8, 64, 8);
+    let eggs = crate::blocks::families::state::with_int(s("turtle_egg"), "eggs", 4);
+    world.put(pos, eggs);
+    explode(
+        &mut world,
+        params(Vec3::new(8.5, 64.5, 9.5), 2.0, BlockInteraction::Destroy),
+    );
+    assert_eq!(world.state(pos), 0);
+}
