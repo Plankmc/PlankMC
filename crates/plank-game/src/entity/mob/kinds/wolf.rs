@@ -27,7 +27,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use super::super::anger::{self, NeutralAnger};
-use super::super::pickup::replace_item_slot;
+use super::super::pickup::set_item_slot;
 use super::super::species::{
     CLASSIC, DEFAULT_COLLAR, PALE, Species, WOLF_SOUND_VARIANTS, WOLF_VARIANTS,
 };
@@ -407,7 +407,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         // Wolf armour: equip into an empty body slot, or repair a damaged one while sitting.
         if equippable_in_body(item) && body.is_empty() && owned && !cx.mob().is_baby() {
             let armor = ItemStack::of(item, 1);
-            replace_item_slot(cx, EquipmentSlot::Body, armor);
+            set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
         if wolf.tame.sitting

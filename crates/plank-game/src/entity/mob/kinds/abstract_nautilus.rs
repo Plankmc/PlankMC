@@ -18,7 +18,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 
-use super::super::pickup::replace_item_slot;
+use super::super::pickup::set_item_slot;
 use super::super::saddle;
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
@@ -179,7 +179,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             && tame
         {
             let armor = ItemStack::of(item, 1);
-            replace_item_slot(cx, EquipmentSlot::Body, armor);
+            set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
     }

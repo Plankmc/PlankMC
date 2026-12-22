@@ -215,3 +215,48 @@ fn shearing_a_mooshroom_is_the_players_shear() {
     assert!(shears[0].context.source_flags.stepping_carefully);
     assert!(!shears[0].context.source_flags.spectator);
 }
+
+/// Body armor put on by hand is heard: the item's equip sound.
+#[test]
+fn body_armor_put_on_by_hand_plays_its_equip_sound() {
+    use crate::entity::events::EntityEvent;
+    use plank_items::ItemStack;
+    use plank_items::registry::Holder;
+
+    for (mob, armor) in [
+        ("minecraft:wolf", "minecraft:wolf_armor"),
+        ("minecraft:horse", "minecraft:iron_horse_armor"),
+        ("minecraft:nautilus", "minecraft:copper_nautilus_armor"),
+    ] {
+        let (mut world, id) = level(mob, armor);
+        match &mut mob_mut(&mut world, id).species {
+            Species::Wolf(data) => {
+                data.tame
+                    .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+                data.tame.tame = true;
+            }
+            Species::Horse(data) => data.tame.tame = true,
+            Species::Nautilus(data) => data.base.tame.tame = true,
+            _ => panic!("no body armor: {mob}"),
+        }
+        ticked(&mut world, id);
+        world.context().events.entities.take();
+        interact(&mut world, id);
+        let stack = ItemStack::of(item(armor), 1);
+        let equippable = crate::menu::slot::equippable(&stack).unwrap();
+        let Some(Holder::Reference(sound)) = equippable.equip_sound.as_ref() else {
+            panic!("a registry sound: {armor}");
+        };
+        let heard = world
+            .context()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter(
+                |event| matches!(event, EntityEvent::Sound { sound: id, .. } if *id == sound.id()),
+            )
+            .count();
+        assert_eq!(heard, 1, "{mob}");
+    }
+}

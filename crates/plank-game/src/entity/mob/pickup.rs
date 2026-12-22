@@ -524,9 +524,14 @@ fn equip(cx: &mut MobCtx<'_>, item_entity: Option<i32>, mut stack: ItemStack) ->
     worn
 }
 
-/// `setItemSlot(slot, stack)` from a pickup: the slot, then `onEquipItem` (the equip sound and
-/// the species' part).
-fn set_item_slot(cx: &mut MobCtx<'_>, slot: EquipmentSlot, old: &ItemStack, stack: ItemStack) {
+/// `setItemSlot(slot, stack)` with the whole of `onEquipItem`: the slot, the equip sound, the
+/// equip game event and the species' part.
+pub(crate) fn set_item_slot(
+    cx: &mut MobCtx<'_>,
+    slot: EquipmentSlot,
+    old: &ItemStack,
+    stack: ItemStack,
+) {
     let sound = (!old.is_same_item_same_components(&stack))
         .then(|| equippable(&stack).filter(|e| e.slot == slot).cloned())
         .flatten();

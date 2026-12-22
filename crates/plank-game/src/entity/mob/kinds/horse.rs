@@ -26,7 +26,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
-use super::super::pickup::replace_item_slot;
+use super::super::pickup::set_item_slot;
 use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
@@ -470,7 +470,7 @@ pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
         }
         if equippable_in_body(item) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
             let armor = ItemStack::of(item, 1);
-            replace_item_slot(cx, EquipmentSlot::Body, armor);
+            set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
     }
