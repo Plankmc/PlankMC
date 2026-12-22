@@ -276,15 +276,15 @@ impl CraftingLogic {
             return ItemStack::EMPTY;
         }
         let clicked = stack.clone();
-        let moved = if (10..46).contains(&index) {
-            move_item_stack_to(core, access, out, &mut stack, 1, 10, false)
-                || if index < 37 {
-                    move_item_stack_to(core, access, out, &mut stack, 37, 46, false)
-                } else {
-                    move_item_stack_to(core, access, out, &mut stack, 10, 37, false)
-                }
-        } else {
-            move_item_stack_to(core, access, out, &mut stack, 10, 46, false)
+        let mut send_to = |first, past_last| {
+            move_item_stack_to(core, access, out, &mut stack, first, past_last, false)
+        };
+        let moved = match index {
+            // Main rows and hotbar: the grid first, else the other of the two.
+            10..37 => send_to(1, 10) || send_to(37, 46),
+            37..46 => send_to(1, 10) || send_to(10, 37),
+            // The grid: anywhere in the inventory.
+            _ => send_to(10, 46),
         };
         if !moved {
             return ItemStack::EMPTY;
