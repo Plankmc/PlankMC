@@ -29,6 +29,7 @@ use plank_brigadier::{
     ArgumentBuilder, CommandSyntaxError, MessageArg, NodeId, Requirement, argument, literal,
 };
 use plank_game::enchant::condition::{EntityFacts, PlayerFactsPart, player_type};
+use plank_game::enchant::location::facts_from_world;
 use plank_game::entity::{EntityKind, EntityRef, mount};
 use plank_game::loot::eval::{EntityRoll, LootContext, test_with_entity};
 use plank_game::world::BlockWorld;
@@ -1168,34 +1169,49 @@ fn source_block_pos(source: &CommandSource) -> BlockPos {
     )
 }
 
-/// The command source's entity as loot facts (`THIS_ENTITY`), when it has one.
-fn source_facts(source: &CommandSource, state: &crate::game::ServerState) -> Option<EntityFacts> {
-    let reference = match (source.entity, source.store_entity) {
-        (Some(connection), _) => EntityRef::Player(state.players.get(&connection)?.entity_id()),
-        (None, Some(id)) => EntityRef::Stored(id),
-        _ => return None,
+/// The command source's entity as loot facts (`THIS_ENTITY`), when it has one, read live
+/// from the entity itself: `positioned` moves the loot origin, not the entity.
+fn source_facts(
+    source: &CommandSource,
+    state: &mut crate::game::ServerState,
+) -> Option<EntityFacts> {
+    let Some(connection) = source.entity else {
+        let id = source.store_entity?;
+        return facts_from_world(&state.level_blocks(), EntityRef::Stored(id));
     };
-    let type_id = match reference {
-        EntityRef::Player(_) => player_type(),
-        EntityRef::Stored(id) => state
-            .block_changes
-            .context
-            .entities
-            .get(id)
-            .and_then(|entity| u32::try_from(entity.base.type_id).ok()),
+    let id = state.players.get(&connection)?.entity_id();
+    let all = state.player_facts();
+    let flags = all
+        .iter()
+        .find(|p| p.entity_id == id)
+        .map(|p| (p.sprinting, p.swimming));
+    let live = {
+        let world = state.level_blocks().with_players(all);
+        facts_from_world(&world, EntityRef::Player(id))
     };
-    let mut facts = EntityFacts::at(reference, source.pos);
-    facts.type_id = type_id;
-    facts.player = source
-        .entity
-        .and_then(|connection| state.players.get(&connection))
-        .map(|player| PlayerFactsPart {
-            game_mode: player.game_mode(),
-            food_level: player.living().food.food_level,
-            saturation: player.living().food.saturation,
-            experience_level: player.living().experience.level,
-            input: player.ride_input(),
-        });
+    let player = state.players.get(&connection)?;
+    let mut facts = live.unwrap_or_else(|| EntityFacts::at(EntityRef::Player(id), player.pos()));
+    facts.type_id = player_type();
+    let body = &player.vitals().body;
+    facts.in_water = body.was_touching_water;
+    facts.tick_count = body.tick_count;
+    (facts.sprinting, facts.swimming) = flags.unwrap_or_default();
+    facts.on_fire = player.living().fire_ticks > 0;
+    facts.fall_flying = player.is_fall_flying();
+    facts.fall_distance = player.living().fall_distance;
+    facts.equipment = plank_game::enchant::EQUIPMENT_ORDER
+        .iter()
+        .copied()
+        .zip(crate::game::inventory::equipment::current_equipment(player))
+        .filter(|(_, stack)| !stack.is_empty())
+        .collect();
+    facts.player = Some(PlayerFactsPart {
+        game_mode: player.game_mode(),
+        food_level: player.living().food.food_level,
+        saturation: player.living().food.saturation,
+        experience_level: player.living().experience.level,
+        input: player.ride_input(),
+    });
     Some(facts)
 }
 

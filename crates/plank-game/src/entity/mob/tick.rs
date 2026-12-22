@@ -339,6 +339,8 @@ fn run(
     super::living::with_living(world, id, |state, ctx| {
         crate::inventory::use_state::updating_using_item(state, ctx);
     });
+    // `KineticWeapon.damageEntities`, the use tick of a charging mob.
+    super::stab::kinetic_charge(world, players, id);
     // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
     // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
     let (refreshed, changed) = world.context().entities.get_mut(id).map_or(

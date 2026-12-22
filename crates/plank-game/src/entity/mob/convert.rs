@@ -603,7 +603,9 @@ fn set_converting(cx: &mut MobCtx<'_>, spec: &TrackerSpec, converting: bool) {
     }
     let type_id = cx.type_id();
     if let Some(slot) = index(type_id, spec.data_slot) {
-        cx.base_mut().data.set(slot, DataValue::Boolean(converting));
+        cx.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(converting));
     }
 }
 

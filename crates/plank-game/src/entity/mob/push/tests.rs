@@ -257,3 +257,122 @@ fn a_ghast_and_a_phantom_in_a_vine_are_pushed() {
         assert!(motion(&world, id).x > 0.0, "{kind}");
     }
 }
+
+/// `Entity.push`'s `isVehicle` test and `AbstractHorse.isPushable`: a player moves neither a
+/// ridden pig nor a ridden horse, a ridden pig still pushes its neighbour and a ridden horse
+/// pushes nothing.
+#[test]
+fn a_ridden_mob_is_not_pushed() {
+    for (kind, pushes) in [("minecraft:pig", true), ("minecraft:horse", false)] {
+        let mut world = MemoryWorld::new();
+        let mount = world.add_mob(kind, Vec3::new(0.5, 64.0, 0.5));
+        let rider = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
+        assert!(crate::entity::mount::mount(&mut world, rider, mount));
+        let cow = cow_at(&mut world, 0.9);
+        let aabb = world
+            .context_ref()
+            .entities
+            .get(mount)
+            .unwrap()
+            .base
+            .bounding_box();
+        pushed_by_player(&mut world, Vec3::new(0.1, 64.0, 0.5), &aabb, None, None);
+        assert_eq!(motion(&world, mount), Vec3::ZERO, "{kind}");
+        let before = motion(&world, cow);
+        push(&mut world, mount);
+        assert_eq!(motion(&world, mount), Vec3::ZERO, "{kind}");
+        assert_eq!(motion(&world, cow).x > before.x, pushes, "{kind}");
+    }
+}
+
+/// A sleeping player takes no push and gives none back (`LivingEntity.push`), while the
+/// player's own `pushEntities` still moves the mob.
+#[test]
+fn a_sleeping_player_moves_a_mob_only_from_its_own_side() {
+    use crate::entity::players::SleepInfo;
+    use crate::world::PlayerFacts;
+    use crate::world::memory::MemoryPlayers;
+
+    let mut world = MemoryWorld::new();
+    let cow = cow_at(&mut world, 0.5);
+    let feet = Vec3::new(0.9, 64.0, 0.5);
+    let facts = PlayerFacts::standing(1000, feet);
+    world.add_player(facts);
+    let mut players = MemoryPlayers::new();
+    players.add(facts);
+    players.set_sleeping(
+        1000,
+        Some(SleepInfo {
+            pos: plank_types::BlockPos::new(0, 64, 0),
+            timer: 0,
+        }),
+    );
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id: cow,
+    };
+    push_entities(&mut cx);
+    assert_eq!(motion(&world, cow), Vec3::ZERO);
+    let player_box = [0.6, 64.0, 0.2, 1.2, 65.8, 0.8];
+    pushed_by_player(&mut world, feet, &player_box, None, None);
+    assert!(motion(&world, cow).x < 0.0);
+}
+
+/// `isPassengerOfSameVehicle` stops `Entity.push` alone: the push still counts against the
+/// collision cap and what the pusher's own `doPush` adds (the warden's anger) still runs.
+#[test]
+fn a_push_inside_one_vehicle_keeps_the_pushers_own_do_push() {
+    use crate::entity::ai::brain::memory::MemoryId;
+    use crate::entity::mob::kinds::warden;
+
+    let mut world = MemoryWorld::new();
+    let below = cow_at(&mut world, 0.5);
+    let rider = world.add_mob("minecraft:warden", Vec3::new(0.5, 64.0, 0.5));
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .vehicle = Some(below);
+    push(&mut world, rider);
+    assert_eq!(motion(&world, below), Vec3::ZERO);
+    assert_eq!(motion(&world, rider), Vec3::ZERO);
+    let store = &world.context_ref().entities;
+    assert_eq!(store.activation.collisions(below), 1);
+    let EntityKind::Mob(mob) = &store.get(rider).unwrap().kind else {
+        unreachable!();
+    };
+    assert!(
+        warden::brain(&mob.mob)
+            .unwrap()
+            .memories
+            .has(MemoryId::TouchCooldown)
+    );
+}
+
+/// Paper counts only the entities that ride nothing towards the cramming damage.
+#[test]
+fn passengers_do_not_count_for_the_cramming_damage() {
+    let mut world = MemoryWorld::new();
+    world.context().rules.max_entity_cramming = 2;
+    let ids: Vec<i32> = (0..3)
+        .map(|i| cow_at(&mut world, 0.5 + f64::from(i) * 0.1))
+        .collect();
+    let seat = cow_at(&mut world, 8.0);
+    world
+        .context()
+        .entities
+        .get_mut(ids[2])
+        .unwrap()
+        .base
+        .vehicle = Some(seat);
+    let seed = (0..1000_i64)
+        .map(|s| s * 0x5DEE_CE66 + 12_345)
+        .find(|s| JavaRandom::new(*s).next_int(4) == 0)
+        .unwrap();
+    world.context().entity_random.set_seed(seed);
+    push(&mut world, ids[0]);
+    assert_eq!(health(&world, ids[0]), 10.0);
+}

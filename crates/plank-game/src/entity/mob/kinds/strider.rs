@@ -186,8 +186,12 @@ fn set_suffocating(cx: &mut MobCtx<'_>, flag: bool) {
     let Some(entity) = cx.world.context().entities.get_mut(cx.id) else {
         return;
     };
-    if let Some(slot) = index(entity.base.type_id, "DATA_SUFFOCATING") {
-        entity.base.data.set(slot, DataValue::Boolean(flag));
+    let type_id = entity.base.type_id;
+    if let Some(slot) = index(type_id, "DATA_SUFFOCATING") {
+        entity
+            .base
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(flag));
     }
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;

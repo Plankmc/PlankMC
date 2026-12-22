@@ -783,10 +783,9 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     if matches!(kind, Kind::Mob) {
         sync_parts(world, id);
     }
-    // M11b (design D11): `tickPassenger` for each passenger; a vehicle carries riders too.
-    if matches!(kind, Kind::Mob | Kind::Vehicle) {
-        mount::tick_passengers(world, players, id, active);
-    }
+    // M11b (design D11): `tickPassenger` for each passenger, of whatever it rides (`/ride`
+    // puts riders on any entity).
+    mount::tick_passengers(world, players, id, active);
 }
 
 /// M11c2 MP: re-files the child hitboxes of the multipart mob `id` after its tick, from the

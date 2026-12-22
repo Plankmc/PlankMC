@@ -71,7 +71,14 @@ fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
             stack.item().name() != "minecraft:glow_ink_sac"
                 && !item_tagged(stack, "minecraft:spears")
         }
-        Some("minecraft:skeleton") => !item_tagged(stack, "minecraft:spears"),
+        // `AbstractSkeleton.wantsToPickUp`.
+        Some(
+            "minecraft:skeleton"
+            | "minecraft:stray"
+            | "minecraft:bogged"
+            | "minecraft:parched"
+            | "minecraft:wither_skeleton",
+        ) => !item_tagged(stack, "minecraft:spears"),
         // M11c1 PG: the brute takes golden axes only (the piglin asks its brain, see
         // `tick_with`).
         Some("minecraft:piglin_brute") => stack.item().name() == "minecraft:golden_axe",

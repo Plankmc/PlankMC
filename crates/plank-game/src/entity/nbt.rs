@@ -268,6 +268,8 @@ impl EntityBase {
         self.height = loaded.height;
         self.pos = loaded.pos;
         self.old_pos = loaded.old_pos;
+        // `Entity.load` ends in `reapplyPosition`.
+        self.forget_known_position();
         self.motion = loaded.motion;
         self.yaw = loaded.yaw;
         self.pitch = loaded.pitch;
@@ -1349,5 +1351,28 @@ mod tests {
             assert!(back.base.passengers.is_empty(), "{id}");
             assert!(back.base.passenger_ids.is_empty(), "{id}");
         }
+    }
+
+    /// A loaded position forgets the known one (`Entity.load` ends in `reapplyPosition`): the
+    /// next base tick's speed is zero.
+    #[test]
+    fn a_loaded_position_has_no_speed() {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+        world
+            .context()
+            .entities
+            .get_mut(cow)
+            .unwrap()
+            .base
+            .compute_speed();
+        let merge = plank_nbt::Compound::new().with(
+            "Pos",
+            plank_nbt::Tag::List([10.5, 64.0, 0.5].map(plank_nbt::Tag::Double).to_vec()),
+        );
+        load_into(&mut world, cow, &merge);
+        let base = &mut world.context().entities.get_mut(cow).unwrap().base;
+        base.compute_speed();
+        assert_eq!(base.last_known_speed(), Vec3::ZERO);
     }
 }
