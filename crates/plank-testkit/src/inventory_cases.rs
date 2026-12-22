@@ -617,11 +617,11 @@ fn is_signal(packet: &Captured) -> bool {
 /// What the renderer remembers while it scans a trace.
 #[derive(Default)]
 struct RenderState {
-    /// Non-player entities added so far and their type.
+    /// Entities added so far and their type.
     things: BTreeMap<i32, i32>,
     /// The last lid event per position.
     lids: BTreeMap<(i32, i32, i32), (u8, u8)>,
-    /// Labels of non-player entities in the current row (`E1`, `E2`, ...).
+    /// Labels of unnamed entities in the current row (`E1`, `E2`, ...).
     labels: BTreeMap<i32, String>,
 }
 
