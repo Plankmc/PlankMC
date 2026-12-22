@@ -5,13 +5,16 @@
 //! range has exactly the 26.3 format. Anything outside it (older, newer, or without a
 //! `DataVersion` at all) is **refused**: left untouched on disk, never re-stamped and never
 //! overwritten. A refused `level.dat` stops the server; a refused chunk or player file is
-//! served from defaults in memory only. A structure template file is refused the same way
+//! served from defaults in memory only. Saved data is different in one way: Paper and
+//! vanilla rewrite a file only when its content changes, so a world keeps files at the version
+//! that last wrote them. Each kind of saved data is read from the version at which its stored
+//! form became the current one ([`floor`]); a file Plank reads that would need a conversion, or
+//! is newer, stops the start. A structure template file is refused the same way
 //! (its supported range is 5016 up to the running version in both modes): Plank has no
 //! fixer for that path, so an older generated template does not load and the template
 //! manager falls through to the next source.
 //!
-//! [`floor`] is the single switch for the lower bound of each kind of object (concern C2), so
-//! a later decision to accept older saved data of some kind is a one-line change.
+//! [`floor`] is the single switch for the lower bound of each kind of object.
 
 use plank_data::GameVersion;
 use plank_nbt::Compound;
@@ -19,26 +22,27 @@ use plank_nbt::Compound;
 /// The oldest `DataVersion` Plank reads in 26.3 mode (26.3 snapshot 1).
 pub const MIN_DATA_VERSION: i32 = 5016;
 
+/// The `DataVersion` the conversion to the 26.x world layout stamps on the saved data it
+/// creates. No data fix between it and 26.1 or later changes saved data other than the hover
+/// items in its texts.
+pub const LAYOUT_DATA_VERSION: i32 = 4772;
+
 /// The `DataVersion` of Minecraft 26.3, written into everything Plank saves in 26.3 mode.
 pub const DATA_VERSION: i32 = 5023;
 
 /// The oldest `DataVersion` accepted in `version`'s mode.
 ///
-/// 26.3 mode keeps the old range. 26.4 mode accepts exactly the 26.4 release: a 26.3 object
-/// is upgraded by the world upgrader before it opens, so an un-upgraded object inside a 26.4
-/// world is refused (and left untouched), never read with the wrong key names.
-pub const fn floor_for(version: GameVersion, kind: DataKind) -> i32 {
-    match version {
-        GameVersion::V26_3 => MIN_DATA_VERSION,
-        GameVersion::V26_4 => match kind {
-            // A structure template's palette format and block ids are the same in 26.3
-            // and 26.4, so a 26.3 template opens in a 26.4 world without the fixer step
-            // the other kinds need.
-            DataKind::StructureTemplate => MIN_DATA_VERSION,
-            DataKind::LevelDat | DataKind::Chunk | DataKind::Player | DataKind::SavedData(_) => {
-                GameVersion::V26_4.data_version()
-            }
-        },
+/// 26.4 mode accepts exactly the 26.4 release for `level.dat`, chunks and players: a 26.3
+/// object is upgraded by the world upgrader before it opens, so an un-upgraded one inside a
+/// 26.4 world is refused (and left untouched), never read with the wrong key names. Saved data
+/// kept its form in 26.4 (the upgrader copies older files unchanged, and Paper 26.4 rewrites
+/// them only when they change), and a structure template's palette format did too.
+pub fn floor_for(version: GameVersion, kind: DataKind) -> i32 {
+    match (version, kind) {
+        (GameVersion::V26_4, DataKind::LevelDat | DataKind::Chunk | DataKind::Player) => {
+            GameVersion::V26_4.data_version()
+        }
+        _ => floor(kind),
     }
 }
 
@@ -95,17 +99,33 @@ pub enum Gate {
     },
 }
 
-/// The oldest `DataVersion` accepted for `kind`: 5016 for every kind (D9).
-///
-/// This is the one place to change if older saved data of some kind becomes acceptable
-/// (concern C2: Paper leaves untouched saved data at its old `DataVersion`).
-pub const fn floor(kind: DataKind) -> i32 {
+/// The oldest `DataVersion` accepted for `kind`: 5016 (D9), except saved data.
+pub fn floor(kind: DataKind) -> i32 {
     match kind {
-        DataKind::LevelDat
-        | DataKind::Chunk
-        | DataKind::Player
-        | DataKind::SavedData(_)
-        | DataKind::StructureTemplate => MIN_DATA_VERSION,
+        DataKind::SavedData(id) => saved_data_floor(id),
+        DataKind::LevelDat | DataKind::Chunk | DataKind::Player | DataKind::StructureTemplate => {
+            MIN_DATA_VERSION
+        }
+    }
+}
+
+/// The `DataVersion` at which the saved data `id` took its current form: the last data fix
+/// that rewrites it (the files the layout conversion only moved keep their older version).
+fn saved_data_floor(id: &str) -> i32 {
+    match id {
+        // No data fix has ever rewritten these.
+        "command_storage" | "minecraft:stopwatches" => i32::MIN,
+        // The map id counter.
+        "minecraft:maps/last_id" => 1925,
+        "minecraft:random_sequences" => 3565,
+        // The hover events of banner names.
+        "minecraft:maps" => 4292,
+        "minecraft:chunk_tickets" | "minecraft:raids" => 4309,
+        // The criteria name blocks and items: `chain` became `iron_chain`.
+        "minecraft:scoreboard" => 4541,
+        "minecraft:world_border" => 4657,
+        // The files only the 26.x layout has.
+        _ => LAYOUT_DATA_VERSION,
     }
 }
 
@@ -142,11 +162,10 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [DataKind; 5] = [
+    const KINDS: [DataKind; 4] = [
         DataKind::LevelDat,
         DataKind::Chunk,
         DataKind::Player,
-        DataKind::SavedData("minecraft:world_gen_settings"),
         DataKind::StructureTemplate,
     ];
 
@@ -168,6 +187,40 @@ mod tests {
                     found: Some(i32::MAX)
                 }
             );
+        }
+    }
+
+    #[test]
+    fn saved_data_is_read_from_the_version_its_form_began() {
+        for (id, floor) in [
+            ("minecraft:world_gen_settings", 4772),
+            ("minecraft:game_rules", 4772),
+            ("minecraft:custom_boss_events", 4772),
+            ("paper:level_overrides", 4772),
+            ("minecraft:world_border", 4657),
+            ("minecraft:scoreboard", 4541),
+            ("minecraft:chunk_tickets", 4309),
+            ("minecraft:raids", 4309),
+            ("minecraft:maps", 4292),
+            ("minecraft:random_sequences", 3565),
+            ("minecraft:maps/last_id", 1925),
+        ] {
+            for version in [GameVersion::V26_3, GameVersion::V26_4] {
+                let kind = DataKind::SavedData(id);
+                let newest = version.data_version();
+                assert_eq!(gate_for(version, kind, Some(floor)), Gate::Accept, "{id}");
+                assert_eq!(gate_for(version, kind, Some(newest)), Gate::Accept, "{id}");
+                for found in [floor - 1, newest + 1] {
+                    let refused = Gate::Refuse { found: Some(found) };
+                    assert_eq!(gate_for(version, kind, Some(found)), refused, "{id}");
+                }
+                assert_eq!(gate_for(version, kind, None), Gate::Refuse { found: None });
+            }
+        }
+        // Never converted by the data fixers.
+        for id in ["command_storage", "minecraft:stopwatches"] {
+            let kind = DataKind::SavedData(id);
+            assert_eq!(gate_for(GameVersion::V26_3, kind, Some(100)), Gate::Accept);
         }
     }
 

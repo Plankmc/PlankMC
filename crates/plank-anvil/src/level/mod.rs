@@ -51,7 +51,7 @@ use crate::nbt_file;
 
 use saved_data::{
     CHUNK_TICKETS, CUSTOM_BOSS_EVENTS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES,
-    LEVEL_OVERRIDES, MAPS_INDEX, METADATA, RAIDS, RANDOM_SEQUENCES, SCOREBOARD, STOPWATCHES,
+    LEVEL_OVERRIDES, MAPS, MAPS_INDEX, METADATA, RAIDS, RANDOM_SEQUENCES, SCOREBOARD, STOPWATCHES,
     SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
@@ -157,7 +157,7 @@ impl CommandStorageDocuments {
             if !path.exists() {
                 continue;
             }
-            let (document, _) = GlobalDocument::read_at(path, COMMAND_STORAGE);
+            let (document, _) = GlobalDocument::read_at(path, COMMAND_STORAGE)?;
             documents.insert(namespace, document);
         }
         Ok(Self { documents })
@@ -249,22 +249,19 @@ impl GlobalDocument {
     /// Reads the root saved data `id` into a document and returns the stored `data`.
     fn read(paths: &WorldPaths, id: &'static str) -> Result<(Self, Option<Compound>), OpenError> {
         let path = saved_data::data_file(paths, DataScope::Root, id)?;
-        Ok(Self::read_at(path, id))
+        Self::read_at(path, id)
     }
 
     /// Reads the saved data at `path`, gated and logged as `id`.
-    fn read_at(path: PathBuf, id: &'static str) -> (Self, Option<Compound>) {
-        let found = SavedDoc::read(&path, id);
-        found.warn_if_ignored(&path);
+    fn read_at(path: PathBuf, id: &'static str) -> Result<(Self, Option<Compound>), OpenError> {
+        let found = SavedDoc::load(&path, id)?;
         let stored = found.data().cloned();
-        (
-            Self {
-                document: writable(found),
-                path,
-                saved: false,
-            },
-            stored,
-        )
+        let document = Self {
+            document: writable(found),
+            path,
+            saved: false,
+        };
+        Ok((document, stored))
     }
 
     /// Merges a save's compound, when it carries one.
@@ -311,8 +308,7 @@ impl RaidsDocument {
                 dimension
             }
         };
-        let found = SavedDoc::read(&path, RAIDS);
-        found.warn_if_ignored(&path);
+        let found = SavedDoc::load(&path, RAIDS)?;
         let stored = found.data().cloned();
         let document = Self {
             document: writable(found),
@@ -530,21 +526,19 @@ impl MapsDocument {
         }
         stored.sort_by_key(|(id, _)| *id);
         let last_id_path = saved_data::data_file(paths, DataScope::Root, MAPS_INDEX)?;
-        let found = SavedDoc::read(&last_id_path, MAPS_INDEX);
+        let found = SavedDoc::load(&last_id_path, MAPS_INDEX)?;
         let (last_id, last_map_id) = if found == SavedDoc::Absent {
             // An older build kept the counter in the overworld's own folder.
             let legacy_path =
                 saved_data::data_file(paths, DataScope::Dimension(LevelId::OVERWORLD), MAPS_INDEX)?;
-            let legacy = SavedDoc::read(&legacy_path, MAPS_INDEX);
-            legacy.warn_if_ignored(&legacy_path);
+            let legacy = SavedDoc::load(&legacy_path, MAPS_INDEX)?;
             let last = legacy
                 .data()
                 .and_then(|data| data.int("map"))
                 .unwrap_or(highest);
             (writable(legacy), last)
         } else {
-            found.warn_if_ignored(&last_id_path);
-            // A refused counter falls back to the highest stored map id so a new map never
+            // An unusable counter falls back to the highest stored map id so a new map never
             // overwrites an existing file.
             let last = found
                 .data()
@@ -601,8 +595,7 @@ impl MapsDocument {
             if skip_existing && documents.contains_key(&id) {
                 continue;
             }
-            let found = SavedDoc::read(&path, "minecraft:maps");
-            found.warn_if_ignored(&path);
+            let found = SavedDoc::load(&path, MAPS)?;
             if let Some(data) = found.data() {
                 stored.push((id, data.clone()));
             }
@@ -674,8 +667,7 @@ impl TicketsDocument {
         level: LevelId,
     ) -> Result<(Self, Vec<StoredPortalTicket>, Vec<ChunkPos>), OpenError> {
         let path = saved_data::data_file(paths, DataScope::Dimension(level), CHUNK_TICKETS)?;
-        let found = SavedDoc::read(&path, CHUNK_TICKETS);
-        found.warn_if_ignored(&path);
+        let found = SavedDoc::load(&path, CHUNK_TICKETS)?;
         let (stored, forced) = found.data().map_or_else(
             || (Vec::new(), Vec::new()),
             |data| {
@@ -985,8 +977,7 @@ impl OtherLevelDocuments {
     ) -> Result<(Self, LevelData), OpenError> {
         let scope = DataScope::Dimension(level);
         let metadata_path = saved_data::data_file(paths, scope, METADATA)?;
-        let metadata = SavedDoc::read(&metadata_path, METADATA);
-        metadata.warn_if_ignored(&metadata_path);
+        let metadata = SavedDoc::load(&metadata_path, METADATA)?;
         let stored_uuid = metadata.data().and_then(saved_data::metadata_uuid);
         let world_uuid = stored_uuid.unwrap_or_else(random_uuid);
         let new_metadata = (metadata == SavedDoc::Absent)
@@ -999,20 +990,16 @@ impl OtherLevelDocuments {
             );
         }
         let border_path = saved_data::data_file(paths, scope, WORLD_BORDER)?;
-        let border = SavedDoc::read(&border_path, WORLD_BORDER);
-        border.warn_if_ignored(&border_path);
+        let border = SavedDoc::load(&border_path, WORLD_BORDER)?;
         let (border, stored_border) = BorderDocument::read(border_path, border);
         let weather_path = saved_data::data_file(paths, scope, WEATHER)?;
-        let weather_doc = SavedDoc::read(&weather_path, WEATHER);
-        weather_doc.warn_if_ignored(&weather_path);
+        let weather_doc = SavedDoc::load(&weather_path, WEATHER)?;
         let (weather, stored_weather) = WeatherDocument::read(weather_path, weather_doc);
         let clocks_path = saved_data::data_file(paths, scope, WORLD_CLOCKS)?;
-        let clocks_doc = SavedDoc::read(&clocks_path, WORLD_CLOCKS);
-        clocks_doc.warn_if_ignored(&clocks_path);
+        let clocks_doc = SavedDoc::load(&clocks_path, WORLD_CLOCKS)?;
         let (world_clocks, stored_clocks) = ClocksDocument::read(clocks_path, clocks_doc);
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
-        let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
-        overrides.warn_if_ignored(&level_overrides_path);
+        let overrides = SavedDoc::load(&level_overrides_path, LEVEL_OVERRIDES)?;
         // Paper's per-level difficulty: this level's overrides, else the overworld's.
         let settings = overrides
             .data()
@@ -1026,8 +1013,7 @@ impl OtherLevelDocuments {
             .unwrap_or(fallback_game_time);
         let (end_fight, stored_fight) = if level == LevelId::END {
             let path = saved_data::data_file(paths, scope, ENDER_DRAGON_FIGHT)?;
-            let found = SavedDoc::read(&path, ENDER_DRAGON_FIGHT);
-            found.warn_if_ignored(&path);
+            let found = SavedDoc::load(&path, ENDER_DRAGON_FIGHT)?;
             let stored = found.data().map(saved_data::read_end_fight);
             let document = EndFightDocument {
                 document: writable(found),
@@ -1218,9 +1204,9 @@ fn write_level_dat(paths: &WorldPaths, root: &Compound) -> Result<(), NbtFileErr
 /// `created: false`; the caller sets it after creating the world.
 ///
 /// Refuses to start when `level.dat` is unusable or refused, when no `world_gen_settings`
-/// exists (Paper would regenerate it and change the seed), or when it is refused, unreadable
-/// or names no seed or overworld. Other refused or unreadable saved data only falls back to
-/// defaults (R52's table) and is never rewritten.
+/// exists (Paper would regenerate it and change the seed), when it is refused, unreadable or
+/// names no seed or overworld, or when any saved data would need a conversion. Other unreadable
+/// or versionless saved data falls back to defaults (R52's table) and is never rewritten.
 #[allow(
     clippy::too_many_lines,
     reason = "one read per saved-data document, in level.dat order"
@@ -1250,11 +1236,9 @@ pub(crate) fn read_level(
     // dimension (R54), like the clocks: the import leaves the root files untouched.
     border.path = saved_data::overworld_file(paths, WORLD_BORDER)?;
     let overrides_path = saved_data::overworld_file(paths, LEVEL_OVERRIDES)?;
-    let mut overrides = SavedDoc::read(&overrides_path, LEVEL_OVERRIDES);
-    overrides.warn_if_ignored(&overrides_path);
+    let mut overrides = SavedDoc::load(&overrides_path, LEVEL_OVERRIDES)?;
     let metadata_path = saved_data::overworld_file(paths, METADATA)?;
-    let metadata = SavedDoc::read(&metadata_path, METADATA);
-    metadata.warn_if_ignored(&metadata_path);
+    let metadata = SavedDoc::load(&metadata_path, METADATA)?;
     for id in [WORLD_GEN_SETTINGS, WORLD_CLOCKS, GAME_RULES, WEATHER] {
         if copies_differ(paths, id)? {
             warn!(
@@ -1263,15 +1247,6 @@ pub(crate) fn read_level(
                 id.trim_start_matches("minecraft:")
             );
         }
-    }
-
-    let mut world_uuid = metadata.data().and_then(saved_data::metadata_uuid);
-    if !has_paper_data {
-        let imported = import::run(paths, level_data)?;
-        if let Some(document) = imported.level_overrides {
-            overrides = SavedDoc::Accepted(document);
-        }
-        world_uuid = world_uuid.or(imported.world_uuid);
     }
 
     if level_dat::redstone_experiments(level_data) {
@@ -1313,6 +1288,15 @@ pub(crate) fn read_level(
     let command_storage = CommandStorageDocuments::read(paths)?;
     let level_ids: Vec<LevelId> = dimensions.iter().map(|(level, _)| *level).collect();
     let (maps, stored_maps, last_map_id) = MapsDocument::read(paths, &level_ids)?;
+    // The import writes files, so it runs once every saved-data file has been accepted.
+    let mut world_uuid = metadata.data().and_then(saved_data::metadata_uuid);
+    if !has_paper_data {
+        let imported = import::run(paths, level_data)?;
+        if let Some(document) = imported.level_overrides {
+            overrides = SavedDoc::Accepted(document);
+        }
+        world_uuid = world_uuid.or(imported.world_uuid);
+    }
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let (written_by_plank, poi_ticket_repair_done) = level_dat::poi_repair_flags(level_data);
@@ -1407,6 +1391,7 @@ fn read_world_gen_settings(
                 found,
             })
         }
+        SavedDoc::Refused(Some(found)) => Err(saved_data::refusal(&path, found)),
         SavedDoc::Refused(found) => Err(OpenError::TooOld {
             level: level_name.to_owned(),
             file: path,
@@ -1424,13 +1409,18 @@ fn lookup(
     fallback: bool,
 ) -> Result<(PathBuf, SavedDoc), OpenError> {
     let overworld = saved_data::overworld_file(paths, id)?;
-    let mut found = (overworld.clone(), SavedDoc::read(&overworld, id));
+    // `world_gen_settings` has its own refusals.
+    let read = |path: &Path| {
+        if id == WORLD_GEN_SETTINGS {
+            Ok(SavedDoc::read(path, id))
+        } else {
+            SavedDoc::load(path, id)
+        }
+    };
+    let mut found = (overworld.clone(), read(&overworld)?);
     if fallback && found.1 == SavedDoc::Absent {
         let root = saved_data::root_file(paths, id)?;
-        found = (root.clone(), SavedDoc::read(&root, id));
-    }
-    if id != WORLD_GEN_SETTINGS {
-        found.1.warn_if_ignored(&found.0);
+        found = (root.clone(), read(&root)?);
     }
     Ok(found)
 }

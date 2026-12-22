@@ -16,21 +16,38 @@ and never drops what it read but does not understand.**
 ### The DataVersion gate (D9)
 
 Every object (`level.dat`, chunk, player file, SavedData file) is gated on its own `DataVersion`.
-Plank has no datafixer, so it accepts exactly the versions that need none.
+Plank has no datafixer, so it accepts exactly the versions that need none. The versions below are
+those of 26.3; a 26.4 world accepts only 5136 for `level.dat`, chunks and players.
 
 | Object | Accepted | When refused |
 |---|---|---|
 | `level.dat` | `DataVersion` 5016–5023, `version` 19132 or 19133, `Version.Series` `main` if present | the server refuses to start: "Open the world once in Paper 26.3 and stop it cleanly to upgrade it" |
 | Chunk | 5016–5023 | kept on disk untouched, served in memory as `Volatile` (see below), error log |
 | Player file | 5016–5023 | the player joins at spawn and the file is never written that session, warning on every join |
-| `world_gen_settings` | 5016–5023 | the server refuses to start |
-| `world_clocks`, `level_overrides`, `metadata`, `game_rules` | 5016–5023 | ignored that session and never rewritten (clocks rebuilt in memory, values from `level.dat`, no world UUID, `advance_time = true`) |
+| SavedData | from the version at which its form became today's (below) up to the running one | the server refuses to start, names the file and writes nothing |
+| SavedData without a `DataVersion` | — | `world_gen_settings`: the server refuses to start; any other file is ignored that session and never rewritten |
 
-The floor is one function, `plank_anvil::gate::floor`, currently 5016 for every kind. Paper
-rewrites SavedData only when it is dirty, so a world upgraded by Paper can keep 26.2 versions
-in `world_gen_settings` or `game_rules`; lowering the floor for those files (open concern C2) is a
-one-line change there. A missing or newer `DataVersion` is always refused; Plank never re-stamps
-data it did not parse.
+The floor is one function, `plank_anvil::gate::floor`. Paper and vanilla rewrite SavedData only
+when its content changes, so a world keeps files at the version that last wrote them, also files
+older than the running game. A refused file must not stand in for defaults (a lost `/gamerule` or
+world border is data loss), so each kind has its own floor, read from the data fixers:
+
+| Saved data | Oldest `DataVersion` read | Last fix that rewrites it |
+|---|---|---|
+| `command_storage`, `stopwatches` | any | none |
+| `maps/last_id` | 1925 | map id format |
+| `random_sequences` | 3565 | sequence settings |
+| `maps/<id>` | 4292 | hover events of banner names |
+| `chunk_tickets`, `raids` | 4309 | ticket positions, raid keys |
+| `scoreboard` | 4541 | `chain` renamed in criteria |
+| `world_border` | 4657 | warning time |
+| `world_gen_settings`, `game_rules`, `world_clocks`, `weather`, `ender_dragon_fight`, `custom_boss_events`, `paper/*` | 4772 | the conversion to the 26.x layout, which creates them |
+
+The one part of these files that later versions changed is an item shown by the hover event of a
+text (scoreboard, boss bar and map names): a file older than 26.3 whose hover item is stored in
+another form than 26.3's is refused like an older file. In 26.4 mode such an item gets the sounds
+26.4 requires when it is read. A missing or newer `DataVersion` is never accepted, and Plank never
+re-stamps data it did not parse.
 
 ### Never-overwrite, in two layers
 

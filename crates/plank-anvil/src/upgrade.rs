@@ -952,7 +952,7 @@ const OPAQUE_COMPONENTS: [&str; 2] = ["minecraft:custom_data", "minecraft:bucket
 
 /// Walks the tree and fixes every item-stack compound (a string `id` and a `components`
 /// compound), except inside opaque component payloads.
-fn fix_items_tree(root: &mut Compound) {
+pub(crate) fn fix_items_tree(root: &mut Compound) {
     let keys: Vec<String> = root.iter().map(|(key, _)| key.to_owned()).collect();
     for key in keys {
         let Some(mut value) = root.remove(&key) else {

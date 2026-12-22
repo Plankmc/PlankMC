@@ -816,12 +816,12 @@ fn unusable_world_gen_settings_refuse_to_start() {
 
     let world = World::copy_of("flat");
     edit_doc(&settings(&world), |root| {
-        root.insert("DataVersion", 4903i32);
+        root.insert("DataVersion", 4671i32);
     });
-    let error = world.read_err();
+    let error = world.read_err().to_string();
     assert!(
-        matches!(&error, OpenError::TooOld { file, found, .. } if *file == settings(&world) && found == "4903"),
-        "{error:?}"
+        error.contains("world_gen_settings.dat") && error.contains("DataVersion 4671"),
+        "{error}"
     );
 
     let world = World::copy_of("flat");
@@ -865,7 +865,7 @@ fn refused_saved_data_falls_back_to_defaults_and_is_never_rewritten() {
     let world = World::copy_of("flat");
     let refuse = |path: &Path| {
         edit_doc(path, |root| {
-            root.insert("DataVersion", 4903i32);
+            root.remove("DataVersion");
         });
     };
     let clocks_path = world.overworld(saved_data::WORLD_CLOCKS);
@@ -916,7 +916,7 @@ fn a_refused_level_overrides_falls_back_to_level_dat_and_is_never_rewritten() {
     let world = World::copy_of("flat");
     let overrides_path = world.overworld(saved_data::LEVEL_OVERRIDES);
     edit_doc(&overrides_path, |root| {
-        root.insert("DataVersion", 4903i32);
+        root.remove("DataVersion");
     });
     world.edit_level_dat(|data| {
         data.insert("Time", 1000i64);
@@ -1131,7 +1131,7 @@ fn a_refused_root_copy_is_imported_but_never_rewritten() {
     plank_mojang::testing::install_registries().expect("official server jar");
     let world = vanilla_layout();
     edit_doc(&world.root_copy(saved_data::WORLD_CLOCKS), |root| {
-        root.insert("DataVersion", 4903i32);
+        root.remove("DataVersion");
     });
     let (mut documents, info) = world.read();
     assert_eq!(info.clocks, clocks_at(0));
@@ -1403,7 +1403,7 @@ fn unusable_leftovers_refuse_creation() {
         ("refused settings", |p| {
             put(
                 p,
-                &Compound::new().with("DataVersion", 4903i32).with(
+                &Compound::new().with("DataVersion", 4671i32).with(
                     "data",
                     world_gen_settings_for_new_world(1, &FlatSettings::classic()),
                 ),
@@ -2129,7 +2129,7 @@ fn a_refused_or_unreadable_fight_is_ignored_and_never_rewritten() {
         let path = level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT);
         if refused {
             let mut root = saved_data::wrap(Compound::new());
-            root.insert("DataVersion", 100i32);
+            root.remove("DataVersion");
             put(&path, &root);
         } else {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2344,12 +2344,7 @@ fn saved_maps_and_the_id_counter_are_written_and_read_back() {
 fn a_refused_map_file_is_never_rewritten() {
     let world = World::copy_of("flat");
     let path = world.root_copy("minecraft:maps/1");
-    put(
-        &path,
-        &Compound::new()
-            .with("DataVersion", 1_i32)
-            .with("data", map_data()),
-    );
+    put(&path, &Compound::new().with("data", map_data()));
     let (mut documents, info) = world.read();
     assert!(info.maps.is_empty(), "a refused map is not read");
     assert_eq!(info.last_map_id, 1, "the counter avoids the stored id");
@@ -2358,7 +2353,7 @@ fn a_refused_map_file_is_never_rewritten() {
         last_map_id: None,
     });
     documents.write_maps().unwrap();
-    assert_eq!(doc(&path).int("DataVersion"), Some(1));
+    assert_eq!(doc(&path).int("DataVersion"), None);
 }
 
 fn map_data_at(center: i32) -> Compound {
@@ -2543,4 +2538,214 @@ fn random_sequences_are_written_as_root_saved_data() {
 
     let (_, info) = world.read();
     assert_eq!(info.random_sequences, Some(data));
+}
+
+// --- saved data of older releases -----------------------------------------------------------
+
+fn at_version(version: i32, data: Compound) -> Compound {
+    Compound::new()
+        .with("DataVersion", version)
+        .with("data", data)
+}
+
+fn set_version(path: &Path, version: i32) {
+    edit_doc(path, |root| {
+        root.insert("DataVersion", version);
+    });
+}
+
+/// A scoreboard whose team prefix shows the hovered item `item`.
+fn scoreboard_with_hover(item: Compound) -> Compound {
+    let hover = item.with("action", "show_item");
+    let prefix = Compound::new()
+        .with("text", "[x]")
+        .with("hover_event", hover);
+    let team = Compound::new()
+        .with("Name", "red")
+        .with("MemberNamePrefix", prefix);
+    Compound::new().with("Teams", Tag::List(vec![Tag::Compound(team)]))
+}
+
+fn hovered(id: &str, component: &str, value: impl Into<Tag>) -> Compound {
+    Compound::new()
+        .with("id", id)
+        .with("count", 1)
+        .with("components", Compound::new().with(component, value))
+}
+
+/// Saved data Paper left at an older `DataVersion` is read when its form did not change, and
+/// written back with the running version.
+#[test]
+fn older_saved_data_with_an_unchanged_form_is_read_and_written_back() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::copy_of("flat");
+    let rules = world.overworld(saved_data::GAME_RULES);
+    edit_doc(&rules, |root| {
+        root.insert("DataVersion", 4772i32);
+        root.compound_entry("data")
+            .insert("minecraft:keep_inventory", true);
+    });
+    set_version(&world.overworld(saved_data::WEATHER), 4903);
+    set_version(&world.overworld(saved_data::WORLD_CLOCKS), 4786);
+    set_version(&world.overworld(saved_data::METADATA), 4790);
+    set_version(&world.overworld(saved_data::WORLD_GEN_SETTINGS), 4903);
+    let tickets = world.overworld(saved_data::CHUNK_TICKETS);
+    put(
+        &tickets,
+        &at_version(
+            4325,
+            Compound::new().with(
+                "tickets",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with("type", "minecraft:forced")
+                        .with("level", 31)
+                        .with("chunk_pos", vec![5, -7]),
+                )]),
+            ),
+        ),
+    );
+    // Files the 26.x layout conversion moved keep the version that last wrote them.
+    let scoreboard = world.root_copy(saved_data::SCOREBOARD);
+    put(
+        &scoreboard,
+        &at_version(
+            4671,
+            scoreboard_with_hover(hovered("minecraft:stone", "minecraft:custom_name", "S")),
+        ),
+    );
+    put(
+        &world.root_copy("minecraft:maps/1"),
+        &at_version(4325, map_data()),
+    );
+    put(
+        &world.root_copy("minecraft:maps/last_id"),
+        &at_version(3955, Compound::new().with("map", 1_i32)),
+    );
+
+    let (mut documents, info) = world.read();
+    assert_eq!(
+        info.game_rule("keep_inventory"),
+        Some(GameRuleSetting::Bool(true))
+    );
+    assert_eq!(info.forced_chunks, [ChunkPos::new(5, -7)]);
+    assert!(info.scoreboard.is_some());
+    assert_eq!(info.maps.len(), 1);
+    assert_eq!(info.last_map_id, 1);
+    assert!(info.world_uuid.is_some());
+
+    documents.apply_maps_save(&MapsSave {
+        maps: vec![(1, map_data())],
+        last_map_id: Some(2),
+    });
+    documents.write_maps().unwrap();
+    for id in ["minecraft:maps/1", "minecraft:maps/last_id"] {
+        assert_eq!(
+            doc(&world.root_copy(id)).int("DataVersion"),
+            Some(DATA_VERSION),
+            "{id}"
+        );
+    }
+}
+
+/// Saved data Plank would have to convert stops the start and nothing is written, not even
+/// the import of a vanilla layout.
+#[test]
+fn saved_data_that_needs_a_conversion_stops_the_start() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let pots = hovered(
+        "minecraft:decorated_pot",
+        "minecraft:pot_decorations",
+        Tag::List(vec![Tag::from("minecraft:brick")]),
+    );
+    let board = |version| at_version(version, scoreboard_with_hover(pots.clone()));
+    let plain = |version| at_version(version, Compound::new());
+    let cases: Vec<(&str, bool, Compound)> = vec![
+        (saved_data::GAME_RULES, false, plain(4671)),
+        (saved_data::WORLD_BORDER, false, plain(4556)),
+        (saved_data::CHUNK_TICKETS, false, plain(4189)),
+        (saved_data::RAIDS, false, plain(4189)),
+        (saved_data::SCOREBOARD, true, plain(4440)),
+        (saved_data::SCOREBOARD, true, board(4903)),
+        ("minecraft:maps/1", true, plain(1)),
+        ("minecraft:maps/last_id", true, plain(1)),
+        (saved_data::STOPWATCHES, true, plain(DATA_VERSION + 1)),
+        (saved_data::GAME_RULES, false, plain(5136)),
+    ];
+    for (id, at_root, document) in cases {
+        let version = document.int("DataVersion").unwrap();
+        let world = World::copy_of("flat");
+        let path = if at_root {
+            world.root_copy(id)
+        } else {
+            world.overworld(id)
+        };
+        put(&path, &document);
+        let before = world.snapshot();
+        let error = world.read_err().to_string();
+        let file = path.file_name().unwrap().to_str().unwrap();
+        assert!(
+            error.contains(file) && error.contains(&format!("DataVersion {version}")),
+            "{id} at {version}: {error}"
+        );
+        assert_eq!(world.snapshot(), before, "{id} at {version}");
+    }
+
+    // A vanilla layout is not imported when a root file cannot be read.
+    let world = vanilla_layout();
+    set_version(&world.root_copy(saved_data::GAME_RULES), 4671);
+    let before = world.snapshot();
+    let error = world.read_err().to_string();
+    assert!(error.contains("DataVersion 4671"), "{error}");
+    assert_eq!(world.snapshot(), before);
+
+    // The same hovered item without a part that changed form is read.
+    let world = World::copy_of("flat");
+    put(
+        &world.root_copy(saved_data::SCOREBOARD),
+        &at_version(
+            4903,
+            scoreboard_with_hover(hovered("minecraft:stone", "minecraft:custom_name", "S")),
+        ),
+    );
+    assert!(world.read().1.scoreboard.is_some());
+}
+
+/// A 26.4 world keeps the files nothing changed at their old version too; an item shown by a
+/// hover text gains the sounds 26.4 requires.
+#[test]
+fn a_26_4_world_reads_the_older_saved_data_it_carries() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::copy_of("flat");
+    edit_doc(&world.overworld(saved_data::GAME_RULES), |root| {
+        root.insert("DataVersion", 4903i32);
+        root.compound_entry("data")
+            .insert("minecraft:advance_time", false);
+    });
+    put(
+        &world.root_copy(saved_data::SCOREBOARD),
+        &at_version(
+            4903,
+            scoreboard_with_hover(hovered(
+                "minecraft:apple",
+                "minecraft:consumable",
+                Compound::new(),
+            )),
+        ),
+    );
+    crate::upgrade::upgrade_world(
+        world.root(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .unwrap();
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (_, info) = world.read();
+        assert!(!info.advance_time());
+        let scoreboard = format!("{:?}", info.scoreboard.expect("the scoreboard is read"));
+        assert!(
+            scoreboard.contains("minecraft:entity.generic.eat"),
+            "{scoreboard}"
+        );
+    });
 }
