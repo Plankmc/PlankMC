@@ -509,19 +509,19 @@ fn world_static_entities_visible_and_saved() {
         .with("UUID", uuid(3))
         .with("id", "minecraft:oak_boat")
         .with("NoGravity", true);
-    let display = Compound::new()
+    let posed = Compound::new()
         .with("Pos", doubles([0.5, -58.0, 5.5]))
         .with("UUID", uuid(4))
         .with(
             "block_state",
             Compound::new().with("Name", "minecraft:stone"),
         )
-        .with("id", "minecraft:block_display");
-    let marker = Compound::new()
+        .with("id", "minecraft:mannequin");
+    let plain = Compound::new()
         .with("Pos", doubles([0.5, -58.0, 6.5]))
         .with("UUID", uuid(5))
-        .with("id", "minecraft:marker");
-    let stored = vec![frame, stand, display, boat, marker];
+        .with("id", "minecraft:mannequin");
+    let stored = vec![frame, stand, posed, boat, plain];
     let root = Compound::new()
         .with("DataVersion", 4790_i32)
         .with("Position", Tag::IntArray(vec![0, 0]))
@@ -550,9 +550,8 @@ fn world_static_entities_visible_and_saved() {
     ] {
         assert!(types.contains(&type_of(name)), "{name}: {types:?}");
     }
-    for name in ["minecraft:block_display", "minecraft:marker"] {
-        assert!(!types.contains(&type_of(name)), "{name}: {types:?}");
-    }
+    let unsent = "minecraft:mannequin";
+    assert!(!types.contains(&type_of(unsent)), "{unsent}: {types:?}");
     assert_eq!(state.block_changes.context.entities.len(), 3);
 
     storage.clear_requests();
@@ -600,12 +599,20 @@ fn assert_saved_entities(saved: &[Compound], stored: &[Compound]) {
         assert_eq!(stand_saved.get(key), stand_in.get(key), "{key}");
     }
     assert_eq!(stand_saved.numbers("Pos"), stand_in.numbers("Pos"));
-    for name in [
-        "minecraft:oak_boat",
-        "minecraft:block_display",
-        "minecraft:marker",
-    ] {
-        assert_eq!(bytes(saved_of(name)), bytes(input_of(name)), "{name}");
+    assert_eq!(
+        bytes(saved_of("minecraft:oak_boat")),
+        bytes(input_of("minecraft:oak_boat"))
+    );
+    let mannequins: Vec<&Compound> = stored
+        .iter()
+        .filter(|entity| entity.string("id") == Some("minecraft:mannequin"))
+        .collect();
+    assert_eq!(mannequins.len(), 2);
+    for input in mannequins {
+        assert!(
+            saved.iter().any(|entity| bytes(entity) == bytes(input)),
+            "mannequin changed: {input:?}"
+        );
     }
 }
 

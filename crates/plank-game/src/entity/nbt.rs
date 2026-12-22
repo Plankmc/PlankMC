@@ -555,6 +555,14 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         for (key, value) in live.iter() {
             out.insert(key, value.clone());
         }
+        // A cushion's riders come and go, so its stored list is never trusted: the riders
+        // Plank cannot read are written back, and `encode_root` adds the live ones.
+        if stored.kind() == Some(static_entity::StaticKind::Cushion) {
+            out.remove("Passengers");
+            if let Some(passengers) = passengers_tag(&[], &entity.base.passengers, &|_| None) {
+                out.insert("Passengers", passengers);
+            }
+        }
         return Some(out);
     }
     // M11d SK-V: a vehicle keeps its stored compound as the baseline of the common keys
@@ -585,7 +593,12 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         EntityKind::Mob(mob) => super::mob::nbt::encode(&mut out, base, mob),
         EntityKind::Fangs(fangs) => fangs.save(&mut out),
         EntityKind::OminousItemSpawner(spawner) => spawner.save(&mut out),
-        EntityKind::Static(_) | EntityKind::Vehicle(_) | EntityKind::Lightning(_) => {}
+        EntityKind::Display(display) => display.write(&mut out),
+        EntityKind::Interaction(interaction) => interaction.write(&mut out),
+        EntityKind::Static(_)
+        | EntityKind::Vehicle(_)
+        | EntityKind::Lightning(_)
+        | EntityKind::Marker => {}
     }
     if !base.passengers.is_empty() {
         out.insert(
@@ -1130,6 +1143,61 @@ fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stored displays, interactions and markers are kept as they are: opaque and unchanged.
+    #[test]
+    fn displays_interactions_and_markers_stay_as_stored() {
+        for name in [
+            "minecraft:block_display",
+            "minecraft:item_display",
+            "minecraft:text_display",
+            "minecraft:interaction",
+            "minecraft:marker",
+        ] {
+            let stored = Compound::new()
+                .with("id", name)
+                .with(
+                    "Pos",
+                    Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+                )
+                .with("width", 2.5_f32)
+                .with("data", Compound::new().with("x", 1_i32));
+            assert_eq!(decode(&stored), Decoded::Opaque(stored.clone()), "{name}");
+        }
+    }
+
+    /// The typed records of those types save the common keys and their own.
+    #[test]
+    fn display_interaction_and_marker_records_save_their_keys() {
+        use super::super::display::Display;
+        use super::super::interaction::Interaction;
+
+        let record = |name: &str, kind: EntityKind| {
+            let type_id = types::type_id(name).unwrap();
+            let pos = Vec3::new(0.5, 64.0, 0.5);
+            let base = EntityBase::new(1, 0, type_id, pos, 0.0, 0.0);
+            encode(&Entity { base, kind }).unwrap()
+        };
+        let interaction = Interaction {
+            width: 2.5,
+            ..Interaction::default()
+        };
+        let out = record(
+            "minecraft:interaction",
+            EntityKind::Interaction(interaction),
+        );
+        assert_eq!(out.float("width"), Some(2.5));
+        assert_eq!(out.boolean("response"), Some(false));
+        let display = Display::of_type("minecraft:block_display").unwrap();
+        let out = record(
+            "minecraft:block_display",
+            EntityKind::Display(Box::new(display)),
+        );
+        assert!(out.contains_key("block_state"), "{out:?}");
+        let out = record("minecraft:marker", EntityKind::Marker);
+        assert_eq!(out.string("id"), Some("minecraft:marker"));
+        assert!(out.contains_key("Pos"));
+    }
 
     /// An entity type only 26.4 has is unknown to a 26.3 session: its stored compound stays
     /// opaque and unchanged instead of becoming a live record, and 26.4 decodes it.

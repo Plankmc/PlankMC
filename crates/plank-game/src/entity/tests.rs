@@ -769,8 +769,8 @@ fn static_record_byte_for_byte() {
         )
         .with("block_pos", Tag::IntArray(vec![1, 65, 0]))
         .with("Paper.SpawnReason", "DEFAULT");
-    let marker = Compound::new()
-        .with("id", "minecraft:marker")
+    let mannequin = Compound::new()
+        .with("id", "minecraft:mannequin")
         .with("data", Compound::new().with("x", 1_i32))
         .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]));
     let unknown = Compound::new().with("id", "plank:nothing").with("a", 1_i8);
@@ -778,7 +778,7 @@ fn static_record_byte_for_byte() {
         .with("id", "minecraft:item")
         .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]))
         .with("Item", Compound::new().with("id", "minecraft:nothing"));
-    for stored in [painting, marker, unknown, broken_item] {
+    for stored in [painting, mannequin, unknown, broken_item] {
         let bytes = plank_nbt::to_network_bytes(&Tag::Compound(stored.clone())).unwrap();
         let back = match decode(&stored) {
             Decoded::Opaque(raw) => raw,

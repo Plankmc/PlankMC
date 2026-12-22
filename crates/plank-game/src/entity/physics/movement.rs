@@ -518,7 +518,10 @@ impl MoveFacts {
             | EntityKind::AreaEffectCloud(_)
             | EntityKind::Lightning(_)
             | EntityKind::Fangs(_)
-            | EntityKind::OminousItemSpawner(_) => {
+            | EntityKind::OminousItemSpawner(_)
+            | EntityKind::Display(_)
+            | EntityKind::Interaction(_)
+            | EntityKind::Marker => {
                 return Self {
                     gravity: 0.0,
                     below_offset: support::BELOW_OFFSET,

@@ -65,7 +65,8 @@ fn containing(pos: Vec3) -> BlockPos {
 }
 
 /// The static kinds (D41): frames, paintings, armor stands, minecarts, boats, end crystals,
-/// leash knots ([`StaticKind::of_class`]; other decorations, such as mannequins, are not).
+/// leash knots, cushions ([`StaticKind::of_class`]; other decorations, such as mannequins,
+/// are not).
 fn is_static(class: &str) -> bool {
     StaticKind::of_class(class).is_some()
 }

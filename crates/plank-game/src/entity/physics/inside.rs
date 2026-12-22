@@ -711,6 +711,13 @@ pub fn hurt_stored(
     if crate::entity::projectile::shulker_bullet::is_bullet(world.as_dyn(), id) {
         return crate::entity::projectile::shulker_bullet::hurt_server(world, id);
     }
+    // Displays, interactions and markers refuse every hurt.
+    if matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Display(_) | EntityKind::Interaction(_) | EntityKind::Marker)
+    ) {
+        return false;
+    }
     // v1.0: frames, paintings and armor stands.
     if matches!(
         world.context_ref().entities.get(id).map(|e| &e.kind),

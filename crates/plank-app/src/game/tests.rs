@@ -18,6 +18,8 @@ use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
 /// The boss bar seam (M11c2 BB).
 mod boss;
+/// Cushions through the game loop.
+mod cushion;
 /// The debug world: flags, fixed blocks, refused writes and no block ticks.
 mod debug_level;
 /// Changing level and respawning across levels (M12).

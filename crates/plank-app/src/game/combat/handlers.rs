@@ -66,7 +66,7 @@ use plank_game::blocks::families::state as block_state;
 use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
 use plank_game::entity::mob::{MobCtx, kinds};
-use plank_game::entity::static_entity::{self, StaticKind};
+use plank_game::entity::static_entity::{self, StaticKind, cushion};
 use plank_game::entity::store::Visibility;
 use plank_game::entity::vehicle::Use;
 use plank_game::entity::{EntityKind, EntityRef};
@@ -147,6 +147,8 @@ enum TargetKind {
     /// v1.0: an item frame, glow item frame or painting: the attack hurts it with no damage
     /// (`skipAttackInteraction`).
     Hanging,
+    /// A cushion: an attack hurts it as a frame is hurt, a use sits on it.
+    Cushion,
     /// A falling block (`isAttackable` is false: an attack does nothing, not even `onAttack`).
     FallingBlock,
     /// Any other static entity or primed TNT: attackable, nothing happens (D38).
@@ -346,8 +348,8 @@ impl ServerState {
                 }
             }
             // v1.0: `skipAttackInteraction`: the hit hurts the frame or painting (no attack
-            // cooldown is spent).
-            TargetKind::Hanging => {
+            // cooldown is spent). A cushion takes the same path.
+            TargetKind::Hanging | TargetKind::Cushion => {
                 self.hurt_static(connection, target.entity.id());
             }
             // M11d SK-V: the vehicle damage rules (`VehicleEntity.hurtServer`); the item
@@ -600,6 +602,10 @@ impl ServerState {
             self.interact_vehicle(connection, target.entity.id(), hand, sneaking, &stack);
             return;
         }
+        if target.kind == TargetKind::Cushion {
+            self.interact_cushion(connection, target.entity.id(), hand, sneaking);
+            return;
+        }
         // v1.0: an item frame turns or takes the item, an armor stand swaps the clicked slot.
         if matches!(
             target.kind,
@@ -649,6 +655,50 @@ impl ServerState {
         tracing::trace!("connection {connection}: interact_on passes");
     }
 
+    /// The plugin event of a use of the entity `id`; whether a plugin cancelled it (or the
+    /// player is gone).
+    fn entity_use_cancelled(&mut self, connection: ConnectionId, id: i32, hand: i32) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return true;
+        };
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let scope = self.hook_scope();
+        self.block_changes
+            .context
+            .hooks
+            .ask(|hooks| {
+                let event = InteractEntity {
+                    player: who,
+                    entity: EntityRef::Stored(id),
+                    main_hand: hand == 0,
+                };
+                hooks.interact_entity(scope, &event)
+            })
+            .is_cancelled()
+    }
+
+    /// `interactOn` of a cushion ([`cushion::interact`]).
+    fn interact_cushion(&mut self, connection: ConnectionId, id: i32, hand: i32, sneaking: bool) {
+        let Some(player_id) = self.players.get(&connection).map(Player::entity_id) else {
+            return;
+        };
+        if self.entity_use_cancelled(connection, id, hand) {
+            return;
+        }
+        let result = {
+            let (mut world, mut players) = self.entity_phase_parts();
+            cushion::interact(&mut world, &mut players, id, player_id, sneaking)
+        };
+        self.drain_entity_events();
+        self.refresh_store_records();
+        if result == InteractionResult::Success(SwingSource::Server) {
+            self.swing_for_server_and_self(connection, hand);
+        }
+    }
+
     /// v1.0: `interactOn` of an item frame (`ItemFrame.interact`) or an armor stand
     /// (`ArmorStand.interactAt`): Paper's interact event first, then the rules; an accepted
     /// use swings the arm.
@@ -664,27 +714,9 @@ impl ServerState {
         let Some(player) = self.players.get(&connection) else {
             return;
         };
-        let who = PlayerRef {
-            entity_id: player.entity_id(),
-            uuid: player.uuid().as_u128(),
-        };
         let player_id = player.entity_id();
         let creative = player.game_mode() == GameMode::Creative;
-        let scope = self.hook_scope();
-        let cancelled = self
-            .block_changes
-            .context
-            .hooks
-            .ask(|hooks| {
-                let event = InteractEntity {
-                    player: who,
-                    entity: EntityRef::Stored(id),
-                    main_hand: hand == 0,
-                };
-                hooks.interact_entity(scope, &event)
-            })
-            .is_cancelled();
-        if cancelled {
+        if self.entity_use_cancelled(connection, id, hand) {
             return;
         }
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
@@ -803,29 +835,10 @@ impl ServerState {
         sneaking: bool,
         stack: &ItemStack,
     ) {
-        let Some(player) = self.players.get(&connection) else {
+        let Some(player_id) = self.players.get(&connection).map(Player::entity_id) else {
             return;
         };
-        let who = PlayerRef {
-            entity_id: player.entity_id(),
-            uuid: player.uuid().as_u128(),
-        };
-        let player_id = player.entity_id();
-        let scope = self.hook_scope();
-        let cancelled = self
-            .block_changes
-            .context
-            .hooks
-            .ask(|hooks| {
-                let event = InteractEntity {
-                    player: who,
-                    entity: EntityRef::Stored(id),
-                    main_hand: hand == 0,
-                };
-                hooks.interact_entity(scope, &event)
-            })
-            .is_cancelled();
-        if cancelled {
+        if self.entity_use_cancelled(connection, id, hand) {
             return;
         }
         // M11d BT: a chest boat opens its menu when the player is sneaking or cannot take a
@@ -1460,6 +1473,9 @@ impl ServerState {
         let kind = match &entity.kind {
             EntityKind::Item(_) | EntityKind::ExperienceOrb(_) => TargetKind::Invalid,
             EntityKind::FallingBlock(_) => TargetKind::FallingBlock,
+            EntityKind::Static(stored) if stored.kind() == Some(StaticKind::Cushion) => {
+                TargetKind::Cushion
+            }
             EntityKind::Static(stored)
                 if matches!(
                     stored.kind(),
@@ -1504,7 +1520,10 @@ impl ServerState {
             | EntityKind::AreaEffectCloud(_)
             | EntityKind::Lightning(_)
             | EntityKind::Fangs(_)
-            | EntityKind::OminousItemSpawner(_) => TargetKind::Inert,
+            | EntityKind::OminousItemSpawner(_)
+            | EntityKind::Display(_)
+            | EntityKind::Interaction(_)
+            | EntityKind::Marker => TargetKind::Inert,
             // M11a: a mob is a living target.
             EntityKind::Mob(_) => TargetKind::Mob,
             // M11d SK-V: a boat or minecart takes the vehicle damage rules.
@@ -1531,7 +1550,7 @@ impl ServerState {
 
     /// `isWithinEntityInteractionRange(box, 3.0)`: the squared eye-to-box distance strictly
     /// below `(entity_interaction_range + 3)²`.
-    fn within_interaction_range(
+    pub(crate) fn within_interaction_range(
         &self,
         connection: ConnectionId,
         player: &Player,

@@ -56,6 +56,7 @@ pub mod nbt;
 pub mod ominous_item_spawner;
 pub mod orb;
 pub mod physics;
+pub mod pick_result;
 pub mod players;
 pub mod potion_targets;
 pub mod projectile;
@@ -455,6 +456,13 @@ pub enum EntityKind {
     /// `minecraft:ominous_item_spawner` (v1.0 gaps): the item an ominous trial spawner
     /// shoots out.
     OminousItemSpawner(ominous_item_spawner::OminousItemSpawner),
+    /// A block, item or text display. No stored display becomes this record yet: it stays an
+    /// opaque compound.
+    Display(Box<display::Display>),
+    /// `minecraft:interaction`; a stored one stays opaque too.
+    Interaction(interaction::Interaction),
+    /// `minecraft:marker`, which has only the common fields; a stored one stays opaque too.
+    Marker,
 }
 
 /// One entity record of the store (D5).
@@ -596,7 +604,11 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::ExperienceOrb(_) => Kind::Orb,
         EntityKind::FallingBlock(_) => Kind::Falling,
         EntityKind::PrimedTnt(_) => Kind::Tnt,
-        EntityKind::Static(_) => Kind::Static,
+        // Displays, interactions and markers never tick, like a static entity of no kind.
+        EntityKind::Static(_)
+        | EntityKind::Display(_)
+        | EntityKind::Interaction(_)
+        | EntityKind::Marker => Kind::Static,
         EntityKind::Vehicle(_) => Kind::Vehicle,
         EntityKind::Projectile(_) => Kind::Projectile,
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,
@@ -654,7 +666,9 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         sync_parts(world, id);
     }
     // M11b (design D11): `tickPassenger` for each passenger; a vehicle carries riders too.
-    if matches!(kind, Kind::Mob | Kind::Vehicle) {
+    if matches!(kind, Kind::Mob | Kind::Vehicle)
+        || (matches!(kind, Kind::Static) && mount::is_seat(world.as_dyn(), id))
+    {
         mount::tick_passengers(world, players, id, active);
     }
 }

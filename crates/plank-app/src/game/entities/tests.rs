@@ -358,7 +358,7 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
         // A living entity that is no mob stays opaque (every mob type has a species now).
         opaque("minecraft:mannequin", 1.0),
         stored_item([2.5, -50.0, 2.5], [1, 2, 3, 4]),
-        opaque("minecraft:marker", 3.0),
+        opaque("minecraft:mannequin", 3.0),
     ];
     let (mut state, storage, _channel, _recorder) = ready(|storage| {
         storage.script_entities(

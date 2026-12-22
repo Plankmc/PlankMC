@@ -1,5 +1,5 @@
 //! Static entities in the game loop (M10 design D41): the tracker view of item frames,
-//! paintings, armor stands, end crystals and leash knots, built from the stored compound
+//! paintings, armor stands, end crystals, leash knots and cushions, built from the stored compound
 //! ([`plank_game::entity::static_entity`]) every tracker pass. Boats and minecarts left this
 //! path for the live vehicle view in M11d (SK-V).
 //!
@@ -17,8 +17,8 @@
 //!   sync; an item frame sends them before it (its `sendChanges` branch). A painting is tracked
 //!   at its block's corner.
 //!
-//! Static records of other types (`/summon`'s cushions and mannequins) fall back to the
-//! generic view.
+//! A cushion is paired at its own position. Static records of other types (`/summon`'s
+//! mannequins) fall back to the generic view.
 
 use bytes::Bytes;
 use plank_game::entity::static_entity::{StaticEntity, StaticKind, StaticValue};
@@ -64,8 +64,10 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         is_item: false,
         pairing: Pairing::default(),
     };
+    // A cushion belongs to a block too, but is paired at its own position.
     view.pairing.spawn_pos = stored
         .block_pos()
+        .filter(|_| kind != StaticKind::Cushion)
         .map(|block| Vec3::new(f64::from(block.x), f64::from(block.y), f64::from(block.z)));
     view.pairing.dirty_on_add = true;
     view.pairing.data_before_move = kind.is_item_frame();

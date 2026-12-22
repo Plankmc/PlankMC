@@ -713,7 +713,12 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         // M11a: TK's mob view; the generic view until it lands.
         EntityKind::Mob(mob) => mob_view::view(entity, mob, range),
         // M11c1: the bolt and the fangs take the generic view until LT and IS.
-        EntityKind::Lightning(_) | EntityKind::Fangs(_) | EntityKind::OminousItemSpawner(_) => None,
+        EntityKind::Lightning(_)
+        | EntityKind::Fangs(_)
+        | EntityKind::OminousItemSpawner(_)
+        | EntityKind::Display(_)
+        | EntityKind::Interaction(_)
+        | EntityKind::Marker => None,
     };
     let view = kind_view.unwrap_or_else(|| generic_view(entity, range));
     let base = &entity.base;

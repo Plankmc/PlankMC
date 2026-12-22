@@ -43,6 +43,7 @@
 use plank_types::{BlockPos, Vec3};
 
 use super::players::{PlayerChange, PlayerLiving, PlayerPort};
+use super::static_entity::StaticKind;
 use super::{Entity, EntityKind, EntityRef};
 use crate::hooks::{EntityDismount, EntityMount, VehicleEnter, VehicleExit};
 use crate::world::BlockWorld;
@@ -810,6 +811,16 @@ pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -
             None => return root,
         }
     }
+}
+
+/// Whether the static entity `id` is a seat with someone on it (a cushion): the tick places
+/// and checks its passengers as a vehicle's.
+pub fn is_seat(world: &dyn BlockWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some_and(|entity| {
+        !entity.base.passenger_ids.is_empty()
+            && matches!(&entity.kind, EntityKind::Static(stored)
+                if stored.kind() == Some(StaticKind::Cushion))
+    })
 }
 
 /// Positions and ticks the passengers of `vehicle` with Paper's activation (`active`: the

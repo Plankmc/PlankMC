@@ -51,6 +51,7 @@ use crate::world::events::SoundSource;
 use crate::world::game_event::{GameEvent, GameEventContext};
 
 pub mod armor_stand;
+pub mod cushion;
 pub mod end_crystal;
 pub mod hanging;
 pub mod place;
@@ -77,12 +78,14 @@ pub enum StaticKind {
     EndCrystal,
     /// `minecraft:leash_knot`.
     LeashKnot,
+    /// `minecraft:cushion`.
+    Cushion,
 }
 
 impl StaticKind {
     /// The kind of an entity class (the probe's class name without the package prefix);
-    /// `None` for every other class (displays, markers, interactions, cushions, mannequins,
-    /// mobs, ...).
+    /// `None` for every other class (displays, markers, interactions, mannequins, mobs,
+    /// ...).
     pub fn of_class(class: &str) -> Option<Self> {
         Some(match class {
             "decoration.ItemFrame" => Self::ItemFrame,
@@ -91,6 +94,7 @@ impl StaticKind {
             "decoration.ArmorStand" => Self::ArmorStand,
             "decoration.LeashFenceKnotEntity" => Self::LeashKnot,
             "boss.enderdragon.EndCrystal" => Self::EndCrystal,
+            "decoration.Cushion" => Self::Cushion,
             _ => return None,
         })
     }
@@ -105,11 +109,25 @@ impl StaticKind {
         Self::of_class(entity_type_named(name)?.class)
     }
 
-    /// Frames, paintings and leash knots hang on a block (`BlockAttachedEntity`).
+    /// Frames, paintings, leash knots and cushions belong to a block
+    /// (`BlockAttachedEntity`).
     pub const fn is_block_attached(self) -> bool {
         matches!(
             self,
-            Self::ItemFrame | Self::GlowItemFrame | Self::Painting | Self::LeashKnot
+            Self::ItemFrame
+                | Self::GlowItemFrame
+                | Self::Painting
+                | Self::LeashKnot
+                | Self::Cushion
+        )
+    }
+
+    /// Frames, paintings and cushions are blocks to an explosion: one hits them only when it
+    /// reaches block-like entities.
+    pub const fn is_blocklike(self) -> bool {
+        matches!(
+            self,
+            Self::ItemFrame | Self::GlowItemFrame | Self::Painting | Self::Cushion
         )
     }
 
@@ -509,7 +527,7 @@ impl StaticEntity {
                     StaticValue::Boolean(raw.boolean("ShowBottom").unwrap_or(true)),
                 ));
             }
-            StaticKind::LeashKnot => {}
+            StaticKind::LeashKnot | StaticKind::Cushion => {}
         }
         out
     }
@@ -564,13 +582,17 @@ impl StaticEntity {
 
     /// Where a teleport to `target` puts the record whose position is `current`: the target
     /// itself, or, for a block-attached entity, the block containing the target (a frame or
-    /// knot at its place on that block, a painting with its offset in its block kept).
+    /// knot at its place on that block, a painting with its offset in its block kept). A
+    /// cushion goes to the target itself and its block follows.
     /// Returns the position and the new block (block-attached entities only).
     pub fn teleport_target(&self, current: Vec3, target: Vec3) -> (Vec3, Option<BlockPos>) {
         let Some(old) = self.block_pos() else {
             return (target, None);
         };
         let new = containing(target);
+        if self.kind() == Some(StaticKind::Cushion) {
+            return (target, Some(new));
+        }
         let pos = self.hanging_pos(new).unwrap_or_else(|| {
             Vec3::new(
                 current.x + f64::from(new.x - old.x),
@@ -747,6 +769,7 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
             hanging::tick(world, id);
         }
         Some(StaticKind::ArmorStand) => armor_stand::tick(world, id),
+        Some(StaticKind::Cushion) => cushion::tick(world, id),
         Some(StaticKind::EndCrystal) => end_crystal::tick(world, id),
         _ => {}
     }
@@ -769,6 +792,7 @@ pub fn hurt(
             hanging::hurt(world, id, source)
         }
         Some(StaticKind::ArmorStand) => armor_stand::hurt(world, id, source),
+        Some(StaticKind::Cushion) => cushion::hurt(world, id, source),
         Some(StaticKind::EndCrystal) => end_crystal::hurt(world, id, source),
         _ => false,
     }
