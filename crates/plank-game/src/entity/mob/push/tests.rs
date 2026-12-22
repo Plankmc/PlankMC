@@ -92,6 +92,50 @@ fn a_push_moves_both_apart() {
     assert_eq!(ma.z, 0.0);
 }
 
+fn lie_down(world: &mut MemoryWorld, id: i32) {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.mob.sleeping_pos = Some(plank_types::BlockPos::new(0, 64, 0)),
+        _ => unreachable!(),
+    }
+}
+
+/// `LivingEntity.push(Entity)` does nothing on a sleeping body: an awake mob that pushes it
+/// moves neither of the two.
+#[test]
+fn a_sleeping_mob_takes_no_push() {
+    let mut world = MemoryWorld::new();
+    let sleeper = cow_at(&mut world, 0.5);
+    let awake = cow_at(&mut world, 0.9);
+    lie_down(&mut world, sleeper);
+    push(&mut world, awake);
+    assert_eq!(motion(&world, sleeper), Vec3::new(0.0, 0.0, 0.0));
+    assert_eq!(motion(&world, awake), Vec3::new(0.0, 0.0, 0.0));
+}
+
+/// The sleeper's own `pushEntities` still calls `push` on the awake one, which moves both.
+#[test]
+fn a_sleeping_mob_still_pushes_what_it_overlaps() {
+    let mut world = MemoryWorld::new();
+    let sleeper = cow_at(&mut world, 0.5);
+    let awake = cow_at(&mut world, 0.9);
+    lie_down(&mut world, sleeper);
+    push(&mut world, sleeper);
+    assert!(motion(&world, sleeper).x < 0.0);
+    assert!(motion(&world, awake).x > 0.0);
+}
+
+/// A player's `pushEntities` leaves a sleeping mob where it lies.
+#[test]
+fn a_player_pushes_no_sleeping_mob() {
+    let mut world = MemoryWorld::new();
+    let cow = cow_at(&mut world, 0.5);
+    lie_down(&mut world, cow);
+    let feet = Vec3::new(0.0, 64.0, 0.5);
+    let player_box = [-0.3, 64.0, 0.2, 0.3, 65.8, 0.8];
+    pushed_by_player(&mut world, feet, &player_box, None);
+    assert_eq!(motion(&world, cow), Vec3::new(0.0, 0.0, 0.0));
+}
+
 /// Paper's cap: one call pushes at most 8 entities, and the counters record the pushes on
 /// both sides.
 #[test]

@@ -1322,6 +1322,8 @@ mod tests {
         let pos = h.mob(|mob| mob.base().pos);
         assert_eq!((pos.x, pos.z), (0.5, 0.5), "centred on the bed");
         assert!((pos.y - 64.6875).abs() < 1e-9, "lying height: {}", pos.y);
+        let size = h.mob(|mob| (mob.base().width, mob.base().height));
+        assert_eq!(size, (0.2, 0.2), "the sleeping box");
         let packed = h.mob(|mob| mob.base().data.clone().pack_dirty());
         assert!(packed.contains(&(pose, DataValue::Int(2))), "pose sleeping");
         let mut expected = vec![1];
@@ -1335,6 +1337,8 @@ mod tests {
         let packed = h.mob(|mob| mob.base().data.clone().pack_dirty());
         assert!(packed.contains(&(pose, DataValue::Int(0))), "pose standing");
         assert!(packed.contains(&(sleeping, DataValue::Encoded(vec![0]))));
+        let size = h.mob(|mob| (mob.base().width, mob.base().height));
+        assert_eq!(size, (0.6, 1.95), "the standing box again");
     }
 
     #[test]

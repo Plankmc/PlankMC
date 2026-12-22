@@ -360,13 +360,16 @@ pub fn scaled_dimensions(
     (width * scale, height * scale, eye * scale)
 }
 
+/// `LivingEntity.SLEEPING_DIMENSIONS`: the width, height and eye height of a sleeping body.
+const SLEEPING_SIZE: f32 = 0.2;
+
 /// `LivingEntity.getDimensions(pose).eyeHeight` of a mob record: a sleeping mob's
 /// pose is `SLEEPING_DIMENSIONS` (fixed 0.2 × 0.2, eye 0.2, never scaled); every
 /// other pose is [`scaled_dimensions`]' eye (species pose and baby dimensions,
 /// times the `minecraft:scale` attribute).
 pub fn mob_eye_height(mob: &Mob, type_id: i32) -> f32 {
     if mob.mob.sleeping_pos.is_some() {
-        return 0.2;
+        return SLEEPING_SIZE;
     }
     scaled_dimensions(type_id, &mob.species, mob.is_baby(), scale_of(mob)).2
 }
@@ -393,8 +396,12 @@ pub fn box_dimensions(mob: &Mob, type_id: i32) -> (f32, f32) {
 }
 
 /// The box of `mob` when its `minecraft:scale` is `scale`: `LivingEntity.getDimensions`
-/// (the default dimensions times the scale; a shulker's height follows its peek).
+/// (the default dimensions times the scale; a shulker's height follows its peek; a sleeping
+/// body is [`SLEEPING_SIZE`], unscaled).
 pub fn box_dimensions_at(mob: &Mob, type_id: i32, scale: f32) -> (f32, f32) {
+    if mob.mob.sleeping_pos.is_some() {
+        return (SLEEPING_SIZE, SLEEPING_SIZE);
+    }
     let (width, mut height, _) = scaled_dimensions(type_id, &mob.species, mob.is_baby(), scale);
     if let Some(peek_height) = kinds::shulker::box_height(&mob.species, scale) {
         height = peek_height;
@@ -716,6 +723,8 @@ impl MobCtx<'_> {
         self.set_block(pos, asleep, UpdateFlags::ALL);
         self.mob_mut().mob.sleeping_pos = Some(pos);
         self.sync_sleep(Some(pos));
+        // `onSyncedDataUpdated(DATA_POSE)`: the box follows the pose.
+        refresh_dimensions_world(self.world, self.id);
         true
     }
 
@@ -744,6 +753,7 @@ impl MobCtx<'_> {
         base.motion = Vec3::default();
         self.mob_mut().mob.sleeping_pos = None;
         self.sync_sleep(None);
+        refresh_dimensions_world(self.world, self.id);
     }
 
     /// The entity random (`E`, design D5).

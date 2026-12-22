@@ -83,6 +83,15 @@ fn cart_pushable(record: &crate::entity::Entity) -> Option<Vec3> {
     .then_some(record.base.pos)
 }
 
+/// `LivingEntity.push(Entity)` does nothing on a sleeping body, so an entity's `doPush` of
+/// the stored mob `id` moves neither of the two while it sleeps. (Its own `pushEntities`
+/// still pushes what it overlaps, and that moves both.)
+fn sleeps(world: &dyn BlockWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some_and(
+        |entity| matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.sleeping_pos.is_some()),
+    )
+}
+
 /// `level.getPushableEntities(mob, box)`: the pushable entities other than the mob whose box
 /// meets the mob's, in index order.
 fn pushable_entities(world: &dyn BlockWorld, id: i32) -> Vec<Pushable> {
@@ -234,13 +243,17 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     {
         return;
     }
-    if let EntityRef::Stored(other_id) = other.entity
-        && mob_pushable(cx.world.as_dyn(), other_id).is_some()
-    {
-        add_push(cx.world, other_id, Vec3::new(-share.x, 0.0, -share.z));
-    }
-    if mob_pushable(cx.world.as_dyn(), id).is_some() {
-        add_push(cx.world, id, share);
+    let asleep =
+        matches!(other.entity, EntityRef::Stored(other_id) if sleeps(cx.world.as_dyn(), other_id));
+    if !asleep {
+        if let EntityRef::Stored(other_id) = other.entity
+            && mob_pushable(cx.world.as_dyn(), other_id).is_some()
+        {
+            add_push(cx.world, other_id, Vec3::new(-share.x, 0.0, -share.z));
+        }
+        if mob_pushable(cx.world.as_dyn(), id).is_some() {
+            add_push(cx.world, id, share);
+        }
     }
     // CU: `SulfurCube.doPush` applies its archetype's contact damage to what it pushed.
     super::kinds::sulfur_cube::contact_damage(cx, other.entity);
@@ -294,7 +307,9 @@ pub fn pushed_by_player(
         let theirs = activation.collisions(id);
         activation.set_collisions(id, theirs + 1);
         own += 1;
-        if let Some(share) = push_share(feet, pos) {
+        if !sleeps(world.as_dyn(), id)
+            && let Some(share) = push_share(feet, pos)
+        {
             add_push(world, id, share);
         }
     }

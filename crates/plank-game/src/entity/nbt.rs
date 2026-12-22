@@ -227,12 +227,7 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
         let EntityKind::Mob(mob) = &entity.kind else {
             unreachable!();
         };
-        let (width, height, _) = super::mob::scaled_dimensions(
-            type_id,
-            &mob.species,
-            mob.is_baby(),
-            super::mob::scale_of(mob),
-        );
+        let (width, height) = super::mob::box_dimensions(mob, type_id);
         entity.base.width = width;
         entity.base.height = height;
         entity.base.needs_sync = true;
