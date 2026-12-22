@@ -1852,7 +1852,7 @@ impl Player {
     }
 
     /// `absSnapTo(x, y, z)`: x and z clamped to ±3.0E7 again, y as given.
-    fn set_pos(&mut self, pos: Vec3) {
+    pub(super) fn set_pos(&mut self, pos: Vec3) {
         self.pos = clamp_horizontal(pos);
     }
 
@@ -2260,6 +2260,14 @@ impl ServerState {
             let Some(target) = self.connection_of(target) else {
                 continue;
             };
+            // `LivingEntity.push(Entity)` does nothing on a sleeping body: neither moves.
+            if self
+                .players
+                .get(&target)
+                .is_some_and(|player| player.sleeping().is_some())
+            {
+                continue;
+            }
             for (who, sign) in [(target, 1.0), (connection, -1.0)] {
                 if let Some(player) = self.players.get_mut(&who) {
                     let body = &mut player.movement.vitals.body;

@@ -1322,6 +1322,8 @@ mod tests {
         let pos = h.mob(|mob| mob.base().pos);
         assert_eq!((pos.x, pos.z), (0.5, 0.5), "centred on the bed");
         assert!((pos.y - 64.6875).abs() < 1e-9, "lying height: {}", pos.y);
+        let size = h.mob(|mob| (mob.base().width, mob.base().height));
+        assert_eq!(size, (0.2, 0.2), "the sleeping box");
         let packed = h.mob(|mob| mob.base().data.clone().pack_dirty());
         assert!(packed.contains(&(pose, DataValue::Int(2))), "pose sleeping");
         let mut expected = vec![1];
@@ -1335,6 +1337,8 @@ mod tests {
         let packed = h.mob(|mob| mob.base().data.clone().pack_dirty());
         assert!(packed.contains(&(pose, DataValue::Int(0))), "pose standing");
         assert!(packed.contains(&(sleeping, DataValue::Encoded(vec![0]))));
+        let size = h.mob(|mob| (mob.base().width, mob.base().height));
+        assert_eq!(size, (0.6, 1.95), "the standing box again");
     }
 
     #[test]
@@ -1387,14 +1391,14 @@ mod tests {
         brain.memories.set(MemoryId::Home, home(bed_pos));
         h.run(|cx| cx.mob.base_mut().pos = Vec3::new(0.9, 64.0, 0.2));
         h.run(|cx| assert!(cx.mob.start_sleeping(bed_pos)));
-        // A bread item on the floor beside the bed: food a villager wants.
+        // A bread item on the floor, a few blocks from the bed: food a villager wants.
         let item_id = h.world.context().entity_ids.next();
         let stack = plank_items::ItemStack::of(
             plank_items::ItemId::from_name("minecraft:bread").unwrap(),
             1,
         );
         let spawn = crate::entity::item::SpawnSpec {
-            pos: [2.5, 64.0, 0.5],
+            pos: [4.5, 64.0, 0.5],
             motion: [0.0; 3],
             pickup_delay: 10,
             thrower: None,
@@ -1439,6 +1443,9 @@ mod tests {
         // Awake in the morning (the schedule leaves Rest within twenty ticks), the same
         // item draws the walk (polled: the sink consumes the target once it is reached).
         h.run(|cx| cx.mob.stop_sleeping());
+        // It stands east of the bed: the pickup box (half width 0.3, inflated by 1) then
+        // reaches x 2.8, so an item at 2.5 (from 2.375) would be taken without a walk.
+        assert_eq!(h.mob(|mob| mob.base().pos.x), 1.5);
         h.world.set_game_time(25_000);
         h.world.context().environment.day_time = 1_000;
         let mut drawn = false;
@@ -1889,12 +1896,12 @@ mod tests {
             panic!("a mob");
         };
         assert_eq!(mob.mob.sleeping_pos, Some(bed_pos));
-        // Waking stands it up above the bed and frees it.
+        // Waking frees the bed; with no floor around it, the only stand-up spot is on the
+        // bed itself.
         h.run(|cx| cx.mob.stop_sleeping());
         assert!(!h.mob(|mob| mob.is_sleeping()));
         let pos = h.mob(|mob| mob.base().pos);
-        assert_eq!((pos.x, pos.z), (0.5, 0.5));
-        assert!(pos.y >= 65.0);
+        assert_eq!(pos, Vec3::new(0.5, 64.5625, 0.5));
         assert_eq!(
             plank_data::blocks::property_of(h.world.state(bed_pos), "occupied"),
             Some("false")

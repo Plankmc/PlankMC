@@ -63,6 +63,10 @@ pub struct Abilities {
 pub trait LivingCtx {
     /// The entity id of the living entity.
     fn entity_id(&self) -> i32;
+    /// `LivingEntity.stopSleeping`, which `hurtServer` calls on a sleeping body. Nothing for
+    /// a context without sleeping; a player's leaves the bed here and raises
+    /// [`LivingEvent::StoppedSleeping`] for the rest.
+    fn stop_sleeping(&mut self) {}
     /// The level: its rules, environment (difficulty), entity random, block reads and the
     /// entity outbox.
     fn world(&mut self) -> &mut dyn BlockWorld;
@@ -344,6 +348,18 @@ pub enum LivingEvent {
     },
     /// The motion changed and must be synced (`hurtMarked`).
     MotionChanged,
+    /// The player's part of `ServerPlayer.stopSleepInBed` after a hurt woke it: the bed is
+    /// already left, the player stands at `pos`. The application sends the wake-up
+    /// animation, announces the level's sleep counts and teleports, before the hurt's
+    /// packets.
+    StoppedSleeping {
+        /// Where the player stands.
+        pos: Vec3,
+        /// Its yaw.
+        yaw: f32,
+        /// Its pitch.
+        pitch: f32,
+    },
     /// Paper's immediate `set_health` after a food change (`FoodLevelChangeEvent`: a food
     /// decrement from exhaustion, also at food 0, and every `FoodData.eat`), sent at once with
     /// the current values; the tick's own check still follows (D28, D30).

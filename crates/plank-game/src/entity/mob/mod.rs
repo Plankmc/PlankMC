@@ -39,6 +39,8 @@ pub mod placement;
 pub mod push;
 pub mod saddle;
 pub mod shoulder;
+#[cfg(test)]
+mod sleep_tests;
 pub mod sounds;
 pub mod spawn;
 pub mod spawn_data;
@@ -205,12 +207,13 @@ pub(crate) fn sync_sleep_data(
     }
 }
 
-/// `AbstractBedBlock.getSleepHeight`: the highest point of the block's collision shape, as an
-/// absolute Y, `None` for an empty shape.
-fn bed_sleep_height(state: u16, pos: BlockPos) -> Option<f64> {
-    let shape = crate::blocks::support::collision_shape(state);
-    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
-    Some(f64::from(pos.y) + max_y)
+/// `LivingEntity.setPosToBed`'s point over the bed at `bed`.
+fn lying_pos(bed: BlockPos, sleep_height: f64) -> Vec3 {
+    Vec3::new(
+        f64::from(bed.x) + 0.5,
+        sleep_height + SLEEP_HEIGHT_OFFSET,
+        f64::from(bed.z) + 0.5,
+    )
 }
 
 /// `state` with the property `name` set to `value`, keeping every other property (unlike
@@ -360,13 +363,16 @@ pub fn scaled_dimensions(
     (width * scale, height * scale, eye * scale)
 }
 
+/// `LivingEntity.SLEEPING_DIMENSIONS`: the width, height and eye height of a sleeping body.
+const SLEEPING_SIZE: f32 = 0.2;
+
 /// `LivingEntity.getDimensions(pose).eyeHeight` of a mob record: a sleeping mob's
 /// pose is `SLEEPING_DIMENSIONS` (fixed 0.2 × 0.2, eye 0.2, never scaled); every
 /// other pose is [`scaled_dimensions`]' eye (species pose and baby dimensions,
 /// times the `minecraft:scale` attribute).
 pub fn mob_eye_height(mob: &Mob, type_id: i32) -> f32 {
     if mob.mob.sleeping_pos.is_some() {
-        return 0.2;
+        return SLEEPING_SIZE;
     }
     scaled_dimensions(type_id, &mob.species, mob.is_baby(), scale_of(mob)).2
 }
@@ -393,8 +399,12 @@ pub fn box_dimensions(mob: &Mob, type_id: i32) -> (f32, f32) {
 }
 
 /// The box of `mob` when its `minecraft:scale` is `scale`: `LivingEntity.getDimensions`
-/// (the default dimensions times the scale; a shulker's height follows its peek).
+/// (the default dimensions times the scale; a shulker's height follows its peek; a sleeping
+/// body is [`SLEEPING_SIZE`], unscaled).
 pub fn box_dimensions_at(mob: &Mob, type_id: i32, scale: f32) -> (f32, f32) {
+    if mob.mob.sleeping_pos.is_some() {
+        return (SLEEPING_SIZE, SLEEPING_SIZE);
+    }
     let (width, mut height, _) = scaled_dimensions(type_id, &mob.species, mob.is_baby(), scale);
     if let Some(peek_height) = kinds::shulker::box_height(&mob.species, scale) {
         height = peek_height;
@@ -700,22 +710,22 @@ impl MobCtx<'_> {
     /// bed becomes occupied and the motion stops.
     pub fn start_sleeping(&mut self, pos: BlockPos) -> bool {
         let state = self.world.state(pos);
-        let Some(sleep_height) = bed_sleep_height(state, pos) else {
+        let Some(sleep_height) =
+            crate::living::respawn::bed_sleep_height(self.world.as_dyn(), state, pos)
+        else {
             return false;
         };
         let Some(asleep) = with_property(state, "occupied", "true") else {
             return false;
         };
         let base = self.base_mut();
-        base.pos = Vec3::new(
-            f64::from(pos.x) + 0.5,
-            sleep_height + SLEEP_HEIGHT_OFFSET,
-            f64::from(pos.z) + 0.5,
-        );
+        base.pos = lying_pos(pos, sleep_height);
         base.motion = Vec3::default();
         self.set_block(pos, asleep, UpdateFlags::ALL);
         self.mob_mut().mob.sleeping_pos = Some(pos);
         self.sync_sleep(Some(pos));
+        // `onSyncedDataUpdated(DATA_POSE)`: the box follows the pose.
+        refresh_dimensions_world(self.world, self.id);
         true
     }
 
@@ -724,26 +734,90 @@ impl MobCtx<'_> {
         sync_sleep_data(type_id, &mut self.base_mut().data, bed);
     }
 
-    /// `LivingEntity.stopSleeping`: the bed is freed, the mob stands above it and the
-    /// position is forgotten. (`AbstractBedBlock.findStandUpPosition`'s fallback position;
-    /// the full dismount search is not implemented, see `docs/known-differences.md`.)
+    /// `LivingEntity.stopSleeping`: the bed is freed and the mob stands up beside it,
+    /// looking at it; without a bed it gets up where it lies. The motion stays.
+    /// `Villager.stopSleeping` then stamps `LAST_WOKEN`.
     pub fn stop_sleeping(&mut self) {
         let Some(bed) = self.mob().mob.sleeping_pos else {
             return;
         };
-        let state = self.world.state(bed);
-        if let Some(awake) = with_property(state, "occupied", "false") {
-            self.set_block(bed, awake, UpdateFlags::ALL);
-        }
-        let base = self.base_mut();
-        base.pos = Vec3::new(
-            f64::from(bed.x) + 0.5,
-            f64::from(bed.y + 1) + 0.1,
-            f64::from(bed.z) + 0.5,
-        );
-        base.motion = Vec3::default();
+        self.leave_bed(bed);
         self.mob_mut().mob.sleeping_pos = None;
         self.sync_sleep(None);
+        refresh_dimensions_world(self.world, self.id);
+        if matches!(self.mob().species, Species::Villager(_)) {
+            self.stamp_last_woken();
+        }
+    }
+
+    /// The bed's part of [`Self::stop_sleeping`] for this mob
+    /// ([`crate::living::respawn::leave_bed`]).
+    fn leave_bed(&mut self, bed: BlockPos) {
+        let type_id = self.type_id();
+        let (width, height, _) = dimensions(type_id, &Species::for_type(type_id), false);
+        let who = crate::living::respawn::Dismount {
+            width: f64::from(width),
+            height: f64::from(height),
+            fire_immune: crate::entity::types::type_name(type_id)
+                .and_then(plank_data::entities::entity_type_named)
+                .is_some_and(|t| t.fire_immune),
+            player: false,
+        };
+        let yaw = self.base().yaw;
+        if let Some((stand, look)) = crate::living::respawn::leave_bed(self.world, bed, yaw, who) {
+            let base = self.base_mut();
+            base.pos = stand;
+            base.yaw = look;
+            base.pitch = 0.0;
+        }
+    }
+
+    /// The `LAST_WOKEN` memory of a woken villager; while its AI is out (its own tick) the
+    /// write waits in the inbox.
+    fn stamp_last_woken(&mut self) {
+        use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
+        let value = MemoryValue::Long(self.game_time());
+        let id = self.id;
+        let written = self.with_other_ai(id, |ai, _| {
+            if let Some(brain) = ai.brain.as_deref_mut() {
+                brain.memories.set(MemoryId::LastWoken, value.clone());
+            }
+        });
+        if written.is_none() {
+            let note = state::AiNote::SetMemory(MemoryId::LastWoken, value, None);
+            self.mob_mut().mob.ai_inbox.push(note);
+        }
+    }
+
+    /// `LivingEntity.checkBedExists`: the sleeping position still holds a bed one can lie
+    /// on.
+    pub fn bed_exists(&self) -> bool {
+        self.sleeping_pos().is_some_and(|bed| {
+            let state = self.world.state(bed);
+            crate::blocks::families::family(state) == crate::blocks::families::Family::Bed
+                && crate::living::respawn::bed_sleep_height(self.world.as_dyn(), state, bed)
+                    .is_some()
+        })
+    }
+
+    /// `LivingEntity.setPosToBed`: onto the sleeping position's bed; `false` when there is
+    /// none.
+    pub fn set_pos_to_bed(&mut self) -> bool {
+        let Some(bed) = self.sleeping_pos() else {
+            return false;
+        };
+        let state = self.world.state(bed);
+        let Some(sleep_height) =
+            crate::living::respawn::bed_sleep_height(self.world.as_dyn(), state, bed).filter(
+                |_| crate::blocks::families::family(state) == crate::blocks::families::Family::Bed,
+            )
+        else {
+            return false;
+        };
+        self.base_mut().pos = lying_pos(bed, sleep_height);
+        let id = self.id;
+        self.world.context().entities.moved(id);
+        true
     }
 
     /// The entity random (`E`, design D5).

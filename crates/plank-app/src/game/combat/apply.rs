@@ -568,7 +568,7 @@ impl ServerState {
     }
 
     /// [`damage::hurt`] on the player behind `victim` with its packets, returning the outcome.
-    pub(super) fn hurt_with_outcome(
+    pub(in crate::game) fn hurt_with_outcome(
         &mut self,
         victim: ConnectionId,
         source: &DamageSource,

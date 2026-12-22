@@ -1641,6 +1641,7 @@ impl ServerState {
             self.tick_count,
             self.settings.chat_spam_threshold_seconds,
         );
+        self.wake_loaded_player(&mut player);
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);

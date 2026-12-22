@@ -78,8 +78,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here.
 
 - Survival gaps a player notices: a trial spawner's display entity constructor draws are not
-  made and an explicitly given default stays in its saved data;
-  projectiles do not handle sleeping owners. Sleeping and the night skip
+  made and an explicitly given default stays in its saved data.
+  Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name
   tags on living entities, armor stand poses and equipment attributes through
   `/data merge`, equipment changes and `/attribute`, item frame maps (the marker goes with the

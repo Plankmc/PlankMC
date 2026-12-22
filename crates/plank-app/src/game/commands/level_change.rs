@@ -107,7 +107,13 @@ pub(crate) fn change_level(
         });
         return Ok(());
     }
-    // The command moves through `teleportTo`, which resets the flying counter on success.
+    // The command moves through `teleportTo`: a sleeping player leaves its bed first, in
+    // the level it sleeps in, and the flying counter restarts on success.
+    if let Some(current) = exec.state().player_level(connection) {
+        with_level(exec, current, |exec| {
+            exec.state().wake_player(connection, true, true);
+        });
+    }
     let transition = LevelTransition::new(level, pos, rot.0, rot.1)
         .with_relatives(relatives)
         .with_reset_flying_ticks();

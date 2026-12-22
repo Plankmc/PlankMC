@@ -47,8 +47,8 @@ struct Rig {
     state: ServerState,
     client: Recorder,
     spawn: Vec3,
-    _storage: std::sync::Arc<MemoryStorage>,
-    _channel: Channel,
+    storage: std::sync::Arc<MemoryStorage>,
+    channel: Channel,
 }
 
 impl Rig {
@@ -90,8 +90,8 @@ impl Rig {
             state,
             client,
             spawn,
-            _storage: storage,
-            _channel: channel,
+            storage,
+            channel,
         };
         for cx in -3..=3 {
             for cz in -3..=3 {
@@ -697,6 +697,38 @@ fn players_push_each_other() {
     rig.state
         .apply_player_pushes(1, &[(id, Vec3::new(0.05, 0.0, 0.0))]);
     assert_eq!(rig.state.players[&1].movement.vitals.body.motion, before);
+}
+
+/// `LivingEntity.push` does nothing on a sleeping body: another player walking into a
+/// sleeper moves neither.
+#[test]
+fn a_sleeping_player_takes_no_push() {
+    let mut rig = Rig::new();
+    rig.state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 2,
+            profile: GameProfile::offline("Steve"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut rig.state, &rig.storage, &rig.channel);
+    rig.state.tick(Instant::now());
+    let sleeper = rig.state.players[&2].entity_id();
+    rig.state.players.get_mut(&2).unwrap().set_sleeping(Some(
+        plank_game::entity::players::SleepInfo {
+            pos: BlockPos::new(0, FLOOR_Y + 1, 0),
+            timer: 0,
+        },
+    ));
+    let motions = |rig: &Rig| [1, 2].map(|c| rig.state.players[&c].movement.vitals.body.motion);
+    let before = motions(&rig);
+    rig.state
+        .apply_player_pushes(1, &[(sleeper, Vec3::new(0.05, 0.0, 0.0))]);
+    assert_eq!(motions(&rig), before);
 }
 
 #[test]

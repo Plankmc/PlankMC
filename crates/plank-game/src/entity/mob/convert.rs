@@ -451,6 +451,8 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
         .map(|(_, _, time)| (0, -1, time));
     mob.mob.body.body_yaw = old_mob.mob.body.body_yaw;
     mob.mob.body.old_body_yaw = old_mob.mob.body.body_yaw;
+    // `ConversionType.SINGLE`: `setSleepingPos`, the synched position without the pose.
+    mob.mob.sleeping_pos = old_mob.mob.sleeping_pos;
     if params.preserve_can_pick_up_loot {
         mob.mob.can_pick_up_loot = old_mob.mob.can_pick_up_loot;
     }

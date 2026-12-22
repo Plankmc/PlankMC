@@ -346,6 +346,15 @@ pub fn hurt(
     {
         return refused;
     }
+    ctx.stop_sleeping();
+    // Paper does not filter a zero-damage hit in `Player.hurtServer`: it gets this far and
+    // wakes a sleeper, then `LivingEntity.hurtServer` refuses it for a player.
+    if ctx.is_player()
+        && amount == 0.0
+        && plank_data::game_data::current() == plank_data::GameVersion::V26_3
+    {
+        return refused;
+    }
     let mut amount = amount.max(0.0);
     // M10b (B40): Paper's dry run of `applyItemBlocking` on the raw amount decides the
     // outcome; the item in use is read now (`itemInUse`, the block sound's item).
@@ -1232,15 +1241,21 @@ fn player_stage(
     if state.is_dead_or_dying() {
         return None;
     }
+    let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
     let amount = if scales_with_difficulty(kind, entities.causing.as_ref()) {
-        scale_for_difficulty(amount, ctx.world().context_ref().environment.difficulty)
+        let difficulty = ctx.world().context_ref().environment.difficulty;
+        // Paper returns here on peaceful, before anything wakes a sleeper.
+        if paper && difficulty == 0 {
+            return None;
+        }
+        scale_for_difficulty(amount, difficulty)
     } else {
         amount
     };
     // `Player.hurtServer`: a zero-damage hit is refused unless the weapon is in
     // `#knocks_back_players_even_with_zero_damage` (26.4; a snowball still knocks back).
-    // 26.3 refuses every zero-damage hit.
-    if amount == 0.0 {
+    // Paper 26.3 lets it through to the wake ([`hurt`]) and refuses it there.
+    if amount == 0.0 && !paper {
         let knocks_back = plank_data::game_data::current() == plank_data::GameVersion::V26_4
             && entities.direct.as_ref().is_some_and(|direct| {
                 item_tagged(

@@ -500,6 +500,9 @@ impl ServerState {
         angles: (f32, f32),
         relatives: i32,
     ) {
+        // `ServerPlayer.teleportTo`: a sleeping player leaves its bed first, so a relative
+        // axis counts from where it then stands.
+        self.wake_player(connection, true, true);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

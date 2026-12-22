@@ -137,44 +137,47 @@ pub fn use_without_item(
     })
 }
 
-/// `BedBlock.useWithoutItem`'s occupied branch for a mob: wakes every sleeping entity lying
-/// in the bed (`LivingEntity.stopSleeping`, which frees the bed). Returns whether one was
-/// woken.
+/// `AbstractBedBlock.kickVillagerOutOfBed`: wakes the first villager sleeping in the bed.
+/// Returns whether one was woken.
 fn wake_sleeping_at(world: &mut dyn BlockWorld, bed: BlockPos) -> bool {
-    let ids: Vec<i32> = world
+    let Some(id) = world
         .context_ref()
         .entities
         .iter()
-        .filter(|entity| match &entity.kind {
-            EntityKind::Mob(mob) => mob.mob.sleeping_pos == Some(bed),
+        .find(|entity| match &entity.kind {
+            // `getEntitiesOfClass(Villager, new AABB(pos), isSleeping)`: by the box, not by
+            // the sleeping position.
+            EntityKind::Mob(mob) => {
+                matches!(mob.species, Species::Villager(_))
+                    && mob.mob.sleeping_pos.is_some()
+                    && meets_block(&entity.base, bed)
+            }
             _ => false,
         })
         .map(|entity| entity.base.id)
-        .collect();
-    let mut woke = false;
-    for id in ids {
-        let mut players = crate::entity::players::NoPlayers;
-        let mut cx = crate::entity::mob::MobCtx {
-            world: &mut *world,
-            players: &mut players,
-            id,
-        };
-        cx.stop_sleeping();
-        // `Villager.stopSleeping`: a woken villager stamps LAST_WOKEN with the game time.
-        let now = cx.game_time();
-        let _ = cx.with_other_ai(id, |ai, mob| {
-            if matches!(mob.species, Species::Villager(_))
-                && let Some(brain) = ai.brain.as_deref_mut()
-            {
-                brain.memories.set(
-                    crate::entity::ai::brain::memory::MemoryId::LastWoken,
-                    crate::entity::ai::brain::memory::MemoryValue::Long(now),
-                );
-            }
-        });
-        woke = true;
+    else {
+        return false;
+    };
+    let mut players = crate::entity::players::NoPlayers;
+    crate::entity::mob::MobCtx {
+        world,
+        players: &mut players,
+        id,
     }
-    woke
+    .stop_sleeping();
+    true
+}
+
+/// Whether the box of `entity` overlaps the unit cube of `pos` (`AABB.intersects`).
+fn meets_block(entity: &crate::entity::EntityBase, pos: BlockPos) -> bool {
+    let half = f64::from(entity.width) / 2.0;
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    entity.pos.x - half < x + 1.0
+        && entity.pos.x + half > x
+        && entity.pos.y < y + 1.0
+        && entity.pos.y + f64::from(entity.height) > y
+        && entity.pos.z - half < z + 1.0
+        && entity.pos.z + half > z
 }
 
 /// `ServerPlayer.startSleepInBed`'s monster scan: a monster within 8 blocks horizontally and
@@ -583,4 +586,52 @@ mod tests {
             }]
         );
     }
+
+    /// `AbstractBedBlock.kickVillagerOutOfBed` wakes one villager, the first found.
+    #[test]
+    fn a_click_wakes_one_villager_of_two() {
+        let mut world = MemoryWorld::new();
+        let head = BlockPos::new(0, 0, 0);
+        let bed = sw(
+            "red_bed",
+            &[("facing", "south"), ("part", "head"), ("occupied", "false")],
+        );
+        world.put(head, bed);
+        world.set_environment(Environment {
+            sky_darken: 11,
+            ..Environment::default()
+        });
+        let ty = crate::entity::types::type_id("minecraft:villager").unwrap();
+        let ids: Vec<i32> = (0..2)
+            .map(|_| {
+                world.put(head, bed);
+                let mut villager =
+                    crate::entity::mob::spawn::create(&mut world, ty, Vec3::new(0.5, 0.0, 1.5));
+                crate::entity::mob::spawn::sync_data(&mut villager);
+                let id = crate::entity::add_fresh_entity(&mut world, villager);
+                let mut players = crate::entity::players::NoPlayers;
+                let mut cx = crate::entity::mob::MobCtx {
+                    world: &mut world,
+                    players: &mut players,
+                    id,
+                };
+                assert!(cx.start_sleeping(head));
+                id
+            })
+            .collect();
+        use_bed(&mut world, head, Vec3::new(1.5, 0.0, 0.5));
+        let asleep = ids
+            .iter()
+            .filter(
+                |id| match &world.context_ref().entities.get(**id).unwrap().kind {
+                    EntityKind::Mob(mob) => mob.mob.sleeping_pos.is_some(),
+                    _ => false,
+                },
+            )
+            .count();
+        assert_eq!(asleep, 1);
+    }
 }
+
+#[cfg(test)]
+mod wake_tests;
