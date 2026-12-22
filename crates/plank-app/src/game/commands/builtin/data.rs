@@ -687,7 +687,20 @@ fn entity_data(
     target: &SelectorTarget,
 ) -> Result<Compound, CommandSyntaxError> {
     match target {
-        SelectorTarget::Player(player) => Ok(player_data(state, player.connection)),
+        SelectorTarget::Player(player) => {
+            // `/data` reads `NbtPredicate.getEntityTagToCompare`: the saved document with a
+            // player's held stack. The client's tag query has the document alone.
+            let mut data = player_data(state, player.connection);
+            let selected = state
+                .players
+                .get(&player.connection)
+                .map(crate::game::player::Player::main_hand_stack)
+                .filter(|stack| !stack.is_empty());
+            if let Some(Ok(tag)) = selected.map(|stack| stack.to_nbt()) {
+                data.insert("SelectedItem", Tag::Compound(tag));
+            }
+            Ok(data)
+        }
         SelectorTarget::Entity(view) => {
             let world = state.level_blocks();
             let entity = world
@@ -974,6 +987,20 @@ mod tests {
             server.run("data get entity @e[tag=probe,limit=1] Health");
             assert_eq!(server.only_key(), "commands.data.entity.query", "{merge}");
         }
+    }
+
+    /// `EntityDataAccessor.getData` adds the held stack (`SelectedItem`), only when there is
+    /// one.
+    #[test]
+    fn data_get_of_a_player_shows_the_held_stack() {
+        let mut server = server();
+        server.run("data get entity @s SelectedItem");
+        assert_ne!(server.only_key(), "commands.data.entity.query");
+        server.run("give @s minecraft:shears");
+        server.chats();
+        server.run("data get entity @s SelectedItem.id");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.data.entity.query");
     }
 
     #[test]
