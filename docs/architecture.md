@@ -600,6 +600,6 @@ The game thread never touches the disk while ticking ([ADR 0008](adr/0008-storag
 ([ADR 0013](adr/0013-data-probe.md)) in Docker (Java 25) and writes compact, verified JSON to
 `data/<version>/`. `cargo xtask codegen` turns it into committed Rust tables under
 `crates/*/src/generated/` ([ADR 0005](adr/0005-committed-codegen.md)); structured data (item
-component defaults, recipes, recipe unlocks, block loot tables) is copied as minified JSON next
+component defaults, recipe unlocks, block loot tables) is copied as minified JSON next
 to the crate that decodes it (`plank-items`, `plank-game`) and decoded once with that crate's
 own codecs. CI fails if the generated code is stale.
