@@ -532,3 +532,25 @@ fn m11d_dm_dolphin_trace_prefix_matches_the_oracle() {
         actual.len()
     );
 }
+
+/// `Mob.doHurtTarget` plays the species' attack sound: a dolphin's bite is
+/// `entity.dolphin.attack` at unit volume and pitch.
+#[test]
+fn a_dolphin_bite_plays_its_attack_sound() {
+    let mut h = harness();
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(1.0, 64.0, 0.5));
+    assert!(h.mob(|cx| crate::entity::mob::attack::do_hurt_target(
+        cx,
+        crate::entity::EntityRef::Stored(cow)
+    )));
+    let attack = crate::entity::mob::sounds::sound_id("minecraft:entity.dolphin.attack").unwrap();
+    let events = h.world.context().events.entities.take();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::entity::events::EntityEvent::Sound { sound, volume, pitch, .. }
+                if *sound == attack && *volume == 1.0 && *pitch == 1.0
+        )),
+        "{events:?}"
+    );
+}

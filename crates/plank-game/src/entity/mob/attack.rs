@@ -6,10 +6,10 @@
 //! `mob_attack` (direct and causing entity the mob), and on a hit the extra knockback
 //! (`attack_knockback` through the weapon's `knockback` effects, halved, along the mob's
 //! yaw; the mob's own motion slows to 0.6 laterally), the weapon's durability
-//! (`hurtEnemy`), the post-attack effects (Fire Aspect, Thorns) and, for a zombie or a husk
-//! with an empty hand that burns, the ignite roll (`entity.combust`). `setLastHurtMob` and
-//! the attack sound have no state or sound events in the domain and are skipped (no M11a mob
-//! has an attack sound or reads `getLastHurtMob`); a husk then adds its Hunger
+//! (`hurtEnemy`), the post-attack effects (Fire Aspect, Thorns), the species' attack sound
+//! (`playAttackSound`: the axolotl, dolphin, panda and evil rabbit have one) and, for a
+//! zombie or a husk with an empty hand that burns, the ignite roll (`entity.combust`).
+//! `setLastHurtMob` has no state in the domain and is skipped; a husk then adds its Hunger
 //! ([`super::kinds::husk::after_hurt_target`]).
 
 use plank_items::ItemStack;
@@ -97,6 +97,7 @@ pub fn do_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) -> bool {
     }
     hurt_weapon(cx, &weapon);
     post_attack(cx, target, &weapon, &source);
+    play_attack_sound(cx);
     ignite_if_burning_zombie(cx, target);
     super::kinds::husk::after_hurt_target(cx, target);
     super::kinds::frostbite::after_hurt_target(cx, target);
@@ -379,6 +380,32 @@ fn damage_equipment(cx: &mut MobCtx<'_>, entity: EntityRef, slot: EquipmentSlot,
             }
         }
     }
+}
+
+/// `Mob.doHurtTarget`'s last step, `playAttackSound`: the species' own attack sound at unit
+/// volume and pitch (the evil rabbit's pitch is drawn from the entity random). The creaking's
+/// plays before its hurt ([`super::kinds::creaking::before_hurt_target`]).
+fn play_attack_sound(cx: &mut MobCtx<'_>) {
+    let name = match &cx.mob().species {
+        super::species::Species::Axolotl(_) => "minecraft:entity.axolotl.attack",
+        super::species::Species::Dolphin(_) => "minecraft:entity.dolphin.attack",
+        super::species::Species::Panda(_) => "minecraft:entity.panda.bite",
+        super::species::Species::Rabbit(data)
+            if data.variant == super::kinds::rabbit::RabbitVariant::Evil =>
+        {
+            "minecraft:entity.rabbit.attack"
+        }
+        _ => return,
+    };
+    let Some(sound) = super::sounds::sound_id(name) else {
+        return;
+    };
+    let pitch = if name == "minecraft:entity.rabbit.attack" {
+        (cx.e().next_float() - cx.e().next_float()) * 0.2 + 1.0
+    } else {
+        1.0
+    };
+    cx.sound(sound, 1.0, pitch);
 }
 
 /// `Zombie.doHurtTarget`'s tail (every zombie kind inherits it): with an empty main hand, on fire and

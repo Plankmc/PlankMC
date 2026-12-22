@@ -545,125 +545,126 @@ pub fn is_dancing(cx: &MobCtx<'_>) -> bool {
     parrot_of(cx).is_some_and(|data| data.party)
 }
 
+const MOB_SOUND_MAP: &[(&str, &str)] = &[
+    ("minecraft:blaze", "minecraft:entity.parrot.imitate.blaze"),
+    ("minecraft:bogged", "minecraft:entity.parrot.imitate.bogged"),
+    ("minecraft:breeze", "minecraft:entity.parrot.imitate.breeze"),
+    (
+        "minecraft:camel_husk",
+        "minecraft:entity.parrot.imitate.camel_husk",
+    ),
+    (
+        "minecraft:cave_spider",
+        "minecraft:entity.parrot.imitate.spider",
+    ),
+    (
+        "minecraft:creaking",
+        "minecraft:entity.parrot.imitate.creaking",
+    ),
+    (
+        "minecraft:creeper",
+        "minecraft:entity.parrot.imitate.creeper",
+    ),
+    (
+        "minecraft:drowned",
+        "minecraft:entity.parrot.imitate.drowned",
+    ),
+    (
+        "minecraft:elder_guardian",
+        "minecraft:entity.parrot.imitate.elder_guardian",
+    ),
+    (
+        "minecraft:ender_dragon",
+        "minecraft:entity.parrot.imitate.ender_dragon",
+    ),
+    (
+        "minecraft:endermite",
+        "minecraft:entity.parrot.imitate.endermite",
+    ),
+    ("minecraft:evoker", "minecraft:entity.parrot.imitate.evoker"),
+    ("minecraft:ghast", "minecraft:entity.parrot.imitate.ghast"),
+    (
+        "minecraft:guardian",
+        "minecraft:entity.parrot.imitate.guardian",
+    ),
+    ("minecraft:hoglin", "minecraft:entity.parrot.imitate.hoglin"),
+    ("minecraft:husk", "minecraft:entity.parrot.imitate.husk"),
+    (
+        "minecraft:illusioner",
+        "minecraft:entity.parrot.imitate.illusioner",
+    ),
+    (
+        "minecraft:magma_cube",
+        "minecraft:entity.parrot.imitate.magma_cube",
+    ),
+    (
+        "minecraft:parched",
+        "minecraft:entity.parrot.imitate.parched",
+    ),
+    (
+        "minecraft:phantom",
+        "minecraft:entity.parrot.imitate.phantom",
+    ),
+    ("minecraft:piglin", "minecraft:entity.parrot.imitate.piglin"),
+    (
+        "minecraft:piglin_brute",
+        "minecraft:entity.parrot.imitate.piglin_brute",
+    ),
+    (
+        "minecraft:pillager",
+        "minecraft:entity.parrot.imitate.pillager",
+    ),
+    (
+        "minecraft:ravager",
+        "minecraft:entity.parrot.imitate.ravager",
+    ),
+    (
+        "minecraft:shulker",
+        "minecraft:entity.parrot.imitate.shulker",
+    ),
+    (
+        "minecraft:silverfish",
+        "minecraft:entity.parrot.imitate.silverfish",
+    ),
+    (
+        "minecraft:skeleton",
+        "minecraft:entity.parrot.imitate.skeleton",
+    ),
+    ("minecraft:slime", "minecraft:entity.parrot.imitate.slime"),
+    ("minecraft:spider", "minecraft:entity.parrot.imitate.spider"),
+    ("minecraft:stray", "minecraft:entity.parrot.imitate.stray"),
+    ("minecraft:vex", "minecraft:entity.parrot.imitate.vex"),
+    (
+        "minecraft:vindicator",
+        "minecraft:entity.parrot.imitate.vindicator",
+    ),
+    ("minecraft:warden", "minecraft:entity.parrot.imitate.warden"),
+    ("minecraft:witch", "minecraft:entity.parrot.imitate.witch"),
+    ("minecraft:wither", "minecraft:entity.parrot.imitate.wither"),
+    (
+        "minecraft:wither_skeleton",
+        "minecraft:entity.parrot.imitate.wither_skeleton",
+    ),
+    ("minecraft:zoglin", "minecraft:entity.parrot.imitate.zoglin"),
+    ("minecraft:zombie", "minecraft:entity.parrot.imitate.zombie"),
+    (
+        "minecraft:zombie_horse",
+        "minecraft:entity.parrot.imitate.zombie_horse",
+    ),
+    (
+        "minecraft:zombie_nautilus",
+        "minecraft:entity.parrot.imitate.zombie_nautilus",
+    ),
+    (
+        "minecraft:zombie_villager",
+        "minecraft:entity.parrot.imitate.zombie_villager",
+    ),
+];
+
 /// The imitated sound of an entity type name (`MOB_SOUND_MAP`), `None` for a type outside it.
 #[allow(clippy::too_many_lines, reason = "one entry per imitated mob")]
 pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
-    const MAP: &[(&str, &str)] = &[
-        ("minecraft:blaze", "minecraft:entity.parrot.imitate.blaze"),
-        ("minecraft:bogged", "minecraft:entity.parrot.imitate.bogged"),
-        ("minecraft:breeze", "minecraft:entity.parrot.imitate.breeze"),
-        (
-            "minecraft:camel_husk",
-            "minecraft:entity.parrot.imitate.camel_husk",
-        ),
-        (
-            "minecraft:cave_spider",
-            "minecraft:entity.parrot.imitate.spider",
-        ),
-        (
-            "minecraft:creaking",
-            "minecraft:entity.parrot.imitate.creaking",
-        ),
-        (
-            "minecraft:creeper",
-            "minecraft:entity.parrot.imitate.creeper",
-        ),
-        (
-            "minecraft:drowned",
-            "minecraft:entity.parrot.imitate.drowned",
-        ),
-        (
-            "minecraft:elder_guardian",
-            "minecraft:entity.parrot.imitate.elder_guardian",
-        ),
-        (
-            "minecraft:ender_dragon",
-            "minecraft:entity.parrot.imitate.ender_dragon",
-        ),
-        (
-            "minecraft:endermite",
-            "minecraft:entity.parrot.imitate.endermite",
-        ),
-        ("minecraft:evoker", "minecraft:entity.parrot.imitate.evoker"),
-        ("minecraft:ghast", "minecraft:entity.parrot.imitate.ghast"),
-        (
-            "minecraft:guardian",
-            "minecraft:entity.parrot.imitate.guardian",
-        ),
-        ("minecraft:hoglin", "minecraft:entity.parrot.imitate.hoglin"),
-        ("minecraft:husk", "minecraft:entity.parrot.imitate.husk"),
-        (
-            "minecraft:illusioner",
-            "minecraft:entity.parrot.imitate.illusioner",
-        ),
-        (
-            "minecraft:magma_cube",
-            "minecraft:entity.parrot.imitate.magma_cube",
-        ),
-        (
-            "minecraft:parched",
-            "minecraft:entity.parrot.imitate.parched",
-        ),
-        (
-            "minecraft:phantom",
-            "minecraft:entity.parrot.imitate.phantom",
-        ),
-        ("minecraft:piglin", "minecraft:entity.parrot.imitate.piglin"),
-        (
-            "minecraft:piglin_brute",
-            "minecraft:entity.parrot.imitate.piglin_brute",
-        ),
-        (
-            "minecraft:pillager",
-            "minecraft:entity.parrot.imitate.pillager",
-        ),
-        (
-            "minecraft:ravager",
-            "minecraft:entity.parrot.imitate.ravager",
-        ),
-        (
-            "minecraft:shulker",
-            "minecraft:entity.parrot.imitate.shulker",
-        ),
-        (
-            "minecraft:silverfish",
-            "minecraft:entity.parrot.imitate.silverfish",
-        ),
-        (
-            "minecraft:skeleton",
-            "minecraft:entity.parrot.imitate.skeleton",
-        ),
-        ("minecraft:slime", "minecraft:entity.parrot.imitate.slime"),
-        ("minecraft:spider", "minecraft:entity.parrot.imitate.spider"),
-        ("minecraft:stray", "minecraft:entity.parrot.imitate.stray"),
-        ("minecraft:vex", "minecraft:entity.parrot.imitate.vex"),
-        (
-            "minecraft:vindicator",
-            "minecraft:entity.parrot.imitate.vindicator",
-        ),
-        ("minecraft:warden", "minecraft:entity.parrot.imitate.warden"),
-        ("minecraft:witch", "minecraft:entity.parrot.imitate.witch"),
-        ("minecraft:wither", "minecraft:entity.parrot.imitate.wither"),
-        (
-            "minecraft:wither_skeleton",
-            "minecraft:entity.parrot.imitate.wither_skeleton",
-        ),
-        ("minecraft:zoglin", "minecraft:entity.parrot.imitate.zoglin"),
-        ("minecraft:zombie", "minecraft:entity.parrot.imitate.zombie"),
-        (
-            "minecraft:zombie_horse",
-            "minecraft:entity.parrot.imitate.zombie_horse",
-        ),
-        (
-            "minecraft:zombie_nautilus",
-            "minecraft:entity.parrot.imitate.zombie_nautilus",
-        ),
-        (
-            "minecraft:zombie_villager",
-            "minecraft:entity.parrot.imitate.zombie_villager",
-        ),
-    ];
-    if let Some((_, sound)) = MAP.iter().find(|(name, _)| *name == type_name) {
+    if let Some((_, sound)) = MOB_SOUND_MAP.iter().find(|(name, _)| *name == type_name) {
         return Some(*sound);
     }
     let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
@@ -741,6 +742,56 @@ pub fn sounds(mob: &Mob) -> MobSoundSet {
         death: sound_id("minecraft:entity.parrot.death"),
         step: sound_id("minecraft:entity.parrot.step"),
     }
+}
+
+/// `Parrot.getPitch`: `(a − b) × 0.2 + 1` from two draws.
+pub fn pitch(random: &mut crate::util::java_random::JavaRandom) -> f32 {
+    (random.next_float() - random.next_float()) * 0.2 + 1.0
+}
+
+/// `Parrot.getAmbient`: not peaceful and one draw in 1,000 picks a random entry of the
+/// imitation map, else the ordinary ambient. The Java map's iteration order follows the
+/// identity hash codes of its keys (not stable between runs), so the data's order stands in
+/// for it.
+pub fn ambient_sound(
+    random: &mut crate::util::java_random::JavaRandom,
+    peaceful: bool,
+) -> Option<u32> {
+    if !peaceful && random.next_int(1000) == 0 {
+        let mut keys: Vec<&str> = MOB_SOUND_MAP.iter().map(|(name, _)| *name).collect();
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            keys.push("minecraft:frostbite");
+        } else {
+            keys.push("minecraft:happy_ghast");
+        }
+        let bound = i32::try_from(keys.len()).unwrap_or(i32::MAX);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let pick = random.next_int(bound) as usize;
+        return imitated_sound(keys[pick]).and_then(sound_id);
+    }
+    sound_id("minecraft:entity.parrot.ambient")
+}
+
+/// `Parrot.imitateNearbyMobs` over a mob list `(type_id, silent)` collected by the caller in
+/// level order: half the time, a random one plays its imitation at 0.7 volume with the
+/// parrot pitch. `None` when nothing plays (the caller then plays the ambient).
+pub fn imitate_mobs_sound(
+    random: &mut crate::util::java_random::JavaRandom,
+    mobs: &[(i32, bool)],
+) -> Option<(u32, f32, f32)> {
+    if random.next_int(2) != 0 || mobs.is_empty() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let pick = random.next_int(i32::try_from(mobs.len()).unwrap_or(1)) as usize;
+    let (type_id, silent) = mobs[pick];
+    if silent {
+        return None;
+    }
+    let name = crate::entity::types::type_name(type_id)?;
+    let sound = imitated_sound(name)?;
+    let pitch = pitch(random);
+    sound_id(sound).map(|sound| (sound, 0.7, pitch))
 }
 
 /// The parrot fields of `cx`.

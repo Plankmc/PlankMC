@@ -845,6 +845,11 @@ impl ServerState {
         if player.body_removed() {
             return;
         }
+        // `playShoulderEntityAmbientSound` for both shoulders, before the drop check.
+        self.play_shoulder_ambient_sounds(connection);
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
         let falling = player.living().fall_distance > 0.5;
         let flying = player.is_flying();
         let sleeping = player.sleeping().is_some();
@@ -888,6 +893,76 @@ impl ServerState {
         );
         for tag in [shoulders.left, shoulders.right] {
             self.respawn_shoulder_entity(&tag, pos, owner);
+        }
+    }
+
+    /// `ServerPlayer.playShoulderEntityAmbientSound` for the left then the right shoulder:
+    /// a non-empty, non-silent entity gets one draw in 200; a parrot then tries a nearby
+    /// imitation (half the time, a random imitable mob nearby at 0.7 volume) and otherwise
+    /// plays its ambient at unit volume, both at the player with the parrot pitch.
+    fn play_shoulder_ambient_sounds(&mut self, connection: ConnectionId) {
+        use plank_game::entity::mob::kinds::parrot;
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let shoulders = [
+            player.shoulders().left.clone(),
+            player.shoulders().right.clone(),
+        ];
+        let pos = player.pos();
+        let area = {
+            let b = player.pose_box(pos);
+            [
+                b[0] - 20.0,
+                b[1] - 20.0,
+                b[2] - 20.0,
+                b[3] + 20.0,
+                b[4] + 20.0,
+                b[5] + 20.0,
+            ]
+        };
+        let peaceful = self.block_changes.context.environment.difficulty == 0;
+        let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        // `level.getEntitiesOfClass(Mob.class, box, NOT_PARROT_PREDICATE)`: the imitable mobs
+        // (26.4's predicate drops the silent ones).
+        let mut mobs: Vec<(i32, bool)> = Vec::new();
+        self.block_changes
+            .context
+            .entities
+            .query_each(&area, |_, record| {
+                if let Some(entity) = record
+                    && matches!(entity.kind, plank_game::entity::EntityKind::Mob(_))
+                    && plank_game::entity::types::type_name(entity.base.type_id)
+                        .is_some_and(|name| parrot::imitated_sound(name).is_some())
+                    && !(version_26_4 && entity.base.silent)
+                {
+                    mobs.push((entity.base.type_id, entity.base.silent));
+                }
+            });
+        let mut played = Vec::new();
+        {
+            let random = &mut self.block_changes.context.entity_random;
+            for tag in shoulders {
+                if tag.is_empty() || tag.byte("Silent").is_some_and(|silent| silent != 0) {
+                    continue;
+                }
+                if random.next_int(200) != 0 {
+                    continue;
+                }
+                if tag.string("id") != Some("minecraft:parrot") {
+                    continue;
+                }
+                let sound = parrot::imitate_mobs_sound(random, &mobs).or_else(|| {
+                    parrot::ambient_sound(random, peaceful)
+                        .map(|sound| (sound, 1.0, parrot::pitch(random)))
+                });
+                if let Some(sound) = sound {
+                    played.push(sound);
+                }
+            }
+        }
+        for (sound, volume, pitch) in played {
+            self.send_sound_near(None, sound, pos, volume, pitch);
         }
     }
 
@@ -1336,6 +1411,7 @@ impl ServerState {
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
+                | LivingEvent::DirectSound { .. }
                 | LivingEvent::MotionToTrackers(_)
                 | LivingEvent::DropItem { .. } => {}
                 // A shield-blocked hurt's triggers fired inside the hurt: their awards
@@ -1356,15 +1432,17 @@ impl ServerState {
                     exclude_self,
                 } => {
                     let pos = player.pos();
-                    crate::game::inventory::play_sound_now_except(
-                        self,
-                        sound,
-                        source,
-                        [pos.x, pos.y, pos.z],
-                        volume,
-                        pitch,
-                        exclude_self.then_some(connection),
-                    );
+                    if let Some(holder) = SoundEventRef::registry(sound) {
+                        crate::game::inventory::play_sound_now_except(
+                            self,
+                            holder,
+                            source,
+                            [pos.x, pos.y, pos.z],
+                            volume,
+                            pitch,
+                            exclude_self.then_some(connection),
+                        );
+                    }
                 }
                 LivingEvent::OwnEntityEvent(event) => {
                     player.send(&EntityEvent { entity_id, event });
@@ -1404,6 +1482,18 @@ impl ServerState {
                 volume,
                 pitch,
             } => self.send_sourced_sound_near(None, *sound, *source, *pos, *volume, *pitch),
+            LivingEvent::DirectSound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except_self,
+                ..
+            } => {
+                let except = except_self.then_some(connection);
+                self.send_direct_sound_near(except, sound, *source, *pos, *volume, *pitch);
+            }
             LivingEvent::MotionToTrackers(motion) => {
                 let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
                     return true;
@@ -1455,6 +1545,39 @@ impl ServerState {
         let Some(sound) = SoundEventRef::registry(sound) else {
             return;
         };
+        self.send_sound_event_near(except, sound, source, pos, volume, pitch);
+    }
+
+    /// An inline sound (`SoundEvent` direct form) in `source`: to every player but `except`
+    /// within its range (the fixed one when it has it), in connection order.
+    pub(in crate::game) fn send_direct_sound_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: &plank_game::world::events::DirectSound,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let sound = SoundEventRef::Direct {
+            location: sound.location.clone(),
+            fixed_range: sound.fixed_range,
+        };
+        self.send_sound_event_near(except, sound, source, pos, volume, pitch);
+    }
+
+    /// [`Self::send_sourced_sound_near`] for an encoded holder: the packet goes to the
+    /// players in the event's range.
+    fn send_sound_event_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: SoundEventRef,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let range = crate::game::broadcast::sound_range(&sound, volume);
         let packet = Sound {
             sound,
             source: VarInt(source as i32),
@@ -1465,7 +1588,6 @@ impl ServerState {
             pitch,
             seed: self.block_changes.next_seed(),
         };
-        let range = 16.0 * f64::from(volume.max(1.0));
         // M12: only the players of the level worked on (a movement packet does not set the
         // other levels' players aside).
         let level = self.world.level;

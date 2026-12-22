@@ -114,6 +114,22 @@ pub enum EntityEvent {
         /// Entity id of the player the sound is not sent to.
         except: Option<i32>,
     },
+    /// A sound sent inline (`playSeededSound` with a direct holder): its location and
+    /// optional fixed range, heard within the event's range.
+    DirectSound {
+        /// The inline event.
+        sound: crate::world::events::DirectSound,
+        /// Category.
+        source: SoundSource,
+        /// Position.
+        pos: Vec3,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+        /// Entity id of the player the sound is not sent to.
+        except: Option<i32>,
+    },
     /// `level_event` to players within 64 blocks (anvil landing 1031, breaking 1029, ...).
     LevelEvent {
         /// Event id.

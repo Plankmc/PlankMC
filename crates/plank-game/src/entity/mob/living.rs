@@ -558,6 +558,7 @@ fn apply_event(
                 except: None,
             });
         }
+        LivingEvent::DirectSound { .. } => return direct_sound(event, silent),
         LivingEvent::Sound {
             sound,
             volume,
@@ -607,6 +608,31 @@ fn apply_event(
 /// `minecraft:sound_event` id of `name`.
 fn sound_id(name: &str) -> Option<u32> {
     plank_data::registry::static_registry("minecraft:sound_event")?.id_of(name)
+}
+
+/// A [`LivingEvent::DirectSound`]: the event's category and position; a level-played sound
+/// ignores silence (like [`LivingEvent::LevelSound`]), an entity-played one does not.
+fn direct_sound(event: &LivingEvent, silent: bool) -> Option<EntityEvent> {
+    let LivingEvent::DirectSound {
+        sound,
+        source,
+        pos,
+        volume,
+        pitch,
+        level_played,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    (*level_played || !silent).then_some(EntityEvent::DirectSound {
+        sound: sound.clone(),
+        source: *source,
+        pos: *pos,
+        volume: *volume,
+        pitch: *pitch,
+        except: None,
+    })
 }
 
 /// The mob's ambient, hurt or death sound: the species' own set
@@ -686,6 +712,22 @@ pub fn pitch_factor(type_id: i32) -> f32 {
 pub fn voice_pitch(random: &mut JavaRandom, baby: bool) -> f32 {
     let spread = (random.next_float() - random.next_float()) * 0.2;
     if baby { spread + 1.5 } else { spread + 1.0 }
+}
+
+/// `getVoicePitch` of a living entity of the type `type_id`: the species' overrides first
+/// (the happy ghast fixes one without drawing, a baby zombie villager centres at two), else
+/// [`voice_pitch`] times the species factor.
+pub fn voice_pitch_of(random: &mut JavaRandom, type_id: i32, baby: bool) -> f32 {
+    match crate::entity::types::type_name(type_id).unwrap_or("") {
+        // `HappyGhast.getVoicePitch`: one, babies included, no draw.
+        "minecraft:happy_ghast" => 1.0,
+        // `ZombieVillager.getVoicePitch`: a baby centred at two.
+        "minecraft:zombie_villager" => {
+            let spread = (random.next_float() - random.next_float()) * 0.2;
+            if baby { spread + 2.0 } else { spread + 1.0 }
+        }
+        _ => voice_pitch(random, baby) * pitch_factor(type_id),
+    }
 }
 
 #[cfg(test)]

@@ -423,6 +423,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 plank_items::ComponentValue::Int((armor.damage() - unit).max(0)),
             );
             cx.mob_mut().mob.equipment.set(EquipmentSlot::Body, armor);
+            // `this.playSound(SoundEvents.WOLF_ARMOR_REPAIR)`: at the wolf, unit volume and
+            // pitch, nothing for a silent wolf.
+            if let Some(sound) = super::super::sounds::sound_id("minecraft:item.wolf_armor.repair")
+            {
+                cx.sound(sound, 1.0, 1.0);
+            }
             return InteractionResult::Success(SwingSource::Client);
         }
         // Shears take a shearable body item off in the generic equipment path, ahead of
@@ -1029,12 +1035,20 @@ pub fn absorbs_hurt(
         return false;
     };
     let max = armor.max_damage().unwrap_or(0);
+    // `Crackiness.WOLF_ARMOR.byDamage(...)` before and after `hurtAndBreak`: the crack cue
+    // plays when the stage changes (an item that breaks is empty, which is `NONE`).
+    let stage_before = crack_stage(armor.damage(), max);
     #[allow(
         clippy::cast_possible_truncation,
         reason = "Mth.ceil of a small damage"
     )]
     let taken = damage.ceil() as i32;
     let left = (armor.damage() + taken).min(max);
+    let stage_after = if left >= max {
+        0
+    } else {
+        crack_stage(left, max)
+    };
     let stack = if left >= max {
         ItemStack::EMPTY
     } else {
@@ -1050,7 +1064,83 @@ pub fn absorbs_hurt(
     {
         mob.mob.equipment.set(EquipmentSlot::Body, stack);
     }
+    if stage_before != stage_after {
+        play_sound(world, id, "minecraft:item.wolf_armor.crack");
+        // `level.sendParticles(new ItemParticleOption(ParticleTypes.ITEM,
+        // Items.ARMADILLO_SCUTE), getX(), getY() + 1.0, getZ(), 20, 0.2, 0.1, 0.2, 0.1)`.
+        if let Some(scute) = plank_items::ItemId::from_name("minecraft:armadillo_scute") {
+            let pos = world
+                .context_ref()
+                .entities
+                .get(id)
+                .map_or(Vec3::ZERO, |entity| entity.base.pos);
+            world
+                .context()
+                .events
+                .push(crate::world::events::WorldEvent::Particles {
+                    particle: crate::world::events::Particle::Item(scute),
+                    override_limiter: false,
+                    always_show: false,
+                    pos: [pos.x, pos.y + 1.0, pos.z],
+                    dist: [0.2, 0.1, 0.2],
+                    max_speed: [0.1, 0.1, 0.1],
+                    count: 20,
+                });
+        }
+    }
     true
+}
+
+/// `Crackiness.WOLF_ARMOR.byFraction` as an ordered value: the remaining durability fraction
+/// against 0.95, 0.69 and 0.32 (`NONE`, `LOW`, `MEDIUM`, `HIGH`). A stack with no maximum
+/// damage is not damageable and is `NONE`.
+fn crack_stage(damage: i32, max: i32) -> u8 {
+    if max <= 0 {
+        return 0;
+    }
+    #[allow(clippy::cast_precision_loss, reason = "durability values are small")]
+    let fraction = (max - damage) as f32 / max as f32;
+    if fraction < 0.32 {
+        return 3;
+    }
+    if fraction < 0.69 {
+        return 2;
+    }
+    if fraction < 0.95 {
+        return 1;
+    }
+    0
+}
+
+/// `Entity.playSound(sound)` at the mob `id`: unit volume and pitch in its category, nothing
+/// for a silent mob.
+fn play_sound(world: &mut dyn crate::world::BlockWorld, id: i32, name: &str) {
+    let Some(sound) = super::super::sounds::sound_id(name) else {
+        return;
+    };
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if entity.base.silent {
+        return;
+    }
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let source = mob.sound_source();
+    let pos = entity.base.pos;
+    world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
+            source,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        });
 }
 
 #[cfg(test)]

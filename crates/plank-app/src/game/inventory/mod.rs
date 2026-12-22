@@ -273,10 +273,17 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
                     }
                 };
                 let except = menu_sound.except_player.then_some(connection);
-                if let Holder::Reference(sound) = menu_sound.sound {
+                let sound = match menu_sound.sound {
+                    Holder::Reference(sound) => SoundEventRef::registry(sound.id()),
+                    Holder::Direct(direct) => Some(SoundEventRef::Direct {
+                        location: direct.sound_id,
+                        fixed_range: direct.range,
+                    }),
+                };
+                if let Some(sound) = sound {
                     play_sound_now_except(
                         state,
-                        sound.id(),
+                        sound,
                         SoundSource::Players,
                         pos,
                         menu_sound.volume,
@@ -360,6 +367,9 @@ pub(crate) fn play_sound_now(
     volume: f32,
     pitch: f32,
 ) {
+    let Some(sound) = SoundEventRef::registry(sound) else {
+        return;
+    };
     play_sound_now_except(state, sound, source, pos, volume, pitch, None);
 }
 
@@ -367,16 +377,14 @@ pub(crate) fn play_sound_now(
 /// `Player.playSound`, which passes the player itself as the excepted entity).
 pub(crate) fn play_sound_now_except(
     state: &mut ServerState,
-    sound: u32,
+    sound: SoundEventRef,
     source: SoundSource,
     pos: [f64; 3],
     volume: f32,
     pitch: f32,
     except: Option<ConnectionId>,
 ) {
-    let Some(sound) = SoundEventRef::registry(sound) else {
-        return;
-    };
+    let range = crate::game::broadcast::sound_range(&sound, volume);
     let packet = Sound {
         sound,
         source: VarInt(source as i32),
@@ -387,7 +395,6 @@ pub(crate) fn play_sound_now_except(
         pitch,
         seed: state.block_changes.next_seed(),
     };
-    let range = 16.0 * f64::from(volume.max(1.0));
     let mut ids: Vec<ConnectionId> = state
         .players
         .iter()
@@ -463,7 +470,10 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
             }),
             // The outbox carries the inline form too; the event draws the seed either way.
             Holder::Direct(direct) => events.push(WorldEvent::DirectSound {
-                location: direct.sound_id,
+                sound: plank_game::world::events::DirectSound {
+                    location: direct.sound_id,
+                    fixed_range: direct.range,
+                },
                 source: SoundSource::Players,
                 pos,
                 volume,

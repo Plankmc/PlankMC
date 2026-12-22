@@ -50,8 +50,9 @@ fn wooden_doors_only() {
     assert!(!is_wooden_door(0));
 }
 
-/// `LevelEvent.playParticlesAndSoundDestroyBlock`: a silent zombie breaking the door sends
-/// the particles-only event 2014 in 26.4 and the full 2001 in 26.3.
+/// `LevelEvent.playParticlesAndSoundDestroyBlock` and the 26.4 crash guard: a silent zombie
+/// breaking the door sends the particles-only event 2014 in 26.4 and the full 2001 in 26.3,
+/// and the 1021 crash only when 26.4 does not silence it.
 #[test]
 fn silent_breaker_sends_2014_only_in_26_4() {
     use plank_data::{GameVersion, game_data};
@@ -68,16 +69,19 @@ fn silent_breaker_sends_2014_only_in_26_4() {
             }
             let events: Vec<_> = h.world.context().events.drain().collect();
             let has = |id: i32| {
-                events.iter().any(|e| {
-                    matches!(e, WorldEvent::LevelEvent { event, data, .. }
-                        if *event == id && *data == i32::from(door("oak_door", "upper")))
+                events.iter().any(|e| match e {
+                    // The crash event carries no data; the particle events the door state.
+                    WorldEvent::LevelEvent { event, data, .. } if *event == id => {
+                        id == 1021 || *data == i32::from(door("oak_door", "upper"))
+                    }
+                    _ => false,
                 })
             };
-            (has(2001), has(2014))
+            (has(2001), has(2014), has(1021))
         })
     };
-    assert_eq!(run(GameVersion::V26_3), (true, false));
-    assert_eq!(run(GameVersion::V26_4), (false, true));
+    assert_eq!(run(GameVersion::V26_3), (true, false, true));
+    assert_eq!(run(GameVersion::V26_4), (false, true, false));
 }
 
 #[test]

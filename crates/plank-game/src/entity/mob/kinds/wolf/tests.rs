@@ -94,6 +94,68 @@ fn entity_events(world: &MemoryWorld) -> Vec<i8> {
         .collect()
 }
 
+fn sound_events(world: &MemoryWorld) -> Vec<(u32, f32, f32)> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound {
+                sound,
+                volume,
+                pitch,
+                ..
+            } => Some((*sound, *volume, *pitch)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The world outbox's particle events: particle, count, position, spread and speed.
+#[allow(
+    clippy::type_complexity,
+    reason = "one flat tuple of the event's fields"
+)]
+fn particle_events(
+    world: &MemoryWorld,
+) -> Vec<(
+    crate::world::events::Particle,
+    i32,
+    [f64; 3],
+    [f32; 3],
+    [f32; 3],
+)> {
+    world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::events::WorldEvent::Particles {
+                particle,
+                count,
+                pos,
+                dist,
+                max_speed,
+                ..
+            } => Some((*particle, *count, *pos, *dist, *max_speed)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Clears the hurt gate so the next hit on `id` lands.
+fn clear_hurt_gate(world: &mut MemoryWorld, id: i32) {
+    let entity = world.context().entities.get_mut(id).unwrap();
+    entity.base.invulnerable_time = 0;
+    if let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.living.invulnerable_time = 0;
+        mob.living.damage_cooldown = 0;
+    }
+}
+
 /// A seed whose first `E.nextInt(3)` is 0 (or not).
 fn seed_with_roll(want_zero: bool) -> i64 {
     (0..1000)
@@ -1015,6 +1077,120 @@ fn m11d_wf_wolf_armor_absorbs_a_hit() {
     let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &bypass, 2.0);
     assert!(outcome.hurt);
     assert!(mob_of(&world, id).living.health < health);
+}
+
+/// `Wolf.actuallyHurt` plays `item.wolf_armor.crack` when the hit changes the armor's crack
+/// stage, and `Wolf.mobInteract` plays `item.wolf_armor.repair` when a scute repairs it;
+/// both are `playSound` at the wolf, so a silent wolf plays neither.
+#[test]
+fn m11d_wf_wolf_armor_crack_and_repair_sounds() {
+    use crate::entity::mob::sounds::sound_id;
+    use crate::living::damage::DamageSource;
+    use plank_items::ItemStack;
+    use plank_items::components::equippable::EquipmentSlot;
+    let crack = sound_id("minecraft:item.wolf_armor.crack").unwrap();
+    let repair = sound_id("minecraft:item.wolf_armor.repair").unwrap();
+    let (mut world, id) = world_with(ItemId::AIR);
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    let armor = ItemStack::of(item("minecraft:wolf_armor"), 1);
+    let max = armor.max_damage().unwrap();
+    assert_eq!(max, 64);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.mob.equipment.set(EquipmentSlot::Body, armor);
+    }
+    let source = DamageSource::of("minecraft:mob_attack");
+    // 5 of 64: the fraction 59/64 crosses the 0.95 stage.
+    assert!(crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0).hurt);
+    assert_eq!(
+        sound_events(&world)
+            .iter()
+            .filter(|(sound, ..)| *sound == crack)
+            .count(),
+        1
+    );
+    // The crack also sends 20 armadillo scute item particles one block above the wolf.
+    let scute = plank_items::ItemId::from_name("minecraft:armadillo_scute").unwrap();
+    assert_eq!(
+        particle_events(&world),
+        [(
+            crate::world::events::Particle::Item(scute),
+            20,
+            [AT.x, AT.y + 1.0, AT.z],
+            [0.2, 0.1, 0.2],
+            [0.1, 0.1, 0.1]
+        )]
+    );
+    // One more point stays inside the same stage: no second crack.
+    clear_hurt_gate(&mut world, id);
+    assert!(crate::entity::mob::living::hurt_stored(&mut world, id, &source, 1.0).hurt);
+    assert_eq!(
+        sound_events(&world)
+            .iter()
+            .filter(|(sound, ..)| *sound == crack)
+            .count(),
+        1,
+        "an unchanged crack stage is quiet"
+    );
+    assert_eq!(particle_events(&world).len(), 1, "and sends no particles");
+    // A silent wolf plays neither the crack ...
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.invulnerable_time = 0;
+        mob.living.damage_cooldown = 0;
+    }
+    world.context().entities.get_mut(id).unwrap().base.silent = true;
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .invulnerable_time = 0;
+    // 26 more points: 32/64 crosses into the medium stage.
+    assert!(crate::entity::mob::living::hurt_stored(&mut world, id, &source, 26.0).hurt);
+    assert_eq!(
+        sound_events(&world)
+            .iter()
+            .filter(|(sound, ..)| *sound == crack)
+            .count(),
+        1,
+        "a silent wolf cracks silently"
+    );
+    // The particles are not silence-gated (the official sends them after playSound).
+    assert_eq!(
+        particle_events(&world).len(),
+        2,
+        "the stage change still bursts"
+    );
+    // ... nor the repair.
+    edit_wolf(&mut world, id, |wolf| wolf.tame.sitting = true);
+    world.set_players(vec![facts(item("minecraft:armadillo_scute"))]);
+    assert_eq!(
+        interact(&mut world, id, Hand::Main),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert!(
+        !sound_events(&world)
+            .iter()
+            .any(|(sound, ..)| *sound == repair),
+        "a silent wolf repairs silently"
+    );
+    // An audible wolf repairs with the cue, at unit volume and pitch.
+    world.context().entities.get_mut(id).unwrap().base.silent = false;
+    assert_eq!(
+        interact(&mut world, id, Hand::Main),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert!(
+        sound_events(&world)
+            .iter()
+            .any(|(sound, volume, pitch)| *sound == repair
+                && (*volume - 1.0).abs() < f32::EPSILON
+                && (*pitch - 1.0).abs() < f32::EPSILON)
+    );
 }
 
 #[test]

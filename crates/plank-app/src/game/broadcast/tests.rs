@@ -398,7 +398,10 @@ fn direct_sounds_go_inline_by_name() {
             .context
             .events
             .push(WorldEvent::DirectSound {
-                location: location.clone(),
+                sound: plank_game::world::events::DirectSound {
+                    location: location.clone(),
+                    fixed_range: None,
+                },
                 source: SoundSource::Records,
                 pos: [0.5, -59.5, z],
                 volume: 3.0,
@@ -421,4 +424,26 @@ fn direct_sounds_go_inline_by_name() {
     assert_eq!(sound.source, VarInt(SoundSource::Records as i32));
     assert_eq!((sound.volume, sound.pitch), (3.0, 1.0));
     assert_eq!(sent[0].1[0], 0);
+}
+
+/// `SoundEvent.getRange`: a direct event's fixed range wins over the volume; a registry event
+/// (or a direct one without a range) is heard within 16 × max(volume, 1) blocks.
+#[test]
+fn sound_range_follows_the_fixed_range() {
+    use plank_protocol::packets::play::block::SoundEventRef;
+    use plank_types::Identifier;
+
+    let location = Identifier::parse("plank:custom.tune").unwrap();
+    let fixed = SoundEventRef::Direct {
+        location: location.clone(),
+        fixed_range: Some(4.0),
+    };
+    assert_eq!(super::sound_range(&fixed, 3.0), 4.0);
+    let direct = SoundEventRef::Direct {
+        location,
+        fixed_range: None,
+    };
+    assert_eq!(super::sound_range(&direct, 3.0), 48.0);
+    assert_eq!(super::sound_range(&SoundEventRef::Registry(1), 2.0), 32.0);
+    assert_eq!(super::sound_range(&SoundEventRef::Registry(1), 0.5), 16.0);
 }

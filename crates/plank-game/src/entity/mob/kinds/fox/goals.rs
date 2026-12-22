@@ -364,6 +364,12 @@ impl PounceGoal {
         match (target, prey) {
             (Some(target), Some(facts)) if dist_sqr(cx.mob.base().pos, facts.pos).sqrt() <= 2.0 => {
                 crate::entity::mob::attack::do_hurt_target(cx.mob, target);
+                // `Fox.checkAndPerformAttack`: the bite plays after the hurt, whatever it did.
+                if let Some(sound) =
+                    crate::entity::mob::sounds::sound_id("minecraft:entity.fox.bite")
+                {
+                    cx.mob.sound(sound, 1.0, 1.0);
+                }
             }
             _ if nose_angle > 0.0 => {
                 let base = cx.mob.base();

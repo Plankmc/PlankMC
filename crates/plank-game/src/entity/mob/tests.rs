@@ -1467,3 +1467,31 @@ fn mob_game_events_post_at_the_mob() {
     assert!(posts[1].context.source_flags.stepping_carefully);
     assert!(!posts[1].context.source_flags.spectator);
 }
+
+/// `getVoicePitch` overrides: the happy ghast fixes one without drawing, a baby zombie
+/// villager centres at two, every other mob keeps the living rule (times the species
+/// factor).
+#[test]
+fn voice_pitch_overrides() {
+    let happy = crate::entity::types::type_id("minecraft:happy_ghast").unwrap();
+    let mut random = JavaRandom::new(5);
+    let before = random.clone();
+    assert_eq!(living::voice_pitch_of(&mut random, happy, true), 1.0);
+    assert_eq!(random.state(), before.state(), "no draw");
+
+    let villager = crate::entity::types::type_id("minecraft:zombie_villager").unwrap();
+    let mut random = JavaRandom::new(5);
+    let mut reference = JavaRandom::new(5);
+    let expected = (reference.next_float() - reference.next_float()) * 0.2 + 2.0;
+    assert_eq!(
+        living::voice_pitch_of(&mut random, villager, true),
+        expected
+    );
+    assert_eq!(random.state(), reference.state());
+
+    let cow = crate::entity::types::type_id("minecraft:cow").unwrap();
+    let mut random = JavaRandom::new(5);
+    let mut reference = JavaRandom::new(5);
+    let expected = living::voice_pitch(&mut reference, false);
+    assert_eq!(living::voice_pitch_of(&mut random, cow, false), expected);
+}

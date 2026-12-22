@@ -322,6 +322,15 @@ pub fn sounds(mob: &Mob) -> MobSoundSet {
     }
 }
 
+/// `Axolotl.getAmbientSound`: the water idle in water, the air one otherwise.
+pub fn ambient_override(in_water: bool) -> Option<u32> {
+    sound_id(if in_water {
+        "minecraft:entity.axolotl.idle_water"
+    } else {
+        "minecraft:entity.axolotl.idle_air"
+    })
+}
+
 /// `Axolotl.getBreedOffspring`: the rare blue roll, else a parent's variant by
 /// `E.nextBoolean()`; the child is persistent.
 pub fn get_breed_offspring(cx: &mut MobCtx<'_>, partner: i32) -> BreedOffspring {
