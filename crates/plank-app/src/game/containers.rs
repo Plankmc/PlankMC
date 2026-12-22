@@ -1385,7 +1385,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     };
     // Paper's `openMenu`: the window id is spent first, then `InventoryOpenEvent` for an
     // entity's container (a chest boat, a chest or hopper minecart); a cancel opens nothing
-    // (the container's `stopOpen` has no game event in Plank).
+    // and runs the container's `stopOpen` (a chest vehicle's `container_close`).
     if let Some(id) = entity {
         let scope = state.hook_scope();
         let cancelled = state
@@ -1403,6 +1403,13 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             })
             .is_cancelled();
         if cancelled {
+            if let Some(at) = chest_vehicle_position(state, id)
+                && let Some(closer) = state.players.get(&connection).map(closer_of)
+            {
+                state
+                    .level_blocks()
+                    .post_game_event(GameEvent::CONTAINER_CLOSE, at, &closer);
+            }
             return;
         }
     }

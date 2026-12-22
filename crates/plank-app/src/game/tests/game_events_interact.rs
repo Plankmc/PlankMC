@@ -344,19 +344,25 @@ fn a_spectator_only_posts_the_close() {
     assert!(posts[0].context.source_flags.spectator);
 }
 
-/// A refused inventory open posts nothing.
+/// A refused inventory open opens nothing and still closes the vehicle's container.
 #[test]
-fn a_cancelled_inventory_open_posts_no_container_open() {
+fn a_cancelled_inventory_open_posts_only_container_close() {
     let mut scene = Scene::new();
-    let (cart, _) = scene.summon("minecraft:chest_minecart", None);
-    let (boat, _) = scene.summon("minecraft:oak_chest_boat", None);
+    let (cart, cart_at) = scene.summon("minecraft:chest_minecart", None);
+    let (boat, boat_at) = scene.summon("minecraft:oak_chest_boat", None);
     let hooks = Arc::new(RecordingHooks::new());
     hooks.answer(HookId::InventoryOpen, Answer::Cancel);
     scene.state.block_changes.context.hooks = hooks;
-    scene.click(cart, false);
-    scene.click(boat, true);
-    assert_eq!(scene.window(), None);
-    scene.assert_none(GameEvent::CONTAINER_OPEN, "cancelled");
+    let source = Some(scene.alex());
+    for (vehicle, at, sneaking) in [(cart, cart_at, false), (boat, boat_at, true)] {
+        scene.click(vehicle, sneaking);
+        assert_eq!(scene.window(), None);
+        let posts = scene.posts(&[GameEvent::CONTAINER_OPEN, GameEvent::CONTAINER_CLOSE]);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::CONTAINER_CLOSE);
+        assert_eq!(posts[0].origin, at);
+        assert_eq!(posts[0].context.source, source);
+    }
 }
 
 /// A chest minecart destroyed under an open menu closes where it was.
