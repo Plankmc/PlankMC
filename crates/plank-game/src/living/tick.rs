@@ -658,6 +658,10 @@ impl ContactHost for TickHost<'_> {
         }
         outcome.hurt
     }
+
+    fn is_invulnerable_to(&mut self, _: &ContactBody, source: &DamageSource) -> bool {
+        damage::is_invulnerable_to(self.state, self.ctx, source, None)
+    }
 }
 
 /// The player as CF's contact and fluid passes see it: the level's facts (box, eyes, ground,

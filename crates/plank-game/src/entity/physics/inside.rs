@@ -125,6 +125,15 @@ pub enum ContactAction {
     },
     /// `Entity.lavaHurt`: 4.0 `lava` unless fire immune, the burn sound on success.
     LavaHurt,
+    /// `addEffect` on a living entity unless it is invulnerable to the damage type.
+    EffectUnlessInvulnerable {
+        /// The `minecraft:mob_effect` key.
+        effect: &'static str,
+        /// The duration in ticks.
+        duration: i32,
+        /// The `minecraft:damage_type` key.
+        damage: &'static str,
+    },
     /// A burning entity lowers the layered cauldron at the position by one level (a powder
     /// snow cauldron becomes a water cauldron first).
     LowerCauldron(BlockPos),
@@ -543,6 +552,20 @@ impl InsideEffectCollector {
         self.direct.push(ContactAction::Hurt { kind, amount });
     }
 
+    /// An effect the block gives at once unless the entity is invulnerable to `damage`.
+    pub fn effect_unless_invulnerable(
+        &mut self,
+        effect: &'static str,
+        duration: i32,
+        damage: &'static str,
+    ) {
+        self.direct.push(ContactAction::EffectUnlessInvulnerable {
+            effect,
+            duration,
+            damage,
+        });
+    }
+
     /// The effects recorded in this step, in flush order, clearing them.
     pub fn take(&mut self) -> Vec<InsideEffect> {
         let mut effects = std::mem::take(&mut self.effects);
@@ -594,6 +617,8 @@ pub trait ContactHost {
     fn world(&mut self) -> &mut dyn BlockWorld;
     /// `hurtServer(source, amount)` on the body's entity: whether the hurt went through.
     fn hurt(&mut self, body: &mut ContactBody, source: &DamageSource, amount: f32) -> bool;
+    /// `isInvulnerableTo(source)` of the body's entity.
+    fn is_invulnerable_to(&mut self, body: &ContactBody, source: &DamageSource) -> bool;
 }
 
 /// The host over the world alone: stored entities take damage by their kind
@@ -628,6 +653,16 @@ impl ContactHost for WorldHost<'_> {
                     });
                 true
             }
+        }
+    }
+
+    fn is_invulnerable_to(&mut self, body: &ContactBody, source: &DamageSource) -> bool {
+        match body.entity {
+            EntityRef::Stored(id) => {
+                crate::entity::mob::living::is_invulnerable_to(&mut *self.0, id, source)
+            }
+            // A player's own pass runs on its tick host.
+            EntityRef::Player(_) => false,
         }
     }
 }
@@ -1294,6 +1329,15 @@ fn run_action(host: &mut dyn ContactHost, body: &mut ContactBody, action: &Conta
             host.hurt(body, &DamageSource::of(kind), *amount);
         }
         ContactAction::LavaHurt => lava_hurt(host, body),
+        ContactAction::EffectUnlessInvulnerable {
+            effect,
+            duration,
+            damage,
+        } => {
+            if !host.is_invulnerable_to(body, &DamageSource::of(damage)) {
+                body.added_effects.push((*effect, *duration));
+            }
+        }
         ContactAction::LowerCauldron(pos) => {
             if body.is_on_fire() {
                 crate::blocks::contact::lower_cauldron_on_fire(host.world(), *pos);

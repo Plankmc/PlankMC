@@ -100,9 +100,8 @@ pub fn entity_inside(
         "minecraft:sweet_berry_bush" => sweet_berry_bush(state, collector),
         "minecraft:wither_rose" => {
             let peaceful = world.context_ref().environment.difficulty == 0;
-            let body = collector.body_mut();
-            if !peaceful && body.living {
-                body.added_effects.push(("minecraft:wither", 40));
+            if !peaceful && collector.body().living {
+                collector.effect_unless_invulnerable("minecraft:wither", 40, "minecraft:wither");
             }
         }
         "minecraft:open_eyeblossom" => eyeblossom(world.as_dyn(), pos, collector.body_mut()),

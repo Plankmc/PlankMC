@@ -268,6 +268,16 @@ pub fn give_effect(
     .unwrap_or(false)
 }
 
+/// `LivingEntity.isInvulnerableTo(source)` of the stored mob `id`: the base gate, the equipped
+/// immunities and a digging or emerging warden.
+pub fn is_invulnerable_to(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    super::kinds::warden::before_hurt(world, id, source, 0.0).is_some()
+        || with_living(world, id, |state, ctx| {
+            crate::living::damage::is_invulnerable_to(state, ctx, source, None)
+        })
+        .unwrap_or(false)
+}
+
 /// `LivingEntity.removeEffect(effect)` on the stored mob `id` (`/effect clear <effect>`):
 /// `true` when the mob had it (or the removal is deferred while its effects tick).
 pub fn clear_effect(world: &mut dyn BlockWorld, id: i32, effect: u32) -> bool {

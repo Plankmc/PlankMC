@@ -1336,7 +1336,7 @@ fn full_hurt_events(
 
 /// `ServerPlayer.isInvulnerableTo` (with `Player`'s rules and `Entity`'s base gate) and the
 /// equipped `damage_immunity` effects.
-fn is_invulnerable_to(
+pub(crate) fn is_invulnerable_to(
     state: &LivingState,
     ctx: &mut dyn LivingCtx,
     source: &DamageSource,

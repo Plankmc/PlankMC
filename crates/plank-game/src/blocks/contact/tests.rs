@@ -74,6 +74,10 @@ impl ContactHost for Host {
         self.hurts.push((source.kind.clone(), amount));
         true
     }
+
+    fn is_invulnerable_to(&mut self, _: &ContactBody, _: &DamageSource) -> bool {
+        false
+    }
 }
 
 /// One contact pass of `body` standing still in `host`'s world.
@@ -834,6 +838,35 @@ fn a_wither_rose_withers_a_stored_mob() {
     let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 0.0, 0.5));
     pass(&mut world, cow);
     assert_eq!(has_effect(&world, cow, "minecraft:wither"), Some(40));
+}
+
+/// `WitherRoseBlock.entityInside` spares what is invulnerable to wither damage: the
+/// `Invulnerable` flag, the invulnerability after a hurt and a digging or emerging warden.
+#[test]
+fn a_wither_rose_spares_the_invulnerable() {
+    use crate::entity::mob::kinds::warden::{WardenPose, data_mut};
+
+    let touched = |mob: &str, edit: &dyn Fn(&mut crate::entity::Entity)| {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), st("minecraft:wither_rose"));
+        let id = world.add_mob(mob, Vec3::new(0.5, 0.0, 0.5));
+        edit(world.context().entities.get_mut(id).unwrap());
+        pass(&mut world, id);
+        has_effect(&world, id, "minecraft:wither")
+    };
+    let cow = "minecraft:cow";
+    assert_eq!(touched(cow, &|e| e.base.invulnerable = true), None);
+    assert_eq!(touched(cow, &|e| e.base.invulnerable_time = 10), None);
+    for pose in [WardenPose::Digging, WardenPose::Emerging] {
+        let posed = touched("minecraft:warden", &|e| {
+            let crate::entity::EntityKind::Mob(mob) = &mut e.kind else {
+                panic!("a mob");
+            };
+            data_mut(mob).unwrap().pose = pose;
+        });
+        assert_eq!(posed, None, "{pose:?}");
+    }
+    assert_eq!(touched("minecraft:warden", &|_| {}), Some(40));
 }
 
 #[test]
