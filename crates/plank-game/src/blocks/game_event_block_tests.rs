@@ -4,12 +4,14 @@ use plank_data::blocks::{block, default_state};
 use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, GameMode, Vec3};
 
-use crate::blocks::sign::SignEditors;
+use crate::blocks::sign::{SignEditors, sound_id};
 use crate::entity::EntityRef;
 use crate::entity::push_up::turtle_egg_fall_on;
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::interaction::use_on::UseContext;
 use crate::loot::random::LegacyRandom;
+use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use crate::world::game_event::{GameEvent, block_center};
 use crate::world::memory::{GameEventPost, MemoryWorld};
 use crate::world::{BlockWorld, Direction, PlayerFacts};
@@ -139,4 +141,102 @@ fn trampled_turtle_eggs_post_block_destroy() {
             Some(old),
         );
     }
+}
+
+fn potent(state: &str) -> u16 {
+    sw("potent_sulfur", &[("potent_sulfur_state", state)])
+}
+
+/// The geyser sounds of the outbox, taking every event out.
+fn geyser_sounds(world: &mut MemoryWorld) -> Vec<(u32, SoundSource, f32, f32)> {
+    let geysers = [
+        sound_id("minecraft:block.potent_sulfur.geyser_eruption").unwrap(),
+        sound_id("minecraft:block.potent_sulfur.geyser_continuous_eruption").unwrap(),
+    ];
+    let events: Vec<WorldEvent> = world.context().events.drain().collect();
+    events
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::Sound {
+                sound,
+                source,
+                volume,
+                pitch,
+                ..
+            } if geysers.contains(sound) => Some((*sound, *source, *volume, *pitch)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn block_events(world: &MemoryWorld) -> Vec<(BlockPos, i32, i32)> {
+    world
+        .context_ref()
+        .block_events
+        .records()
+        .iter()
+        .map(|record| (record.pos, record.b0, record.b1))
+        .collect()
+}
+
+/// Potent sulfur becoming an erupting or continuous geyser queues its block event, plays the
+/// start sound and posts `BLOCK_ACTIVATE` with the new state; the quiet states do neither.
+#[test]
+fn potent_sulfur_geyser_start_posts_block_activate() {
+    for (state, sound) in [
+        ("continuous", "geyser_continuous_eruption"),
+        ("erupting", "geyser_eruption"),
+    ] {
+        let mut world = MemoryWorld::new();
+        world.listen(AT, 16);
+        world.set_block_default(AT, potent(state), UpdateFlags::CLIENTS);
+        assert_post(
+            &world.take_game_events(),
+            GameEvent::BLOCK_ACTIVATE,
+            None,
+            Some(potent(state)),
+        );
+        assert_eq!(block_events(&world), [(AT, 0, 0)]);
+        let sound = sound_id(&format!("minecraft:block.potent_sulfur.{sound}")).unwrap();
+        assert_eq!(
+            geyser_sounds(&mut world),
+            [(sound, SoundSource::Blocks, 1.0, 1.0)]
+        );
+        // The block event runs and goes to the clients.
+        world.step(1);
+        let events: Vec<WorldEvent> = world.context().events.drain().collect();
+        assert!(
+            events.iter().any(|event| matches!(event,
+                WorldEvent::BlockEvent { pos, b0: 0, b1: 0, .. } if *pos == AT)),
+            "{events:?}"
+        );
+    }
+    for state in ["dry", "wet", "dormant"] {
+        let mut world = MemoryWorld::new();
+        world.listen(AT, 16);
+        world.set_block_default(AT, potent(state), UpdateFlags::CLIENTS);
+        assert!(world.take_game_events().is_empty(), "{state}");
+        assert!(block_events(&world).is_empty(), "{state}");
+        assert!(geyser_sounds(&mut world).is_empty(), "{state}");
+    }
+}
+
+/// A shape update that turns potent sulfur continuous starts the geyser as a placement does.
+#[test]
+fn potent_sulfur_turned_continuous_by_its_floor_posts_block_activate() {
+    let mut world = MemoryWorld::new();
+    let below = BlockPos::new(AT.x, AT.y - 1, AT.z);
+    world.put(below, s("stone"));
+    world.put(AT, potent("wet"));
+    world.put(BlockPos::new(AT.x, AT.y + 1, AT.z), s("water"));
+    world.listen(AT, 16);
+    world.set_block(below, s("lava"), UpdateFlags::ALL, UPDATE_LIMIT);
+    assert_eq!(world.state(AT), potent("continuous"));
+    assert_post(
+        &world.take_game_events(),
+        GameEvent::BLOCK_ACTIVATE,
+        None,
+        Some(potent("continuous")),
+    );
+    assert_eq!(block_events(&world), [(AT, 0, 0)]);
 }
