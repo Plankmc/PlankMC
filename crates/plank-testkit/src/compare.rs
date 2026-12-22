@@ -485,7 +485,9 @@ pub fn first_login(trace: &JoinTrace) -> Result<Login> {
     let packet = trace
         .first(State::Play, cb::LOGIN)
         .context("the trace has no play login packet")?;
-    decode(packet).context("decoding the play login packet")
+    packet
+        .decode_spawn_form()
+        .context("decoding the play login packet")
 }
 
 /// The first `player_position` of a trace (the spawn teleport).
@@ -1008,6 +1010,7 @@ mod tests {
             state: State::Play,
             id: cb::LEVEL_CHUNK_WITH_LIGHT,
             body,
+            version: plank_data::GameVersion::V26_3,
         });
         let views = chunk_views(&copy, OVERWORLD_SECTIONS).unwrap();
         assert_eq!(views[&(0, 0)], view(&resent));
@@ -1143,6 +1146,7 @@ mod tests {
             state: State::Play,
             id: cb::PLAYER_POSITION,
             body,
+            version: plank_data::GameVersion::V26_3,
         });
         first_position_eq(trace, &later).unwrap();
     }

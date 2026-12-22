@@ -12,9 +12,8 @@
 //! that only completes the base (placed with the facing rotation, no wither).
 //!
 //! Compared per lane: the level-event, sound and block-change lines decoded from Alpha's
-//! trace with the running version's packet ids (the harness render reads 26.3 ids, which
-//! misdecodes a 26.4 session, so its step rows are dropped), a merged saved row per tagged
-//! entity (equipment id and count per slot, `PersistenceRequired`, `ChestedHorse`, the saved
+//! trace (the step rows are dropped: they carry the drawn sounds masked below), a merged
+//! saved row per tagged entity (equipment id and count per slot, `PersistenceRequired`, `ChestedHorse`, the saved
 //! `drop_chances`), what stays in each dispenser, and the counts of spawned snow golems,
 //! withers and the one dropped chest.
 //!
@@ -42,6 +41,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use plank_nbt::Compound;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{BlockUpdate, LevelEvent, SectionBlocksUpdate, Sound};
 use plank_protocol::{State, decode_exact};
 use plank_testkit::blocks_cases::{pos_text, state_name};
@@ -293,34 +293,10 @@ fn sound_name(id: i32) -> String {
         )
 }
 
-/// The clientbound play ids of the packets the trace rows decode, for `version`.
-fn trace_ids(version: plank_data::GameVersion) -> (i32, i32, i32, i32) {
-    use plank_data::GameVersion::V26_4;
-    if version == V26_4 {
-        use plank_protocol::ids::play::clientbound as cb;
-        (
-            cb::LEVEL_EVENT,
-            cb::SOUND,
-            cb::BLOCK_UPDATE,
-            cb::SECTION_BLOCKS_UPDATE,
-        )
-    } else {
-        use plank_protocol::ids_26_3::play::clientbound as cb;
-        (
-            cb::LEVEL_EVENT,
-            cb::SOUND,
-            cb::BLOCK_UPDATE,
-            cb::SECTION_BLOCKS_UPDATE,
-        )
-    }
-}
-
 /// The level-event, sound and block-change lines of `packets` inside one lane's box, in
-/// arrival order, decoded with `version`'s packet ids (the harness render reads 26.3 ids,
-/// which misdecodes a 26.4 session). Sound pitches are left out (drawn from the level
+/// arrival order. Sound pitches are left out (drawn from the level
 /// random, which differs between servers).
-fn lane_trace_lines(packets: &[Captured], version: plank_data::GameVersion, z: i32) -> Vec<String> {
-    let (level_event, sound, block_update, section_update) = trace_ids(version);
+fn lane_trace_lines(packets: &[Captured], z: i32) -> Vec<String> {
     let in_lane = |pos: BlockPos| {
         (-1..=2).contains(&pos.x)
             && (-62..=-59).contains(&pos.y)
@@ -331,7 +307,7 @@ fn lane_trace_lines(packets: &[Captured], version: plank_data::GameVersion, z: i
         if packet.state != State::Play {
             continue;
         }
-        if packet.id == level_event {
+        if packet.id == cb::LEVEL_EVENT {
             if let Ok(event) = decode_exact::<LevelEvent>(&packet.body)
                 && event.pos == BlockPos::new(0, -60, z)
             {
@@ -347,7 +323,7 @@ fn lane_trace_lines(packets: &[Captured], version: plank_data::GameVersion, z: i
                     if event.global { " global" } else { "" }
                 ));
             }
-        } else if packet.id == sound {
+        } else if packet.id == cb::SOUND {
             if let Ok(sound) = decode_exact::<Sound>(&packet.body) {
                 let at = BlockPos::new(
                     (f64::from(sound.x) / 8.0).floor() as i32,
@@ -384,7 +360,7 @@ fn lane_trace_lines(packets: &[Captured], version: plank_data::GameVersion, z: i
                     ));
                 }
             }
-        } else if packet.id == block_update {
+        } else if packet.id == cb::BLOCK_UPDATE {
             if let Ok(update) = decode_exact::<BlockUpdate>(&packet.body)
                 && in_lane(update.pos)
             {
@@ -394,7 +370,7 @@ fn lane_trace_lines(packets: &[Captured], version: plank_data::GameVersion, z: i
                     state_name(update.state.0)
                 ));
             }
-        } else if packet.id == section_update
+        } else if packet.id == cb::SECTION_BLOCKS_UPDATE
             && let Ok(update) = decode_exact::<SectionBlocksUpdate>(&packet.body)
         {
             let mut changes: Vec<(BlockPos, i32)> = update
@@ -600,23 +576,21 @@ fn script(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 
             s.run_ticks(&format!("fire {}", lane.name), 6).await?;
         }
         // The trace rows: level events, sounds and block changes per lane, decoded from
-        // Alpha's packets since the first firing (the harness's own render reads 26.3
-        // packet ids and misdecodes a 26.4 session, so the rendered step rows are dropped
-        // at finish; the saved rows below carry the entity truth on both versions).
+        // Alpha's packets since the first firing. The rendered step rows are dropped at
+        // finish (they carry the drawn sounds); the saved rows below carry the entity truth.
         let trace_from = s
             .records()
             .iter()
             .find(|record| record.label.starts_with("fire zombie armour"))
             .and_then(|record| record.player("Alpha"))
             .map_or(0, |step| step.start);
-        let version = s.server().version;
         let trace_rows: Vec<String> = {
             let session = s.session("Alpha")?;
             let packets = &session.trace().packets[trace_from..];
             LANES
                 .iter()
                 .map(|lane| {
-                    let lines = lane_trace_lines(packets, version, lane.z);
+                    let lines = lane_trace_lines(packets, lane.z);
                     if lines.is_empty() {
                         "-".to_owned()
                     } else {
@@ -823,14 +797,13 @@ fn script3(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> +
             .find(|record| record.label.starts_with("fire brush fail"))
             .and_then(|record| record.player("Alpha"))
             .map_or(0, |step| step.start);
-        let version = s.server().version;
         let trace_rows: Vec<String> = {
             let session = s.session("Alpha")?;
             let packets = &session.trace().packets[trace_from..];
             LANES3
                 .iter()
                 .map(|lane| {
-                    let lines = lane_trace_lines(packets, version, lane.z);
+                    let lines = lane_trace_lines(packets, lane.z);
                     if lines.is_empty() {
                         "-".to_owned()
                     } else {

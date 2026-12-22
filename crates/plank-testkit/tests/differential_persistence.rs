@@ -351,12 +351,7 @@ fn mid_fall_relogin_takes_the_saved_fall() {
                 .unwrap();
             script.run_ticks("landed", 5).await.unwrap();
             let mut last = None;
-            // The trace carries the session version's own packet ids.
-            let set_health = if version == plank_data::GameVersion::V26_4 {
-                plank_protocol::ids::play::clientbound::SET_HEALTH
-            } else {
-                plank_protocol::ids_26_3::play::clientbound::SET_HEALTH
-            };
+            let set_health = plank_protocol::ids_26_3::play::clientbound::SET_HEALTH;
             for packet in &script.session(ALPHA).unwrap().trace().packets {
                 if packet.state == plank_protocol::State::Play
                     && packet.id == set_health

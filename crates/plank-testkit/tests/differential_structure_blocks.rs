@@ -21,10 +21,9 @@ use std::path::Path;
 use anyhow::{Context as _, Result, ensure};
 use flate2::read::MultiGzDecoder;
 use plank_nbt::{Compound, Tag};
-use plank_protocol::Decode;
 use plank_protocol::packets::play::{
-    BlockEntityData, BlockUpdate, JigsawGenerate, JigsawJoint, SectionBlocksUpdate, SetJigsawBlock,
-    SetStructureBlock, StructureMirror, StructureModeKind, StructureRotation, StructureUpdateType,
+    JigsawGenerate, JigsawJoint, SetJigsawBlock, SetStructureBlock, StructureMirror,
+    StructureModeKind, StructureRotation, StructureUpdateType,
 };
 use plank_types::BlockPos;
 use plank_types::text::{Content, TranslationArg};
@@ -394,15 +393,6 @@ async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
         }
     }
     lab.window("jigsaw generate", from, Style::QUIET, &sb_line);
-    // On 26.4 the session ids of the block packets sit past the 26.3 table the trace
-    // renderer matches on, so those three are decoded here in the same line format.
-    if lab.s.version() == plank_data::GameVersion::V26_4 {
-        // Sorted: the servers flush their section updates in different groupings
-        // (transport detail); the placed cells themselves are compared exactly.
-        let mut extra = block_lines_26_4(lab, from);
-        extra.sort();
-        lab.out.extend(extra);
-    }
     ensure!(
         block_lines(lab, from)
             .iter()
@@ -412,97 +402,12 @@ async fn jigsaw_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
-/// The block lines of the records from `from`: the trace-rendered ones on 26.3, the
-/// body-decoded ones on 26.4 (see [`block_lines_26_4`]).
+/// The block lines of the records from `from`.
 fn block_lines(lab: &mut Lab<'_>, from: usize) -> Vec<String> {
-    if lab.s.version() == plank_data::GameVersion::V26_4 {
-        block_lines_26_4(lab, from)
-    } else {
-        (from..lab.s.records().len())
-            .flat_map(|index| lab.record_lines(index, Style::QUIET))
-            .filter(|line| sb_line(line).is_some())
-            .collect()
-    }
-}
-
-/// The `block_update`, `section_update` and `block_entity` lines of the records from
-/// `from`, decoded from the 26.4 session ids (9, 87 and 7) the trace renderer does not
-/// match, in the same format it renders on 26.3.
-fn block_lines_26_4(lab: &mut Lab<'_>, from: usize) -> Vec<String> {
-    use plank_testkit::blocks_cases::{canon, pos_text, state_name};
-
-    let ranges: Vec<(usize, usize)> = lab
-        .s
-        .records()
-        .iter()
-        .skip(from)
-        .filter_map(|record| {
-            record
-                .players
-                .iter()
-                .find(|p| p.name == ALPHA)
-                .map(|step| (step.start, step.end))
-        })
-        .collect();
-    let Ok(session) = lab.s.session(ALPHA) else {
-        return Vec::new();
-    };
-    let trace = session.trace();
-    let mut lines = Vec::new();
-    for (start, end) in ranges {
-        for packet in trace.packets.get(start..end).unwrap_or(&[]) {
-            let body: &[u8] = &packet.body;
-            match packet.id {
-                9 => {
-                    if let Ok(update) = BlockUpdate::decode(&mut &body[..]) {
-                        lines.push(format!(
-                            "block_update {} {}",
-                            pos_text(update.pos),
-                            state_name(update.state.0)
-                        ));
-                    }
-                }
-                87 => {
-                    if let Ok(update) = SectionBlocksUpdate::decode(&mut &body[..]) {
-                        let mut changes: Vec<(BlockPos, i32)> = update
-                            .changes
-                            .iter()
-                            .map(|c| {
-                                (
-                                    BlockPos::new(
-                                        (update.section.x << 4) + i32::from(c.x),
-                                        (update.section.y << 4) + i32::from(c.y),
-                                        (update.section.z << 4) + i32::from(c.z),
-                                    ),
-                                    c.state,
-                                )
-                            })
-                            .collect();
-                        changes.sort_unstable_by_key(|(p, s)| (p.x, p.y, p.z, *s));
-                        let changes: Vec<String> = changes
-                            .iter()
-                            .map(|(p, s)| format!("{} {}", pos_text(*p), state_name(*s)))
-                            .collect();
-                        lines.push(format!("section_update [{}]", changes.join("; ")));
-                    }
-                }
-                7 => {
-                    if let Ok(data) = BlockEntityData::decode(&mut &body[..]) {
-                        let kind =
-                            plank_data::registry::static_registry("minecraft:block_entity_type")
-                                .and_then(|registry| {
-                                    registry.entry(u32::try_from(data.kind.0).unwrap_or(0))
-                                })
-                                .unwrap_or("unknown");
-                        let tag = data.data.0.as_ref().map_or_else(|| "-".to_owned(), canon);
-                        lines.push(format!("block_entity {} {kind} {tag}", pos_text(data.pos)));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    lines
+    (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|line| sb_line(line).is_some())
+        .collect()
 }
 
 #[test]
