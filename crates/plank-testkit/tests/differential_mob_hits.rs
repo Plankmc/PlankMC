@@ -28,6 +28,7 @@ use plank_protocol::packets::play::{ClientTickEnd, MovePlayerPos};
 use plank_types::ChunkPos;
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup};
+use plank_testkit::comparison_rules::sound_shape;
 
 async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
@@ -66,12 +67,8 @@ fn line(l: &str) -> Option<String> {
     {
         return None;
     }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     if l.starts_with("motion ") || l.starts_with("sync ") || l.starts_with("move ") {
         return None;

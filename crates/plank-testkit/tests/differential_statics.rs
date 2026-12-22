@@ -27,6 +27,7 @@ use plank_testkit::interaction::face_centre;
 use plank_types::{BlockPos, Vec3};
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask};
+use plank_testkit::comparison_rules::sound_shape;
 
 /// `Direction` ids of the wire.
 const SOUTH: u8 = 3;
@@ -49,12 +50,8 @@ fn line(l: &str) -> Option<String> {
     if is_pickup(l) {
         return None;
     }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     // A painting's `data` is its direction, which the labels read as an entity id when one
     // happens to have it: not a fact of the servers.
