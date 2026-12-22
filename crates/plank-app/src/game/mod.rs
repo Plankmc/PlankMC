@@ -756,6 +756,8 @@ impl ServerState {
     fn apply_server_settings(&mut self) {
         self.tracking
             .set_broadcast_range_percentage(self.settings.broadcast_range_percentage());
+        self.tracking
+            .set_server_view_distance(i32::from(self.settings.view_distance));
         self.world
             .chunks
             .world_border
@@ -2025,7 +2027,7 @@ impl ServerState {
     /// The players' tracker tick (step 6b's tracking half): team colours first, then
     /// viewers, pairing and changes, with each vehicle's passenger list for the
     /// pairing bundles.
-    fn tick_player_tracking(&mut self) {
+    fn tick_player_tracking(&mut self, is_26_4: bool) {
         self.tracking.set_team_colors(&self.scoreboard.board);
         let mob_waypoints = self.mob_waypoint_views();
         let vehicle_passengers = self.vehicle_passenger_lists();
@@ -2034,6 +2036,7 @@ impl ServerState {
             &self.world.chunks,
             &mob_waypoints,
             &vehicle_passengers,
+            is_26_4,
         );
     }
 
@@ -2050,6 +2053,10 @@ impl ServerState {
     }
 
     /// Steps 4b to 6d of a tick for the level worked on, with only its players in view.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the tick sequencer: one call per vanilla phase, in order"
+    )]
     fn tick_level(&mut self, now: Instant) {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
         // weather, before any phase reads it.
@@ -2166,7 +2173,8 @@ impl ServerState {
         // the chunk batches, so a chunk sent this tick can pair its players at once. The
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
-        self.tick_player_tracking();
+        let is_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        self.tick_player_tracking(is_26_4);
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
@@ -2200,10 +2208,15 @@ impl ServerState {
             self.drain_phase_outbox(mark);
             self.drain_entity_events();
         }
+        // 26.4's `sendEntityChanges` (ServerLevel.java:458, after
+        // `entityManager.tick`): the deferred sends, before the living ticks.
+        self.send_deferred_changes(is_26_4);
         // Spigot's `max-tnt-per-tick` counter (M10 D18).
         self.block_changes.context.entities.reset_tnt_counter();
 
-        // 6b″ (M10 D8, D33). The player living ticks, in connection order.
+        // 6b″ (M10 D8, D33). The player living ticks, in connection order:
+        // vanilla's `ServerPlayer.doTick` (the living/use tick), after the
+        // level tick proper on both versions.
         self.tick_players_living();
         // M10 D42: the server-side travel of every player, after the living ticks.
         self.players_server_travel();
@@ -2213,6 +2226,16 @@ impl ServerState {
         let work = self.block_changes.context.events.take_light_work();
         light::pass(&mut self.world.chunks, work);
         self.lockstep_tick_end(runs);
+    }
+
+    /// 26.4's `sendEntityChanges` (ServerLevel.java:458, after
+    /// `entityManager.tick`): the store entities' and players' deferred
+    /// `sendChanges`, before the living ticks.
+    fn send_deferred_changes(&mut self, is_26_4: bool) {
+        if is_26_4 {
+            self.send_store_entity_changes();
+            self.tracking.send_player_changes(&mut self.players);
+        }
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their

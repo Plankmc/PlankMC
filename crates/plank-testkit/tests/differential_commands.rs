@@ -1073,10 +1073,6 @@ enum Expect {
     IsOrLate(&'static str),
     /// Like [`Expect::Has`], or `-`: the message may reach the player after the row settled.
     HasOrLate(&'static str),
-    /// A value containing any of these texts, or `-`: which packets land in the row
-    /// (the mount's `set_passengers`, the seat move's waypoint track) varies with
-    /// tick alignment on either server, so the pin accepts each on its own.
-    HasAnyOrLate(&'static [&'static str]),
 }
 
 impl Expect {
@@ -1086,9 +1082,6 @@ impl Expect {
             Self::Has(part) => value.contains(part),
             Self::IsOrLate(expected) => value == expected || value == "-",
             Self::HasOrLate(part) => value.contains(part) || value == "-",
-            Self::HasAnyOrLate(parts) => {
-                parts.iter().any(|part| value.contains(part)) || value == "-"
-            }
         }
     }
 }
@@ -2781,18 +2774,6 @@ const KNOWN_1: &[Known] = &[
               Plank sends the event and the tree together, before the broadcast",
     },
     Known {
-        label: "Alpha: /gamemode spectator Alpha @Alpha",
-        paper: Expect::Has("commands.gamemode.success.self"),
-        plank: Expect::Has("commands.gamemode.success.self"),
-        why: "Plank's delayed set_passengers for the horse may land in this row; the               gamemode feedback agrees",
-    },
-    Known {
-        label: "Alpha: /gamemode spectator Alpha @Bravo",
-        paper: Expect::Has("player_info_update"),
-        plank: Expect::Has("player_info_update"),
-        why: "as above, on Bravo",
-    },
-    Known {
         label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Alpha",
         paper: Expect::Has("commands.spectate.success.started"),
         plank: Expect::Has("commands.spectate.success.started"),
@@ -2847,86 +2828,10 @@ const KNOWN_1: &[Known] = &[
         why: "as above",
     },
     Known {
-        label: "Alpha: /random value 1..100 test:seq @Alpha",
-        paper: Expect::Has("commands.random.sample.success"),
-        plank: Expect::Has("commands.random.sample.success"),
-        why: "Plank's late set_passengers pairing packet may land in this row; the draw agrees",
-    },
-    Known {
-        label: "Alpha: /random value 1..100 test:seq @Alpha #2",
-        paper: Expect::Has("commands.random.sample.success"),
-        plank: Expect::Has("commands.random.sample.success"),
-        why: "Plank's late set_passengers pairing packet for the summoned horse lands in \
-              this row; the roll agrees",
-    },
-    Known {
-        label: "Alpha: /random value 1..100 test:seq @Bravo",
-        paper: Expect::Is("-"),
-        plank: Expect::HasOrLate("set_passengers"),
-        why: "the late pairing packet above, on Bravo",
-    },
-    Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
-        paper: Expect::Has("set_passengers other [other]"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
-        why: "Paper sends set_passengers with the mount; Plank's tracker sends it on a later \
-              tick, landing in a following row (pinned there); which of the two packets \
-              (set_passengers, the seat move's waypoint track) this row carries on Plank \
-              varies with tick alignment",
-    },
-    Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Bravo",
-        paper: Expect::Has("set_passengers other []"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
-        why: "as above",
-    },
-    Known {
-        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
-        paper: Expect::Has("set_passengers other"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
-        why: "as above",
-    },
-    Known {
-        label: "Alpha: /tag @s list @Alpha",
-        paper: Expect::Has("commands.tag.list.single.success"),
-        plank: Expect::Has("commands.tag.list.single.success"),
-        why: "a set_passengers pairing packet for a pre-existing ridden entity in the               reference world may land in this row on either side",
-    },
-    Known {
-        label: "Alpha: /tag @s list @Bravo",
-        paper: Expect::HasOrLate("set_passengers"),
-        plank: Expect::HasOrLate("set_passengers"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "Alpha: /rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10 @Alpha",
-        paper: Expect::Has("commands.rotate.success"),
-        plank: Expect::Has("commands.rotate.success"),
-        why: "a set_passengers pairing packet for a pre-existing ridden entity in the               reference world lands in this row on Plank",
-    },
-    Known {
-        label: "Alpha: /rotate @e[type=minecraft:cow,tag=scene_cow,limit=1] 30 10 @Bravo",
-        paper: Expect::IsOrLate("-"),
-        plank: Expect::HasOrLate("set_passengers"),
-        why: "as above, on Bravo",
-    },
-    Known {
         label: "Alpha: /rotate Bravo facing entity Alpha eyes @Bravo",
         paper: Expect::Has("player_look_at"),
         plank: Expect::Has("player_look_at"),
         why: "the eyes anchor differs in the last bits (vanilla's float eye height vs               Plank's double constant)",
-    },
-    Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
-        paper: Expect::Has("commands.ride.mount.success"),
-        plank: Expect::Has("commands.ride.mount.success"),
-        why: "Paper sends set_passengers with the mount; Plank's tracker sends it a tick               later (pinned in the following rows)",
-    },
-    Known {
-        label: "Alpha: /ride @s dismount @Bravo",
-        paper: Expect::HasOrLate("set_passengers"),
-        plank: Expect::HasAnyOrLate(&["set_passengers", "waypoint"]),
-        why: "as the mount row: the passenger packet lands in different rows",
     },
     Known {
         label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
@@ -2948,18 +2853,6 @@ const KNOWN_1: &[Known] = &[
         plank: Expect::Has("commands.enchant.failed.itemless"),
         why: "the preceding item replace (clearing the hand) names air differently \
               (pre-existing item feedback difference)",
-    },
-    Known {
-        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow] @Alpha",
-        paper: Expect::Has("commands.spreadplayers.success.entities"),
-        plank: Expect::Has("commands.spreadplayers.success.entities"),
-        why: "a set_passengers packet from the ride section lands in this row on one               side or the other; the masked spread feedback agrees",
-    },
-    Known {
-        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow,tag=spread_cow] @Bravo",
-        paper: Expect::HasOrLate("set_passengers"),
-        plank: Expect::HasOrLate("set_passengers"),
-        why: "Plank's late set_passengers pairing packet lands here",
     },
     // The waypoint packets the commands-2 group records: on team and
     // spectator changes the two servers' locator links settle in different

@@ -278,8 +278,7 @@ impl PlayerPort for GamePlayers<'_> {
         if let Some(connection) = found {
             // `setPosRaw` of the rider placement: the waypoint updates reach their
             // receivers now.
-            self.tracking
-                .player_position_changed(connection, self.players);
+            self.tracking.relay_player_now(connection, self.players);
         }
     }
 
@@ -446,6 +445,10 @@ impl PlayerPort for GamePlayers<'_> {
             .unwrap_or_default()
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per PlayerChange, in vanilla order"
+    )]
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         self.drain(world);
         let Some(connection) = self.connection_of(player) else {

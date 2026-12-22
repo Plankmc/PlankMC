@@ -2748,6 +2748,30 @@ impl<'a> TickScript<'a> {
         self.run_ticks_since(label, ticks, &marks).await
     }
 
+    /// Releases `name`'s held use of the item aimed at `pos`, then runs `ticks`
+    /// game ticks in the same record: the release is in the packet queue
+    /// before the stepped ticks run on both servers, so no further use tick
+    /// fires in between (a release sent between steps races the frozen
+    /// server's wall-time player ticks).
+    pub async fn release_run(
+        &mut self,
+        label: &str,
+        name: &str,
+        pos: BlockPos,
+        ticks: u32,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?
+            .send(&plank_protocol::packets::play::PlayerAction {
+                action: plank_protocol::packets::play::PlayerActionKind::ReleaseUseItem,
+                pos,
+                face: 0,
+                sequence: plank_protocol::types::VarInt(0),
+            })
+            .await?;
+        self.run_ticks_since(label, ticks, &marks).await
+    }
+
     /// `name` uses its empty main hand on the top face of `pos` between ticks (opening the
     /// block's menu); the action is recorded as `label`, with [`RenderExtras::menus`] switched
     /// on for the rest of the script so the menu's packets show. Returns the container id of

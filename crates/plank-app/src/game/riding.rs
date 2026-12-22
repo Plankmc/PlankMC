@@ -171,19 +171,50 @@ pub(crate) fn try_use_on_a_stick(
     )
 }
 
+/// `set_passengers` of `vehicle` to its trackers at once (a mount or dismount
+/// just made between ticks, as the tracker pass of the same tick sends it in
+/// vanilla), with the tracker diff marked sent so it does not repeat it.
+pub(crate) fn announce_passengers(state: &mut ServerState, vehicle: i32) {
+    let Some(passengers) = state
+        .block_changes
+        .context
+        .entities
+        .get(vehicle)
+        .map(|e| e.base.passenger_ids.clone())
+    else {
+        return;
+    };
+    let packet = plank_protocol::packets::play::SetPassengers {
+        vehicle: plank_protocol::types::VarInt(vehicle),
+        passengers: passengers
+            .iter()
+            .copied()
+            .map(plank_protocol::types::VarInt)
+            .collect(),
+    };
+    if let Ok(bytes) = plank_protocol::encode_packet(&packet) {
+        let bytes = bytes::Bytes::from(bytes);
+        state
+            .tracking
+            .send_to_entity_viewers(vehicle, &bytes, &mut state.players);
+    }
+    state.tracking.note_passengers_sent(vehicle, &passengers);
+}
+
 /// A forced dismount of the player on `connection` (death, dimension change): the exit
 /// events fire but cannot cancel, and the placement runs.
 pub(crate) fn dismount_now(state: &mut ServerState, connection: ConnectionId) {
     let Some(player) = state.players.get(&connection) else {
         return;
     };
-    if player.vehicle().is_none() {
+    let Some(vehicle) = player.vehicle() else {
         return;
-    }
+    };
     let id = player.entity_id();
     let (mut world, mut players) = state.entity_phase_parts();
     plank_game::entity::mount::force_dismount_player(&mut world, &mut players, id);
     state.refresh_store_records();
+    announce_passengers(state, vehicle);
 }
 
 /// The int words of a UUID, most significant first (vanilla's `UUIDUtil` NBT form).

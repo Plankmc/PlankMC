@@ -251,6 +251,9 @@ pub(in crate::game) struct EntityTracker {
     pub(super) was_riding: bool,
     /// `entity-broadcast-range-percentage` at this tracker's creation.
     pub(super) broadcast_range_percentage: i32,
+    /// The server view distance at this tracker's creation (the send-distance
+    /// cap's server side; see `Player::send_view_distance`).
+    pub(super) server_view_distance: i32,
 }
 
 /// `getOwner` of a projectile for its `add_entity` data: the entity id of the owner with UUID
@@ -342,10 +345,12 @@ impl EntityTracker {
         extras: &EntityExtras,
         level: LevelId,
         broadcast_range_percentage: i32,
+        server_view_distance: i32,
     ) -> Self {
         Self {
             level,
             broadcast_range_percentage,
+            server_view_distance,
             seen_by: BTreeSet::new(),
             base: view.pos,
             last_motion: view.motion,
@@ -482,7 +487,12 @@ impl EntityTracker {
                 continue;
             };
             let visible = viewer.level() == self.level
-                && can_see_entity(viewer, view, self.broadcast_range_percentage);
+                && can_see_entity(
+                    viewer,
+                    view,
+                    self.broadcast_range_percentage,
+                    self.server_view_distance,
+                );
             let seen = self.seen_by.contains(&id);
             if visible && !seen {
                 added.push(id);
@@ -803,8 +813,14 @@ impl EntityTracker {
 /// `min(range, view distance × 16)` and the entity's chunk sent to the viewer (Paper). Every
 /// player sees non-player entities (`Entity.broadcastToPlayer`), except a dead player whose
 /// body was removed (out of the level until it respawns, M10 D31).
-pub(super) fn can_see_entity(viewer: &Player, view: &EntityView, percentage: i32) -> bool {
-    let range = super::scaled_range(view.range, percentage).min(viewer.view().radius * 16);
+pub(super) fn can_see_entity(
+    viewer: &Player,
+    view: &EntityView,
+    percentage: i32,
+    server_view_distance: i32,
+) -> bool {
+    let range = super::scaled_range(view.range, percentage)
+        .min(viewer.send_view_distance(server_view_distance) * 16);
     let range = f64::from(range);
     let dx = viewer.pos().x - view.pos.x;
     let dz = viewer.pos().z - view.pos.z;
@@ -825,8 +841,13 @@ impl Tracking {
         owner_of: &dyn Fn(u128) -> Option<i32>,
         knot_of: &dyn Fn(BlockPos) -> Option<i32>,
     ) {
-        let mut tracker =
-            EntityTracker::new(view, extras, self.level, self.broadcast_range_percentage);
+        let mut tracker = EntityTracker::new(
+            view,
+            extras,
+            self.level,
+            self.broadcast_range_percentage,
+            self.server_view_distance,
+        );
         tracker.update_viewers(view, players, owner_of, knot_of);
         self.entities.insert(view.id, tracker);
     }
@@ -891,6 +912,35 @@ impl Tracking {
             return false;
         };
         tracker.update_viewers(view, players, owner_of, knot_of);
+        tracker.send_changes(view, extras, players)
+    }
+
+    /// 26.4's chunk-source tracker tick for one entity: viewers only
+    /// (`ChunkMap.tick` there updates the players; the changes go out at
+    /// `sendEntityChanges` after the entity tick).
+    pub(in crate::game) fn update_entity_with(
+        &mut self,
+        view: &EntityView,
+        players: &mut FxHashMap<ConnectionId, Player>,
+        owner_of: &dyn Fn(u128) -> Option<i32>,
+        knot_of: &dyn Fn(BlockPos) -> Option<i32>,
+    ) {
+        if let Some(tracker) = self.entities.get_mut(&view.id) {
+            tracker.update_viewers(view, players, owner_of, knot_of);
+        }
+    }
+
+    /// 26.4's `sendEntityChanges` for one entity: its `sendChanges` only.
+    /// Returns whether its update branch ran (false for an untracked entity).
+    pub(in crate::game) fn send_entity_changes_with(
+        &mut self,
+        view: &EntityView,
+        extras: &EntityExtras,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) -> bool {
+        let Some(tracker) = self.entities.get_mut(&view.id) else {
+            return false;
+        };
         tracker.send_changes(view, extras, players)
     }
 
@@ -986,6 +1036,15 @@ impl Tracking {
             for viewer in &tracked.seen_by {
                 send_to(players, *viewer, packet);
             }
+        }
+    }
+
+    /// Marks `passengers` as the last `set_passengers` sent for `vehicle`, so
+    /// the tracker diff does not send it again (a mount announced at once,
+    /// as with the mount itself).
+    pub(in crate::game) fn note_passengers_sent(&mut self, vehicle: i32, passengers: &[i32]) {
+        if let Some(tracker) = self.entities.get_mut(&vehicle) {
+            tracker.last_passengers = passengers.to_vec();
         }
     }
 

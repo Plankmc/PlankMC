@@ -188,7 +188,14 @@ impl ServerState {
         let mut viewers: Vec<ConnectionId> = self
             .players
             .values()
-            .filter(|viewer| crate::game::tracking::can_see(viewer, player, percentage))
+            .filter(|viewer| {
+                crate::game::tracking::can_see(
+                    viewer,
+                    player,
+                    percentage,
+                    i32::from(self.settings.view_distance),
+                )
+            })
             .map(Player::connection_id)
             .collect();
         viewers.sort_unstable();

@@ -23,8 +23,11 @@
 //!   loaded chunks join it and pair at once), the domain entity phase over the store
 //!   (`plank_game::world::level::entities`, items included), then drain 2b (the phase's world
 //!   side effects and the entity outbox, [`ServerState::drain_entity_events`]).
-//! * Step 6b″: the player's touch of items ([`ServerState::touch_items`]); the picked-up items'
-//!   `remove_entities` go out after the next menu step ([`ServerState::sync_items`]).
+//! * Step 6b″: the players' living ticks at the end (vanilla's `doTick`
+//!   place), with the player's touch of items ([`ServerState::touch_items`]) inside
+//!   them; the picked-up items' `remove_entities` go out after the menu step
+//!   ([`ServerState::sync_items`]). On 26.4 the tracker sends are deferred to
+//!   after the block-entity tickers (vanilla's `sendEntityChanges`).
 //! * The entity outbox: spawns pair at once (`add_entity` bundle inside the spawning tick),
 //!   removals unpair, `take_item_entity`, `entity_event`, sounds, level events,
 //!   `add_transient_block` and `teleport_entity` go out at once, motion and position syncs mark
@@ -831,6 +834,8 @@ impl ServerState {
     /// by id; see `store_tracked`). The chunk levels are pushed to the store first. A loaded (TRACKED or
     /// TICKING) record seen for the first time is paired here; a tracked id no longer in the
     /// store, or HIDDEN, is unpaired (a picked-up item waits for [`ServerState::sync_items`]).
+    /// On 26.4 this pass only updates the viewers: the sends are deferred to
+    /// after the block-entity tickers (`sendEntityChanges`, see below).
     ///
     /// First, Paper's `MinecraftServer.currentTick` for the activation range (D7, EA): the
     /// store's server tick is this tick's count, frozen ticks included, with the server's
@@ -840,48 +845,77 @@ impl ServerState {
         reason = "one vanilla tracker pass, in its order, plus the framed maps"
     )]
     pub(super) fn tick_entity_trackers(&mut self) {
-        let activation = &mut self.block_changes.context.entities.activation;
-        activation.set_server_tick(i64::try_from(self.tick_count).unwrap_or(i64::MAX));
-        activation.set_simulation_distance(i32::from(self.settings.simulation_distance));
-        self.push_chunk_levels();
-        // The pass below reads each record's visibility itself.
-        let _ = self
+        // 26.3 sends each entity's changes in this pass (`ChunkMap.tick`
+        // there updates the players and sends per entity in one loop);
+        // in 26.4 `ChunkMap.tick` (ChunkMap.java:1171) only updates them
+        // and the sends go out at `sendEntityChanges` (ChunkMap.java:1201)
+        // after the entity tick (ServerLevel.java:458), which
+        // `send_store_entity_changes` is.
+        let send_now = plank_data::game_data::current() != plank_data::GameVersion::V26_4;
+        self.tick_store_entities(true, send_now);
+    }
+
+    /// The deferred `sendEntityChanges` pass of 26.4 (see
+    /// `tick_entity_trackers`): the store entities' sends, after the
+    /// block-entity tickers.
+    pub(super) fn send_store_entity_changes(&mut self) {
+        self.tick_store_entities(false, true);
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one vanilla tracker pass, in its order, plus the framed maps"
+    )]
+    fn tick_store_entities(&mut self, update: bool, send: bool) {
+        let mut frame_map_ticks: Vec<(ItemStack, BlockPos, i32, i32)> = Vec::new();
+        let ids: Vec<i32> = if update {
+            let activation = &mut self.block_changes.context.entities.activation;
+            activation.set_server_tick(i64::try_from(self.tick_count).unwrap_or(i64::MAX));
+            activation.set_simulation_distance(i32::from(self.settings.simulation_distance));
+            self.push_chunk_levels();
+            // The pass below reads each record's visibility itself.
+            let _ = self
+                .block_changes
+                .context
+                .entities
+                .take_visibility_changes();
+            let store = &self.block_changes.context.entities;
+            let gone: Vec<i32> = self
+                .entities
+                .store_tracked
+                .iter()
+                .copied()
+                .filter(|id| !store.visibility(*id).is_some_and(Visibility::is_loaded))
+                .collect();
+            for id in gone {
+                self.entities.store_tracked.swap_remove(&id);
+                self.tracking.remove_entity(id, &mut self.players);
+            }
+            // Paper's order: the tracked entities in tracker order, then the ones loaded
+            // since (they join the tracker list at the end, in id order).
+            let tracked_ids = &self.entities.store_tracked;
+            tracked_ids
+                .iter()
+                .copied()
+                .chain(
+                    store
+                        .iter()
+                        .map(Entity::id)
+                        .filter(|id| !tracked_ids.contains(id)),
+                )
+                .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
+                .collect()
+        } else {
+            self.entities.store_tracked.iter().copied().collect()
+        };
+        // Framed maps on their 10-tick period, ticked after the loop (they need the whole
+        // server state): the map stack, the frame's block, marker rotation and entity id.
+        // Each vehicle's passenger list, for a rider's pairing bundle (the packet is
+        // built from the vehicle, so it names every passenger, not only the rider).
+        let passenger_lists: rustc_hash::FxHashMap<i32, Vec<i32>> = self
             .block_changes
             .context
             .entities
-            .take_visibility_changes();
-        let store = &self.block_changes.context.entities;
-        let gone: Vec<i32> = self
-            .entities
-            .store_tracked
-            .iter()
-            .copied()
-            .filter(|id| !store.visibility(*id).is_some_and(Visibility::is_loaded))
-            .collect();
-        for id in gone {
-            self.entities.store_tracked.swap_remove(&id);
-            self.tracking.remove_entity(id, &mut self.players);
-        }
-        // Paper's order: the tracked entities in tracker order, then the ones loaded since
-        // (they join the tracker list at the end, in id order).
-        // Framed maps on their 10-tick period, ticked after the loop (they need the whole
-        // server state): the map stack, the frame's block, marker rotation and entity id.
-        let mut frame_map_ticks: Vec<(ItemStack, BlockPos, i32, i32)> = Vec::new();
-        let tracked_ids = &self.entities.store_tracked;
-        let ids: Vec<i32> = tracked_ids
-            .iter()
-            .copied()
-            .chain(
-                store
-                    .iter()
-                    .map(Entity::id)
-                    .filter(|id| !tracked_ids.contains(id)),
-            )
-            .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
-            .collect();
-        // Each vehicle's passenger list, for a rider's pairing bundle (the packet is
-        // built from the vehicle, so it names every passenger, not only the rider).
-        let passenger_lists: rustc_hash::FxHashMap<i32, Vec<i32>> = store
             .iter()
             .filter(|entity| !entity.base.passenger_ids.is_empty())
             .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
@@ -906,45 +940,51 @@ impl ServerState {
             if range > view.range {
                 view.range = range;
             }
-            // The base's dirty values and the effects' (one packet, in index order, like
-            // Paper's `sendDirtyEntityData`).
-            let mut dirty = mob_view::take_effect_data(entity);
-            if let Some(items) = item::take_dirty(entity) {
-                for item in items {
-                    if !dirty.iter().any(|own| own.index == item.index) {
-                        dirty.push(item);
+            // The dirty collections belong to the send: on the 26.4 update-only
+            // pass they stay on the record for the deferred send pass.
+            let mut dirty_attributes = None;
+            if send {
+                // The base's dirty values and the effects' (one packet, in index order, like
+                // Paper's `sendDirtyEntityData`).
+                let mut dirty = mob_view::take_effect_data(entity);
+                if let Some(items) = item::take_dirty(entity) {
+                    for item in items {
+                        if !dirty.iter().any(|own| own.index == item.index) {
+                            dirty.push(item);
+                        }
                     }
                 }
-            }
-            dirty.sort_by_key(|item| item.index);
-            extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
-            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for the
-            // players tracking the frame (`MapItemSavedData.tickCarriedBy` with the frame).
-            if self.tracking.frame_map_due(id)
-                && let EntityKind::Static(stored) = &entity.kind
-                && stored
-                    .kind()
-                    .is_some_and(plank_game::entity::static_entity::StaticKind::is_item_frame)
-            {
-                let stack = stored.frame_item();
-                if stack.has(plank_items::ComponentType::MAP_ID)
-                    && let (Some(pos), Some(facing)) = (stored.block_pos(), stored.facing())
+                dirty.sort_by_key(|item| item.index);
+                extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
+                // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for the
+                // players tracking the frame (`MapItemSavedData.tickCarriedBy` with the frame).
+                if self.tracking.frame_map_due(id)
+                    && let EntityKind::Static(stored) = &entity.kind
+                    && stored
+                        .kind()
+                        .is_some_and(plank_game::entity::static_entity::StaticKind::is_item_frame)
                 {
-                    frame_map_ticks.push((
-                        stack,
-                        pos,
-                        super::map::frame_marker_rotation(facing),
-                        id,
-                    ));
+                    let stack = stored.frame_item();
+                    if stack.has(plank_items::ComponentType::MAP_ID)
+                        && let (Some(pos), Some(facing)) = (stored.block_pos(), stored.facing())
+                    {
+                        frame_map_ticks.push((
+                            stack,
+                            pos,
+                            super::map::frame_marker_rotation(facing),
+                            id,
+                        ));
+                    }
                 }
+                // M11a: a mob's attributes to sync go out with an update that runs.
+                dirty_attributes = mob_view::take_dirty_attributes(entity);
+                extras.dirty_attributes =
+                    dirty_attributes.as_ref().map(|(packet, _)| packet.clone());
+                let base = &mut entity.base;
+                base.needs_sync = false;
+                base.sync_velocity = false;
+                base.sync_position = false;
             }
-            // M11a: a mob's attributes to sync go out with an update that runs.
-            let dirty_attributes = mob_view::take_dirty_attributes(entity);
-            extras.dirty_attributes = dirty_attributes.as_ref().map(|(packet, _)| packet.clone());
-            let base = &mut entity.base;
-            base.needs_sync = false;
-            base.sync_velocity = false;
-            base.sync_position = false;
             // The `add_entity` data of a projectile: its owner's id, any stored entity.
             let owner_of = |uuid: u128| {
                 self.block_changes
@@ -964,13 +1004,25 @@ impl ServerState {
                     &knot_of,
                 );
             }
-            let updated = self.tracking.tick_entity_with(
-                &view,
-                &extras,
-                &mut self.players,
-                &owner_of,
-                &knot_of,
-            );
+            let updated = match (update, send) {
+                (true, true) => self.tracking.tick_entity_with(
+                    &view,
+                    &extras,
+                    &mut self.players,
+                    &owner_of,
+                    &knot_of,
+                ),
+                (true, false) => {
+                    self.tracking
+                        .update_entity_with(&view, &mut self.players, &owner_of, &knot_of);
+                    true
+                }
+                (false, true) => {
+                    self.tracking
+                        .send_entity_changes_with(&view, &extras, &mut self.players)
+                }
+                (false, false) => true,
+            };
             if !updated
                 && let Some((_, names)) = dirty_attributes
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)

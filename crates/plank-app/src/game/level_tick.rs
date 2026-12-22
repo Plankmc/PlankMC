@@ -312,6 +312,45 @@ impl ServerState {
         self.block_changes.context.events.prepend(earlier);
     }
 
+    /// The player living tick's drain of what its own tick pushed since `mark`.
+    ///
+    /// One event at a time, spawning each item where it was pushed: in the
+    /// official server a just-dropped item pairs at once (`addFreshEntity`
+    /// into `ChunkMap.addEntity`, whose `updatePlayers` pairing sends are
+    /// immediate on both versions), so a completion's item and its data go
+    /// out before the level event the same completion fires after the drop.
+    pub(super) fn drain_living_outbox(&mut self, mark: usize) {
+        if self.outbox_len() <= mark {
+            return;
+        }
+        let earlier = self.block_changes.context.events.split_off_front(mark);
+        let segment: Vec<plank_game::world::events::WorldEvent> =
+            self.block_changes.context.events.drain().collect();
+        self.prepare_world_outbox();
+        for event in segment {
+            match event {
+                item @ (plank_game::world::events::WorldEvent::SpawnItem { .. }
+                | plank_game::world::events::WorldEvent::DropResources { .. }
+                | plank_game::world::events::WorldEvent::AwardExperience { .. }) => {
+                    self.spawn_from_events(vec![item]);
+                }
+                packet => {
+                    self.block_changes.context.events.push(packet);
+                    // One event at a time, so no late sounds to defer.
+                    let items = broadcast::dispatch_events(
+                        &mut self.block_changes,
+                        &mut self.players,
+                        self.world.level,
+                        false,
+                        i32::from(self.settings.view_distance) * 16,
+                    );
+                    self.spawn_from_events(items);
+                }
+            }
+        }
+        self.block_changes.context.events.prepend(earlier);
+    }
+
     /// Test bookkeeping: `phase` ran; the side effects a test queued for it are pushed now, as
     /// if the phase's rules had pushed them.
     #[cfg(test)]

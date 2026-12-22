@@ -648,9 +648,10 @@ fn the_viewers_view_distance_limits_the_range() {
     assert_eq!(game.state.tracking.viewers(2), vec![1]);
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
 
-    // Bravo walks away; past 48 blocks Alpha gets `remove_entities`.
+    // Bravo walks away; past 48 blocks (send distance 3 = client 2 + 1,
+    // capped by the server's 10) Alpha gets `remove_entities`.
     let mark = packets(&alpha).len();
-    for x in [34.5, 38.5, 42.5, 46.5, 50.5, 54.5, 58.5] {
+    for x in [40.5, 48.5, 56.5, 60.5] {
         game.walk(2, Vec3::new(x, -60.0, 8.5), true);
         game.tick();
     }
@@ -688,6 +689,74 @@ fn paper_send_distance_adds_one_to_the_client_request() {
     );
     game.join(3, "Carol", None, 2);
     assert_eq!(game.player(3).view().radius, 3);
+}
+
+/// The visibility cap is the send view distance (Moonrise:
+/// `min(load - 1, client + 1)` with the load from the server settings,
+/// here `min(server view distance clamped to [3, 32], client + 1)` --
+/// Paper's per-world view distance is itself clamped to at least 3, so a
+/// server configured with 2 runs its visibility at 3), not the client's
+/// asked distance clamped to [2, 32] and not the server-clamped chunk
+/// radius: a diagonal entity in a sent chunk past the cap is invisible,
+/// one inside it is seen.
+#[test]
+fn send_distance_caps_diagonal_viewers_like_the_reference() {
+    use super::can_see;
+    // Server 2, client 10: the server distance clamps to 3, so send 3
+    // (48 blocks). Bravo diagonal in the sent chunk (1, 1) at 41 blocks
+    // is seen; past 48 blocks in a sent chunk he is not.
+    let mut g = game(2);
+    g.join(1, "Alpha", Some(stored_at([2.5, -60.0, 0.5], true)), 10);
+    g.join(2, "Bravo", Some(stored_at([30.5, -60.0, 30.5], true)), 10);
+    g.ticks(10);
+    assert!(
+        g.state.players[&1].is_chunk_sent(ChunkPos::new(1, 1)),
+        "chunk (1, 1) is sent to Alpha"
+    );
+    assert_eq!(g.player(1).send_view_distance(2), 3);
+    assert!(
+        can_see(g.player(1), g.player(2), 100, 2),
+        "server 2 / client 10: send 3 caps at 48 blocks"
+    );
+    // Past the cap, in the sent chunk (2, 1) at 50 blocks: not seen.
+    let mut g = game(2);
+    g.join(1, "Alpha", Some(stored_at([2.5, -60.0, 0.5], true)), 10);
+    g.join(2, "Bravo", Some(stored_at([42.5, -60.0, 30.5], true)), 10);
+    g.ticks(10);
+    assert!(
+        g.state.players[&1].is_chunk_sent(ChunkPos::new(2, 1)),
+        "chunk (2, 1) is sent to Alpha"
+    );
+    assert_eq!(g.player(1).send_view_distance(2), 3);
+    assert!(
+        !can_see(g.player(1), g.player(2), 100, 2),
+        "server 2 / client 10: past 48 blocks is not seen"
+    );
+    // Server 10, client 2: send 3 (48 blocks). The same diagonal is seen.
+    let mut g = game(10);
+    g.join(1, "Alpha", Some(stored_at([0.5, -60.0, 0.5], true)), 2);
+    g.join(2, "Bravo", Some(stored_at([30.5, -60.0, 30.5], true)), 10);
+    g.ticks(10);
+    assert_eq!(g.player(1).send_view_distance(10), 3);
+    assert!(
+        can_see(g.player(1), g.player(2), 100, 10),
+        "server 10 / client 2: send 3 caps at 48 blocks"
+    );
+    // Server 10, client 32: send 10 (160 blocks). A diagonal entity in a
+    // sent chunk at 168 blocks is not seen.
+    let mut g = game(10);
+    g.join(1, "Alpha", Some(stored_at([0.5, -60.0, 0.5], true)), 32);
+    g.join(2, "Bravo", Some(stored_at([119.5, -60.0, 119.5], true)), 10);
+    g.ticks(120);
+    assert!(
+        g.state.players[&1].is_chunk_sent(ChunkPos::new(7, 7)),
+        "chunk (7, 7) is sent to Alpha"
+    );
+    assert_eq!(g.player(1).send_view_distance(10), 10);
+    assert!(
+        !can_see(g.player(1), g.player(2), 100, 10),
+        "server 10 / client 32: send 10 caps at 160 blocks"
+    );
 }
 
 #[test]
@@ -2415,6 +2484,7 @@ fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
         &world.chunks,
         &[],
         &rustc_hash::FxHashMap::default(),
+        false,
     );
     let sent = packets(&alpha).into_iter().skip(mark).collect();
     (game, alpha, entity, sent)

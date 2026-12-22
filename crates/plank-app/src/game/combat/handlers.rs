@@ -1366,6 +1366,7 @@ impl ServerState {
             &mut self.players,
             connection,
             self.settings.broadcast_range_percentage(),
+            i32::from(self.settings.view_distance),
         );
     }
 

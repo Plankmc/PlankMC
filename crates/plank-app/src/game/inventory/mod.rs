@@ -484,30 +484,36 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
     }
 }
 
+/// One player's container menu broadcast now: `containerMenu.broadcastChanges`
+/// (the menu tick's slot diffs and the inventory listener, in that order).
+pub(crate) fn broadcast_menu_now(state: &mut ServerState, connection: ConnectionId) {
+    let mut out = MenuOutput::default();
+    // A container menu lends its storage (M7 W4-M).
+    super::containers::with_menus(state, connection, |menus, items, external, _| {
+        menus.tick(items, external, &mut out);
+    });
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
+    super::recipes::inventory_changed(
+        player,
+        state
+            .world
+            .level_state
+            .rules()
+            .get_bool("show_advancement_messages"),
+    );
+    deliver_to(player, &mut state.block_changes.context.events, out);
+}
+
 /// D7 step 6b for items: each player's container menu broadcast (with Paper's window-0
 /// resync while another menu is open), then equipment changes to the trackers.
 pub(crate) fn tick(state: &mut ServerState) {
     let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
     connections.sort_unstable();
     for connection in &connections {
-        let mut out = MenuOutput::default();
-        // A container menu lends its storage (M7 W4-M).
-        super::containers::with_menus(state, *connection, |menus, items, external, _| {
-            menus.tick(items, external, &mut out);
-        });
-        let Some(player) = state.players.get_mut(connection) else {
-            continue;
-        };
-        // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
-        super::recipes::inventory_changed(
-            player,
-            state
-                .world
-                .level_state
-                .rules()
-                .get_bool("show_advancement_messages"),
-        );
-        deliver_to(player, &mut state.block_changes.context.events, out);
+        broadcast_menu_now(state, *connection);
     }
     // A player who picked an item up this tick is checked at the next tick, like vanilla
     // (its check runs before the pickup), so others see the item's removal first.

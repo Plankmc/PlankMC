@@ -1181,6 +1181,7 @@ fn entity_phase_marks_wait_for_the_travel() {
         &rig.state.world.chunks,
         &[],
         &rustc_hash::FxHashMap::default(),
+        false,
     );
     assert_eq!(motions(&rig).len(), before, "nothing at the tracker pass");
     assert_eq!(
@@ -1214,6 +1215,7 @@ fn entity_phase_marks_wait_for_the_travel() {
         &rig.state.world.chunks,
         &[],
         &rustc_hash::FxHashMap::default(),
+        false,
     );
     assert_eq!(motions(&rig).len(), before + 1);
 }
