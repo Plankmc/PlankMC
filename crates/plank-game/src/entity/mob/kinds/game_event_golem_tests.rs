@@ -117,7 +117,10 @@ fn a_sheared_snow_golem_posts_shear_with_the_player() {
 
 #[test]
 fn evoker_fangs_post_entity_place_where_each_one_stands() {
-    let mut h = listening("minecraft:evoker");
+    let mut h = Harness::new("minecraft:evoker", AT);
+    floor(&mut h.world);
+    // The line of fangs runs past an event's reach: the listener sits half way along it.
+    h.world.listen(BlockPos::new(10, 64, 0), 16);
     let pig = h.world.add_mob("minecraft:pig", Vec3::new(8.5, 64.0, 0.5));
     let caster = Some(EntityRef::Stored(h.id));
     h.run(|cx| {
