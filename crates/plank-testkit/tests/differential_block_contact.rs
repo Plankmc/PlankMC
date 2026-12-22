@@ -213,7 +213,7 @@ async fn turtle_egg_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.s.run_ticks("cow lands", 20).await?;
         let broken = !holds(lab, "block 4 -60 4 minecraft:turtle_egg").await?;
         lab.cmd("kill @e[type=!minecraft:player]").await?;
-        lab.steps("clear", 22).await?;
+        lab.s.run_ticks("clear", 22).await?;
         if broken {
             break;
         }
@@ -326,7 +326,7 @@ async fn ravager_body(lab: &mut Lab<'_>) -> Result<()> {
         )
         .await?;
         lab.cmd("kill @e[type=!minecraft:player]").await?;
-        lab.steps("clear", 22).await?;
+        lab.s.run_ticks("clear", 22).await?;
         // The kill's own drops.
         lab.cmd("kill @e[type=minecraft:item]").await?;
     }
@@ -373,7 +373,7 @@ async fn eyeblossom_body(lab: &mut Lab<'_>) -> Result<()> {
         )
         .await?;
         lab.cmd("kill @e[type=!minecraft:player]").await?;
-        lab.steps("clear", 22).await?;
+        lab.s.run_ticks("clear", 22).await?;
     }
     Ok(())
 }
