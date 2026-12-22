@@ -38,8 +38,8 @@
 //! [`EntityEvent::BossBar`]. The bar is never saved; `Invul` is.
 //!
 //! Known differences: the head models' rotations (client render state), the blue skull's
-//! explosion resistance cap, the wither rose of a wither kill (a `LivingEntity` rule of another
-//! owner), the extended lifetime of the nether star item.
+//! explosion resistance cap, the extended lifetime of the nether star item. The wither rose of
+//! a wither kill is [`super::super::death::create_wither_rose`].
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
