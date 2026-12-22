@@ -2935,6 +2935,215 @@ mod tests {
         assert!(trace.chunks >= 49);
     }
 
+    /// What a client of `version` in `state` reads when a server sends `packets` as they go
+    /// on that version's wire.
+    async fn read_as(
+        version: plank_data::GameVersion,
+        state: State,
+        packets: Vec<Vec<u8>>,
+    ) -> Result<Vec<(i32, Vec<u8>)>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mut client = TestClient::connect(listener.local_addr()?).await?;
+        client.version = version;
+        client.adapter = VersionAdapter::new(version);
+        client.state = state;
+        let (mut server, _) = listener.accept().await?;
+        let mut frames = Vec::new();
+        let encoder = FrameEncoder::new();
+        for packet in &packets {
+            encoder.encode(packet, &mut frames)?;
+        }
+        server.write_all(&frames).await?;
+        let mut read = Vec::new();
+        for _ in &packets {
+            read.push(client.read().await?);
+        }
+        Ok(read)
+    }
+
+    const VERSIONS: [plank_data::GameVersion; 2] = plank_data::game_version::ALL;
+
+    #[test]
+    fn every_clientbound_packet_keeps_its_name_in_the_trace() {
+        let canonical = version_ids::table("26.3", "play", "clientbound").unwrap();
+        assert!(canonical.id_of("minecraft:explode").is_some());
+        for version in VERSIONS {
+            for state in [State::Login, State::Configuration, State::Play] {
+                let state_name = plank_protocol::version::state_name(state);
+                let wire = version_ids::table(version.name(), state_name, "clientbound").unwrap();
+                let old = version_ids::table("26.3", state_name, "clientbound").unwrap();
+                let packets = wire
+                    .packets
+                    .iter()
+                    .map(|(_, id)| {
+                        let mut packet = Vec::new();
+                        VarInt(*id).encode(&mut packet).unwrap();
+                        packet
+                    })
+                    .collect();
+                let read = runtime()
+                    .block_on(read_as(version, state, packets))
+                    .unwrap();
+                for ((name, _), (id, body)) in wire.packets.iter().zip(read) {
+                    let captured = Captured { state, id, body };
+                    assert_eq!(captured.name(), *name, "{version} {state_name}");
+                    // The number the trace readers match on: 26.3's, for every packet 26.3 has.
+                    if let Some(old) = old.id_of(name) {
+                        assert_eq!(id, old, "{version} {state_name} {name}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The canonical entity packets as a `version` session reads them.
+    fn entity_packets(version: plank_data::GameVersion) -> Vec<Captured> {
+        use plank_protocol::packets::play::entity::{EquipmentEntry, SetEquipment};
+        use plank_protocol::packets::play::{
+            AddEntityMotion, Explode, RemoveEntities, SetEntityMotion, SetPassengers,
+        };
+        use plank_protocol::types::{EncodedStack, LpVec3};
+        use plank_types::Vec3;
+
+        plank_app::install_protocol_hooks();
+        crate::stacks::install();
+        let explode = Explode {
+            center: Vec3::new(1.0, -60.0, 2.0),
+            radius: 4.0,
+            block_count: 7,
+            player_knockback: None,
+            explosion_particle: Some(plank_protocol::packets::play::ParticleOptions::EXPLOSION),
+            explosion_sound: Some(plank_protocol::packets::play::SoundEventRef::Registry(1)),
+            block_particles: Explode::default_block_particles().to_vec(),
+            play_sound: true,
+        };
+        let mut packets = vec![
+            encode_packet(&SetPassengers {
+                vehicle: VarInt(7),
+                passengers: vec![VarInt(8)],
+            })
+            .unwrap(),
+            encode_packet(&SetEntityMotion {
+                entity_id: VarInt(7),
+                velocity: LpVec3(Vec3::new(1.0, 0.0, 0.0)),
+            })
+            .unwrap(),
+            encode_packet(&SetEquipment {
+                entity_id: VarInt(7),
+                entries: vec![EquipmentEntry {
+                    slot: 0,
+                    stack: EncodedStack::EMPTY,
+                }],
+            })
+            .unwrap(),
+            encode_packet(&RemoveEntities {
+                entity_ids: vec![VarInt(7), VarInt(8)],
+            })
+            .unwrap(),
+            encode_packet(&explode).unwrap(),
+        ];
+        if version == plank_data::GameVersion::V26_4 {
+            packets.push(
+                encode_packet(&AddEntityMotion {
+                    entity_id: VarInt(7),
+                    impulse: LpVec3(Vec3::new(0.0, 1.0, 0.0)),
+                })
+                .unwrap(),
+            );
+        }
+        let adapter = VersionAdapter::new(version);
+        let wire = packets
+            .iter()
+            .map(|packet| adapter.clientbound(State::Play, packet).unwrap())
+            .collect();
+        runtime()
+            .block_on(async {
+                let mut trace = JoinTrace {
+                    version,
+                    ..JoinTrace::default()
+                };
+                let read = read_as(version, State::Play, wire).await?;
+                let listener = TcpListener::bind("127.0.0.1:0").await?;
+                let mut client = TestClient::connect(listener.local_addr()?).await?;
+                client.version = version;
+                client.state = State::Play;
+                let mut responder = Responder::default();
+                for (id, body) in read {
+                    responder.answer(&mut client, &mut trace, id, body).await?;
+                }
+                anyhow::Ok(trace.packets)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn combat_trace_renders_entity_packets_of_both_versions() {
+        use crate::combat_cases::{Names, render_packet_with};
+        use plank_protocol::ids_26_3::play::clientbound as cb;
+
+        for version in VERSIONS {
+            let lines: Vec<String> = entity_packets(version)
+                .iter()
+                .filter_map(|p| {
+                    render_packet_with(p, &Names::default(), &[cb::SET_PASSENGERS, cb::EXPLODE])
+                })
+                .collect();
+            let mut expected = vec![
+                "minecraft:set_passengers (3 bytes)",
+                "motion #7 (",
+                "equipment #7",
+                "remove",
+                "explode at (1, -60, 2) r 4 blocks 7 knockback - sound ",
+            ];
+            if version == plank_data::GameVersion::V26_4 {
+                expected.push("add_entity_motion #7 (");
+            }
+            assert_lines(&lines, &expected, version);
+        }
+    }
+
+    #[test]
+    fn tick_trace_renders_entity_packets_of_both_versions() {
+        use crate::tick_cases::{
+            EntityLabels, EntityRender, RenderExtras, RenderOptions, render_full,
+        };
+
+        for version in VERSIONS {
+            let lines = render_full(
+                &entity_packets(version),
+                RenderOptions::default(),
+                RenderExtras::default(),
+                EntityRender {
+                    entities: true,
+                    motion: true,
+                    projectiles: true,
+                    ..EntityRender::default()
+                },
+                &mut EntityLabels::default(),
+            );
+            // `set_passengers` is not a tick trace line; the suites that compare it read it.
+            let mut expected = vec![
+                "motion ",
+                "equipment ",
+                "remove [",
+                "explode at (1, -60, 2) r 4 blocks 7 knockback - ",
+            ];
+            if version == plank_data::GameVersion::V26_4 {
+                expected.push("add_entity_motion ");
+            }
+            assert_lines(&lines, &expected, version);
+        }
+    }
+
+    /// Each line starts as expected and none is a body the reader could not decode.
+    fn assert_lines(lines: &[String], expected: &[&str], version: plank_data::GameVersion) {
+        assert_eq!(lines.len(), expected.len(), "{version}: {lines:#?}");
+        for (line, start) in lines.iter().zip(expected) {
+            assert!(line.starts_with(start), "{version}: {line} / {lines:#?}");
+            assert!(!line.contains("undecodable"), "{version}: {line}");
+        }
+    }
+
     /// The server half of the loopback mock tests: the same framing and CFB8 primitives, but
     /// with its own (deliberately simple) read/write loop instead of [`TestClient`].
     struct MockConn {
