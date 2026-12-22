@@ -1108,6 +1108,13 @@ impl Tracking {
             .is_some_and(|t| t.data.values.flags & FLAG_SPRINTING != 0)
     }
 
+    /// `Entity.isShiftKeyDown`: the shift key of the last input packet, whatever the pose.
+    pub(in crate::game) fn is_holding_shift(&self, connection: ConnectionId) -> bool {
+        self.tracked
+            .get(&connection)
+            .is_some_and(|t| t.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0)
+    }
+
     /// Whether a player is crouching (its pose), for the eye height of a drop.
     pub(in crate::game) fn is_crouching(&self, connection: ConnectionId) -> bool {
         self.tracked

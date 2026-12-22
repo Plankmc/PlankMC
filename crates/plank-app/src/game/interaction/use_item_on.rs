@@ -240,7 +240,6 @@ impl ServerState {
     ) -> Option<Placer> {
         let player = self.players.get(&connection)?;
         let feet = player.pos();
-        let crouching = self.tracking.is_crouching(connection);
         // `getEyePosition`: every pose's eye height (crouching, swimming, sleeping),
         // scaled by the scale attribute.
         let eye_height = player.eye_height();
@@ -253,8 +252,8 @@ impl ServerState {
             pitch,
             eyes: Vec3::new(feet.x, feet.y + eye_height, feet.z),
             feet,
-            // `isShiftKeyDown`, read from the crouching pose (a flying player does not crouch).
-            secondary_use: crouching,
+            // `isSecondaryUseActive`: the shift key, whatever the pose.
+            secondary_use: self.tracking.is_holding_shift(connection),
             op_level: self.op_level(uuid),
         })
     }
