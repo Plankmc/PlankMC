@@ -2605,3 +2605,324 @@ fn spawn_eggs_on_blocks_and_in_water_keep_the_stack_name() {
     );
     assert_eq!(cod_names(&in_water.state), named);
 }
+
+/// Uses the held item without a clicked block, looking south and `pitch` degrees down.
+fn use_item_looking_down(state: &mut ServerState, pitch: f32) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::UseItem(play::UseItem {
+                hand: InteractionHand::MainHand,
+                sequence: VarInt(1),
+                yaw: 0.0,
+                pitch,
+            }),
+        },
+        Instant::now(),
+    );
+}
+
+fn console(state: &mut ServerState, line: &str) {
+    state.handle(
+        Inbound::Console {
+            line: line.to_owned(),
+        },
+        Instant::now(),
+    );
+}
+
+/// `BlockEntityType.onlyOpCanSetNbt` holds signs: a creative player without op places the
+/// item without its `block_entity_data`, so a click on the sign runs nothing.
+#[test]
+fn a_sign_item_placed_without_op_brings_no_click_commands() {
+    use plank_items::ops::NbtOps;
+    use plank_items::{ComponentType, ComponentValue};
+    use plank_nbt::{Compound, Tag};
+
+    for (item, kind) in [
+        ("minecraft:oak_sign", "minecraft:sign"),
+        ("minecraft:oak_hanging_sign", "minecraft:hanging_sign"),
+    ] {
+        let mut setup = setup("stone");
+        let line = |text: &str| Compound::new().with("text", text);
+        let mut first = line("x");
+        first.insert(
+            "click_event",
+            Tag::Compound(
+                Compound::new()
+                    .with("action", "run_command")
+                    .with("command", "setblock ~ ~1 ~ gold_block"),
+            ),
+        );
+        let messages = [first, line(""), line(""), line("")]
+            .into_iter()
+            .map(Tag::Compound)
+            .collect();
+        let data = Compound::new()
+            .with("id", kind)
+            .with("allow_op_features", Tag::Byte(1))
+            .with(
+                "front_text",
+                Tag::Compound(Compound::new().with("messages", Tag::List(messages))),
+            );
+        let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), 1);
+        stack.set(
+            ComponentType::BLOCK_ENTITY_DATA,
+            ComponentValue::decode(
+                ComponentType::BLOCK_ENTITY_DATA,
+                &NbtOps,
+                &Tag::Compound(data),
+            )
+            .unwrap(),
+        );
+        let target = setup.target;
+        // A hanging sign hangs from the side of the block; a standing sign stands on it.
+        let (sign, face) = if kind == "minecraft:sign" {
+            (up(target), 1)
+        } else {
+            (east(target), 5)
+        };
+        assert!(
+            setup
+                .state
+                .players
+                .get_mut(&1)
+                .unwrap()
+                .inventory_mut()
+                .items
+                .set_main_hand(stack)
+        );
+        use_on(&mut setup.state, target, face, [0.5, 1.0, 0.5], 1);
+        {
+            let world = setup.state.level_blocks();
+            let entity = world.block_entity(sign).expect("a sign");
+            assert!(!plank_game::blocks::sign::allows_op_features(&entity.nbt));
+        }
+        empty_the_hand(&mut setup.state);
+        use_on(&mut setup.state, sign, 2, [0.5, 0.5, 0.5], 2);
+        assert_eq!(
+            state_name(&mut setup.state, up(sign)),
+            "minecraft:air",
+            "{kind}"
+        );
+    }
+}
+
+/// The chat types of the player and disguised chats recorded.
+fn chat_types(recorder: &Recorder) -> Vec<i32> {
+    sent::<play::PlayerChat>(recorder)
+        .into_iter()
+        .map(|chat| chat.chat_type.chat_type)
+        .chain(
+            sent::<play::DisguisedChat>(recorder)
+                .into_iter()
+                .map(|chat| chat.chat_type.chat_type),
+        )
+        .collect()
+}
+
+/// `CommandSourceStack.sendChatMessage` and `sendSystemMessage` reach the source's player
+/// whatever receives the source's feedback: a sign's `/msg` shows the clicker the outgoing
+/// line and its `/version` shows the version.
+#[test]
+fn a_sign_command_still_talks_to_the_player_who_clicked() {
+    let mut setup = setup("stone");
+    let other = join(&mut setup.state, &setup.storage, &setup.channel, 2, "Bob");
+    command_sign(
+        &mut setup,
+        [
+            Some(("run_command", "command", "msg Bob hello")),
+            Some(("run_command", "command", "version")),
+            None,
+            None,
+        ],
+        true,
+    );
+    clear(&other);
+    let target = setup.target;
+    place_on_top(&mut setup.state, target, 1);
+    let kind = crate::game::chat::chat_type_id;
+    assert_eq!(chat_types(&other), [kind("minecraft:msg_command_incoming")]);
+    assert_eq!(
+        chat_types(&setup.recorder),
+        [kind("minecraft:msg_command_outgoing")]
+    );
+    assert!(
+        chat_keys(&setup.recorder)
+            .iter()
+            .any(|(key, _)| key == "commands.version.header")
+    );
+}
+
+/// An inline dialog the dialog codec refuses is no click action: the client could not read
+/// it.
+#[test]
+fn a_sign_sends_only_a_dialog_the_client_can_read() {
+    use plank_nbt::{Compound, Tag};
+
+    let notice = || Compound::new().with("type", "minecraft:notice");
+    let cases = [
+        (Tag::Compound(Compound::new().with("type", "nope")), 0),
+        (Tag::Compound(notice()), 0),
+        (Tag::Int(7), 0),
+        (Tag::Compound(notice().with("title", "T")), 1),
+    ];
+    for (dialog, shown) in cases {
+        let mut setup = setup("stone");
+        command_sign(
+            &mut setup,
+            [Some(("show_dialog", "dialog", "x")), None, None, None],
+            true,
+        );
+        let target = setup.target;
+        {
+            let mut world = setup.state.level_blocks();
+            let entity = world.block_entity_mut(target).expect("the sign's entity");
+            let click = Compound::new()
+                .with("action", "show_dialog")
+                .with("dialog", dialog.clone());
+            let line = Compound::new()
+                .with("text", "x")
+                .with("click_event", Tag::Compound(click));
+            let blank = || Tag::Compound(Compound::new().with("text", ""));
+            let messages = vec![Tag::Compound(line), blank(), blank(), blank()];
+            let mut front = plank_game::blocks::sign::text(&entity.nbt, true);
+            front.insert("messages", Tag::List(messages));
+            entity.nbt.insert("front_text", Tag::Compound(front));
+        }
+        place_on_top(&mut setup.state, target, 1);
+        assert_eq!(
+            sent::<play::ShowDialog>(&setup.recorder).len(),
+            shown,
+            "{dialog:?}"
+        );
+    }
+}
+
+/// The keys of the held egg's `entity_data`.
+fn egg_data_keys(state: &ServerState) -> Vec<String> {
+    use plank_items::{ComponentType, ComponentValue};
+
+    let stack = state.players[&1].main_hand_stack();
+    let Some(ComponentValue::EntityData(data)) = stack.get(ComponentType::ENTITY_DATA) else {
+        panic!("an egg with entity data: {stack:?}");
+    };
+    let mut keys: Vec<String> = data.tag.iter().map(|(key, _)| key.to_owned()).collect();
+    keys.sort();
+    keys
+}
+
+/// Paper filters `Pos`, `Motion` and `sleeping_pos` out of the egg's own component when its
+/// user lacks `minecraft.nbt.place`: the eggs left in the stack lose them too.
+#[test]
+fn an_egg_used_without_op_loses_its_protected_entity_data() {
+    use std::sync::Arc;
+
+    use plank_items::components::nbt::TypedData;
+    use plank_items::registry::{EntityTypes, Ref};
+    use plank_items::{ComponentType, ComponentValue};
+    use plank_nbt::{Compound, Tag};
+
+    for (op, in_water) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut setup = setup("stone");
+        let zero = || Tag::List(vec![Tag::Double(0.0); 3]);
+        let data = TypedData::<EntityTypes>::new(
+            Ref::from_name("minecraft:cod").unwrap(),
+            Compound::new()
+                .with("Motion", zero())
+                .with("NoAI", true)
+                .with("Pos", zero())
+                .with("sleeping_pos", Tag::IntArray(vec![0, 0, 0])),
+        );
+        let mut egg = ItemStack::of(ItemId::from_name("minecraft:cod_spawn_egg").unwrap(), 2);
+        egg.set(
+            ComponentType::ENTITY_DATA,
+            ComponentValue::EntityData(Arc::new(data)),
+        );
+        assert!(
+            setup
+                .state
+                .players
+                .get_mut(&1)
+                .unwrap()
+                .inventory_mut()
+                .items
+                .set_main_hand(egg)
+        );
+        if op {
+            console(&mut setup.state, "op Placer");
+        }
+        let target = setup.target;
+        if in_water {
+            let feet = setup.state.players[&1].pos();
+            #[allow(clippy::cast_possible_truncation)]
+            let below = BlockPos::new(
+                feet.x.floor() as i32,
+                feet.y.floor() as i32 - 1,
+                feet.z.floor() as i32,
+            );
+            set(&mut setup.state, below, block_state("minecraft:water"));
+            use_item_looking_down(&mut setup.state, 90.0);
+        } else {
+            place_on_top(&mut setup.state, target, 1);
+        }
+        let kept: &[&str] = if op {
+            &["Motion", "NoAI", "Pos", "sleeping_pos"]
+        } else {
+            &["NoAI"]
+        };
+        assert_eq!(
+            egg_data_keys(&setup.state),
+            kept,
+            "op {op}, water {in_water}"
+        );
+    }
+}
+
+/// `BoatItem.use` through the packet: a boat and a chest boat are placed on the water and on
+/// the ground the player looks at.
+#[test]
+fn boats_are_placed_by_use_on_water_and_ground() {
+    in_both_versions(|| {
+        for item in ["oak_boat", "oak_chest_boat"] {
+            for water in [false, true] {
+                let mut setup = setup(item);
+                set_survival(&mut setup.state);
+                let target = setup.target;
+                set(&mut setup.state, target, block_state("minecraft:air"));
+                let feet = setup.state.players[&1].pos();
+                let below = BlockPos::new(target.x, target.y - 1, target.z);
+                if water {
+                    let bed = BlockPos::new(target.x, target.y - 2, target.z);
+                    set(&mut setup.state, bed, block_state("minecraft:stone"));
+                    set(&mut setup.state, below, block_state("minecraft:water"));
+                } else {
+                    set(&mut setup.state, below, block_state("minecraft:stone"));
+                }
+                use_item_looking_down(&mut setup.state, 40.0);
+                let kind =
+                    plank_data::entities::entity_type_id(&format!("minecraft:{item}")).unwrap();
+                let boats: Vec<Vec3> = setup
+                    .state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .filter(|entity| entity.base.type_id == i32::from(kind))
+                    .map(|entity| entity.base.pos)
+                    .collect();
+                let [boat] = boats.as_slice() else {
+                    panic!("{item}, water {water}: {boats:?}");
+                };
+                assert!(boat.z > feet.z + 1.5, "{boat:?}");
+                if water {
+                    assert!(boat.y < feet.y && boat.y > feet.y - 0.5, "{boat:?}");
+                } else {
+                    assert!((boat.y - feet.y).abs() < 1e-6, "{boat:?}");
+                }
+                assert_eq!(state_name(&mut setup.state, target), "minecraft:air");
+                assert_eq!(setup.state.players[&1].main_hand_stack().count(), 1);
+            }
+        }
+    });
+}

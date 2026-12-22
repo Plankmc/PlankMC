@@ -76,7 +76,7 @@ use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
-use super::super::commands::arguments::registry_entries;
+use super::super::commands::arguments::{is_readable_dialog, registry_entries};
 use super::super::commands::{PermissionSet, Sender};
 use super::super::containers::{self, Containers};
 use super::super::entities::spawn_egg_type;
@@ -587,7 +587,8 @@ impl ServerState {
         self.dispatch_command(source, command, None);
     }
 
-    /// A sign's `show_dialog` line; a dialog the running version does not have shows nothing.
+    /// A sign's `show_dialog` line; a dialog the running version does not have, or an
+    /// inline one the dialog codec refuses, shows nothing.
     fn show_sign_dialog(&mut self, connection: ConnectionId, dialog: &DialogRef) {
         let holder = match dialog {
             DialogRef::Reference(id) => {
@@ -599,7 +600,13 @@ impl ServerState {
                 };
                 DialogHolder::Reference(index)
             }
-            DialogRef::Inline(value) => DialogHolder::Direct(nbt_value_to_tag(value)),
+            DialogRef::Inline(value) => {
+                let tag = nbt_value_to_tag(value);
+                if !is_readable_dialog(&tag) {
+                    return;
+                }
+                DialogHolder::Direct(tag)
+            }
         };
         if let Some(player) = self.players.get_mut(&connection) {
             player.send(&ShowDialog { dialog: holder });
@@ -949,6 +956,7 @@ impl ServerState {
         {
             return InteractionResult::Fail;
         }
+        self.strip_egg_data(connection, hand, type_id);
         self.consume_hand_item(connection, hand);
         let center = block_center(spawn_pos);
         self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);

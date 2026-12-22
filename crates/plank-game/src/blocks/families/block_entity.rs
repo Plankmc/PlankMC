@@ -218,7 +218,9 @@ pub fn fill_defaults(entity: &mut BlockEntity) {
 
 /// Block entity types whose `block_entity_data` only creative ops may place
 /// (`BlockEntityType.onlyOpCanSetNbt`).
-const OP_ONLY: [&str; 8] = [
+const OP_ONLY: [&str; 10] = [
+    "minecraft:sign",
+    "minecraft:hanging_sign",
     "minecraft:mob_spawner",
     "minecraft:command_block",
     "minecraft:lectern",
