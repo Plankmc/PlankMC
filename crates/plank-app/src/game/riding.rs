@@ -369,10 +369,13 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
             Compound::new()
         }
     };
+    // `PlayerList.remove`: a lone rider stops riding before its stack leaves.
+    let leaver = player.entity_id();
+    plank_game::entity::mount::leave_at_logout(&mut state.level_blocks(), leaver, ridden, !shared);
+    state.drain_entity_events();
     if shared {
         player.set_root_vehicle(None);
         player.set_vehicle(None);
-        let leaver = player.entity_id();
         if let Some(direct) = state.block_changes.context.entities.get_mut(ridden) {
             direct.base.passenger_ids.retain(|id| *id != leaver);
         }
@@ -469,6 +472,6 @@ pub(crate) fn restore_root_vehicle(state: &mut ServerState, connection: Connecti
         return;
     };
     let (mut world, mut players) = state.entity_phase_parts();
-    plank_game::entity::mount::mount_player(&mut world, &mut players, player_id, target);
+    plank_game::entity::mount::mount_player_on_join(&mut world, &mut players, player_id, target);
     state.refresh_store_records();
 }

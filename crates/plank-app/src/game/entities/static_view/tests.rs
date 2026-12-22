@@ -12,7 +12,8 @@ use plank_ports::{EntityLoadResult, StoredEntities};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::entity::{SetEquipment, entity_data_serializer, equipment_slot};
 use plank_protocol::packets::play::{
-    AddEntity, EntityDataValue, EntityPositionSync, SetEntityData, UpdateAttributes, pack_degrees,
+    AddEntity, EntityDataValue, EntityPositionSync, SetEntityData, SetPassengers, UpdateAttributes,
+    pack_degrees,
 };
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
@@ -671,4 +672,57 @@ fn a_stand_equipment_change_resyncs_attributes() {
     // Nothing changed since: no further packets.
     let again = equipment_changes(world.context().entities.get_mut(id).unwrap());
     assert!(again.equipment.is_none() && again.attributes.is_none());
+}
+
+/// A cushion pairs at its own position with its color (none for white), and tells who sits
+/// on it.
+#[test]
+fn a_cushion_pairs_with_its_color_and_rider() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let feet = state.players[&1].pos();
+    let at = Vec3::new(feet.x + 1.25, feet.y, feet.z + 0.25);
+    let id = summon(
+        &mut state,
+        "minecraft:cushion",
+        at,
+        &Compound::new().with("color", "red"),
+    );
+    let sent = about(&recorder, id);
+    assert_eq!(
+        kinds(&sent),
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!((add.x, add.y, add.z, add.data.0), (at.x, at.y, at.z, 0));
+    assert_eq!(
+        data_of(&sent[2].1),
+        [(
+            8,
+            EntityDataValue::Enum {
+                serializer: entity_data_serializer::DYE_COLOR,
+                id: 14
+            }
+        )]
+    );
+
+    let white = summon(&mut state, "minecraft:cushion", feet, &Compound::new());
+    assert!(!kinds(&about(&recorder, white)).contains(&cb::SET_ENTITY_DATA));
+
+    clear(&recorder);
+    state.handle_interact(1, id, 0, Vec3::default(), false);
+    state.tick(Instant::now());
+    let rider = state.players[&1].entity_id();
+    let seated: Vec<Vec<i32>> = packets(&recorder)
+        .into_iter()
+        .filter(|(kind, _)| *kind == cb::SET_PASSENGERS)
+        .map(|(_, body)| decode::<SetPassengers>(&body))
+        .filter(|packet| packet.vehicle.0 == id)
+        .map(|packet| packet.passengers.iter().map(|p| p.0).collect())
+        .collect();
+    assert_eq!(seated.last(), Some(&vec![rider]), "{seated:?}");
 }

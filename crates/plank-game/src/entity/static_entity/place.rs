@@ -307,7 +307,7 @@ pub fn stand_raw(pos: Vec3, yaw: f32, stack: &ItemStack) -> plank_nbt::Compound 
 }
 
 /// The `entity_data` component of the item, when it names the entity `entity_name`.
-fn entity_data_of(stack: &ItemStack, entity_name: &str) -> Option<plank_nbt::Compound> {
+pub(super) fn entity_data_of(stack: &ItemStack, entity_name: &str) -> Option<plank_nbt::Compound> {
     use plank_items::components::ComponentType;
     let value = stack.get(ComponentType::ENTITY_DATA)?;
     match value
