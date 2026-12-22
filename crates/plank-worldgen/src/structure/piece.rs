@@ -226,26 +226,26 @@ pub trait PieceExt: Piece {
         chunk_box: &BoundingBox,
         random: &mut Random,
         probability: f32,
-        (x0, y0, z0): (i32, i32, i32),
-        (x1, y1, z1): (i32, i32, i32),
+        low: (i32, i32, i32),
+        high: (i32, i32, i32),
         edge: u16,
         fill: u16,
         skip_air: bool,
         has_to_be_inside: bool,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    if random.next_float() > probability
-                        || (skip_air && is_air(self.get_block(level, x, y, z, chunk_box)))
-                        || (has_to_be_inside && !self.is_interior(level, x, y, z, chunk_box))
-                    {
-                        continue;
-                    }
-                    let inner = y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1;
-                    self.place_block(level, if inner { fill } else { edge }, x, y, z, chunk_box);
-                }
+        for (x, y, z) in box_cells(low, high) {
+            // Every cell spends its draw before anything else is asked about it.
+            if random.next_float() > probability {
+                continue;
             }
+            if skip_air && is_air(self.get_block(level, x, y, z, chunk_box)) {
+                continue;
+            }
+            if has_to_be_inside && !self.is_interior(level, x, y, z, chunk_box) {
+                continue;
+            }
+            let state = shell_or_core((x, y, z), low, high, edge, fill);
+            self.place_block(level, state, x, y, z, chunk_box);
         }
     }
 
