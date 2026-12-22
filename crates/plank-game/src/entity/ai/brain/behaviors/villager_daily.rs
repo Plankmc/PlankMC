@@ -312,7 +312,9 @@ pub fn village_bound_random_stroll(
             random_pos::land_pos(cx.mob, &*cx.nav, max_xz, max_y)
         } else {
             let center = section_center(optimal);
-            random_pos::land_pos_towards(
+            // `DefaultRandomPos`, not the in-village `LandRandomPos`: a candidate inside a
+            // block is refused, so on open ground the stroll often finds nothing.
+            random_pos::default_pos_towards(
                 cx.mob,
                 &*cx.nav,
                 max_xz,
@@ -322,6 +324,7 @@ pub fn village_bound_random_stroll(
                     f64::from(center.y),
                     f64::from(center.z) + 0.5,
                 ),
+                std::f64::consts::FRAC_PI_2,
             )
         }
     };
@@ -1621,6 +1624,41 @@ mod tests {
         assert_eq!(walk.close_enough, 0);
         // With a walk target the one-shot refuses.
         h.run(|cx| assert!(!village_bound_random_stroll(cx, &mut m, 0.5, 10, 7)));
+    }
+
+    /// Outside a village the stroll heads for the closest village section with
+    /// `DefaultRandomPos.getPosTowards`, which leaves a candidate where it was drawn;
+    /// `LandRandomPos`, the in-village choice, lifts one inside a block up out of it. In solid
+    /// stone from y 57 to 71 that separates them: lifted targets stand on top, at 72.
+    #[test]
+    fn a_stroll_towards_a_village_does_not_lift_a_position_out_of_blocks() {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for (village, lifted) in [
+            (BlockPos::new(56, 64, 0), false),
+            (BlockPos::new(0, 64, 0), true),
+        ] {
+            let mut h = harness();
+            h.nav.stable = true;
+            for x in -16..=16 {
+                for y in 57..=71 {
+                    for z in -16..=16 {
+                        h.world.put(BlockPos::new(x, y, z), stone);
+                    }
+                }
+            }
+            h.world.poi_mut().add(village, PoiKind::Home);
+            h.world
+                .poi_mut()
+                .take(|k| k == PoiKind::Home, |_, _| true, village, 1, 7)
+                .unwrap();
+            let mut m = memories(&[MemoryId::WalkTarget]);
+            h.run(|cx| assert!(village_bound_random_stroll(cx, &mut m, 0.5, 10, 7)));
+            let Some(PositionTracker::Block(target)) = walk_target(&m).map(|walk| walk.target)
+            else {
+                panic!("a block walk target, village at {village:?}");
+            };
+            assert_eq!(target.y == 72, lifted, "{target:?}, village at {village:?}");
+        }
     }
 
     #[test]
