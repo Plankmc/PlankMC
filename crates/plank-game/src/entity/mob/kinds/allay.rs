@@ -1199,8 +1199,8 @@ fn scale(v: Vec3, factor: f64) -> Vec3 {
 }
 
 /// `Allay.dropEquipment`'s species part after the shared equipment drop: the inventory
-/// stacks, then the main-hand stack unless it prevents equipment drops (its slot is
-/// cleared). The inventory is emptied.
+/// stacks, then the main-hand stack unless it prevents equipment drops or the shared drop
+/// took it (its slot is cleared). The inventory is emptied.
 pub fn capture_drops(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -1222,7 +1222,11 @@ pub fn capture_drops(
         out.push(stack.clone());
     }
     let held = mob.mob.equipment.get(EquipmentSlot::Mainhand).clone();
-    if !held.is_empty() && !crate::enchant::prevents_equipment_drop(&held) {
+    // The equipment roll may have taken it already.
+    if !cleared.contains(&EquipmentSlot::Mainhand)
+        && !held.is_empty()
+        && !crate::enchant::prevents_equipment_drop(&held)
+    {
         out.push(held);
         cleared.push(EquipmentSlot::Mainhand);
     }

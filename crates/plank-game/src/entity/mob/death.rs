@@ -139,6 +139,8 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     match decision {
         Decision::Cancel => {
             revive(world, id);
+            // Paper empties the dropped slots only once the event has passed.
+            put_back(world, id, &emptied);
             return;
         }
         Decision::Modify(change) => {
@@ -291,6 +293,15 @@ fn worn(
         .iter()
         .map(|&slot| (slot, mob.mob.equipment.get(slot).clone()))
         .collect()
+}
+
+/// Puts the `worn` stacks of the mob `id` back into their slots.
+fn put_back(world: &mut dyn BlockWorld, id: i32, worn: &[(EquipmentSlot, ItemStack)]) {
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+        for (slot, stack) in worn {
+            mob.mob.equipment.set(*slot, stack.clone());
+        }
+    }
 }
 
 /// The `entity_die` game event of the mob `id` dying at `pos`.

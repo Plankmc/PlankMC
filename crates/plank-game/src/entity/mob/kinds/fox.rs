@@ -1058,25 +1058,6 @@ impl super::d1::Hooks for Hooks {
         on_bred(cx, partner, child);
     }
 
-    fn on_hurt(
-        &self,
-        cx: &mut MobCtx<'_>,
-        _source: &crate::living::damage::DamageSource,
-        outcome: &crate::living::damage::HurtOutcome,
-    ) {
-        // `Fox.dropAllDeathLoot`: the mouth item is spawned and the slot cleared before
-        // the death sequence's loot capture.
-        if !outcome.died {
-            return;
-        }
-        let stack = mouth_item(cx);
-        if stack.is_empty() {
-            return;
-        }
-        super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, ItemStack::EMPTY);
-        super::chicken::spawn_at_location(cx, stack);
-    }
-
     fn pre_ai_step(&self, cx: &mut MobCtx<'_>) {
         ai_step(cx);
     }
