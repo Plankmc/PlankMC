@@ -38,6 +38,7 @@
 //! No block is resent; the changed blocks go out with the next chunk broadcast, then the
 //! acknowledgement.
 
+use plank_game::entity::mob::egg_config::Egg;
 use plank_game::hooks::InteractAction;
 use plank_game::interaction::clip::{self, ClipFluid};
 use plank_game::interaction::item_use;
@@ -436,19 +437,32 @@ impl ServerState {
         if protected || !placer.may_build() {
             return InteractionResult::Fail;
         }
+        let stack = self.hand_stack(connection, hand);
+        let egg = Egg {
+            stack: &stack,
+            may_place_nbt: self.may_place_nbt(connection),
+        };
         if self
-            .spawn_from_egg(type_id, hit.pos, false, false)
+            .spawn_from_egg_with_stack(type_id, hit.pos, false, false, egg)
             .is_none()
         {
             return InteractionResult::Fail;
         }
         // `SpawnEggItem.use`: the spawned mob counts the egg's use.
-        let egg = self.hand_stack(connection, hand).item().name();
+        let egg = stack.item().name();
         self.award_stat(connection, StatKey::new(StatKind::Used, egg), 1);
         self.consume_hand_item(connection, hand);
         let center = block_center(hit.pos);
         self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         InteractionResult::Success(SwingSource::Client)
+    }
+
+    /// Whether the player holds `minecraft.nbt.place` (an operator by default), with which a
+    /// spawn egg applies its operator-only entity data.
+    pub(super) fn may_place_nbt(&self, connection: ConnectionId) -> bool {
+        self.players
+            .get(&connection)
+            .is_some_and(|player| self.is_op(player.uuid()))
     }
 
     /// What a throw reads about the player (M10b B11, B30): the known movement, on the

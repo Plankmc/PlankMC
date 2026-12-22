@@ -311,32 +311,12 @@ impl ServerState {
         added.ok_or(SummonError::DuplicateUuid)
     }
 
-    /// M11a: `SpawnEggItem`'s spawn (`EntityType.spawn`, [`mob_spawn::spawn_from_egg`]) of the
-    /// mob of type `type_id` at `spawn_pos` for `SPAWNER_EGG`: moved down onto what it stands on
-    /// when `try_move_down` (looking one block further down when `moved_up`); its events go out
-    /// at once. `None` when nothing was added (a type that is not a simulated mob, a cancelled
-    /// spawn).
-    pub(crate) fn spawn_from_egg(
-        &mut self,
-        type_id: i32,
-        spawn_pos: BlockPos,
-        try_move_down: bool,
-        moved_up: bool,
-    ) -> Option<i32> {
-        self.spawn_from_egg_with_stack(
-            type_id,
-            spawn_pos,
-            try_move_down,
-            moved_up,
-            egg_config::Egg {
-                stack: &ItemStack::EMPTY,
-                may_place_nbt: false,
-            },
-        )
-    }
-
-    /// [`ServerState::spawn_from_egg`] of `egg`: its components and `entity_data` configure
-    /// the mob.
+    /// M11a: `SpawnEggItem`'s spawn (`EntityType.spawn`,
+    /// [`mob_spawn::spawn_from_egg_with_stack`]) of the mob of type `type_id` at `spawn_pos`
+    /// for `SPAWNER_EGG`: moved down onto what it stands on when `try_move_down` (looking one
+    /// block further down when `moved_up`). The components and `entity_data` of `egg`
+    /// configure the mob, and its events go out at once. `None` when nothing was added (a
+    /// type that is not a simulated mob, a cancelled spawn).
     pub(crate) fn spawn_from_egg_with_stack(
         &mut self,
         type_id: i32,
