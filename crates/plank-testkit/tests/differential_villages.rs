@@ -56,7 +56,12 @@ pub(crate) fn square(radius: i32) -> Vec<ChunkPos> {
 
 /// The saved entities of the loaded chunks carrying `tag`, after a `save-all flush`.
 pub(crate) async fn saved_with_tag(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<Compound>> {
-    let entities = lab.s.saved_entity_list(&square(2)).await?;
+    saved_with_tag_within(lab, tag, 2).await
+}
+
+/// [`saved_with_tag`] over the chunks within `radius` of the origin chunk.
+async fn saved_with_tag_within(lab: &mut Lab<'_>, tag: &str, radius: i32) -> Result<Vec<Compound>> {
+    let entities = lab.s.saved_entity_list(&square(radius)).await?;
     Ok(entities
         .into_iter()
         .filter(|e| entity_tags(e).split(',').any(|t| t == tag))
@@ -322,10 +327,15 @@ fn poi_professions_26_4() {
     });
 }
 
+/// A villager that walks for the whole profession scene can get far from its lectern, but it
+/// stops where entities stop ticking: at the simulation distance (4 chunks) around the player
+/// at the origin. Two chunks more than that are read.
+const WALK_RADIUS: i32 = 6;
+
 /// The profession data and the job-site memories of the villager carrying `tag`, one line
 /// each, in a fixed order.
 async fn poi_profession_lines(lab: &mut Lab<'_>, tag: &str) -> Result<Vec<String>> {
-    let saved = saved_with_tag(lab, tag).await?;
+    let saved = saved_with_tag_within(lab, tag, WALK_RADIUS).await?;
     anyhow::ensure!(
         saved.len() == 1,
         "tag {tag}: {} villagers saved",
