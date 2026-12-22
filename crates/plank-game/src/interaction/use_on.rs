@@ -2712,4 +2712,92 @@ mod tests {
         assert_eq!(posts[0].context.affected_state, Some(s("white_wool")));
         assert!(posts[0].context.source_flags.stepping_carefully);
     }
+
+    fn item_with(name: &str, components: plank_nbt::Compound) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let stored = plank_nbt::Compound::new()
+            .with("id", name)
+            .with("count", 1)
+            .with("components", components);
+        ItemStack::from_nbt(&stored).unwrap()
+    }
+
+    /// Places `stack` on a stone block through a use packet; the block is at (0, 0, 0).
+    fn place_on_stone(mut stack: ItemStack) -> plank_nbt::Compound {
+        let who = looking_down(GameMode::Survival, 3.5, 0.5);
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, -1, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        world.block_entity(p(0, 0, 0)).unwrap().nbt.clone()
+    }
+
+    fn contained(slot: i32, name: &str, count: i32) -> plank_nbt::Tag {
+        let item = plank_nbt::Compound::new()
+            .with("id", name)
+            .with("count", count);
+        let entry = plank_nbt::Compound::new()
+            .with("slot", slot)
+            .with("item", item);
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(entry)])
+    }
+
+    fn component_kept(nbt: &plank_nbt::Compound, key: &str) -> bool {
+        nbt.compound("components")
+            .is_some_and(|kept| kept.contains_key(key))
+    }
+
+    /// A decorated pot takes slot 0 of the item's `container` as its item; its own item and
+    /// sherds come from the components alone.
+    #[test]
+    fn a_placed_decorated_pot_takes_the_first_slot_of_its_container() {
+        use plank_nbt::Compound;
+        let filled =
+            Compound::new().with("minecraft:container", contained(0, "minecraft:diamond", 64));
+        let nbt = place_on_stone(item_with("minecraft:decorated_pot", filled));
+        let held = nbt.compound("item").expect("the pot holds the stack");
+        assert_eq!(held.string("id"), Some("minecraft:diamond"));
+        assert_eq!(held.int("count"), Some(64));
+        assert!(!component_kept(&nbt, "minecraft:container"));
+
+        let stored = Compound::new().with("id", "minecraft:decorated_pot").with(
+            "item",
+            Compound::new()
+                .with("id", "minecraft:stone")
+                .with("count", 1),
+        );
+        let later = Compound::new()
+            .with("minecraft:container", contained(1, "minecraft:diamond", 1))
+            .with("minecraft:block_entity_data", stored);
+        let nbt = place_on_stone(item_with("minecraft:decorated_pot", later));
+        assert_eq!(nbt.get("item"), None);
+        assert!(!component_kept(&nbt, "minecraft:container"));
+    }
+
+    /// Only a container that fills from loot tables takes `container_loot`.
+    #[test]
+    fn container_loot_stays_a_component_on_a_furnace() {
+        use plank_nbt::Compound;
+        let loot = || {
+            Compound::new().with(
+                "minecraft:container_loot",
+                Compound::new().with("loot_table", "minecraft:chests/simple_dungeon"),
+            )
+        };
+        let chest = place_on_stone(item_with("minecraft:chest", loot()));
+        assert!(chest.string("LootTable").is_some());
+        assert!(!component_kept(&chest, "minecraft:container_loot"));
+        let furnace = place_on_stone(item_with("minecraft:furnace", loot()));
+        assert_eq!(furnace.get("LootTable"), None);
+        assert!(component_kept(&furnace, "minecraft:container_loot"));
+    }
 }

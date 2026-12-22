@@ -308,6 +308,15 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
                 | "minecraft:command_block"
                 | "minecraft:skull"
         );
+    // The containers that can fill from a loot table (`RandomizableContainerBlockEntity`):
+    // every one but the furnaces and the brewing stand.
+    let randomizable = container && !FURNACES.contains(&kind) && kind != "minecraft:brewing_stand";
+    let pot = kind == "minecraft:decorated_pot";
+    if pot {
+        // The pot's item and sherds come from the components alone.
+        entity.nbt.remove("item");
+        entity.nbt.remove("sherds");
+    }
     let mut kept = Compound::new();
     for (key, value) in components.iter() {
         if key.starts_with('!') {
@@ -333,7 +342,17 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
                 entity.nbt.insert("Items", container_items(stack));
                 true
             }
-            "minecraft:container_loot" if container => {
+            "minecraft:container" if pot => {
+                if let Some(ComponentValue::Container(contents)) =
+                    stack.get(ComponentType::CONTAINER)
+                    && let Some(Some(first)) = contents.items.first()
+                    && let Ok(nbt) = first.create().to_nbt()
+                {
+                    entity.nbt.insert("item", Tag::Compound(nbt));
+                }
+                true
+            }
+            "minecraft:container_loot" if randomizable => {
                 if let Tag::Compound(loot) = value {
                     if let Some(table) = loot.get("loot_table") {
                         entity.nbt.insert("LootTable", table.clone());
@@ -365,7 +384,7 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
                 entity.nbt.insert("bees", value.clone());
                 true
             }
-            "minecraft:pot_decorations" if kind == "minecraft:decorated_pot" => {
+            "minecraft:pot_decorations" if pot => {
                 entity.nbt.insert("sherds", value.clone());
                 true
             }
