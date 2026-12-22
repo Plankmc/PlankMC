@@ -620,32 +620,58 @@ fn is_ominous_banner(stack: &ItemStack) -> bool {
     stack.is_same_item_same_components(banner)
 }
 
+/// The facts of a player from what the server knows of it, the vehicle left out.
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "one flag per state the predicates read"
+)]
+pub fn player_entity_facts(
+    entity_id: i32,
+    feet: Vec3,
+    bounding_box: [f64; 6],
+    on_ground: bool,
+    crouching: bool,
+    flying: bool,
+    game_mode: plank_types::GameMode,
+) -> EntityFacts {
+    let mut facts = EntityFacts::at(EntityRef::Player(entity_id), feet);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a bounding box span as a float width"
+    )]
+    let (w, h) = (
+        (bounding_box[3] - bounding_box[0]) as f32,
+        (bounding_box[4] - bounding_box[1]) as f32,
+    );
+    facts.bb_width = w;
+    facts.bb_height = h;
+    facts.on_ground = on_ground;
+    facts.crouching = crouching;
+    facts.abilities_flying = flying;
+    facts.player = Some(PlayerFactsPart {
+        game_mode,
+        food_level: 20,
+        saturation: 5.0,
+        experience_level: 0,
+    });
+    facts
+}
+
 /// The facts of `entity` the world knows: a player from [`BlockWorld::players`] (position,
 /// ground, sneaking, creative flight, game mode), a stored entity from the entity store.
 pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<EntityFacts> {
     match entity {
         EntityRef::Player(id) => {
             let player = world.players().iter().find(|p| p.entity_id == id)?;
-            let mut facts = EntityFacts::at(entity, player.feet);
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "a bounding box span as a float width"
-            )]
-            let (w, h) = (
-                (player.bounding_box[3] - player.bounding_box[0]) as f32,
-                (player.bounding_box[4] - player.bounding_box[1]) as f32,
+            let mut facts = player_entity_facts(
+                id,
+                player.feet,
+                player.bounding_box,
+                player.on_ground,
+                player.sneaking,
+                player.creative_flying,
+                player.game_mode,
             );
-            facts.bb_width = w;
-            facts.bb_height = h;
-            facts.on_ground = player.on_ground;
-            facts.crouching = player.sneaking;
-            facts.abilities_flying = player.creative_flying;
-            facts.player = Some(PlayerFactsPart {
-                game_mode: player.game_mode,
-                food_level: 20,
-                saturation: 5.0,
-                experience_level: 0,
-            });
             if let Some(vehicle) = player.vehicle {
                 facts.vehicle = facts_from_world(world, EntityRef::Stored(vehicle)).map(Box::new);
             }

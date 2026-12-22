@@ -880,6 +880,54 @@ impl ServerState {
         self.level_inputs_inner(true)
     }
 
+    /// The players of the other levels, for [`plank_game::world::WorldContext::away_players`]:
+    /// `PlayerList.getPlayer` finds a player in any level, parked ones too.
+    fn refresh_away_players(&mut self) {
+        let level = self.world.level;
+        let away = &mut self.block_changes.context.away_players;
+        away.clear();
+        away.extend(
+            self.players
+                .iter()
+                .chain(self.levels.away.iter())
+                .filter(|(_, player)| player.level() != level && !player.is_disconnected())
+                .map(|(connection, player)| {
+                    let feet = player.pos();
+                    let crouching = self.tracking.is_crouching(*connection);
+                    let height = if player.in_low_pose() {
+                        LOW_HEIGHT
+                    } else if crouching {
+                        CROUCHING_HEIGHT
+                    } else {
+                        PLAYER_HEIGHT
+                    };
+                    let game_mode = player.game_mode();
+                    let facts = plank_game::enchant::location::player_entity_facts(
+                        player.entity_id(),
+                        feet,
+                        [
+                            feet.x - PLAYER_HALF_WIDTH,
+                            feet.y,
+                            feet.z - PLAYER_HALF_WIDTH,
+                            feet.x + PLAYER_HALF_WIDTH,
+                            feet.y + height,
+                            feet.z + PLAYER_HALF_WIDTH,
+                        ],
+                        player.facts_on_ground(),
+                        crouching,
+                        game_mode == plank_types::GameMode::Creative && player.is_flying(),
+                        game_mode,
+                    );
+                    plank_game::world::AwayPlayer {
+                        uuid: player.uuid().as_u128(),
+                        luck: player.living().luck(),
+                        facts,
+                        main_hand: player.main_hand_stack(),
+                    }
+                }),
+        );
+    }
+
     /// [`ServerState::level_inputs`], building the players' facts only when
     /// `rebuild_players`: the living tick hands its own facts to the view
     /// ([`ServerState::level_blocks_with_players`]) and discards this snapshot's, so
@@ -890,15 +938,7 @@ impl ServerState {
         self.refresh_difficulty();
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
-        // `PlayerList.getPlayer` finds a player in any level, parked ones too.
-        let online = &mut self.block_changes.context.online_players;
-        online.clear();
-        online.extend(
-            self.players
-                .values()
-                .chain(self.levels.away.values())
-                .map(|player| player.uuid().as_u128()),
-        );
+        self.refresh_away_players();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
         let players = if rebuild_players {
             self.refresh_spawn_protections_cache();

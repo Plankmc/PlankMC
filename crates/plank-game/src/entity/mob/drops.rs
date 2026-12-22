@@ -143,7 +143,19 @@ fn source_facts(
     entity: EntityRef,
     weapon: Option<&ItemStack>,
 ) -> Option<EntityFacts> {
-    let mut facts = facts_from_world(world, entity)?;
+    // A player in another level is still the source's entity.
+    let away = match entity {
+        EntityRef::Player(player) => world
+            .context_ref()
+            .away_players
+            .iter()
+            .find(|p| p.facts.entity == EntityRef::Player(player)),
+        EntityRef::Stored(_) => None,
+    };
+    let mut facts = match facts_from_world(world, entity) {
+        Some(facts) => facts,
+        None => away?.facts.clone(),
+    };
     if let EntityRef::Player(player) = entity {
         let stack = match weapon {
             Some(weapon) => weapon.clone(),
@@ -151,9 +163,9 @@ fn source_facts(
                 .players()
                 .iter()
                 .find(|p| p.entity_id == player)
-                .map_or(ItemStack::EMPTY, |p| {
-                    ItemStack::new(p.hands[0], 1, plank_items::ComponentPatch::EMPTY)
-                }),
+                .map(|p| ItemStack::new(p.hands[0], 1, plank_items::ComponentPatch::EMPTY))
+                .or_else(|| away.map(|p| p.main_hand.clone()))
+                .unwrap_or(ItemStack::EMPTY),
         };
         if !stack.is_empty() {
             facts.equipment.push((EquipmentSlot::Mainhand, stack));
@@ -178,11 +190,12 @@ fn source_entities(
     (attacker, direct)
 }
 
-/// `getLastHurtByPlayer`: the facts and the luck of the kill window's player, when the
-/// player is in the level.
+/// `getLastHurtByPlayer`: the facts and the luck of the kill window's player, in whichever
+/// level the player is; `None` when it left the server.
 fn last_damage_player(world: &dyn BlockWorld, dying: &Dying) -> Option<(EntityFacts, f32)> {
     let (uuid, id) = dying.hurt_by?;
-    let (entity, luck) = world
+    // The UUID is 0 until the application fills it in; the entity id names the player then.
+    let here = world
         .players()
         .iter()
         .find(|p| {
@@ -192,8 +205,22 @@ fn last_damage_player(world: &dyn BlockWorld, dying: &Dying) -> Option<(EntityFa
                 p.uuid == uuid
             }
         })
-        .map(|p| (p.entity_id, p.luck))?;
-    let facts = source_facts(world, EntityRef::Player(entity), None)?;
+        .map(|p| (EntityRef::Player(p.entity_id), p.luck));
+    let (entity, luck) = here.or_else(|| {
+        world
+            .context_ref()
+            .away_players
+            .iter()
+            .find(|p| {
+                if uuid == 0 {
+                    p.facts.entity == EntityRef::Player(id)
+                } else {
+                    p.uuid == uuid
+                }
+            })
+            .map(|p| (p.facts.entity, p.luck))
+    })?;
+    let facts = source_facts(world, entity, None)?;
     Some((facts, luck))
 }
 
@@ -272,16 +299,12 @@ pub fn capture(
     let (attacker, direct) = source_entities(world.as_dyn(), source, killer_weapon);
     // `lastHurtByPlayerMemoryTime > 0` decides the player's kill for the equipment and the
     // experience. The loot table also needs the player itself (`getLastHurtByPlayer`, from the
-    // server's player list): one who left is no killer. One in this level is
-    // `attacking_player` and gives the roll its luck.
+    // server's player list): one who left is no killer. The one found, in this level or
+    // another, is `attacking_player` and gives the roll its luck.
     let player_killed = dying.recent_player;
     let last_player = last_damage_player(world.as_dyn(), &dying);
     let luck = last_player.as_ref().map_or(0.0, |(_, luck)| *luck);
-    let killed_by_player = player_killed
-        && (last_player.is_some()
-            || dying
-                .hurt_by
-                .is_some_and(|(uuid, _)| world.context_ref().online_players.contains(&uuid)));
+    let killed_by_player = player_killed && last_player.is_some();
 
     // The loot table (its own random sequence, or the death seed).
     let (table_id, seed) = match &dying.table {
@@ -435,8 +458,8 @@ mod tests {
     use crate::loot::random::{RandomSequences, RandomSource, sequence};
     use crate::loot::tests::tool;
     use crate::world::BlockWorld;
-    use crate::world::PlayerFacts;
     use crate::world::memory::MemoryWorld;
+    use crate::world::{AwayPlayer, PlayerFacts};
 
     const AT: Vec3 = Vec3::new(64.5, 64.0, 64.5);
 
@@ -1117,21 +1140,74 @@ mod tests {
     /// server: a player who left gives a blaze no rod, one in another level does.
     #[test]
     fn a_player_who_left_the_server_is_no_killer() {
-        let rods = |online: bool| {
+        // The stored UUID, and the 0 the application has not filled in yet.
+        let rods = |online: bool, stored: u128| {
             (0..40)
                 .map(|seed| {
                     let mut world = world(seed);
                     let id = world.add_mob("minecraft:blaze", AT);
-                    mob(&mut world, id).mob.last_hurt_by_player = Some((7, 9, 100));
+                    mob(&mut world, id).mob.last_hurt_by_player = Some((stored, 9, 100));
                     if online {
-                        world.context().online_players = vec![7];
+                        world.context().away_players = vec![away(9, 7, 0.0, None)];
                     }
                     let drops = capture(&mut world, id, &DamageSource::of("minecraft:fall"), None);
                     count_of(&drops.items, "minecraft:blaze_rod")
                 })
                 .sum::<i32>()
         };
-        assert_eq!(rods(false), 0);
-        assert!(rods(true) > 0);
+        assert_eq!(rods(false, 7), 0);
+        assert!(rods(true, 7) > 0);
+        assert!(rods(true, 0) > 0);
+    }
+
+    /// A player in another level: entity id `id`, at `AT`, with `main_hand`.
+    fn away(id: i32, uuid: u128, luck: f32, main_hand: Option<ItemStack>) -> AwayPlayer {
+        let facts = crate::enchant::location::player_entity_facts(
+            id,
+            AT,
+            [0.0, 0.0, 0.0, 0.6, 1.8, 0.6],
+            true,
+            false,
+            false,
+            plank_types::GameMode::Survival,
+        );
+        AwayPlayer {
+            uuid,
+            luck,
+            facts,
+            main_hand: main_hand.unwrap_or(ItemStack::EMPTY),
+        }
+    }
+
+    /// The luck, the entity and the Looting of a killer in another level count as those of
+    /// one here (`getLastHurtByPlayer` and the source's entity are found in any level).
+    #[test]
+    fn a_killer_in_another_level_gives_its_luck_and_looting() {
+        let sword = tool("minecraft:diamond_sword", &[("looting", 3)]);
+        for seed in 0..20 {
+            let mut world = world(seed);
+            world.context().away_players = vec![away(2, 7, 5.0, Some(sword.clone()))];
+            let id = world.add_mob("minecraft:zombie", AT);
+            mob(&mut world, id).mob.last_hurt_by_player = Some((7, 2, 100));
+            let (facts, luck) = {
+                let dying = Dying::read(world.as_dyn(), id).expect("a mob");
+                last_damage_player(world.as_dyn(), &dying).expect("the killer")
+            };
+            assert_eq!(luck.to_bits(), 5.0_f32.to_bits());
+            assert_eq!(facts.pos, AT);
+            let mut source = DamageSource::of("minecraft:player_attack");
+            source.causing = Some(EntityRef::Player(2));
+            source.direct = Some(EntityRef::Player(2));
+            let drops = capture(&mut world, id, &source, None);
+            let (flesh, rare) = zombie_mirror(seed, true, 3);
+            assert_eq!(
+                count_of(&drops.items, "minecraft:rotten_flesh"),
+                flesh,
+                "{seed}"
+            );
+            if let Some(rare) = rare {
+                assert_eq!(count_of(&drops.items, rare), 1, "{seed}");
+            }
+        }
     }
 }

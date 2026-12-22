@@ -138,6 +138,19 @@ pub fn block_id(state: u16) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// A connected player in another level: what a death's loot reads of its killer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AwayPlayer {
+    /// The profile id.
+    pub uuid: u128,
+    /// The luck attribute.
+    pub luck: f32,
+    /// What entity predicates read of the player (its entity is the player's).
+    pub facts: crate::enchant::condition::EntityFacts,
+    /// The main-hand stack (Looting).
+    pub main_hand: plank_items::ItemStack,
+}
+
 /// What the rules keep for as long as the level lives (M9 design D37).
 #[derive(Debug)]
 pub struct WorldContext {
@@ -179,9 +192,10 @@ pub struct WorldContext {
     pub entities: EntityStore,
     /// Mob IDs whose last player attacker still needs its persistent UUID.
     pub pending_hurt_by_player: std::collections::BTreeSet<i32>,
-    /// The UUIDs of the server's players, in every level, as of the last world view
-    /// (`PlayerList.getPlayer`): [`crate::world::BlockWorld::players`] lists this level's only.
-    pub online_players: Vec<u128>,
+    /// The server's players in the other levels, as of the last world view
+    /// (`PlayerList.getPlayer` and `getEntityInAnyDimension` find them):
+    /// [`crate::world::BlockWorld::players`] lists this level's only.
+    pub away_players: Vec<AwayPlayer>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -417,7 +431,7 @@ impl WorldContext {
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
-            online_players: Vec::new(),
+            away_players: Vec::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),
