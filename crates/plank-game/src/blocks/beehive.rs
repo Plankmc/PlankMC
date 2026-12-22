@@ -21,8 +21,8 @@ use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
 
-/// The honeycomb a harvested beehive drops (`harvest/beehive`: a constant count).
-pub const HARVEST_HONEYCOMB: i32 = 3;
+/// The table of the honeycomb a harvested beehive drops.
+pub const HARVEST_TABLE: &str = "minecraft:harvest/beehive";
 
 /// `BeehiveBlock.useItemOn` at a full hive: shears harvest the honeycomb, a glass bottle
 /// fills with honey. `None` when the click is not for the hive.
@@ -44,13 +44,19 @@ pub fn use_item_on(
     let mut emptied = false;
     let mut replies = Vec::new();
     if name == "minecraft:shears" {
-        let mut honeycomb = plank_items::ItemId::from_name("minecraft:honeycomb")
-            .map(|item| ItemStack::of(item, HARVEST_HONEYCOMB))?;
-        honeycomb.set_count(HARVEST_HONEYCOMB);
+        let honeycomb = crate::loot::interact::roll_block_interact(
+            world,
+            HARVEST_TABLE,
+            pos,
+            state,
+            Some(stack),
+        );
         let block_drops = world.context_ref().rules.block_drops;
-        let random = &mut *context.random;
-        if let Some(event) = crate::loot::drops::pop_resource(random, pos, honeycomb, block_drops) {
-            world.context().events.push(event);
+        for drop in honeycomb {
+            let random = &mut *context.random;
+            if let Some(event) = crate::loot::drops::pop_resource(random, pos, drop, block_drops) {
+                world.context().events.push(event);
+            }
         }
         play_block_sound(world, pos, "minecraft:block.beehive.shear");
         crate::blocks::families::tier2_tools::hurt_held_item(
@@ -271,7 +277,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
-            sequences: None,
             hotbar: None,
         };
         let hit = Hit {

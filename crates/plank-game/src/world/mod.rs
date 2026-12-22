@@ -138,6 +138,61 @@ pub fn block_id(state: u16) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// A connected player in another level: what a death's loot can read of its killer. Kept in
+/// step with the players at every level view, so it holds plain values;
+/// [`AwayPlayer::facts`] builds the predicates' view of it when a death asks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AwayPlayer {
+    /// The profile id.
+    pub uuid: u128,
+    /// The entity id.
+    pub entity_id: i32,
+    /// The luck attribute.
+    pub luck: f32,
+    /// The feet.
+    pub feet: Vec3,
+    /// Half the width of the bounding box.
+    pub half_width: f64,
+    /// The height of the bounding box in the current pose.
+    pub height: f64,
+    /// Whether it stands on the ground.
+    pub on_ground: bool,
+    /// Whether it sneaks.
+    pub sneaking: bool,
+    /// Whether it flies in creative mode.
+    pub creative_flying: bool,
+    /// The game mode.
+    pub game_mode: plank_types::GameMode,
+    /// The keys of the last player-input packet.
+    pub input: crate::entity::riding::RideInput,
+    /// The main-hand stack (Looting).
+    pub main_hand: plank_items::ItemStack,
+}
+
+impl AwayPlayer {
+    /// What entity predicates read of the player.
+    pub fn facts(&self) -> crate::enchant::condition::EntityFacts {
+        let (feet, half) = (self.feet, self.half_width);
+        crate::enchant::location::player_entity_facts(
+            self.entity_id,
+            feet,
+            [
+                feet.x - half,
+                feet.y,
+                feet.z - half,
+                feet.x + half,
+                feet.y + self.height,
+                feet.z + half,
+            ],
+            self.on_ground,
+            self.sneaking,
+            self.creative_flying,
+            self.game_mode,
+            self.input,
+        )
+    }
+}
+
 /// What the rules keep for as long as the level lives (M9 design D37).
 #[derive(Debug)]
 pub struct WorldContext {
@@ -182,6 +237,10 @@ pub struct WorldContext {
     /// Team moves queued by conversions for the application's board (see
     /// [`crate::scoreboard::TeamTransfer`]).
     pub pending_team_transfers: Vec<crate::scoreboard::TeamTransfer>,
+    /// The server's players in the other levels, as of the last world view
+    /// (`PlayerList.getPlayer` and `getEntityInAnyDimension` find them):
+    /// [`crate::world::BlockWorld::players`] lists this level's only.
+    pub away_players: Vec<AwayPlayer>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -418,6 +477,7 @@ impl WorldContext {
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
             pending_team_transfers: Vec::new(),
+            away_players: Vec::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),
@@ -857,6 +917,8 @@ pub struct PlayerFacts {
     /// player, or of the vehicle it steers ([`crate::entity::riding::player_known_movement`]
     /// for `getKnownMovement`).
     pub known_movement: Vec3,
+    /// `Player.getLuck`: the luck attribute, which death and archaeology loot read.
+    pub luck: f32,
 }
 
 impl PlayerFacts {
@@ -903,6 +965,7 @@ impl PlayerFacts {
             explosion_knockback_resistance: 0.0,
             block_interaction_range: 4.5,
             known_movement: Vec3::ZERO,
+            luck: 0.0,
         }
     }
 }

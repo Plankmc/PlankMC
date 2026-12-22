@@ -987,7 +987,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
-            sequences: None,
             hotbar: None,
         };
         f(&mut context)

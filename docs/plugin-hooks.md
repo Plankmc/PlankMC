@@ -112,6 +112,7 @@ planned.
 |---|---|---|---|---|---|---|
 | `EntityChangeBlockEvent` (sheep grazing) | `entity.change_block` | yes; asked even with `mob_griefing` off, starting cancelled (`EntityChangeBlock::cancelled`) | `bool`: whether the block changes | none | Wired | WPS, `EatBlockGoal::tick` (`entity/ai/goal/eat_block.rs`); the sheep eats either way |
 | `PlayerShearEntityEvent` (sheep) | `player.shear_entity` | yes: the interaction passes, nothing sheared, shears undamaged | none (custom drops are a gap) | none | Wired | WPS, `kinds/sheep.rs` `interact`, after the drops are rolled |
+| `BlockShearEntityEvent` | `block.shear_entity` | yes: that mob is not sheared and the dispenser goes on to the next one in front, shears undamaged | none (custom drops are a gap) | none | Wired | each species' `shear_for_dispenser`, after the drops are rolled |
 | `SheepDyeWoolEvent` | `entity.sheep_dye_wool` | yes: passes (the dye sound already played), the dye is kept | dye id | none | Wired | WPS, `kinds/sheep.rs` `dye` |
 | `SheepRegrowWoolEvent` | `entity.sheep_regrow_wool` | yes: `ate` does nothing (no regrowth, no lamb growth) | none | none | Wired | WPS, `kinds/sheep.rs` `ate` |
 | `WitchReadyPotionEvent` | `entity.witch_ready_potion` | yes: an empty hand is "drunk" for 0 ticks (sound and slowdown kept) | none (another potion is a gap) | none | Wired | WPS, `kinds/witch.rs` `start_drinking` |
@@ -150,7 +151,7 @@ roll back what Paper rolls back; draws already made stay made. Spawn reasons sta
 | `PufferFishStateChangeEvent` | `entity.puffer_fish_state_change` | yes: the state stays, the inflate counter or deflate timer is held for the tick | none | none | Wired | FI, `kinds/pufferfish.rs` `change_state` |
 
 The witch, shear and sheep rows (`entity.witch_ready_potion`, `entity.witch_consume_potion`,
-`entity.witch_throw_potion`, `player.shear_entity`, `entity.sheep_dye_wool`,
+`entity.witch_throw_potion`, `player.shear_entity`, `block.shear_entity`, `entity.sheep_dye_wool`,
 `entity.sheep_regrow_wool`) are in [M11b WPS](#m11b-wps-witch-pig-and-sheep) above.
 Not wired: Paper's `EntityDismountEvent` (the mount
 seam has no events) and the spawner and trial spawner events that are not spawns.

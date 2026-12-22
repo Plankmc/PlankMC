@@ -1,7 +1,7 @@
-//! Advancements: the vanilla advancement tree from the generated data, and the matching of a
-//! criterion's conditions against what a trigger saw.
+//! Advancements: the vanilla advancement tree read from the official server jar, and the
+//! matching of a criterion's conditions against what a trigger saw.
 //!
-//! The tree ([`AdvancementManager`]) is decoded once from `advancements.json`: every
+//! The tree ([`AdvancementManager`]) is decoded once, at first use: every
 //! advancement's parent and children, its display (icon, title, description, frame, flags), its
 //! rewards (experience and recipes; vanilla 26.3 has no loot or function rewards), its criteria
 //! (trigger id and the raw condition JSON) and its requirements. The x/y positions of the
@@ -16,10 +16,12 @@
 //! data, structures, light, player-specific state) make the criterion fail rather than pass,
 //! so an unsupported condition never awards an advancement by accident.
 
+mod installed;
+#[cfg(test)]
+mod jar_tests;
 pub mod listeners;
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use plank_items::ops::JsonOps;
 use plank_items::{Codec, ComponentType, ComponentValue, ItemId, ItemStack, ItemStackTemplate};
@@ -179,40 +181,49 @@ pub struct AdvancementManager {
 }
 
 impl AdvancementManager {
-    /// The vanilla advancements, decoded on first use.
+    /// The vanilla advancements, built on first use.
     ///
     /// # Panics
     ///
-    /// If the embedded `advancements.json` does not decode (a codegen bug caught by tests).
+    /// If the installed advancements have not been handed over yet, or do not decode.
     pub fn vanilla() -> &'static Self {
         Self::of(plank_data::game_data::current())
     }
 
-    /// The vanilla advancements of `version`, decoded on first use.
+    /// The vanilla advancements of `version`, built on first use from the ones read
+    /// from the official server jar (see [`Self::try_of`]).
+    ///
+    /// # Panics
+    ///
+    /// If `version`'s advancements have not been installed yet, or do not decode.
     pub fn of(version: plank_data::GameVersion) -> &'static Self {
-        static MANAGERS: [OnceLock<AdvancementManager>; 2] = [OnceLock::new(), OnceLock::new()];
-        #[cfg(test)]
-        plank_mojang::testing::install_registries().expect("official server jar");
-        let slot = match version {
-            plank_data::GameVersion::V26_3 => &MANAGERS[0],
-            plank_data::GameVersion::V26_4 => &MANAGERS[1],
-        };
-        slot.get_or_init(|| {
-            Self::from_json(crate::embedded::advancements_json(version))
-                .unwrap_or_else(|e| panic!("advancements.json: {e}"))
-        })
+        Self::try_of(version).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Decodes the advancement document (`{id: advancement}`).
     pub fn from_json(json: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let object = value.as_object().ok_or("advancements: not an object")?;
-        let mut entries = Vec::with_capacity(object.len());
-        let mut by_id = HashMap::with_capacity(object.len());
-        let mut parents: Vec<Option<String>> = Vec::with_capacity(object.len());
-        for (id, raw) in object {
-            by_id.insert(id.clone(), entries.len());
-            let (advancement, parent) = decode_advancement(id, raw)?;
+        let Value::Object(object) = value else {
+            return Err("advancements: not an object".to_owned());
+        };
+        Self::from_values(object.len(), object.into_iter().map(Ok))
+    }
+
+    /// Decodes `len` advancements streamed as `(id, value)` pairs in registry order
+    /// (the code path of [`Self::from_json`] and of the build from the installed
+    /// block): the order the pairs arrive in is the order the indices are assigned
+    /// in, and each value is dropped as soon as its advancement stands decoded.
+    fn from_values(
+        len: usize,
+        values: impl Iterator<Item = Result<(String, Value), String>>,
+    ) -> Result<Self, String> {
+        let mut entries = Vec::with_capacity(len);
+        let mut by_id = HashMap::with_capacity(len);
+        let mut parents: Vec<Option<String>> = Vec::with_capacity(len);
+        for value in values {
+            let (id, raw) = value?;
+            let (advancement, parent) = decode_advancement(&id, &raw)?;
+            by_id.insert(id, entries.len());
             entries.push(advancement);
             parents.push(parent);
         }
@@ -399,13 +410,17 @@ fn decode_advancement(id: &str, raw: &Value) -> Result<(Advancement, Option<Stri
         .ok_or_else(|| format!("{id}: not an object"))?;
     let parent = object
         .get("parent")
-        .map(|p| p.as_str().map(str::to_owned).ok_or("parent"))
+        .map(|p| {
+            p.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{id}: parent is not a string"))
+        })
         .transpose()?;
     let display = object
         .get("display")
         .map(|d| decode_display(id, d))
         .transpose()?;
-    let rewards = match as_object(object.get("rewards"), "rewards")? {
+    let rewards = match as_object(object.get("rewards"), &format!("{id}: rewards"))? {
         Some(r) => Rewards {
             experience: r.get("experience").and_then(Value::as_i64).map_or(0, |v| {
                 i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
@@ -445,16 +460,18 @@ fn decode_advancement(id: &str, raw: &Value) -> Result<(Advancement, Option<Stri
     let requirements: Vec<Vec<usize>> = match object.get("requirements") {
         Some(raw) => raw
             .as_array()
-            .ok_or("requirements")?
+            .ok_or_else(|| format!("{id}: requirements is not a list"))?
             .iter()
             .map(|set| {
-                set.as_array().ok_or("requirement entry").map(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|name| criteria.iter().position(|c| c.name == name))
-                        .collect()
-                })
+                set.as_array()
+                    .ok_or_else(|| format!("{id}: a requirement entry is not a list"))
+                    .map(|names| {
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter_map(|name| criteria.iter().position(|c| c.name == name))
+                            .collect()
+                    })
             })
             .collect::<Result<_, _>>()?,
         None => (0..criteria.len()).map(|c| vec![c]).collect(),

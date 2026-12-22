@@ -76,6 +76,9 @@ pub struct WorldInfo {
     /// The root `minecraft:stopwatches` saved-data `data` compound, when the file exists and
     /// was readable. A refused or unreadable file reads as `None` and is never written.
     pub stopwatches: Option<plank_nbt::Compound>,
+    /// The root `minecraft:random_sequences` saved-data `data` compound, when the file exists
+    /// and can be read.
+    pub random_sequences: Option<plank_nbt::Compound>,
     /// Whether a Plank build saved this world before (`"Plank"` in `level.dat`'s
     /// `ServerBrands`; the official-compatible brand list Plank appends to on every save).
     /// A world written only by the official server or Paper never carries it.
@@ -137,6 +140,7 @@ impl WorldInfo {
             last_map_id: -1,
             custom_boss_events: None,
             stopwatches: None,
+            random_sequences: None,
             written_by_plank: false,
             poi_ticket_repair_done: false,
         }
@@ -681,6 +685,10 @@ pub struct LevelSave {
     /// The root `minecraft:stopwatches` saved-data `data` compound, written when it changed
     /// (only a save of the overworld writes it); `None` leaves the stored data untouched.
     pub stopwatches: Option<Box<plank_nbt::Compound>>,
+    /// The root `minecraft:random_sequences` saved-data `data` compound, written when it
+    /// changed (only a save of the overworld writes it); `None` leaves the stored data
+    /// untouched.
+    pub random_sequences: Option<Box<plank_nbt::Compound>>,
     /// Whether the one-time repair of saved POI tickets ran in this session: `Some(true)`
     /// records it in `level.dat` (under a key the official server does not read) so the
     /// repair never runs twice on one world; `None` leaves the record untouched.
@@ -719,6 +727,7 @@ impl LevelSave {
             command_storage: None,
             custom_boss_events: None,
             stopwatches: None,
+            random_sequences: None,
             poi_ticket_repair_done: None,
         }
     }

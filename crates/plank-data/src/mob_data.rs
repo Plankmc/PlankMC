@@ -3,7 +3,7 @@
 //! and death sound events of the living types the probe can build.
 //!
 //! Default attributes live on [`EntityType::attributes`](crate::entities::EntityType) and
-//! entity loot tables in `plank-game` (`loot_entities_json`).
+//! entity loot tables in `plank-game` (`loot::entity`).
 
 use crate::entities::{MobCategory, entity_type};
 

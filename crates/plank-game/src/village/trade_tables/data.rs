@@ -271,6 +271,29 @@ pub enum ItemModifier {
     Discard,
 }
 
+impl ItemModifier {
+    /// Whether it, or a function it chooses, needs `additional_cost_component_allowed`.
+    pub(crate) fn needs_additional_cost_parameter(&self) -> bool {
+        match self {
+            Self::EnchantRandomly {
+                include_additional_cost_component,
+                ..
+            }
+            | Self::EnchantWithLevels {
+                include_additional_cost_component,
+                ..
+            } => *include_additional_cost_component,
+            Self::Filtered {
+                on_pass, on_fail, ..
+            } => [on_pass, on_fail]
+                .into_iter()
+                .flatten()
+                .any(|chosen| chosen.needs_additional_cost_parameter()),
+            _ => false,
+        }
+    }
+}
+
 /// An `ItemPredicate`: items, count bounds and component matchers.
 #[derive(Debug, Clone, Default)]
 pub struct ItemFilter {
@@ -685,8 +708,10 @@ fn decode_modifier(value: &Value) -> Result<ItemModifier, String> {
     let flag = |key: &str| -> Result<bool, String> {
         match object.get(key) {
             None => Ok(false),
+            // An SNBT `true` arrives as the byte 1, which the official codec reads.
             Some(value) => value
                 .as_bool()
+                .or_else(|| value.as_i64().map(|number| number != 0))
                 .ok_or_else(|| format!("{key} is not a bool")),
         }
     };

@@ -207,6 +207,8 @@ pub enum HookId {
     // M11b WPS.
     /// `player.shear_entity`: `PlayerShearEntityEvent`.
     ShearEntity,
+    /// `block.shear_entity`: `BlockShearEntityEvent`.
+    BlockShearEntity,
     /// `entity.sheep_dye_wool`: `SheepDyeWoolEvent`.
     SheepDyeWool,
     /// `entity.sheep_regrow_wool`: `SheepRegrowWoolEvent`.
@@ -320,6 +322,7 @@ impl HookId {
             Self::BucketEntity => "player.bucket_entity",
             Self::PufferFishStateChange => "entity.puffer_fish_state_change",
             Self::ShearEntity => "player.shear_entity",
+            Self::BlockShearEntity => "block.shear_entity",
             Self::SheepDyeWool => "entity.sheep_dye_wool",
             Self::SheepRegrowWool => "entity.sheep_regrow_wool",
             Self::WitchReadyPotion => "entity.witch_ready_potion",
@@ -1374,6 +1377,18 @@ pub struct ShearEntity {
     pub main_hand: bool,
 }
 
+/// `block.shear_entity`: a dispenser is about to shear a mob (Paper's
+/// `BlockShearEntityEvent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockShearEntity {
+    /// The dispenser.
+    pub block: BlockPos,
+    /// The mob.
+    pub entity: i32,
+    /// The shears.
+    pub item: ItemRef,
+}
+
 /// `entity.sheep_dye_wool`: a player is about to dye a sheep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SheepDyeWool {
@@ -2245,6 +2260,14 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     /// `player.shear_entity` (cancellable): [`Decision::Cancel`] leaves the mob unsheared, the
     /// shears undamaged and the interaction passing. Changing the drops is not supported.
     fn shear_entity(&self, scope: Scope, event: &ShearEntity) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `block.shear_entity` (cancellable): [`Decision::Cancel`] leaves this mob unsheared and
+    /// the dispenser goes on to the next one in front, its shears undamaged. Changing the
+    /// drops is not supported.
+    fn block_shear_entity(&self, scope: Scope, event: &BlockShearEntity) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }

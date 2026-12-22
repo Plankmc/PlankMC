@@ -481,8 +481,6 @@ pub(crate) struct Entities {
     /// knockback event turns an explosion's recorded knockback `k` into `(v + k) − v` with the
     /// player's velocity `v` (so a `−0` becomes `0`), which the `explode` packet carries.
     pub(super) motion_before_push: rustc_hash::FxHashMap<i32, Vec3>,
-    /// M11a (design D6): the level's entity loot sequences were seeded with the world seed.
-    pub(in crate::game) loot_sequences_seeded: bool,
 }
 
 impl Entities {

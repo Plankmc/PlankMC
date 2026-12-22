@@ -73,6 +73,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use plank_game::loot::random::RandomSequences;
 use plank_ports::{
     ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, MapsSave, Outbound,
     PlayerLoadRequest, PlayerLoadResult, SpawnGate, SpawnRequest, WorldStorage,
@@ -695,6 +696,10 @@ impl ServerState {
                     changes.context.features = features;
                 }
                 changes.context.hooks = hooks;
+                // `MinecraftServer.randomSequences`: seeded with the world seed, then handed
+                // from level to level (`BlockChanges::hand_over_shared`).
+                changes.context.loot_sequences =
+                    RandomSequences::from_saved(world_seed, info.random_sequences.as_ref());
                 changes.context.award = Box::new(awards.clone());
                 changes
             },
@@ -1610,12 +1615,39 @@ impl ServerState {
         now: Instant,
         previous_name: Option<&str>,
     ) {
+        if !self.game_data_built(&request) {
+            return;
+        }
         if !self.has_level(spawn.level) {
             spawn.level = LevelId::OVERWORLD;
         }
         self.in_level(spawn.level, false, |state| {
             state.place_player_in_level(request, spawn, now, previous_name);
         });
+    }
+
+    /// Whether the running release's recipes and advancements stand; the first join builds
+    /// them, and placing a player needs both. When one cannot be built the data is unusable:
+    /// the joining client is told why and the server is asked to stop, so nothing of this
+    /// player is loaded or saved.
+    fn game_data_built(&mut self, request: &JoinRequest) -> bool {
+        let version = plank_data::game_data::current();
+        let built = plank_game::recipe::try_manager_of(version)
+            .map(drop)
+            .and_then(|()| plank_game::advancement::AdvancementManager::try_of(version).map(drop));
+        let Err(error) = built else {
+            return true;
+        };
+        error!(
+            "Cannot place {}: {error}; stopping the server",
+            request.profile.name
+        );
+        kick_request(
+            request,
+            TextComponent::text(format!("The server cannot load its game data: {error}")),
+        );
+        self.request_stop();
+        false
     }
 
     /// [`Self::place_player`] once the game works on the player's level.
@@ -2266,6 +2298,13 @@ impl ServerState {
         // The root `stopwatches` saved data is global, like the scoreboard.
         let mut stopwatches = self.stopwatches.take_changes(monotonic_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
+        // The loot random sequences are global too, held by the level worked on.
+        let mut random_sequences = self
+            .block_changes
+            .context
+            .loot_sequences
+            .take_changes()
+            .map(Box::new);
         // Maps are their own saved-data files in one server-wide store, with the id counter.
         self.storage.save_maps(MapsSave {
             maps: self
@@ -2298,6 +2337,7 @@ impl ServerState {
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
                 save.stopwatches = stopwatches.take();
+                save.random_sequences = random_sequences.take();
                 save.command_storage.clone_from(&command_storage);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,

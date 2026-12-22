@@ -1,8 +1,9 @@
 //! The Minecraft releases Plank can read assets for.
 //!
 //! Each [`GameVersion`] pins what identifies its official server jar: the version id (the cache
-//! file name and the jar's `version.json`), the SHA-1 the downloaded jar must have, and the path
-//! of the real server jar inside the bundler jar (`META-INF/versions/<id>/server-<id>.jar`).
+//! file name and the jar's `version.json`), the SHA-1 the downloaded jar must have, the path
+//! of the real server jar inside the bundler jar (`META-INF/versions/<id>/server-<id>.jar`) and
+//! the SHA-1 of that inner jar, which every start checks.
 //! Adding a new supported release is one entry; every version reads its own cached jar, so two
 //! checkouts targeting different releases never share one.
 
@@ -13,6 +14,8 @@ pub struct GameVersion {
     pub id: &'static str,
     /// Lowercase hex SHA-1 of the official server (bundler) jar.
     pub server_sha1: &'static str,
+    /// Lowercase hex SHA-1 of the real server jar inside it.
+    pub inner_sha1: &'static str,
     /// Path of the real server jar inside the bundler jar.
     pub inner_jar: &'static str,
 }
@@ -23,12 +26,16 @@ pub static GAME_VERSIONS: &[GameVersion] = &[
         id: "26.3",
         // The official 26.3 server jar (62,294,556 bytes).
         server_sha1: "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c",
+        // The server jar inside it (26,652,008 bytes).
+        inner_sha1: "cc3964451a3b32a0488110d5e3e6ad8d75fe6a66",
         inner_jar: "META-INF/versions/26.3/server-26.3.jar",
     },
     GameVersion {
         id: "26.4",
         // The official 26.4 server jar (64,185,881 bytes).
         server_sha1: "61082a6d523bb729ae1e775a0c3c74bdee576c27",
+        // The server jar inside it (27,252,795 bytes).
+        inner_sha1: "f6ecedf5466f44c39991fcc0fe254ad7c38c2093",
         inner_jar: "META-INF/versions/26.4/server-26.4.jar",
     },
 ];
@@ -62,13 +69,13 @@ mod tests {
         for version in plank_data::game_version::ALL {
             let entry = game_version(version.name()).expect("the supported release is listed");
             assert_eq!(GAME_VERSIONS.iter().filter(|v| v.id == entry.id).count(), 1);
-            assert_eq!(entry.server_sha1.len(), 40);
-            assert!(
-                entry
-                    .server_sha1
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            );
+            for sha1 in [entry.server_sha1, entry.inner_sha1] {
+                assert_eq!(sha1.len(), 40);
+                assert!(
+                    sha1.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                );
+            }
             assert_eq!(
                 entry.inner_jar,
                 format!("META-INF/versions/{0}/server-{0}.jar", entry.id)

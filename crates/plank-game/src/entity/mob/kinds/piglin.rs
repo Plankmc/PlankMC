@@ -1069,6 +1069,7 @@ pub fn barter_response(cx: &mut MobCtx<'_>) -> Vec<ItemStack> {
         direct_attacker: None,
         source: None,
         killed_by_player: false,
+        attacking_player: None,
     };
     let origin = cx.base().block_pos();
     crate::loot::entity::roll(cx.world, BARTERING_TABLE, 0, &params, origin, 0.0)

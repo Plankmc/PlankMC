@@ -762,16 +762,33 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     let running = plank_data::game_data::current();
     let assets = jar(plank_mojang::current())?;
     plank_data::lang::install(assets.lang_subset()?);
-    install_registries(&assets, running)?;
+    install_registries(&assets, running, true)?;
     // One server runs one version mode. In the older mode the engine still runs on the
     // canonical tables, so the canonical release's jar is read as well; in the canonical
-    // mode the running jar already is that jar.
+    // mode the running jar already is that jar. Its recipes, advancements and loot
+    // are not read: nobody decodes them in this mode.
     if running == plank_data::GameVersion::V26_3 {
         let canonical = plank_data::translation::canonical_version();
         let release = plank_mojang::game_version(canonical.name())
             .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
-        install_registries(&jar(release)?, canonical)?;
+        install_registries(&jar(release)?, canonical, false)?;
     }
+    // The running release's recipes are validated now, after they and the tags
+    // are installed: every recipe must decode (one at a time, keeping nothing
+    // decoded), so a bad one stops the start here, before the world opens,
+    // instead of failing at the first crafting lookup. An idle server carries
+    // only the compact block; the manager is built at the first use.
+    plank_game::recipe::validate_recipes(running)
+        .map_err(|error| anyhow!("validating the recipes of {}: {error}", running.name()))?;
+    // The same for the running release's advancements: each decodes on its own, every
+    // parent exists and no parent chain loops, and nothing stays decoded until a
+    // player loads and the advancement manager is built from the compact block.
+    plank_game::advancement::AdvancementManager::validate_installed(running)
+        .map_err(|error| anyhow!("validating the advancements of {}: {error}", running.name()))?;
+    // The same for every loot table and trial spawner config: each decodes on its own
+    // and is dropped again; the maps are built at the first use.
+    plank_game::loot::validate_installed(running)
+        .map_err(|error| anyhow!("validating the loot of {}: {error}", running.name()))?;
     Ok(assets)
 }
 
@@ -789,13 +806,16 @@ fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
 }
 
 /// Reads one release's synchronized registry data, dimension types, providers,
-/// villager trades and worldgen tables from its jar and installs them (the dimension
-/// types only for the canonical release, whose tables the engine runs on).
+/// villager trades, worldgen tables, recipes, advancements, loot tables and trial
+/// spawner configs from its jar and installs them (the dimension types only for the
+/// canonical release, whose tables the engine runs on; the recipes, advancements and
+/// loot only for the running release, `game_tables`).
 fn install_registries(
     assets: &plank_mojang::Assets,
     version: plank_data::GameVersion,
+    game_tables: bool,
 ) -> Result<()> {
-    let loaded = assets.registry_data()?;
+    let loaded = assets.registry_data_with_game_tables(game_tables)?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
     plank_data::tags::install_tags(version, loaded.tags);
     plank_data::providers::install_context_providers(
@@ -810,6 +830,15 @@ fn install_registries(
     );
     plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
     plank_data::worldgen::install_worldgen(version, loaded.worldgen);
+    if game_tables {
+        plank_data::recipes::install_recipes(version, loaded.recipes);
+        plank_data::advancements::install_advancements(version, loaded.advancements);
+    }
+    if let Some(loot) = loaded.loot {
+        plank_data::loot::BLOCK_TABLES.install(version, loot.block_tables);
+        plank_data::loot::OTHER_TABLES.install(version, loot.other_tables);
+        plank_data::loot::TRIAL_SPAWNERS.install(version, loot.trial_spawners);
+    }
     if version == plank_data::translation::canonical_version() {
         plank_data::dimension::install_dimension_types(loaded.dimension_types);
     }

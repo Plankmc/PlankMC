@@ -499,6 +499,10 @@ fn pop_from_face(
         push(sy, 0.0, 0.1, 0.1),
         push(sz, -0.1, 0.1, 0.0),
     ];
+    // `popResource`: the draws happen whether or not an item may spawn.
+    if stack.is_empty() || !world.context_ref().rules.block_drops {
+        return;
+    }
     world.context().events.push(WorldEvent::SpawnItem {
         pos: [x, y, z],
         stack,
@@ -507,16 +511,6 @@ fn pop_from_face(
         thrower: None,
         owner: None,
     });
-}
-
-/// The items of an interaction loot table. Only the one vanilla transform uses is known: one
-/// hanging roots (`till/rooted_dirt`); the interaction tables are not in the extracted loot.
-fn interaction_loot(table: &str) -> Vec<ItemStack> {
-    match table {
-        "minecraft:till/rooted_dirt" => plank_items::ItemId::from_name("minecraft:hanging_roots")
-            .map_or_default(|id| vec![ItemStack::of(id, 1)]),
-        _ => Vec::new(),
-    }
 }
 
 /// `BlockTransformer.transformBlock` for the stack in `hand` (see the module documentation):
@@ -581,22 +575,16 @@ pub fn transform_block_named(
     let old = world.state(pos);
     let mut replies = Vec::new();
     if let Some(table) = &transform.loot {
-        for item in interaction_loot(table) {
+        // Rolled for the block as it was, before the tool wears.
+        let drops = crate::loot::interact::roll_block_interact(world, table, pos, old, Some(stack));
+        let block_drops = world.context_ref().rules.block_drops;
+        for item in drops {
             if transform.drop_from_face {
                 pop_from_face(world, random, pos, hit.face, item);
-            } else {
-                world.context().events.push(WorldEvent::SpawnItem {
-                    pos: [
-                        f64::from(pos.x) + 0.5,
-                        f64::from(pos.y) + 0.5 - ITEM_HALF_SIZE,
-                        f64::from(pos.z) + 0.5,
-                    ],
-                    stack: item,
-                    motion: None,
-                    pickup_delay: POP_PICKUP_DELAY,
-                    thrower: None,
-                    owner: None,
-                });
+            } else if let Some(event) =
+                crate::loot::drops::pop_resource(random, pos, item, block_drops)
+            {
+                world.context().events.push(event);
             }
         }
     }

@@ -156,6 +156,13 @@ pub const MAX_AIR: i32 = 300;
 pub const KILL_CREDIT_TICKS: i64 = 100;
 
 impl LivingState {
+    /// `getLuck()`: the luck attribute, cast to a float as vanilla reads it.
+    pub fn luck(&self) -> f32 {
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let luck = self.attributes.value("minecraft:luck") as f32;
+        luck
+    }
+
     /// A fresh player (`Player`'s defaults: 20 health, nothing else).
     pub fn new_player() -> Self {
         Self {

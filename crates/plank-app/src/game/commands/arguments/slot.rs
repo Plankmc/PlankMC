@@ -21,6 +21,8 @@ use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, MessageArg,
     StringReader, Suggestions, SuggestionsBuilder,
 };
+use plank_game::loot::table::LootTable;
+use plank_game::loot::validate::ParamSet;
 use plank_nbt::Tag;
 use plank_types::Identifier;
 use serde_json::Value;
@@ -326,8 +328,7 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
     }
 }
 
-/// A parsed `loot_predicate`: an inline loot condition (there is no predicate registry data,
-/// so an id never resolves).
+/// A parsed `loot_predicate`: an inline loot condition, or a built-in predicate by id.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LootPredicateValue {
     /// The decoded condition.
@@ -353,7 +354,10 @@ impl ArgumentType<CommandSource> for LootPredicateArgument {
             return Ok(ArgumentValue::new(LootPredicateValue { condition }));
         }
         let id = read_identifier(reader)?;
-        // No `minecraft:predicate` registry data exists, so no id resolves.
+        let by_id = serde_json::Value::String(id.to_string());
+        if let Ok(condition) = plank_game::loot::table::decode_condition(&by_id) {
+            return Ok(ArgumentValue::new(LootPredicateValue { condition }));
+        }
         Err(command_error(
             "argument.resource_or_id.no_such_element",
             vec![
@@ -378,7 +382,7 @@ impl ArgumentType<CommandSource> for LootPredicateArgument {
     }
 }
 
-/// A parsed `loot_table`: a shipped table by id, or an inline table (decoded).
+/// A parsed `loot_table`: a loaded table by id, or an inline table (decoded).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LootTableValue {
     /// The decoded table.
@@ -397,6 +401,27 @@ pub struct LootTableArgument {
 }
 
 impl LootTableArgument {
+    /// 26.4's `validateStandAlone`: the table reads only what the source offers.
+    fn check_params(self, table: &LootTable) -> Result<(), CommandSyntaxError> {
+        // Tab completion parses with the lazy validator: nothing is checked, so the
+        // arguments after the table are still suggested.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+            || crate::game::commands::builtin::admin_common::suggesting()
+        {
+            return Ok(());
+        }
+        let set = if self.key_set == "minecraft:fishing" {
+            ParamSet::Fishing
+        } else {
+            ParamSet::Chest
+        };
+        if plank_game::loot::validate::fits(table, set) {
+            Ok(())
+        } else {
+            Err(command_error("argument.resource.validation_failed", vec![]))
+        }
+    }
+
     /// The `fish` source's argument: the fishing param set.
     pub fn fishing() -> Self {
         Self {
@@ -424,6 +449,7 @@ impl ArgumentType<CommandSource> for LootTableArgument {
                 )
                 .with_context(reader)
             })?;
+            self.check_params(&table)?;
             return Ok(ArgumentValue::new(LootTableValue { table, id: None }));
         }
         let id = read_identifier(reader)?;
@@ -437,6 +463,7 @@ impl ArgumentType<CommandSource> for LootTableArgument {
             )
             .with_context(reader));
         };
+        self.check_params(table)?;
         Ok(ArgumentValue::new(LootTableValue {
             table: table.clone(),
             id: Some(id.to_string()),

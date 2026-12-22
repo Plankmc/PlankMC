@@ -87,7 +87,6 @@ fn with_context<T>(mode: GameMode, f: impl FnOnce(&mut UseContext<'_, '_>) -> T)
         signs: &mut signs,
         random: &mut random,
         containers,
-        sequences: None,
         hotbar: None,
     };
     f(&mut context)

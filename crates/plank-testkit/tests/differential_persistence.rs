@@ -380,3 +380,69 @@ fn mid_fall_relogin_takes_the_saved_fall() {
         println!("{label}: mid-fall relogin landed at {health:?} health");
     }
 }
+
+// =============================================================================================
+// The loot random sequences continue across servers
+// =============================================================================================
+
+/// Runs `commands` on `server` through RCON and returns the replies.
+fn replies(server: &TickServer, commands: &[&str]) -> Vec<String> {
+    let mut rcon = server.connect().unwrap();
+    commands
+        .iter()
+        .map(|command| rcon.command(command).unwrap())
+        .collect()
+}
+
+// New defaults (saved as the salt), then a sequence created before the handover.
+const SEQUENCE_DEFAULTS: [&str; 2] = [
+    "random reset * 42",
+    "random value 1..1000000 plank:round_trip",
+];
+// Plank continues it and creates another one from the saved defaults.
+const SEQUENCE_MIDDLE: [&str; 2] = [
+    "random value 1..1000000 plank:round_trip",
+    "random value 1..1000000 plank:second",
+];
+const SEQUENCE_LAST: [&str; 2] = [
+    "random value 1..1000000 plank:round_trip",
+    "random value 1..1000000 plank:second",
+];
+/// `minecraft:random_sequences` is read and written by both: the values drawn over a world
+/// handed Paper, Plank, Paper equal those of one Paper session.
+#[test]
+#[ignore = "Docker: a world with random sequences handed between Paper and Plank"]
+fn random_sequences_continue_across_servers() {
+    ensure_paper_26_4();
+    for version in [
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    ] {
+        let base = tick_setup(version);
+        let reference = TickServer::start(Kind::Paper, &base).unwrap();
+        let expected = replies(
+            &reference,
+            &[SEQUENCE_DEFAULTS, SEQUENCE_MIDDLE, SEQUENCE_LAST].concat(),
+        );
+        drop(reference.stop().unwrap());
+
+        let mut drawn = Vec::new();
+        let mut world: Option<plank_testkit::harness::TempWorld> = None;
+        for (kind, commands) in [
+            (Kind::Paper, SEQUENCE_DEFAULTS),
+            (Kind::Plank, SEQUENCE_MIDDLE),
+            (Kind::Paper, SEQUENCE_LAST),
+        ] {
+            let mut setup = base.clone();
+            if let Some(world) = &world {
+                setup = setup.with_world(world.path());
+            }
+            let server = TickServer::start(kind, &setup).unwrap();
+            drawn.extend(replies(&server, &commands));
+            world = Some(server.stop().unwrap());
+        }
+        println!("{version:?}: one Paper session {expected:?}");
+        println!("{version:?}: handed over        {drawn:?}");
+        assert_eq!(drawn, expected, "{version:?}");
+    }
+}

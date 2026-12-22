@@ -7,8 +7,8 @@
 //!    `eclipse-temurin:25-jre` container.
 //! 3. Transform the output into compact, reviewable JSON files under `data/<version>/`, verifying
 //!    every assumption the code generator relies on (contiguous ids, state ordering, ...).
-//! 4. Game data read by the domain crates (item component defaults, recipes, recipe unlocks and
-//!    block loot tables), verified and written as minified JSON (see `extract_game`).
+//! 4. Game data read by the domain crates (item component defaults), verified and written as
+//!    minified JSON (see `extract_game`).
 //!
 //! The English translations and the structure templates are Mojang's creative content and are
 //! not written into `data/`: `plank-mojang` reads them from the server jar at runtime, and the
@@ -112,25 +112,15 @@ pub fn transform(version: &str) -> Result<()> {
     for (name, registry) in &dynamic {
         registry_entries.insert(name.clone(), registry.entries.iter().cloned().collect());
     }
-    let item_tags_dir = pack.join("tags").join("item");
-    let mut item_tags: BTreeSet<String> = BTreeSet::new();
-    if item_tags_dir.is_dir() {
-        let mut files = Vec::new();
-        collect_json_files(&item_tags_dir, &item_tags_dir, &mut files)?;
-        item_tags = files.into_iter().map(|(id, _)| id).collect();
-    }
-
     let items = &static_registries
         .get("minecraft:item")
         .context("no item registry in registries.json")?
         .entries;
     crate::extract_game::run(&crate::extract_game::Inputs {
         reports: &reports,
-        pack: &pack,
         out: &out,
         items,
         registries: &registry_entries,
-        item_tags: &item_tags,
     })?;
 
     println!("Extracted vanilla {version} data into {}", out.display());

@@ -655,3 +655,40 @@ fn structure_ai4_perch_tick_refreshes_direction_first() {
         assert_eq!(goal.looks_remaining, remaining);
     });
 }
+
+/// The berries are cleared after the harvest's draws are written back: what the block change
+/// itself draws stays drawn (here a dry coral block beside the vine, which draws its die-off
+/// delay at each shape update).
+#[test]
+fn a_glow_berry_harvest_keeps_the_draws_of_the_block_change() {
+    use crate::loot::random::RandomSource;
+    use crate::world::BlockWorld;
+    use plank_data::blocks as data;
+    use plank_types::BlockPos;
+
+    let harvest = |coral: bool| {
+        let mut h = harness();
+        let vine = BlockPos::new(2, 66, 0);
+        let berries = data::default_state("minecraft:cave_vines").unwrap();
+        let berries = crate::blocks::families::state::with_bool(berries, "berries", true);
+        h.world.put(
+            BlockPos::new(2, 67, 0),
+            data::default_state("minecraft:stone").unwrap(),
+        );
+        h.world.put(vine, berries);
+        if coral {
+            let coral = data::default_state("minecraft:tube_coral_block").unwrap();
+            h.world.put(BlockPos::new(3, 66, 0), coral);
+        }
+        h.world.context().random = crate::loot::random::LegacyRandom::new(9);
+        let mut goal = EatBerriesGoal::new(1.0, 12, 2);
+        goal.block_pos = vine;
+        h.run(|cx| goal.pick_glow_berry(cx, berries));
+        assert!(!crate::blocks::families::state::get_bool(
+            h.world.state(vine),
+            "berries"
+        ));
+        h.world.context().random.next_long()
+    };
+    assert_ne!(harvest(false), harvest(true));
+}

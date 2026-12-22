@@ -79,8 +79,6 @@
 //! Ominous item spawners are not dispensed yet; equipment tables are kept but not applied;
 //! the display entity's constructor draws are not made.
 
-use std::sync::OnceLock;
-
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
@@ -219,11 +217,7 @@ pub fn trial_omen_duration(amplifier: i32) -> i32 {
 /// The reward tables (`loot_tables_to_eject` defaults).
 const CONSUMABLES: &str = "minecraft:spawners/trial_chamber/consumables";
 const KEY: &str = "minecraft:spawners/trial_chamber/key";
-const OMINOUS_CONSUMABLES: &str = "minecraft:spawners/ominous/trial_chamber/consumables";
-const OMINOUS_KEY: &str = "minecraft:spawners/ominous/trial_chamber/key";
 const ITEMS_WHEN_OMINOUS: &str = "minecraft:spawners/trial_chamber/items_to_drop_when_ominous";
-const EQUIPMENT_MELEE: &str = "minecraft:equipment/trial_chamber_melee";
-const EQUIPMENT_RANGED: &str = "minecraft:equipment/trial_chamber_ranged";
 
 /// `TrialSpawnerConfig`.
 #[derive(Debug, Clone, PartialEq)]
@@ -439,24 +433,6 @@ impl TrialConfig {
     }
 }
 
-/// The spawn data of `name` with optional extra entity keys and an equipment table.
-fn spawn_data(name: &str, extra: Option<(&str, Tag)>, equipment: Option<&str>) -> Compound {
-    let mut entity = Compound::new().with("id", name);
-    if let Some((key, value)) = extra {
-        entity.insert(key, value);
-    }
-    let mut data = Compound::new().with("entity", entity);
-    if let Some(table) = equipment {
-        data.insert(
-            "equipment",
-            Compound::new()
-                .with("loot_table", table)
-                .with("slot_drop_chances", Tag::Float(0.0)),
-        );
-    }
-    data
-}
-
 /// The `minecraft:trial_spawner` registry (vanilla's built-in trial chamber configs), by id.
 pub fn registry_config(id: &str) -> Option<TrialConfig> {
     registry_entry(id).map(|(_, config)| config.clone())
@@ -464,166 +440,9 @@ pub fn registry_config(id: &str) -> Option<TrialConfig> {
 
 /// The registry entry of `id` (its key as saved and its config).
 fn registry_entry(id: &str) -> Option<&'static (String, TrialConfig)> {
-    static REGISTRY: OnceLock<Vec<(String, TrialConfig)>> = OnceLock::new();
-    REGISTRY
-        .get_or_init(build_registry)
+    registry::configs(plank_data::game_data::current())
         .iter()
         .find(|(key, _)| key == id)
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "one table of the 28 registry entries"
-)]
-fn build_registry() -> Vec<(String, TrialConfig)> {
-    // (simultaneous, simultaneous per player, ticks between spawns, total, total per player).
-    type Shape = (f32, f32, i32, f32, f32);
-    const BASE: Shape = (3.0, 0.5, 20, 6.0, 2.0);
-    const MELEE_OMINOUS: Shape = (4.0, 0.5, 20, 12.0, 2.0);
-    const SLOW_RANGED: Shape = (4.0, 2.0, 160, 6.0, 2.0);
-    const BABY: Shape = (2.0, 0.5, 20, 6.0, 2.0);
-    const BREEZE: Shape = (1.0, 0.5, 20, 2.0, 1.0);
-    const BREEZE_OMINOUS: Shape = (2.0, 0.5, 20, 4.0, 1.0);
-    let config = |shape: Shape, potentials: Vec<(i32, Compound)>, ominous: bool| {
-        let (simultaneous, simultaneous_added, ticks, total, total_added) = shape;
-        TrialConfig {
-            simultaneous_mobs: simultaneous,
-            simultaneous_mobs_added_per_player: simultaneous_added,
-            ticks_between_spawn: ticks,
-            total_mobs: total,
-            total_mobs_added_per_player: total_added,
-            spawn_potentials: potentials,
-            loot_tables_to_eject: if ominous {
-                vec![
-                    (3, OMINOUS_KEY.to_owned()),
-                    (7, OMINOUS_CONSUMABLES.to_owned()),
-                ]
-            } else {
-                TrialConfig::default().loot_tables_to_eject
-            },
-            ..TrialConfig::default()
-        }
-    };
-    let one = |name: &str, equipment: Option<&str>| vec![(1, spawn_data(name, None, equipment))];
-    let slimes = || {
-        vec![
-            (
-                3,
-                spawn_data("minecraft:slime", Some(("Size", Tag::Byte(1))), None),
-            ),
-            (
-                1,
-                spawn_data("minecraft:slime", Some(("Size", Tag::Byte(2))), None),
-            ),
-        ]
-    };
-    let baby = |equipment| {
-        vec![(
-            1,
-            spawn_data(
-                "minecraft:zombie",
-                Some(("IsBaby", Tag::Byte(1))),
-                equipment,
-            ),
-        )]
-    };
-    let entries: Vec<(&str, TrialConfig, TrialConfig)> = vec![
-        (
-            "breeze",
-            config(BREEZE, one("minecraft:breeze", None), false),
-            config(BREEZE_OMINOUS, one("minecraft:breeze", None), true),
-        ),
-        (
-            "melee/husk",
-            config(BASE, one("minecraft:husk", None), false),
-            config(BASE, one("minecraft:husk", Some(EQUIPMENT_MELEE)), true),
-        ),
-        (
-            "melee/spider",
-            config(BASE, one("minecraft:spider", None), false),
-            config(MELEE_OMINOUS, one("minecraft:spider", None), true),
-        ),
-        (
-            "melee/zombie",
-            config(BASE, one("minecraft:zombie", None), false),
-            config(BASE, one("minecraft:zombie", Some(EQUIPMENT_MELEE)), true),
-        ),
-        (
-            "ranged/poison_skeleton",
-            config(BASE, one("minecraft:bogged", None), false),
-            config(BASE, one("minecraft:bogged", Some(EQUIPMENT_RANGED)), true),
-        ),
-        (
-            "ranged/skeleton",
-            config(BASE, one("minecraft:skeleton", None), false),
-            config(
-                BASE,
-                one("minecraft:skeleton", Some(EQUIPMENT_RANGED)),
-                true,
-            ),
-        ),
-        (
-            "ranged/stray",
-            config(BASE, one("minecraft:stray", None), false),
-            config(BASE, one("minecraft:stray", Some(EQUIPMENT_RANGED)), true),
-        ),
-        (
-            "slow_ranged/poison_skeleton",
-            config(SLOW_RANGED, one("minecraft:bogged", None), false),
-            config(
-                SLOW_RANGED,
-                one("minecraft:bogged", Some(EQUIPMENT_RANGED)),
-                true,
-            ),
-        ),
-        (
-            "slow_ranged/skeleton",
-            config(SLOW_RANGED, one("minecraft:skeleton", None), false),
-            config(
-                SLOW_RANGED,
-                one("minecraft:skeleton", Some(EQUIPMENT_RANGED)),
-                true,
-            ),
-        ),
-        (
-            "slow_ranged/stray",
-            config(SLOW_RANGED, one("minecraft:stray", None), false),
-            config(
-                SLOW_RANGED,
-                one("minecraft:stray", Some(EQUIPMENT_RANGED)),
-                true,
-            ),
-        ),
-        (
-            "small_melee/baby_zombie",
-            config(BABY, baby(None), false),
-            config(BABY, baby(Some(EQUIPMENT_MELEE)), true),
-        ),
-        (
-            "small_melee/cave_spider",
-            config(BASE, one("minecraft:cave_spider", None), false),
-            config(MELEE_OMINOUS, one("minecraft:cave_spider", None), true),
-        ),
-        (
-            "small_melee/silverfish",
-            config(BASE, one("minecraft:silverfish", None), false),
-            config(MELEE_OMINOUS, one("minecraft:silverfish", None), true),
-        ),
-        (
-            "small_melee/slime",
-            config(BASE, slimes(), false),
-            config(MELEE_OMINOUS, slimes(), true),
-        ),
-    ];
-    entries
-        .into_iter()
-        .flat_map(|(key, normal, ominous)| {
-            [
-                (format!("minecraft:trial_chamber/{key}/normal"), normal),
-                (format!("minecraft:trial_chamber/{key}/ominous"), ominous),
-            ]
-        })
-        .collect()
 }
 
 /// `TrialSpawner.FullConfig`.
@@ -1112,7 +931,8 @@ fn apply_ominous(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
 
 /// `TrialSpawnerStateData.getDispensingItems`: the ominous item table rolled with the
 /// position-seeded random (`getRandomItems(params, seed)`, so no shared sequence moves), each
-/// stack of weight its count.
+/// stack of weight its count. A seed of zero is no seed (`withOptionalRandomSeed`): the roll
+/// then draws from the table's random sequence.
 fn dispensing_items(
     world: &mut dyn BlockWorld,
     config: &TrialConfig,
@@ -1126,18 +946,14 @@ fn dispensing_items(
         .loot_sequences
         .world_seed()
         .wrapping_add(low_resolution_pos(pos));
-    let mut random = crate::util::java_random::JavaRandom::new(seed);
-    let ctx = crate::loot::eval::LootContext {
-        world: world.as_dyn(),
-        pos,
-        state: 0,
-        block_entity: None,
-        tool: None,
-        entity_present: false,
-        luck: 0.0,
-        maps: world.exploration_maps(),
+    let drops = if seed == 0 {
+        roll_from_sequence(world, table, &config.items_to_drop_when_ominous, pos)
+    } else {
+        let mut random = crate::util::java_random::JavaRandom::new(seed);
+        let ctx = chamber_context(world.as_dyn(), pos, world.exploration_maps());
+        crate::loot::eval::generate(table, &ctx, &mut random)
     };
-    crate::loot::eval::generate(table, &ctx, &mut random)
+    drops
         .into_iter()
         .filter(|stack| !stack.is_empty())
         .map(|stack| (stack.count(), stack.copy_with_count(1)))
@@ -1608,49 +1424,41 @@ fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
     );
 }
 
-/// The reward tables Plank ships (vanilla's `spawners/` tables), as loot JSON.
-const REWARD_TABLES: [(&str, &str); 5] = [
-    (
-        CONSUMABLES,
-        r#""#,
-    ),
-    (
-        KEY,
-        r#""#,
-    ),
-    (
-        OMINOUS_CONSUMABLES,
-        r#""#,
-    ),
-    (
-        OMINOUS_KEY,
-        r#""#,
-    ),
-    (
-        ITEMS_WHEN_OMINOUS,
-        r#""#,
-    ),
-];
+/// The context of a trial spawner's roll with no parameters.
+fn chamber_context<'a>(
+    world: &'a dyn BlockWorld,
+    pos: BlockPos,
+    maps: Option<&'a dyn crate::exploration::ExplorationMaps>,
+) -> crate::loot::eval::LootContext<'a> {
+    crate::loot::eval::LootContext {
+        world,
+        pos,
+        state: 0,
+        block_entity: None,
+        tool: None,
+        entity_present: false,
+        luck: 0.0,
+        maps,
+    }
+}
+
+/// Rolls `table` (id `id`) with its random sequence and no parameters.
+fn roll_from_sequence(
+    world: &mut dyn BlockWorld,
+    table: &crate::loot::table::LootTable,
+    id: &str,
+    pos: BlockPos,
+) -> Vec<ItemStack> {
+    let sequence = table.random_sequence.as_deref().unwrap_or(id);
+    crate::loot::with_sequence(world, sequence, |world, random| {
+        let ctx = chamber_context(world, pos, None);
+        crate::loot::eval::generate(table, &ctx, random)
+    })
+}
 
 /// The decoded reward table `id`.
 pub fn reward_table(id: &str) -> Option<&'static crate::loot::table::LootTable> {
-    static TABLES: OnceLock<Vec<(&'static str, crate::loot::table::LootTable)>> = OnceLock::new();
-    TABLES
-        .get_or_init(|| {
-            let predicates = serde_json::Map::new();
-            REWARD_TABLES
-                .iter()
-                .filter_map(|(id, json)| {
-                    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-                    let table =
-                        crate::loot::table::decode_entity_table(&value, &predicates).ok()?;
-                    Some((*id, table))
-                })
-                .collect()
-        })
-        .iter()
-        .find(|(key, _)| *key == id)
-        .map(|(_, table)| table)
+    crate::loot::entity::entity_tables().reward(id)
 }
 
 /// `ejectReward`: the table rolled with its random sequence (empty parameters), each stack
@@ -1660,30 +1468,7 @@ fn eject_reward(world: &mut dyn BlockWorld, pos: BlockPos, id: &str) {
     let Some(table) = reward_table(id) else {
         return;
     };
-    let sequence = table
-        .random_sequence
-        .clone()
-        .unwrap_or_else(|| id.to_owned());
-    let mut sequences = std::mem::replace(
-        &mut world.context().loot_sequences,
-        crate::loot::random::RandomSequences::new(0),
-    );
-    let mut random = sequences.get(&sequence).clone();
-    let items = {
-        let ctx = crate::loot::eval::LootContext {
-            world: world.as_dyn(),
-            pos,
-            state: 0,
-            block_entity: None,
-            tool: None,
-            entity_present: false,
-            luck: 0.0,
-            maps: None,
-        };
-        crate::loot::eval::generate(table, &ctx, &mut random)
-    };
-    *sequences.get(&sequence) = random;
-    world.context().loot_sequences = sequences;
+    let items = roll_from_sequence(world, table, id, pos);
     if items.is_empty() {
         return;
     }
@@ -1762,15 +1547,11 @@ fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &Equipment
         .random_sequence
         .clone()
         .unwrap_or_else(|| equipment.loot_table.clone());
-    let mut sequences = std::mem::replace(
-        &mut world.context().loot_sequences,
-        crate::loot::random::RandomSequences::new(0),
-    );
-    let mut random = sequences.get(&sequence).clone();
-    let items = {
+    let origin = mob.base.block_pos();
+    let items = crate::loot::with_sequence(world, &sequence, |world, random| {
         let ctx = crate::loot::eval::LootContext {
-            world: world.as_dyn(),
-            pos: mob.base.block_pos(),
+            world,
+            pos: origin,
             state: 0,
             block_entity: None,
             tool: None,
@@ -1778,10 +1559,8 @@ fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &Equipment
             luck: 0.0,
             maps: None,
         };
-        crate::loot::eval::generate(table, &ctx, &mut random)
-    };
-    *sequences.get(&sequence) = random;
-    world.context().loot_sequences = sequences;
+        crate::loot::eval::generate(table, &ctx, random)
+    });
     let EntityKind::Mob(state) = &mut mob.kind else {
         return;
     };
@@ -1912,5 +1691,6 @@ pub fn override_entity(
     );
 }
 
+pub(crate) mod registry;
 #[cfg(test)]
 mod tests;
