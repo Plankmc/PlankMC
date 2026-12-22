@@ -131,7 +131,7 @@ use crate::menu::slot::CONTAINER_MAX_STACK;
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
-use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center, post_equip_event};
 use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction, PlayerEquipmentUpdate, PlayerFacts, relative};
 
@@ -2223,9 +2223,16 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
                     return false;
                 };
                 let one = stack.split(1);
-                mob.mob.equipment.set(slot, one);
+                let old = mob.mob.equipment.set(slot, one.clone());
                 mob.mob.drop_chances.set(slot, 2.0);
                 mob.mob.persistence_required = true;
+                post_equip_event(
+                    world,
+                    crate::entity::EntityRef::Stored(id),
+                    slot,
+                    &old,
+                    &one,
+                );
                 return true;
             }
             Some(Take::Player(id)) => {

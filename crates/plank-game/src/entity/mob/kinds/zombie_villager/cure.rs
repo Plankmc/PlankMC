@@ -362,9 +362,9 @@ fn transfer(cx: &mut MobCtx<'_>, converted: &mut Entity) {
 fn preserve_equipment(cx: &mut MobCtx<'_>, converted: &mut Entity) {
     let pos = cx.base().pos;
     let mut kept = Vec::new();
-    let mut dropped = Vec::new();
-    if let Some(entity) = cx.world.context().entities.get_mut(cx.id)
-        && let EntityKind::Mob(old_mob) = &mut entity.kind
+    let mut preserved = Vec::new();
+    if let Some(entity) = cx.world.context_ref().entities.get(cx.id)
+        && let EntityKind::Mob(old_mob) = &entity.kind
     {
         for slot in EquipmentSlot::ALL {
             let stack = old_mob.mob.equipment.get(*slot).clone();
@@ -374,15 +374,13 @@ fn preserve_equipment(cx: &mut MobCtx<'_>, converted: &mut Entity) {
             if crate::enchant::prevents_armor_change(&stack) {
                 kept.push((*slot, stack));
             } else if old_mob.mob.drop_chances.is_preserved(*slot) {
-                old_mob
-                    .mob
-                    .equipment
-                    .set(*slot, plank_items::ItemStack::EMPTY);
-                dropped.push(stack);
+                preserved.push(*slot);
             }
         }
     }
-    for stack in dropped {
+    for slot in preserved {
+        let stack =
+            crate::entity::mob::pickup::replace_item_slot(cx, slot, plank_items::ItemStack::EMPTY);
         crate::entity::mob::death::spawn_at_location(cx.world, [pos.x, pos.y, pos.z], stack);
     }
     if let EntityKind::Mob(new_mob) = &mut converted.kind {

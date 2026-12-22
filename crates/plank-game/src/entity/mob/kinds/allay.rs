@@ -391,10 +391,7 @@ fn main_hand(cx: &MobCtx<'_>) -> ItemStack {
 
 /// Writes a main-hand stack.
 fn set_main_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, stack);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, stack);
     cx.mob_mut()
         .mob
         .ai_inbox

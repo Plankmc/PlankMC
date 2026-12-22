@@ -710,3 +710,31 @@ fn first_shearable_slot_is_the_slot_actually_sheared() {
         "the bound armour stays"
     );
 }
+
+/// Sheared equipment leaves the slot (`unequip`) before the player's `shear`.
+#[test]
+fn sheared_equipment_posts_unequip_before_shear() {
+    use crate::world::game_event::GameEvent;
+
+    let mut h = harness("minecraft:pig");
+    equip(&mut h, EquipmentSlot::Saddle, "minecraft:saddle");
+    give(&mut h, "minecraft:shears");
+    let id = h.id;
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .tick_count = 1;
+    h.world.listen(plank_types::BlockPos::new(0, 64, 0), 16);
+    h.world.take_game_events();
+    interact(&mut h);
+    let posts: Vec<_> = h
+        .world
+        .take_game_events()
+        .into_iter()
+        .map(|post| post.event)
+        .collect();
+    assert_eq!(posts, [GameEvent::UNEQUIP, GameEvent::SHEAR]);
+}

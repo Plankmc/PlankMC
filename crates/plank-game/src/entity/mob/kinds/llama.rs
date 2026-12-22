@@ -556,10 +556,7 @@ fn equippable_in_body(item: ItemId) -> bool {
 /// drawing one `E.nextLong` when the llama is not silent.
 fn equip_carpet(cx: &mut MobCtx<'_>, item: ItemId) {
     let stack = ItemStack::of(item, 1);
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Body, stack.clone());
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, stack.clone());
     if cx.base().silent {
         return;
     }

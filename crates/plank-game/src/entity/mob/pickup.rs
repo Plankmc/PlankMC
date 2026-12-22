@@ -27,10 +27,11 @@ use super::MobCtx;
 use crate::entity::events::EntityEvent;
 use crate::entity::index::IndexEntry;
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
-use crate::entity::{EntityKind, RemovalReason, remove_entity};
+use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::hooks::{Decision, EntityDropItem, EntityPickupItem, ItemRef, Observed};
 use crate::menu::slot::equippable;
 use crate::util::uuid::insecure_uuid;
+use crate::world::game_event::post_equip_event;
 
 /// The armour slots (`EquipmentSlot.Type.HUMANOID_ARMOR`).
 const fn is_armor(slot: EquipmentSlot) -> bool {
@@ -529,6 +530,7 @@ fn set_item_slot(cx: &mut MobCtx<'_>, slot: EquipmentSlot, old: &ItemStack, stac
     let sound = (!old.is_same_item_same_components(&stack))
         .then(|| equippable(&stack).filter(|e| e.slot == slot).cloned())
         .flatten();
+    let equipped = stack.clone();
     cx.mob_mut().mob.equipment.set(slot, stack);
     if let Some(equippable) = sound
         && !cx.base().silent
@@ -539,7 +541,31 @@ fn set_item_slot(cx: &mut MobCtx<'_>, slot: EquipmentSlot, old: &ItemStack, stac
             cx.sound(id, 1.0, 1.0);
         }
     }
+    post_equip_event(
+        &mut *cx.world,
+        EntityRef::Stored(cx.id),
+        slot,
+        old,
+        &equipped,
+    );
     super::kinds::on_equip(None, cx, slot);
+}
+
+/// `setItemSlot(slot, stack)` without the equip sound, which stays with the caller: the slot
+/// changes and the equip game event follows. Returns the stack that left the slot.
+pub(crate) fn replace_item_slot(
+    cx: &mut MobCtx<'_>,
+    slot: EquipmentSlot,
+    stack: ItemStack,
+) -> ItemStack {
+    let held = cx.mob().mob.equipment.get(slot);
+    // The same item with the same components tells nothing.
+    if held.is_same_item_same_components(&stack) {
+        return cx.mob_mut().mob.equipment.set(slot, stack);
+    }
+    let old = cx.mob_mut().mob.equipment.set(slot, stack.clone());
+    post_equip_event(&mut *cx.world, EntityRef::Stored(cx.id), slot, &old, &stack);
+    old
 }
 
 /// The `minecraft:sound_event` id of a sound holder.
