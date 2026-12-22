@@ -465,7 +465,7 @@ fn shape_offset(state: u16, pos: BlockPos) -> Vec3 {
 
 /// `Mth.getSeed(x, y, z)`: the position hash of random offsets (`x * 3129871` overflows as
 /// an `int`).
-fn position_seed(x: i32, y: i32, z: i32) -> i64 {
+pub(crate) fn position_seed(x: i32, y: i32, z: i32) -> i64 {
     let seed = i64::from(x.wrapping_mul(3_129_871))
         ^ i64::from(z).wrapping_mul(116_129_781)
         ^ i64::from(y);
