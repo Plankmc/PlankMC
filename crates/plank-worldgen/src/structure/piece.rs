@@ -167,13 +167,8 @@ pub trait PieceExt: Piece {
         y1: i32,
         z1: i32,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    self.place_block(level, 0, x, y, z, chunk_box);
-                }
-            }
-        }
+        // Clearing is a box fill whose shell and core are both air, overwriting everything.
+        self.generate_box(level, chunk_box, (x0, y0, z0), (x1, y1, z1), 0, 0, false);
     }
 
     /// `generateBox` with an edge and a fill state; `skip_air` leaves air untouched.
