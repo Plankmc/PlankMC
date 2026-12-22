@@ -147,7 +147,9 @@ fn entity_in_the_way(world: &dyn BlockWorld, placer: &Placer) -> bool {
         .context_ref()
         .entities
         .query_each(&area, |entry, record| {
-            if let Some(found) = pickable_box(world, entry, record)
+            // The ray starts inside its user, who is left out of the query.
+            if entry != IndexEntry::Player(placer.entity_id)
+                && let Some(found) = pickable_box(world, entry, record)
                 && contains(&found, placer.eyes)
             {
                 blocked = true;
