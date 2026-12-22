@@ -1,8 +1,8 @@
 //! Packing `(id, JSON text)` entry pairs into one compact block and streaming
 //! them back out.
 //!
-//! Tables read from the official server jar at start-up (the recipes today, the
-//! advancements next) are handed over in this form: every entry, in the order
+//! Tables read from the official server jar at start-up (the recipes, the
+//! advancements and the loot tables) are handed over in this form: every entry, in the order
 //! given, framed as two length-prefixed byte strings (identifier, then text) and
 //! the whole sequence compressed as ONE deflate stream. Compressing the whole
 //! sequence is what makes it small (a set of recipes larger than half a megabyte
@@ -18,34 +18,66 @@ use std::io::{Read, Write};
 /// allocation attempt.
 const MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 
-/// Packs `entries` into one compressed block, in the order given. The block ends
-/// with the plain length of the framed sequence as a trailer: unpacking checks
-/// the decoded length against it at the end marker, so a block cut short by even
-/// its last byte (which may hold nothing but deflate padding) is an error,
-/// never a silently shorter sequence.
+/// Packs `entries` into one compressed block, in the order given (see [`Packer`]).
 pub fn pack_entries(
     entries: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Vec<u8>, String> {
-    let mut encoder =
-        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    let mut plain_len: u64 = 0;
+    let mut packer = Packer::new();
     for (id, text) in entries {
-        write_entry(&mut encoder, &id)
-            .and_then(|()| write_entry(&mut encoder, &text))
-            .map_err(|error| format!("packing entries: {error}"))?;
-        plain_len += 8 + (id.len() + text.len()) as u64;
+        packer.push(&id, &text)?;
     }
-    // The end marker: unpacking stops cleanly only on it, so a block cut short
-    // anywhere (even to nothing) is an error, never a shorter sequence.
-    encoder
-        .write_all(&u32::MAX.to_le_bytes())
-        .map_err(|error| format!("packing entries: {error}"))?;
-    plain_len += 4;
-    let mut block = encoder
-        .finish()
-        .map_err(|error| format!("packing entries: {error}"))?;
-    block.extend_from_slice(&plain_len.to_le_bytes());
-    Ok(block)
+    packer.finish()
+}
+
+/// Builds one compressed block entry by entry, so a producer never has to hold all
+/// entries at once. The block ends with the plain length of the framed sequence as
+/// a trailer: unpacking checks the decoded length against it at the end marker, so
+/// a block cut short by even its last byte (which may hold nothing but deflate
+/// padding) is an error, never a silently shorter sequence.
+pub struct Packer {
+    encoder: flate2::write::DeflateEncoder<Vec<u8>>,
+    plain_len: u64,
+}
+
+impl Default for Packer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Packer {
+    /// An empty block.
+    pub fn new() -> Self {
+        Self {
+            encoder: flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default()),
+            plain_len: 0,
+        }
+    }
+
+    /// Appends one entry.
+    pub fn push(&mut self, id: &str, text: &str) -> Result<(), String> {
+        write_entry(&mut self.encoder, id)
+            .and_then(|()| write_entry(&mut self.encoder, text))
+            .map_err(|error| format!("packing entries: {error}"))?;
+        self.plain_len += 8 + (id.len() + text.len()) as u64;
+        Ok(())
+    }
+
+    /// The finished block.
+    pub fn finish(mut self) -> Result<Vec<u8>, String> {
+        // The end marker: unpacking stops cleanly only on it, so a block cut short
+        // anywhere (even to nothing) is an error, never a shorter sequence.
+        self.encoder
+            .write_all(&u32::MAX.to_le_bytes())
+            .map_err(|error| format!("packing entries: {error}"))?;
+        let plain_len = self.plain_len + 4;
+        let mut block = self
+            .encoder
+            .finish()
+            .map_err(|error| format!("packing entries: {error}"))?;
+        block.extend_from_slice(&plain_len.to_le_bytes());
+        Ok(block)
+    }
 }
 
 /// Writes one length-prefixed string of the packed framing.
@@ -169,6 +201,19 @@ mod tests {
         // An empty set packs and unpacks as an empty sequence.
         let empty = pack_entries(Vec::<(String, String)>::new()).unwrap();
         assert_eq!(unpack_entries(&empty).count(), 0);
+    }
+
+    #[test]
+    fn the_incremental_packer_gives_the_same_bytes_as_pack_entries() {
+        let mut packer = Packer::new();
+        for (id, text) in pairs() {
+            packer.push(&id, &text).unwrap();
+        }
+        assert_eq!(packer.finish().unwrap(), pack_entries(pairs()).unwrap());
+        assert_eq!(
+            Packer::new().finish().unwrap(),
+            pack_entries(Vec::<(String, String)>::new()).unwrap()
+        );
     }
 
     #[test]

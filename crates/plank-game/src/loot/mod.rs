@@ -18,6 +18,7 @@ pub mod drops;
 pub mod entity;
 pub mod eval;
 pub mod fishing;
+pub mod installed;
 pub mod random;
 pub mod table;
 pub mod trial_chamber;
@@ -26,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub use drops::{Breaker, DropRandom, drop_resources, pop_resource, resolve_drop_resources};
+pub use installed::validate_installed;
 pub use table::LootTable;
 
 /// The decoded block tables, by block registry id, and the decoding failures.
@@ -167,5 +169,7 @@ pub fn block_table(state: u16) -> Option<&'static LootTable> {
     block_tables().get(block)
 }
 
+#[cfg(test)]
+mod equality_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -475,7 +475,7 @@ fn registry_entry(id: &str) -> Option<&'static (String, TrialConfig)> {
     clippy::too_many_lines,
     reason = "one table of the 28 registry entries"
 )]
-fn build_registry() -> Vec<(String, TrialConfig)> {
+pub(crate) fn build_registry() -> Vec<(String, TrialConfig)> {
     // (simultaneous, simultaneous per player, ticks between spawns, total, total per player).
     type Shape = (f32, f32, i32, f32, f32);
     const BASE: Shape = (3.0, 0.5, 20, 6.0, 2.0);
@@ -1609,7 +1609,7 @@ fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
 }
 
 /// The reward tables Plank ships (vanilla's `spawners/` tables), as loot JSON.
-const REWARD_TABLES: [(&str, &str); 5] = [
+pub(crate) const REWARD_TABLES: [(&str, &str); 5] = [
     (
         CONSUMABLES,
         r#""#,
@@ -1912,5 +1912,6 @@ pub fn override_entity(
     );
 }
 
+pub(crate) mod registry;
 #[cfg(test)]
 mod tests;

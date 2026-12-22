@@ -21,7 +21,7 @@ use crate::world::BlockWorld;
 
 /// The gift tables of `gameplay/` and `brush/` that the data's entity tables do not hold (they
 /// are `minecraft:gift` tables of one pool each).
-const GIFT_TABLES: [(&str, &str); 8] = [
+pub(super) const GIFT_TABLES: [(&str, &str); 8] = [
     // M11d TT: a growing turtle's gift (one scute), dropped at the age boundary.
     (
         "minecraft:gameplay/turtle_grow",
@@ -63,7 +63,7 @@ const GIFT_TABLES: [(&str, &str); 8] = [
 
 /// M11e WG: the hero-of-the-village gift tables, one per profession (`baby_gift` for a baby,
 /// `unemployed_gift` for the professions without one), from the vanilla data.
-const VILLAGER_GIFTS: [(&str, &str); 15] = [
+pub(super) const VILLAGER_GIFTS: [(&str, &str); 15] = [
     (
         "minecraft:gameplay/hero_of_the_village/armorer_gift",
         r#""#,
@@ -126,11 +126,23 @@ const VILLAGER_GIFTS: [(&str, &str); 15] = [
     ),
 ];
 
+/// The folder of the trial spawner reward tables.
+const REWARD_PREFIX: &str = "minecraft:spawners/";
+
+/// Whether `id` is one of the trial chamber's reward or equipment tables.
+fn is_trial_chamber(id: &str) -> bool {
+    id.starts_with("minecraft:chests/trial_chambers/reward")
+        || id.starts_with("minecraft:equipment/")
+}
+
 /// The decoded entity and gift tables, by table id, and the decoding failures.
 #[derive(Debug, Default)]
 pub struct EntityTables {
     by_id: HashMap<String, LootTable>,
-    errors: Vec<String>,
+    /// The equipment and trial spawner reward tables, which [`Self::get`] and
+    /// [`Self::ids`] do not list.
+    hidden: HashMap<String, LootTable>,
+    pub(super) errors: Vec<String>,
 }
 
 impl EntityTables {
@@ -157,6 +169,54 @@ impl EntityTables {
     /// The ids of the decoded tables, in no particular order.
     pub fn ids(&self) -> Vec<String> {
         self.by_id.keys().cloned().collect()
+    }
+
+    /// The trial chamber reward or equipment table `id`.
+    pub fn trial_chamber(&self, id: &str) -> Option<&LootTable> {
+        if !is_trial_chamber(id) {
+            return None;
+        }
+        self.hidden.get(id).or_else(|| self.by_id.get(id))
+    }
+
+    /// The ids of the trial chamber tables, in no particular order.
+    pub fn trial_chamber_ids(&self) -> Vec<String> {
+        self.hidden
+            .keys()
+            .chain(self.by_id.keys())
+            .filter(|id| is_trial_chamber(id))
+            .cloned()
+            .collect()
+    }
+
+    /// The trial spawner reward table `id`.
+    pub fn reward(&self, id: &str) -> Option<&LootTable> {
+        if !id.starts_with(REWARD_PREFIX) {
+            return None;
+        }
+        self.hidden.get(id)
+    }
+
+    /// Decodes the table `id` into the map it belongs to.
+    pub(super) fn add(
+        &mut self,
+        id: &str,
+        value: &serde_json::Value,
+        predicates: &serde_json::Map<String, serde_json::Value>,
+    ) {
+        match decode_entity_table(value, predicates) {
+            Ok(table) => {
+                let hidden =
+                    id.starts_with(REWARD_PREFIX) || id.starts_with("minecraft:equipment/");
+                let map = if hidden {
+                    &mut self.hidden
+                } else {
+                    &mut self.by_id
+                };
+                map.insert(id.to_owned(), table);
+            }
+            Err(e) => self.errors.push(format!("{id}: {e}")),
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use super::table::{LootTable, decode_entity_table};
 
 /// The shipped tables, in the shape of `loot_blocks.json`.
-const TABLES_JSON: &str = include_str!("trial_chamber.json");
+pub(super) const TABLES_JSON: &str = include_str!("trial_chamber.json");
 
 /// The ids of the shipped trial chamber tables.
 pub fn ids() -> Vec<String> {

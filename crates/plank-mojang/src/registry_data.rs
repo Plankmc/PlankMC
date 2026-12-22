@@ -28,7 +28,8 @@
 //! that exist), and sorts the entries in registry order. The same pass reads every
 //! advancement (`data/minecraft/advancement/**`, the hidden `recipes/` tree included),
 //! verifies it (see [`advancement`]) and sorts the entries by plain identifier.
-//! Everything else (loot, ...) is another loader's concern.
+//! The same pass reads the loot tables, the predicates they name and the trial spawner
+//! configs, verifies them (see [`loot`]) and packs them.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts
@@ -45,6 +46,9 @@ use serde_json::Value;
 use crate::cache::Assets;
 
 mod advancement;
+mod loot;
+
+pub use loot::LoadedLoot;
 
 /// The folder of the built-in data pack in the inner server jar.
 const DATA_DIR: &str = "data/minecraft/";
@@ -103,6 +107,9 @@ pub struct LoadedRegistries {
     /// Every advancement of the release, `(id, minified JSON)` sorted by plain
     /// identifier (without the `.json` suffix: not the recipe order).
     pub advancements: Vec<(String, String)>,
+    /// The loot tables and trial spawner configs, packed; `None` when the pass was
+    /// asked for no game tables.
+    pub loot: Option<LoadedLoot>,
 }
 
 /// The villager trade registries read from one release's server jar in the same pass as
@@ -145,10 +152,10 @@ impl Assets {
     }
 
     /// Reads the registry data of this release from the inner server jar in one pass.
-    /// With `game_tables` false the recipe and advancement entries are not read at
-    /// all and the loaded recipes and advancements are empty: a server that runs
-    /// another release reads this release's jar only for its canonical registry
-    /// lists, and nobody decodes its recipes or advancements.
+    /// With `game_tables` false the recipe, advancement, loot and trial spawner
+    /// entries are not read at all: a server that runs another release reads this
+    /// release's jar only for its canonical registry lists, and nobody decodes its
+    /// recipes, advancements or loot.
     #[allow(clippy::too_many_lines)] // one pass over the jar, one branch per kind of entry
     pub fn registry_data_with_game_tables(&self, game_tables: bool) -> Result<LoadedRegistries> {
         let version = plank_data::GameVersion::parse(self.version().id)
@@ -168,6 +175,9 @@ impl Assets {
         let mut all_predicates: Vec<(String, String)> = Vec::new();
         let mut recipe_texts: Vec<(String, String)> = Vec::new();
         let mut advancement_texts: Vec<(String, String)> = Vec::new();
+        let mut loot = game_tables
+            .then(|| loot::Collector::new(version))
+            .transpose()?;
         let mut tag_files: Vec<(String, Value)> = Vec::new();
 
         for index in 0..archive.len() {
@@ -207,6 +217,24 @@ impl Assets {
                 advancement_texts.push((id, text));
                 continue;
             }
+            if let Some(loot) = &mut loot {
+                // Checked and packed one at a time (`classify` ignores the loot
+                // folder unread).
+                if let Some(path) = loot::table_path(&name) {
+                    let value = read_value(&mut entry, &name)?;
+                    loot.table(path, &value)?;
+                    continue;
+                }
+                if let Some(id) = loot::trial_spawner_id(&name) {
+                    let value = read_value(&mut entry, &name)?;
+                    loot.trial_spawner(id.clone(), minified(&value, &name)?);
+                    dynamic
+                        .entry("minecraft:trial_spawner".to_owned())
+                        .or_default()
+                        .push(id);
+                    continue;
+                }
+            }
             let Some((registry, id)) = classify(&name) else {
                 continue;
             };
@@ -234,6 +262,13 @@ impl Assets {
             mut worldgen,
             generation_settings,
         } = collections;
+        let loot = loot
+            .map(|loot| {
+                loot.check_complete()?;
+                let checks = RecipeChecks::collect(version, &dynamic, &tag_files)?;
+                loot.finish(&checks.items, &checks.item_tags, &all_predicates)
+            })
+            .transpose()?;
         let providers = finish_providers(
             int_values,
             float_values,
@@ -278,6 +313,7 @@ impl Assets {
             worldgen,
             recipes,
             advancements,
+            loot,
         })
     }
 }
