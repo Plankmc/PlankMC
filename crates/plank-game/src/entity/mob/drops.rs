@@ -218,6 +218,7 @@ pub fn capture(
         direct_attacker: direct.as_ref(),
         source: Some(source),
         killed_by_player,
+        attacking_player: None,
     };
     let origin = block_containing(dying.origin);
     out.items = roll(world, &table_id, seed, &params, origin, 0.0);

@@ -68,6 +68,9 @@ pub struct EntityRoll<'a> {
     pub source: Option<&'a DamageSource>,
     /// Whether `LAST_DAMAGE_PLAYER` is set (the `killed_by_player` condition).
     pub killed_by_player: bool,
+    /// `LAST_DAMAGE_PLAYER` itself, the player of the kill window (the
+    /// `attacking_player` entity target), when the world knows its facts.
+    pub attacking_player: Option<&'a EntityFacts>,
 }
 
 /// A stack being produced.

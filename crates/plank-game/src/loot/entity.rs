@@ -265,6 +265,7 @@ mod tests {
             direct_attacker: None,
             source: None,
             killed_by_player: false,
+            attacking_player: None,
         };
         let weights = [
             ("minecraft:rabbit_hide", 10),

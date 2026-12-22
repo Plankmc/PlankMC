@@ -1143,6 +1143,7 @@ fn catch(
         direct_attacker: None,
         source: None,
         killed_by_player: false,
+        attacking_player: None,
     };
     let origin = block_of(pos);
     let items = crate::loot::entity::roll(

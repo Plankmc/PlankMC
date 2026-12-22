@@ -620,6 +620,7 @@ fn roll_kill(context: &Context, exec: &mut Exec<'_>) -> Result<Roll, CommandSynt
         direct_attacker: killer.as_ref(),
         source: Some(&magic),
         killed_by_player,
+        attacking_player: None,
     };
     let origin = containing(exec.source().pos);
     let drops = {

@@ -389,12 +389,9 @@ impl ServerState {
 
     /// `Player.getLuck`: the player's `luck` attribute (a fishing rod's reel-in adds it).
     pub(super) fn luck_of(&self, connection: ConnectionId) -> f32 {
-        self.players.get(&connection).map_or(0.0, |player| {
-            // The attribute is a double; vanilla's `getLuck` casts it to a float.
-            #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
-            let luck = player.living().attributes.value("minecraft:luck") as f32;
-            luck
-        })
+        self.players
+            .get(&connection)
+            .map_or(0.0, |player| player.living().luck())
     }
 
     /// The level's spawn protection as it applies to the player (`isUnderSpawnProtection`).

@@ -847,6 +847,8 @@ pub struct PlayerFacts {
     pub explosion_knockback_resistance: f64,
     /// `minecraft:block_interaction_range` (the brush's view ray reads it).
     pub block_interaction_range: f64,
+    /// `Player.getLuck`: the luck attribute, which death and archaeology loot read.
+    pub luck: f32,
 }
 
 impl PlayerFacts {
@@ -891,6 +893,7 @@ impl PlayerFacts {
             knockback_resistance: 0.0,
             explosion_knockback_resistance: 0.0,
             block_interaction_range: 4.5,
+            luck: 0.0,
         }
     }
 }

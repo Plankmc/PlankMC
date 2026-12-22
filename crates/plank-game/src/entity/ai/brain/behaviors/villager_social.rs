@@ -644,6 +644,7 @@ fn gift_stacks(cx: &mut AiCx<'_, '_>) -> Vec<ItemStack> {
         direct_attacker: None,
         source: None,
         killed_by_player: false,
+        attacking_player: None,
     };
     crate::loot::entity::roll(cx.mob.world, table, 0, &params, origin, 0.0)
 }

@@ -1689,6 +1689,7 @@ impl Player {
                 .living
                 .attributes
                 .value("minecraft:block_interaction_range"),
+            luck: self.living.luck(),
             team: None,
             entity_id: self.entity_id(),
             view_distance: 10,

@@ -1042,6 +1042,7 @@ fn player_snapshot(
                         .living()
                         .attributes
                         .value("minecraft:block_interaction_range"),
+                    luck: player.living().luck(),
                     team: teams.member_id(player.name()),
                     entity_id: player.entity_id(),
                     view_distance: player.view().radius,
@@ -1131,6 +1132,7 @@ pub(crate) fn player_snapshot_full(
                     .living()
                     .attributes
                     .value("minecraft:block_interaction_range"),
+                luck: player.living().luck(),
                 team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
                 view_distance: player.view().radius,
