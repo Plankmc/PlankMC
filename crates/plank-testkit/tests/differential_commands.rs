@@ -2488,7 +2488,7 @@ async fn commands_1_script(server: &Server) -> Report {
     s.quietly("tp Alpha 0 -60 0");
     s.quietly("tp Bravo 2 -60 0");
     s.quietly(
-        "summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\",\"spread_cow\"]}",
+        "summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44],Tags:[\"scene_cow\",\"spread_cow\"],NoAI:1b}",
     );
     s.quietly("summon minecraft:oak_boat 4 -60 4 {UUID:[I;143,154,165,176]}");
     s.settle().await;
