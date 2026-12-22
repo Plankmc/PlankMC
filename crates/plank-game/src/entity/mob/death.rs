@@ -106,8 +106,11 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     }
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
-    let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
-        * super::living::pitch_factor(facts.type_id);
+    let pitch = super::living::voice_pitch_of(
+        &mut world.context().entity_random,
+        facts.type_id,
+        facts.baby,
+    );
     // Paper's death event reads the maximum health through `getAttribute`, which creates the
     // instance when the mob has none yet: new, it goes out with the next tracker pass.
     if let Some(entity) = world.context().entities.get_mut(id)

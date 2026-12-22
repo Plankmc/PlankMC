@@ -135,6 +135,8 @@ pub enum MeleeKind {
     Spider,
     /// M11d GT: `PolarBear.PolarBearMeleeAttackGoal`, with the standing windup.
     PolarBear,
+    /// M11d FO: `Fox.FoxMeleeAttackGoal`, whose attack plays the fox bite.
+    Fox,
 }
 
 /// `MeleeAttackGoal`: chases the target and hits it in reach.
@@ -206,6 +208,7 @@ impl MeleeAttackGoal {
             MeleeKind::Skeleton => "",
             MeleeKind::Spider => "SpiderAttackGoal",
             MeleeKind::PolarBear => "PolarBearMeleeAttackGoal",
+            MeleeKind::Fox => "FoxMeleeAttackGoal",
         }
     }
 
@@ -281,7 +284,7 @@ impl MeleeAttackGoal {
         match self.kind {
             MeleeKind::Zombie => self.raise_arm_ticks = 0,
             MeleeKind::Skeleton => set_aggressive(cx.mob, true),
-            MeleeKind::Plain | MeleeKind::Spider | MeleeKind::PolarBear => {}
+            MeleeKind::Plain | MeleeKind::Spider | MeleeKind::PolarBear | MeleeKind::Fox => {}
         }
     }
 
@@ -303,7 +306,7 @@ impl MeleeAttackGoal {
             MeleeKind::PolarBear => {
                 crate::entity::mob::kinds::polar_bear::set_standing(cx.mob, false);
             }
-            MeleeKind::Plain | MeleeKind::Spider => {}
+            MeleeKind::Plain | MeleeKind::Spider | MeleeKind::Fox => {}
         }
     }
 
@@ -407,6 +410,11 @@ impl MeleeAttackGoal {
             self.ticks_until_attack = adjusted_tick_delay(true, self.attack_interval);
             crate::entity::mob::attack::swing_for_attack(cx.mob);
             crate::entity::mob::attack::do_hurt_target(cx.mob, quarry);
+            // `Fox.FoxMeleeAttackGoal.checkAndPerformAttack`: the bite after the hurt,
+            // whatever it returned.
+            if self.kind == MeleeKind::Fox {
+                crate::entity::mob::kinds::fox::play_bite(cx.mob);
+            }
         }
     }
 

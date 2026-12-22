@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use plank_game::world::events::WorldEvent;
-use plank_items::{ItemId, ItemStack, ItemStackTemplate};
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack, ItemStackTemplate};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{JoinRequest, Outbound, PlayerData, PlayerLoadResult, StoredPlayer, WorldInfo};
 use plank_protocol::Decode;
@@ -1082,4 +1082,66 @@ fn pick_block_keeps_banner_patterns() {
         ComponentValue::BannerPatterns(Arc::new(vec![layer])),
     );
     assert_eq!(game.inv().stack(0).unwrap(), expected);
+}
+
+/// A resource pack's inline equip sound is sent with its fixed range when a click equips it:
+/// `deliver_now` used to send registry references only, and the range was the volume's 16
+/// blocks.
+#[test]
+fn an_inline_equip_sound_is_sent_with_its_fixed_range() {
+    use plank_items::components::equippable::{EquipmentSlot as EquipSlot, Equippable};
+    use plank_items::components::records::SoundEventDirect;
+    use plank_items::registry::Holder;
+    use plank_protocol::packets::play::block::SoundEventRef;
+
+    let stored = StoredPlayer {
+        inventory: vec![entry(9, "minecraft:diamond_boots", 1)],
+        ..StoredPlayer::default()
+    };
+    let mut game = Game::new(Some(stored));
+    game.take();
+    let mut boots = ItemStack::of(ItemId::from_name("minecraft:diamond_boots").unwrap(), 1);
+    boots.set(
+        ComponentType::EQUIPPABLE,
+        ComponentValue::Equippable(Arc::new(Equippable {
+            slot: EquipSlot::Feet,
+            equip_sound: Some(Holder::Direct(Box::new(SoundEventDirect {
+                sound_id: plank_types::Identifier::parse("plank:custom.equip").unwrap(),
+                range: Some(4.0),
+            }))),
+            asset_id: None,
+            camera_overlay: None,
+            allowed_entities: None,
+            dispensable: true,
+            swappable: true,
+            damage_on_hurt: true,
+            equip_on_interact: false,
+            can_be_sheared: false,
+            shearing_sound: None,
+        })),
+    );
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set(9, plank_items::ItemSlot::from_stack(boots.clone()));
+    // Pick the boots up, then put them in the feet slot.
+    game.packet(click(9, 4, &[(9, ItemStack::EMPTY)], &boots));
+    game.packet(click(8, 4, &[(8, boots.clone())], &ItemStack::EMPTY));
+    let sounds: Vec<play::Sound> = game
+        .take()
+        .into_iter()
+        .filter(|(id, _)| *id == cb::SOUND)
+        .map(|(_, body)| play::Sound::decode(&mut &body[..]).unwrap())
+        .collect();
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    assert_eq!(
+        sounds[0].sound,
+        SoundEventRef::Direct {
+            location: plank_types::Identifier::parse("plank:custom.equip").unwrap(),
+            fixed_range: Some(4.0),
+        }
+    );
 }

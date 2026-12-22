@@ -840,6 +840,11 @@ impl ServerState {
         if player.body_removed() {
             return;
         }
+        // `playShoulderEntityAmbientSound` for both shoulders, before the drop check.
+        self.play_shoulder_ambient_sounds(connection);
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
         let falling = player.living().fall_distance > 0.5;
         let flying = player.is_flying();
         let sleeping = player.sleeping().is_some();
@@ -884,6 +889,101 @@ impl ServerState {
         for tag in [shoulders.left, shoulders.right] {
             self.respawn_shoulder_entity(&tag, pos, owner);
         }
+    }
+
+    /// `ServerPlayer.playShoulderEntityAmbientSound` for the left then the right shoulder,
+    /// in the official order: nothing for an empty or silent entity, the 1 in 200 draw, the
+    /// parrot check, the 1 in 2 draw of the nearby imitation, and only then the entity
+    /// query. A tick without a parrot costs two empty checks and the 200-draws of its
+    /// non-empty shoulders; no tag is cloned and no entity is queried without a sound.
+    fn play_shoulder_ambient_sounds(&mut self, connection: ConnectionId) {
+        use plank_game::entity::mob::kinds::parrot;
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        // Read without cloning: empty, silent, a parrot.
+        let mut shoulders = [(true, true, false); 2];
+        for (slot, tag) in shoulders
+            .iter_mut()
+            .zip([&player.shoulders().left, &player.shoulders().right])
+        {
+            *slot = (
+                tag.is_empty(),
+                tag.byte("Silent").is_some_and(|silent| silent != 0),
+                tag.string("id") == Some("minecraft:parrot"),
+            );
+        }
+        let peaceful = self.block_changes.context.environment.difficulty == 0;
+        let mut played = Vec::new();
+        for (empty, silent, parrot) in shoulders {
+            if empty || silent {
+                continue;
+            }
+            if self.block_changes.context.entity_random.next_int(200) != 0 {
+                continue;
+            }
+            if !parrot {
+                continue;
+            }
+            let tries = self.block_changes.context.entity_random.next_int(2) == 0;
+            let imitated = if tries {
+                let mobs = self.imitable_mobs_near(connection);
+                let random = &mut self.block_changes.context.entity_random;
+                parrot::imitate_chosen_sound(random, &mobs)
+            } else {
+                None
+            };
+            let sound = imitated.or_else(|| {
+                let random = &mut self.block_changes.context.entity_random;
+                parrot::ambient_sound(random, peaceful)
+                    .map(|sound| (sound, 1.0, parrot::pitch(random)))
+            });
+            if let Some(sound) = sound {
+                played.push(sound);
+            }
+        }
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let pos = player.pos();
+        for (sound, volume, pitch) in played {
+            self.send_sound_near(None, sound, pos, volume, pitch);
+        }
+    }
+
+    /// The imitable mobs within 20 blocks of the player's box, in the level's query order,
+    /// as `(type id, silent)`; 26.4's predicate leaves the silent ones out.
+    fn imitable_mobs_near(&mut self, connection: ConnectionId) -> Vec<(i32, bool)> {
+        use plank_game::entity::mob::kinds::parrot;
+        let Some(player) = self.players.get(&connection) else {
+            return Vec::new();
+        };
+        let pos = player.pos();
+        let b = player.pose_box(pos);
+        let area = [
+            b[0] - 20.0,
+            b[1] - 20.0,
+            b[2] - 20.0,
+            b[3] + 20.0,
+            b[4] + 20.0,
+            b[5] + 20.0,
+        ];
+        let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+        let mut mobs: Vec<(i32, bool)> = Vec::new();
+        self.block_changes
+            .context
+            .entities
+            .query_each(&area, |_, record| {
+                if let Some(entity) = record
+                    && matches!(entity.kind, plank_game::entity::EntityKind::Mob(_))
+                    && plank_game::entity::types::type_name(entity.base.type_id)
+                        .is_some_and(|name| parrot::imitated_sound(name).is_some())
+                    && !(version_26_4 && entity.base.silent)
+                {
+                    mobs.push((entity.base.type_id, entity.base.silent));
+                }
+            });
+        mobs
     }
 
     /// One saved shoulder entity back into the level at `pos` (feet + 0.7), owned by `owner`.
@@ -1331,6 +1431,7 @@ impl ServerState {
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::LevelSound { .. }
+                | LivingEvent::DirectSound { .. }
                 | LivingEvent::MotionToTrackers(_)
                 | LivingEvent::DropItem { .. } => {}
                 // A shield-blocked hurt's triggers fired inside the hurt: their awards
@@ -1351,15 +1452,17 @@ impl ServerState {
                     exclude_self,
                 } => {
                     let pos = player.pos();
-                    crate::game::inventory::play_sound_now_except(
-                        self,
-                        sound,
-                        source,
-                        [pos.x, pos.y, pos.z],
-                        volume,
-                        pitch,
-                        exclude_self.then_some(connection),
-                    );
+                    if let Some(sound) = SoundEventRef::registry(sound) {
+                        crate::game::inventory::play_sound_now_except(
+                            self,
+                            sound,
+                            source,
+                            [pos.x, pos.y, pos.z],
+                            volume,
+                            pitch,
+                            exclude_self.then_some(connection),
+                        );
+                    }
                 }
                 LivingEvent::OwnEntityEvent(event) => {
                     player.send(&EntityEvent { entity_id, event });
@@ -1399,6 +1502,18 @@ impl ServerState {
                 volume,
                 pitch,
             } => self.send_sourced_sound_near(None, *sound, *source, *pos, *volume, *pitch),
+            LivingEvent::DirectSound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except_self,
+                ..
+            } => {
+                let except = except_self.then_some(connection);
+                self.send_direct_sound_near(except, sound, *source, *pos, *volume, *pitch);
+            }
             LivingEvent::MotionToTrackers(motion) => {
                 let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
                     return true;
@@ -1450,6 +1565,39 @@ impl ServerState {
         let Some(sound) = SoundEventRef::registry(sound) else {
             return;
         };
+        self.send_sound_event_near(except, sound, source, pos, volume, pitch);
+    }
+
+    /// An inline sound (`SoundEvent` direct form) in `source`: to every player but `except`
+    /// within its range (the fixed one when it has it), in connection order.
+    pub(in crate::game) fn send_direct_sound_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: &plank_game::world::events::DirectSound,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let sound = SoundEventRef::Direct {
+            location: sound.location.clone(),
+            fixed_range: sound.fixed_range,
+        };
+        self.send_sound_event_near(except, sound, source, pos, volume, pitch);
+    }
+
+    /// [`Self::send_sourced_sound_near`] for an encoded holder: the packet goes to the
+    /// players in the event's range.
+    fn send_sound_event_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: SoundEventRef,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let range = crate::game::broadcast::sound_range(&sound, volume);
         let packet = Sound {
             sound,
             source: VarInt(source as i32),
@@ -1460,7 +1608,6 @@ impl ServerState {
             pitch,
             seed: self.block_changes.next_seed(),
         };
-        let range = 16.0 * f64::from(volume.max(1.0));
         // M12: only the players of the level worked on (a movement packet does not set the
         // other levels' players aside).
         let level = self.world.level;

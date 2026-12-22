@@ -2000,7 +2000,25 @@ impl ServerState {
                 volume,
                 pitch,
                 except,
-            } => self.send_entity_sound(*sound, *source, *pos, *volume, *pitch, *except),
+            } => {
+                if let Some(holder) = SoundEventRef::registry(*sound) {
+                    self.send_entity_sound(holder, *source, *pos, *volume, *pitch, *except);
+                }
+            }
+            EntityEvent::DirectSound {
+                sound: direct,
+                source,
+                pos,
+                volume,
+                pitch,
+                except,
+            } => {
+                let holder = SoundEventRef::Direct {
+                    location: direct.location.clone(),
+                    fixed_range: direct.fixed_range,
+                };
+                self.send_entity_sound(holder, *source, *pos, *volume, *pitch, *except);
+            }
             EntityEvent::LevelEvent { event, pos, data } => {
                 if let Some(packet) = encode(&LevelEvent {
                     event: *event,
@@ -2122,16 +2140,14 @@ impl ServerState {
     #[allow(clippy::too_many_arguments)] // the packet's fields
     fn send_entity_sound(
         &mut self,
-        sound: u32,
+        sound: SoundEventRef,
         source: SoundSource,
         pos: Vec3,
         volume: f32,
         pitch: f32,
         except: Option<i32>,
     ) {
-        let Some(sound) = SoundEventRef::registry(sound) else {
-            return;
-        };
+        let range = crate::game::broadcast::sound_range(&sound, volume);
         let seed = self.block_changes.next_seed();
         let Some(packet) = encode(&Sound {
             sound,
@@ -2145,7 +2161,6 @@ impl ServerState {
         }) else {
             return;
         };
-        let range = 16.0 * f64::from(volume.max(1.0));
         self.broadcast_near(except, pos, range, &packet);
     }
 

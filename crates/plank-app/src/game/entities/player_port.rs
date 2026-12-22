@@ -798,7 +798,7 @@ impl GamePlayers<'_> {
             };
             let entity_id = player.entity_id();
             let at = player.pos();
-            let sound = |sound, source, pos, volume, pitch| SoundAt {
+            let sound = |sound: SoundEventRef, source, pos, volume, pitch| SoundAt {
                 sound,
                 source,
                 pos,
@@ -846,8 +846,10 @@ impl GamePlayers<'_> {
                     exclude_self,
                 } => {
                     let except = exclude_self.then_some(entity_id);
-                    let sound = sound(id, SoundSource::Players, at, volume, pitch);
-                    send_sound(self.players, except, &sound);
+                    if let Some(holder) = SoundEventRef::registry(id) {
+                        let sound = sound(holder, SoundSource::Players, at, volume, pitch);
+                        send_sound(self.players, except, &sound);
+                    }
                 }
                 LivingEvent::SourcedSound {
                     sound: id,
@@ -857,7 +859,13 @@ impl GamePlayers<'_> {
                     exclude_self,
                 } => {
                     let except = exclude_self.then_some(entity_id);
-                    send_sound(self.players, except, &sound(id, source, at, volume, pitch));
+                    if let Some(holder) = SoundEventRef::registry(id) {
+                        send_sound(
+                            self.players,
+                            except,
+                            &sound(holder, source, at, volume, pitch),
+                        );
+                    }
                 }
                 LivingEvent::OthersSound {
                     sound: id,
@@ -868,7 +876,13 @@ impl GamePlayers<'_> {
                     except_self,
                 } => {
                     let except = except_self.then_some(entity_id);
-                    send_sound(self.players, except, &sound(id, source, pos, volume, pitch));
+                    if let Some(holder) = SoundEventRef::registry(id) {
+                        send_sound(
+                            self.players,
+                            except,
+                            &sound(holder, source, pos, volume, pitch),
+                        );
+                    }
                 }
                 LivingEvent::LevelSound {
                     sound: id,
@@ -876,7 +890,32 @@ impl GamePlayers<'_> {
                     pos,
                     volume,
                     pitch,
-                } => send_sound(self.players, None, &sound(id, source, pos, volume, pitch)),
+                } => {
+                    if let Some(holder) = SoundEventRef::registry(id) {
+                        send_sound(
+                            self.players,
+                            None,
+                            &sound(holder, source, pos, volume, pitch),
+                        );
+                    }
+                }
+                LivingEvent::DirectSound {
+                    sound: direct,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                    except_self,
+                    ..
+                } => {
+                    let except = except_self.then_some(entity_id);
+                    let holder = SoundEventRef::Direct {
+                        location: direct.location,
+                        fixed_range: direct.fixed_range,
+                    };
+                    let sound = sound(holder, source, pos, volume, pitch);
+                    send_sound(self.players, except, &sound);
+                }
                 // The use tick's bundle drops are the game loop's
                 // (`ServerState::apply_living_events`); this port runs hurt and change
                 // events only.
@@ -1223,8 +1262,31 @@ impl GamePlayers<'_> {
                 pitch,
                 except,
             } => {
+                if let Some(holder) = SoundEventRef::registry(sound) {
+                    let sound = SoundAt {
+                        sound: holder,
+                        source,
+                        pos,
+                        volume,
+                        pitch,
+                        seed: self.next_seed(),
+                    };
+                    send_sound(self.players, except, &sound);
+                }
+            }
+            EntityEvent::DirectSound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except,
+            } => {
                 let sound = SoundAt {
-                    sound,
+                    sound: SoundEventRef::Direct {
+                        location: sound.location.clone(),
+                        fixed_range: sound.fixed_range,
+                    },
                     source,
                     pos,
                     volume,
@@ -1359,6 +1421,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::SwingAnimation { .. }
         | EntityEvent::DamageEvent { .. }
         | EntityEvent::Sound { .. }
+        | EntityEvent::DirectSound { .. }
         | EntityEvent::LevelEvent { .. }
         | EntityEvent::TeleportEntity { .. }
         | EntityEvent::PlayerHurt { .. }
@@ -1391,8 +1454,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
 
 /// A sound to send ([`send_sound`]).
 pub(super) struct SoundAt {
-    /// `minecraft:sound_event` registry id.
-    pub sound: u32,
+    /// The sound event: a registry holder or an inline event.
+    pub sound: SoundEventRef,
     /// Category.
     pub source: SoundSource,
     /// Where.
@@ -1405,18 +1468,16 @@ pub(super) struct SoundAt {
     pub seed: i64,
 }
 
-/// `playSound` to every player but `except` (an entity id) within `16 × max(volume, 1)`
-/// blocks, in connection order.
+/// `playSound` to every player but `except` (an entity id) within the event's range
+/// (`SoundEvent.getRange`), in connection order.
 pub(super) fn send_sound(
     players: &mut FxHashMap<ConnectionId, Player>,
     except: Option<i32>,
     sound: &SoundAt,
 ) {
-    let Some(holder) = SoundEventRef::registry(sound.sound) else {
-        return;
-    };
+    let range = crate::game::broadcast::sound_range(&sound.sound, sound.volume);
     let Some(packet) = encode(&Sound {
-        sound: holder,
+        sound: sound.sound.clone(),
         source: VarInt(sound.source as i32),
         x: sound_coord(sound.pos.x),
         y: sound_coord(sound.pos.y),
@@ -1427,7 +1488,6 @@ pub(super) fn send_sound(
     }) else {
         return;
     };
-    let range = 16.0 * f64::from(sound.volume.max(1.0));
     projectile_view::broadcast_near(players, except, sound.pos, range, &packet);
 }
 
