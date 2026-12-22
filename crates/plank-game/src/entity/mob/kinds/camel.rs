@@ -51,6 +51,7 @@ use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `SITDOWN_DURATION_TICKS`.
 pub const SIT_DOWN_TICKS: i64 = 40;
@@ -310,22 +311,24 @@ fn set_pose_tick(cx: &mut MobCtx<'_>, tick: i64) {
     refresh(cx);
 }
 
-/// `sitDown`: the sit sound (`makeSound`), the pose and the tick `−time`.
+/// `sitDown`: the sit sound (`makeSound`), the entity action, the pose and the tick `−time`.
 pub fn sit_down(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_none_or(CamelState::sitting) {
         return;
     }
     make_sound(cx, sit_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, -time);
 }
 
-/// `standUp`: the stand sound, the pose and the tick `time`.
+/// `standUp`: the stand sound, the entity action, the pose and the tick `time`.
 pub fn stand_up(cx: &mut MobCtx<'_>) {
     if !state(cx.mob()).is_some_and(CamelState::sitting) {
         return;
     }
     make_sound(cx, stand_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, time);
 }
@@ -335,6 +338,7 @@ pub fn stand_up_instantly(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_none() {
         return;
     }
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, full_stand_tick(time));
 }
@@ -1120,6 +1124,7 @@ pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
 /// `handleStartJump`: the dash sound, the entity-action game event and the dash flag.
 pub fn handle_start_jump(cx: &mut MobCtx<'_>, _scale: f32) {
     make_sound(cx, dash_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     if let Some(state) = state_mut(cx.mob_mut()) {
         state.dashing = true;
     }
@@ -1215,6 +1220,7 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32) -> bool {
         return false;
     }
     play_eating_sound(cx);
+    cx.game_event(GameEvent::EAT);
     true
 }
 
