@@ -528,6 +528,10 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
         "difficulty normal",
     ])
     .await?;
+    // Players heal in wall time while the game is frozen, which would add heal lines.
+    lab.s
+        .rule_off("minecraft:overworld", "natural_health_regeneration")
+        .await?;
     let horse_nbt = format!(
         "{{Tags:[\"m\"],PersistenceRequired:1b,Tame:1b,Owner:{},Variant:257,\
          equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}",

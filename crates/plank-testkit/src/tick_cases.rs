@@ -2476,6 +2476,28 @@ impl<'a> TickScript<'a> {
         Ok(answers)
     }
 
+    /// Switches the boolean game rule `rule` off in `level` and fails unless the server took
+    /// the command and now reports the rule as false. Paper keeps one set of rules per level,
+    /// so `level` is the one in which the rule has to act. Nothing is recorded.
+    pub async fn rule_off(&mut self, level: &str, rule: &str) -> Result<()> {
+        let query = format!("execute in {level} run gamerule {rule}");
+        let set = format!("{query} false");
+        let answers = self.commands(&[set.as_str(), query.as_str()]).await?;
+        let taken = answers.first().is_some_and(|answer| {
+            answer.contains("now set to false") || answer.contains("already set to false")
+        });
+        let off = answers
+            .get(1)
+            .is_some_and(|answer| answer.contains("currently set to false"));
+        if !(taken && off) {
+            bail!(
+                "{:?}: `{set}` and `{query}` answered {answers:?}",
+                self.server.kind()
+            );
+        }
+        Ok(())
+    }
+
     /// The RCON connection, for the synchronous queries that cannot read the players while
     /// they wait ([`TickScript::query`], [`TickScript::game_time`]).
     fn rcon(&mut self) -> Result<&mut Rcon> {

@@ -443,8 +443,8 @@ async fn cartographer_body(lab: &mut Lab<'_>) -> Result<()> {
         "tp Alpha 0.5 -60 0.5 0 0",
         "time set 6000",
         "difficulty peaceful",
-        "gamerule doMobSpawning false",
-        "gamerule doDaylightCycle false",
+        "gamerule spawn_mobs false",
+        "gamerule advance_time false",
     ])
     .await?;
     // The map trade wants emeralds and a compass.
@@ -610,8 +610,8 @@ async fn chest_body(lab: &mut Lab<'_>) -> Result<()> {
         "tp Alpha 0.5 -60 0.5 0 0",
         "time set 6000",
         "difficulty peaceful",
-        "gamerule doMobSpawning false",
-        "gamerule doDaylightCycle false",
+        "gamerule spawn_mobs false",
+        "gamerule advance_time false",
         // The first pool of the shipwreck map table is the buried treasure map (discarded
         // when no treasure is found); the seed fixes the rest of the roll.
         "setblock 2 -60 2 minecraft:chest[facing=north]{LootTable:\"minecraft:chests/shipwreck_map\",LootTableSeed:42L}",
