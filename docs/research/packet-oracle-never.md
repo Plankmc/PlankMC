@@ -28,7 +28,7 @@ excluding test files: a hit means a send path exists somewhere in the source.
 - **play 28 debug/entity_value**: no send path (`cb::DEBUG_ENTITY_VALUE` has no reference in src)
 - **play 30 debug_sample**: no send path (`cb::DEBUG_SAMPLE` has no reference in src)
 - **play 31 delete_chat**: no send path (`cb::DELETE_CHAT` has no reference in src)
-- **play 40 game_rule_values**: no send path (`cb::GAME_RULE_VALUES` has no reference in src)
+- **play 40 game_rule_values**: sent only in answer to a client command; no recorded run or corpus case asks for it yet
 - **play 41 game_test_highlight_pos**: no send path (`cb::GAME_TEST_HIGHLIGHT_POS` has no reference in src)
 - **play 51 low_disk_space_warning**: no send path (`cb::LOW_DISK_SPACE_WARNING` has no reference in src)
 - **play 56 move_minecart_along_track**: no send path (`cb::MOVE_MINECART_ALONG_TRACK` has no reference in src)
