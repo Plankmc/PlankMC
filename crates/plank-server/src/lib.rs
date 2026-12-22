@@ -31,6 +31,7 @@
 
 pub mod eula;
 pub mod logging;
+mod ring_file;
 pub mod world_copy;
 
 use std::any::Any;
@@ -74,9 +75,12 @@ use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::debug::DebugGenerator;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator, terrain_cache_for_radius};
 use plank_worldgen::spawn::{NOISE_SPAWN_HEIGHT, initial_spawn, noise_spawn_origin};
+use plank_worldgen::structure::ring_cache::RingStore;
 use plank_worldgen::structure::rings::{PrefetchedRings, prefetch_rings};
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
+
+use crate::ring_file::RingFile;
 
 /// Everything needed to start a server.
 #[derive(Debug, Clone)]
@@ -676,6 +680,14 @@ fn server_dir(config: &LaunchConfig) -> &Path {
     }
 }
 
+/// Plank's cache folder: the server jar copies and what is derived from them.
+fn cache_dir(config: &LaunchConfig) -> PathBuf {
+    config
+        .mojang_cache
+        .clone()
+        .unwrap_or_else(|| server_dir(config).join("cache"))
+}
+
 /// Reads the game assets Plank reads from the official server jar (English translations,
 /// structure templates, registry data and providers), in two phases
 /// ([`load_jar_and_registries`], then [`load_templates`]), downloading it into the cache
@@ -698,10 +710,7 @@ fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
 /// fresh-start ring prefetch overlaps: building its biome source reads the installed
 /// registries, so the prefetch starts only after this phase.
 fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plank_mojang::Assets> {
-    let cache = config
-        .mojang_cache
-        .clone()
-        .unwrap_or_else(|| server_dir(config).join("cache"));
+    let cache = cache_dir(config);
     let jar = |release: &'static plank_mojang::GameVersion| -> Result<plank_mojang::Assets> {
         let assets = if download {
             plank_mojang::Assets::ensure(release, &cache)
@@ -1270,12 +1279,14 @@ fn open_and_pregenerate(
         }
         _ => None,
     };
+    let ring_file: Arc<dyn RingStore> = Arc::new(RingFile::in_cache(&cache_dir(config)));
     let generator = choose_generator_with_prefetched(
         info.generator(),
         overworld,
         info.seed,
         generation_radius(config, info.created),
         prefetched,
+        Some(ring_file),
     );
     let storage: Arc<dyn WorldStorage> = Arc::new(opened.start(sink));
     if info.created && !matches!(info.generator(), StoredGenerator::Debug) {
@@ -1459,7 +1470,7 @@ pub fn choose_generator(
     seed: i64,
     generation_radius: u32,
 ) -> Arc<dyn ChunkGenerator> {
-    choose_generator_with_prefetched(stored, dimension, seed, generation_radius, None)
+    choose_generator_with_prefetched(stored, dimension, seed, generation_radius, None, None)
 }
 
 /// [`choose_generator`] with ring positions prefetched in the background from the
@@ -1467,12 +1478,16 @@ pub fn choose_generator(
 /// here installs them and joins them on first use instead of starting its own
 /// background searches. `None` (every caller but the fresh-world start) keeps the
 /// usual background start at build time.
+///
+/// With `ring_store` a noise generator reads the ring positions an earlier start stored
+/// there, and stores the ones it gets otherwise, on the background thread.
 fn choose_generator_with_prefetched(
     stored: &StoredGenerator,
     dimension: &'static DimensionType,
     seed: i64,
     generation_radius: u32,
     prefetched: Option<PrefetchedRings>,
+    ring_store: Option<Arc<dyn RingStore>>,
 ) -> Arc<dyn ChunkGenerator> {
     match stored {
         StoredGenerator::Flat(settings) => {
@@ -1499,7 +1514,9 @@ fn choose_generator_with_prefetched(
             generate_structures,
         } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
             Ok(generator) => {
-                let has_prefetched = prefetched.is_some();
+                // Prefetched positions are joined where they are first needed; with a
+                // store the background join runs too, so that they are stored.
+                let join_now = prefetched.is_none() || ring_store.is_some();
                 let generator = generator
                     .with_structures(*generate_structures)
                     .with_terrain_cache(terrain_cache_for_radius(generation_radius))
@@ -1508,8 +1525,12 @@ fn choose_generator_with_prefetched(
                     Some(prefetched) => generator.with_prefetched_rings(prefetched),
                     None => generator,
                 };
+                let generator = match ring_store {
+                    Some(store) => generator.with_ring_store(store),
+                    None => generator,
+                };
                 let generator = Arc::new(generator);
-                if !has_prefetched {
+                if join_now {
                     generator.start_rings_in_background();
                 }
                 generator

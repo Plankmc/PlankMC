@@ -57,6 +57,25 @@ format as before, so world generation behaviour is unchanged. A server running t
 release also reads the canonical release's jar at startup, because the engine runs on the
 canonical tables while serving the older one.
 
+## Derived files in the cache folder
+
+Beside the jars, the cache folder holds what is derived from them, each written to a temporary
+file and renamed into place. All of them can be deleted at any time; the next start makes them
+again.
+
+* `mojang_<version>-<sha1>.templates.json`: the converted structure templates.
+* `ring_positions.bin`: the stronghold ring positions of the last world setups, so that a
+  restart does not run the biome searches for them again (they cost a few seconds of processor
+  time). It is not Mojang content. It holds at most 8 entries (a few KiB), so worlds that share
+  a cache folder share the file, the ninth setup dropping the oldest; of two servers writing at
+  once one wins, and the other searches once more. An entry is found only under a key made of
+  the seed, the biome source, the noise settings, the ring placement rules, the game and Plank
+  versions, the file format and a fingerprint of the build's sources. A missing, damaged,
+  foreign or unreadable file, or a folder that cannot be written, only means that the positions
+  are searched, as without the file (at most one debug log line). The world folder is not
+  involved. Flat worlds do not use it (their search costs nothing). The layout is described in
+  `plank-worldgen`'s `structure::ring_cache`.
+
 ## Tests and tools
 
 Tests and developer tools read the same cache through `plank_mojang::testing`

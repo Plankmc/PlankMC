@@ -844,6 +844,18 @@ impl NoiseChunkGenerator {
         self
     }
 
+    /// Keeps the stronghold ring positions in `store`: a later start of the same world
+    /// setup reads them instead of searching again. The positions are the same either way.
+    /// Call it before generating anything.
+    #[must_use]
+    pub fn with_ring_store(
+        mut self,
+        store: Arc<dyn crate::structure::ring_cache::RingStore>,
+    ) -> Self {
+        self.starts.remember_rings(store, &self.settings_id);
+        self
+    }
+
     /// The structure and structure set registries.
     pub const fn structure_registry(&self) -> &StructureRegistry {
         &self.structure_registry

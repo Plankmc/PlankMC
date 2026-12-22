@@ -77,6 +77,14 @@ impl MultiNoiseBiomeSource {
         })
     }
 
+    /// A source over any parameter list.
+    #[cfg(test)]
+    pub(crate) fn of(values: Vec<(ParameterPoint, u32)>) -> Result<Self, BiomeSourceError> {
+        Ok(Self {
+            parameters: ParameterList::new(values)?,
+        })
+    }
+
     /// The distinct biomes in parameter order (`BiomeSource.possibleBiomes`).
     pub fn possible_biomes(&self) -> Vec<u32> {
         let mut seen = Vec::new();

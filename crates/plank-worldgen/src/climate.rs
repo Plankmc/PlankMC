@@ -28,7 +28,7 @@ pub fn quantize_coord(value: f32) -> i64 {
 }
 
 /// An inclusive interval on one quantized climate axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Parameter {
     min: i64,
     max: i64,
@@ -158,7 +158,7 @@ impl TargetPoint {
 }
 
 /// One biome's six intervals and fixed offset cost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParameterPoint {
     parameters: [Parameter; 6],
     offset: i64,

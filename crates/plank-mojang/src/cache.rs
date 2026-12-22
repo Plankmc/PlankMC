@@ -326,14 +326,18 @@ fn temporary_path(path: &Path) -> PathBuf {
 
 /// Writes `bytes` to `path` through a temporary file in the same folder, so a partial
 /// download never looks like a verified jar. Concurrent writers each use their own temporary
-/// file; the last rename wins and all of them leave complete content.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+/// file; the last rename wins and all of them leave complete content. Plank's other derived
+/// files in the cache folder are written the same way.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = temporary_path(path);
-    {
-        let mut file =
-            fs::File::create(&temp).with_context(|| format!("creating {}", temp.display()))?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+    let mut file =
+        fs::File::create(&temp).with_context(|| format!("creating {}", temp.display()))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        // A full disk must not leave one more temporary behind at every start.
+        let _ = fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("writing {}", temp.display()));
     }
     if fs::rename(&temp, path).is_err() {
         // Windows cannot rename over an existing file; another process may have written it.

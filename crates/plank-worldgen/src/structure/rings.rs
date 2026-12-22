@@ -7,6 +7,8 @@
 //! threads with the same forks.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use plank_game::loot::random::RandomSource;
@@ -14,6 +16,7 @@ use plank_types::{BlockPos, ChunkPos};
 
 use super::StructureEnv;
 use super::StructureRegistry;
+use super::ring_cache::{RingMemory, RingStore};
 use super::types::{BiomeSet, StructurePlacement, StructureSet};
 use crate::biome::BiomeSource;
 use crate::density::{DensityCompiler, NoiseRouter};
@@ -188,6 +191,11 @@ pub struct RingCache {
     /// Positions started before this cache existed ([`prefetch_rings`]), joined on
     /// first use in place of computing them here.
     prefetched: Option<PrefetchedRings>,
+    /// Positions stored by an earlier start of this world setup.
+    memory: Option<RingMemory>,
+    /// The sets this cache searched itself.
+    #[cfg(test)]
+    searches: AtomicUsize,
 }
 
 impl RingCache {
@@ -202,8 +210,21 @@ impl RingCache {
         Self {
             sets: Mutex::default(),
             seed: Some(seed),
-            prefetched: None,
+            ..Self::default()
         }
+    }
+
+    /// Reads positions stored by an earlier start of the noise generator with settings
+    /// `settings_id` from `store` instead of searching for them, and stores the ones this
+    /// start finds ([`super::ring_cache`]). Call it before generating anything.
+    pub fn remember_in(&mut self, store: Arc<dyn RingStore>, settings_id: &str) {
+        self.memory = Some(RingMemory::new(store, settings_id.to_owned()));
+    }
+
+    /// How many sets this cache has searched itself.
+    #[cfg(test)]
+    pub(crate) fn searches(&self) -> usize {
+        self.searches.load(Ordering::SeqCst)
     }
 
     /// Uses `prefetched` (started from the same seed, settings and biome source this
@@ -235,42 +256,68 @@ impl RingCache {
             Ok(mut sets) => Arc::clone(sets.entry(set.index).or_default()),
             Err(_) => Arc::new(OnceLock::new()),
         };
-        cell.get_or_init(|| {
-            // Positions prefetched before this generator existed join here: the same
-            // result the computation below would produce for this set. A prefetch
-            // computed from another seed, biome source or set table never matches
-            // this environment and falls through to that computation.
-            if let Some(prefetched) = &self.prefetched {
-                let published = prefetched.wait_published();
-                if published
-                    .fingerprint
-                    .matches(env, self.seed.unwrap_or(env.seed))
-                    && let Some(result) = published.results.get(&set.index)
-                {
-                    return result.clone();
+        // What the cell was just filled with and the store does not hold yet. It is stored
+        // after the cell is filled, so no placement waits for the disk.
+        let mut unstored = None;
+        let result = cell
+            .get_or_init(|| {
+                let rings_seed = self.seed.unwrap_or(env.seed);
+                let key = || {
+                    let memory = self.memory.as_ref()?;
+                    env.router.map(|_| memory.key(env, rings_seed, set.index))
+                };
+                // Positions prefetched before this generator existed join here: the same
+                // result the computation below would produce for this set. A prefetch
+                // computed from another seed, biome source or set table never matches
+                // this environment and falls through to that computation.
+                if let Some(prefetched) = &self.prefetched {
+                    let published = prefetched.wait_published();
+                    if published.fingerprint.matches(env, rings_seed)
+                        && let Some(result) = published.results.get(&set.index)
+                    {
+                        unstored = result.as_ref().and_then(|_| key());
+                        return result.clone();
+                    }
                 }
-            }
-            let possible = env.biomes.possible_biomes();
-            let placeable = set.structures.iter().any(|entry| {
-                entry
-                    .structure
-                    .biomes
-                    .ids()
-                    .iter()
-                    .any(|biome| possible.contains(biome))
-            });
-            placeable.then(|| {
-                Arc::new(RingPositions::new(ring_positions(
+                let possible = env.biomes.possible_biomes();
+                let placeable = set.structures.iter().any(|entry| {
+                    entry
+                        .structure
+                        .biomes
+                        .ids()
+                        .iter()
+                        .any(|biome| possible.contains(biome))
+                });
+                if !placeable {
+                    return None;
+                }
+                let key = key();
+                if let Some(memory) = &self.memory
+                    && let Some(key) = key
+                    && let Some(positions) = memory.lookup(key, *count)
+                {
+                    return Some(Arc::new(RingPositions::new(positions)));
+                }
+                #[cfg(test)]
+                self.searches.fetch_add(1, Ordering::SeqCst);
+                unstored = key;
+                Some(Arc::new(RingPositions::new(ring_positions(
                     env,
-                    self.seed.unwrap_or(env.seed),
+                    rings_seed,
                     *distance,
                     *spread,
                     *count,
                     preferred_biomes,
-                )))
+                ))))
             })
-        })
-        .clone()
+            .clone();
+        if let Some(memory) = &self.memory
+            && let Some(key) = unstored
+            && let Some(rings) = &result
+        {
+            memory.remember(key, rings.positions());
+        }
+        result
     }
 }
 
@@ -666,7 +713,9 @@ pub(crate) fn find_biome_horizontal_with(
 
 #[cfg(test)]
 mod tests {
+    use super::super::ring_cache::tests::MemoryStore;
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn java_round_rounds_half_up() {
@@ -1165,5 +1214,95 @@ mod tests {
         let radius = f64::from(last.x).hypot(f64::from(last.z));
         // The eighth circle: 4 * 32 + 7 * 6 * 32 = 1472 +- 40.
         assert!((1430.0..=1514.0).contains(&radius), "{radius}");
+    }
+
+    /// A generator of `preset_generator`'s kind that keeps its rings in `store`.
+    fn storing_generator(
+        seed: i64,
+        settings_id: &str,
+        biomes: BiomeSource,
+        store: &Arc<MemoryStore>,
+    ) -> crate::pipeline::NoiseChunkGenerator {
+        preset_generator(seed, settings_id, biomes).with_ring_store(store.clone())
+    }
+
+    /// Positions read from the store equal the searched ones, in order, for every noise
+    /// preset and both versions, and reading them runs no search. Searches are slow in a
+    /// test build, so only the normal and the single biome world try several seeds.
+    #[test]
+    fn stored_positions_match_the_search_and_run_none() {
+        use plank_data::GameVersion;
+        const SEEDS: [i64; 3] = [0, 1_234_567_890, -987_654_321];
+        const PRESETS: [(&str, Option<&str>, &[i64]); 4] = [
+            ("minecraft:overworld", None, &SEEDS),
+            ("minecraft:large_biomes", None, &[1_234_567_890]),
+            ("minecraft:amplified", None, &[-987_654_321]),
+            ("minecraft:overworld", Some("minecraft:plains"), &SEEDS),
+        ];
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                // One store for all of them: no setup may read another one's positions.
+                let store = Arc::new(MemoryStore::default());
+                for (settings_id, fixed, seeds) in PRESETS {
+                    for &seed in seeds {
+                        let what = format!("{version:?} {settings_id} {fixed:?} seed {seed}");
+                        let biomes = match fixed {
+                            Some(name) => BiomeSource::fixed(name).unwrap(),
+                            None => BiomeSource::multi_noise("minecraft:overworld").unwrap(),
+                        };
+                        let first = storing_generator(seed, settings_id, biomes.clone(), &store);
+                        let searched = synchronous_positions(&first);
+                        assert_eq!(first.structure_starts().rings().searches(), 1, "{what}");
+                        let second = storing_generator(seed, settings_id, biomes, &store);
+                        assert_eq!(synchronous_positions(&second), searched, "{what}");
+                        assert_eq!(second.structure_starts().rings().searches(), 0, "{what}");
+                    }
+                }
+                assert_eq!(store.damaged.load(Ordering::SeqCst), 0);
+            });
+        }
+    }
+
+    /// A damaged, truncated, empty or foreign file gives the searched positions and is
+    /// written anew. A single biome world: its search is quick.
+    #[test]
+    fn a_bad_file_falls_back_to_the_search() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let plains = || BiomeSource::fixed("minecraft:plains").unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let first = storing_generator(0, "minecraft:overworld", plains(), &store);
+        let searched = synchronous_positions(&first);
+        let good = store.bytes().expect("stored");
+        let mut flipped = good.clone();
+        flipped[40] ^= 1;
+        for bad in [
+            flipped,
+            good[..good.len() / 2].to_vec(),
+            Vec::new(),
+            b"something else".to_vec(),
+        ] {
+            store.set(bad);
+            let generator = storing_generator(0, "minecraft:overworld", plains(), &store);
+            assert_eq!(synchronous_positions(&generator), searched);
+            assert_eq!(generator.structure_starts().rings().searches(), 1);
+            assert_eq!(store.bytes(), Some(good.clone()));
+        }
+    }
+
+    /// The positions a new world prefetched are stored by the join, so that the first
+    /// restart already reads them.
+    #[test]
+    fn prefetched_positions_are_stored() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let overworld = || BiomeSource::multi_noise("minecraft:overworld").unwrap();
+        let store = Arc::new(MemoryStore::default());
+        let prefetched = prefetch_rings(0, "minecraft:overworld", overworld()).unwrap();
+        let created = storing_generator(0, "minecraft:overworld", overworld(), &store)
+            .with_prefetched_rings(prefetched);
+        let joined = synchronous_positions(&created);
+        let restarted = storing_generator(0, "minecraft:overworld", overworld(), &store);
+        assert_eq!(synchronous_positions(&restarted), joined);
+        assert_eq!(restarted.structure_starts().rings().searches(), 0);
     }
 }
