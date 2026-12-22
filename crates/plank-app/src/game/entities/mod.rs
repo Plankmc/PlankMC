@@ -1107,6 +1107,11 @@ impl ServerState {
             let Some((0, attacker, remaining)) = mob.mob.last_hurt_by_player else {
                 return false;
             };
+            if attacker < 0 {
+                // An identity-less credit (a conversion carries the timer only):
+                // nothing to resolve, and the identity must not come back.
+                return false;
+            }
             let Some(uuid) = self
                 .players
                 .values()
@@ -1125,6 +1130,46 @@ impl ServerState {
             }
             false
         });
+    }
+
+    /// Applies the conversions' queued team moves to the board (`convertCommon`): the
+    /// new mob's UUID joins the captured team and the old mob's leaves it. The level's
+    /// rules snapshot already moved during the tick and rebuilds from the board at the
+    /// next tick.
+    pub(in crate::game) fn drain_team_transfers(&mut self) {
+        let transfers = std::mem::take(&mut self.block_changes.context.pending_team_transfers);
+        for transfer in &transfers {
+            // `ServerScoreboard.addPlayerToTeam`: a player new to the team joins through
+            // the dirtying change and broadcasts ADD; already a member changes nothing.
+            let already = self
+                .scoreboard
+                .board
+                .player_team(&transfer.to)
+                .is_some_and(|team| team.name == transfer.team);
+            if !already && self.scoreboard.board.team(&transfer.team).is_some() {
+                self.scoreboard_change()
+                    .join_team(&transfer.to, &transfer.team);
+                self.broadcast_scoreboard(&crate::game::scoreboard::team_join(
+                    &transfer.team,
+                    std::slice::from_ref(&transfer.to),
+                ));
+            }
+            // `removePlayerFromTeam` behind `convertCommon`'s guard (the old UUID is on
+            // the captured team): REMOVE and dirty, once per split.
+            let member = self
+                .scoreboard
+                .board
+                .player_team(&transfer.from)
+                .is_some_and(|team| team.name == transfer.team);
+            if member {
+                self.scoreboard_change()
+                    .leave_team(&transfer.from, &transfer.team);
+                self.broadcast_scoreboard(&crate::game::scoreboard::team_leave(
+                    &transfer.team,
+                    std::slice::from_ref(&transfer.from),
+                ));
+            }
+        }
     }
 
     /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
@@ -1475,6 +1520,8 @@ impl ServerState {
     pub(super) fn drain_entity_events(&mut self) {
         // M11a: the players who hurt mobs since the last drain get their UUID in the memory.
         self.fill_last_hurt_by_player();
+        // Conversions since the last drain move their team membership to the new UUIDs.
+        self.drain_team_transfers();
         for event in self.block_changes.context.events.entities.take() {
             match event {
                 EntityEvent::PlayerHurt {

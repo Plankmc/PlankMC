@@ -657,6 +657,55 @@ fn m11e_vc_lightning_turns_a_villager_into_a_witch() {
     assert!(cx.world.context_ref().entities.get(id).is_some());
 }
 
+/// `ConversionType.SINGLE`: a villager riding a minecart struck by lightning becomes a
+/// witch still riding the minecart.
+#[test]
+fn a_villager_in_a_minecart_struck_by_lightning_stays_in_the_cart_as_a_witch() {
+    use crate::entity::lightning::ThunderOutcome;
+    use crate::entity::vehicle::minecart;
+    use crate::entity::vehicle::record::MinecartKind;
+
+    let mut world = MemoryWorld::new();
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let cart =
+        minecart::spawn(&mut world, MinecartKind::Rideable, at, Vec3::ZERO).expect("a minecart");
+    let id = world.add_mob("minecraft:villager", at);
+    assert!(
+        crate::entity::mount::mount(&mut world, id, cart),
+        "the villager rides"
+    );
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(super::thunder_hit(&mut cx, 0), ThunderOutcome::Handled);
+    assert!(
+        cx.world.context_ref().entities.get(id).is_none(),
+        "the villager left"
+    );
+    let (witch_id, _) = find_species(cx.world, |species| matches!(species, Species::Witch(_)))
+        .expect("a witch where the villager was");
+    let cart_entity = cx.world.context_ref().entities.get(cart).expect("the cart");
+    assert_eq!(
+        cart_entity.base.passenger_ids,
+        vec![witch_id],
+        "the witch rides the cart"
+    );
+    assert_eq!(
+        cx.world
+            .context_ref()
+            .entities
+            .get(witch_id)
+            .unwrap()
+            .base
+            .vehicle,
+        Some(cart),
+        "the cart is the witch's vehicle"
+    );
+}
+
 /// The four places of a villager, each with one ticket taken by it.
 const PLACES: [(MemoryId, PoiKind, BlockPos); 4] = [
     (MemoryId::Home, PoiKind::Home, BlockPos::new(1, 64, 5)),
