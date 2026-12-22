@@ -369,9 +369,9 @@ pub(crate) fn save_root_vehicle(state: &mut ServerState, player: &mut Player) {
             Compound::new()
         }
     };
-    // `PlayerList.remove`: a lone rider stops riding before its stack leaves.
+    // `PlayerList.remove`: the player stops riding, before the stack of a lone rider leaves.
     let leaver = player.entity_id();
-    plank_game::entity::mount::leave_at_logout(&mut state.level_blocks(), leaver, ridden, !shared);
+    plank_game::entity::mount::leave_at_logout(&mut state.level_blocks(), leaver, ridden);
     state.drain_entity_events();
     if shared {
         player.set_root_vehicle(None);

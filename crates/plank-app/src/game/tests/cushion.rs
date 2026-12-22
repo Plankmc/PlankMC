@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use plank_game::entity::EntityKind;
 use plank_game::world::game_event::GameEvent;
+use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_ports::testing::MemoryStorage;
 use plank_ports::{
@@ -12,7 +13,7 @@ use plank_ports::{
     StoredEntities, WorldInfo,
 };
 use plank_protocol::packets::play;
-use plank_protocol::types::VarInt;
+use plank_protocol::types::{BlockHitResult, VarInt};
 use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, Vec3};
 
 use super::super::chunks::ChunkCtx;
@@ -267,4 +268,114 @@ fn a_player_that_quits_on_a_cushion_sits_on_it_again() {
     let entities = &state.block_changes.context.entities;
     assert_eq!(entities.get(seat).expect("cushion").base.pos, at);
     assert_eq!(rides(&mut state), []);
+}
+
+/// The cushion item used on the top of a block places a cushion, and a click on it sits the
+/// player down.
+#[test]
+fn a_cushion_placed_by_use_is_sat_on() {
+    let (mut state, ..) = running(Vec::new());
+    let feet = state.players[&1].pos();
+    #[allow(clippy::cast_possible_truncation, reason = "a block near spawn")]
+    let floor = BlockPos::new(
+        feet.x.floor() as i32 + 2,
+        feet.y.floor() as i32 - 1,
+        feet.z.floor() as i32,
+    );
+    state.player_command(
+        1,
+        &format!(
+            "setblock {} {} {} minecraft:stone",
+            floor.x, floor.y, floor.z
+        ),
+    );
+    let item = ItemId::from_name("minecraft:red_cushion").unwrap();
+    assert!(
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::of(item, 1))
+    );
+    state.handle_packet(
+        1,
+        play::Serverbound::UseItemOn(play::UseItemOn {
+            hand: play::InteractionHand::MainHand,
+            hit: BlockHitResult {
+                pos: floor,
+                face: 1,
+                cursor: [0.5, 1.0, 0.5],
+                inside: false,
+                world_border_hit: false,
+            },
+            sequence: VarInt(1),
+        }),
+    );
+    let cushion = plank_data::entities::entity_type_id("minecraft:cushion").unwrap();
+    let placed: Vec<i32> = state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|entity| entity.base.type_id == i32::from(cushion))
+        .map(plank_game::entity::Entity::id)
+        .collect();
+    let [id] = placed[..] else {
+        panic!("one cushion: {placed:?}");
+    };
+    state.handle_interact(1, id, 0, Vec3::default(), false);
+    assert_eq!(state.players[&1].vehicle(), Some(id));
+}
+
+/// `PlayerList.remove` ends in `unRide`: a rider that shares its vehicle also tells the game
+/// it got off when it logs out.
+#[test]
+fn a_rider_quitting_a_shared_boat_posts_entity_dismount() {
+    let (mut state, storage, channel, _recorder) = running(Vec::new());
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 2,
+            profile: GameProfile::offline("Bo"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    for _ in 0..3 {
+        pump(&mut state, &storage, &channel);
+        state.tick(Instant::now());
+    }
+    state.handle_packet(2, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+    let feet = state.players[&1].pos();
+    let nbt = Compound::new().with("NoGravity", true);
+    let boat = state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(feet.x + 1.5, feet.y, feet.z),
+            Some(&nbt),
+        )
+        .expect("summoned");
+    for name in ["Alex", "Bo"] {
+        state.player_command(
+            1,
+            &format!("ride {name} mount @e[type=minecraft:oak_boat,limit=1]"),
+        );
+    }
+    assert_eq!(state.players[&1].vehicle(), Some(boat));
+    assert_eq!(state.players[&2].vehicle(), Some(boat));
+    let at = state
+        .block_changes
+        .context
+        .entities
+        .get(boat)
+        .expect("the boat")
+        .base
+        .pos;
+    state.capture_game_events(feet);
+    state.handle(Inbound::Leave { connection: 2 }, Instant::now());
+    assert_eq!(rides(&mut state), [(GameEvent::ENTITY_DISMOUNT, at)]);
 }

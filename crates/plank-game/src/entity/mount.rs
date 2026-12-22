@@ -351,16 +351,15 @@ fn got_up(world: &mut dyn BlockWorld, vehicle: i32) {
 }
 
 /// The riding part of a logout: the player `player` leaves `vehicle`, whose link the
-/// application drops itself. `stops_riding` is `PlayerList.remove`'s `stopRiding` of a lone
-/// rider, which tells the game; a rider sharing its vehicle only leaves its seat.
-pub fn leave_at_logout(world: &mut dyn BlockWorld, player: i32, vehicle: i32, stops_riding: bool) {
+/// application drops itself. A lone rider and one sharing its vehicle both end in
+/// `stopRiding` (`PlayerList.remove`'s `unRide`), which tells the game.
+pub fn leave_at_logout(world: &mut dyn BlockWorld, player: i32, vehicle: i32) {
     got_up(world, vehicle);
-    if stops_riding
-        && let Some(at) = world
-            .context_ref()
-            .entities
-            .get(vehicle)
-            .map(|e| e.base.pos)
+    if let Some(at) = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|e| e.base.pos)
     {
         post_player_ride_event(world, GameEvent::ENTITY_DISMOUNT, player, at);
     }
@@ -1150,9 +1149,7 @@ fn is_baby(entity: &Entity) -> bool {
 
 /// `canAddPassenger`: one passenger, a camel up to three (M11c1 MR), a boat two (a chest
 /// boat one) while its eye is not in water (M11d BT). `couldAcceptPassenger`
-/// is not folded in: in vanilla only `Marker` and `OminousItemSpawner` override it to
-/// refuse, and neither is a stored entity record in Plank (a marker stays opaque). A kind
-/// that becomes one needs that check here.
+/// is not folded in: [`could_accept_passenger`] answers it.
 /// `Entity.couldAcceptPassenger`: markers and ominous item spawners refuse every
 /// passenger.
 fn could_accept_passenger(vehicle: &Entity) -> bool {
