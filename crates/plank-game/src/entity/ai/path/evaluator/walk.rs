@@ -15,7 +15,7 @@ use plank_types::BlockPos;
 use super::{EvalFlags, NodeEvaluator};
 use crate::entity::EntityRef;
 use crate::entity::ai::path::context::{PathMob, PathfindingContext};
-use crate::entity::ai::path::node::{NodeArena, NodeId, Target};
+use crate::entity::ai::path::node::{Node, NodeArena, NodeId, Target};
 use crate::entity::ai::path::types::{PathMode, PathType, is_pathfindable};
 use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
@@ -568,7 +568,6 @@ impl WalkNodeEvaluator {
     /// `tryJumpOn`: the node one block up; a mob thinner than a block also needs head room
     /// over the column it comes from.
     #[allow(clippy::too_many_arguments, reason = "vanilla's parameter list")]
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor to int")]
     fn try_jump_on(
         &mut self,
         cx: &mut PathfindingContext<'_>,
@@ -581,49 +580,57 @@ impl WalkNodeEvaluator {
         current: PathType,
     ) -> Option<NodeId> {
         let (x, y, z) = at;
-        let above = self.find_accepted_node(
-            cx,
-            mob,
-            arena,
-            (x, y + 1, z),
-            jump - 1,
-            node_height,
-            step,
-            current,
-        )?;
-        if mob.width >= 1.0 {
-            return Some(above);
+        let raised = (x, y + 1, z);
+        let landing =
+            self.find_accepted_node(cx, mob, arena, raised, jump - 1, node_height, step, current)?;
+        let node = *arena.node(landing);
+        if mob.width >= 1.0 || !matches!(node.ty, PathType::Open | PathType::Walkable) {
+            return Some(landing);
         }
-        let a = *arena.node(above);
-        if a.ty != PathType::Open && a.ty != PathType::Walkable {
-            return Some(above);
+        let takeoff = (x - step.0, y + 1, z - step.1);
+        let sweep = self.jump_box(cx, mob, arena, takeoff, &node);
+        if self.has_collisions(cx, mob, &sweep) {
+            None
+        } else {
+            Some(landing)
         }
-        let centre_x = f64::from(x - step.0) + 0.5;
-        let centre_z = f64::from(z - step.1) + 0.5;
+    }
+
+    /// The box a jumping mob needs free: its width over the `takeoff` column, from just above
+    /// that floor to its height above the floor of the `landing` node.
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor to int")]
+    fn jump_box(
+        &self,
+        cx: &mut PathfindingContext<'_>,
+        mob: &PathMob,
+        arena: &mut NodeArena,
+        takeoff: (i32, i32, i32),
+        landing: &Node,
+    ) -> Aabb {
+        let (x, y, z) = takeoff;
+        let centre_x = f64::from(x) + 0.5;
+        let centre_z = f64::from(z) + 0.5;
         let half = f64::from(mob.width) / 2.0;
-        let floor = self.floor_level_of(
+        // The takeoff floor is read before the landing floor.
+        let low = self.floor_level_of(
             cx,
             mob,
             arena,
             centre_x.floor() as i32,
-            y + 1,
+            y,
             centre_z.floor() as i32,
         );
-        let top =
-            f64::from(mob.height) + self.floor_level_of(cx, mob, arena, a.x, a.y, a.z) - 0.002;
-        let grow = [
+        let high = f64::from(mob.height)
+            + self.floor_level_of(cx, mob, arena, landing.x, landing.y, landing.z)
+            - 0.002;
+        [
             centre_x - half,
-            floor + 0.001,
+            low + 0.001,
             centre_z - half,
             centre_x + half,
-            top,
+            high,
             centre_z + half,
-        ];
-        if self.has_collisions(cx, mob, &grow) {
-            None
-        } else {
-            Some(above)
-        }
+        ]
     }
 
     /// `tryFindFirstNonWaterBelow`: down through water, each water node at the max cost; the
