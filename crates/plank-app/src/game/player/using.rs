@@ -31,6 +31,7 @@ use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::Hand;
 use plank_game::inventory::use_state::{self, AfterUse};
 use plank_game::world::events::{SoundSource, WorldEvent};
+use plank_game::world::game_event::GameEvent;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
@@ -370,7 +371,8 @@ impl ServerState {
     }
 
     /// `TeleportRandomlyConsumeEffect.apply` for a player: the search, then `player_position`,
-    /// entity event 46 to the trackers and the player, the teleport sound at the destination
+    /// entity event 46 to the trackers and the player, `teleport` where the player left
+    /// from, the teleport sound at the destination
     /// (unless a silent 26.4 user), level event 2017 at the origin with the packed direction
     /// (only when `directional_particles`); the fall distance is reset.
     fn teleport_randomly(
@@ -404,6 +406,7 @@ impl ServerState {
             self.tracking
                 .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
         }
+        self.post_player_game_event(connection, GameEvent::TELEPORT, origin, None);
         if !silent && let Some(sound) = consume::named_sound(consume::CHORUS_TELEPORT_SOUND) {
             crate::game::inventory::play_sound_now(
                 self,

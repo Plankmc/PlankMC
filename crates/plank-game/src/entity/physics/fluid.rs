@@ -16,16 +16,18 @@
 //! at a volume of 0.25 or more; a player's splash is not sent to the player) with the volume `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)`
 //! and the pitch `1 ± 0.4` from the entity random, then the particle draws:
 //! `1 + width * 20` rounds of 3 doubles (the bubble loop) then 2 (the splash loop) on
-//! the entity random (rounded up as each loop runs), and
+//! the entity random (rounded up as each loop runs), and last the `splash` game event. 26.3's
+//! experience orbs and 26.4's area effect clouds do not splash.
 
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::collide::floor;
 use super::inside::{ContactBody, is_type, play_entity_sound};
-use crate::entity::EntityRef;
+use crate::entity::{EntityKind, EntityRef};
 use crate::fluids::flow::flow_vector;
 use crate::fluids::state::fluid_state;
+use crate::living::damage::item_tagged;
 use crate::world::BlockWorld;
 
 /// Water's push scale.
@@ -113,9 +115,14 @@ pub fn update_body(
         heights.water = water;
         heights.in_water = true;
         if !body.in_water && !first_tick {
-            // 26.4's `AreaEffectCloud` overrides `doWaterSplashEffect` to do nothing: no
-            // splash sound (and no SPLASH game event) for the dragon breath cloud.
-            let splashes = !(in_26_4 && is_type(body.type_id, "minecraft:area_effect_cloud"));
+            // `doWaterSplashEffect` does nothing for 26.3's `ExperienceOrb` and 26.4's
+            // `AreaEffectCloud`: no sound, no particle draws, no `splash` event.
+            let silent = if in_26_4 {
+                "minecraft:area_effect_cloud"
+            } else {
+                "minecraft:experience_orb"
+            };
+            let splashes = !is_type(body.type_id, silent);
             // `Player.doWaterSplashEffect` skips a spectator.
             if splashes && !(body.entity.is_player() && body.no_physics) {
                 splash(world, body);
@@ -124,7 +131,7 @@ pub fn update_body(
                     .with_flags(crate::world::game_event::SourceFlags {
                         spectator: false,
                         stepping_carefully: body.sneaking,
-                        dampens_vibrations: false,
+                        dampens_vibrations: dampens_vibrations(world.as_dyn(), body),
                     });
                 world.post_game_event(
                     crate::world::game_event::GameEvent::SPLASH,
@@ -162,6 +169,21 @@ pub fn update_body(
     // them).
     body.fluid_heights = heights;
     heights
+}
+
+/// `Entity.dampensVibrations`: every warden, and an item entity whose stack is in the
+/// `dampens_vibrations` item tag.
+fn dampens_vibrations(world: &dyn BlockWorld, body: &ContactBody) -> bool {
+    if is_type(body.type_id, "minecraft:warden") {
+        return true;
+    }
+    let EntityRef::Stored(id) = body.entity else {
+        return false;
+    };
+    world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind, EntityKind::Item(item)
+            if item_tagged(item.stack().item(), "minecraft:dampens_vibrations"))
+    })
 }
 
 /// `applyCurrentsTo`: the summed impulse is stretched to 0.0045 when the lateral motion plus
@@ -458,7 +480,7 @@ fn normalize(v: Vec3) -> Vec3 {
 mod tests {
     use super::*;
     use crate::entity::orb::ExperienceOrb;
-    use crate::entity::{Entity, EntityBase, EntityKind};
+    use crate::entity::{Entity, EntityBase};
     use crate::util::java_random::JavaRandom;
     use crate::world::memory::MemoryWorld;
 
@@ -948,5 +970,81 @@ mod tests {
         assert!(eyes_in_water(&world, EntityRef::Stored(id)));
         let dry = spawn(&mut world, Vec3::new(0.5, 0.9, 0.5), Vec3::ZERO);
         assert!(!eyes_in_water(&world, EntityRef::Stored(dry)));
+    }
+
+    /// `Entity.doWaterSplashEffect` posts `splash` with the source's dampening: an item of a
+    /// dampening tag and a warden carry it. 26.3's experience orb has no splash at all.
+    #[test]
+    fn splash_event_carries_the_source_dampening() {
+        use crate::entity::item::ItemEntity;
+        use crate::world::game_event::GameEvent;
+        use plank_data::{GameVersion, game_data};
+        use plank_items::{ItemId, ItemStack};
+
+        fn pool() -> MemoryWorld {
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 0, 0), water(0));
+            world.listen(BlockPos::new(0, 4, 0), 16);
+            world
+        }
+        fn add(world: &mut MemoryWorld, type_id: i32, kind: EntityKind) -> i32 {
+            let id = world.context().entity_ids.next();
+            let pos = Vec3::new(0.5, 0.5, 0.5);
+            let base = EntityBase::new(id, 0, type_id, pos, 0.25, 0.25);
+            world.context().entities.add(Entity { base, kind });
+            id
+        }
+        fn enter(world: &mut MemoryWorld, id: i32) -> Vec<(GameEvent, bool)> {
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .tick_count = 5;
+            world.take_game_events();
+            update_fluid_state(world, EntityRef::Stored(id));
+            world
+                .take_game_events()
+                .iter()
+                .map(|p| (p.event, p.context.source_flags.dampens_vibrations))
+                .collect()
+        }
+
+        for (name, dampens) in [("minecraft:stick", false), ("minecraft:white_wool", true)] {
+            let mut world = pool();
+            let stack = ItemStack::of(ItemId::from_name(name).unwrap(), 1);
+            let item = EntityKind::Item(Box::new(ItemEntity::new(stack)));
+            let id = add(&mut world, item_type(), item);
+            assert_eq!(
+                enter(&mut world, id),
+                [(GameEvent::SPLASH, dampens)],
+                "{name}"
+            );
+        }
+        let mut world = pool();
+        let id = world.add_mob("minecraft:warden", Vec3::new(0.5, 0.5, 0.5));
+        assert_eq!(enter(&mut world, id), [(GameEvent::SPLASH, true)]);
+
+        for (version, splashes) in [(GameVersion::V26_3, false), (GameVersion::V26_4, true)] {
+            game_data::with_version(version, || {
+                let mut world = pool();
+                let type_id =
+                    plank_data::entities::entity_type_id("minecraft:experience_orb").unwrap();
+                let orb = EntityKind::ExperienceOrb(ExperienceOrb::new(1));
+                let id = add(&mut world, i32::from(type_id), orb);
+                world.context().entity_random = JavaRandom::new(42);
+                let expected: &[(GameEvent, bool)] = if splashes {
+                    &[(GameEvent::SPLASH, false)]
+                } else {
+                    &[]
+                };
+                assert_eq!(enter(&mut world, id), expected, "{version:?}");
+                assert_eq!(world.context().events.entities.is_empty(), !splashes);
+                let untouched =
+                    world.context().entity_random.next_long() == JavaRandom::new(42).next_long();
+                assert_eq!(untouched, !splashes, "{version:?}");
+            });
+        }
     }
 }

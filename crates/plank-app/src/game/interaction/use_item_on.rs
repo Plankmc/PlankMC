@@ -58,6 +58,7 @@ use plank_game::interaction::use_on::{
 };
 use plank_game::inventory::player::SELECTION_SIZE;
 use plank_game::world::BlockWorld;
+use plank_game::world::game_event::{GameEvent, block_center};
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::InteractionHand;
@@ -861,6 +862,8 @@ impl ServerState {
                 return InteractionResult::Fail;
             }
             EggOnSpawner::Configured => {
+                let center = block_center(pos);
+                self.post_player_game_event(connection, GameEvent::BLOCK_CHANGE, center, None);
                 self.consume_hand_item(connection, hand);
                 return InteractionResult::Success(SwingSource::Client);
             }
@@ -887,6 +890,8 @@ impl ServerState {
             return InteractionResult::Fail;
         }
         self.consume_hand_item(connection, hand);
+        let center = block_center(spawn_pos);
+        self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         InteractionResult::Success(SwingSource::Client)
     }
 
@@ -933,6 +938,8 @@ impl ServerState {
         {
             return InteractionResult::Fail;
         }
+        let center = block_center(above);
+        self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         self.consume_hand_item(connection, hand);
         self.try_respawn_end_dragon();
         InteractionResult::Success(SwingSource::Client)

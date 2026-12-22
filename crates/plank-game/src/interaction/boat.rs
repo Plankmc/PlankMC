@@ -10,11 +10,10 @@
 //!    the use passes;
 //! 3. a block hit spawns the boat at the hit location, facing the player; it must fit
 //!    there (`noCollision`), else the use fails;
-//! 4. the boat is added, the item is consumed (not in creative) and the use succeeds with
-//!    the client's swing.
+//! 4. the boat is added, `entity_place` is posted where the ray hit, the item is consumed
+//!    (not in creative) and the use succeeds with the client's swing.
 //!
-//! The `ENTITY_PLACE` game event has no listeners in Plank, and the item-used statistic
-//! is not tracked; the custom name of the stack is not copied to the boat yet (the spawn
+//! The item-used statistic is not tracked; the custom name of the stack is not copied to the boat yet (the spawn
 //! egg path does not copy it either).
 
 use plank_data::shapes::Aabb;
@@ -23,11 +22,12 @@ use plank_types::Vec3;
 
 use super::clip::{self, ClipFluid};
 use super::place_context::Placer;
-use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
+use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome, player_event_context};
 use crate::entity::index::IndexEntry;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::entity::vehicle::record::VehicleKind;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// Whether `stack` is a boat item (`BoatItem` overrides `Item.use`).
 pub fn has_use(stack: &ItemStack) -> bool {
@@ -75,6 +75,8 @@ pub fn use_item(
     if kind.spawn(world, location, placer.yaw).is_none() {
         return Some(UseOutcome::of(InteractionResult::Fail));
     }
+    let event_context = player_event_context(placer);
+    world.post_game_event(GameEvent::ENTITY_PLACE, location, &event_context);
     // `ItemStack.consume(1, player)`: creative players keep the stack.
     if !placer.infinite_materials() {
         stack.shrink(1);

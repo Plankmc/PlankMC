@@ -22,6 +22,7 @@
 use std::collections::VecDeque;
 
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
+use plank_game::blocks::shelf;
 use plank_game::world::flags::UpdateFlags;
 use plank_game::world::{BlockWorld, update_neighbours_on_block_set};
 use plank_nbt::Compound;
@@ -519,6 +520,7 @@ fn place(
         };
         if let Some(entity) = world.block_entity_mut(block.pos) {
             merge_block_entity(&mut entity.nbt, source, block.pos);
+            shelf::data_changed(&mut world, block.pos);
         }
         world.set_block_default(block.pos, block.state, flags);
     }

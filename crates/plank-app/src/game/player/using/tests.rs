@@ -415,6 +415,40 @@ fn cooldown_packets_and_pass() {
     );
 }
 
+/// `TeleportRandomlyConsumeEffect.apply` posts `teleport` where the eater left from.
+#[test]
+fn chorus_fruit_posts_teleport_where_the_eater_left() {
+    use plank_game::entity::EntityRef;
+    use plank_game::world::game_event::GameEvent;
+
+    let mut scene = Scene::new("chorus_fruit", 2);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -10..=10 {
+        for z in -10..=10 {
+            scene.state.level_blocks().set_block_default(
+                BlockPos::new(x, -61, z),
+                stone,
+                plank_game::world::flags::UpdateFlags::ALL,
+            );
+        }
+    }
+    let origin = scene.state.players[&1].pos();
+    scene.state.capture_game_events(origin);
+    scene.use_item();
+    scene.ticks(40);
+    assert_ne!(scene.state.players[&1].pos(), origin);
+    let posts: Vec<_> = scene
+        .state
+        .take_captured_game_events()
+        .into_iter()
+        .filter(|post| post.event == GameEvent::TELEPORT)
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].origin, origin);
+    let eater = scene.state.players[&1].entity_id();
+    assert_eq!(posts[0].context.source, Some(EntityRef::Player(eater)));
+}
+
 /// `BlockUtil.clampedPackDifferenceInPosition` with radii 127: the byte layout and the clamp.
 #[test]
 fn packed_teleport_difference() {
