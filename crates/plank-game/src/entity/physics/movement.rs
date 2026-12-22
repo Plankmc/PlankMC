@@ -52,6 +52,7 @@ use super::collide::collide_entity;
 use super::shapes::CollisionContext;
 use super::support::{self, Support};
 use crate::blocks::families::state::{in_tag, name};
+use crate::entity::mob::step_sounds;
 use crate::entity::{Entity, EntityBase, EntityKind, EntityRef};
 use crate::fluids::state::fluid_state;
 use crate::world::BlockWorld;
@@ -109,6 +110,10 @@ pub enum FlapRule {
 pub struct MovementEmissionFacts {
     /// `getMovementEmission().emitsEvents()`.
     pub events: bool,
+    /// `getMovementEmission().emitsSounds()`: step and swim sounds.
+    pub sounds: bool,
+    /// The type's own distance to the next step (`None`: the next whole block).
+    pub stride: Option<f32>,
     /// `isSwimming()`: a swimming entity makes no step.
     pub is_swimming: bool,
     /// `isCrouching()` (a crouching still entity steps).
@@ -140,6 +145,8 @@ impl MovementEmissionFacts {
     /// The default facts, as a constant for the const constructors.
     pub const NONE: Self = Self {
         events: false,
+        sounds: false,
+        stride: None,
         is_swimming: false,
         is_crouching: false,
         is_on_rails: false,
@@ -165,6 +172,14 @@ impl MovementEmissionFacts {
         let events = !matches!(type_name, Some("minecraft:shulker"));
         Self {
             events,
+            sounds: events && step_sounds::emits_sounds(entity.base.type_id),
+            stride: step_sounds::stride(entity.base.type_id),
+            // `Drowned.updateSwimming`: the only mob that sets its swimming flag.
+            is_swimming: matches!(
+                mob.species,
+                crate::entity::mob::species::Species::Drowned(_)
+            ) && swimming_flag(entity),
+            is_passenger: entity.base.vehicle.is_some(),
             is_crouching: matches!(&mob.species, crate::entity::mob::species::Species::Fox(data) if data.crouching()),
             flap: flap_rule(mob, type_name, entity.base.id),
             flap_speed: flap_speed(&mob.species),
@@ -188,6 +203,16 @@ impl MovementEmissionFacts {
             dampens_vibrations: self.dampens_vibrations,
         }
     }
+}
+
+/// The shared swimming flag (bit 4) of the entity's synched data.
+fn swimming_flag(entity: &Entity) -> bool {
+    crate::entity::data::index(entity.base.type_id, "DATA_SHARED_FLAGS_ID").is_some_and(|slot| {
+        matches!(
+            entity.base.data.get(slot),
+            Some(crate::entity::data::DataValue::Byte(flags)) if flags & 0x10 != 0
+        )
+    })
 }
 
 /// The flap rule of an entity type (see [`FlapRule`]).
@@ -338,6 +363,8 @@ pub struct MoveState {
     pub move_dist: f32,
     /// `nextStep`: the walked distance of the next step.
     pub next_step: f32,
+    /// The amethyst chime's memory.
+    pub chime: step_sounds::Chime,
     /// `flyDist`: the flown distance, for the flap rules.
     pub fly_dist: f32,
     /// `nextFlap` of a [`FlapRule::ByDistance`] entity (`None` until the first flap: 1.0).
@@ -359,6 +386,7 @@ impl Default for MoveState {
             move_dist: 0.0,
             // `Entity.nextStep` starts at 1.
             next_step: 1.0,
+            chime: step_sounds::Chime::default(),
             fly_dist: 0.0,
             next_flap: None,
         }
@@ -1126,7 +1154,7 @@ fn apply_movement_emission(
     use crate::world::game_event::GameEvent;
 
     let emission = facts.emission;
-    // No sound-only emitters are modelled: an entity that emits no event does nothing.
+    // Every emission that plays sounds posts events too.
     if !emission.events || emission.is_passenger {
         return false;
     }
@@ -1164,7 +1192,7 @@ fn apply_movement_emission(
             movement,
             on_ground,
             pos,
-            emission.events,
+            emission.sounds.then_some(&mut state.chime),
         );
         if !only {
             produced |= vibration_and_sound_effects(
@@ -1177,13 +1205,16 @@ fn apply_movement_emission(
                 movement,
                 on_ground,
                 pos,
-                false,
+                None,
             );
         }
         if produced {
-            state.next_step = next_step(state.move_dist);
+            state.next_step = next_step(state.move_dist, emission.stride);
         } else if state.in_water {
-            state.next_step = next_step(state.move_dist);
+            state.next_step = next_step(state.move_dist, emission.stride);
+            if emission.sounds {
+                step_sounds::play_swim_sound(world, id);
+            }
             if emission.events {
                 let context = emission_context(emission, EntityRef::Stored(id), None);
                 world.post_game_event(GameEvent::SWIM, pos, &context);
@@ -1237,8 +1268,11 @@ fn play_entity_sound(
         });
 }
 
-/// `Entity.nextStep()`: `(int) moveDist + 1`.
-fn next_step(move_dist: f32) -> f32 {
+/// `Entity.nextStep()`: `(int) moveDist + 1`, or the type's own stride past `moveDist`.
+fn next_step(move_dist: f32, stride: Option<f32>) -> f32 {
+    if let Some(stride) = stride {
+        return move_dist + stride;
+    }
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
     let walked = move_dist as i32;
     #[allow(clippy::cast_precision_loss, reason = "a small walked distance")]
@@ -1273,8 +1307,8 @@ fn is_flapping(emission: MovementEmissionFacts, state: &mut MoveState, on_ground
 
 /// `Entity.vibrationAndSoundEffectsFromBlock`: a non-air block under an entity that stands,
 /// climbs, crouches still or rides rails (and is not swimming) is a step; posts `step` when
-/// `vibrate` and plays the step sound when `sounds` (the emission's first call). Only the
-/// horse family's step sound is modelled; other entities' step sounds are not.
+/// `vibrate`, and plays the step sound and the amethyst chime when `chime` carries the
+/// chime's memory (the first call of an emission with sounds).
 #[allow(
     clippy::too_many_arguments,
     clippy::fn_params_excessive_bools,
@@ -1290,7 +1324,7 @@ fn vibration_and_sound_effects(
     movement: Vec3,
     on_ground: bool,
     pos: Vec3,
-    sounds: bool,
+    chime: Option<&mut step_sounds::Chime>,
 ) -> bool {
     if plank_data::blocks::is_air(block_state) {
         return false;
@@ -1303,8 +1337,9 @@ fn vibration_and_sound_effects(
         || emission.is_on_rails)
         && !emission.is_swimming
     {
-        if sounds {
-            crate::entity::mob::kinds::horse::play_step_sound(world, id, block_pos, block_state);
+        if let Some(chime) = chime {
+            step_sounds::play_step_sound(world, id, block_pos, block_state);
+            step_sounds::play_chime(world, id, block_state, chime);
         }
         if vibrate {
             let context = emission_context(emission, EntityRef::Stored(id), Some(block_state));
@@ -2774,6 +2809,40 @@ mod tests {
             "{sounds:?}"
         );
         assert_eq!(events(&world), [GameEvent::FLAP]);
+    }
+
+    #[test]
+    fn a_silent_or_grounded_parrot_plays_no_fly_sound() {
+        for (silent, floored) in [(true, false), (false, true)] {
+            let mut world = MemoryWorld::new();
+            if floored {
+                floor(&mut world, 4, (-2, 4), (-2, 2));
+            }
+            let id = world.add_mob("minecraft:parrot", Vec3::new(0.5, 5.0, 0.5));
+            world.context().entities.get_mut(id).unwrap().base.silent = silent;
+            let facts = MoveFacts::of(world.context_ref().entities.get(id).unwrap());
+            let mut state = MoveState {
+                fly_dist: 2.0,
+                ..MoveState::default()
+            };
+            move_with(
+                &mut world,
+                id,
+                &mut state,
+                &facts,
+                MoverType::SelfMove,
+                Vec3::new(0.5, -0.01, 0.0),
+            );
+            let fly = crate::entity::mob::sounds::sound_id("minecraft:entity.parrot.fly").unwrap();
+            let sounds = world.context().events.entities.take();
+            assert!(
+                !sounds.iter().any(|event| matches!(
+                    event,
+                    crate::entity::events::EntityEvent::Sound { sound, .. } if *sound == fly
+                )),
+                "{silent} {floored}: {sounds:?}"
+            );
+        }
     }
 
     #[test]
