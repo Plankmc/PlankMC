@@ -586,12 +586,11 @@ impl PandaSitGoal {
 
     /// `stop`: drops the hand item and sets a cooldown (lazy pandas wait less).
     pub fn stop(&mut self, cx: &mut crate::entity::ai::AiCx<'_, '_>) {
-        let stack = cx
-            .mob
-            .mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Mainhand, plank_items::ItemStack::EMPTY);
+        let stack = crate::entity::mob::pickup::replace_item_slot(
+            cx.mob,
+            EquipmentSlot::Mainhand,
+            plank_items::ItemStack::EMPTY,
+        );
         if !stack.is_empty() {
             super::super::chicken::spawn_at_location(cx.mob, stack);
             let wait = if super::panda_data(cx.mob).is_some_and(|data| data.is_lazy()) {

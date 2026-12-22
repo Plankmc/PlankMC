@@ -985,8 +985,8 @@ fn hold_in_off_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
         super::super::pickup::drop_at_mob(cx, old);
     }
     let currency = is_barter_currency(&stack);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Offhand, stack);
     let mob = cx.mob_mut();
-    mob.mob.equipment.set(EquipmentSlot::Offhand, stack);
     mob.mob.drop_chances.set(EquipmentSlot::Offhand, 2.0);
     if !currency {
         mob.mob.persistence_required = true;
@@ -995,8 +995,8 @@ fn hold_in_off_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
 
 /// `holdInMainHand`: a guaranteed drop and persistence.
 fn hold_in_main_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, stack);
     let mob = cx.mob_mut();
-    mob.mob.equipment.set(EquipmentSlot::Mainhand, stack);
     mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
     mob.mob.persistence_required = true;
 }
@@ -1004,11 +1004,8 @@ fn hold_in_main_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
 /// `PiglinAi.stopHoldingOffHandItem(body, barteringEnabled)` with Paper's barter hook (see the
 /// module documentation).
 pub fn stop_holding_off_hand_item(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>, bartering: bool) {
-    let stack = cx
-        .mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Offhand, ItemStack::EMPTY);
+    let stack =
+        super::super::pickup::replace_item_slot(cx, EquipmentSlot::Offhand, ItemStack::EMPTY);
     if !cx.mob().is_baby() {
         let currency = is_barter_currency(&stack);
         if bartering && currency {
@@ -1045,10 +1042,7 @@ fn cancel_admiring(cx: &mut MobCtx<'_>, admiring: bool) {
     let off = cx.mob().mob.equipment.get(EquipmentSlot::Offhand).clone();
     if admiring && !off.is_empty() {
         super::super::pickup::drop_at_mob(cx, off);
-        cx.mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Offhand, ItemStack::EMPTY);
+        super::super::pickup::replace_item_slot(cx, EquipmentSlot::Offhand, ItemStack::EMPTY);
     }
 }
 

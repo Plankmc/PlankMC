@@ -31,7 +31,9 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::{consume, item_use};
 use crate::living::{LivingCtx, LivingEvent, LivingState};
 use crate::world::BlockWorld;
-use crate::world::game_event::{GameEvent, GameEventContext, SourceFlags, post_game_event};
+use crate::world::game_event::{
+    GameEvent, GameEventContext, SourceFlags, post_equip_event, post_game_event,
+};
 
 /// Living flag bit: using an item.
 pub const FLAG_USING: u8 = 1;
@@ -349,7 +351,13 @@ pub fn complete_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     item_use::finish_using(ctx, &held);
     let result = consume::finish_consuming(state, ctx, held.clone());
     if result != held {
-        ctx.set_equipment(slot, result);
+        ctx.set_equipment(slot, result.clone());
+        // A new stack in the hand is told of; a used-up one is the old stack shrunk in
+        // place, which changes nothing.
+        if !ctx.is_player() && !result.is_empty() {
+            let holder = EntityRef::Stored(ctx.entity_id());
+            post_equip_event(ctx.world(), holder, slot, &held, &result);
+        }
     }
     // `stopUsingItem` after `finishUsingItem`: the finish vibration follows the eat or
     // drink event `finish_consuming` posted — unless the consumption emptied the stack

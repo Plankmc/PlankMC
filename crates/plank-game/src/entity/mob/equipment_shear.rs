@@ -118,7 +118,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
     false
 }
 
-/// Taking `stack` out of `slot`: the slot empties, the `SHEAR` game event posts, the stack
+/// Taking `stack` out of `slot`: the slot empties (`unequip`), the `shear` game event posts, the stack
 /// drops at the passenger-attachment average, the trigger fires (in 26.4 only when the drop
 /// spawned), and the equippable's shearing sound plays at the mob.
 fn shear_item(
@@ -128,7 +128,7 @@ fn shear_item(
     stack: &ItemStack,
     equippable: &Equippable,
 ) {
-    cx.mob_mut().mob.equipment.set(slot, ItemStack::EMPTY);
+    super::pickup::replace_item_slot(cx, slot, ItemStack::EMPTY);
     let pos = cx.base().pos;
     cx.world.post_game_event(
         GameEvent::SHEAR,

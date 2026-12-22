@@ -474,17 +474,19 @@ fn display_cycling_items(state: &mut ShowTradesToPlayerState, cx: &mut AiCx<'_, 
 
 /// `clearHeldItem`: an empty main hand with the default drop chance.
 fn clear_held_item(cx: &mut AiCx<'_, '_>) {
+    crate::entity::mob::pickup::replace_item_slot(
+        cx.mob,
+        EquipmentSlot::Mainhand,
+        ItemStack::EMPTY,
+    );
     let mob = cx.mob.mob_mut();
-    mob.mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
     mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 0.085);
 }
 
 /// `displayAsHeldItem`: the item in the main hand, never dropped.
 fn display_as_held_item(cx: &mut AiCx<'_, '_>, stack: ItemStack) {
+    crate::entity::mob::pickup::replace_item_slot(cx.mob, EquipmentSlot::Mainhand, stack);
     let mob = cx.mob.mob_mut();
-    mob.mob.equipment.set(EquipmentSlot::Mainhand, stack);
     mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 0.0);
 }
 

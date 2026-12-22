@@ -836,11 +836,7 @@ fn pick_up_banner(cx: &mut AiCx<'_, '_>, item_entity: i32, stack: &ItemStack) ->
     if !head.is_empty() && (cx.mob.e().next_float() - 0.1).max(0.0) < chance {
         crate::entity::mob::pickup::drop_at_mob(cx.mob, head);
     }
-    cx.mob
-        .mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Head, stack.clone());
+    crate::entity::mob::pickup::replace_item_slot(cx.mob, EquipmentSlot::Head, stack.clone());
     cx.mob
         .mob_mut()
         .mob
