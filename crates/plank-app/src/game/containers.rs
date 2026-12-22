@@ -1774,7 +1774,8 @@ fn follow_chest_vehicle(state: &mut ServerState, connection: ConnectionId) {
 }
 
 /// `interact` and `openCustomInventoryScreen` of a chest vehicle: runs `open` and, when that
-/// gave the player the menu of the chest vehicle `id`, posts `container_open` at it.
+/// gave the player the menu of the chest vehicle `id`, posts `container_open` at it and angers
+/// the piglins that see the player.
 pub(crate) fn open_and_announce(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -1792,6 +1793,10 @@ pub(crate) fn open_and_announce(
         });
     if opened && let Some(at) = chest_vehicle_position(state, id) {
         state.post_player_game_event(connection, GameEvent::CONTAINER_OPEN, at, None);
+        if let Some(player) = state.players.get(&connection).map(Player::entity_id) {
+            let mut world = state.level_blocks();
+            plank_game::entity::mob::kinds::piglin::anger_nearby_piglins(&mut world, player, true);
+        }
     }
 }
 

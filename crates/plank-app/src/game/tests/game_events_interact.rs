@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use plank_game::entity::ai::brain::Brain;
+use plank_game::entity::ai::brain::memory::{MemoryId, MemoryValue, NearestVisible};
 use plank_game::entity::{EntityKind, EntityRef, RemovalReason};
 use plank_game::hooks::HookId;
 use plank_game::hooks::recording::{Answer, RecordingHooks};
@@ -395,4 +397,134 @@ fn the_inventory_key_opens_a_ridden_chest_boat() {
     scene.press_inventory_key();
     assert!(scene.window().is_some(), "the chest boat menu");
     scene.assert_one(GameEvent::CONTAINER_OPEN, at, "the inventory key");
+}
+
+impl Scene {
+    /// Lets the piglin `id` see Alex.
+    fn sees_alex(&mut self, id: i32) {
+        let alex = self.alex();
+        let brain = self.brain(id);
+        brain.memories.set(
+            MemoryId::NearestVisibleLivingEntities,
+            MemoryValue::Visible(NearestVisible::new(vec![alex])),
+        );
+    }
+
+    fn brain(&mut self, id: i32) -> &mut Brain {
+        let EntityKind::Mob(mob) = &mut self
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(id)
+            .expect("mob")
+            .kind
+        else {
+            panic!("not a mob");
+        };
+        mob.ai
+            .as_mut()
+            .and_then(|ai| ai.brain.as_deref_mut())
+            .expect("a brain")
+    }
+
+    fn leashed(&self, id: i32) -> bool {
+        let entity = self.state.block_changes.context.entities.get(id);
+        entity.is_some_and(|entity| match &entity.kind {
+            EntityKind::Mob(mob) => mob.mob.leash.is_some(),
+            _ => false,
+        })
+    }
+}
+
+/// A chest minecart or chest boat opened by a click or the inventory key angers the piglins
+/// that see the player.
+#[test]
+fn opening_a_chest_vehicle_angers_the_piglins_that_see_it() {
+    for (name, sneaking, key) in [
+        ("minecraft:chest_minecart", false, false),
+        ("minecraft:oak_chest_boat", true, false),
+        ("minecraft:oak_chest_boat", false, true),
+    ] {
+        let mut scene = Scene::new();
+        let (vehicle, _) = scene.summon(name, None);
+        let beside = Vec3::new(scene.feet.x, scene.feet.y, scene.feet.z + 3.0);
+        let piglin = scene
+            .state
+            .summon_entity("minecraft:piglin", beside, None)
+            .expect("piglin");
+        if key {
+            scene.click(vehicle, false);
+        }
+        scene.sees_alex(piglin);
+        assert!(
+            !scene.brain(piglin).memories.has(MemoryId::AngryAt),
+            "{name}"
+        );
+        if key {
+            scene.press_inventory_key();
+        } else {
+            scene.click(vehicle, sneaking);
+        }
+        assert!(scene.window().is_some(), "{name}");
+        assert!(
+            scene.brain(piglin).memories.has(MemoryId::AngryAt),
+            "{name} {key}"
+        );
+    }
+}
+
+/// A spectator looks into a chest boat as into any container vehicle.
+#[test]
+fn a_spectator_opens_a_chest_boat() {
+    let mut scene = Scene::new();
+    let (boat, _) = scene.summon("minecraft:oak_chest_boat", None);
+    scene
+        .state
+        .players
+        .get_mut(&1)
+        .expect("player")
+        .change_game_mode(GameMode::Spectator);
+    scene.click(boat, false);
+    assert!(scene.window().is_some(), "the spectator's menu");
+    scene.assert_none(GameEvent::CONTAINER_OPEN, "a spectator opens");
+}
+
+/// A named tag names the mob before the leash rules and the mob's own interaction.
+#[test]
+fn a_named_tag_comes_before_the_leash_and_the_mount_screen() {
+    let mut scene = Scene::new();
+    let (cow, at) = scene.summon("minecraft:cow", None);
+    scene.hold(item("minecraft:lead"));
+    scene.click(cow, false);
+    assert!(scene.leashed(cow));
+    scene.posts(&[GameEvent::ENTITY_INTERACT]);
+    scene.hold(named_tag());
+    scene.click(cow, false);
+    assert!(scene.leashed(cow), "the leash stays");
+    let entity = scene.state.block_changes.context.entities.get(cow);
+    assert!(entity.is_some_and(|entity| entity.base.custom_name.is_some()));
+    scene.assert_one(GameEvent::ENTITY_INTERACT, at, "the name");
+
+    let nbt = Compound::new().with("Tame", Tag::Byte(1));
+    let (horse, _) = scene.summon("minecraft:horse", Some(&nbt));
+    scene.hold(named_tag());
+    scene.click(horse, true);
+    assert_eq!(scene.window(), None, "no screen");
+    let entity = scene.state.block_changes.context.entities.get(horse);
+    assert!(entity.is_some_and(|entity| entity.base.custom_name.is_some()));
+}
+
+/// The mob's own spawn egg makes a baby before the leash rules.
+#[test]
+fn a_spawn_egg_comes_before_the_leash() {
+    let mut scene = Scene::new();
+    let (cow, at) = scene.summon("minecraft:cow", None);
+    scene.hold(item("minecraft:lead"));
+    scene.click(cow, false);
+    scene.posts(&[GameEvent::ENTITY_INTERACT]);
+    scene.hold(item("minecraft:cow_spawn_egg"));
+    scene.click(cow, false);
+    assert!(scene.leashed(cow), "the leash stays");
+    scene.assert_one(GameEvent::ENTITY_INTERACT, at, "the egg");
 }
