@@ -558,6 +558,12 @@ pub fn destroy_block(
         world.block_changed(pos);
         return false;
     }
+    // Breaking would destroy a locked stack: refused like every other action on it, and the
+    // client gets the block and its data back.
+    if block_entity.as_ref().is_some_and(drops::holds_locked_stack) {
+        out.break_cancelled = true;
+        return false;
+    }
     let adjusted = player_will_destroy(world, digger, pos, state, block_entity.as_ref());
     // `playerWillDestroy` may have unpacked the live block entity (a survival shulker
     // break): the drops below read the current one, as vanilla's do.

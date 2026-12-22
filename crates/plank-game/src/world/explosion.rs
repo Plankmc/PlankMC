@@ -1442,7 +1442,10 @@ fn interact_with_blocks(
         .iter()
         .rev()
         .copied()
-        .filter(|&pos| !plank_data::blocks::is_air(world.state(pos)))
+        .filter(|&pos| {
+            !plank_data::blocks::is_air(world.state(pos))
+                && !crate::loot::drops::keeps_locked_stack(world.as_dyn(), pos)
+        })
         .collect();
     let mut drops = ExplosionDrops::default();
     let behaviour = world.behaviour();

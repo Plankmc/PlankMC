@@ -304,12 +304,40 @@ fn type_name(kind: u32) -> &'static str {
     plank_items::registry::entry_of("minecraft:block_entity_type", kind).unwrap_or("")
 }
 
+/// Whether `entity` holds a stack Plank cannot decode (a locked slot). Removing it would drop
+/// the rest and destroy that stack, so its block is not broken or replaced.
+pub fn holds_locked_stack(entity: &BlockEntity) -> bool {
+    let name = type_name(entity.kind);
+    let locked = |key: &str| {
+        entity
+            .nbt
+            .compound(key)
+            .is_some_and(|stored| plank_items::ItemSlot::from_nbt(stored).is_locked())
+    };
+    match name {
+        "minecraft:decorated_pot" => locked("item"),
+        "minecraft:lectern" => locked("Book"),
+        "minecraft:jukebox" => locked("RecordItem"),
+        _ if name == "minecraft:shulker_box" || container_size(name).is_some() => entity
+            .nbt
+            .list("Items")
+            .is_some_and(|items| slots_of(items).iter().any(plank_items::ItemSlot::is_locked)),
+        _ => false,
+    }
+}
+
+/// [`holds_locked_stack`] for the block at `pos`.
+pub fn keeps_locked_stack(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    crate::blocks::has_block_entity(world.state(pos))
+        && world.block_entity(pos).is_some_and(holds_locked_stack)
+}
+
 /// `BlockEntity.preRemoveSideEffects`: what a removed block entity drops. Containers scatter
 /// every slot (shulker boxes keep theirs in the item), jukeboxes pop their disc (a playing
 /// song stops first, [`crate::block_entity::jukebox::pop_on_removal`]), lecterns their book.
 /// A container that still has a pending `LootTable` rolls it first, with no player
-/// ([`crate::loot::container`]: `Containers.dropContents` reads every slot). Undecodable
-/// (locked) stacks are not dropped.
+/// ([`crate::loot::container`]: `Containers.dropContents` reads every slot). A block holding an
+/// undecodable (locked) stack never gets here ([`holds_locked_stack`]).
 pub fn pre_remove_side_effects(
     world: &mut dyn BlockWorld,
     random: &mut dyn RandomSource,
