@@ -375,53 +375,72 @@ impl DigState {
     ) -> DigOutcome {
         let mut out = DigOutcome::default();
         self.game_ticks = now_tick;
+        // A delayed destroy has the tick to itself, even while another block is being dug.
         if self.has_delayed_destroy {
-            let pos = self.delayed_destroy_pos;
-            let state = world.state(pos);
-            if !world.is_loaded(pos) || plank_data::blocks::is_air(state) {
-                self.has_delayed_destroy = false;
-            } else {
-                let elapsed = self.game_ticks.wrapping_sub(self.delayed_tick_start);
-                let progress = self.increment_progress(world, digger, state, pos, elapsed);
-                if progress >= 1.0 {
-                    self.has_delayed_destroy = false;
-                    // Vanilla resends nothing for a refused delayed destroy; the client has
-                    // predicted the break, so a D23 refusal resends the block and its data.
-                    if !destroy_block(world, random, digger, pos, &mut out) && out.break_cancelled {
-                        out.replies.push(DigReply::BlockUpdate(pos));
-                        out.replies.push(DigReply::BlockEntity(pos));
-                    }
-                }
-            }
+            self.advance_delayed_destroy(world, random, digger, &mut out);
         } else if self.is_destroying {
-            let pos = self.destroy_pos;
-            if !world.is_loaded(pos) {
-                self.is_destroying = false;
-                return out;
-            }
-            let state = world.state(pos);
-            if plank_data::blocks::is_air(state) {
-                destruction(world, digger, pos, -1);
-                self.last_sent_state = -1;
-                self.is_destroying = false;
-            } else {
-                let ticks = self.game_ticks.wrapping_sub(self.destroy_progress_start);
-                let event = if ticks % 4 == 0 {
-                    LEVEL_EVENT_DESTROY_PROGRESS_SOUND
-                } else {
-                    LEVEL_EVENT_DESTROY_PROGRESS
-                };
-                self.increment_progress(world, digger, state, pos, ticks);
-                world.context().events.push(WorldEvent::LevelEvent {
-                    event,
-                    pos,
-                    data: i32::from(self.destroy_face),
-                    global: false,
-                    except: None,
-                });
-            }
+            self.show_digging(world, digger);
         }
         out
+    }
+
+    /// Progresses the block whose STOP came too early: breaks it once it is done and forgets
+    /// it when it is gone.
+    fn advance_delayed_destroy(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        random: &mut DropRandom,
+        digger: &Digger<'_>,
+        out: &mut DigOutcome,
+    ) {
+        let target = self.delayed_destroy_pos;
+        let state = world.state(target);
+        if !world.is_loaded(target) || plank_data::blocks::is_air(state) {
+            self.has_delayed_destroy = false;
+            return;
+        }
+        let spent = self.game_ticks.wrapping_sub(self.delayed_tick_start);
+        if self.increment_progress(world, digger, state, target, spent) >= 1.0 {
+            self.has_delayed_destroy = false;
+            // Vanilla resends nothing for a refused delayed destroy; the client has
+            // predicted the break, so a D23 refusal resends the block and its data.
+            if !destroy_block(world, random, digger, target, out) && out.break_cancelled {
+                out.replies.push(DigReply::BlockUpdate(target));
+                out.replies.push(DigReply::BlockEntity(target));
+            }
+        }
+    }
+
+    /// Keeps the block under the held button cracking: particles every tick, with their sound
+    /// on every fourth.
+    fn show_digging(&mut self, world: &mut dyn BlockWorld, digger: &Digger<'_>) {
+        let target = self.destroy_pos;
+        if !world.is_loaded(target) {
+            self.is_destroying = false;
+            return;
+        }
+        let state = world.state(target);
+        if plank_data::blocks::is_air(state) {
+            destruction(world, digger, target, -1);
+            self.last_sent_state = -1;
+            self.is_destroying = false;
+            return;
+        }
+        let spent = self.game_ticks.wrapping_sub(self.destroy_progress_start);
+        // A new crack stage goes out before this tick's particles.
+        self.increment_progress(world, digger, state, target, spent);
+        let event = if spent % 4 == 0 {
+            LEVEL_EVENT_DESTROY_PROGRESS_SOUND
+        } else {
+            LEVEL_EVENT_DESTROY_PROGRESS
+        };
+        world.context().events.push(WorldEvent::LevelEvent {
+            event,
+            pos: target,
+            data: i32::from(self.destroy_face),
+            global: false,
+            except: None,
+        });
     }
 
     /// `incrementDestroyProgress`: progress × (ticks + 1), a new crack stage to the others when

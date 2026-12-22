@@ -2307,16 +2307,14 @@ fn generate_bands(random: &mut Random) -> Result<Vec<u16>, SurfaceError> {
 }
 
 fn make_bands(random: &mut Random, bands: &mut [u16], base_width: usize, state: u16) {
-    let count = 6 + random.next_int_bounded(10);
-    for _ in 0..count {
+    let cells = i32::try_from(bands.len()).unwrap_or(i32::MAX);
+    let stroke_total = 6 + random.next_int_bounded(10);
+    for _ in 0..stroke_total {
+        // Draw order matters: the width, then where the stroke starts.
         let width = base_width + usize::try_from(random.next_int_bounded(3)).unwrap_or(0);
-        let start = usize::try_from(
-            random.next_int_bounded(i32::try_from(bands.len()).unwrap_or(i32::MAX)),
-        )
-        .unwrap_or(0);
-        for value in bands.iter_mut().skip(start).take(width) {
-            *value = state;
-        }
+        let first = usize::try_from(random.next_int_bounded(cells)).unwrap_or(0);
+        let past_last = bands.len().min(first + width);
+        bands[first..past_last].fill(state);
     }
 }
 
@@ -2778,5 +2776,27 @@ mod column_walk_tests {
             "a different seed paints different strokes"
         );
         assert!(first.contains(&7), "the strokes painted some cells");
+    }
+
+    /// Each stroke draws its width before its start and fills forward, clipped at the end.
+    #[test]
+    fn band_strokes_draw_width_then_start() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for seed in 0..32 {
+            let mut bands = vec![0u16; 16];
+            let mut painted = Random::xoroshiro(seed);
+            make_bands(&mut painted, &mut bands, 2, 7);
+            let mut sim = Random::xoroshiro(seed);
+            let mut expected = vec![0u16; 16];
+            for _ in 0..6 + sim.next_int_bounded(10) {
+                let width = 2 + sim.next_int_bounded(3);
+                let start = sim.next_int_bounded(16);
+                for cell in start..(start + width).min(16) {
+                    expected[usize::try_from(cell).unwrap()] = 7;
+                }
+            }
+            assert_eq!(bands, expected, "seed {seed}");
+            assert_eq!(painted.next_long(), sim.next_long(), "seed {seed}");
+        }
     }
 }
