@@ -558,3 +558,20 @@ fn collision_volumes_compare_by_union() {
     assert!(same_volume(&[], &[]));
     assert!(!same_volume(&[], &[bottom]));
 }
+
+#[test]
+fn move_to_drops_a_missing_path_and_refuses_a_finished_one() {
+    let mut world = floor_world();
+    let id = add(&mut world, "zombie", Vec3::new(0.5, 1.0, 0.5));
+    let mut nav = PathNavigation::for_type(type_id("zombie"), 35.0);
+    with_mob(&mut world, id, |mob| {
+        assert!(nav.move_to_path(mob, Some(straight_path(5)), 1.0));
+        assert!(!nav.move_to_path(mob, None, 2.0));
+        assert!(nav.path().is_none());
+        let mut walked = straight_path(3);
+        walked.next = 3;
+        assert!(!nav.move_to_path(mob, Some(walked), 2.0));
+        assert_eq!(nav.path().unwrap().nodes.len(), 3);
+    });
+    assert_eq!(nav.speed_modifier(), 1.0);
+}

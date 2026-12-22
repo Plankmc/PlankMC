@@ -1035,4 +1035,42 @@ mod tests {
             }),
         );
     }
+
+    #[test]
+    fn water_is_descended_to_the_last_water_node() {
+        let mut world = world_with(&[
+            ((1, 60, 0), "stone"),
+            ((1, 61, 0), "water"),
+            ((1, 62, 0), "water"),
+            ((1, 63, 0), "water"),
+        ]);
+        let min_y = BlockWorld::min_y(&world);
+        for y in min_y..min_y + 3 {
+            world.put(BlockPos::new(3, y, 0), fixture::state("water"));
+        }
+        run(
+            &world,
+            "zombie",
+            Box::new(move |eval, cx, mob, arena| {
+                let other = arena.get(5, 70, 5);
+                let kept = eval.first_non_water_below(cx, mob, arena, 5, 64, 0, Some(other));
+                assert_eq!(kept, Some(other));
+                let last = eval
+                    .first_non_water_below(cx, mob, arena, 1, 64, 0, None)
+                    .unwrap();
+                assert_eq!(arena.node(last).y, 61);
+                let ids = [63, 62, 61].map(|y| arena.get(1, y, 0));
+                assert!(ids[0] < ids[1] && ids[1] < ids[2], "{ids:?}");
+                for id in ids {
+                    assert_eq!(arena.node(id).ty, PathType::Water);
+                    assert_eq!(arena.node(id).cost_malus, mob.malus(PathType::Water));
+                }
+                // The lowest layer of the world is never read.
+                let bottom = eval
+                    .first_non_water_below(cx, mob, arena, 3, min_y + 3, 0, None)
+                    .unwrap();
+                assert_eq!(arena.node(bottom).y, min_y + 1);
+            }),
+        );
+    }
 }

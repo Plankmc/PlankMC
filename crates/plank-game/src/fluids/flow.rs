@@ -1623,4 +1623,36 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn falling_with_two_side_sources_stays_narrow() {
+        let mut world = MemoryWorld::new();
+        for (x, z) in [(-1, 0), (1, 0), (0, 0)] {
+            world.put(BlockPos::new(x, Y + 6, z), water(0));
+        }
+        let c = BlockPos::new(0, Y + 6, 0);
+        tick(&mut world, c, water(0), WATER);
+        assert_eq!(world.state(BlockPos::new(0, Y + 5, 0)), water(8));
+        assert_eq!(world.state(BlockPos::new(0, Y + 6, 1)), 0);
+        assert_eq!(world.state(BlockPos::new(0, Y + 6, -1)), 0);
+    }
+
+    #[test]
+    fn flow_vector_solid_face_above_and_blocked_ledge() {
+        // A solid face one level up is enough to pull a falling fluid down.
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0), water(8));
+        world.put(BlockPos::new(1, Y + 1, 0), s("stone"));
+        assert_eq!(
+            flow_vector(&world, p(0, 0), water(8)),
+            Vec3::new(0.0, -1.0, 0.0)
+        );
+        // A side that blocks motion does not look at the fluid under it.
+        let mut world = MemoryWorld::new();
+        floor(&mut world, 0, 0, 3);
+        world.put(p(0, 0), water(0));
+        world.put(p(0, -1), s("stone"));
+        world.put(BlockPos::new(0, Y - 1, -1), water(0));
+        assert_eq!(flow_vector(&world, p(0, 0), water(0)), Vec3::ZERO);
+    }
 }
