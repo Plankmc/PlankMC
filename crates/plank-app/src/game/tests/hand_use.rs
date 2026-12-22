@@ -26,6 +26,7 @@ use super::{Channel, Recorder, join, pump, state_full, test_ports};
 mod adventure;
 mod food;
 mod obstruction;
+mod reach;
 mod scaffolding;
 mod sneak;
 /// Where the user stands: on a stone floor whose top is at y = -59.

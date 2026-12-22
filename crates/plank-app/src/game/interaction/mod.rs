@@ -29,9 +29,7 @@ use plank_game::hooks::{Interact, InteractAction, ItemRef, PlayerRef};
 use plank_game::interaction::destroy_speed::{DigConditions, MiningAttributes};
 use plank_game::interaction::dig::{DigState, Digger, lag_compensation_tick};
 use plank_game::interaction::place_context::Hand;
-use plank_game::interaction::rules::{
-    DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection, eyes_in_water,
-};
+use plank_game::interaction::rules::{SpawnProtection, eyes_in_water};
 use plank_game::inventory::durability::{Durability, hurt_and_break};
 use plank_game::loot::DropRandom;
 use plank_items::ItemStack;
@@ -648,7 +646,10 @@ impl ServerState {
             },
             feet,
             eyes,
-            interaction_range: DEFAULT_BLOCK_INTERACTION_RANGE,
+            interaction_range: player
+                .living()
+                .attributes
+                .value("minecraft:block_interaction_range"),
             block_drops: self.game_rule_bool("block_drops"),
         })
     }

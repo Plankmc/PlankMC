@@ -225,6 +225,18 @@ impl ServerState {
         true
     }
 
+    /// `Player.blockInteractionRange`: the attribute, the creative mode modifier included.
+    pub(super) fn block_range_of(&self, connection: ConnectionId) -> f64 {
+        self.players
+            .get(&connection)
+            .map_or(DEFAULT_BLOCK_INTERACTION_RANGE, |player| {
+                player
+                    .living()
+                    .attributes
+                    .value("minecraft:block_interaction_range")
+            })
+    }
+
     /// The rules' view of a player using an item, looking at `yaw`/`pitch`.
     pub(super) fn placer_of(
         &self,
@@ -617,7 +629,7 @@ impl ServerState {
         let Some(placer) = self.placer_of(connection, player.yaw(), player.pitch()) else {
             return;
         };
-        if !within_block_interaction_range(placer.eyes, pos, DEFAULT_BLOCK_INTERACTION_RANGE, 1.0) {
+        if !within_block_interaction_range(placer.eyes, pos, self.block_range_of(connection), 1.0) {
             return;
         }
         let center = [

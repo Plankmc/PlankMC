@@ -5,7 +5,7 @@
 //! the player to it).
 //! Buckets fill and empty (M9 design D21) and lily pads and frogspawn are placed on the water
 //! the player looks at; both aim with the server's ray trace over the player's
-//! `block_interaction_range` (4.5, 5 in creative mode) and respect the level's spawn
+//! `block_interaction_range` (4.5, 5 in creative mode, as the attribute says) and respect the level's spawn
 //! protection. An item on cooldown passes silently, and a consumable (food, potions, milk,
 //! honey, stews, chorus fruit) starts its use (M10 D29, D30; `player/using.rs`).
 //!
@@ -42,7 +42,7 @@ use plank_game::hooks::InteractAction;
 use plank_game::interaction::clip::{self, ClipFluid};
 use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::{Hand, Placer};
-use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection};
+use plank_game::interaction::rules::SpawnProtection;
 use plank_game::interaction::shoot::ShooterMotion;
 use plank_game::interaction::use_on::{self, GiveItem, InteractionResult, ItemUse, SwingSource};
 use plank_game::inventory::cooldowns;
@@ -60,9 +60,6 @@ use super::super::ServerState;
 use super::super::containers;
 use super::super::entities::spawn_egg_type;
 use super::super::inventory::{deliver_now, deliver_to};
-
-/// The creative mode bonus to `block_interaction_range`.
-const CREATIVE_RANGE_BONUS: f64 = 0.5;
 
 /// `Blocks.AIR.defaultBlockState()`.
 const AIR: u16 = 0;
@@ -148,12 +145,7 @@ impl ServerState {
                 return;
             }
         }
-        let range = DEFAULT_BLOCK_INTERACTION_RANGE
-            + if placer.mode == GameMode::Creative {
-                CREATIVE_RANGE_BONUS
-            } else {
-                0.0
-            };
+        let range = self.block_range_of(connection);
         let mut item_use = ItemUse {
             protection: self.spawn_protection_of(connection),
             shooter: self.shooter_motion(connection),
