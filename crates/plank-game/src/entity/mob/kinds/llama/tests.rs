@@ -3,7 +3,7 @@
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::{Compound, Tag};
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::caravan::{self, LlamaGoal};
 use super::*;
@@ -1538,4 +1538,72 @@ fn m11d_ll_caravan_join_refuses_a_close_or_unrooted_tail() {
     let mut goal = LlamaGoal::follow_caravan(2.1);
     assert!(!h.run(|cx| goal.can_use(cx)));
     assert_eq!(data_of(&h.world, h.id).caravan_head, None);
+}
+
+/// Whether a mob of type `hunter` takes a `prey` four blocks south as its target within a
+/// hundred ticks, with or without a wall between.
+fn takes_as_target(hunter: &str, prey: &str, wall: bool) -> bool {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in 0..16 {
+        for z in 0..16 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    if wall {
+        for x in 2..15 {
+            for y in 64..68 {
+                world.put(BlockPos::new(x, y, 10), stone);
+            }
+        }
+    }
+    // A spectator: keeps both mobs active without being anyone's target.
+    let mut watcher = crate::world::PlayerFacts::standing(PLAYER, Vec3::new(1.5, 64.0, 1.5));
+    watcher.spectator = true;
+    watcher.game_mode = plank_types::GameMode::Spectator;
+    world.add_player(watcher);
+    let hunter = world.add_mob(hunter, AT);
+    let prey = world.add_mob(prey, Vec3::new(AT.x, AT.y, AT.z + 4.0));
+    for _ in 0..100 {
+        world.step(1);
+        let entity = world.context_ref().entities.get(hunter).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob")
+        };
+        if mob.mob.target == Some(crate::entity::EntityRef::Stored(prey)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_trader_llama_hunts_zombies_and_illagers_it_sees() {
+    for prey in [
+        "minecraft:zombie",
+        "minecraft:husk",
+        "minecraft:pillager",
+        "minecraft:vindicator",
+    ] {
+        assert!(
+            takes_as_target("minecraft:trader_llama", prey, false),
+            "{prey}"
+        );
+        assert!(!takes_as_target("minecraft:llama", prey, false), "{prey}");
+    }
+    for prey in [
+        "minecraft:zombified_piglin",
+        "minecraft:witch",
+        "minecraft:ravager",
+    ] {
+        assert!(
+            !takes_as_target("minecraft:trader_llama", prey, false),
+            "{prey}"
+        );
+    }
+    assert!(!takes_as_target(
+        "minecraft:trader_llama",
+        "minecraft:zombie",
+        true
+    ));
 }
