@@ -1128,9 +1128,8 @@ impl Player {
     /// of walking later. In water, a step past the next one plays `entity.player.swim` (also
     /// when it made a block step) and posts `swim` only when it made none (M10b FX4). No
     /// emission at all while flying or sneaking on the ground (`Player.getMovementEmission`),
-    /// and a swimming player makes no step. Not implemented: the amethyst chime (see
-    /// `docs/known-differences.md`). `swim_motion` is the motion after a travel's move in
-    /// water.
+    /// and a swimming player makes no step. A step on a crystal sound block also chimes.
+    /// `swim_motion` is the motion after a travel's move in water.
     #[allow(
         clippy::too_many_lines,
         reason = "vanilla's emission method, step by step"
@@ -1323,8 +1322,8 @@ impl Player {
         if tick < last + 20 {
             return;
         }
-        #[allow(clippy::cast_precision_loss, reason = "a tick difference")]
-        let decay = 0.997_f32.powf((tick - last) as f32);
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let decay = 0.997_f64.powf(f64::from(tick - last)) as f32;
         let intensity = (self.movement.crystal_sound_intensity * decay + 0.07).min(1.0);
         self.movement.crystal_sound_intensity = intensity;
         self.movement.last_crystal_sound_play_tick = tick;
