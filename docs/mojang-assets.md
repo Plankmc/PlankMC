@@ -38,10 +38,20 @@ Two things the server needs are Mojang's:
   group over every criterion, the `recipe_unlocked` criterion of that recipe and at
   least one criterion of the four kinds the unlock evaluator models, with exactly their
   conditions and known items, item tags and blocks. That the parents form no cycle is
-  checked at server start over the ids alone.
+  checked at server start over the ids alone;
+- the loot tables (`data/minecraft/loot_table/`: the `blocks`, `entities`, `chests`,
+  `barrels`, `dispensers`, `pots`, `archaeology`, `equipment`, `spawners`,
+  `gameplay/fishing` and `gameplay/hero_of_the_village` folders, and the single tables
+  `brush/armadillo` and the `gameplay` gifts and bartering) with the
+  `data/minecraft/predicate/` files they name, and the trial spawner configs
+  (`data/minecraft/trial_spawner/**/*.json`). The `carve`, `charged_creeper`, `harvest`,
+  `shearing` and `till` folders are not read: the game has its own code for those drops.
+  The loader verifies every table (a known block or entity type, the table type of its
+  folder, its random sequence where one is expected, known items and item tags, no air,
+  predicates that resolve, no item modifier by id).
 
-Everything else Plank reads from the game is a fact (block states, packets and loot
-tables) and stays committed under `data/<version>/`.
+Everything else Plank reads from the game is a fact (block states and packets) and stays
+committed under `data/<version>/`.
 
 ## Runtime
 
@@ -75,18 +85,20 @@ a start whose EULA is not accepted makes no network call and writes no jar.
 `plank_data::lang::install`, `plank_data::worldgen::install_worldgen`,
 `plank_data::worldgen::install_structure_templates`, the registry installers,
 `plank_data::tags::install_tags`, `plank_data::trades::install_trades` and
-`plank_data::recipes::install_recipes` and `plank_data::advancements::install_advancements`
-receive the data; all are idempotent. The dense
+`plank_data::recipes::install_recipes`, `plank_data::advancements::install_advancements` and
+the slots of `plank_data::loot` receive the data; all are idempotent. The dense
 template JSON is the same format as before, so world generation behaviour is unchanged.
 A server running the older release also reads the canonical release's jar at startup,
 because the engine runs on the canonical tables while serving the older one — with one
-exception: only the running release's recipes and advancements are read there, and their
-text is handed over in the compact form `plank_data::packed` writes, so no raw text stays
+exception: only the running release's recipes, advancements, loot tables and trial spawner
+configs are read there, and their text is handed over in the compact form `plank_data::packed` writes, so no raw text stays
 in memory: an idle server holds one compressed block per table, validates the entries at
 start one at a time (each decoded and dropped, keeping no manager), and builds the
 decoded manager at the first use, after which the block is freed. The recipe unlock table
 (only tests ask for it) is derived on demand from the advancement manager and the recipe
-manager.
+manager. The loot works the same way, with one block for the block tables, one for every
+other table (each with the predicates its tables name) and one for the trial spawner
+configs; each table is packed as soon as it is read.
 
 ## Tests and tools
 
@@ -175,4 +187,22 @@ crates/plank-game/src/generated/advancements_26_3.json
 crates/plank-game/src/generated/advancements_26_4.json
 crates/plank-game/src/generated/recipe_unlocks_26_3.json
 crates/plank-game/src/generated/recipe_unlocks_26_4.json
+data/26.3/loot_blocks.json
+data/26.3/loot_entities.json
+data/26.3/loot_chests.json
+data/26.4/loot_blocks.json
+data/26.4/loot_entities.json
+data/26.4/loot_chests.json
+crates/plank-game/src/generated/loot_blocks_26_3.json
+crates/plank-game/src/generated/loot_blocks_26_4.json
+crates/plank-game/src/generated/loot_entities_26_3.json
+crates/plank-game/src/generated/loot_entities_26_4.json
+crates/plank-game/src/generated/loot_chests_26_3.json
+crates/plank-game/src/generated/loot_chests_26_4.json
+crates/plank-game/src/loot/trial_chamber.json
 ```
+
+Some loot tables and the trial spawner configs were also written by hand as text inside
+`crates/plank-game/src/loot/entity.rs`, `loot/fishing.rs` and
+`block_entity/trial_spawner.rs`; earlier revisions of those files held them, which a path
+purge does not remove.
