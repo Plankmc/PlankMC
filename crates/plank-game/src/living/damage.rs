@@ -427,7 +427,6 @@ pub fn hurt(
         && !wind_immune
     {
         state.last_hurt_by_mob = Some((cause, game_time));
-        state.mob_credit = Some((cause, game_time));
     }
     // Kill credit: a player cause is remembered for 100 ticks.
     if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
@@ -1727,14 +1726,16 @@ fn record_damage(
     entry.fall_location = fall_location(state, ctx);
     entry.causing = entities.causing.as_ref().map(named);
     entry.direct = entities.direct.as_ref().map(named);
-    // `getKillCredit`: the player memory first, then the mob memory.
+    // `getKillCredit`: the player memory first, then `lastHurtByMob` itself,
+    // resolved in the level at this moment (a removed entity gives no killer).
     entry.kill_credit = state
         .kill_credit_at(game_time)
         .and_then(|id| ctx.source_entity(EntityRef::Player(id)))
         .or_else(|| {
             state
-                .mob_credit_at(game_time)
-                .and_then(|entity| ctx.source_entity(entity))
+                .last_hurt_by_mob
+                .filter(|(_, stamp)| game_time - stamp <= KILL_CREDIT_TICKS)
+                .and_then(|(entity, _)| ctx.source_entity(entity))
         })
         .map(|killer| killer.name);
     state.combat.record(entry, game_time);
