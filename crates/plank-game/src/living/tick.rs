@@ -151,11 +151,17 @@ pub fn is_on_fire(state: &LivingState) -> bool {
     state.fire_ticks > 0
 }
 
-/// `igniteForTicks`: the fire ticks become at least `ticks`.
-pub fn ignite_for_ticks(state: &mut LivingState, ticks: i32) {
+/// `igniteForTicks`: the fire ticks become at least `ticks`, stored as
+/// [`set_fire_ticks`] does.
+pub fn ignite_for_ticks(state: &mut LivingState, ticks: i32, invulnerable: bool) {
     if state.fire_ticks < ticks {
-        state.fire_ticks = ticks;
+        set_fire_ticks(state, ticks, invulnerable);
     }
+}
+
+/// `setRemainingFireTicks`: a player with the `invulnerable` ability keeps at most 1.
+pub fn set_fire_ticks(state: &mut LivingState, ticks: i32, invulnerable: bool) {
+    state.fire_ticks = if invulnerable { ticks.min(1) } else { ticks };
 }
 
 /// `isFullyFrozen`.
@@ -700,6 +706,7 @@ fn contact_body(
     contact.fall_distance = state.fall_distance;
     contact.touched_water = state.touched_water;
     contact.remaining_fire_ticks = state.fire_ticks;
+    contact.fire_capped = ctx.abilities().invulnerable;
     contact.ticks_frozen = state.ticks_frozen;
     contact.in_powder_snow = body.is_in_powder_snow;
     contact.stuck_speed_multiplier = body.stuck_speed;
@@ -1100,7 +1107,8 @@ fn apply_outcomes(
             }
             EnchantOutcome::Ignite { seconds } => {
                 #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
-                ignite_for_ticks(state, (seconds * 20.0) as i32);
+                let invulnerable = ctx.abilities().invulnerable;
+                ignite_for_ticks(state, (seconds * 20.0) as i32, invulnerable);
             }
             EnchantOutcome::Damage { kind, amount } => {
                 hurt(state, ctx, report, &kind, amount);

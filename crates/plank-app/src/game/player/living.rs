@@ -655,7 +655,9 @@ impl Player {
             absorption: self.living.absorption,
             air: self.living.air,
             ticks_frozen: self.living.ticks_frozen,
-            on_fire: tick::is_on_fire(&self.living),
+            // The flag follows the ticks left after the tick's own countdown, where an
+            // invulnerable player, capped at 1, has none.
+            on_fire: self.living.fire_ticks > i32::from(self.abilities.invulnerable),
             invisible: effects.invisible,
             glowing: effects.glowing,
             score: self.living.experience.score,
@@ -1393,7 +1395,8 @@ impl ServerState {
             return;
         };
         if let Some(player) = self.players.get_mut(&connection) {
-            tick::ignite_for_ticks(&mut player.living, ticks);
+            let invulnerable = player.abilities.invulnerable;
+            tick::ignite_for_ticks(&mut player.living, ticks, invulnerable);
         }
     }
 

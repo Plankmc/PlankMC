@@ -587,14 +587,18 @@ impl PlayerPort for GamePlayers<'_> {
 /// The changes that touch only the player's own state.
 fn apply_simple(p: &mut Player, change: &PlayerChange) {
     match *change {
-        PlayerChange::SetFireTicks(ticks) => p.living_mut().fire_ticks = ticks,
+        PlayerChange::SetFireTicks(ticks) => {
+            let invulnerable = p.is_invulnerable();
+            tick::set_fire_ticks(p.living_mut(), ticks, invulnerable);
+        }
         PlayerChange::Ignite { seconds } => {
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "`Mth.floor(seconds × 20)` of a few seconds"
             )]
             let ticks = (f64::from(seconds) * 20.0).floor() as i32;
-            tick::ignite_for_ticks(p.living_mut(), ticks);
+            let invulnerable = p.is_invulnerable();
+            tick::ignite_for_ticks(p.living_mut(), ticks, invulnerable);
         }
         PlayerChange::Push(motion) => {
             let body = &mut p.vitals_mut().body;
@@ -1424,7 +1428,8 @@ impl GamePlayers<'_> {
                 if let Some(connection) = self.connection_of(target)
                     && let Some(p) = self.players.get_mut(&connection)
                 {
-                    tick::ignite_for_ticks(p.living_mut(), ticks);
+                    let invulnerable = p.is_invulnerable();
+                    tick::ignite_for_ticks(p.living_mut(), ticks, invulnerable);
                 }
             }
             EntityEvent::PlayerEffect { target, effect } => {
