@@ -195,43 +195,60 @@ fn spread_delay(
 /// `getNewLiquid(level, pos, state)`: what the cell at `pos` (in `state`) holds of `kind`
 /// given its neighbours (FL §1.6).
 pub fn new_liquid(world: &dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16) -> FluidState {
-    let mut highest = 0u8;
-    let mut sources = 0;
-    for direction in HORIZONTAL {
-        let neighbour = relative(pos, direction);
-        let Some(neighbour_state) = world.state_if_loaded(neighbour) else {
-            continue;
-        };
-        let neighbour_fluid = fluid_state(neighbour_state);
-        if neighbour_fluid.is_same(kind.source())
-            && wall::can_pass_through_wall(direction, world, pos, state, neighbour_state)
-        {
-            if neighbour_fluid.is_source() {
-                sources += 1;
-            }
-            highest = highest.max(neighbour_fluid.amount);
-        }
-    }
-    if sources >= 2 && can_convert_to_source(world, kind) {
-        let below = world.state(relative(pos, Direction::Down));
-        if blocks::families::state::is_solid(below) || kind.is_source_of(fluid_state(below)) {
+    let feed = side_feed(world, kind, pos, state);
+    // Two sources beside it can make a source; this wins over falling water from above.
+    if feed.sources >= 2 && can_convert_to_source(world, kind) {
+        let under = world.state(relative(pos, Direction::Down));
+        if blocks::families::state::is_solid(under) || kind.is_source_of(fluid_state(under)) {
             return FluidState::source(kind.source());
         }
     }
-    let above = relative(pos, Direction::Up);
-    let above_state = world.state(above);
-    let above_fluid = fluid_state(above_state);
-    if !above_fluid.is_empty()
-        && above_fluid.is_same(kind.source())
-        && wall::can_pass_through_wall(Direction::Up, world, pos, state, above_state)
+    let over_state = world.state(relative(pos, Direction::Up));
+    let over = fluid_state(over_state);
+    if !over.is_empty()
+        && over.is_same(kind.source())
+        && wall::can_pass_through_wall(Direction::Up, world, pos, state, over_state)
     {
         return FluidState::flowing(kind.flowing(), 8, true);
     }
-    let amount = i32::from(highest) - params(world, kind).drop_off;
-    match u8::try_from(amount) {
-        Ok(amount) if amount > 0 => FluidState::flowing(kind.flowing(), amount, false),
-        _ => FluidState::NONE,
+    let weakened = i32::from(feed.strongest) - params(world, kind).drop_off;
+    u8::try_from(weakened)
+        .ok()
+        .filter(|&amount| amount > 0)
+        .map_or(FluidState::NONE, |amount| {
+            FluidState::flowing(kind.flowing(), amount, false)
+        })
+}
+
+/// What the four sides of a cell push into it.
+#[derive(Default)]
+struct SideFeed {
+    /// The largest amount among the sides that reach the cell.
+    strongest: u8,
+    /// How many of those sides are sources.
+    sources: u32,
+}
+
+/// The sides holding the fluid of `kind` with an open wall towards `pos`; unloaded ones are
+/// skipped.
+fn side_feed(world: &dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16) -> SideFeed {
+    let mut feed = SideFeed::default();
+    for side in HORIZONTAL {
+        let Some(beside_state) = world.state_if_loaded(relative(pos, side)) else {
+            continue;
+        };
+        let held = fluid_state(beside_state);
+        if !held.is_same(kind.source())
+            || !wall::can_pass_through_wall(side, world, pos, state, beside_state)
+        {
+            continue;
+        }
+        if held.is_source() {
+            feed.sources += 1;
+        }
+        feed.strongest = feed.strongest.max(held.amount);
     }
+    feed
 }
 
 /// `spread(level, pos, state, fluid)`: down first, then sideways when the rules allow it.
