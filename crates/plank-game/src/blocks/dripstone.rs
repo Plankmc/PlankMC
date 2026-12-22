@@ -133,9 +133,20 @@ pub fn random_tick(
     if name(state) == POINTED_DRIPSTONE {
         maybe_transfer_fluid(world, state, pos, random.next_float());
     }
-    if random.next_float() < GROWTH_CHANCE && is_stalactite_start(world.as_dyn(), state, pos) {
+    if rolls_growth(world.as_dyn(), state, pos, random) {
         grow_if_possible(world, state, pos, random);
     }
+}
+
+/// The growth gate both speleothems share: the roll, always drawn, then whether `pos` starts
+/// a stalactite.
+fn rolls_growth(
+    world: &dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    random: &mut SimpleRandom,
+) -> bool {
+    random.next_float() < GROWTH_CHANCE && is_stalactite_start(world, state, pos)
 }
 
 /// `PointedDripstoneBlock.maybeTransferFluid` with the drawn float `value` (see the module
@@ -193,19 +204,24 @@ fn icicle_random_tick(
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
+    // The start of a column never melts away.
     if !is_icicle_start(world.as_dyn(), state, pos) && would_melt(world.as_dyn(), pos) {
-        if !is_stalagmite(state)
-            && (!is_tip(state, true) || is_air(world.state(relative(pos, Direction::Down))))
-        {
-            crate::blocks::falling::spawn_falling_stalactite(world, state, pos);
-        } else {
-            destroy_block(world, pos, true, None, UPDATE_LIMIT);
-        }
-        return;
-    }
-    // `SpeleothemBlock.randomTick`.
-    if random.next_float() < GROWTH_CHANCE && is_stalactite_start(world.as_dyn(), state, pos) {
+        shed_melted_icicle(world, state, pos);
+    } else if rolls_growth(world.as_dyn(), state, pos, random) {
+        // `SpeleothemBlock.randomTick`.
         icicle_grow_if_possible(world, state, pos, random);
+    }
+}
+
+/// A melting piece leaves its column: it breaks where it stands or rests on something, and
+/// falls otherwise.
+fn shed_melted_icicle(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    if is_stalagmite(state)
+        || (is_tip(state, true) && !is_air(world.state(relative(pos, Direction::Down))))
+    {
+        destroy_block(world, pos, true, None, UPDATE_LIMIT);
+    } else {
+        crate::blocks::falling::spawn_falling_stalactite(world, state, pos);
     }
 }
 
