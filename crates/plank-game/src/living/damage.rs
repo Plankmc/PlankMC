@@ -346,6 +346,7 @@ pub fn hurt(
     {
         return refused;
     }
+    ctx.stop_sleeping();
     let mut amount = amount.max(0.0);
     // M10b (B40): Paper's dry run of `applyItemBlocking` on the raw amount decides the
     // outcome; the item in use is read now (`itemInUse`, the block sound's item).

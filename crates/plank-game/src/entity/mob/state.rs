@@ -44,8 +44,7 @@ pub struct MobState {
     pub leash: Option<LeashData>,
     /// The home position and radius.
     pub home: Option<(BlockPos, i32)>,
-    /// `LivingEntity.sleeping_pos` (M11e BA): the bed the mob lies in, `None` awake. Not saved
-    /// yet (a known difference: vanilla saves it as `sleeping_pos`).
+    /// `LivingEntity.sleeping_pos` (M11e BA): the bed the mob lies in, `None` awake.
     pub sleeping_pos: Option<BlockPos>,
     /// `DeathLootTable` and `DeathLootTableSeed`.
     pub death_loot_table: Option<(String, i64)>,

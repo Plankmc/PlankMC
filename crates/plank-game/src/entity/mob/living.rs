@@ -81,6 +81,16 @@ impl LivingCtx for StoredMobLiving<'_> {
         &mut *self.world
     }
 
+    fn stop_sleeping(&mut self) {
+        let mut players = NoPlayers;
+        MobCtx {
+            world: &mut *self.world,
+            players: &mut players,
+            id: self.id,
+        }
+        .stop_sleeping();
+    }
+
     fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
         match self.mob() {
             Some(mob) => mob.mob.equipment.get(slot),
@@ -326,6 +336,7 @@ pub fn hurt_stored(
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return HurtOutcome::default();
     };
+    let slept = mob.mob.sleeping_pos.is_some();
     // `Armadillo.hurtServer`: a scared armadillo takes `(amount - 1) / 2`.
     let amount = super::kinds::armadillo::scared_damage(mob, amount);
     let Some((outcome, events)) = run_living(world, id, |state, ctx| {
@@ -333,6 +344,11 @@ pub fn hurt_stored(
     }) else {
         return HurtOutcome::default();
     };
+    // The living state is out of the record while the pipeline wakes the body: the standing
+    // box takes the mob's scale only now.
+    if slept {
+        super::refresh_dimensions_world(world, id);
+    }
     if outcome.hurt || outcome.blocked > 0.0 {
         remember_attackers(world, id, source);
     }

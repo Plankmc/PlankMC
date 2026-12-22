@@ -1391,14 +1391,14 @@ mod tests {
         brain.memories.set(MemoryId::Home, home(bed_pos));
         h.run(|cx| cx.mob.base_mut().pos = Vec3::new(0.9, 64.0, 0.2));
         h.run(|cx| assert!(cx.mob.start_sleeping(bed_pos)));
-        // A bread item on the floor beside the bed: food a villager wants.
+        // A bread item on the floor, a few blocks from the bed: food a villager wants.
         let item_id = h.world.context().entity_ids.next();
         let stack = plank_items::ItemStack::of(
             plank_items::ItemId::from_name("minecraft:bread").unwrap(),
             1,
         );
         let spawn = crate::entity::item::SpawnSpec {
-            pos: [2.5, 64.0, 0.5],
+            pos: [4.5, 64.0, 0.5],
             motion: [0.0; 3],
             pickup_delay: 10,
             thrower: None,
@@ -1893,12 +1893,12 @@ mod tests {
             panic!("a mob");
         };
         assert_eq!(mob.mob.sleeping_pos, Some(bed_pos));
-        // Waking stands it up above the bed and frees it.
+        // Waking frees the bed; with no floor around it, the only stand-up spot is on the
+        // bed itself.
         h.run(|cx| cx.mob.stop_sleeping());
         assert!(!h.mob(|mob| mob.is_sleeping()));
         let pos = h.mob(|mob| mob.base().pos);
-        assert_eq!((pos.x, pos.z), (0.5, 0.5));
-        assert!(pos.y >= 65.0);
+        assert_eq!(pos, Vec3::new(0.5, 64.5625, 0.5));
         assert_eq!(
             plank_data::blocks::property_of(h.world.state(bed_pos), "occupied"),
             Some("false")

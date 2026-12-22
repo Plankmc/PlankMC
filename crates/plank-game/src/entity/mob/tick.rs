@@ -366,6 +366,16 @@ fn run(
     if mob_of(world.as_dyn(), id).is_none() {
         return;
     }
+    // `LivingEntity.tick`: a body that cannot interact with the level, or whose bed is gone,
+    // gets up.
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    };
+    if cx.is_sleeping() && (!cx.is_alive() || !cx.bed_exists()) {
+        cx.stop_sleeping();
+    }
     ai_step(world, players, id, ai.as_deref_mut(), fluids);
     let game_time = world.game_time();
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
@@ -412,6 +422,19 @@ fn run(
 /// The living base tick of the stored mob `id` (see the module documentation). Returns the
 /// fluids it is in, `None` once the mob left the store.
 pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
+    // `LivingEntity.baseTick` on the first tick: a sleeper goes back onto its bed, or gets
+    // up when there is none.
+    if mob_of(world.as_dyn(), id).is_some_and(|(base, _)| base.tick_count <= 1) {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        if cx.is_sleeping() && !cx.set_pos_to_bed() {
+            cx.stop_sleeping();
+        }
+    }
     // `LivingEntity.baseTick`: the equipment enchantments' `tick` effects first.
     enchant_tick_effects(world, id);
     let pre_tick_air = mob_of(world.as_dyn(), id)?.0.air;
@@ -451,8 +474,11 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
             id,
         }
         .eye_pos();
-        let width = mob_of(world.as_dyn(), id).map_or(0.0, |(base, _)| base.width);
-        if is_in_wall(world.as_dyn(), eyes, width) {
+        // `LivingEntity.isInWall` is false for a sleeping body.
+        let (width, asleep) = mob_of(world.as_dyn(), id).map_or((0.0, false), |(base, mob)| {
+            (base.width, mob.mob.sleeping_pos.is_some())
+        });
+        if !asleep && is_in_wall(world.as_dyn(), eyes, width) {
             hurt_self(world, id, "minecraft:in_wall", 1.0);
         }
         tick_air(world, id, eyes);

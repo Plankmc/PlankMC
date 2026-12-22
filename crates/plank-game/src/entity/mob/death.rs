@@ -90,6 +90,13 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     reason = "vanilla's die, one numbered step after the other"
 )]
 fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, facts: &Facts) {
+    // `if (this.isSleeping()) this.stopSleeping()`, before anything is dropped.
+    MobCtx {
+        world: &mut *world,
+        players: &mut NoPlayers,
+        id,
+    }
+    .stop_sleeping();
     // (1) and (2): the drops and the experience, captured. Paper's `killedEntityPreEvent`
     // first: a charged creeper's head (M11c1 LT) is the first captured drop.
     let killer = match source.causing {

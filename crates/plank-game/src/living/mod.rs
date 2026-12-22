@@ -63,6 +63,9 @@ pub struct Abilities {
 pub trait LivingCtx {
     /// The entity id of the living entity.
     fn entity_id(&self) -> i32;
+    /// `LivingEntity.stopSleeping`, which `hurtServer` calls on a sleeping body. A player's
+    /// context has nothing to do: the application wakes the player before the pipeline.
+    fn stop_sleeping(&mut self) {}
     /// The level: its rules, environment (difficulty), entity random, block reads and the
     /// entity outbox.
     fn world(&mut self) -> &mut dyn BlockWorld;

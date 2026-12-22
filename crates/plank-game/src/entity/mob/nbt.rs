@@ -138,6 +138,17 @@ pub(crate) fn load_live(
     mob.mob.body.body_yaw = yaw;
     mob.mob.body.old_body_yaw = yaw;
     load(mob, stored, type_id, e);
+    // Paper reads a sleeping position only within 4 blocks of the loaded position. The bed
+    // is checked by the first tick, or at once by a later load
+    // ([`crate::entity::nbt::load_into`]).
+    mob.mob.sleeping_pos = mob.mob.sleeping_pos.filter(|bed| {
+        let (dx, dy, dz) = (
+            base.pos.x - f64::from(bed.x),
+            base.pos.y - f64::from(bed.y),
+            base.pos.z - f64::from(bed.z),
+        );
+        dx * dx + dy * dy + dz * dz < 16.0
+    });
     // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
     // when the egg's home is missing (the species codec has no position).
     if let Species::Turtle(turtle) = &mut mob.species
@@ -173,8 +184,8 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     living.fall_flying = stored.boolean("FallFlying").unwrap_or(false);
     load_waypoint_icon(living, stored);
     living.impulse = ImpulseContext::from_nbt(stored);
-    // `LivingEntity.readAdditionalSaveData`: the sleeping position (the pose and the bed
-    // check of the first tick are not modelled, a known difference).
+    // `LivingEntity.readAdditionalSaveData`: the sleeping position ([`load_live`] drops one
+    // that is too far).
     mob.mob.sleeping_pos = match stored.int_array("sleeping_pos") {
         Some([x, y, z]) => Some(BlockPos::new(*x, *y, *z)),
         _ => None,

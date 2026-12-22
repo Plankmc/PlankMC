@@ -518,6 +518,40 @@ pub fn bed_stand_up(
     facing: Direction,
     yaw: f32,
 ) -> Option<Vec3> {
+    bed_stand_up_for(world, pos, facing, yaw, Dismount::PLAYER)
+}
+
+/// What `findSafeDismountLocation` reads of the entity type that gets out: the box of its
+/// default dimensions and its dangers.
+#[derive(Debug, Clone, Copy)]
+pub struct Dismount {
+    /// The type's width.
+    pub width: f64,
+    /// The type's height.
+    pub height: f64,
+    /// Burning blocks are no danger to it (`fireImmune`).
+    pub fire_immune: bool,
+    /// A player also refuses the `invalid_spawn_inside` blocks.
+    pub player: bool,
+}
+
+impl Dismount {
+    const PLAYER: Self = Self {
+        width: 0.6,
+        height: 1.8,
+        fire_immune: false,
+        player: true,
+    };
+}
+
+/// `BedBlock.findStandUpPosition` for `who` ([`bed_stand_up`]).
+pub fn bed_stand_up_for(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    facing: Direction,
+    yaw: f32,
+    who: Dismount,
+) -> Option<Vec3> {
     let right = state::clockwise(facing);
     let side = if is_facing_angle(right, yaw) {
         state::counter_clockwise(facing)
@@ -529,15 +563,15 @@ pub fn bed_stand_up(
     if is_bed(world.state(pos.offset(0, -1, 0))) {
         // A bunk bed.
         let below = pos.offset(0, -1, 0);
-        return stand_up_at(world, pos, &surround, true)
-            .or_else(|| stand_up_at(world, below, &surround, true))
-            .or_else(|| stand_up_at(world, pos, &above, true))
-            .or_else(|| stand_up_at(world, pos, &surround, false))
-            .or_else(|| stand_up_at(world, below, &surround, false))
-            .or_else(|| stand_up_at(world, pos, &above, false));
+        return stand_up_at(world, pos, &surround, true, who)
+            .or_else(|| stand_up_at(world, below, &surround, true, who))
+            .or_else(|| stand_up_at(world, pos, &above, true, who))
+            .or_else(|| stand_up_at(world, pos, &surround, false, who))
+            .or_else(|| stand_up_at(world, below, &surround, false, who))
+            .or_else(|| stand_up_at(world, pos, &above, false, who));
     }
     let all: Vec<[i32; 2]> = surround.iter().chain(above.iter()).copied().collect();
-    stand_up_at(world, pos, &all, true).or_else(|| stand_up_at(world, pos, &all, false))
+    stand_up_at(world, pos, &all, true, who).or_else(|| stand_up_at(world, pos, &all, false, who))
 }
 
 /// `bedSurroundStandUpOffsets`.
@@ -570,10 +604,11 @@ fn stand_up_at(
     pos: BlockPos,
     offsets: &[[i32; 2]],
     avoid_danger: bool,
+    who: Dismount,
 ) -> Option<Vec3> {
     offsets
         .iter()
-        .find_map(|[x, z]| safe_dismount(world, pos.offset(*x, 0, *z), avoid_danger))
+        .find_map(|[x, z]| safe_dismount(world, pos.offset(*x, 0, *z), avoid_danger, who))
 }
 
 /// `RespawnAnchorBlock.findStandUpPosition`: the eight neighbours around the anchor, the same
@@ -595,22 +630,28 @@ pub fn anchor_stand_up(world: &dyn BlockWorld, pos: BlockPos) -> Option<Vec3> {
         .chain(std::iter::once([0, 1, 0]))
         .collect();
     let at = |avoid_danger: bool| {
-        offsets
-            .iter()
-            .find_map(|[x, y, z]| safe_dismount(world, pos.offset(*x, *y, *z), avoid_danger))
+        offsets.iter().find_map(|[x, y, z]| {
+            let at = pos.offset(*x, *y, *z);
+            safe_dismount(world, at, avoid_danger, Dismount::PLAYER)
+        })
     };
     at(true).or_else(|| at(false))
 }
 
-/// `DismountHelper.findSafeDismountLocation` for a player at the block `pos`.
-fn safe_dismount(world: &dyn BlockWorld, pos: BlockPos, avoid_danger: bool) -> Option<Vec3> {
+/// `DismountHelper.findSafeDismountLocation` for `who` at the block `pos`.
+fn safe_dismount(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    avoid_danger: bool,
+    who: Dismount,
+) -> Option<Vec3> {
     let here = world.state(pos);
-    if avoid_danger && is_dangerous(here) {
+    if avoid_danger && is_dangerous(here, who.fire_immune) {
         return None;
     }
     let below = pos.offset(0, -1, 0);
     let floor = floor_height(here, world.state(below))?;
-    if avoid_danger && floor <= 0.0 && is_dangerous(world.state(below)) {
+    if avoid_danger && floor <= 0.0 && is_dangerous(world.state(below), who.fire_immune) {
         return None;
     }
     let feet = Vec3::new(
@@ -618,11 +659,11 @@ fn safe_dismount(world: &dyn BlockWorld, pos: BlockPos, avoid_danger: bool) -> O
         f64::from(pos.y) + floor,
         f64::from(pos.z) + 0.5,
     );
-    if !no_collision(world, &player_box(feet), &CollisionContext::empty()) {
+    if !can_dismount_to(world, feet, who.width, who.height) {
         return None;
     }
     let invalid = |state: u16| in_tag(state, "minecraft:invalid_spawn_inside");
-    if invalid(here) || invalid(world.state(pos.offset(0, 1, 0))) {
+    if who.player && (invalid(here) || invalid(world.state(pos.offset(0, 1, 0)))) {
         return None;
     }
     Some(feet)
@@ -679,19 +720,21 @@ fn non_climbable_shape(state: u16) -> &'static [[f64; 6]] {
     plank_data::physics::state(state).map_or(&[], |p| p.collision_shape())
 }
 
-/// `EntityType.isBlockDangerous` for a player: burning blocks, wither roses, sweet berry
-/// bushes, cacti and powder snow.
-fn is_dangerous(state: u16) -> bool {
+/// `EntityType.isBlockDangerous`: burning blocks (unless the type is fire immune), wither
+/// roses, sweet berry bushes, cacti and powder snow.
+fn is_dangerous(state: u16, fire_immune: bool) -> bool {
     let block = name(state);
     let lit_campfire = block.ends_with("campfire") && state::get_bool(state, "lit");
-    in_tag(state, "minecraft:fire")
+    let burning = in_tag(state, "minecraft:fire")
         || lit_campfire
         || matches!(
             block,
-            "minecraft:lava"
-                | "minecraft:magma_block"
-                | "minecraft:lava_cauldron"
-                | "minecraft:wither_rose"
+            "minecraft:lava" | "minecraft:magma_block" | "minecraft:lava_cauldron"
+        );
+    (!fire_immune && burning)
+        || matches!(
+            block,
+            "minecraft:wither_rose"
                 | "minecraft:sweet_berry_bush"
                 | "minecraft:cactus"
                 | "minecraft:powder_snow"

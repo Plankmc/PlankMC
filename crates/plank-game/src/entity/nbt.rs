@@ -231,6 +231,18 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
         entity.base.width = width;
         entity.base.height = height;
         entity.base.needs_sync = true;
+        // After the first tick `readAdditionalSaveData` checks the bed itself.
+        if entity.base.tick_count > 0 {
+            let mut players = super::players::NoPlayers;
+            let mut cx = super::mob::MobCtx {
+                world: &mut *world,
+                players: &mut players,
+                id,
+            };
+            if cx.is_sleeping() && !cx.set_pos_to_bed() {
+                cx.stop_sleeping();
+            }
+        }
     }
     world.context().entities.moved(id);
     AppliedLoad::Kept
