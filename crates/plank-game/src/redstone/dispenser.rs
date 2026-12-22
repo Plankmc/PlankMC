@@ -1077,13 +1077,14 @@ fn execute_unit(
             let spawned = match stack.get(ComponentType::ENTITY_DATA) {
                 Some(ComponentValue::EntityData(data)) => {
                     i32::try_from(data.kind.id()).ok().and_then(|kind| {
-                        crate::entity::mob::spawn::spawn_from_egg(
+                        crate::entity::mob::spawn::spawn_from_egg_with_stack(
                             world,
                             kind,
                             target,
                             source.facing != Direction::Up,
                             false,
                             crate::hooks::SpawnReason::DispenseEgg,
+                            &stack,
                         )
                     })
                 }
@@ -1886,13 +1887,14 @@ fn execute(
                 Some(ComponentValue::EntityData(data)) => {
                     i32::try_from(data.kind.id()).ok().and_then(|kind| {
                         // `EntityType.spawn(.., DISPENSER, tryMoveDown, false)`.
-                        crate::entity::mob::spawn::spawn_from_egg(
+                        crate::entity::mob::spawn::spawn_from_egg_with_stack(
                             world,
                             kind,
                             source.target(),
                             source.facing != Direction::Up,
                             false,
                             crate::hooks::SpawnReason::DispenseEgg,
+                            &stack,
                         )
                     })
                 }
@@ -4227,6 +4229,39 @@ mod tests {
             assert_eq!(summary(&mut world, P), vec![(0, "cow_spawn_egg".into(), 1)]);
             assert!(world.context_ref().entities.is_empty(), "nothing spawned");
         });
+    }
+
+    /// A dispensed egg's components configure the mob (`DispenseItemBehavior` of spawn
+    /// eggs passes the stack to `EntityType.spawn`).
+    #[test]
+    fn a_dispensed_spawn_egg_names_its_mob() {
+        use plank_data::GameVersion;
+        use plank_items::components::text::Text;
+        use std::sync::Arc;
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                let mut egg = stack("cow_spawn_egg", 1);
+                egg.set(
+                    ComponentType::CUSTOM_NAME,
+                    ComponentValue::Text(Arc::new(Text::literal("Bella"))),
+                );
+                let mut world = MemoryWorld::new();
+                dispenser(&mut world, "north", &[(0, egg)]);
+                fire(&mut world);
+                let names: Vec<_> = world
+                    .context_ref()
+                    .entities
+                    .iter()
+                    .map(|entity| entity.base.custom_name.clone())
+                    .collect();
+                assert_eq!(
+                    names,
+                    [Some(plank_nbt::Tag::String("Bella".into()))],
+                    "{version:?}"
+                );
+            });
+        }
     }
 
     /// 26.3's stale optional-behaviour flags (Paper keeps the quirk): a failed brush

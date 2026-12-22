@@ -24,7 +24,7 @@
 //! every tick (before the delay, unlike vanilla), returns for a spectator, counts the level's
 //! delay down, and when it is due adds `12000 + L.nextInt(1200)`; then the overworld day count
 //! (the day time over 24000) must be at least 5 and the sky bright, `L.nextDouble() < 0.2`,
-//! the player not close to a village (always true until villages exist, decision L5), a
+//! the player's feet more than 2 sections from a village (no draw on the refusal), a
 //! position 24 to 47 blocks away on each axis (`24 + L.nextInt(24)`, the sign from
 //! `L.nextBoolean()`, X then Z) with the chunks within 10 blocks loaded and
 //! `gameplay/can_pillager_patrol_spawn` true there; then `ceil(effective difficulty) + 1`
@@ -469,13 +469,16 @@ pub fn patrol_spawner_tick(
     if world.context().random.next_double() >= PATROL_SPAWN_CHANCE {
         return 0;
     }
-    // `isCloseToVillage`: never until villages exist (decision L5).
     #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
     let feet = BlockPos::new(
         player.feet.x.floor() as i32,
         player.feet.y.floor() as i32,
         player.feet.z.floor() as i32,
     );
+    // `isCloseToVillage(pos, 2)`: the attempt ends here, its delay already spent.
+    if world.poi_sections_to_village(feet.section()) <= 2 {
+        return 0;
+    }
     let mut offset = || {
         let random = &mut world.context().random;
         let distance = 24 + random.next_int_bounded(24);
@@ -584,6 +587,10 @@ mod tests {
     use crate::loot::random::{LegacyRandom, RandomSource};
     use crate::world::difficulty::DifficultyInstance;
     use crate::world::memory::MemoryWorld;
+    use crate::world::{BlockWorld, PlayerFacts};
+    use plank_types::BlockPos;
+
+    use super::patrol_spawner_tick;
 
     /// The main-hand crossbow of a pillager finalized on hard (special multiplier 1)
     /// from a level random seeded with `seed`.
@@ -662,6 +669,64 @@ mod tests {
             crossbow.item(),
             ItemId::from_name("minecraft:crossbow").unwrap()
         );
+    }
+
+    /// A lit flat floor on day 5 with a village bell `sections` sections east of the player,
+    /// and a level seed whose patrol roll hits: the members spawned and whether no draw
+    /// followed the roll.
+    fn patrol_next_to_a_village(sections: i32) -> (i32, bool) {
+        use crate::village::poi::PoiKind;
+        use crate::world::paper_defaults::{PATROL_SPAWN_CHANCE, PATROL_SPAWN_DELAY_RANDOM};
+
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in -70..=70 {
+            for z in -70..=70 {
+                world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        world.fill_biome(crate::environment::climate::biome_id("minecraft:plains").unwrap());
+        world.fill_sky_light(15);
+        let environment = &mut world.context().environment;
+        environment.difficulty = 2;
+        environment.day_time = 5 * 24_000 + 6000;
+        environment.sky_darken = 0;
+        let player = PlayerFacts::standing(1, Vec3::new(0.5, 64.0, 0.5));
+        world.add_player(player);
+        let bell = BlockPos::new(sections * 16 + 8, 64, 0);
+        world.poi_mut().add(bell, PoiKind::Meeting);
+        assert!(
+            world
+                .poi_mut()
+                .take(|kind| kind == PoiKind::Meeting, |_, _| true, bell, 2, 0)
+                .is_some()
+        );
+        let roll = |seed| {
+            let mut twin = LegacyRandom::new(seed).with_float_double();
+            twin.next_int_bounded(1);
+            twin.next_int_bounded(PATROL_SPAWN_DELAY_RANDOM);
+            let hit = twin.next_double() < PATROL_SPAWN_CHANCE;
+            (hit, twin)
+        };
+        let seed = (0..1000).find(|&s| roll(s).0).expect("a seed that hits");
+        world.context().random = LegacyRandom::new(seed).with_float_double();
+        let mut next_tick = 1;
+        let spawned = patrol_spawner_tick(&mut world, &[player], &mut next_tick, true);
+        assert!(next_tick > 1000, "the delay restarted: {next_tick}");
+        let (_, mut twin) = roll(seed);
+        (
+            spawned,
+            world.context().random.next_long() == twin.next_long(),
+        )
+    }
+
+    /// `PatrolSpawner.tick`: a player within 2 sections of a village is left alone, without
+    /// a draw for the position; 3 sections away the patrol spawns.
+    #[test]
+    fn a_patrol_skips_a_player_near_a_village() {
+        assert_eq!(patrol_next_to_a_village(2), (0, true));
+        let (spawned, stopped) = patrol_next_to_a_village(3);
+        assert!(spawned > 0 && !stopped, "{spawned} {stopped}");
     }
 }
 

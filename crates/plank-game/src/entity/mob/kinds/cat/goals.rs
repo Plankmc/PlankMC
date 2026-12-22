@@ -73,7 +73,20 @@ fn m11d_ct_cat_goal_wiring_order() {
             (4, "CatAvoidEntityGoal"),
         ]
     );
-    assert!(ai.targets.goals.is_empty());
+    // `Cat.registerGoals`: the two hunting targets, rabbits then baby turtles.
+    let targets: Vec<(i32, &str)> = ai
+        .targets
+        .goals
+        .iter()
+        .map(|goal| (goal.priority, goal.goal.java_name()))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            (1, "NonTameRandomTargetGoal"),
+            (1, "NonTameRandomTargetGoal"),
+        ]
+    );
 }
 
 #[test]

@@ -5,9 +5,11 @@
 //! `OcelotAttackGoal` and `CatRelaxOnOwnerGoal` (with the morning gift). The pets' shared
 //! `SitWhenOrderedToGoal` and `FollowOwnerGoal` are in [`super::tame`].
 //!
-//! Not here yet (known differences): the non-tame random target goals (the target library
-//! has no tame gate) and the cat's scare of creepers (the creeper's own avoid goals already
-//! cover it).
+//! The registrations also add the hunting targets: an untamed cat goes for rabbits and baby
+//! turtles on land, an ocelot for chickens and baby turtles on land.
+//!
+//! Not here yet (known differences): the cat's scare of creepers (the creeper's own avoid
+//! goals already cover it).
 
 use plank_types::BlockPos;
 
@@ -147,7 +149,7 @@ pub fn register_cat_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
     use super::animal::{BreedGoal, PanicGoal};
     use super::look::LookAtPlayerGoal;
     use super::movement::{FloatGoal, RandomStrollGoal};
-    use super::target::EntityClass;
+    use super::target::{EntityClass, TargetSelector};
 
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
@@ -196,6 +198,25 @@ pub fn register_cat_goals(ai: &mut crate::entity::ai::MobAi, _type_id: i32) {
         4,
         GoalKind::Feline(FelineGoal::AvoidPlayers(AvoidPlayers::cat())),
     );
+
+    let rabbit = crate::entity::types::type_id("minecraft:rabbit").unwrap_or(-1);
+    let targets = &mut ai.targets;
+    targets.add(
+        1,
+        GoalKind::NonTameRandomTarget(super::tame::NonTameRandomTargetGoal::new(
+            EntityClass::Exact(rabbit),
+            false,
+            TargetSelector::None,
+        )),
+    );
+    targets.add(
+        1,
+        GoalKind::NonTameRandomTarget(super::tame::NonTameRandomTargetGoal::new(
+            EntityClass::Turtle,
+            false,
+            TargetSelector::TurtleBabyOnLand,
+        )),
+    );
 }
 
 /// `registerGoals` of `Ocelot`.
@@ -204,7 +225,7 @@ pub fn register_ocelot_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
     use super::animal::BreedGoal;
     use super::look::LookAtPlayerGoal;
     use super::movement::{FloatGoal, RandomStrollGoal};
-    use super::target::EntityClass;
+    use super::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 
     let float = FloatGoal::new(&mut ai.navigation);
     let goals = &mut ai.goals;
@@ -230,6 +251,26 @@ pub fn register_ocelot_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
     goals.add(
         4,
         GoalKind::Feline(FelineGoal::AvoidPlayers(AvoidPlayers::ocelot())),
+    );
+
+    let chicken = crate::entity::types::type_id("minecraft:chicken").unwrap_or(-1);
+    let targets = &mut ai.targets;
+    targets.add(
+        1,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
+            EntityClass::Exact(chicken),
+            false,
+        )),
+    );
+    targets.add(
+        1,
+        GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
+            EntityClass::Turtle,
+            10,
+            false,
+            false,
+            TargetSelector::TurtleBabyOnLand,
+        )),
     );
 }
 

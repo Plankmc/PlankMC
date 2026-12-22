@@ -19,6 +19,10 @@
 //! | bubble column | precise contact only: above the column's top the motion rises (`min(1.8, vy + 0.1)`) or sinks (`max(−0.9, vy − 0.03)` with drag); inside `min(0.7, vy + 0.06)` or `max(−0.3, vy − 0.03)` and the fall distance resets |
 //! | nether portal, end portal | an entity that may use portals is marked inside (`setAsInsidePortal`, [`crate::fire::portal::process`]); the end portal only inside its slab |
 //! | end gateway | the same while the gateway is not cooling down, then its cooldown starts |
+//! | crops | a ravager with `mob_griefing` breaks wheat, carrots, potatoes, beetroots and torchflower crops (Paper's `entity.change_block`) and pitcher crops, with their drops |
+//! | open eyeblossom | not on peaceful: a bee without poison is poisoned for 25 ticks |
+//! | frogspawn | a falling block destroys it, without drops |
+//! | lily pad | a boat breaks it (Paper's `entity.change_block`), with its drop |
 //!
 //! `step_on`: magma hurts living entities that are not sneaking (`hot_floor` 1.0); slime slows
 //! an entity that is not sneaking and moves slowly up or down (`|vy| < 0.1`: lateral ×
@@ -39,7 +43,6 @@
 use plank_types::{BlockPos, Vec3};
 
 use crate::blocks::families::state::{default_of, get, get_bool, get_int, name, with_int};
-use crate::entity::EntityRef;
 use crate::entity::events::EntityEvent;
 use crate::entity::physics::collide::floor;
 use crate::entity::physics::inside::{
@@ -47,12 +50,15 @@ use crate::entity::physics::inside::{
     is_type, play_sound, write_back,
 };
 use crate::entity::physics::movement::FallDamage;
+use crate::entity::{EntityKind, EntityRef};
 use crate::fire::portal::process::PortalKind;
 use crate::fluids::state::fluid_state;
+use crate::hooks::{Decision, EntityChangeBlock};
 use crate::world::BlockWorld;
-use crate::world::flags::UpdateFlags;
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 
 /// `entityInside` of the contact blocks; see the module documentation.
+#[allow(clippy::too_many_lines, reason = "one arm per block")]
 pub fn entity_inside(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -97,6 +103,27 @@ pub fn entity_inside(
             let body = collector.body_mut();
             if !peaceful && body.living {
                 body.added_effects.push(("minecraft:wither", 40));
+            }
+        }
+        "minecraft:open_eyeblossom" => eyeblossom(world.as_dyn(), pos, collector.body_mut()),
+        "minecraft:wheat"
+        | "minecraft:carrots"
+        | "minecraft:potatoes"
+        | "minecraft:beetroots"
+        | "minecraft:torchflower_crop"
+        | "minecraft:pitcher_crop"
+            if matches!(entity, EntityRef::Stored(_))
+                && is_type(collector.body().type_id, "minecraft:ravager") =>
+        {
+            ravager_tramples(world, state, pos, entity.id());
+        }
+        "minecraft:frogspawn" if is_type(collector.body().type_id, "minecraft:falling_block") => {
+            crate::world::destroy_block(world, pos, false, None, UPDATE_LIMIT);
+        }
+        "minecraft:lily_pad" if is_stored_boat(world.as_dyn(), entity) => {
+            let to = crate::world::fluid_block(state);
+            if change_block(world, entity.id(), pos, to, false) {
+                crate::world::destroy_block(world, pos, true, Some(entity.id()), UPDATE_LIMIT);
             }
         }
         "minecraft:campfire" | "minecraft:soul_campfire" => {
@@ -167,6 +194,73 @@ fn can_use_portal(body: &ContactBody) -> bool {
         return false;
     }
     !(body.living && body.sleeping)
+}
+
+/// Whether `entity` is a boat or raft (`instanceof AbstractBoat`).
+fn is_stored_boat(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    matches!(entity, EntityRef::Stored(id) if crate::entity::vehicle::boat::is_boat(world, id))
+}
+
+/// `EyeblossomBlock.entityInside`: off peaceful, a bee that is not poisoned yet and touches a
+/// flower that attracts bees is poisoned for 25 ticks (the check keeps the effect from being
+/// renewed every tick).
+fn eyeblossom(world: &dyn BlockWorld, pos: BlockPos, body: &mut ContactBody) {
+    if world.context_ref().environment.difficulty == 0
+        || !is_type(body.type_id, "minecraft:bee")
+        || !crate::entity::mob::kinds::bee::goals::attracts_bees(world, pos)
+    {
+        return;
+    }
+    let Some(poison) = plank_data::effects::mob_effect_id("minecraft:poison") else {
+        return;
+    };
+    let entity = world.context_ref().entities.get(body.entity.id());
+    if matches!(
+        entity.map(|e| &e.kind),
+        Some(EntityKind::Mob(mob)) if !mob.living.effects.has(u32::from(poison))
+    ) {
+        body.added_effects.push(("minecraft:poison", 25));
+    }
+}
+
+/// `CropBlock.entityInside` and `PitcherCropBlock.entityInside` for a ravager: with
+/// `mob_griefing` the crop breaks with its drops. Paper asks `entity.change_block` first for
+/// the crops (starting cancelled without the rule); the pitcher crop only reads the rule.
+fn ravager_tramples(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, ravager: i32) {
+    let griefing = world.context_ref().rules.mob_griefing;
+    let allowed = if name(state) == "minecraft:pitcher_crop" {
+        griefing
+    } else {
+        let air = default_of("minecraft:air").unwrap_or_default();
+        change_block(world, ravager, pos, air, !griefing)
+    };
+    if allowed {
+        crate::world::destroy_block(world, pos, true, Some(ravager), UPDATE_LIMIT);
+    }
+}
+
+/// Paper's `callEntityChangeBlockEvent(entity, pos, to)`, starting cancelled when `cancelled`:
+/// whether the change happens.
+fn change_block(
+    world: &mut dyn BlockWorld,
+    entity: i32,
+    pos: BlockPos,
+    to: u16,
+    cancelled: bool,
+) -> bool {
+    let event = EntityChangeBlock {
+        entity,
+        pos,
+        to,
+        cancelled,
+    };
+    let scope = world.context_ref().hook_scope();
+    let hooks = world.context().hooks.clone();
+    match hooks.ask(|hooks| hooks.entity_change_block(scope, &event)) {
+        Decision::Allow => !cancelled,
+        Decision::Cancel => false,
+        Decision::Modify(allowed) => allowed,
+    }
 }
 
 /// `BaseFireBlock.entityInside`.
