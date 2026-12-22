@@ -28,6 +28,7 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
+use plank_game::entity::{Entity, EntityRef};
 use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::{Encode, Packet, encode_packet};
 use rustc_hash::FxHashMap;
@@ -104,6 +105,33 @@ impl ServerState {
         } else {
             LevelId::OVERWORLD
         }
+    }
+
+    /// Whether an entity reference names a placed player or a stored record, in any level.
+    pub(crate) fn is_loaded_anywhere(&self, entity: EntityRef) -> bool {
+        match entity {
+            EntityRef::Player(id) => self.connection_in_any_level(id).is_some(),
+            EntityRef::Stored(id) => self.stored_in_any_level(id).is_some(),
+        }
+    }
+
+    /// The connection of the player with entity id `id`, in any level.
+    pub(crate) fn connection_in_any_level(&self, id: i32) -> Option<ConnectionId> {
+        self.players
+            .iter()
+            .chain(self.levels.away.iter())
+            .find(|(_, player)| player.entity_id() == id)
+            .map(|(connection, _)| *connection)
+    }
+
+    /// The stored record `id` of whichever loaded level has it.
+    pub(crate) fn stored_in_any_level(&self, id: i32) -> Option<&Entity> {
+        self.block_changes.context.entities.get(id).or_else(|| {
+            self.levels
+                .parked
+                .values()
+                .find_map(|parked| parked.changes.context.entities.get(id))
+        })
     }
 
     /// Whether `level` is loaded.
