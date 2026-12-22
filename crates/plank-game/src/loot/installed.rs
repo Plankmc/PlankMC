@@ -61,7 +61,7 @@ pub(crate) fn not_installed(version: GameVersion) -> String {
 
 /// The block tables of `version`, built on first use from the installed block,
 /// which is freed once the map stands.
-pub fn block_tables(version: GameVersion) -> &'static BlockTables {
+pub(super) fn block_tables(version: GameVersion) -> &'static BlockTables {
     let slot = block_slot(version);
     if let Some(tables) = slot.get() {
         return tables;
@@ -80,7 +80,7 @@ pub fn block_tables(version: GameVersion) -> &'static BlockTables {
 }
 
 /// Every other table of `version`, built on first use as [`block_tables`] is.
-pub fn entity_tables(version: GameVersion) -> &'static EntityTables {
+pub(super) fn entity_tables(version: GameVersion) -> &'static EntityTables {
     let slot = entity_slot(version);
     if let Some(tables) = slot.get() {
         return tables;
@@ -128,7 +128,7 @@ pub(super) fn decode_block(
 }
 
 /// Builds the block table map of one packed group; failures are collected.
-pub fn build_block_tables(packed: &PackedTables) -> BlockTables {
+pub(super) fn build_block_tables(packed: &PackedTables) -> BlockTables {
     let mut out = BlockTables::default();
     let predicates = match predicates_of(&packed.predicates) {
         Ok(predicates) => predicates,
@@ -149,7 +149,7 @@ pub fn build_block_tables(packed: &PackedTables) -> BlockTables {
 }
 
 /// Builds the map of every other table of one packed group; failures are collected.
-pub fn build_entity_tables(packed: &PackedTables) -> EntityTables {
+pub(super) fn build_entity_tables(packed: &PackedTables) -> EntityTables {
     let mut out = EntityTables::default();
     let predicates = match predicates_of(&packed.predicates) {
         Ok(predicates) => predicates,

@@ -1,7 +1,7 @@
 //! `cargo xtask extract-data`, game data step: the generator output the domain crates decode.
 //!
-//! Writes four minified JSON files into `data/<version>/` (ADR 0005; copied next to the crates
-//! that decode them by `cargo xtask codegen`):
+//! Writes one minified JSON file into `data/<version>/` (ADR 0005; copied next to the crate
+//! that decodes it by `cargo xtask codegen`):
 //!
 //! * `item_components.json`: the default components of every item, from
 //!   `reports/minecraft/components/item/`. Shape: `{"common": {type: value}, "items": {item:
@@ -9,21 +9,10 @@
 //!   item has it and more than half of the items share one value; an item lists only the types
 //!   that are not in `common` or whose value differs from it. The defaults of an item are
 //!   `common` overlaid with its own entry.
-//! * `loot_blocks.json`: `{"predicates": {id: predicate}, "tables": {id: table}}`: every table of
-//!   `loot_table/blocks/` in identifier order, values unchanged, plus the predicate files the
-//!   tables reference by id (`"condition": "minecraft:tool/can_silk_touch"`).
-//! * `loot_entities.json`: the same shape for `loot_table/entities/` (ids
-//!   `minecraft:entities/<mob>` and `minecraft:entities/<mob>/<variant>`), whose tables have type
-//!   `minecraft:entity`.
 //!
-//! * `loot_chests.json`: the same shape for the container tables `loot_table/chests/`,
-//!   `barrels/`, `dispensers/` and `pots/` (ids `minecraft:chests/...`), whose tables have type
-//!   `minecraft:chest`: the tables a `LootTable` of a container block entity or container entity
-//!   names; and the `archaeology/` tables (type `minecraft:archaeology`, ids
-//!   `minecraft:archaeology/...`) a brushable block's `LootTable` names.
-//!
-//! The recipes and the advancements (the recipe unlock tree included) are not extracted:
-//! they are read from the official server jar at startup, verified and sorted there.
+//! The recipes, the advancements (the recipe unlock tree included), the loot tables with their
+//! predicates and the trial spawner configs are not extracted: they are read from the official
+//! server jar at startup and verified there.
 //!
 //! Every assumption a decoder relies on is verified here, so a new version fails extraction
 //! instead of producing data the crates misread.
@@ -31,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
@@ -43,17 +32,12 @@ use crate::extract::{
 pub struct Inputs<'a> {
     /// `generated/reports`.
     pub reports: &'a Path,
-    /// `generated/data/minecraft` (the vanilla data pack).
-    pub pack: &'a Path,
     /// `data/<version>`.
     pub out: &'a Path,
     /// Item ids in network id order.
     pub items: &'a [String],
     /// Entries of every static and data-driven registry.
     pub registries: &'a BTreeMap<String, BTreeSet<String>>,
-    /// The item tags that exist (tag ids without `#`); the tags themselves are resolved
-    /// from the server jar at startup, so only existence is checked here.
-    pub item_tags: &'a BTreeSet<String>,
 }
 
 impl Inputs<'_> {
@@ -62,29 +46,12 @@ impl Inputs<'_> {
             .get(name)
             .with_context(|| format!("registry {name} missing from the extracted data"))
     }
-
-    fn has_item(&self, id: &str) -> bool {
-        self.registries
-            .get("minecraft:item")
-            .is_some_and(|items| items.contains(id))
-    }
-
-    fn has_item_tag(&self, tag: &str) -> bool {
-        self.item_tags.contains(tag)
-    }
 }
 
 pub fn run(inputs: &Inputs<'_>) -> Result<()> {
     let components = item_components(inputs).context("item_components.json")?;
     write_json_minified(&inputs.out.join("item_components.json"), &components)?;
 
-    let loot = loot_blocks(inputs).context("loot_blocks.json")?;
-    write_json_minified(&inputs.out.join("loot_blocks.json"), &loot)?;
-    let loot = loot_entities(inputs).context("loot_entities.json")?;
-    write_json_minified(&inputs.out.join("loot_entities.json"), &loot)?;
-
-    let loot = loot_chests(inputs).context("loot_chests.json")?;
-    write_json_minified(&inputs.out.join("loot_chests.json"), &loot)?;
     Ok(())
 }
 
@@ -175,204 +142,4 @@ fn item_components(inputs: &Inputs<'_>) -> Result<Value> {
         common.len()
     );
     Ok(json!({ "common": common, "items": items }))
-}
-
-// ---------------------------------------------------------------------------------------------
-// Block loot tables
-// ---------------------------------------------------------------------------------------------
-
-fn loot_blocks(inputs: &Inputs<'_>) -> Result<Value> {
-    let files = registry_files(&inputs.pack.join("loot_table/blocks"))?;
-    let blocks = inputs.registry("minecraft:block")?;
-    let mut tables = Map::new();
-    let mut references = BTreeSet::new();
-    for (path_id, path) in &files {
-        let block = path_id.as_str();
-        let id = format!("minecraft:blocks/{}", &block["minecraft:".len()..]);
-        let table = read_json(path)?;
-        ensure!(blocks.contains(block), "{id}: no block {block}");
-        ensure!(
-            table["type"] == "minecraft:block",
-            "{id}: not a block table"
-        );
-        ensure!(
-            table["random_sequence"] == id.as_str(),
-            "{id}: unexpected random_sequence"
-        );
-        check_loot(inputs, &table, &mut references).with_context(|| id.clone())?;
-        tables.insert(id, table);
-    }
-    let predicates = loot_predicates(inputs, references)?;
-    println!(
-        "loot_blocks: {} tables, {} referenced predicates",
-        tables.len(),
-        predicates.len()
-    );
-    Ok(json!({ "predicates": predicates, "tables": tables }))
-}
-
-// ---------------------------------------------------------------------------------------------
-// Entity loot tables
-// ---------------------------------------------------------------------------------------------
-
-fn loot_entities(inputs: &Inputs<'_>) -> Result<Value> {
-    let files = registry_files(&inputs.pack.join("loot_table/entities"))?;
-    let types = inputs.registry("minecraft:entity_type")?;
-    let mut tables = Map::new();
-    let mut references = BTreeSet::new();
-    for (path_id, path) in &files {
-        let path_id = path_id.as_str();
-        let name = &path_id["minecraft:".len()..];
-        let id = format!("minecraft:entities/{name}");
-        let table = read_json(path)?;
-        // `entities/<mob>` belongs to an entity type; sub-tables (`entities/sheep/white`) to the
-        // type named by their first path segment.
-        let owner = format!("minecraft:{}", name.split('/').next().unwrap_or(name));
-        ensure!(types.contains(&owner), "{id}: no entity type {owner}");
-        ensure!(
-            table["type"] == "minecraft:entity",
-            "{id}: not an entity table"
-        );
-        ensure!(
-            table["random_sequence"] == id.as_str(),
-            "{id}: unexpected random_sequence"
-        );
-        check_loot(inputs, &table, &mut references).with_context(|| id.clone())?;
-        tables.insert(id, table);
-    }
-    let predicates = loot_predicates(inputs, references)?;
-    println!(
-        "loot_entities: {} tables, {} referenced predicates",
-        tables.len(),
-        predicates.len()
-    );
-    Ok(json!({ "predicates": predicates, "tables": tables }))
-}
-
-// ---------------------------------------------------------------------------------------------
-// Container loot tables
-// ---------------------------------------------------------------------------------------------
-
-/// The directories of `loot_table/` whose tables fill containers (`RandomizableContainer`),
-/// with the table type each carries (archaeology's tables roll one item for a brush).
-const CONTAINER_LOOT_DIRS: [(&str, &str); 5] = [
-    ("chests", "minecraft:chest"),
-    ("barrels", "minecraft:chest"),
-    ("dispensers", "minecraft:chest"),
-    ("pots", "minecraft:chest"),
-    ("archaeology", "minecraft:archaeology"),
-];
-
-fn loot_chests(inputs: &Inputs<'_>) -> Result<Value> {
-    let mut tables = Map::new();
-    let mut references = BTreeSet::new();
-    for (dir, table_type) in CONTAINER_LOOT_DIRS {
-        let files = registry_files(&inputs.pack.join("loot_table").join(dir))?;
-        for (path_id, path) in &files {
-            let name = &path_id["minecraft:".len()..];
-            let id = format!("minecraft:{dir}/{name}");
-            let table = read_json(path)?;
-            ensure!(
-                table["type"] == table_type,
-                "{id}: not a {table_type} table"
-            );
-            if dir == "archaeology" {
-                ensure!(
-                    table["random_sequence"] == id.as_str(),
-                    "{id}: unexpected random_sequence"
-                );
-            }
-            check_loot(inputs, &table, &mut references).with_context(|| id.clone())?;
-            tables.insert(id, table);
-        }
-    }
-    let predicates = loot_predicates(inputs, references)?;
-    println!(
-        "loot_chests: {} tables, {} referenced predicates",
-        tables.len(),
-        predicates.len()
-    );
-    Ok(json!({ "predicates": predicates, "tables": tables }))
-}
-
-/// The predicate files referenced by id, and the ones they reference in turn, by id.
-fn loot_predicates(
-    inputs: &Inputs<'_>,
-    references: BTreeSet<String>,
-) -> Result<Map<String, Value>> {
-    // Predicate files referenced by id, and the ones they reference in turn.
-    let mut predicates = Map::new();
-    let mut pending: Vec<String> = references.into_iter().collect();
-    while let Some(reference) = pending.pop() {
-        if predicates.contains_key(&reference) {
-            continue;
-        }
-        let path = reference
-            .strip_prefix("minecraft:")
-            .context("predicate namespace")?;
-        let predicate = read_json(&inputs.pack.join("predicate").join(format!("{path}.json")))
-            .with_context(|| format!("predicate {reference}"))?;
-        let mut more = BTreeSet::new();
-        check_loot(inputs, &predicate, &mut more).with_context(|| reference.clone())?;
-        pending.extend(more);
-        predicates.insert(reference, predicate);
-    }
-    predicates.sort_keys();
-    Ok(predicates)
-}
-
-fn check_item(inputs: &Inputs<'_>, value: &Value) -> Result<()> {
-    let id = value.as_str().context("expected an item id")?;
-    ensure!(id != "minecraft:air", "air is not allowed");
-    ensure!(inputs.has_item(id), "unknown item {id}");
-    Ok(())
-}
-
-/// Checks item and tag entries and collects predicate references (string `condition`s).
-fn check_loot(inputs: &Inputs<'_>, value: &Value, references: &mut BTreeSet<String>) -> Result<()> {
-    match value {
-        Value::Object(object) => {
-            match object.get("type").and_then(Value::as_str) {
-                Some("minecraft:item") if object.contains_key("name") => {
-                    check_item(inputs, &object["name"])?;
-                }
-                Some("minecraft:tag") => {
-                    // The tag is `name`, or (expanding entries of 26.x) `items` with a `#`.
-                    let tag = object
-                        .get("name")
-                        .or_else(|| object.get("items"))
-                        .and_then(Value::as_str)
-                        .context("tag entry name")?;
-                    let tag = tag.strip_prefix('#').unwrap_or(tag);
-                    ensure!(inputs.has_item_tag(tag), "unknown item tag #{tag}");
-                }
-                _ => {}
-            }
-            for (key, v) in object {
-                match (key.as_str(), v) {
-                    ("condition" | "term", Value::String(reference)) => {
-                        references.insert(reference.clone());
-                    }
-                    ("terms", Value::Array(terms)) => {
-                        for term in terms {
-                            if let Value::String(reference) = term {
-                                references.insert(reference.clone());
-                            } else {
-                                check_loot(inputs, term, references)?;
-                            }
-                        }
-                    }
-                    ("modifier", Value::String(reference)) => {
-                        bail!("item modifier reference {reference} is not supported");
-                    }
-                    _ => check_loot(inputs, v, references)?,
-                }
-            }
-            Ok(())
-        }
-        Value::Array(list) => list
-            .iter()
-            .try_for_each(|v| check_loot(inputs, v, references)),
-        _ => Ok(()),
-    }
 }

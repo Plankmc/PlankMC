@@ -6,6 +6,8 @@ use crate::entity::RemovalReason;
 use crate::world::events::WorldEvent;
 use crate::world::{PlayerFacts, memory::MemoryWorld};
 
+const OMINOUS_CONSUMABLES: &str = "minecraft:spawners/ominous/trial_chamber/consumables";
+const OMINOUS_KEY: &str = "minecraft:spawners/ominous/trial_chamber/key";
 const POS: BlockPos = BlockPos::new(0, 64, 0);
 /// A game time at which [`POS`] runs its player detection: `(asLong + t) % 20 == 0`.
 const SCAN: i64 = 16;
@@ -202,7 +204,13 @@ fn m11b_trial_spawner_registry_configs_resolve() {
         }
     }
     assert_eq!(count, 28);
-    for (id, _) in REWARD_TABLES {
+    for id in [
+        "minecraft:spawners/trial_chamber/consumables",
+        "minecraft:spawners/trial_chamber/key",
+        "minecraft:spawners/ominous/trial_chamber/consumables",
+        "minecraft:spawners/ominous/trial_chamber/key",
+        "minecraft:spawners/trial_chamber/items_to_drop_when_ominous",
+    ] {
         assert!(reward_table(id).is_some(), "{id}");
     }
 }

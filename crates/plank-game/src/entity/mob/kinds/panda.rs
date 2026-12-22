@@ -970,7 +970,7 @@ pub fn after_sneeze(cx: &mut MobCtx<'_>) {
         }
     }
     if cx.rules().mob_drops {
-        super::chicken::drop_gift(cx, "minecraft:gameplay/panda_sneeze", None);
+        super::chicken::drop_gift(cx, "minecraft:gameplay/panda_sneeze");
     }
 }
 

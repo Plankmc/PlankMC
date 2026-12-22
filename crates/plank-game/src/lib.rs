@@ -39,7 +39,6 @@ pub mod block_entity;
 pub mod blocks;
 pub mod combat;
 pub mod container;
-pub mod embedded;
 pub mod enchant;
 pub mod entity;
 pub mod environment;

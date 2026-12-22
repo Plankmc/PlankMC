@@ -321,7 +321,7 @@ pub fn give_morning_gift(cx: &mut MobCtx<'_>) {
     random_teleport(cx, x, y, z);
     // The loot first (its table draws), then each stack at the vanilla spot in front of the
     // cat: x − sin(yBodyRot), y, z + cos(yBodyRot), with the body yaw in degrees.
-    let stacks = super::chicken::gift_stacks(cx, "minecraft:gameplay/cat_morning_gift", None);
+    let stacks = super::chicken::gift_stacks(cx, "minecraft:gameplay/cat_morning_gift");
     let pos = cx.base().block_pos();
     let rot = cx.mob().mob.body.body_yaw;
     let rad = rot * DEG_TO_RAD;

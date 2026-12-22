@@ -1,4 +1,4 @@
-//! The loot table model and its decoder from `loot_blocks.json` (26.x keys: a single
+//! The loot table model and its decoder from the loot table JSON (26.x keys: a single
 //! `condition` per element, given inline or by predicate id; `modifier` as one function or a
 //! list; `term`/`terms` inside `inverted`/`any_of`/`all_of`).
 //!
@@ -395,7 +395,7 @@ pub fn decode_inline_table(value: &Value) -> Result<LootTable> {
     decode_table_with(value, &Map::new(), false, None)
 }
 
-/// Decodes an entity or gift table of `loot_entities.json` (`type` `minecraft:entity` or
+/// Decodes a table that is not a block table (`type` `minecraft:entity` or
 /// `minecraft:gift`). Entity sub-predicates of species the game does not simulate decode
 /// to a predicate that never matches.
 pub fn decode_entity_table(value: &Value, predicates: &Map<String, Value>) -> Result<LootTable> {
@@ -1486,6 +1486,9 @@ pub struct EntityPredicate {
     /// `minecraft:components` with `minecraft:frog/variant`: the variant registry key
     /// (M11d FR: the magma cube's froglight loot).
     pub frog_variant: Option<String>,
+    /// `minecraft:components` with `minecraft:chicken/variant`: the variant registry key
+    /// (the chicken's egg loot).
+    pub chicken_variant: Option<String>,
     /// `minecraft:type_specific/fishing_hook`'s `in_open_water`.
     pub fishing_in_open_water: Option<bool>,
     /// `minecraft:type_specific/raider`: `(has_raid, is_captain)`, each defaulting to false.
@@ -1891,6 +1894,9 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                         }
                         "minecraft:frog/variant" => {
                             predicate.frog_variant = Some(name.to_owned());
+                        }
+                        "minecraft:chicken/variant" => {
+                            predicate.chicken_variant = Some(name.to_owned());
                         }
                         _ => predicate.unsupported = true,
                     }

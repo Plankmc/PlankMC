@@ -513,7 +513,7 @@ pub fn drop_seed(cx: &mut MobCtx<'_>) {
         let pos = Vec3::new(head.x, base.pos.y + 0.2, head.z);
         crate::entity::ai::brain::behaviors::containing(pos)
     };
-    let stacks = super::chicken::gift_stacks(cx, DIGGING_LOOT, None);
+    let stacks = super::chicken::gift_stacks(cx, DIGGING_LOOT);
     for stack in stacks {
         let pos = Vec3::new(f64::from(head.x), f64::from(head.y), f64::from(head.z));
         super::chicken::spawn_at(cx, stack, pos);

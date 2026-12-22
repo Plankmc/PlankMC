@@ -9,6 +9,7 @@
 use std::sync::OnceLock;
 
 use plank_data::GameVersion;
+use plank_data::loot::TRIAL_SPAWNERS;
 use plank_nbt::{Compound, Tag};
 use serde_json::{Map, Value};
 
@@ -30,7 +31,7 @@ const KEYS: [&str; 9] = [
 /// The registry, `(id, config)`.
 pub(crate) type Configs = Vec<(String, TrialConfig)>;
 
-fn slot(version: GameVersion) -> &'static OnceLock<Configs> {
+pub(crate) fn slot(version: GameVersion) -> &'static OnceLock<Configs> {
     static CONFIGS: [OnceLock<Configs>; 2] = [OnceLock::new(), OnceLock::new()];
     match version {
         GameVersion::V26_3 => &CONFIGS[0],
@@ -41,6 +42,27 @@ fn slot(version: GameVersion) -> &'static OnceLock<Configs> {
 /// Whether the registry of `version` is built.
 pub(crate) fn is_built(version: GameVersion) -> bool {
     slot(version).get().is_some()
+}
+
+/// The registry of `version`, built on first use from the installed block, which is
+/// freed once the registry stands.
+pub(crate) fn configs(version: GameVersion) -> &'static Configs {
+    let slot = slot(version);
+    if let Some(configs) = slot.get() {
+        return configs;
+    }
+    let _guard = crate::loot::installed::build_lock(version);
+    if let Some(configs) = slot.get() {
+        return configs;
+    }
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let block = TRIAL_SPAWNERS
+        .take(version)
+        .unwrap_or_else(|| panic!("{}", crate::loot::installed::not_installed(version)));
+    // The start-up validation decoded this very block.
+    let built = build(&block).unwrap_or_else(|error| panic!("{error}"));
+    slot.get_or_init(|| built)
 }
 
 /// Decodes one packed block of configs.
