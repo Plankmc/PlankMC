@@ -16,6 +16,8 @@
 //!   the directly ridden entity and no player is under `Passengers`.
 //! * [`frozen_ridden_cart`], [`frozen_ridden_mobs`]: under `/tick freeze` a ridden cart rolls,
 //!   and a ridden pig and a pig beside Alpha in a boat tick; the ones without a rider do not.
+//! * [`steered_horse_stays`]: a horse its rider steers is not moved by the server: lifted by a
+//!   vehicle move and left alone for ten game ticks, it stays in the air.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -1158,5 +1160,59 @@ fn frozen_ridden_cart_26_4() {
 fn frozen_ridden_mobs_26_4() {
     differential_26_4("mounts_frozen_mobs_26_4", |lab| {
         Box::pin(frozen_mobs_body(lab))
+    });
+}
+
+// =============================================================================================
+// A steered mob is moved by its rider's client alone
+// =============================================================================================
+
+/// Alpha lifts its saddled horse with one vehicle move and sends no other: in the running
+/// game's ticks the server neither drops nor turns it (`LivingEntity.travelRidden`,
+/// `canSimulateMovement`, `isEffectiveAi`).
+async fn steered_horse_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+        .await?;
+    let horse = lab
+        .summon(
+            "horse",
+            "horse",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"ridden\"],PersistenceRequired:1b,Tame:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &horse).await?;
+    lab.steps("mounted", 2).await?;
+    move_vehicle(lab, "lift", [2.5, -55.0, 0.5], false).await?;
+    lab.steps("left alone", 10).await?;
+    let target = "@e[tag=ridden,limit=1]";
+    for (path, count) in [("Pos", 3), ("Motion", 3)] {
+        let values = data_numbers(lab, target, path, count).await?;
+        lab.out.push(format!("steered horse {path} {values:?}"));
+        let want = if path == "Pos" {
+            [2.5, -55.0, 0.5]
+        } else {
+            [0.0; 3]
+        };
+        anyhow::ensure!(values == want, "{path}: {values:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn steered_horse_stays() {
+    differential("mounts_steered_horse", |lab| {
+        Box::pin(steered_horse_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn steered_horse_stays_26_4() {
+    differential_26_4("mounts_steered_horse_26_4", |lab| {
+        Box::pin(steered_horse_body(lab))
     });
 }
