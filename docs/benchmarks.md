@@ -5847,3 +5847,29 @@ beyond the noise band in the bulk cells or the End, and only in the view cell
 by 0.2 points. The per-cell path is unchanged. A pinning test comparing whole
 chunks against the per-cell lookup over cached, uncached and reverse-order
 neighbourhoods, in both versions, was kept.
+
+## 2026-12-22 - 26.4 biome upscale shortcut for one-biome sections: measured, not kept
+
+In the 26.4 biomes step about 61 % of the sections have one biome in all 216
+corner cells, and 74 % of the corner groups inside the other sections do. A
+count run put the ceiling at 0.18 ms/chunk (bulk) and 0.19 (view). The
+candidate stored such a section as a single-value container without writing and
+scanning 4096 values, hashed corner jitters only for mixed groups and computed
+their per-axis squares once per group. Three blocks on a 6-vCPU cloud VM
+(server pinned to 4 CPUs, seed 1234567, rotated arm order, cold builds, a
+duplicate baseline). CPU ms/chunk, paired candidate/base medians [range] with
+the duplicate-baseline noise band:
+
+| cell | candidate / base | noise band | median ms/chunk, base to candidate |
+|---|---|---|---|
+| bulk r32 w1 (26.4) | 0.980 [0.978-0.984] | 0.7 % | 12.75 to 12.50 |
+| bulk r32 w4 (26.4) | 0.985 [0.983-0.996] | 1.6 % | 18.39 to 18.25 |
+| view r32 (26.4) | 0.986 [0.983-0.986] | 0.3 % | 16.58 to 16.35 |
+| bulk r32 w1 (26.3, control) | 1.005 [1.001-1.008] | 0.2 % | 12.76 to 12.83 |
+
+Peak RSS was within its band in every cell, and the decompressed chunk payloads
+by position were identical to the base in both one-worker cells. It was not kept
+because the 26.3 control was slower than its noise band in all three blocks. 26.3
+does not run the changed code, so binary layout or chance are the likely causes;
+this was not tested. The upscale is unchanged. A test comparing it with a plain
+block-by-block reference over hand-made and random cell grids was kept.

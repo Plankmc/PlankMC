@@ -8,74 +8,22 @@ use std::ops::Range;
 
 use plank_game::environment::biome_zoom::{cell_fiddles, hashed_seed};
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::{Chunk, ContainerKind, PalettedContainer};
+use plank_world::{Chunk, ContainerKind};
 
 /// Quart cells of the chunk along x and z, with one cell of margin on each side.
 const SIDE: usize = 6;
 
-/// The noise biomes of a chunk and its margin of one cell, and the corner jitters of those
-/// cells that a block has needed so far.
+/// The noise biomes and corner jitters of a chunk and its margin of one cell.
 #[derive(Default)]
 struct Cells {
     biomes: Vec<u32>,
-    fiddles: Vec<Option<[f64; 3]>>,
+    fiddles: Vec<[f64; 3]>,
     height: usize,
-    /// The quart coordinates of the first cell.
-    origin: (i32, i32, i32),
-    /// The hashed world seed.
-    zoom_seed: i64,
 }
 
 impl Cells {
     fn index(&self, x: usize, y: usize, z: usize) -> usize {
         (x * SIDE + z) * self.height + y
-    }
-
-    /// The corner jitter of the cell at `(x, y, z)` in the grid, hashed on first use.
-    fn fiddle(&mut self, (x, y, z): (usize, usize, usize)) -> [f64; 3] {
-        let at = self.index(x, y, z);
-        // The grid is at most a few hundred cells along any axis.
-        let quart = |origin: i32, cell: usize| origin + i32::try_from(cell).unwrap_or_default();
-        let cell = (
-            quart(self.origin.0, x),
-            quart(self.origin.1, y),
-            quart(self.origin.2, z),
-        );
-        let zoom_seed = self.zoom_seed;
-        *self.fiddles[at].get_or_insert_with(|| cell_fiddles(zoom_seed, cell))
-    }
-
-    /// The one biome of all 6×6×6 cells around the section above the cell row `bottom`, if
-    /// they hold only one: every block of that section then has it.
-    fn uniform_section(&self, bottom: usize) -> Option<u32> {
-        let first = self.biomes[self.index(0, bottom, 0)];
-        self.biomes
-            .chunks_exact(self.height)
-            .all(|column| column[bottom..bottom + SIDE].iter().all(|&id| id == first))
-            .then_some(first)
-    }
-}
-
-/// The block biomes of one section, as the upscale hands them out.
-#[derive(Debug, Clone, Copy)]
-pub enum SectionBiomes<'a> {
-    /// Every block has this biome.
-    Uniform(u32),
-    /// 4096 ids in container index order (Y, then Z, then X). They may still all be equal.
-    Blocks(&'a [u32]),
-}
-
-impl SectionBiomes<'_> {
-    /// The section's biome container, the one [`PalettedContainer::from_values`] builds
-    /// from the 4096 values.
-    #[must_use]
-    pub fn to_container(self) -> PalettedContainer {
-        match self {
-            Self::Uniform(biome) => PalettedContainer::filled(ContainerKind::BlockBiomes, biome),
-            Self::Blocks(values) => {
-                PalettedContainer::from_values(ContainerKind::BlockBiomes, values)
-            }
-        }
     }
 }
 
@@ -96,8 +44,6 @@ thread_local! {
                 biomes: Vec::new(),
                 fiddles: Vec::new(),
                 height: 0,
-                origin: (0, 0, 0),
-                zoom_seed: 0,
             },
             blocks: Vec::new(),
         }) };
@@ -131,17 +77,13 @@ pub fn upscale_biomes(
         chunk,
         sections,
         &mut scratch,
-        &mut |_, section| {
-            blocks.push(match section {
-                SectionBiomes::Uniform(biome) => vec![biome; 4096],
-                SectionBiomes::Blocks(values) => values.to_vec(),
-            });
-        },
+        &mut |_, values| blocks.push(values.to_vec()),
     );
     blocks
 }
 
-/// [`upscale_biomes`] into `emit` (section index from the lowest, then its biomes), reusing `scratch`'s buffers: nothing is allocated per chunk
+/// [`upscale_biomes`] into `emit` (section index from the lowest, then its 4096 ids in
+/// container index order), reusing `scratch`'s buffers: nothing is allocated per chunk
 /// once the buffers have grown to the chunk's size.
 pub fn upscale_biomes_with_scratch(
     noise_biome: impl Fn(i32, i32, i32) -> u32,
@@ -149,36 +91,31 @@ pub fn upscale_biomes_with_scratch(
     chunk: ChunkPos,
     sections: Range<i32>,
     scratch: &mut UpscaleScratch,
-    emit: &mut dyn FnMut(usize, SectionBiomes<'_>),
+    emit: &mut dyn FnMut(usize, &[u32]),
 ) {
     let count = usize::try_from(sections.end - sections.start).unwrap_or(0);
     if count == 0 {
         return;
     }
+    let zoom_seed = hashed_seed(seed);
     let (low, high) = (sections.start * 4, sections.end * 4 - 1);
     let height = count * 4 + 2;
     let cells = &mut scratch.cells;
     cells.biomes.clear();
     cells.fiddles.clear();
     cells.height = height;
-    cells.origin = (chunk.x * 4 - 1, low - 1, chunk.z * 4 - 1);
-    cells.zoom_seed = hashed_seed(seed);
     for x in chunk.x * 4 - 1..chunk.x * 4 + 5 {
         for z in chunk.z * 4 - 1..chunk.z * 4 + 5 {
             for y in low - 1..=high + 1 {
                 cells.biomes.push(noise_biome(x, y, z));
+                cells.fiddles.push(cell_fiddles(zoom_seed, (x, y, z)));
             }
         }
     }
-    cells.fiddles.resize(cells.biomes.len(), None);
     scratch.blocks.resize(4096, 0);
     for section in 0..count {
-        if let Some(biome) = scratch.cells.uniform_section(section * 4) {
-            emit(section, SectionBiomes::Uniform(biome));
-        } else {
-            upscale_section_into(&mut scratch.cells, section * 4, &mut scratch.blocks);
-            emit(section, SectionBiomes::Blocks(&scratch.blocks));
-        }
+        upscale_section_into(&scratch.cells, section * 4, &mut scratch.blocks);
+        emit(section, &scratch.blocks);
     }
 }
 
@@ -191,7 +128,7 @@ pub fn upscale_biomes_reusing(
     seed: i64,
     chunk: ChunkPos,
     sections: Range<i32>,
-    emit: &mut dyn FnMut(usize, SectionBiomes<'_>),
+    emit: &mut dyn FnMut(usize, &[u32]),
 ) {
     let mut scratch = SCRATCH.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
     upscale_biomes_with_scratch(noise_biome, seed, chunk, sections, &mut scratch, emit);
@@ -244,7 +181,7 @@ pub fn cell_block((x, y, z): (i32, i32, i32), sections: &Range<i32>) -> BlockPos
 }
 
 /// One section into `blocks` (4096 entries); `bottom` is the cell row below it in `cells`.
-fn upscale_section_into(cells: &mut Cells, bottom: usize, blocks: &mut [u32]) {
+fn upscale_section_into(cells: &Cells, bottom: usize, blocks: &mut [u32]) {
     assert_eq!(blocks.len(), 4096, "a section holds 4096 block biomes");
     // The blocks between eight cell centres share their corners; the outer groups are cut off
     // at the section's faces.
@@ -252,29 +189,22 @@ fn upscale_section_into(cells: &mut Cells, bottom: usize, blocks: &mut [u32]) {
     for cell_x in 0..5 {
         for cell_z in 0..5 {
             for cell_y in 0..5 {
-                let corner_cell = |corner: usize| {
-                    (
+                let corners: [usize; 8] = std::array::from_fn(|corner| {
+                    cells.index(
                         cell_x + (corner >> 2),
                         bottom + cell_y + ((corner >> 1) & 1),
                         cell_z + (corner & 1),
                     )
-                };
-                let biomes: [u32; 8] = std::array::from_fn(|corner| {
-                    let (x, y, z) = corner_cell(corner);
-                    cells.biomes[cells.index(x, y, z)]
                 });
-                let first = biomes[0];
-                let squares = (!biomes.iter().all(|&id| id == first)).then(|| {
-                    corner_squares(std::array::from_fn(|corner| {
-                        cells.fiddle(corner_cell(corner))
-                    }))
-                });
+                let first = cells.biomes[corners[0]];
+                let uniform = corners.iter().all(|&at| cells.biomes[at] == first);
                 for x in group(cell_x) {
                     for z in group(cell_z) {
                         for y in group(cell_y) {
-                            let biome = match &squares {
-                                None => first,
-                                Some(squares) => biomes[nearest(squares, [x, y, z])],
+                            let biome = if uniform {
+                                first
+                            } else {
+                                cells.biomes[corners[nearest(cells, &corners, [x, y, z])]]
                             };
                             blocks[ContainerKind::BlockStates.index(x, y, z)] = biome;
                         }
@@ -285,35 +215,27 @@ fn upscale_section_into(cells: &mut Cells, bottom: usize, blocks: &mut [u32]) {
     }
 }
 
-/// For each of the eight corners and each axis, the squared distance along that axis of the
-/// four block positions within a cell.
-type Squares = [[[f64; 4]; 3]; 8];
-
-/// The per-axis squares of a group's corners, given their jitters.
-fn corner_squares(fiddles: [[f64; 3]; 8]) -> Squares {
-    const QUARTERS: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
-    std::array::from_fn(|corner| {
-        std::array::from_fn(|axis| {
-            // Bit 2 of a corner is its x side, bit 1 its y side, bit 0 its z side.
-            let far = corner & (4 >> axis) != 0;
-            QUARTERS.map(|offset| {
-                let side = if far { offset - 1.0 } else { offset };
-                let value = side + fiddles[corner][axis];
-                value * value
-            })
-        })
-    })
-}
-
 /// The corner nearest to a block given by its coordinates in the section: the first minimum in
 /// the order x, y, z. The squares are added x, y, z as the 26.4 resolver does; the on-demand zoom
 /// adds them z, y, x, which can decide an exact tie the other way.
-fn nearest(squares: &Squares, block: [usize; 3]) -> usize {
-    let [x, y, z] = block.map(|at| (at + 2) & 3);
+fn nearest(cells: &Cells, corners: &[usize; 8], block: [usize; 3]) -> usize {
+    const QUARTERS: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
+    let [x, y, z] = block.map(|at| QUARTERS[(at + 2) & 3]);
+    let square = |value: f64| value * value;
     let mut best = 0;
     let mut best_distance = f64::INFINITY;
-    for (corner, [along_x, along_y, along_z]) in squares.iter().enumerate() {
-        let distance = along_x[x] + along_y[y] + along_z[z];
+    for (corner, &at) in corners.iter().enumerate() {
+        let side = |bit: usize, offset: f64| {
+            if corner & bit == 0 {
+                offset
+            } else {
+                offset - 1.0
+            }
+        };
+        let [jitter_x, jitter_y, jitter_z] = cells.fiddles[at];
+        let distance = square(side(4, x) + jitter_x)
+            + square(side(2, y) + jitter_y)
+            + square(side(1, z) + jitter_z);
         if best_distance > distance {
             best = corner;
             best_distance = distance;

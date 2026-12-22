@@ -1,5 +1,5 @@
-//! The one-biome shortcuts of the 26.4 upscale against the block-by-block path they replace,
-//! kept here unchanged as the oracle, over hand-made and random cell grids.
+//! The 26.4 upscale against a plain block-by-block reference, over hand-made and random cell
+//! grids: one biome everywhere, one odd cell, layers and random blobs.
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used)]
@@ -37,7 +37,7 @@ fn oracle_nearest(corners: &[[f64; 3]; 8], block: [usize; 3]) -> usize {
     best
 }
 
-/// The former path: every section written block by block, every corner jitter hashed.
+/// Every section written block by block, every corner jitter hashed.
 fn oracle(
     noise: &dyn Fn(i32, i32, i32) -> u32,
     seed: i64,
@@ -86,7 +86,8 @@ fn oracle(
         .collect()
 }
 
-/// Compares the containers the pipeline stores and the plain values with the oracle's.
+/// Compares the values of both entry points, and the containers built from them, with the
+/// oracle's.
 fn check(
     what: &str,
     noise: &dyn Fn(i32, i32, i32) -> u32,
@@ -101,9 +102,12 @@ fn check(
         "values: {what}"
     );
     let mut got = Vec::new();
-    upscale_biomes_reusing(noise, seed, chunk, sections, &mut |index, biomes| {
+    upscale_biomes_reusing(noise, seed, chunk, sections, &mut |index, values| {
         assert_eq!(index, got.len(), "section order: {what}");
-        got.push(biomes.to_container());
+        got.push(PalettedContainer::from_values(
+            ContainerKind::BlockBiomes,
+            values,
+        ));
     });
     assert_eq!(got.len(), expected.len(), "section count: {what}");
     for (section, (new, values)) in got.iter().zip(&expected).enumerate() {
