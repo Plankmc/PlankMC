@@ -53,7 +53,6 @@ async fn ride_long(
     settle: u32,
     track_y: bool,
 ) -> Result<()> {
-    let version = lab.s.version();
     let tag = format!("rt_{label}");
     let nbt = nbt.replace("[\"m\"]", &format!("[\"{tag}\"]"));
     lab.cmd("tp Alpha 0.5 -60 0.5 0 0")
