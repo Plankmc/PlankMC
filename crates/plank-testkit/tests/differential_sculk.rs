@@ -28,26 +28,18 @@
     clippy::cast_precision_loss
 )]
 
+use std::cell::RefCell;
+
 use anyhow::Result;
 use plank_protocol::packets::play::{self, move_flags};
+use plank_testkit::comparison_rules::{HeldData, sound_shape, without_default_resends};
 use plank_types::{BlockPos, Vec3};
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, preamble};
 
-/// A sound line reduced to its name, source and volume: the position and the pitch are drawn
-/// from the level random.
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
-}
-
 /// The lines every sculk scenario may show: block updates of the sculk blocks, sounds without
-// their drawn position and pitch, level events, game events, block entity data and the
-// entities' synched data.
+/// their drawn position and pitch ([`sound_shape`]), level events, game events, block entity
+/// data and the entities' synched data.
 fn sculk_line(l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
@@ -97,19 +89,18 @@ fn sensor_line(l: &str) -> Option<String> {
 /// The shrieker chain's lines: the sensor's updates and sounds, the shrieker's state and
 /// level event, the warden's spawn by type only (a mob's add data is its owner, only resolved
 /// for players, M10b B10), its sounds (the step sound follows its wandering) and synched data
-/// without poses (not synched yet) or default values.
-fn shrieker_line(l: &str) -> Option<String> {
+/// without the default resends ([`without_default_resends`]).
+fn shrieker_line(held: &mut HeldData, l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         return (!sound.contains("warden.step")).then_some(sound);
     }
+    let l = &without_default_resends(held, l)?;
     if l.starts_with("add_entity ") {
         let kind = l.split(' ').nth(2).unwrap_or("");
         return Some(format!("add_entity <e> {kind}"));
     }
     if l.starts_with("entity_data ") {
-        let line = crate::differential_bosses::without_pose(l)?;
-        let line = crate::differential_bosses::strip_defaults(&line);
-        return (!line.ends_with("[]")).then_some(line);
+        return Some(l.to_owned());
     }
     sculk_line(l)
 }
@@ -234,7 +225,10 @@ async fn shrieker_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     // The warden digs out at warning 4 (its emerge takes 134 ticks).
     lab.s.run_ticks("warden", 160).await?;
-    lab.window("shrieks and the warden", from, Style::QUIET, &shrieker_line);
+    let held = RefCell::new(HeldData::default());
+    lab.window("shrieks and the warden", from, Style::QUIET, &|l| {
+        shrieker_line(&mut held.borrow_mut(), l)
+    });
     lab.require_lines(from, "the warden emerging", |l| {
         l.starts_with("add_entity") && l.contains("warden")
     })?;

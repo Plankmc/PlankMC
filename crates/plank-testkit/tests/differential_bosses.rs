@@ -58,78 +58,13 @@ use std::cell::RefCell;
 
 use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::packets::play::InteractionHand;
-use plank_testkit::comparison_rules::{HeldData, data_entries, data_line, random_pitch};
+use plank_testkit::comparison_rules::{HeldData, sound_shape, without_default_resends};
 use plank_testkit::tick_cases::{TickSetup, command_coordinate};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
     ALPHA, Lab, Style, differential, differential_with, mask, preamble, setup,
 };
-
-/// A sound line reduced to its name, source, volume and fixed pitch: the position, and a
-/// pitch [`random_pitch`] says is drawn, differ between runs.
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    let name = head.split(' ').next().unwrap_or("");
-    let pitch = tail
-        .split_once(" pitch ")
-        .and_then(|(_, value)| value.parse().ok())
-        .filter(|&value| !random_pitch(name, value))
-        .map_or_else(String::new, |value| format!(" pitch {value}"));
-    Some(format!("sound {head} volume {volume}{pitch}"))
-}
-
-/// The synched values a tracker resends at their default, which Paper does not send (the known
-/// TK pin, as in [`crate::differential_mobs::pinned`]): the wither's false flag and its zero
-/// head targets, an adult's baby flag.
-pub(crate) fn strip_defaults(l: &str) -> String {
-    let mut out = l.to_owned();
-    for token in ["5=false, ", "16=false, ", "16=0, ", "17=0, ", "18=0, "] {
-        out = out.replace(token, "");
-    }
-    for token in [", 5=false", ", 16=false", ", 16=0", ", 17=0", ", 18=0"] {
-        out = out.replace(token, "");
-    }
-    for token in ["[5=false]", "[16=false]", "[16=0]"] {
-        out = out.replace(token, "[]");
-    }
-    out
-}
-
-/// The values [`strip_defaults`] takes for resends, by index.
-const DEFAULT_VALUES: &[(&str, &str)] = &[
-    ("5", "false"),
-    ("16", "false"),
-    ("16", "0"),
-    ("17", "0"),
-    ("18", "0"),
-];
-
-/// [`strip_defaults`] following what the client holds: a value at its default is left out only
-/// where it changes nothing (the client saw the entity spawn and holds the default, or holds
-/// that value already). A value going back to its default stays.
-fn without_default_resends(held: &mut HeldData, l: &str) -> Option<String> {
-    if let Some(rest) = l.strip_prefix("add_entity ") {
-        held.spawned(rest.split(' ').next().unwrap_or(""));
-    }
-    let Some((label, entries)) = data_entries(l) else {
-        return Some(l.to_owned());
-    };
-    let mut kept = Vec::new();
-    for &(index, value) in &entries {
-        let resend = DEFAULT_VALUES.contains(&(index, value))
-            && (held.untouched(label, index) || held.holds(label, index, value));
-        if !resend {
-            kept.push((index, value));
-        }
-        held.set(label, index, value);
-    }
-    (!kept.is_empty()).then(|| data_line(label, &kept))
-}
 
 /// The lines a wither build and its charge may show: everything deterministic but the
 /// random-driven motion (already hidden by [`Style::QUIET`]).
@@ -179,21 +114,6 @@ fn breeze_line(held: &mut HeldData, l: &str) -> Option<String> {
     // The hits are left out: the shot direction is drawn, so whether the charge hits Alpha
     // (its damage and hurt animation) varies between runs.
     None
-}
-
-/// A synched-data line without its pose values (the breeze's pose is not synched yet, BR; the
-/// warden's is WD's), or `None` when only the pose was in it.
-pub(crate) fn without_pose(l: &str) -> Option<String> {
-    let (head, rest) = l.split_once('[')?;
-    let (list, tail) = rest.split_once(']')?;
-    let kept: Vec<&str> = list
-        .split(", ")
-        .filter(|value| !value.starts_with("6=pose"))
-        .collect();
-    if kept.is_empty() {
-        return None;
-    }
-    Some(format!("{head}[{}]{tail}", kept.join(", ")))
 }
 
 /// A block entity line with the creaking UUID masked (each server draws its own).

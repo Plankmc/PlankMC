@@ -400,6 +400,58 @@ pub fn data_line(label: &str, entries: &[(&str, &str)]) -> String {
     format!("entity_data {label} [{}]", list.join(", "))
 }
 
+/// A sound line reduced to its name, source, volume and fixed pitch, for the suites whose
+/// sounds sit at drawn positions: the position, and a pitch [`random_pitch`] says is drawn,
+/// differ between runs. `None` for another line.
+pub fn sound_shape(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("sound ")?;
+    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
+    let volume = tail
+        .split_once(" volume ")
+        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
+    let name = head.split(' ').next().unwrap_or("");
+    let pitch = tail
+        .split_once(" pitch ")
+        .and_then(|(_, value)| value.parse().ok())
+        .filter(|&value| !random_pitch(name, value))
+        .map_or_else(String::new, |value| format!(" pitch {value}"));
+    Some(format!("sound {head} volume {volume}{pitch}"))
+}
+
+/// The synched values Plank's tracker resends at their default and Paper does not send, by
+/// index: the wither's false flag and its zero head targets, an adult's baby flag.
+const DEFAULT_VALUES: &[(&str, &str)] = &[
+    ("5", "false"),
+    ("16", "false"),
+    ("16", "0"),
+    ("17", "0"),
+    ("18", "0"),
+];
+
+/// `line` without the resends of a default ([`DEFAULT_VALUES`]) that change nothing: the
+/// client saw the entity spawn and holds the default, or holds that value already. A value
+/// going back to its default stays. Give it every line of one client in order, the
+/// `add_entity` lines with their labels included (`None`: an `entity_data` line with nothing
+/// left).
+pub fn without_default_resends(held: &mut HeldData, line: &str) -> Option<String> {
+    if let Some(rest) = line.strip_prefix("add_entity ") {
+        held.spawned(rest.split(' ').next().unwrap_or(""));
+    }
+    let Some((label, entries)) = data_entries(line) else {
+        return Some(line.to_owned());
+    };
+    let mut kept = Vec::new();
+    for &(index, value) in &entries {
+        let resend = DEFAULT_VALUES.contains(&(index, value))
+            && (held.untouched(label, index) || held.holds(label, index, value));
+        if !resend {
+            kept.push((index, value));
+        }
+        held.set(label, index, value);
+    }
+    (!kept.is_empty()).then(|| data_line(label, &kept))
+}
+
 #[cfg(test)]
 mod tests {
     use plank_protocol::types::{LpVec3, VarInt};
@@ -485,6 +537,38 @@ mod tests {
             spawn_rotation("arrow", &add(east, -64, 0, 0)),
             " rot -90 0 head 0"
         );
+    }
+
+    #[test]
+    fn only_default_resends_that_change_nothing_go() {
+        let mut held = HeldData::default();
+        let mut pass = |line: &str| without_default_resends(&mut held, line);
+        // Unknown entity: nothing is assumed about what the client holds.
+        assert!(pass("entity_data E9 [16=0]").is_some());
+        pass("add_entity E1 wither at (0, 0, 0) data 0");
+        assert_eq!(
+            pass("entity_data E1 [16=0, 19=5]").as_deref(),
+            Some("entity_data E1 [19=5]")
+        );
+        assert!(pass("entity_data E1 [16=7]").is_some());
+        // Back to the default: a change, kept once.
+        assert!(pass("entity_data E1 [16=0]").is_some());
+        assert!(pass("entity_data E1 [16=0]").is_none());
+    }
+
+    #[test]
+    fn a_sound_shape_keeps_a_fixed_pitch() {
+        assert_eq!(
+            sound_shape("sound block.lever.click block at (1, 2, 3) volume 0.3 pitch 0.600")
+                .as_deref(),
+            Some("sound block.lever.click block volume 0.3 pitch 0.6")
+        );
+        assert_eq!(
+            sound_shape("sound entity.warden.ambient hostile at (1, 2, 3) volume 4 pitch 1.100")
+                .as_deref(),
+            Some("sound entity.warden.ambient hostile volume 4")
+        );
+        assert!(sound_shape("remove [E1]").is_none());
     }
 
     #[test]
