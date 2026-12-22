@@ -913,16 +913,10 @@ impl VersionTranslate for EntityDataValue {
                 *profession = ids.registry("minecraft:villager_profession", *profession)?;
             }
             Self::Variant { serializer, id } => {
-                if let Some((registry, holder)) = variant_registry(*serializer) {
-                    if holder {
-                        // A holder value is the registry id plus one; zero is an inline
-                        // variant, which the protocol does not model.
-                        if *id > 0 {
-                            *id = ids.registry(registry, *id - 1)? + 1;
-                        }
-                    } else {
-                        *id = ids.registry(registry, *id)?;
-                    }
+                // Values are plain registry ids everywhere except the wire codec
+                // (the painting holder writes its id plus one there).
+                if let Some((registry, _holder)) = variant_registry(*serializer) {
+                    *id = ids.registry(registry, *id)?;
                 }
             }
             Self::ItemStack(stack) => stack.translate(ids)?,
@@ -934,8 +928,9 @@ impl VersionTranslate for EntityDataValue {
     }
 }
 
-/// The registry behind a variant serializer and whether the value is a holder (registry id
-/// plus one).
+/// The registry behind a variant serializer and whether its wire form is a holder
+/// (registry id plus one, the painting variant); the stored value is always the plain
+/// registry id.
 fn variant_registry(serializer: i32) -> Option<(&'static str, bool)> {
     use entity_data_serializer as s;
     Some(match serializer {
@@ -2644,6 +2639,16 @@ mod tests {
                 panic!("{registry} did not stay a variant");
             };
             assert_eq!(id, wire_new, "{registry}");
+            if holder {
+                // The 26.3 wire form of the translated painting variant: plain id + 1.
+                let mut out = Vec::new();
+                translated.encode(&mut out).unwrap();
+                assert_eq!(
+                    out,
+                    [1, 0, 34, u8::try_from(wire_new + 1).unwrap(), 0xff],
+                    "{registry}"
+                );
+            }
         }
     }
 
