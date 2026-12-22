@@ -983,7 +983,8 @@ fn die_remembering(
     mob: Option<plank_game::entity::EntityRef>,
 ) {
     let level = state.players[&1].level();
-    let time = state.world.level_state.game_time();
+    // Each level counts its own game time: stamp the memories on the one Alex dies in.
+    let time = state.level_state(level).expect("Alex's level").game_time();
     let living = state.players.get_mut(&1).expect("Alex").living_mut();
     living.kill_credit = player.map(|id| (id, time));
     living.last_hurt_by_mob = mob.map(|entity| (entity, time));
