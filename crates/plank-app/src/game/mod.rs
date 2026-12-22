@@ -2007,6 +2007,10 @@ impl ServerState {
 
         // 4b–6d. Every level's phases.
         for level in self.level_ids() {
+            // Records that moved or spawned where nothing loads, in an idle level too.
+            if self.has_strays(level) {
+                self.in_level(level, true, Self::settle_strays);
+            }
             let idle = level != LevelId::OVERWORLD
                 && self
                     .level_world(level)
@@ -2151,6 +2155,7 @@ impl ServerState {
             entities: Some(&self.block_changes.context.entities),
         };
         self.world.chunks.tick(self.tick_count, &ctx);
+        self.drop_unloaded_records();
 
         // 5a–5c (M9 D7): scheduled block and fluid ticks while the game runs normally, the
         // ticking-level update always, then random ticks.

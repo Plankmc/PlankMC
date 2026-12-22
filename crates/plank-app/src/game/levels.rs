@@ -232,6 +232,20 @@ impl ServerState {
         worlds
     }
 
+    /// The loaded level `level`, worked on or not, with its entity store.
+    pub(crate) fn level_store(
+        &self,
+        level: LevelId,
+    ) -> Option<(&World, &plank_game::entity::store::EntityStore)> {
+        if self.world.level == level {
+            return Some((&self.world, &self.block_changes.context.entities));
+        }
+        self.levels
+            .parked
+            .get(&level)
+            .map(|parked| (&parked.world, &parked.changes.context.entities))
+    }
+
     /// Every loaded level in vanilla's order, worked on or not, with its entity store.
     pub(crate) fn level_stores(&self) -> Vec<(&World, &plank_game::entity::store::EntityStore)> {
         let mut levels: Vec<(&World, &plank_game::entity::store::EntityStore)> = self

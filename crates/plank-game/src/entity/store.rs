@@ -43,6 +43,15 @@ pub struct VisibilityChange {
     pub to: Visibility,
 }
 
+/// A record that moved, or was added, where no chunk is loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stray {
+    /// The chunk the record is in now.
+    pub to: ChunkPos,
+    /// The chunk it moved out of (`None` for a new record).
+    pub from: Option<ChunkPos>,
+}
+
 /// One child hitbox filed in the store (`ServerLevel.dragonParts`), by part id (M11c2 MP).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PartRef {
@@ -86,6 +95,8 @@ pub struct EntityStore {
     players_seen: FxHashSet<i32>,
     /// Visibility changes not taken yet.
     changes: Vec<VisibilityChange>,
+    /// The strays not taken yet.
+    strayed: Vec<Stray>,
     /// Spigot's `max-tnt-per-tick` counter (D18): primed TNT ticked this tick, reset by the
     /// application after step 6b′.
     pub tnt_ticked: u32,
@@ -149,6 +160,9 @@ impl EntityStore {
             entity.base.pos,
             (entity.base.type_id, false),
         );
+        if let Some(chunk) = self.index.chunk_of(IndexEntry::Entity(id)) {
+            self.note_stray(chunk, None, self.index.chunk_level(chunk));
+        }
         if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking)
             && self.ticking.insert(id)
         {
@@ -276,11 +290,31 @@ impl EntityStore {
         let Some(entity) = self.get(id) else {
             return;
         };
-        if let Some(moved) = self.index.moved(IndexEntry::Entity(id), entity.base.pos)
-            && moved.from != moved.to
-        {
-            self.transition(id, moved.from, moved.to);
+        if let Some(moved) = self.index.moved(IndexEntry::Entity(id), entity.base.pos) {
+            if moved.from_chunk != moved.to_chunk {
+                self.note_stray(moved.to_chunk, Some(moved.from_chunk), moved.to);
+            }
+            if moved.from != moved.to {
+                self.transition(id, moved.from, moved.to);
+            }
         }
+    }
+
+    /// Keeps `to` when the chunk, at `level`, is not known to be loaded.
+    fn note_stray(&mut self, to: ChunkPos, from: Option<ChunkPos>, level: Visibility) {
+        if !(self.index.levels_pushed() && level.is_loaded()) {
+            self.strayed.push(Stray { to, from });
+        }
+    }
+
+    /// Whether [`EntityStore::drain_strayed`] has anything to give.
+    pub fn has_strayed(&self) -> bool {
+        !self.strayed.is_empty()
+    }
+
+    /// The strays since the last call, in order.
+    pub fn drain_strayed(&mut self) -> impl Iterator<Item = Stray> + '_ {
+        self.strayed.drain(..)
     }
 
     /// M11c2 MP: files (or re-files) the child hitboxes of multipart parent `parent` after
