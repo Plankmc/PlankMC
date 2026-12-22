@@ -900,6 +900,7 @@ mod tests {
         avoid: bool,
         received: Vec<Received>,
         changed: u32,
+        needs_ticking_neighbourhood: bool,
     }
 
     impl TestUser {
@@ -912,6 +913,7 @@ mod tests {
                 avoid: false,
                 received: Vec::new(),
                 changed: 0,
+                needs_ticking_neighbourhood: false,
             }
         }
     }
@@ -958,6 +960,10 @@ mod tests {
 
         fn on_data_changed(&mut self, _world: &mut dyn BlockWorld) {
             self.changed += 1;
+        }
+
+        fn requires_adjacent_chunks_to_be_ticking(&self) -> bool {
+            self.needs_ticking_neighbourhood
         }
     }
 
@@ -1305,5 +1311,51 @@ mod tests {
     #[test]
     fn the_occlusion_nudge_is_the_widened_single_precision_constant() {
         assert_eq!(OCCLUSION_NUDGE, f64::from(1.0e-5_f32));
+    }
+
+    /// A signal already in flight with `travel_time` ticks left.
+    fn in_flight(travel_time: i32) -> VibrationData {
+        let mut data = VibrationData::new();
+        data.set_current(Some(VibrationInfo::new(
+            GameEvent::STEP,
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(3.0, 0.0, 0.0),
+            None,
+            None,
+        )));
+        data.set_travel_time(travel_time);
+        data
+    }
+
+    #[test]
+    fn tick_reports_a_change_by_travel_or_by_the_delivery_result() {
+        let mut world = MemoryWorld::new();
+        let mut user = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
+        // Still travelling: a change, nothing delivered.
+        tick(&mut world, &mut in_flight(2), &mut user);
+        assert_eq!((user.changed, user.received.len()), (1, 0));
+        // Arriving, but the delivery is refused: no change although it was travelling.
+        user.needs_ticking_neighbourhood = true;
+        world.set_ticking(plank_types::ChunkPos::new(0, 0), false);
+        let mut data = in_flight(1);
+        tick(&mut world, &mut data, &mut user);
+        assert_eq!((user.changed, user.received.len()), (1, 0));
+        assert!(data.current().is_some());
+        // Already arrived and now deliverable: a change.
+        world.set_ticking(plank_types::ChunkPos::new(0, 0), true);
+        tick(&mut world, &mut data, &mut user);
+        assert_eq!((user.changed, user.received.len()), (2, 1));
+        assert!(data.current().is_none());
+    }
+
+    #[test]
+    fn a_reloaded_particle_leaves_with_the_ticks_left_before_this_one() {
+        let mut world = MemoryWorld::new();
+        let mut user = TestUser::new(PositionSource::Block(BlockPos::new(3, 0, 0)));
+        let mut data = in_flight(3);
+        data.set_reload_particle(true);
+        tick(&mut world, &mut data, &mut user);
+        assert_eq!(data.travel_time(), 2);
+        assert_eq!(world.context_ref().vibration_particles[0].arrival_ticks, 3);
     }
 }

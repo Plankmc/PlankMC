@@ -726,4 +726,26 @@ mod tests {
         grown.push(entry(names::ARMOR, 0.0));
         assert_eq!(out.list(KEY), Some(grown.as_slice()));
     }
+
+    /// Floating-point results depend on the order within a phase: storage order.
+    #[test]
+    fn each_phase_follows_storage_order() {
+        let value = |base: f64, operation: Operation, amounts: &[f64]| {
+            let mut instance = AttributeInstance::new(base);
+            for (index, amount) in amounts.iter().enumerate() {
+                let added = modifier(&format!("t:{index}"), *amount, operation);
+                instance.modifiers.push((added, false));
+            }
+            instance.value(None)
+        };
+        let add = Operation::AddValue;
+        assert_eq!(value(0.0, add, &[1e16, 1.0, -1e16]), 0.0);
+        assert_eq!(value(0.0, add, &[1e16, -1e16, 1.0]), 1.0);
+        let scale = Operation::AddMultipliedBase;
+        assert_eq!(value(1.0, scale, &[1e16, 1.0, -1e16]), 0.0);
+        assert_eq!(value(1.0, scale, &[1e16, -1e16, 1.0]), 1.0);
+        let total = Operation::AddMultipliedTotal;
+        assert_eq!(value(1e308, total, &[1.0, -0.5]), f64::INFINITY);
+        assert_eq!(value(1e308, total, &[-0.5, 1.0]), 1e308);
+    }
 }

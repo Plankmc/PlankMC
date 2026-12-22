@@ -643,4 +643,20 @@ mod tests {
         world.put(front, state("repeater", &[("facing", "west")]));
         assert!(!should_prioritize(&world, repeater, at));
     }
+
+    #[test]
+    fn unsupported_diode_records_its_drop_before_the_removal_updates() {
+        let mut world = MemoryWorld::new();
+        let at = p(0, 0);
+        let repeater = state("repeater", &[]);
+        put(&mut world, at, repeater);
+        world
+            .context()
+            .updater
+            .set_listener(updater::UpdateListener::Outbox);
+        neighbor_changed(&mut world, repeater, at);
+        let events = world.context().events.drain().collect::<Vec<_>>();
+        assert!(matches!(events[0], WorldEvent::DropResources { .. }));
+        assert!(events.len() > 1, "the removal reported its updates");
+    }
 }

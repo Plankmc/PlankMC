@@ -1254,4 +1254,49 @@ mod tests {
             );
         });
     }
+
+    /// Whether a random tick at `pos` dropped the block's loot there.
+    fn dropped_at(world: &MemoryWorld, pos: BlockPos) -> bool {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .any(|event| matches!(event, WorldEvent::DropResources { pos: at, .. } if *at == pos))
+    }
+
+    #[test]
+    fn a_melting_icicle_falls_unless_it_stands_or_rests() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            // A tip over air and a middle piece fall, without loot.
+            for y in [69, 70] {
+                let (mut world, _) = icicle_cave(3);
+                world.set_block_light(p(y), 5);
+                random_tick_at(&mut world, p(y), &mut SimpleRandom::new(1));
+                assert!(is_air(world.state(p(y))));
+                assert!(!dropped_at(&world, p(y)));
+                assert!(world.context_ref().entities.iter().next().is_some());
+            }
+            // A stalagmite breaks with its loot and nothing falls.
+            let (mut world, _) = icicle_cave(1);
+            world.put(p(61), piece("icicle", "up", "frustum"));
+            world.put(p(62), piece("icicle", "up", TIP));
+            world.set_block_light(p(62), 5);
+            random_tick_at(&mut world, p(62), &mut SimpleRandom::new(1));
+            assert!(dropped_at(&world, p(62)));
+            assert!(world.context_ref().entities.iter().next().is_none());
+        });
+    }
+
+    #[test]
+    fn a_solid_icicle_piece_spends_one_growth_draw() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, _) = icicle_cave(3);
+            let mut random = SimpleRandom::new(1);
+            let mut expected = random.clone();
+            expected.next_float();
+            random_tick_at(&mut world, p(70), &mut random);
+            assert_eq!(random, expected, "not a column start: the roll only");
+        });
+    }
 }

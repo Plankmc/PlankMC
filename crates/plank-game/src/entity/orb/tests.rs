@@ -355,3 +355,36 @@ fn mv_b2_lava_pop_uses_the_synchronized_random_in_26_4() {
         assert_eq!((x, z), (ex, ez));
     });
 }
+
+/// Each piece is offered to the orbs around before it spawns, so a later piece of the same
+/// value can join the orb an earlier piece of the same award just made.
+#[test]
+fn a_piece_can_join_the_orb_the_same_award_spawned() {
+    let mut world = floor_world();
+    let pos = Vec3::new(2.5, -59.5, 2.5);
+    let seed = 99;
+    let mut preview = LegacyRandom::new(seed);
+    preview.next_int_bounded(40);
+    let second_group = preview.next_int_bounded(40);
+    // An id the second merge draw picks, for the first orb spawned.
+    let first = 40 + second_group;
+    while world.context().entity_ids.next() + 1 < first {}
+    world.context().random = LegacyRandom::new(seed);
+    award(&mut world, pos, 6);
+    assert_eq!(orbs(&world), [(first, 3, 2)]);
+}
+
+#[test]
+fn a_directed_award_turns_every_orb_along_the_direction() {
+    let mut world = floor_world();
+    let pos = Vec3::new(2.5, -59.5, 2.5);
+    let direction = Vec3::new(-1.0, 0.0, 0.0);
+    award_with_direction(&mut world, pos, direction, 10);
+    let made = orbs(&world);
+    assert_eq!(made.iter().map(|o| o.1).collect::<Vec<_>>(), [7, 3]);
+    for (id, _, _) in made {
+        let base = &world.context_ref().entities.get(id).unwrap().base;
+        assert_eq!(base.pos, Vec3::new(2.25, -59.5, 2.5));
+        assert!(base.motion.x <= 0.0);
+    }
+}
