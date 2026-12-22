@@ -1283,3 +1283,55 @@ fn mask_pitch(line: &str) -> String {
         &line[end..]
     )
 }
+
+/// `Fox.FoxMeleeAttackGoal.checkAndPerformAttack`: the bite plays after the hurt, even when
+/// the victim refuses it; a pounce hit plays none (`FoxPounceGoal.tick` only hurts).
+#[test]
+fn the_melee_bite_plays_and_the_pounce_is_silent() {
+    use crate::entity::events::EntityEvent;
+    use crate::entity::mob::kinds::fox::goals::{FoxMeleeAttackGoal, PounceGoal};
+    use crate::hooks::TargetReason;
+
+    let bite = crate::entity::mob::sounds::sound_id("minecraft:entity.fox.bite").unwrap();
+    let health = |h: &Harness, id: i32| match &h.world.context_ref().entities.get(id).unwrap().kind
+    {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => unreachable!(),
+    };
+    let bites = |h: &mut Harness| {
+        h.world
+            .context()
+            .events
+            .entities
+            .take()
+            .iter()
+            .filter(|event| matches!(event, EntityEvent::Sound { sound, .. } if *sound == bite))
+            .count()
+    };
+
+    // The melee goal bites a hurt that goes through.
+    let mut h = harness();
+    // The goal's canUse runs at most once per 20 game ticks.
+    h.world.set_game_time(20);
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 0.5));
+    h.mob(|cx| cx.set_target(Some(EntityRef::Stored(cow)), TargetReason::Unknown));
+    let mut goal = FoxMeleeAttackGoal::new(1.0, true);
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.start(cx));
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(bites(&mut h), 1, "the melee bite");
+    // The victim is still in its hurt window: the hurt is refused, the bite is not.
+    goal.inner.ticks_until_attack = 0;
+    let before = health(&h, cow);
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(health(&h, cow), before, "the hurt was refused");
+    assert_eq!(bites(&mut h), 1, "the bite plays on a refused hurt too");
+
+    // A pounce hit plays no bite.
+    let mut h = harness();
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 0.5));
+    h.mob(|cx| cx.set_target(Some(EntityRef::Stored(cow)), TargetReason::Unknown));
+    let mut pounce = PounceGoal::default();
+    h.run(|cx| pounce.tick(cx));
+    assert_eq!(bites(&mut h), 0, "the pounce is silent");
+}
