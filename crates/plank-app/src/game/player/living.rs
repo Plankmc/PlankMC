@@ -1420,7 +1420,7 @@ impl ServerState {
                     self.tracking.sync_health(connection, health);
                 }
                 LivingEvent::DamageEvent { source } => {
-                    self.send_to_viewers_and_self(connection, &damage_event(entity_id, &source));
+                    self.send_self_and_viewers(connection, &damage_event(entity_id, &source));
                 }
                 LivingEvent::StoppedSleeping { pos, yaw, pitch } => {
                     self.finish_wake(connection, StandUp { pos, yaw, pitch }, true, true);
@@ -1430,7 +1430,7 @@ impl ServerState {
                     yaw,
                 }),
                 LivingEvent::EntityEvent(event) => {
-                    self.send_to_viewers_and_self(connection, &EntityEvent { entity_id, event });
+                    self.send_self_and_viewers(connection, &EntityEvent { entity_id, event });
                 }
                 LivingEvent::Sound {
                     sound,
