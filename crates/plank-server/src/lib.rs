@@ -1480,7 +1480,8 @@ pub fn choose_generator(
 /// usual background start at build time.
 ///
 /// With `ring_store` a noise generator reads the ring positions an earlier start stored
-/// there, and stores the ones it gets otherwise, on the background thread.
+/// there, and stores the ones it gets otherwise; either on the thread that first asks for
+/// them, which is the background thread for every world that already exists.
 fn choose_generator_with_prefetched(
     stored: &StoredGenerator,
     dimension: &'static DimensionType,
