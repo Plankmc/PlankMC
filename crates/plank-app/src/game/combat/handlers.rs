@@ -844,7 +844,9 @@ impl ServerState {
             Use::Pass => {}
             Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
             Use::OpenContainer => {
-                super::super::containers::open_entity_container(self, connection, id);
+                super::super::containers::open_and_announce(self, connection, id, |state| {
+                    super::super::containers::open_entity_container(state, connection, id);
+                });
                 self.swing_for_server(connection, hand);
             }
             // The command block cart's editor is the client's, opened from the cart's
@@ -897,7 +899,9 @@ impl ServerState {
         if !sneaking && can_board {
             return false;
         }
-        super::super::containers::open_chest_boat(self, connection, id);
+        super::super::containers::open_and_announce(self, connection, id, |state| {
+            super::super::containers::open_chest_boat(state, connection, id);
+        });
         true
     }
 

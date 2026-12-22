@@ -1,8 +1,10 @@
-//! Game events posted for interactions and leashes.
+//! Game events posted for interactions, containers and leashes.
 
 use std::sync::Arc;
 
-use plank_game::entity::{EntityKind, EntityRef};
+use plank_game::entity::{EntityKind, EntityRef, RemovalReason};
+use plank_game::hooks::HookId;
+use plank_game::hooks::recording::{Answer, RecordingHooks};
 use plank_game::world::game_event::GameEvent;
 use plank_game::world::memory::GameEventPost;
 use plank_items::components::equippable::EquipmentSlot;
@@ -10,7 +12,10 @@ use plank_items::components::text::Text;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
-use plank_types::Vec3;
+use plank_protocol::packets::play;
+use plank_protocol::packets::play::inventory::ServerboundContainerClose;
+use plank_protocol::types::VarInt;
+use plank_types::{GameMode, Vec3};
 
 use super::game_events_helpers::ready;
 use super::*;
@@ -18,8 +23,8 @@ use super::*;
 /// Player 1 (Alex) in a level with a game event listener beside them.
 struct Scene {
     state: ServerState,
-    _storage: Arc<MemoryStorage>,
-    _channel: Channel,
+    storage: Arc<MemoryStorage>,
+    channel: Channel,
     _recorder: Recorder,
     feet: Vec3,
 }
@@ -31,8 +36,8 @@ impl Scene {
         state.capture_game_events(feet);
         Self {
             state,
-            _storage: storage,
-            _channel: channel,
+            storage,
+            channel,
             _recorder: recorder,
             feet,
         }
@@ -63,11 +68,48 @@ impl Scene {
             .handle_interact(1, target, 0, Vec3::default(), sneaking);
     }
 
+    fn window(&self) -> Option<i32> {
+        self.state.players[&1]
+            .inventory()
+            .menus
+            .open_menu()
+            .map(plank_game::menu::Menu::container_id)
+    }
+
+    fn close_menu(&mut self) {
+        let container_id = VarInt(self.window().expect("an open menu"));
+        self.state.handle_packet(
+            1,
+            play::Serverbound::ContainerClose(ServerboundContainerClose { container_id }),
+        );
+    }
+
+    fn press_inventory_key(&mut self) {
+        let entity_id = VarInt(self.state.players[&1].entity_id());
+        self.state.handle_packet(
+            1,
+            play::Serverbound::PlayerCommand(play::PlayerCommand {
+                entity_id,
+                action: VarInt(play::player_command_action::OPEN_INVENTORY),
+                data: VarInt(0),
+            }),
+        );
+    }
+
+    fn tick(&mut self) {
+        self.state.tick(Instant::now());
+        pump(&mut self.state, &self.storage, &self.channel);
+    }
+
     /// The captured posts of the given events, in order; the capture is emptied.
     fn posts(&mut self, events: &[GameEvent]) -> Vec<GameEventPost> {
         let mut posts = self.state.take_captured_game_events();
         posts.retain(|post| events.contains(&post.event));
         posts
+    }
+
+    fn events(&mut self, events: &[GameEvent]) -> Vec<GameEvent> {
+        self.posts(events).iter().map(|post| post.event).collect()
     }
 
     /// Asserts that exactly one `event` was captured, at `at` and caused by Alex.
@@ -191,8 +233,7 @@ fn opening_a_mount_screen_posts_entity_interact() {
     let nbt = Compound::new().with("Tame", Tag::Byte(1));
     let (horse, at) = scene.summon("minecraft:horse", Some(&nbt));
     scene.click(horse, true);
-    let menus = &scene.state.players[&1].inventory().menus;
-    assert!(menus.open_menu().is_some(), "the horse screen");
+    assert!(scene.window().is_some(), "the horse screen");
     scene.assert_one(GameEvent::ENTITY_INTERACT, at, "a mount screen");
 }
 
@@ -240,4 +281,118 @@ fn a_leash_click_posts_entity_interact_once() {
     scene.hold(ItemStack::EMPTY);
     scene.click(cow, false);
     scene.assert_one(GameEvent::ENTITY_INTERACT, at, "untying");
+}
+
+/// A chest minecart and a chest boat tell the game when their menu opens and closes; a
+/// hopper minecart does not.
+#[test]
+fn chest_vehicle_menus_post_container_open_and_close() {
+    const BOTH: [GameEvent; 2] = [GameEvent::CONTAINER_OPEN, GameEvent::CONTAINER_CLOSE];
+    for (name, sneaking) in [
+        ("minecraft:chest_minecart", false),
+        ("minecraft:oak_chest_boat", true),
+        ("minecraft:bamboo_chest_raft", true),
+    ] {
+        let mut scene = Scene::new();
+        let (vehicle, at) = scene.summon(name, None);
+        scene.click(vehicle, sneaking);
+        scene.assert_one(GameEvent::CONTAINER_OPEN, at, name);
+        scene.close_menu();
+        scene.assert_one(GameEvent::CONTAINER_CLOSE, at, name);
+    }
+
+    let mut scene = Scene::new();
+    let (hopper, _) = scene.summon("minecraft:hopper_minecart", None);
+    scene.click(hopper, false);
+    assert!(scene.window().is_some(), "the hopper menu");
+    scene.close_menu();
+    assert_eq!(scene.events(&BOTH), [], "a hopper minecart");
+}
+
+/// Another menu replacing a chest minecart's closes it for the game too.
+#[test]
+fn replacing_a_chest_vehicle_menu_posts_container_close() {
+    let mut scene = Scene::new();
+    let (cart, at) = scene.summon("minecraft:chest_minecart", None);
+    let (hopper, _) = scene.summon("minecraft:hopper_minecart", None);
+    scene.click(cart, false);
+    scene.assert_one(GameEvent::CONTAINER_OPEN, at, "the cart");
+    scene.click(hopper, false);
+    scene.assert_one(GameEvent::CONTAINER_CLOSE, at, "the hopper took over");
+}
+
+/// A spectator's menu opens silently and still closes with a post carrying the flag.
+#[test]
+fn a_spectator_only_posts_the_close() {
+    let mut scene = Scene::new();
+    let (cart, at) = scene.summon("minecraft:chest_minecart", None);
+    scene
+        .state
+        .players
+        .get_mut(&1)
+        .expect("player")
+        .change_game_mode(GameMode::Spectator);
+    scene.click(cart, false);
+    assert!(scene.window().is_some(), "the spectator's menu");
+    scene.assert_none(GameEvent::CONTAINER_OPEN, "a spectator opens");
+    scene.close_menu();
+    let posts = scene.posts(&[GameEvent::CONTAINER_CLOSE]);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].origin, at);
+    assert!(posts[0].context.source_flags.spectator);
+}
+
+/// A refused inventory open posts nothing.
+#[test]
+fn a_cancelled_inventory_open_posts_no_container_open() {
+    let mut scene = Scene::new();
+    let (cart, _) = scene.summon("minecraft:chest_minecart", None);
+    let (boat, _) = scene.summon("minecraft:oak_chest_boat", None);
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::InventoryOpen, Answer::Cancel);
+    scene.state.block_changes.context.hooks = hooks;
+    scene.click(cart, false);
+    scene.click(boat, true);
+    assert_eq!(scene.window(), None);
+    scene.assert_none(GameEvent::CONTAINER_OPEN, "cancelled");
+}
+
+/// A chest minecart destroyed under an open menu closes where it was.
+#[test]
+fn a_removed_chest_minecart_posts_container_close() {
+    let mut scene = Scene::new();
+    let (cart, _) = scene.summon("minecraft:chest_minecart", None);
+    scene.click(cart, false);
+    scene.tick();
+    let at = scene
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(cart)
+        .expect("cart")
+        .base
+        .pos;
+    let _ = scene
+        .state
+        .block_changes
+        .context
+        .entities
+        .remove(cart, RemovalReason::Discarded);
+    scene.tick();
+    assert_eq!(scene.window(), None);
+    scene.assert_one(GameEvent::CONTAINER_CLOSE, at, "a removed cart");
+}
+
+/// The inventory key opens the chest of the boat the player rides.
+#[test]
+fn the_inventory_key_opens_a_ridden_chest_boat() {
+    let mut scene = Scene::new();
+    let (boat, at) = scene.summon("minecraft:oak_chest_boat", None);
+    scene.click(boat, false);
+    assert_eq!(scene.state.players[&1].vehicle(), Some(boat), "boarded");
+    scene.assert_none(GameEvent::CONTAINER_OPEN, "boarding");
+    scene.press_inventory_key();
+    assert!(scene.window().is_some(), "the chest boat menu");
+    scene.assert_one(GameEvent::CONTAINER_OPEN, at, "the inventory key");
 }
