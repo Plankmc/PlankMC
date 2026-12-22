@@ -122,14 +122,31 @@ impl ServerState {
         let game_time = self.world.level_state.game_time();
         // `ServerPlayer.die` reads `getKillCredit()`: the remembered player first, then the
         // remembered mob, not the final damage source (a lava death after a hit).
+        // `getKillCredit`: the player memory, then `lastHurtByMob`, each resolved in
+        // the level as it stands now (a gone entity gives no killer).
         let killer = self.players.get(&connection).and_then(|player| {
             player
                 .living
                 .kill_credit_at(game_time)
                 .map(plank_game::entity::EntityRef::Player)
-                .or_else(|| player.living.mob_credit_at(game_time))
+                .filter(|entity| self.players.values().any(|p| p.entity_id() == entity.id()))
+                .or_else(|| {
+                    player
+                        .living
+                        .last_hurt_by_mob
+                        .filter(|(_, stamp)| game_time - stamp <= 100)
+                        .map(|(entity, _)| entity)
+                        .filter(|entity| match entity {
+                            plank_game::entity::EntityRef::Player(id) => {
+                                self.players.values().any(|p| p.entity_id() == *id)
+                            }
+                            plank_game::entity::EntityRef::Stored(id) => {
+                                self.block_changes.context.entities.get(*id).is_some()
+                            }
+                        })
+                })
         });
-        let killer_type = killer.map(|entity| self.entity_type_name(entity));
+        let killer_type = killer.and_then(|entity| self.entity_type_name(entity));
         let killer_id = killer.map(plank_game::entity::EntityRef::id);
         // M11d SK-R3: a dying player leaves its vehicle first.
         crate::game::riding::dismount_now(self, connection);

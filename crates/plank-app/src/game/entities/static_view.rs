@@ -144,10 +144,11 @@ pub(super) fn wire_value(value: StaticValue) -> Option<EntityDataValue> {
             EntityDataValue::OptionalBlockState(state.map(i32::from))
         }
         StaticValue::Direction(v) => EntityDataValue::Direction(v),
-        // A registry holder: the id plus one (0 would be an inline variant), M10 W4 capture.
+        // The plain registry id; the painting codec writes it plus one on the wire
+        // (0 would be an inline variant), M10 W4 capture.
         StaticValue::PaintingVariant(id) => EntityDataValue::Variant {
             serializer: entity_data_serializer::PAINTING_VARIANT,
-            id: id + 1,
+            id,
         },
     })
 }

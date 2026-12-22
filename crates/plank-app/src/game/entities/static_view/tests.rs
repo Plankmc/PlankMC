@@ -121,8 +121,8 @@ fn frame_pairs_at_its_block_data_before_move() {
 }
 
 /// D41 (M10 W4 capture): a painting pairs at its block with its direction and its variant
-/// as a registry holder (kebab: 25); its first update is the sync at its block, then the
-/// values.
+/// as a plain registry id (kebab: 24; the wire form adds one); its first update is the
+/// sync at its block, then the values.
 #[test]
 fn painting_pairs_with_variant_holder() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
@@ -146,7 +146,7 @@ fn painting_pairs_with_variant_holder() {
                 9,
                 EntityDataValue::Variant {
                     serializer: entity_data_serializer::PAINTING_VARIANT,
-                    id: 25
+                    id: 24
                 }
             )
         ]
@@ -160,6 +160,37 @@ fn painting_pairs_with_variant_holder() {
         "{sent:?}"
     );
     assert_eq!(sync_pos(&sent[0].1), Vec3::new(0.0, -59.0, 7.0));
+}
+
+/// The first and last painting variants of the registry, from the static view through
+/// the real packet encoding: the wire value is the plain registry id plus one (the
+/// holder offset lives only in the codec), in the current version's registry order.
+#[test]
+fn painting_variant_first_and_last_encode_as_registry_id_plus_one() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let registry = plank_data::registry::static_registry_for(
+        plank_data::game_data::current(),
+        "minecraft:painting_variant",
+    )
+    .expect("painting variant registry");
+    let first = registry.entries[0];
+    let last = registry.entries[registry.len() - 1];
+    for (name, plain) in [(first, 1_u8), (last, u8::try_from(registry.len()).unwrap())] {
+        let nbt = Compound::new().with("facing", 2_i8).with("variant", name);
+        let id = summon(
+            &mut state,
+            "minecraft:painting",
+            Vec3::new(0.5, -58.5, 7.5),
+            &nbt,
+        );
+        let sent = about(&recorder, id);
+        let body = &sent[2].1;
+        assert!(
+            body.windows(3).any(|w| w == [9, 34, plain]),
+            "{name}: expected index 9, serializer 34, wire {plain} in {body:?}"
+        );
+        clear(&recorder);
+    }
 }
 
 /// D41 (M10 W4 capture): an armor stand pairs as `add_entity`, its values (glowing, name,

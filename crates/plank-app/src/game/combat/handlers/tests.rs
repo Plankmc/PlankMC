@@ -346,6 +346,114 @@ fn an_environmental_death_credits_the_recent_player_attacker() {
     );
 }
 
+/// Kill credit resolves the mob in the level at the death moment: a creeper that
+/// hurt Bravo and is gone by the death (its explosion discarded it) leaves no
+/// killer — no `killed_by` statistic and no invented type.
+#[test]
+fn a_gone_creeper_leaves_no_killer() {
+    use plank_game::stat::{StatKey, StatKind};
+
+    let mut scene = Scene::new(2.5);
+    scene.console("summon minecraft:creeper 2 -60 0");
+    scene.ticks(2);
+    scene.console(
+        "damage Bravo 5 minecraft:mob_attack by @e[type=minecraft:creeper,limit=1,distance=..10]",
+    );
+    scene.ticks(2);
+    scene.console("kill @e[type=minecraft:creeper]");
+    scene.ticks(2);
+    scene.console("damage Bravo 100 minecraft:generic");
+    scene.ticks(2);
+    assert!(scene.state.players[&2].is_dead());
+    for kind in ["minecraft:creeper", "minecraft:unknown"] {
+        assert_eq!(
+            scene.state.players[&2]
+                .stats()
+                .get(&StatKey::new(StatKind::KilledBy, kind.to_owned())),
+            0,
+            "no killed_by {kind} for a gone creeper"
+        );
+    }
+}
+
+/// A creeper whose explosion kills Bravo directly: the creeper is still in the
+/// level when Bravo dies, so the kill credit names it.
+#[test]
+fn a_creeper_explosion_kill_names_the_creeper() {
+    use plank_game::stat::{StatKey, StatKind};
+
+    let mut scene = Scene::new(2.5);
+    scene.console("summon minecraft:creeper 2 -60 0");
+    scene.ticks(2);
+    scene.console(
+        "damage Bravo 100 minecraft:explosion by @e[type=minecraft:creeper,limit=1,distance=..10]",
+    );
+    scene.ticks(2);
+    assert!(scene.state.players[&2].is_dead());
+    assert_eq!(
+        scene.state.players[&2].stats().get(&StatKey::new(
+            StatKind::KilledBy,
+            "minecraft:creeper".to_owned()
+        )),
+        1,
+        "the victim's killed_by creeper"
+    );
+}
+
+/// A zombie that hurt Bravo and was killed before Bravo dies to fire within the
+/// memory window leaves no killer.
+#[test]
+fn a_killed_zombie_leaves_no_killer() {
+    use plank_game::stat::{StatKey, StatKind};
+
+    let mut scene = Scene::new(2.5);
+    scene.console("summon minecraft:zombie 2 -60 0");
+    scene.ticks(2);
+    scene.console(
+        "damage Bravo 5 minecraft:mob_attack by @e[type=minecraft:zombie,limit=1,distance=..10]",
+    );
+    scene.ticks(2);
+    scene.console("kill @e[type=minecraft:zombie]");
+    scene.ticks(2);
+    scene.console("damage Bravo 100 minecraft:in_fire");
+    scene.ticks(2);
+    assert!(scene.state.players[&2].is_dead());
+    assert_eq!(
+        scene.state.players[&2].stats().get(&StatKey::new(
+            StatKind::KilledBy,
+            "minecraft:zombie".to_owned()
+        )),
+        0,
+        "no killed_by for a killed zombie"
+    );
+}
+
+/// A living zombie that hurt Bravo: a fall death within the memory window still
+/// credits the zombie.
+#[test]
+fn a_living_zombie_is_the_killer() {
+    use plank_game::stat::{StatKey, StatKind};
+
+    let mut scene = Scene::new(2.5);
+    scene.console("summon minecraft:zombie 2 -60 0");
+    scene.ticks(2);
+    scene.console(
+        "damage Bravo 5 minecraft:mob_attack by @e[type=minecraft:zombie,limit=1,distance=..10]",
+    );
+    scene.ticks(2);
+    scene.console("damage Bravo 100 minecraft:generic");
+    scene.ticks(2);
+    assert!(scene.state.players[&2].is_dead());
+    assert_eq!(
+        scene.state.players[&2].stats().get(&StatKey::new(
+            StatKind::KilledBy,
+            "minecraft:zombie".to_owned()
+        )),
+        1,
+        "the victim's killed_by zombie"
+    );
+}
+
 #[test]
 fn interact_range_strict() {
     let target = [6.0, -60.0, 0.0, 7.0, -58.0, 1.0];
