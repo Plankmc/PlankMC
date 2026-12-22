@@ -46,6 +46,7 @@
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
 use plank_game::hooks::InteractAction;
+use plank_game::entity::mob::egg_config::Egg;
 use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
@@ -819,7 +820,7 @@ impl ServerState {
     /// M11a: `SpawnEggItem.useOn` of an egg of `type_id` clicked on `pos`'s `face`: a type
     /// that may not spawn here (a monster on peaceful) fails; the mob spawns in the clicked
     /// block when its collision shape is empty, else in the block next to the clicked face
-    /// (moved down onto its support, [`ServerState::spawn_from_egg`]), and the egg is
+    /// (moved down onto its support, [`ServerState::spawn_from_egg_with_stack`]), and the egg is
     /// consumed. On a normal or trial spawner (M11b) the egg sets the spawner's entity
     /// instead ([`plank_game::block_entity::spawner::configure_entity`]) and is consumed;
     /// with `spawner_blocks_work` off it fails with `advMode.notEnabled.spawner`.
@@ -884,7 +885,7 @@ impl ServerState {
         };
         let moved_up = spawn_pos != pos && face == Face::Up;
         if self
-            .spawn_from_egg(type_id, spawn_pos, true, moved_up)
+            .spawn_from_egg_with_stack(type_id, spawn_pos, true, moved_up, egg)
             .is_none()
         {
             return InteractionResult::Fail;
@@ -937,6 +938,11 @@ impl ServerState {
             .summon_entity("minecraft:end_crystal", at, Some(&nbt))
             .is_err()
         {
+        let stack = self.hand_stack(connection, hand);
+        let egg = Egg {
+            stack: &stack,
+            may_place_nbt: self.may_place_nbt(connection),
+        };
             return InteractionResult::Fail;
         }
         let center = block_center(above);
