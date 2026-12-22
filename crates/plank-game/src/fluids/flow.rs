@@ -683,56 +683,57 @@ pub fn flow_vector(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> Vec3 {
     if fluid.is_empty() {
         return Vec3::ZERO;
     }
-    let affects = |side: FluidState| side.is_empty() || side.is_same(fluid.fluid);
-    let own = fluid.own_height();
+    let surface = fluid.own_height();
     let (mut x, mut z) = (0.0_f64, 0.0_f64);
-    for direction in HORIZONTAL {
-        let side_pos = relative(pos, direction);
-        let side_state = world.state(side_pos);
-        let side = fluid_state(side_state);
-        if !affects(side) {
-            continue;
-        }
-        let mut height = side.own_height();
-        let mut difference = 0.0_f32;
-        if height == 0.0 {
-            if !blocks_motion(side_state) {
-                let below = fluid_state(world.state(relative(side_pos, Direction::Down)));
-                if affects(below) {
-                    height = below.own_height();
-                    if height > 0.0 {
-                        difference = own - (height - 0.888_888_9);
-                    }
-                }
-            }
-        } else if height > 0.0 {
-            difference = own - height;
-        }
-        if difference != 0.0 {
-            let (step_x, step_z) = step(direction);
-            x += f64::from(step_x * difference);
-            z += f64::from(step_z * difference);
+    for side in HORIZONTAL {
+        let pull = surface_drop(world, fluid.fluid, surface, relative(pos, side));
+        if pull != 0.0 {
+            let (step_x, step_z) = step(side);
+            // Each product is taken in floats and summed in doubles, side by side.
+            x += f64::from(step_x * pull);
+            z += f64::from(step_z * pull);
         }
     }
     let mut flow = Vec3::new(x, 0.0, z);
-    if fluid.falling {
-        for direction in HORIZONTAL {
-            let side_pos = relative(pos, direction);
-            if is_solid_face(world, fluid.fluid, side_pos, direction)
-                || is_solid_face(
-                    world,
-                    fluid.fluid,
-                    relative(side_pos, Direction::Up),
-                    direction,
-                )
-            {
-                let n = normalize(flow);
-                flow = Vec3::new(n.x, n.y - 6.0, n.z);
-                break;
-            }
-        }
+    if fluid.falling && beside_solid_face(world, fluid.fluid, pos) {
+        let level = normalize(flow);
+        flow = Vec3::new(level.x, level.y - 6.0, level.z);
     }
     normalize(flow)
+}
+
+/// How far the surface of `fluid`, `surface` high, drops towards the side cell `beside`: zero
+/// where that side does not pull.
+fn surface_drop(world: &dyn BlockWorld, fluid: u32, surface: f32, beside: BlockPos) -> f32 {
+    let counts = |other: FluidState| other.is_empty() || other.is_same(fluid);
+    let beside_state = world.state(beside);
+    let held = fluid_state(beside_state);
+    if !counts(held) {
+        return 0.0;
+    }
+    let level = held.own_height();
+    if level > 0.0 {
+        return surface - level;
+    }
+    if blocks_motion(beside_state) {
+        return 0.0;
+    }
+    // Nothing there: the fluid one lower still pulls, measured over the ledge.
+    let under = fluid_state(world.state(relative(beside, Direction::Down)));
+    if counts(under) && under.own_height() > 0.0 {
+        surface - (under.own_height() - 0.888_888_9)
+    } else {
+        0.0
+    }
+}
+
+/// Whether any side of `pos`, at its level or one above, shows a solid face to `fluid`.
+fn beside_solid_face(world: &dyn BlockWorld, fluid: u32, pos: BlockPos) -> bool {
+    HORIZONTAL.into_iter().any(|side| {
+        let beside = relative(pos, side);
+        is_solid_face(world, fluid, beside, side)
+            || is_solid_face(world, fluid, relative(beside, Direction::Up), side)
+    })
 }
 
 /// `Direction.getStepX`, `getStepZ` of a lateral direction, as the floats they multiply.
