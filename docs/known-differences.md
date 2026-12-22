@@ -426,6 +426,7 @@ differently.
 | Breeding oracle | Separate seeded parent and offspring streams in the fixture | The shared entity random is used; the parent `R` line is not compared | Intentional (random ownership) |
 | Minecart lap times with a mob passenger | In the `rails` world lab the carts lap at Paper's pace; a pig's per-entity random makes Paper's runs vary | Cart physics matches Paper tick for tick in `cart_loop` (1800 ticks from the lab's start positions) and without the pig the lab's travel matches; with the pig riding, Plank's carts stall once around 20 to 25 s and travel about 8 to 10 percent less (lab `rails` DIFFERENT on `carts.travel` and lap times). Not yet proven a Plank bug rather than the passenger's randomness | To be found with the deterministic lockstep differential |
 | Camel mount details | The camel's yaw follows the rider at mounting and its dash-ready sound plays | A 3 to 6 degree yaw difference at mounting; the dash-ready sound plays | Later |
+| A mob a player steers | The player's client alone moves it: the server runs no AI for it and drops its motion (`LivingEntity.travelRidden`) | The server also runs the mob's AI and its travel from the rider's input, and the client's vehicle moves override the result; only under `/tick freeze` does Plank leave the mob where the client put it | Later |
 
 ## Villagers, trades and raids (M11e)
 

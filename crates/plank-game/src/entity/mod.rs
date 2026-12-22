@@ -506,8 +506,10 @@ pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
 /// directly or through its passengers. `riders` are the level's riding players with the
 /// vehicle each rides. Every entity under such a player goes through the pass as usual
 /// (`checkDespawn` included), and its vehicle chain's root ticks all its passengers, the
-/// ones that carry no player too (`tickPassenger` does not ask). Without a rider nothing
-/// happens. Returns the ids of the ticking trees.
+/// ones that carry no player too (`tickPassenger` does not ask). A mob a player steers is
+/// moved by that player's client alone: it runs no AI and no travel here
+/// (`LivingEntity.travelRidden`, `isEffectiveAi`). Without a rider nothing happens. Returns
+/// the ids of the ticking trees.
 pub fn tick_ridden_entities(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -543,7 +545,9 @@ pub fn tick_ridden_entities(
         }
     }
     if !carriers.is_empty() {
+        world.context().entities.set_game_frozen(true);
         tick_list(world, players, |id| carriers.contains(&id));
+        world.context().entities.set_game_frozen(false);
     }
     ticking
 }

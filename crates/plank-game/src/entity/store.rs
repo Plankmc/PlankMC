@@ -78,6 +78,8 @@ pub struct EntityStore {
     /// Entities whose tick is held for one entity phase (the application sets it from the
     /// portal journeys waiting in this level; see [`EntityStore::set_frozen`]).
     frozen: FxHashSet<i32>,
+    /// See [`EntityStore::game_frozen`].
+    game_frozen: bool,
     index: EntityIndex,
     /// The players' boxes, by entity id (their proxies' exact box test).
     player_boxes: BTreeMap<i32, Aabb>,
@@ -398,6 +400,17 @@ impl EntityStore {
     /// its waiting journeys before each phase and clears it after.
     pub fn set_frozen(&mut self, ids: impl IntoIterator<Item = i32>) {
         self.frozen = ids.into_iter().collect();
+    }
+
+    /// Whether the entity pass under way is that of a game `/tick freeze` holds
+    /// ([`crate::entity::tick_ridden_entities`]).
+    pub const fn game_frozen(&self) -> bool {
+        self.game_frozen
+    }
+
+    /// Marks the start and the end of such a pass.
+    pub(crate) fn set_game_frozen(&mut self, frozen: bool) {
+        self.game_frozen = frozen;
     }
 
     /// Whether `id`'s tick is currently held ([`EntityStore::set_frozen`]).

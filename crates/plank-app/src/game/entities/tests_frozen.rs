@@ -107,6 +107,34 @@ fn a_ridden_pig_is_not_frozen() {
     assert_only_the_ridden_ticks("minecraft:pig");
 }
 
+/// A mob the player steers is moved by the player's client alone: the frozen game neither
+/// drops it nor runs its travel. A mob the player only sits on goes on.
+#[test]
+fn a_steered_mob_stays_where_the_client_left_it() {
+    let saddle = Compound::new()
+        .with("id", "minecraft:saddle")
+        .with("count", 1);
+    let saddled = Compound::new().with("equipment", Compound::new().with("saddle", saddle));
+    for (nbt, falls) in [(Some(&saddled), false), (None, true)] {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        let at = state.players[&1].pos();
+        state.tick_rate.freeze_command(true);
+        run(&mut state, 1);
+        let horse = state
+            .summon_entity("minecraft:horse", Vec3::new(at.x, at.y + 4.0, at.z), nbt)
+            .unwrap();
+        board(&mut state, horse);
+        let before = pos(&state, horse);
+        run(&mut state, 5);
+        assert_eq!(
+            pos(&state, horse).y < before.y,
+            falls,
+            "saddled: {}",
+            !falls
+        );
+    }
+}
+
 /// A mob beside the player carries no player itself, yet `tickPassenger` ticks every
 /// passenger of a ticking vehicle. A mob on a vehicle without a player stays frozen.
 #[test]

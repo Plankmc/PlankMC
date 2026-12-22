@@ -968,10 +968,14 @@ fn ai_step(
         body.xxa = 0.0;
         body.zza = 0.0;
     }
+    // Official: a mob a player steers has no effective AI and does not simulate its own
+    // movement. Applied in a frozen game, where only this pass would move it.
+    let client_moves = world.context_ref().entities.game_frozen()
+        && crate::entity::riding::controlling_player(world.as_dyn(), &*players, id).is_some();
     let mut can_float = false;
     let mut ai = ai;
     if let Some(ai) = ai.as_deref_mut() {
-        if !dying && !no_ai {
+        if !dying && !no_ai && !client_moves {
             server_ai_step(world, players, id, ai);
         }
         can_float = ai.navigation.can_float();
@@ -980,7 +984,8 @@ fn ai_step(
         return;
     }
     jump(world, id, fluids, can_float, ai.as_deref_mut());
-    if !no_ai {
+    // `travelRidden` asks for no AI flag: a steered mob's motion is dropped either way.
+    if !no_ai || client_moves {
         let _ = travel_mob(world, &mut *players, id, fluids, can_float);
         // CU: the sulfur cube's buoyancy (`travelInFluid`).
         super::kinds::sulfur_cube::buoyancy(world, id, fluids);
@@ -1298,6 +1303,13 @@ fn travel_mob(
     } else {
         None
     };
+    // In a frozen game the steering player's client moves the mob (`setDeltaMovement(ZERO)`).
+    if ridden.is_some() && world.context_ref().entities.game_frozen() {
+        if let Some((base, _)) = mob_mut(world, id) {
+            base.motion = Vec3::default();
+        }
+        return None;
+    }
     let entity = world.context_ref().entities.get(id)?;
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
