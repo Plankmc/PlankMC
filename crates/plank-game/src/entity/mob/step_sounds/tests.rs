@@ -454,3 +454,36 @@ fn a_swimming_drowned_makes_no_step() {
     assert_eq!(sounds, [sound("minecraft:entity.drowned.swim")]);
     assert_eq!(events(&world), [GameEvent::SWIM]);
 }
+
+/// The swim sound of a mount a player steers is as loud as the rider's fall of one tick of
+/// gravity.
+#[test]
+fn a_player_steered_mount_swims_with_the_riders_fall() {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let mut world = pool();
+    let id = add(&mut world, "minecraft:horse", 1.5);
+    let rider = 50;
+    let mut facts = crate::world::PlayerFacts::standing(rider, Vec3::new(0.5, 3.0, 0.5));
+    facts.vehicle = Some(id);
+    world.add_player(facts);
+    {
+        let entity = entity_mut(&mut world, id);
+        entity.base.motion = MOTION;
+        entity.base.passenger_ids.push(rider);
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a horse");
+        };
+        let saddle = plank_items::ItemId::from_name("minecraft:saddle").unwrap();
+        mob.mob
+            .equipment
+            .set(EquipmentSlot::Saddle, plank_items::ItemStack::of(saddle, 1));
+    }
+    take_sounds(&mut world);
+    super::play_swim_sound(&mut world, id);
+    let sounds = take_sounds(&mut world);
+    let [(_, volume, _)] = sounds.as_slice() else {
+        panic!("{sounds:?}");
+    };
+    assert!((volume - 0.078_4 * 0.4).abs() < 1e-5, "{volume}");
+}

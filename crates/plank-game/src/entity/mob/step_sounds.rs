@@ -360,8 +360,7 @@ pub(crate) fn play_swim_sound(world: &mut dyn BlockWorld, id: i32) {
     let (motion, factor) = if crate::entity::riding::controlling_player_of_level(world.as_dyn(), id)
         .is_some()
     {
-        // A rider's motion is not simulated on the server.
-        (Vec3::ZERO, 0.4_f32)
+        (crate::entity::riding::RIDING_PLAYER_MOTION, 0.4_f32)
     } else if let Some(rider) = crate::entity::mount::controlling_passenger(world.as_dyn(), id) {
         let motion = world
             .context_ref()

@@ -388,8 +388,7 @@ pub(crate) fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool 
 fn splash_motion(world: &dyn BlockWorld, body: &ContactBody) -> (Vec3, f32) {
     if let EntityRef::Stored(id) = body.entity {
         if crate::entity::riding::controlling_player_of_level(world, id).is_some() {
-            // A rider's motion is not simulated on the server.
-            return (Vec3::ZERO, 0.9);
+            return (crate::entity::riding::RIDING_PLAYER_MOTION, 0.9);
         }
         if let Some(rider) = crate::entity::mount::controlling_passenger(world, id) {
             let motion = world
@@ -1168,5 +1167,34 @@ mod tests {
         let (sound, volume) = splash("chicken", 2.0, Some(0.2));
         assert_eq!(sound, id("generic"));
         assert!((volume - 0.18).abs() < 1e-6, "{volume}");
+    }
+
+    /// A player riding a vehicle falls by one tick of gravity on the server: that is the
+    /// motion its splash is as loud as, not the vehicle's own.
+    #[test]
+    fn a_player_steered_vehicle_splashes_with_the_riders_fall() {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), water(0));
+        let boat = spawn_boat(
+            &mut world,
+            Vec3::new(0.5, 0.5, 0.5),
+            crate::entity::vehicle::BoatStatus::InAir,
+        );
+        let mut facts = crate::world::PlayerFacts::standing(50, Vec3::new(0.5, 1.0, 0.5));
+        facts.vehicle = Some(boat);
+        world.add_player(facts);
+        {
+            let base = &mut world.context().entities.get_mut(boat).unwrap().base;
+            base.tick_count = 5;
+            base.motion = Vec3::new(0.0, -2.0, 0.0);
+            base.passenger_ids.push(50);
+        }
+        world.context().events.entities.take();
+        update_fluid_state(&mut world, EntityRef::Stored(boat));
+        let events = world.context().events.entities.take();
+        let [crate::entity::events::EntityEvent::Sound { volume, .. }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert!((volume - 0.070_56).abs() < 1e-5, "{volume}");
     }
 }
