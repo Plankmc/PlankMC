@@ -1265,6 +1265,55 @@ fn one_of_two_riders_logging_out_keeps_the_vehicle_with_the_other() {
     );
 }
 
+/// The rider's position is the seat, not the vehicle's: the stored stack keeps the
+/// vehicle where it is, so a relog does not move it.
+#[test]
+fn a_rider_is_saved_with_the_vehicle_at_its_own_position() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    let pig = state.summon_entity("minecraft:pig", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    let vehicle = state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .pos;
+    let seat = state.players[&1].pos();
+    assert_ne!(vehicle, seat, "the seat is off the vehicle's position");
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    pump(&mut state, &storage, &rx);
+    let saved = storage.player(uuid_of("Alex")).unwrap();
+    assert_eq!(saved.fields.pos, [seat.x, seat.y, seat.z]);
+    let entity = saved
+        .raw
+        .as_ref()
+        .and_then(|raw| raw.compound("RootVehicle"))
+        .and_then(|root| root.compound("Entity"))
+        .expect("the stored stack");
+    assert_eq!(
+        entity.numbers("Pos"),
+        Some(vec![vehicle.x, vehicle.y, vehicle.z])
+    );
+}
+
 /// At shutdown a riding player's vehicle stack is saved with them (vanilla's `saveAll`
 /// writes `RootVehicle` through `saveParentVehicle`, and the shutdown disconnect then takes
 /// the stack out of the level before the chunks save), so the next join remounts instead of
