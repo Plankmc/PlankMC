@@ -5,7 +5,7 @@
 use plank_items::ItemId;
 use plank_types::{BlockPos, Vec3};
 
-use super::{camel, wolf};
+use super::{abstract_nautilus, camel, wolf};
 use crate::entity::mob::species::Species;
 use crate::entity::mob::{Mob, MobCtx, kinds};
 use crate::entity::players::NoPlayers;
@@ -141,4 +141,24 @@ fn wolf_armor_put_on_by_the_owner_is_an_equip() {
     ticked(&mut world, id);
     interact(&mut world, id);
     assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
+}
+
+#[test]
+fn nautilus_armor_put_on_by_hand_is_an_equip() {
+    let (mut world, id) = level("minecraft:nautilus", "minecraft:copper_nautilus_armor");
+    if let Species::Nautilus(data) = &mut mob_mut(&mut world, id).species {
+        data.base.tame.tame = true;
+    }
+    ticked(&mut world, id);
+    interact(&mut world, id);
+    assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
+}
+
+#[test]
+fn a_dashing_nautilus_announces_the_dash() {
+    let (mut world, id) = level("minecraft:nautilus", "minecraft:air");
+    with_mob(&mut world, id, |cx| {
+        abstract_nautilus::handle_start_jump(cx, 1.0);
+    });
+    assert_eq!(posted(&mut world, id), [GameEvent::ENTITY_ACTION]);
 }
