@@ -56,6 +56,7 @@ pub mod blocks_cases;
 pub mod client;
 pub mod combat_cases;
 pub mod compare;
+pub mod comparison_rules;
 pub mod debug_trace;
 pub mod fixtures;
 pub mod harness;

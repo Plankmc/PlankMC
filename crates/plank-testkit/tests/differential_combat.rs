@@ -167,13 +167,13 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_mace",
         label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnlyContaining("motion "),
+        fix: Fix::PaperOnlyContaining("motion Attacker (0,"),
         why: WIND_BURST_MOTION,
     },
     KnownCombat {
         test: "combat_mace",
         label: "wind burst 1 smash 3*",
-        fix: Fix::PlankOnlyContaining("motion "),
+        fix: Fix::PlankOnlyContaining("motion Attacker (0,"),
         why: WIND_BURST_MOTION,
     },
     KnownCombat {

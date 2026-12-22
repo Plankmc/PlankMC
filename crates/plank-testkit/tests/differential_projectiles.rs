@@ -9,14 +9,14 @@
 //! Comparison rules (M10 design D8 amended after its S1, M10b design §4): Paper's entity
 //! trackers run on the wall clock while the game is frozen, so movement is never compared
 //! packet by packet. Each step is compared by its **event lines**
-//! ([`projectile_event_lines`]: spawn bundles with their data and `projectile_power`,
+//! ([`EventFilter::projectile_event_lines`]: spawn bundles with their data and `projectile_power`,
 //! removals, pickups, explosions, entity events, sounds, level events, block changes, the hit
 //! packets `damage_event`, `hurt_animation`, `set_health`, `game_event`, effects), positions
 //! and motion by **saved snapshots** (`save-all flush`, then the entity chunks read back on
 //! both servers; Plank's `tellraw` resolves no `nbt` component). Projectiles are summoned with
 //! exact `Motion`, `crit:0b`, an explicit `pickup`, `Owner` absent or a scripted player's
 //! UUID, `LifeTime` for fireworks and `acceleration_power` for hurting projectiles, so nothing
-//! draws a random that matters; sound pitches and seeds are hidden. Scripted players stand
+//! draws a random that matters; random sound pitches and seeds are hidden. Scripted players stand
 //! still (players are never frozen: pickups, the arrow count decay and invulnerability run on
 //! the wall clock). Values a tracker sends on its own slot that a case needs (a player's
 //! knockback, the stuck-arrow count, the burning flag) are collected over the case into rows
@@ -115,8 +115,8 @@ use plank_testkit::inventory_cases::{
     Expect, Known, Report, Row, clip, compare, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
-    EntityRender, Kind, OPERATOR_LEVEL, RenderOptions, TickScript, TickServer, TickSetup,
-    entity_tags, entity_text, owner_snbt, projectile_event_lines, render_full, saved_block_entity,
+    EntityRender, EventFilter, Kind, OPERATOR_LEVEL, RenderOptions, TickScript, TickServer,
+    TickSetup, entity_tags, entity_text, owner_snbt, render_full, saved_block_entity,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -370,7 +370,7 @@ async fn act(s: &mut TickScript<'_>, label: &str, command: &str) -> Result<()> {
 /// A scripted player: name, game mode and `tp` arguments (`x y z yaw pitch`).
 type Player = (&'static str, &'static str, &'static str);
 
-/// Joins `players` (frozen), renders entity packets with `render` (sound pitches hidden),
+/// Joins `players` (frozen), renders entity packets with `render` (random sound pitches hidden),
 /// keeps tracker movement from holding the settles and sets the shared rules: noon frozen,
 /// normal difficulty, no natural regeneration, no block drops (a broken chorus flower, pot or
 /// dripstone would drop an item with a random motion); each player in its mode at its place.
@@ -589,16 +589,19 @@ async fn steps(
 type LineMap = dyn Fn(&str) -> Option<String>;
 
 /// The script's report: each line through `map`, then the event lines
-/// ([`projectile_event_lines`]), wind bursts' block counts blurred and block changes put in
+/// ([`EventFilter::projectile_event_lines`]), wind bursts' block counts blurred and block changes put in
 /// chunk order ([`chunk_ordered`]); every player quits.
 async fn finish(s: TickScript<'_>, map: &LineMap) -> Result<Report> {
-    let report = s.report_with(|lines| {
+    // One filter per player: what each client holds is followed from record to record.
+    let mut filters: BTreeMap<String, EventFilter> = BTreeMap::new();
+    let report = s.report_by_player(|player, lines| {
         let mapped: Vec<String> = lines
             .iter()
             .filter_map(|l| map(l))
             .map(|l| blur_wind_blocks(&l))
             .collect();
-        chunk_ordered(projectile_event_lines(&mapped))
+        let filter = filters.entry(player.to_owned()).or_default();
+        chunk_ordered(filter.projectile_event_lines(&mapped))
     });
     s.finish().await?;
     Ok(report)
