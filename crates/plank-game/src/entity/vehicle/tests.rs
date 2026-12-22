@@ -490,15 +490,14 @@ fn vehicle_hurt_posts_entity_damage() {
     world.listen(BlockPos::new(0, -60, 0), 16);
     assert!(tick::hurt(&mut world, id, &attack, 5.0, false));
     assert!(world.context_ref().entities.get(id).is_none());
+    let posts = world.take_game_events();
     assert_eq!(
-        world
-            .take_game_events()
-            .iter()
-            .map(|post| post.event)
-            .collect::<Vec<_>>(),
-        [GameEvent::ENTITY_DAMAGE],
-        "the destroying hit posts before the vehicle drops"
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ENTITY_DAMAGE, GameEvent::ENTITY_DIE],
+        "the destroying hit posts before the vehicle is killed"
     );
+    assert_eq!(posts[1].origin, Vec3::new(0.5, -60.0, 0.5));
+    assert_eq!(posts[1].context.source, Some(EntityRef::Stored(id)));
 }
 
 /// An invulnerable vehicle refuses a normal source but a creative hit goes through; a hit on
