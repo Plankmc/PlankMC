@@ -1420,13 +1420,7 @@ impl ServerState {
                     self.tracking.sync_health(connection, health);
                 }
                 LivingEvent::DamageEvent { source } => {
-                    if let Some(bytes) = encode(&damage_event(entity_id, &source)) {
-                        self.tracking.send_to_player_viewers_and_self(
-                            connection,
-                            &bytes,
-                            &mut self.players,
-                        );
-                    }
+                    self.send_to_viewers_and_self(connection, &damage_event(entity_id, &source));
                 }
                 LivingEvent::StoppedSleeping { pos, yaw, pitch } => {
                     self.finish_wake(connection, StandUp { pos, yaw, pitch }, true, true);
@@ -1436,13 +1430,7 @@ impl ServerState {
                     yaw,
                 }),
                 LivingEvent::EntityEvent(event) => {
-                    if let Some(bytes) = encode(&EntityEvent { entity_id, event }) {
-                        self.tracking.send_to_player_viewers_and_self(
-                            connection,
-                            &bytes,
-                            &mut self.players,
-                        );
-                    }
+                    self.send_to_viewers_and_self(connection, &EntityEvent { entity_id, event });
                 }
                 LivingEvent::Sound {
                     sound,
@@ -1511,6 +1499,18 @@ impl ServerState {
         // Food hooks of eats that raised no event (the saturation effect outside the tick).
         if let Some(player) = self.players.get_mut(&connection) {
             super::using::send_food_syncs(player);
+        }
+    }
+
+    /// Sends `packet` to the player and to everyone who tracks it.
+    fn send_to_viewers_and_self<P: Packet + Encode>(
+        &mut self,
+        connection: ConnectionId,
+        packet: &P,
+    ) {
+        if let Some(bytes) = encode(packet) {
+            self.tracking
+                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
         }
     }
 
