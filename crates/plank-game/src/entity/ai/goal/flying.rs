@@ -521,7 +521,7 @@ pub(crate) fn air_and_water_pos(
             z_dir,
             max_radians,
         )?;
-        let pos = pos_toward_direction(cx, f64::from(horizontal), direction);
+        let pos = random_pos::pos_toward_direction(cx, f64::from(horizontal), direction);
         if random_pos::is_outside_limits(cx.world.as_dyn(), pos)
             || (restrict && !random_pos::is_within_home(cx, pos))
         {
@@ -571,42 +571,10 @@ fn land_candidate(
     restrict: bool,
     direction: BlockPos,
 ) -> Option<BlockPos> {
-    let pos = pos_toward_direction(cx, h, direction);
+    let pos = random_pos::pos_toward_direction(cx, h, direction);
     let refused = random_pos::is_outside_limits(cx.world.as_dyn(), pos)
         || (restrict && !random_pos::is_within_home(cx, pos));
     (!refused).then_some(pos)
-}
-
-/// `RandomPos.generateRandomPosTowardDirection`'s position part.
-fn pos_toward_direction(cx: &mut MobCtx<'_>, xz_dist: f64, direction: BlockPos) -> BlockPos {
-    let mut xt = f64::from(direction.x);
-    let mut zt = f64::from(direction.z);
-    // `if (mob.hasHome() && xzDist > 1.0)`: only then the random offset; no home draws
-    // nothing (vanilla 26.3, not the older form that always offset).
-    let home = cx.mob().mob.home;
-    if let Some((center, _)) = home
-        && xz_dist > 1.0
-    {
-        let (px, pz) = (cx.base().pos.x, cx.base().pos.z);
-        if px > f64::from(center.x) {
-            xt -= cx.e().next_double() * xz_dist / 2.0;
-        } else {
-            xt += cx.e().next_double() * xz_dist / 2.0;
-        }
-        if pz > f64::from(center.z) {
-            zt -= cx.e().next_double() * xz_dist / 2.0;
-        } else {
-            zt += cx.e().next_double() * xz_dist / 2.0;
-        }
-    }
-    let pos = cx.base().pos;
-    containing(xt + pos.x, f64::from(direction.y) + pos.y, zt + pos.z)
-}
-
-/// `BlockPos.containing(x, y, z)`: the floor of each coordinate.
-fn containing(x: f64, y: f64, z: f64) -> BlockPos {
-    #[allow(clippy::cast_possible_truncation)] // vanilla's Mth.floor then (int)
-    BlockPos::new(floor(x), floor(y), floor(z))
 }
 
 /// `RandomPos.generateRandomPos(mob, supplier)`: ten attempts, the best walk-target value.
