@@ -1,7 +1,7 @@
-//! Advancements: the vanilla advancement tree from the generated data, and the matching of a
-//! criterion's conditions against what a trigger saw.
+//! Advancements: the vanilla advancement tree read from the official server jar, and the
+//! matching of a criterion's conditions against what a trigger saw.
 //!
-//! The tree ([`AdvancementManager`]) is decoded once from `advancements.json`: every
+//! The tree ([`AdvancementManager`]) is decoded once, at first use: every
 //! advancement's parent and children, its display (icon, title, description, frame, flags), its
 //! rewards (experience and recipes; vanilla 26.3 has no loot or function rewards), its criteria
 //! (trigger id and the raw condition JSON) and its requirements. The x/y positions of the
