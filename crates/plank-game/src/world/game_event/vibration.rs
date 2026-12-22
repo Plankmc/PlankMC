@@ -514,16 +514,22 @@ pub fn tick(world: &mut dyn BlockWorld, data: &mut VibrationData, user: &mut dyn
     if data.current.is_none() {
         try_select_and_schedule(world, data, user);
     }
-    if data.current.is_some() {
-        let mut changed = data.travel_time > 0;
-        try_reload_particle(world, data, user);
-        data.decrement_travel_time();
-        if data.travel_time <= 0 {
-            changed = receive(world, data, user);
-        }
-        if changed {
-            user.on_data_changed(world);
-        }
+    // A signal selected just now travels in this same tick.
+    if data.current.is_none() {
+        return;
+    }
+    // Read before the signal moves on.
+    let was_travelling = data.travel_time > 0;
+    try_reload_particle(world, data, user);
+    data.decrement_travel_time();
+    // A due signal reports what its delivery did: a refused one is no change.
+    let changed = if data.travel_time > 0 {
+        was_travelling
+    } else {
+        receive(world, data, user)
+    };
+    if changed {
+        user.on_data_changed(world);
     }
 }
 
