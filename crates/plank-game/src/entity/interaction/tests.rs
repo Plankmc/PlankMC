@@ -90,6 +90,19 @@ fn a_load_forgets_what_the_compound_lacks_and_malformed_records_are_dropped() {
             .with("player", Tag::IntArray(vec![1, 2, 3]))
             .with("timestamp", 4),
         Compound::new().with("player", "Steve").with("timestamp", 4),
+        // One element that is not a number fails the whole list.
+        Compound::new()
+            .with(
+                "player",
+                Tag::List(vec![
+                    Tag::Int(1),
+                    Tag::Int(2),
+                    Tag::Int(3),
+                    Tag::Int(4),
+                    Tag::String("x".into()),
+                ]),
+            )
+            .with("timestamp", 4),
     ] {
         let stored = Compound::new().with("attack", bad);
         assert_eq!(loaded(&stored).attack, None);
@@ -147,4 +160,48 @@ fn the_size_and_response_are_synced_and_shape_the_box_in_both_versions() {
             );
         });
     }
+}
+
+/// `UUIDUtil.CODEC` reads any numeric collection, and `Codec.LONG` takes a number's
+/// `longValue`: fractions are cut toward zero.
+#[test]
+fn a_click_reads_every_numeric_collection() {
+    let click = |player: Tag, timestamp: Tag| {
+        let attack = Compound::new()
+            .with("player", player)
+            .with("timestamp", timestamp);
+        loaded(&Compound::new().with("attack", attack)).attack
+    };
+    let seven = |timestamp| {
+        Some(PlayerAction {
+            player: 7,
+            timestamp,
+        })
+    };
+    let doubles = [0.0, -0.5, 0.0, 7.9].map(Tag::Double).to_vec();
+    for player in [
+        Tag::ByteArray(vec![0, 0, 0, 7]),
+        Tag::LongArray(vec![0, 0, 0, 7]),
+        Tag::List(doubles),
+    ] {
+        assert_eq!(
+            click(player.clone(), Tag::Double(-4.5)),
+            seven(-4),
+            "{player:?}"
+        );
+    }
+}
+
+/// A negative width or height gives the sorted box, as `new AABB` does; the values stay.
+#[test]
+fn a_negative_size_gives_the_sorted_box() {
+    let mut base = base();
+    Interaction {
+        width: -2.0,
+        height: -1.0,
+        ..Interaction::default()
+    }
+    .sync(&mut base);
+    assert_eq!(base.bounding_box(), [-1.0, 63.0, -1.0, 1.0, 64.0, 1.0]);
+    assert_eq!((base.width, base.height), (-2.0, -1.0));
 }

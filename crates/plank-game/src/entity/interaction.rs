@@ -31,20 +31,27 @@ pub struct PlayerAction {
 impl PlayerAction {
     fn decode(tag: &Tag) -> Option<Self> {
         let parts = tag.as_compound()?;
-        // Four integers, any extra ones ignored.
+        // Four integers, any extra ones ignored. Every numeric collection reads, but one
+        // element that is not a number fails the whole list.
+        #[allow(clippy::cast_possible_truncation, reason = "Java's (int) of a long")]
         let words: Vec<u32> = match parts.get("player")? {
             Tag::IntArray(values) => values.iter().map(|v| v.cast_unsigned()).collect(),
+            Tag::ByteArray(values) => values
+                .iter()
+                .map(|&v| i32::from(v).cast_unsigned())
+                .collect(),
+            Tag::LongArray(values) => values.iter().map(|&v| (v as i32).cast_unsigned()).collect(),
             Tag::List(values) => values
                 .iter()
-                .filter_map(|v| v.to_int().map(i32::cast_unsigned))
-                .collect(),
+                .map(|v| int_value(v).map(i32::cast_unsigned))
+                .collect::<Option<_>>()?,
             _ => return None,
         };
         let player = words
             .get(..4)?
             .iter()
             .fold(0u128, |uuid, &word| uuid << 32 | u128::from(word));
-        let timestamp = parts.get("timestamp")?.to_long()?;
+        let timestamp = long_value(parts.get("timestamp")?)?;
         Some(Self { player, timestamp })
     }
 
@@ -52,6 +59,25 @@ impl PlayerAction {
         Compound::new()
             .with("player", uuid_tag(self.player))
             .with("timestamp", self.timestamp)
+    }
+}
+
+/// The codec's `intValue` of a number: a fraction is cut toward zero.
+#[allow(clippy::cast_possible_truncation, reason = "Java's saturating (int)")]
+fn int_value(tag: &Tag) -> Option<i32> {
+    match *tag {
+        Tag::Float(v) => Some(v as i32),
+        Tag::Double(v) => Some(v as i32),
+        _ => tag.to_int(),
+    }
+}
+
+/// The codec's `longValue` of a number: a fraction is cut toward zero.
+#[allow(clippy::cast_possible_truncation, reason = "Java's saturating (long)")]
+fn long_value(tag: &Tag) -> Option<i64> {
+    match *tag {
+        Tag::Double(v) => Some(v as i64),
+        _ => tag.to_long(),
     }
 }
 

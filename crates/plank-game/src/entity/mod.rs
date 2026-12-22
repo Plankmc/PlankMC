@@ -369,15 +369,16 @@ impl EntityBase {
     }
 
     /// The box (`makeBoundingBox`): `width` wide and `height` high, centred on the position.
+    /// A negative size (an interaction's) gives the sorted box, as `new AABB` does.
     pub fn bounding_box(&self) -> Aabb {
-        let half = f64::from(self.width) / 2.0;
+        let half = f64::from(self.width.abs()) / 2.0;
         let height = f64::from(self.height);
         [
             self.pos.x - half,
-            self.pos.y,
+            self.pos.y + height.min(0.0),
             self.pos.z - half,
             self.pos.x + half,
-            self.pos.y + height,
+            self.pos.y + height.max(0.0),
             self.pos.z + half,
         ]
     }
