@@ -5847,3 +5847,35 @@ beyond the noise band in the bulk cells or the End, and only in the view cell
 by 0.2 points. The per-cell path is unchanged. A pinning test comparing whole
 chunks against the per-cell lookup over cached, uncached and reverse-order
 neighbourhoods, in both versions, was kept.
+
+## 2026-12-22 - Stronghold ring positions stored between starts (kept)
+
+A restart searched the 128 ring positions again. They are now stored in the cache
+folder and read on the ring thread. Three blocks on separate 6-vCPU cloud VMs
+(server pinned to 4 CPUs, seed 1234567890, rotated arm order, cold builds), arms
+BASE, BASE again, the change with a stored file and without one; 26.3 / 26.4,
+medians, change with a file against BASE:
+
+| measure | BASE | stored file | noise (BASE/BASE) |
+|---|---|---|---|
+| CPU, saved world, no players, 30 s past start | 3.62 / 3.52 s | 0.40 / 0.30 s | 0.9 / 0.8 % |
+| first new chunk, joining at Done | 1.85 / 1.94 s | 1.27 / 1.29 s | 3.9 / 2.5 % |
+| first new chunk, joining 15 s later | 1.24 / 1.25 s | 1.25 / 1.27 s | 2.2 / 5.9 % |
+| existing chunks, joining at Done: first chunk | 0.42 / 0.41 s | 0.29 / 0.30 s | 4.0 / 1.4 % |
+| the same join, longest tick | 126 / 82 ms | 57 / 38 ms | 12 / 17 % |
+| the same join, ticks over 50 ms | 8 / 8 | 4 / 0 | |
+| idle RSS, saved world | 58.0 / 58.3 MB | 58.0 / 58.1 MB | 0.7 / 0.8 % |
+| first `/locate` of a stronghold | 23.6 / 23.8 ms | 23.1 / 23.0 ms | 1.3 / 2.7 % |
+
+Without a file every figure above is within noise of BASE. Time to `Done` did not
+get worse.
+
+A first version also started a second background thread on a new world, to store
+the positions at once. With it the session peak of a new 26.4 world with 10 bots
+was on its high level (323 to 326 MB against 314 to 318) in 7 of 8 runs, against
+2 of 11 for the two BASE copies, so the thread was removed: in a further job with
+five runs per arm the mean peak was 317.7 MB for BASE, 323.0 MB with the thread
+and 317.5 MB without it. The peak of a new world falls on one of two levels about
+8 MB apart, so five runs cannot separate small differences; heap in use and free
+heap were not measured. The bot sessions lasted 80 s, which ends before the first
+autosave.
