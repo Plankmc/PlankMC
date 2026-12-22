@@ -314,11 +314,10 @@ fn add_and_run(world: &mut dyn BlockWorld, origin: BlockPos, update: Update) {
             .events
             .push(WorldEvent::ChainedUpdatesCapped { pos: origin });
     }
-    // The run already going picks the update up.
-    if nested {
-        return;
+    // A run already going picks the update up.
+    if !nested {
+        run_updates(world);
     }
-    run_updates(world);
 }
 
 fn run_updates(world: &mut dyn BlockWorld) {
