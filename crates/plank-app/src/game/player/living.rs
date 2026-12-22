@@ -1503,11 +1503,7 @@ impl ServerState {
     }
 
     /// Sends `packet` to the player and to everyone who tracks it.
-    fn send_to_viewers_and_self<P: Packet + Encode>(
-        &mut self,
-        connection: ConnectionId,
-        packet: &P,
-    ) {
+    fn send_self_and_viewers<P: Packet + Encode>(&mut self, connection: ConnectionId, packet: &P) {
         if let Some(bytes) = encode(packet) {
             self.tracking
                 .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
