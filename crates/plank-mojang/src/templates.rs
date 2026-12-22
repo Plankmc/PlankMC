@@ -942,11 +942,6 @@ mod tests {
             let cache_dir = dir.path().join("cache");
             fs::create_dir_all(&cache_dir).expect("cache dir");
             fs::copy(
-                shared.outer_jar(),
-                cache_dir.join(format!("mojang_{id}.jar")),
-            )
-            .expect("copy the outer jar");
-            fs::copy(
                 shared.server_jar(),
                 cache_dir.join(format!("mojang_{id}.server.jar")),
             )

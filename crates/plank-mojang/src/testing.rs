@@ -234,21 +234,6 @@ fn reinstall_advancements(version: plank_data::GameVersion) -> Result<()> {
     Ok(())
 }
 
-/// Installs the loot tables and trial spawner configs of one release that await no
-/// decoding yet, as [`install_advancements_of`] does for the advancements.
-pub fn install_loot_of(version: plank_data::GameVersion) -> Result<()> {
-    install_registries()?;
-    if plank_data::loot::BLOCK_TABLES.is_installed(version)
-        && plank_data::loot::OTHER_TABLES.is_installed(version)
-        && plank_data::loot::TRIAL_SPAWNERS.is_installed(version)
-    {
-        return Ok(());
-    }
-    let release = game_version(version.name())
-        .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
-    install_loot_tables(version, ensure_locked(release)?.registry_data()?.loot)
-}
-
 fn install_loot_tables(
     version: plank_data::GameVersion,
     loot: Option<crate::registry_data::LoadedLoot>,
