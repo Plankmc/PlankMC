@@ -211,6 +211,24 @@ impl NeighborUpdater {
         self.listener != UpdateListener::Off
     }
 
+    /// Counts one more update of the run and queues it, or drops it past the cap. True for
+    /// the first one dropped, the only one that is reported.
+    fn admit(&mut self, update: Update) -> bool {
+        // The updates offered to this run before this one.
+        let earlier = self.count;
+        self.count += 1;
+        let cap = i64::from(self.max_chained);
+        if cap >= 0 && earlier >= cap {
+            return earlier == cap;
+        }
+        if earlier > 0 {
+            self.added.push(update);
+        } else {
+            self.stack.push(update);
+        }
+        false
+    }
+
     /// Takes the positions an [`UpdateListener::Collect`] listener gathered so far, in order;
     /// the listener keeps collecting. Empty for any other listener.
     pub fn take_trace(&mut self) -> Vec<BlockPos> {
@@ -286,27 +304,21 @@ pub fn update_neighbors_at(
     );
 }
 
-fn add_and_run(world: &mut dyn BlockWorld, pos: BlockPos, update: Update) {
+fn add_and_run(world: &mut dyn BlockWorld, origin: BlockPos, update: Update) {
     let updater = &mut world.context().updater;
-    let running = updater.count > 0;
-    let max = i64::from(updater.max_chained);
-    let too_many = max >= 0 && updater.count >= max;
-    updater.count += 1;
-    if !too_many {
-        if running {
-            updater.added.push(update);
-        } else {
-            updater.stack.push(update);
-        }
-    } else if updater.count - 1 == max {
+    // Asked before the update is counted.
+    let nested = updater.is_running();
+    if updater.admit(update) {
         world
             .context()
             .events
-            .push(WorldEvent::ChainedUpdatesCapped { pos });
+            .push(WorldEvent::ChainedUpdatesCapped { pos: origin });
     }
-    if !running {
-        run_updates(world);
+    // The run already going picks the update up.
+    if nested {
+        return;
     }
+    run_updates(world);
 }
 
 fn run_updates(world: &mut dyn BlockWorld) {
