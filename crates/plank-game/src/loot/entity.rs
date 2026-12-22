@@ -33,6 +33,8 @@ pub struct EntityTables {
     /// The equipment and trial spawner reward tables, which [`Self::get`] and
     /// [`Self::ids`] do not list.
     hidden: HashMap<String, LootTable>,
+    /// The built-in predicates these tables name.
+    pub(super) predicates: serde_json::Map<String, serde_json::Value>,
     pub(super) errors: Vec<String>,
 }
 
@@ -147,24 +149,38 @@ pub fn roll(
     origin: BlockPos,
     luck: f32,
 ) -> Vec<ItemStack> {
+    roll_with_tool(world, table_id, seed, params, origin, luck, None)
+}
+
+/// [`roll`] with `TOOL` (the fishing rod, the brush).
+#[allow(clippy::too_many_arguments, reason = "one parameter per loot fact")]
+pub fn roll_with_tool(
+    world: &mut dyn BlockWorld,
+    table_id: &str,
+    seed: i64,
+    params: &EntityRoll<'_>,
+    origin: BlockPos,
+    luck: f32,
+    tool: Option<&ItemStack>,
+) -> Vec<ItemStack> {
     let Some(table) = entity_table(table_id) else {
         return Vec::new();
     };
     if seed != 0 {
         let mut random = LegacyRandom::new(seed);
-        return generate(&*world, table, params, origin, luck, &mut random);
+        return generate(&*world, table, params, origin, luck, tool, &mut random);
     }
     if let Some(sequence) = &table.random_sequence {
         let mut sequences =
             std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
         let mut random = sequences.get(sequence).clone();
-        let items = generate(&*world, table, params, origin, luck, &mut random);
+        let items = generate(&*world, table, params, origin, luck, tool, &mut random);
         *sequences.get(sequence) = random;
         world.context().loot_sequences = sequences;
         items
     } else {
         let mut random = world.context().random.clone();
-        let items = generate(&*world, table, params, origin, luck, &mut random);
+        let items = generate(&*world, table, params, origin, luck, tool, &mut random);
         world.context().random = random;
         items
     }
@@ -227,6 +243,7 @@ fn generate(
     params: &EntityRoll<'_>,
     origin: BlockPos,
     luck: f32,
+    tool: Option<&ItemStack>,
     random: &mut dyn super::random::RandomSource,
 ) -> Vec<ItemStack> {
     let ctx = LootContext {
@@ -234,7 +251,7 @@ fn generate(
         pos: origin,
         state: 0,
         block_entity: None,
-        tool: None,
+        tool,
         entity_present: true,
         luck,
         maps: world.exploration_maps(),

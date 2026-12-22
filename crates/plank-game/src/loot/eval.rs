@@ -812,7 +812,7 @@ fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSou
                 EntityTarget::This => Some(roll.this),
                 EntityTarget::Attacker => roll.attacker,
                 EntityTarget::DirectAttacker => roll.direct_attacker,
-                EntityTarget::AttackingPlayer => roll.attacker.filter(|a| a.entity.is_player()),
+                EntityTarget::AttackingPlayer => roll.attacking_player,
             };
             facts.is_some_and(|f| entity_matches(predicate, f, Some(ctx.world)))
         }
@@ -1059,5 +1059,46 @@ mod tests {
             game_data::with_version(version, || (supports(frost, boot), supports(frost, stick)))
         });
         assert_eq!(results, [(true, false); 2]);
+    }
+
+    /// `attacking_player` is the last damage player of the kill window, not the entity
+    /// that dealt the last hit.
+    #[test]
+    fn attacking_player_is_the_player_of_the_kill_window() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let condition = crate::loot::table::decode_condition(&serde_json::json!({
+            "type": "minecraft:entity_properties",
+            "entity": "attacking_player",
+            "predicate": {"minecraft:entity_type": "minecraft:player"}
+        }))
+        .unwrap();
+        let world = crate::world::memory::MemoryWorld::new();
+        let ctx = LootContext {
+            world: &world,
+            pos: BlockPos::new(0, 0, 0),
+            state: 0,
+            block_entity: None,
+            tool: None,
+            entity_present: true,
+            luck: 0.0,
+            maps: None,
+        };
+        let this = EntityFacts::of_ref(crate::entity::EntityRef::Stored(1));
+        let player = EntityFacts::of_ref(crate::entity::EntityRef::Player(2));
+        let mut random = crate::loot::random::LegacyRandom::new(1);
+        for (last_player, expected) in [(Some(&player), true), (None, false)] {
+            let roll = EntityRoll {
+                this: &this,
+                attacker: None,
+                direct_attacker: None,
+                source: None,
+                killed_by_player: last_player.is_some(),
+                attacking_player: last_player,
+            };
+            assert_eq!(
+                test_with_entity(&condition, &ctx, Some(&roll), &mut random),
+                expected
+            );
+        }
     }
 }

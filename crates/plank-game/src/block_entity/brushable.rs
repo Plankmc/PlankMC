@@ -15,12 +15,15 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::blocks::families::state::{self, with_int};
+use crate::enchant::condition::EntityFacts;
+use crate::enchant::location::facts_from_world;
 use crate::entity::projectile::ProjectileKind;
 use crate::entity::projectile::hit::single_entity_hit;
 use crate::entity::static_entity::StaticKind;
 use crate::entity::{EntityKind, EntityRef};
 use crate::interaction::clip;
 use crate::interaction::place_context::{Hand, Hit, Placer};
+use crate::loot::eval::EntityRoll;
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
@@ -124,29 +127,50 @@ pub const fn completion_state(count: i32) -> i32 {
 }
 
 /// `unpackLootTable`: a pending table rolls its one item (the table's random
-/// sequence, or a fresh random from a nonzero seed; no shuffle or split, unlike a
-/// container fill) and is forgotten; the `GENERATE_LOOT` trigger goes to the award
-/// sink for a player brusher, and the block entity counts one `setChanged`. The
-/// archaeology tables carry no tool condition, so the brush tool of the loot
-/// context never decides an entry.
-fn unpack(world: &mut dyn BlockWorld, pos: BlockPos, live: &mut BrushableLive, user: i32) {
+/// sequence, or a fresh random from a nonzero seed; no shuffle, unlike a container
+/// fill) with the brusher as `this`, their luck and the brush as the tool, and is
+/// forgotten; the `GENERATE_LOOT` trigger goes to the award sink, and the block
+/// entity counts one `setChanged`.
+fn unpack(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    live: &mut BrushableLive,
+    user: i32,
+    tool: &ItemStack,
+) {
     let Some(table) = live.loot_table.take() else {
         return;
     };
     world.context().award.trigger_loot(user, &table);
-    let mut slots = vec![ItemSlot::Empty];
-    crate::loot::container::fill(
+    let brusher = EntityRef::Player(user);
+    let this =
+        facts_from_world(world.as_dyn(), brusher).unwrap_or_else(|| EntityFacts::of_ref(brusher));
+    let luck = world
+        .players()
+        .iter()
+        .find(|player| player.entity_id == user)
+        .map_or(0.0, |player| player.luck);
+    let params = EntityRoll {
+        this: &this,
+        attacker: None,
+        direct_attacker: None,
+        source: None,
+        killed_by_player: false,
+        attacking_player: None,
+    };
+    let items = crate::loot::entity::roll_with_tool(
         world,
         &table,
         live.loot_seed,
+        &params,
         pos,
-        Some(crate::loot::container::Looter {
-            entity: user,
-            luck: 0.0,
-        }),
-        &mut slots,
+        luck,
+        Some(tool),
     );
-    live.item = slots.into_iter().next().unwrap_or_default();
+    live.item = items
+        .into_iter()
+        .next()
+        .map_or(ItemSlot::Empty, ItemSlot::from_stack);
     world.context().block_entities.set_changed(pos);
 }
 
@@ -170,8 +194,9 @@ fn complete(
     live: &mut BrushableLive,
     state: u16,
     user: i32,
+    tool: &ItemStack,
 ) {
-    unpack(world, pos, live, user);
+    unpack(world, pos, live, user, tool);
     if let Some(mut stack) = live.item.stack().cloned()
         && !stack.is_empty()
     {
@@ -231,7 +256,7 @@ pub fn brush(
     pos: BlockPos,
     user: i32,
     direction: Direction,
-    _tool: &ItemStack,
+    tool: &ItemStack,
 ) -> bool {
     crate::block_entity::with_live_ticking(world, pos, |world, live| {
         let crate::block_entity::LiveState::Brushable(state) = &mut live.state else {
@@ -246,12 +271,12 @@ pub fn brush(
             return false;
         }
         state.cooldown_ends_at_tick = game_time + COOLDOWN_TICKS;
-        unpack(world, pos, state, user);
+        unpack(world, pos, state, user, tool);
         let previous = completion_state(state.brush_count);
         state.brush_count += 1;
         let block_state = world.state(pos);
         if state.brush_count >= REQUIRED_BRUSHES {
-            complete(world, pos, state, block_state, user);
+            complete(world, pos, state, block_state, user, tool);
             return true;
         }
         schedule_reset(world, pos, block_state);
@@ -1083,7 +1108,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
-            sequences: None,
             hotbar: None,
         };
         let mut held = stack("minecraft:brush", 1);
@@ -1230,7 +1254,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
-            sequences: None,
             hotbar: None,
         };
         let mut held = stack("minecraft:brush", 1);
@@ -1282,5 +1305,32 @@ mod tests {
             "no start out of range: {:?}",
             outcome.replies
         );
+    }
+
+    /// `BrushableBlockEntity.unpackLootTable`: the roll has the brusher's luck.
+    #[test]
+    fn brushing_rolls_with_the_luck_of_the_user() {
+        let tool = stack("minecraft:brush", 1);
+        let fishes = plank_data::tags::registry_tag("minecraft:item", "minecraft:fishes")
+            .expect("the fishes tag");
+        for index in 1..=60_i64 {
+            // Spread seeds: neighbouring ones give nearly the same first draw.
+            let seed = index * 1_000_003_000_007;
+            let mut world = world_with(
+                "minecraft:suspicious_sand",
+                loot_nbt("minecraft:gameplay/fishing", seed),
+            );
+            let mut lucky = crate::world::PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 2.5));
+            lucky.luck = 5.0;
+            world.add_player(lucky);
+            world.set_game_time(100);
+            brush(&mut world, POS, 7, Direction::South, &tool);
+            let shown = item_of(&world, POS).stack().cloned().expect("rolled");
+            assert!(
+                fishes.contains(u32::from(shown.item().raw())),
+                "seed {seed}: {}",
+                shown.item().name()
+            );
+        }
     }
 }

@@ -36,7 +36,6 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::InteractionResult;
 use crate::interaction::use_on::SwingSource;
 use crate::living::damage::{DamageSource, HurtOutcome};
-use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
@@ -369,20 +368,9 @@ fn sheared(cx: &MobCtx<'_>) -> bool {
     matches!(&cx.mob().species, Species::Bogged(data) if data.sheared)
 }
 
-/// The shearing drops (the `shearing/bogged` table): two rolls of a pool of a brown and a red
-/// mushroom (weight 1 each, one item each), `nextInt(2)` of the table's sequence per roll.
+/// The shearing drops (the `shearing/bogged` table).
 pub fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<ItemStack> {
-    let sequence = cx.world.context().loot_sequences.get(SHEARING_SEQUENCE);
-    (0..2)
-        .filter_map(|_| {
-            let name = if sequence.next_int_bounded(2) == 0 {
-                "minecraft:brown_mushroom"
-            } else {
-                "minecraft:red_mushroom"
-            };
-            ItemId::from_name(name).map(|item| ItemStack::of(item, 1))
-        })
-        .collect()
+    crate::loot::interact::roll_shearing(cx.world, SHEARING_SEQUENCE, cx.id)
 }
 
 /// `spawnAtLocation(stack, getBbHeight())` with Paper's `entity.drop_item` hook: a new item

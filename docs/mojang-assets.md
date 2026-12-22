@@ -41,11 +41,11 @@ Two things the server needs are Mojang's:
   checked at server start over the ids alone;
 - the loot tables (`data/minecraft/loot_table/`: the `blocks`, `entities`, `chests`,
   `barrels`, `dispensers`, `pots`, `archaeology`, `equipment`, `spawners`,
-  `gameplay/fishing` and `gameplay/hero_of_the_village` folders, and the single tables
+  `gameplay/fishing`, `gameplay/hero_of_the_village`, `carve`, `charged_creeper`,
+  `harvest`, `shearing` and `till` folders, and the single tables
   `brush/armadillo` and the `gameplay` gifts and bartering) with the
   `data/minecraft/predicate/` files they name, and the trial spawner configs
-  (`data/minecraft/trial_spawner/**/*.json`). The `carve`, `charged_creeper`, `harvest`,
-  `shearing` and `till` folders are not read: the game has its own code for those drops.
+  (`data/minecraft/trial_spawner/**/*.json`).
   The loader verifies every table (a known block or entity type, the table type of its
   folder, its random sequence where one is expected, known items and item tags, no air,
   predicates that resolve, no item modifier by id).

@@ -139,7 +139,18 @@ fn jar_loot_matches_the_pinned_digests() {
         let got = [
             json_digest(&values(&blocks.tables)),
             json_digest(&values(&blocks.predicates)),
-            json_digest(&values(&others.tables)),
+            json_digest(&{
+                // The pins predate the interaction tables, which had no committed copy to
+                // compare with: the pinned group is the same as before they were read.
+                let mut tables = values(&others.tables);
+                let all = tables.len();
+                tables.retain(|id, _| {
+                    let path = id.trim_start_matches("minecraft:");
+                    !INTERACTION_TABLES.contains(&path)
+                });
+                assert_eq!(all - tables.len(), INTERACTION_TABLES.len(), "{version}");
+                tables
+            }),
             digest(configs.iter().map(|(id, bytes)| (id, bytes.clone()))),
         ];
         let got: Vec<(usize, &str)> = got.iter().map(|(n, hex)| (*n, hex.as_str())).collect();
@@ -159,8 +170,8 @@ fn jar_loot_builds_both_releases() {
             assert!(blocks.errors().is_empty(), "{:?}", blocks.errors());
             assert!(others.errors().is_empty(), "{:?}", others.errors());
             let (block_count, listed) = match version {
-                GameVersion::V26_3 => (1201, 205),
-                GameVersion::V26_4 => (1226, 206),
+                GameVersion::V26_3 => (1201, 238),
+                GameVersion::V26_4 => (1226, 239),
             };
             assert_eq!(blocks.len(), block_count, "{version}");
             assert_eq!(others.len(), listed, "{version}");
@@ -176,8 +187,6 @@ fn jar_loot_builds_both_releases() {
             ] {
                 assert!(others.get(id).is_some(), "{version} {id}");
             }
-            // Tables of folders the loader does not read.
-            assert!(others.get("minecraft:shearing/bogged").is_none());
             assert!(
                 others
                     .reward("minecraft:spawners/trial_chamber/key")
@@ -399,4 +408,56 @@ fn a_failed_config_build_is_kept_and_names_the_config() {
     assert!(first.contains("minecraft:invented"), "{first}");
     assert_eq!(registry::try_configs(version).unwrap_err(), first);
     assert_eq!(installed::validate_installed(version).unwrap_err(), first);
+}
+
+/// The tables of `carve`, `charged_creeper`, `harvest`, `shearing` and `till`.
+const INTERACTION_TABLES: [&str; 33] = [
+    "carve/pumpkin",
+    "charged_creeper/creeper",
+    "charged_creeper/piglin",
+    "charged_creeper/root",
+    "charged_creeper/skeleton",
+    "charged_creeper/wither_skeleton",
+    "charged_creeper/zombie",
+    "harvest/beehive",
+    "harvest/cave_vine",
+    "harvest/sweet_berry_bush",
+    "shearing/bogged",
+    "shearing/mooshroom",
+    "shearing/mooshroom/brown",
+    "shearing/mooshroom/red",
+    "shearing/sheep",
+    "shearing/sheep/black",
+    "shearing/sheep/blue",
+    "shearing/sheep/brown",
+    "shearing/sheep/cyan",
+    "shearing/sheep/gray",
+    "shearing/sheep/green",
+    "shearing/sheep/light_blue",
+    "shearing/sheep/light_gray",
+    "shearing/sheep/lime",
+    "shearing/sheep/magenta",
+    "shearing/sheep/orange",
+    "shearing/sheep/pink",
+    "shearing/sheep/purple",
+    "shearing/sheep/red",
+    "shearing/sheep/white",
+    "shearing/sheep/yellow",
+    "shearing/snow_golem",
+    "till/rooted_dirt",
+];
+
+#[test]
+fn both_releases_offer_the_interaction_tables() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let ids = super::table_ids();
+            for path in INTERACTION_TABLES {
+                let id = format!("minecraft:{path}");
+                assert!(super::table_by_id(&id).is_some(), "{version} {id}");
+                assert!(ids.contains(&id), "{version} {id} not suggested");
+            }
+        });
+    }
 }

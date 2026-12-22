@@ -15,7 +15,6 @@
 //!
 //! **Attack** ([`perform_ranged_attack`]): a snowball thrown at the target, then the shoot
 //! sound at a drawn pitch.
-use plank_items::ItemStack;
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
@@ -331,6 +330,9 @@ pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
 /// `SnowGolem.shear(level, source, tool)`: the shear sound, the pumpkin off and
 /// dropped at the eye height.
 pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
+    // Paper rolls the table before the golem changes (`generateDefaultDrops`).
+    let drops =
+        crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/snow_golem", cx.id);
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.snow_golem.shear") {
         let entity = cx.id;
         cx.world
@@ -348,12 +350,8 @@ pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
     }
     set_pumpkin(cx, false);
     let eye = cx.eye_pos();
-    if let Some(pumpkin) = plank_items::ItemId::from_name("minecraft:carved_pumpkin") {
-        crate::entity::mob::death::spawn_at_location(
-            cx.world,
-            [eye.x, eye.y, eye.z],
-            ItemStack::of(pumpkin, 1),
-        );
+    for stack in drops {
+        crate::entity::mob::death::spawn_at_location(cx.world, [eye.x, eye.y, eye.z], stack);
     }
 }
 

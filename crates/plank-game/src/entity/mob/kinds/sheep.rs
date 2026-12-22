@@ -264,21 +264,11 @@ fn spawn_shearing_drops(cx: &mut MobCtx<'_>, drops: Vec<ItemStack>) {
     }
 }
 
-/// The shearing drops of the sheep in `cx` (`generateDefaultDrops`): `uniform(1, 3)` single
-/// wool items of its colour, the count drawn from the `minecraft:shearing/sheep` sequence.
+/// The shearing drops of the sheep in `cx` (`generateDefaultDrops`): single wool items
+/// from the `shearing/sheep` table, whose entry for the colour of an unsheared sheep
+/// rolls them from the table's sequence.
 pub fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<ItemStack> {
-    let color = sheep(cx).map_or(0, |sheep| sheep.color);
-    let count = cx
-        .world
-        .context()
-        .loot_sequences
-        .get(SHEARING_SEQUENCE)
-        .next_int_bounded(3)
-        + 1;
-    let Some(wool) = ItemId::from_name(&format!("minecraft:{}_wool", color_name(color))) else {
-        return Vec::new();
-    };
-    (0..count).map(|_| ItemStack::of(wool, 1)).collect()
+    crate::loot::interact::roll_shearing(cx.world, SHEARING_SEQUENCE, cx.id)
 }
 
 /// `spawnAtLocation(stack, 1.0F)` with Paper's `entity.drop_item` hook: a new item entity one

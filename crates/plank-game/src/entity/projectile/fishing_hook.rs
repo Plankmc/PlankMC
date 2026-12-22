@@ -1120,7 +1120,6 @@ fn catch(
     fisher: &Fisher,
     rod: &ItemStack,
 ) {
-    let _ = rod;
     let Some(pos) = world
         .context_ref()
         .entities
@@ -1146,13 +1145,14 @@ fn catch(
         attacking_player: None,
     };
     let origin = block_of(pos);
-    let items = crate::loot::entity::roll(
+    let items = crate::loot::entity::roll_with_tool(
         world,
         crate::loot::fishing::FISHING_TABLE,
         0,
         &params,
         origin,
         luck,
+        Some(rod),
     );
     if items.is_empty() {
         world.context().award.trigger_item(

@@ -725,7 +725,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
-            sequences: None,
             hotbar,
         };
         let state = world.state(hit.pos);

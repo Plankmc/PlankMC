@@ -538,7 +538,6 @@ mod tests {
                 signs: &mut signs,
                 random: &mut random,
                 containers: &mut hook,
-                sequences: None,
                 hotbar: None,
             };
             let outcome = use_item_on(

@@ -675,7 +675,6 @@ fn placing_a_minecart_item_on_a_rail_spawns_it() {
             signs: &mut signs,
             random: &mut random,
             containers,
-            sequences: None,
             hotbar: None,
         };
         let hit = Hit {

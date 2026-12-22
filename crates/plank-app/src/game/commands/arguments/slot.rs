@@ -21,6 +21,8 @@ use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, MessageArg,
     StringReader, Suggestions, SuggestionsBuilder,
 };
+use plank_game::loot::table::LootTable;
+use plank_game::loot::validate::ParamSet;
 use plank_nbt::Tag;
 use plank_types::Identifier;
 use serde_json::Value;
@@ -397,6 +399,23 @@ pub struct LootTableArgument {
 }
 
 impl LootTableArgument {
+    /// 26.4's `validateStandAlone`: the table reads only what the source offers.
+    fn check_params(self, table: &LootTable) -> Result<(), CommandSyntaxError> {
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return Ok(());
+        }
+        let set = if self.key_set == "minecraft:fishing" {
+            ParamSet::Fishing
+        } else {
+            ParamSet::Chest
+        };
+        if plank_game::loot::validate::fits(table, set) {
+            Ok(())
+        } else {
+            Err(command_error("argument.resource.validation_failed", vec![]))
+        }
+    }
+
     /// The `fish` source's argument: the fishing param set.
     pub fn fishing() -> Self {
         Self {
@@ -424,6 +443,7 @@ impl ArgumentType<CommandSource> for LootTableArgument {
                 )
                 .with_context(reader)
             })?;
+            self.check_params(&table)?;
             return Ok(ArgumentValue::new(LootTableValue { table, id: None }));
         }
         let id = read_identifier(reader)?;
@@ -437,6 +457,7 @@ impl ArgumentType<CommandSource> for LootTableArgument {
             )
             .with_context(reader));
         };
+        self.check_params(table)?;
         Ok(ArgumentValue::new(LootTableValue {
             table: table.clone(),
             id: Some(id.to_string()),

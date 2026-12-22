@@ -931,7 +931,8 @@ fn apply_ominous(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
 
 /// `TrialSpawnerStateData.getDispensingItems`: the ominous item table rolled with the
 /// position-seeded random (`getRandomItems(params, seed)`, so no shared sequence moves), each
-/// stack of weight its count.
+/// stack of weight its count. A seed of zero is no seed (`withOptionalRandomSeed`): the roll
+/// then draws from the table's random sequence.
 fn dispensing_items(
     world: &mut dyn BlockWorld,
     config: &TrialConfig,
@@ -945,18 +946,14 @@ fn dispensing_items(
         .loot_sequences
         .world_seed()
         .wrapping_add(low_resolution_pos(pos));
-    let mut random = crate::util::java_random::JavaRandom::new(seed);
-    let ctx = crate::loot::eval::LootContext {
-        world: world.as_dyn(),
-        pos,
-        state: 0,
-        block_entity: None,
-        tool: None,
-        entity_present: false,
-        luck: 0.0,
-        maps: world.exploration_maps(),
+    let drops = if seed == 0 {
+        roll_from_sequence(world, table, &config.items_to_drop_when_ominous, pos)
+    } else {
+        let mut random = crate::util::java_random::JavaRandom::new(seed);
+        let ctx = chamber_context(world.as_dyn(), pos, world.exploration_maps());
+        crate::loot::eval::generate(table, &ctx, &mut random)
     };
-    crate::loot::eval::generate(table, &ctx, &mut random)
+    drops
         .into_iter()
         .filter(|stack| !stack.is_empty())
         .map(|stack| (stack.count(), stack.copy_with_count(1)))
@@ -1427,6 +1424,44 @@ fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
     );
 }
 
+/// The context of a trial spawner's roll with no parameters.
+fn chamber_context<'a>(
+    world: &'a dyn BlockWorld,
+    pos: BlockPos,
+    maps: Option<&'a dyn crate::exploration::ExplorationMaps>,
+) -> crate::loot::eval::LootContext<'a> {
+    crate::loot::eval::LootContext {
+        world,
+        pos,
+        state: 0,
+        block_entity: None,
+        tool: None,
+        entity_present: false,
+        luck: 0.0,
+        maps,
+    }
+}
+
+/// Rolls `table` (id `id`) with its random sequence and no parameters.
+fn roll_from_sequence(
+    world: &mut dyn BlockWorld,
+    table: &crate::loot::table::LootTable,
+    id: &str,
+    pos: BlockPos,
+) -> Vec<ItemStack> {
+    let sequence = table.random_sequence.as_deref().unwrap_or(id);
+    let mut sequences = std::mem::replace(
+        &mut world.context().loot_sequences,
+        crate::loot::random::RandomSequences::new(0),
+    );
+    let mut random = sequences.get(sequence).clone();
+    let ctx = chamber_context(world.as_dyn(), pos, None);
+    let items = crate::loot::eval::generate(table, &ctx, &mut random);
+    *sequences.get(sequence) = random;
+    world.context().loot_sequences = sequences;
+    items
+}
+
 /// The decoded reward table `id`.
 pub fn reward_table(id: &str) -> Option<&'static crate::loot::table::LootTable> {
     crate::loot::entity::entity_tables().reward(id)
@@ -1439,30 +1474,7 @@ fn eject_reward(world: &mut dyn BlockWorld, pos: BlockPos, id: &str) {
     let Some(table) = reward_table(id) else {
         return;
     };
-    let sequence = table
-        .random_sequence
-        .clone()
-        .unwrap_or_else(|| id.to_owned());
-    let mut sequences = std::mem::replace(
-        &mut world.context().loot_sequences,
-        crate::loot::random::RandomSequences::new(0),
-    );
-    let mut random = sequences.get(&sequence).clone();
-    let items = {
-        let ctx = crate::loot::eval::LootContext {
-            world: world.as_dyn(),
-            pos,
-            state: 0,
-            block_entity: None,
-            tool: None,
-            entity_present: false,
-            luck: 0.0,
-            maps: None,
-        };
-        crate::loot::eval::generate(table, &ctx, &mut random)
-    };
-    *sequences.get(&sequence) = random;
-    world.context().loot_sequences = sequences;
+    let items = roll_from_sequence(world, table, id, pos);
     if items.is_empty() {
         return;
     }

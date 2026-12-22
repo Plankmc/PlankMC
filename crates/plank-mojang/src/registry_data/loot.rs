@@ -2,8 +2,7 @@
 //! registry pass and verified here.
 //!
 //! The loader takes the folders and single files named in [`FOLDERS`] and
-//! [`SINGLES`] and no others: the tables the game has its own code for (shearing,
-//! carving, harvesting, tilling and charged creeper drops) stay unread.
+//! [`SINGLES`] and no others.
 //!
 //! Each table is checked and pushed into its packed block as soon as it is read, so
 //! the texts are never held together. What needs the whole jar (item and item tag
@@ -18,7 +17,7 @@ use plank_data::packed::Packer;
 use serde_json::Value;
 
 /// The folders of `loot_table/` that are read whole, with the table type each holds.
-const FOLDERS: [(&str, &str); 11] = [
+const FOLDERS: [(&str, &str); 16] = [
     ("blocks/", "minecraft:block"),
     ("entities/", "minecraft:entity"),
     ("chests/", "minecraft:chest"),
@@ -30,6 +29,11 @@ const FOLDERS: [(&str, &str); 11] = [
     ("spawners/", "minecraft:chest"),
     ("gameplay/fishing/", "minecraft:fishing"),
     ("gameplay/hero_of_the_village/", "minecraft:gift"),
+    ("carve/", "minecraft:block_interact"),
+    ("charged_creeper/", "minecraft:entity"),
+    ("harvest/", "minecraft:block_interact"),
+    ("shearing/", "minecraft:shearing"),
+    ("till/", "minecraft:block_interact"),
 ];
 
 /// The tables read one by one, with their types.
@@ -46,7 +50,16 @@ const SINGLES: [(&str, &str); 9] = [
 ];
 
 /// The folders whose tables must draw from the sequence of their own id.
-const SEQUENCE_FOLDERS: [&str; 3] = ["blocks/", "entities/", "archaeology/"];
+const SEQUENCE_FOLDERS: [&str; 8] = [
+    "blocks/",
+    "entities/",
+    "archaeology/",
+    "carve/",
+    "charged_creeper/",
+    "harvest/",
+    "shearing/",
+    "till/",
+];
 
 /// The loot of one release, packed.
 #[derive(Debug)]
@@ -639,9 +652,10 @@ mod tests {
             "harvest/a",
             "shearing/a",
             "till/a",
-            "brush/other",
-            "gameplay/other",
         ] {
+            assert!(read(path), "{path}");
+        }
+        for path in ["brush/other", "gameplay/other", "other/a"] {
             assert!(!read(path), "{path}");
         }
         assert!(table_path("data/minecraft/datapacks/x/loot_table/chests/a.json").is_none());

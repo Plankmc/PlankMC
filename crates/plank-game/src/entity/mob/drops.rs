@@ -68,6 +68,9 @@ struct Dying {
     chances: DropChances,
     table: Option<(String, i64)>,
     recent_player: bool,
+    /// The player of the kill window, as `(uuid, entity id)`: a zero UUID stands for a
+    /// player known by the id.
+    hurt_by: Option<(u128, i32)>,
     origin: Vec3,
 }
 
@@ -111,6 +114,11 @@ impl Dying {
                 .mob
                 .last_hurt_by_player
                 .is_some_and(|(_, _, time)| time > 0),
+            hurt_by: mob
+                .mob
+                .last_hurt_by_player
+                .filter(|&(_, _, time)| time > 0)
+                .map(|(uuid, player, _)| (uuid, player)),
             origin: entity.base.pos,
         })
     }
@@ -152,6 +160,70 @@ fn source_facts(
         }
     }
     Some(facts)
+}
+
+/// The entity facts of a damage source: the causing and the direct entity, the second a
+/// copy of the first when they are one.
+fn source_entities(
+    world: &dyn BlockWorld,
+    source: &DamageSource,
+    weapon: Option<&ItemStack>,
+) -> (Option<EntityFacts>, Option<EntityFacts>) {
+    let attacker = source.causing.and_then(|e| source_facts(world, e, weapon));
+    let direct = match (source.direct, source.causing) {
+        (Some(d), Some(c)) if d == c => attacker.clone(),
+        (Some(d), _) => source_facts(world, d, None),
+        _ => None,
+    };
+    (attacker, direct)
+}
+
+/// `getLastHurtByPlayer`: the facts and the luck of the kill window's player, when the
+/// player is in the level.
+fn last_damage_player(world: &dyn BlockWorld, dying: &Dying) -> Option<(EntityFacts, f32)> {
+    let (uuid, id) = dying.hurt_by?;
+    let (entity, luck) = world
+        .players()
+        .iter()
+        .find(|p| {
+            if uuid == 0 {
+                p.entity_id == id
+            } else {
+                p.uuid == uuid
+            }
+        })
+        .map(|p| (p.entity_id, p.luck))?;
+    let facts = source_facts(world, EntityRef::Player(entity), None)?;
+    Some((facts, luck))
+}
+
+/// A further table rolled for the dying mob `victim` (`dropFromLootTable(level, source,
+/// false, table)`): the death roll's parameters and the victim's table seed, without a
+/// last damage player or its luck.
+pub(super) fn roll_for_victim(
+    world: &mut dyn BlockWorld,
+    table_id: &str,
+    victim: i32,
+    source: &DamageSource,
+) -> Vec<ItemStack> {
+    let Some(dying) = Dying::read(world.as_dyn(), victim) else {
+        return Vec::new();
+    };
+    let Some(this) = facts_from_world(world.as_dyn(), EntityRef::Stored(victim)) else {
+        return Vec::new();
+    };
+    let (attacker, direct) = source_entities(world.as_dyn(), source, None);
+    let params = EntityRoll {
+        this: &this,
+        attacker: attacker.as_ref(),
+        direct_attacker: direct.as_ref(),
+        source: Some(source),
+        killed_by_player: false,
+        attacking_player: None,
+    };
+    let seed = dying.table.as_ref().map_or(0, |(_, seed)| *seed);
+    let origin = block_containing(dying.origin);
+    roll(world, table_id, seed, &params, origin, 0.0)
 }
 
 /// The drops of the dying stored mob `id` killed by `source`: the loot table's, then the
@@ -197,15 +269,12 @@ pub fn capture(
     let Some(this) = facts_from_world(world.as_dyn(), EntityRef::Stored(id)) else {
         return out;
     };
-    let attacker = source
-        .causing
-        .and_then(|e| source_facts(world.as_dyn(), e, killer_weapon));
-    let direct = match (source.direct, source.causing) {
-        (Some(d), Some(c)) if d == c => attacker.clone(),
-        (Some(d), _) => source_facts(world.as_dyn(), d, None),
-        _ => None,
-    };
+    let (attacker, direct) = source_entities(world.as_dyn(), source, killer_weapon);
+    // `lastHurtByPlayerMemoryTime > 0` decides the player's kill. The player object, when
+    // the level has it, is `LAST_DAMAGE_PLAYER` and gives the roll its luck.
     let killed_by_player = dying.recent_player;
+    let last_player = last_damage_player(world.as_dyn(), &dying);
+    let luck = last_player.as_ref().map_or(0.0, |(_, luck)| *luck);
 
     // The loot table (its own random sequence, or the death seed).
     let (table_id, seed) = match &dying.table {
@@ -218,10 +287,10 @@ pub fn capture(
         direct_attacker: direct.as_ref(),
         source: Some(source),
         killed_by_player,
-        attacking_player: None,
+        attacking_player: last_player.as_ref().map(|(facts, _)| facts),
     };
     let origin = block_containing(dying.origin);
-    out.items = roll(world, &table_id, seed, &params, origin, 0.0);
+    out.items = roll(world, &table_id, seed, &params, origin, luck);
 
     // `Mob.dropCustomDeathLoot`: the equipment, from the entity random.
     let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
@@ -1004,5 +1073,35 @@ mod tests {
         assert!(tables.len() >= 112, "{}", tables.len());
         assert!(crate::loot::entity::entity_table("minecraft:gameplay/chicken_lay").is_some());
         assert!(crate::loot::entity::entity_table("minecraft:brush/armadillo").is_some());
+    }
+
+    /// `LivingEntity.dropFromLootTable`: the roll has the luck of the last damage player.
+    /// With luck 5 the fishing table (junk weight 10, quality -2) gives only fish to a
+    /// mob that is not a hook in open water.
+    #[test]
+    fn death_loot_rolls_with_the_luck_of_the_last_damage_player() {
+        let mut world = world(3);
+        let mut lucky = PlayerFacts::standing(2, Vec3::new(60.0, 64.0, 60.0));
+        lucky.luck = 5.0;
+        world.add_player(lucky);
+        let fishes = plank_data::tags::registry_tag("minecraft:item", "minecraft:fishes")
+            .expect("the fishes tag");
+        for index in 1..=60_i64 {
+            // Spread seeds: neighbouring ones give nearly the same first draw.
+            let seed = index * 1_000_003_000_007;
+            let id = world.add_mob("minecraft:zombie", AT);
+            let state = &mut mob(&mut world, id).mob;
+            state.death_loot_table = Some(("minecraft:gameplay/fishing".to_owned(), seed));
+            state.last_hurt_by_player = Some((0, 2, 100));
+            let drops = capture(&mut world, id, &DamageSource::of("minecraft:fall"), None);
+            assert!(!drops.items.is_empty(), "seed {seed}");
+            for stack in &drops.items {
+                assert!(
+                    fishes.contains(u32::from(stack.item().raw())),
+                    "seed {seed}: {}",
+                    stack.item().name()
+                );
+            }
+        }
     }
 }

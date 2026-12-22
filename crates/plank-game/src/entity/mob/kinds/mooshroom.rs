@@ -365,7 +365,11 @@ pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
     let Some(cow_type) = crate::entity::types::type_id("minecraft:cow") else {
         return;
     };
-    let variant = mooshroom(&cx.mob().species).map(|data| data.variant);
+    // Paper rolls the table before the conversion (`generateDefaultDrops`); the drops
+    // appear at `getY(1.0)`, the mooshroom's height.
+    let drops =
+        crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/mooshroom", cx.id);
+    let height = f64::from(cx.base().height);
     let pos = cx.base().pos;
     let cow = convert::convert_to_with(
         cx,
@@ -373,19 +377,8 @@ pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
         TransformReason::Unknown,
         ConversionParams::single(false, false),
         |cx, _cow| {
-            let Some(variant) = variant else {
-                return;
-            };
-            let mushroom = ItemId::from_name(&format!("minecraft:{}_mushroom", variant.name()));
-            let Some(mushroom) = mushroom else {
-                return;
-            };
-            for _ in 0..5 {
-                let _ = super::sheep::spawn_with_offset(
-                    cx,
-                    plank_items::ItemStack::of(mushroom, 1),
-                    1.0,
-                );
+            for stack in &drops {
+                let _ = super::sheep::spawn_with_offset(cx, stack.clone(), height);
             }
         },
     );

@@ -751,3 +751,23 @@ fn m11d_dm_mooshroom_trace_prefix_matches_the_oracle() {
         "first divergence at tick {matched}, expected at least {MATCHED}\n  plank:  {plank}\n  oracle: {oracle}"
     );
 }
+
+/// `MushroomCow.shear` drops each mushroom at `getY(1.0)`, the mooshroom's height.
+#[test]
+fn shorn_mushrooms_appear_at_the_height_of_the_mooshroom() {
+    let mut h = harness();
+    let (feet, height) = h.mob(|cx| (cx.base().pos.y, f64::from(cx.base().height)));
+    give(&mut h, "minecraft:shears");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    let heights: Vec<f64> = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            crate::entity::EntityKind::Item(_) => Some(e.base.pos.y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heights, vec![feet + height; 5]);
+}

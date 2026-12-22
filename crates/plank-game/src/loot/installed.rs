@@ -196,6 +196,7 @@ pub(super) fn build_block_tables(packed: &PackedTables) -> BlockTables {
             Err(error) => out.errors.push(error),
         }
     }
+    out.predicates = predicates;
     out
 }
 
@@ -215,6 +216,7 @@ pub(super) fn build_entity_tables(packed: &PackedTables) -> EntityTables {
             Err(error) => out.errors.push(error),
         }
     }
+    out.predicates = predicates;
     out
 }
 

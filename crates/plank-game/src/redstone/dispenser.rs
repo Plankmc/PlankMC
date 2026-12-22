@@ -153,9 +153,6 @@ const WAX_ON: i32 = 3003;
 const DISPENSE_SCALE: f64 = 0.7;
 /// The honey level at which a beehive can be harvested.
 const FULL_HONEY: i32 = 5;
-/// The honeycomb a harvested beehive drops (`harvest/beehive`: a constant count).
-const HARVEST_HONEYCOMB: i32 = 3;
-
 /// `neighborChanged` (dispensers and droppers); see the module documentation.
 pub fn neighbor_changed(
     world: &mut dyn BlockWorld,
@@ -2470,12 +2467,19 @@ fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
         return false;
     }
     play_block_sound(world, pos, "minecraft:block.beehive.shear");
-    let mut honeycomb = item("honeycomb");
-    honeycomb.set_count(HARVEST_HONEYCOMB);
+    let honeycomb = crate::loot::interact::roll_block_interact(
+        world,
+        crate::blocks::beehive::HARVEST_TABLE,
+        pos,
+        hive,
+        None,
+    );
     let block_drops = world.context_ref().rules.block_drops;
-    let random = &mut world.context().random;
-    if let Some(event) = crate::loot::drops::pop_resource(random, pos, honeycomb, block_drops) {
-        world.context().events.push(event);
+    for drop in honeycomb {
+        let random = &mut world.context().random;
+        if let Some(event) = crate::loot::drops::pop_resource(random, pos, drop, block_drops) {
+            world.context().events.push(event);
+        }
     }
     reset_honey_level(world, pos, hive);
     world.post_game_event(

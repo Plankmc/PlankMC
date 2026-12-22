@@ -20,11 +20,15 @@ pub mod entity;
 pub mod eval;
 pub mod fishing;
 pub mod installed;
+pub mod interact;
 pub mod random;
 pub mod table;
 pub mod trial_chamber;
+pub mod validate;
 
 use std::collections::HashMap;
+
+use serde_json::{Map, Value};
 
 pub use drops::{Breaker, DropRandom, drop_resources, pop_resource, resolve_drop_resources};
 pub use installed::validate_installed;
@@ -34,6 +38,8 @@ pub use table::LootTable;
 #[derive(Debug, Default)]
 pub struct BlockTables {
     by_block: HashMap<u32, LootTable>,
+    /// The built-in predicates these tables name, which an inline table may name too.
+    predicates: Map<String, Value>,
     errors: Vec<String>,
 }
 
@@ -62,6 +68,19 @@ impl BlockTables {
     pub fn blocks(&self) -> Vec<u32> {
         self.by_block.keys().copied().collect()
     }
+}
+
+/// The built-in `minecraft:predicate` entry `id`, from those the loot tables and the
+/// context providers name (every predicate the built-in pack has is one of them).
+fn builtin_predicate(id: &str) -> Option<Value> {
+    block_tables()
+        .predicates
+        .get(id)
+        .or_else(|| entity::entity_tables().predicates.get(id))
+        .cloned()
+        .or_else(|| {
+            plank_data::providers::predicate(id).and_then(|text| serde_json::from_str(text).ok())
+        })
 }
 
 /// The loot table `id` (`minecraft:loot_table` registry): an entity, gift, fishing or

@@ -15,9 +15,8 @@
 //! `harvest/cave_vine` popped at the block (`Block.popResource`), the pick sound
 //! (`block.cave_vines.pick_berries`, volume 1, pitch 0.8..1.2), then `berries` cleared with
 //! [`UpdateFlags::CLIENTS`]; the click is a success. Without berries the click is not taken.
-//! Both draws use the use context's level random, positions first.
+//! Both draws use the level random, positions first. A fox picks the same way.
 
-use plank_items::{ItemId, ItemStack};
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{get_bool, get_int, is_air, name, with_bool, with_int};
@@ -48,7 +47,8 @@ const BERRIES_CHANCE: f32 = 0.11;
 const PICK_PITCH: (f32, f32) = (0.8, 1.2);
 
 const WATER: &str = "minecraft:water";
-const GLOW_BERRIES: &str = "minecraft:glow_berries";
+/// The table of the berry a harvested vine drops.
+const HARVEST_TABLE: &str = "minecraft:harvest/cave_vine";
 const PICK_SOUND: &str = "minecraft:block.cave_vines.pick_berries";
 
 /// The growth direction of `kind`.
@@ -117,29 +117,38 @@ pub fn use_without_item(
     if !get_bool(state, "berries") {
         return None;
     }
-    let pos = hit.pos;
-    let berries =
-        ItemId::from_name(GLOW_BERRIES).map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1));
-    // `block_drops` off spawns nothing; the position is drawn either way.
+    let picker = crate::entity::EntityRef::Player(context.placer.entity_id);
+    harvest_glow_berry(world, context.random, hit.pos, state, picker);
+    Some(UseOutcome::of(InteractionResult::Success(
+        SwingSource::Client,
+    )))
+}
+
+/// The harvest of `CaveVines.use` by `picker` (a player or a fox) of vines with berries:
+/// the `harvest/cave_vine` table popped at the block and the pick sound, both drawing from
+/// the level random `random`, then the berries cleared.
+pub fn harvest_glow_berry(
+    world: &mut dyn BlockWorld,
+    random: &mut dyn RandomSource,
+    pos: BlockPos,
+    state: u16,
+    picker: crate::entity::EntityRef,
+) {
+    let drops = crate::loot::interact::roll_block_interact(world, HARVEST_TABLE, pos, state, None);
+    // `block_drops` off spawns nothing; the positions are drawn either way.
     let block_drops = world.context_ref().rules.block_drops;
-    if let Some(event) = pop_resource(context.random, pos, berries, block_drops) {
-        world.context().events.push(event);
+    for drop in drops {
+        if let Some(event) = pop_resource(random, pos, drop, block_drops) {
+            world.context().events.push(event);
+        }
     }
-    let pitch = context
-        .random
-        .next_float_between(PICK_PITCH.0, PICK_PITCH.1);
+    let pitch = random.next_float_between(PICK_PITCH.0, PICK_PITCH.1);
     super::eggs::play_sound(world, pos, PICK_SOUND, 1.0, pitch);
     let picked = with_bool(state, "berries", false);
     world.set_block_default(pos, picked, UpdateFlags::CLIENTS);
     // `gameEvent(BLOCK_CHANGE, pos, Context.of(sourceEntity, newState))`.
-    let context = GameEventContext::of_entity_and_state(
-        crate::entity::EntityRef::Player(context.placer.entity_id),
-        picked,
-    );
+    let context = GameEventContext::of_entity_and_state(picker, picked);
     post_game_event(world, GameEvent::BLOCK_CHANGE, block_center(pos), &context);
-    Some(UseOutcome::of(InteractionResult::Success(
-        SwingSource::Client,
-    )))
 }
 
 // --- Bone meal (M9b design D34; package BM) ----------------------------------------------
@@ -263,6 +272,7 @@ fn grow_head(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, kind: Growin
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::{block, default_state};
+    use plank_items::{ItemId, ItemStack};
     use plank_types::{GameMode, Vec3};
 
     use super::*;
@@ -437,7 +447,6 @@ mod tests {
             signs: &mut signs,
             random,
             containers: &mut hook,
-            sequences: None,
             hotbar: None,
         };
         let hit = Hit {
@@ -500,7 +509,10 @@ mod tests {
             panic!("no item: {events:?}");
         };
         assert_eq!(*at, [x, y, z]);
-        assert_eq!(stack.item(), ItemId::from_name(GLOW_BERRIES).unwrap());
+        assert_eq!(
+            stack.item(),
+            ItemId::from_name("minecraft:glow_berries").unwrap()
+        );
         assert_eq!(stack.count(), 1);
         let Some(WorldEvent::Sound {
             sound,
