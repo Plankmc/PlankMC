@@ -706,3 +706,28 @@ fn a_fox_picking_berries_posts_block_change() {
         )
     );
 }
+
+/// The berry that goes into the mouth is announced; it is not equippable, so as `unequip`.
+#[test]
+fn a_fox_taking_a_berry_in_its_mouth_posts_unequip() {
+    use crate::world::game_event::GameEvent;
+
+    let mut h = harness();
+    h.mob(|cx| cx.base_mut().tick_count = 1);
+    let pos = plank_types::BlockPos::new(1, 64, 0);
+    let bush = plank_data::blocks::block("minecraft:sweet_berry_bush")
+        .and_then(|block| block.state_with(&[("age", "3")]))
+        .unwrap();
+    h.world.listen(plank_types::BlockPos::new(3, 64, 3), 16);
+    h.world.put(pos, bush);
+    let mut goal = EatBerriesGoal::new(1.2, 12, 1);
+    goal.block_pos = pos;
+    h.run(|cx| goal.on_reached_target(cx));
+    let posts = h.world.take_game_events();
+    let changes: Vec<_> = posts
+        .iter()
+        .filter(|post| post.event == GameEvent::UNEQUIP)
+        .map(|post| post.context.source)
+        .collect();
+    assert_eq!(changes, [Some(EntityRef::Stored(h.id))]);
+}

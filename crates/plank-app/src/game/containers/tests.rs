@@ -1887,6 +1887,50 @@ fn the_inventory_key_opens_a_tamed_horses_mount_screen() {
     assert_eq!(game.open_id(ALEX), None);
 }
 
+/// A saddle put into a mount's screen is an equip of the mount, taken out an unequip.
+#[test]
+fn a_mount_screen_change_posts_equip_and_unequip() {
+    use plank_game::entity::EntityRef;
+    use plank_game::world::game_event::GameEvent;
+
+    fn equipment_posts(game: &mut Game) -> Vec<(GameEvent, Option<EntityRef>)> {
+        game.state
+            .take_captured_game_events()
+            .into_iter()
+            .filter(|post| [GameEvent::EQUIP, GameEvent::UNEQUIP].contains(&post.event))
+            .map(|post| (post.event, post.context.source))
+            .collect()
+    }
+
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let horse = add_mob(&mut game, "minecraft:horse", feet);
+    mount(&mut game, ALEX, horse);
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap();
+    entity.base.tick_count = 1;
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind
+        && let plank_game::entity::mob::species::Species::Horse(data) = &mut mob.species
+    {
+        data.tame.tame = true;
+    }
+    game.state.capture_game_events(feet);
+    open_inventory(&mut game, ALEX);
+    assert!(game.open_id(ALEX).is_some());
+    game.set_item(ALEX, 9, stack("minecraft:saddle", 1));
+    equipment_posts(&mut game);
+    let source = Some(EntityRef::Stored(horse));
+    game.shift_click(ALEX, 2);
+    assert_eq!(equipment_posts(&mut game), [(GameEvent::EQUIP, source)]);
+    game.shift_click(ALEX, 0);
+    assert_eq!(equipment_posts(&mut game), [(GameEvent::UNEQUIP, source)]);
+}
+
 #[test]
 fn the_inventory_key_opens_a_camels_mount_screen() {
     let mut game = Game::new();

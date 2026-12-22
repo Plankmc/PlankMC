@@ -109,7 +109,7 @@ use plank_game::menu::horse::{SLOT_BODY_ARMOR, SLOT_SADDLE};
 use plank_game::menu::lectern::{self as lectern_menu, Button as LecternButton};
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
-use plank_game::world::game_event::{GameEvent, GameEventContext, SourceFlags};
+use plank_game::world::game_event::{GameEvent, GameEventContext, SourceFlags, post_equip_event};
 use plank_game::world::{BlockWorld, ContainerViewer};
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemSlot, ItemStack};
@@ -1636,7 +1636,8 @@ fn mount_equipment(player: &Player, view: MountView) -> Option<(ItemStack, ItemS
     ))
 }
 
-/// Sets the mount's saddle and body armour equipment.
+/// Sets the mount's saddle and body armour equipment; a changed slot is announced
+/// (`setItemSlot`).
 fn write_mount_equipment(
     state: &mut ServerState,
     view: MountView,
@@ -1651,8 +1652,19 @@ fn write_mount_equipment(
     else {
         return;
     };
-    mob.mob.equipment.set(EquipmentSlot::Saddle, saddle);
-    mob.mob.equipment.set(EquipmentSlot::Body, body);
+    let old_saddle = mob.mob.equipment.set(EquipmentSlot::Saddle, saddle.clone());
+    let old_body = mob.mob.equipment.set(EquipmentSlot::Body, body.clone());
+    let changed = [
+        (EquipmentSlot::Saddle, old_saddle, saddle),
+        (EquipmentSlot::Body, old_body, body),
+    ];
+    for (slot, old, new) in &changed {
+        // Every menu action writes both slots: build a world view only for a change.
+        if !old.is_same_item_same_components(new) {
+            let wearer = EntityRef::Stored(view.mount);
+            post_equip_event(&mut state.level_blocks(), wearer, *slot, old, new);
+        }
+    }
 }
 
 /// The furnace menu type of `kind`; `None` for the other menus.

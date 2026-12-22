@@ -614,11 +614,8 @@ fn bonemeal_start(
 ) {
     set_crop_target(state, memories);
     if let Some(bone_meal) = item("minecraft:bone_meal") {
-        cx.mob
-            .mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Mainhand, ItemStack::of(bone_meal, 1));
+        let one = ItemStack::of(bone_meal, 1);
+        crate::entity::mob::pickup::replace_item_slot(cx.mob, EquipmentSlot::Mainhand, one);
     }
     state.next_work_cycle_time = time;
     state.time_worked_so_far = 0;
@@ -669,11 +666,11 @@ fn bonemeal_tick(
 }
 
 fn bonemeal_stop(state: &mut UseBonemealState, cx: &mut AiCx<'_, '_>) {
-    cx.mob
-        .mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+    crate::entity::mob::pickup::replace_item_slot(
+        cx.mob,
+        EquipmentSlot::Mainhand,
+        ItemStack::EMPTY,
+    );
     state.last_bonemealing_session = i64::from(cx.mob.base().tick_count);
 }
 

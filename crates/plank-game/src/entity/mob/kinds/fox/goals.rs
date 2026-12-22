@@ -1561,11 +1561,8 @@ impl EatBerriesGoal {
             .clone();
         let berries = ItemId::from_name("minecraft:sweet_berries").unwrap_or(ItemId::AIR);
         if mouth.is_empty() {
-            cx.mob
-                .mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Mainhand, ItemStack::of(berries, 1));
+            let one = ItemStack::of(berries, 1);
+            crate::entity::mob::pickup::replace_item_slot(cx.mob, EquipmentSlot::Mainhand, one);
             count -= 1;
         }
         if count > 0 {
