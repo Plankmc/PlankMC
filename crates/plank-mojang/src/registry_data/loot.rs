@@ -220,12 +220,18 @@ impl Collector {
             .iter()
             .map(|(id, text)| (id.as_str(), text.as_str()))
             .collect();
+        // The two table packers are finished, one after the other, before any further
+        // one is created: each holds a compressor.
+        let blocks = self.block_tables.packer.finish();
+        let others = self.other_tables.packer.finish();
+        let blocks = blocks.map_err(|error| anyhow!("{error}"))?;
+        let others = others.map_err(|error| anyhow!("{error}"))?;
         self.trial_spawners.sort();
         let trial_spawners = plank_data::packed::pack_entries(self.trial_spawners)
             .map_err(|error| anyhow!("{error}"))?;
         Ok(LoadedLoot {
-            block_tables: finish_group(self.block_tables, items, item_tags, &texts)?,
-            other_tables: finish_group(self.other_tables, items, item_tags, &texts)?,
+            block_tables: finish_group(blocks, self.block_tables.names, items, item_tags, &texts)?,
+            other_tables: finish_group(others, self.other_tables.names, items, item_tags, &texts)?,
             trial_spawners,
         })
     }
@@ -234,12 +240,12 @@ impl Collector {
 /// Resolves the predicates a group names, the ones they name in turn included, then
 /// checks the group's items and item tags.
 fn finish_group(
-    group: Group,
+    tables: Vec<u8>,
+    mut names: Names,
     items: &HashSet<String>,
     item_tags: &HashSet<String>,
     texts: &HashMap<&str, &str>,
 ) -> Result<PackedTables> {
-    let Group { packer, mut names } = group;
     let mut resolved: BTreeMap<String, &str> = BTreeMap::new();
     let mut pending: Vec<(String, String)> = names.predicates.clone().into_iter().collect();
     while let Some((reference, table)) = pending.pop() {
@@ -278,7 +284,7 @@ fn finish_group(
             .map_err(|error| anyhow!("{error}"))?;
     }
     Ok(PackedTables {
-        tables: packer.finish().map_err(|error| anyhow!("{error}"))?,
+        tables,
         predicates: predicates.finish().map_err(|error| anyhow!("{error}"))?,
     })
 }
@@ -564,6 +570,22 @@ mod tests {
             &table,
             &[("minecraft:named", bad_item)],
             "unknown item minecraft:other_item",
+        );
+    }
+
+    #[test]
+    fn an_item_or_tag_entry_without_a_name_string_is_rejected() {
+        rejected(
+            "blocks/test_block",
+            &block(&json!({"type": "minecraft:item", "name": 3})),
+            &[],
+            "expected an item id",
+        );
+        rejected(
+            "blocks/test_block",
+            &block(&json!({"type": "minecraft:tag"})),
+            &[],
+            "tag entry name",
         );
     }
 
