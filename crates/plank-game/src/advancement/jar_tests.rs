@@ -150,6 +150,39 @@ fn start_validation_decodes_without_building_a_manager() {
     }
 }
 
+/// The start-up validation waits for a first build that is running for another server
+/// of the same process. In the middle of that build the block is already taken and no
+/// manager stands yet; a validation that looked then would find neither. Here the build
+/// is held at exactly that point, and the validation must come out with the manager the
+/// build published, without asking for the advancements again. (Own process under
+/// nextest.)
+#[test]
+fn start_validation_waits_for_a_running_first_decode() {
+    plank_mojang::testing::install_advancements().expect("official server jar");
+    let version = GameVersion::V26_3;
+    let building = installed::build_lock(version).lock().unwrap();
+    let block = plank_data::advancements::take_advancements(version).expect("installed");
+    std::thread::scope(|scope| {
+        let (entering, entered) = std::sync::mpsc::channel();
+        let validation = scope.spawn(move || {
+            entering.send(()).unwrap();
+            AdvancementManager::validate_installed(version)
+        });
+        entered.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let built =
+            plank_data::game_data::with_version(version, || AdvancementManager::from_block(&block))
+                .unwrap();
+        assert!(installed::manager_slot(version).set(built).is_ok());
+        drop(building);
+        validation.join().unwrap().unwrap();
+    });
+    assert!(
+        !plank_data::advancements::advancements_installed(version),
+        "the validation looked for the advancements while they were being decoded"
+    );
+}
+
 /// An advancement that does not decode fails the validation, naming it.
 #[test]
 fn start_validation_names_the_advancement_that_does_not_decode() {

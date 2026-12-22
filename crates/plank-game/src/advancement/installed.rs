@@ -29,8 +29,9 @@ pub(super) fn manager_slot(
 /// The lock that serializes the first build of `version`: threads that arrive while
 /// the first one is building wait here, so none of them can find the hand-over slot
 /// already emptied by a build it cannot see yet. Taken only on the way into the
-/// build; once the manager stands, the lock-free read serves every lookup.
-fn build_lock(version: plank_data::GameVersion) -> &'static Mutex<()> {
+/// build and by the start-up validation; once the manager stands, the lock-free
+/// read serves every lookup.
+pub(super) fn build_lock(version: plank_data::GameVersion) -> &'static Mutex<()> {
     static LOCKS: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
     match version {
         plank_data::GameVersion::V26_3 => &LOCKS[0],
@@ -112,6 +113,12 @@ impl AdvancementManager {
     /// this block. Returns the naming error of the first entry that does not unpack
     /// or decode, whose parent is unknown, or that sits on a parent cycle.
     pub fn validate_installed(version: plank_data::GameVersion) -> Result<(), String> {
+        // Under the build lock, so a first build running for another server of this
+        // process is waited for: between taking the block and publishing the manager
+        // neither of the two could be found here.
+        let _guard = build_lock(version)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if manager_slot(version).get().is_some() {
             return Ok(());
         }
