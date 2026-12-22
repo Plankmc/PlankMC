@@ -132,7 +132,7 @@ fn a_player_pushes_no_sleeping_mob() {
     lie_down(&mut world, cow);
     let feet = Vec3::new(0.0, 64.0, 0.5);
     let player_box = [-0.3, 64.0, 0.2, 0.3, 65.8, 0.8];
-    pushed_by_player(&mut world, feet, &player_box, None);
+    pushed_by_player(&mut world, feet, &player_box, None, None);
     assert_eq!(motion(&world, cow), Vec3::new(0.0, 0.0, 0.0));
 }
 

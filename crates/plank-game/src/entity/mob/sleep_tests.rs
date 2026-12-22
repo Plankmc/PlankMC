@@ -316,7 +316,7 @@ fn a_mob_against_a_sleeping_player_moves_once_a_tick() {
     let motion = |world: &MemoryWorld| world.context_ref().entities.get(id).unwrap().base.motion;
     assert_eq!(motion(&world), Vec3::ZERO, "the mob's side moves nobody");
     let sleeper_box = PlayerFacts::standing(5, feet).bounding_box;
-    super::push::pushed_by_player(&mut world, feet, &sleeper_box, None);
+    super::push::pushed_by_player(&mut world, feet, &sleeper_box, None, None);
     assert_eq!(
         motion(&world),
         crate::living::tick::push_share(feet, Vec3::new(0.9, 64.0, 0.5)).unwrap()
