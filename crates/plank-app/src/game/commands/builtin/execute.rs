@@ -1169,22 +1169,15 @@ fn source_block_pos(source: &CommandSource) -> BlockPos {
     )
 }
 
-/// The command source's entity as loot facts (`THIS_ENTITY`), when it has one: a player's
-/// flags, vehicle, equipment and player facts are read live.
+/// The command source's entity as loot facts (`THIS_ENTITY`), when it has one, read live
+/// from the entity itself: `positioned` moves the loot origin, not the entity.
 fn source_facts(
     source: &CommandSource,
     state: &mut crate::game::ServerState,
 ) -> Option<EntityFacts> {
     let Some(connection) = source.entity else {
         let id = source.store_entity?;
-        let mut facts = EntityFacts::at(EntityRef::Stored(id), source.pos);
-        facts.type_id = state
-            .block_changes
-            .context
-            .entities
-            .get(id)
-            .and_then(|entity| u32::try_from(entity.base.type_id).ok());
-        return Some(facts);
+        return facts_from_world(&state.level_blocks(), EntityRef::Stored(id));
     };
     let id = state.players.get(&connection)?.entity_id();
     let all = state.player_facts();
@@ -1197,9 +1190,11 @@ fn source_facts(
         facts_from_world(&world, EntityRef::Player(id))
     };
     let player = state.players.get(&connection)?;
-    let mut facts = live.unwrap_or_else(|| EntityFacts::at(EntityRef::Player(id), source.pos));
-    facts.pos = source.pos;
+    let mut facts = live.unwrap_or_else(|| EntityFacts::at(EntityRef::Player(id), player.pos()));
     facts.type_id = player_type();
+    let body = &player.vitals().body;
+    facts.in_water = body.was_touching_water;
+    facts.tick_count = body.tick_count;
     (facts.sprinting, facts.swimming) = flags.unwrap_or_default();
     facts.on_fire = player.living().fire_ticks > 0;
     facts.fall_flying = player.is_fall_flying();

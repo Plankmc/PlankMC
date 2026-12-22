@@ -1584,10 +1584,7 @@ pub fn decode_effect_condition(value: &Value) -> Result<EffectCondition> {
         ),
         "minecraft:enchantment_active_check" => (
             EffectCondition::EnchantmentActive(
-                object
-                    .get("active")
-                    .and_then(Value::as_bool)
-                    .ok_or("enchantment_active_check without active")?,
+                bool_of(object.get("active")).ok_or("enchantment_active_check without active")?,
             ),
             &["active"],
         ),
@@ -1607,8 +1604,8 @@ pub fn decode_effect_condition(value: &Value) -> Result<EffectCondition> {
         ),
         "minecraft:weather_check" => (
             EffectCondition::WeatherCheck {
-                raining: object.get("raining").and_then(Value::as_bool),
-                thundering: object.get("thundering").and_then(Value::as_bool),
+                raining: bool_of(object.get("raining")),
+                thundering: bool_of(object.get("thundering")),
             },
             &["raining", "thundering"],
         ),
@@ -1688,7 +1685,7 @@ fn location_predicate(value: &Value) -> Result<LocationPredicate> {
     check_keys(object, &["block", "can_see_sky"], "location predicate")?;
     Ok(LocationPredicate {
         block: object.get("block").map(block_matcher).transpose()?,
-        can_see_sky: object.get("can_see_sky").and_then(Value::as_bool),
+        can_see_sky: bool_of(object.get("can_see_sky")),
     })
 }
 
@@ -1706,7 +1703,7 @@ fn flags_predicate(value: &Value) -> Result<FlagsPredicate> {
         "is_fall_flying",
     ];
     check_keys(object, &keys, "flags")?;
-    let flag = |key: &str| object.get(key).and_then(Value::as_bool);
+    let flag = |key: &str| bool_of(object.get(key));
     Ok(FlagsPredicate {
         on_ground: flag("is_on_ground"),
         on_fire: flag("is_on_fire"),
@@ -1890,7 +1887,7 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                 }
                 if let Some(open) = object.get("in_open_water") {
                     predicate.fishing_in_open_water = Some(
-                        open.as_bool()
+                        bool_of(Some(open))
                             .ok_or_else(|| "in_open_water: expected a boolean".to_owned())?,
                     );
                 }
@@ -1954,10 +1951,7 @@ fn damage_tag_matcher(entry: &Value) -> Result<DamageTagMatcher> {
         tag: registry_tag("minecraft:damage_type", name)
             .map(IdSet::Tag)
             .ok_or_else(|| format!("no damage type tag #{name}"))?,
-        expected: entry
-            .get("expected")
-            .and_then(Value::as_bool)
-            .ok_or("tag predicate without expected")?,
+        expected: bool_of(entry.get("expected")).ok_or("tag predicate without expected")?,
     })
 }
 
@@ -1989,7 +1983,7 @@ fn damage_source_predicate_with(value: &Value, lenient: bool) -> Result<DamageSo
             .get("source_entity")
             .map(|p| entity_predicate_with(p, lenient))
             .transpose()?,
-        is_direct: object.get("is_direct").and_then(Value::as_bool),
+        is_direct: bool_of(object.get("is_direct")),
     })
 }
 

@@ -873,6 +873,65 @@ fn a_command_predicate_reads_the_players_vehicle() {
     assert!(answer.contains("passed"), "{answer}");
 }
 
+/// The answer of `execute {chain} if predicate {entity_properties this predicate}`.
+fn predicate_answer(state: &mut ServerState, chain: &str, predicate: &str) -> String {
+    let (reply, answer) = flume::bounded(1);
+    state.handle(
+        crate::game::Inbound::Rcon {
+            id: 1,
+            command: format!(
+                "execute {chain} if predicate {{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{predicate}}}"
+            ),
+            reply,
+        },
+        Instant::now(),
+    );
+    format!("{:?}", answer.try_recv())
+}
+
+/// The source entity's own facts: its position (`positioned` moves the origin only), a
+/// player's water, and a stored mob's vehicle and equipment.
+#[test]
+fn a_command_predicate_reads_the_source_entity_itself() {
+    let (mut ridden, _) = scene("minecraft:camel", &saddled(), None, 0.0, false);
+    let far = "{location:{position:{x:{min:900}}}}";
+    let answer = predicate_answer(&mut ridden.state, "positioned 1000 64 0 as @a", far);
+    assert!(!answer.contains("passed"), "{answer}");
+
+    let wet = "{flags:{is_in_water:true}}";
+    let answer = predicate_answer(&mut ridden.state, "as @a", wet);
+    assert!(!answer.contains("passed"), "{answer}");
+    let player = ridden.state.players.get_mut(&1).unwrap();
+    player.vitals_mut().body.was_touching_water = true;
+    let answer = predicate_answer(&mut ridden.state, "as @a", wet);
+    assert!(answer.contains("passed"), "{answer}");
+
+    let at = ridden.state.players[&1].pos();
+    let pig = ridden
+        .state
+        .summon_entity(
+            "minecraft:pig",
+            at,
+            Some(&Compound::new().with("NoAI", true)),
+        )
+        .unwrap();
+    let zombie = ridden
+        .state
+        .summon_entity(
+            "minecraft:zombie",
+            at,
+            Some(&Compound::new().with("NoAI", true)),
+        )
+        .unwrap();
+    assert!(mount::mount(&mut ridden.state.level_blocks(), zombie, pig));
+    let answer = predicate_answer(
+        &mut ridden.state,
+        "as @e[type=minecraft:zombie]",
+        "{vehicle:{}}",
+    );
+    assert!(answer.contains("passed"), "{answer}");
+}
+
 /// `Entity.saveWithoutId`: `data get` gives a passenger its vehicle's x and z.
 #[test]
 fn a_riders_data_position_is_the_vehicles_x_and_z() {
