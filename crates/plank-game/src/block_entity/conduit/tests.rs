@@ -269,7 +269,9 @@ fn the_destroy_target_is_kept_only_while_hunting_alive_and_close() {
     let mut world = MemoryWorld::new();
     let pos = BlockPos::new(8, 64, 8);
     let drowned = world.add_mob("minecraft:drowned", Vec3::new(15.5, 64.0, 8.5));
-    let uuid = world.context().entities.get_mut(drowned).unwrap().base.uuid;
+    let base = &mut world.context().entities.get_mut(drowned).unwrap().base;
+    base.physics.in_water = true;
+    let uuid = base.uuid;
 
     assert_eq!(
         update_destroy_target(&mut world, pos, Some(uuid), true),
@@ -283,9 +285,20 @@ fn the_destroy_target_is_kept_only_while_hunting_alive_and_close() {
         update_destroy_target(&mut world, pos, Some(uuid.wrapping_add(1)), true),
         None
     );
-    // Seven blocks on one axis is inside; eight is not.
+    // Seven blocks on one axis is inside; eight is not, though a search would find it there.
+    let farther = BlockPos::new(7, 64, 8);
     assert_eq!(
-        update_destroy_target(&mut world, BlockPos::new(7, 64, 8), Some(uuid), true),
+        update_destroy_target(&mut world, farther, None, true),
+        Some(uuid)
+    );
+    assert_eq!(
+        update_destroy_target(&mut world, farther, Some(uuid), true),
+        None
+    );
+    let base = &mut world.context().entities.get_mut(drowned).unwrap().base;
+    base.removal = Some(crate::entity::RemovalReason::Killed);
+    assert_eq!(
+        update_destroy_target(&mut world, pos, Some(uuid), true),
         None
     );
 }
