@@ -24,6 +24,7 @@ use super::super::{Inbound, ServerState};
 use super::{Channel, Recorder, join, pump, state_full, test_ports};
 
 mod adventure;
+mod eggs;
 mod food;
 mod obstruction;
 mod reach;

@@ -909,6 +909,7 @@ impl ServerState {
                 return InteractionResult::Fail;
             }
             EggOnSpawner::Configured => {
+                self.egg_used(connection, hand, pos);
                 self.consume_hand_item(connection, hand);
                 return InteractionResult::Success(SwingSource::Client);
             }
@@ -934,8 +935,29 @@ impl ServerState {
         {
             return InteractionResult::Fail;
         }
+        self.egg_used(connection, hand, pos);
         self.consume_hand_item(connection, hand);
+        self.post_entity_place(connection, spawn_pos);
         InteractionResult::Success(SwingSource::Client)
+    }
+
+    /// `ItemStack.useOn`'s bookkeeping of a spawn egg that took the click on `pos`.
+    fn egg_used(&mut self, connection: ConnectionId, hand: Hand, pos: BlockPos) {
+        let egg = self.hand_stack(connection, hand);
+        self.item_used_on_block(connection, pos, &egg);
+    }
+
+    /// `level.gameEvent(player, ENTITY_PLACE, pos)` of an item that put an entity there.
+    pub(super) fn post_entity_place(&mut self, connection: ConnectionId, pos: BlockPos) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let source = plank_game::entity::EntityRef::Player(player.entity_id());
+        self.level_blocks().post_game_event(
+            plank_game::world::game_event::GameEvent::ENTITY_PLACE,
+            plank_game::world::game_event::block_center(pos),
+            &plank_game::world::game_event::GameEventContext::of(source),
+        );
     }
 
     /// `EndCrystalItem.useOn` at `pos`: on obsidian or bedrock with an empty block above and
