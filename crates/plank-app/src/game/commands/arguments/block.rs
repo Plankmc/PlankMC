@@ -21,7 +21,7 @@ use plank_brigadier::{
     Suggestions, SuggestionsBuilder,
 };
 use plank_data::blocks::{Block, Property};
-use plank_game::blocks::ShapeUpdate;
+use plank_game::blocks::{ShapeUpdate, shelf};
 use plank_game::world::flags::UpdateFlags;
 use plank_game::world::{BlockWorld, UPDATE_SHAPE_ORDER, relative};
 use plank_nbt::{Compound, Tag};
@@ -98,6 +98,7 @@ impl BlockInput {
             }
             if entity.nbt != before {
                 affected = true;
+                shelf::data_changed(world, pos);
                 world.block_changed(pos);
             }
         }

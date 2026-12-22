@@ -31,6 +31,7 @@ use plank_brigadier::{
 use plank_game::block_entity;
 use plank_game::entity::Entity;
 use plank_game::entity::EntityKind;
+use plank_game::entity::EntityRef;
 use plank_game::entity::mob::Mob;
 use plank_game::entity::mob::inventory::{CHEST_START, MobInventory};
 use plank_game::entity::mob::kinds::abstract_chested_horse::ChestData;
@@ -46,6 +47,7 @@ use plank_game::loot::eval;
 use plank_game::loot::table::{self, Function};
 use plank_game::menu::{Menu, PlayerMenus, Storage};
 use plank_game::world::BlockWorld;
+use plank_game::world::game_event::post_equip_event;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemSlot, ItemStack};
 use plank_ports::{ConnectionId, LevelId};
@@ -367,6 +369,35 @@ fn set_player_stack(player: &mut Player, id: i32, stack: ItemStack) -> bool {
     }
 }
 
+/// [`set_player_stack`], then the equip game event of an equipment slot
+/// (`setItemSlot`).
+fn set_player_stack_telling(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    id: i32,
+    stack: ItemStack,
+) -> bool {
+    let level = state.player_level(connection);
+    let Some(player) = state.players.get_mut(&connection) else {
+        return false;
+    };
+    let Some(slot) = equipment_slot(id) else {
+        return set_player_stack(player, id, stack);
+    };
+    let worn = player.inventory().items.equipment_slot(slot);
+    let old = worn.stack().cloned().unwrap_or_default();
+    let new = stack.clone();
+    if !set_player_stack(player, id, stack) {
+        return false;
+    }
+    if let Some(level) = level {
+        state.in_level(level, false, |state| {
+            state.post_player_equip(connection, slot, &old, &new);
+        });
+    }
+    true
+}
+
 /// The slot an item goes to by its `equippable` component (`getEquipmentSlotForItem` without
 /// the species rules): the component's slot where the caller can use it, else the main hand.
 fn equippable_slot(stack: &ItemStack) -> Option<EquipmentSlot> {
@@ -665,6 +696,36 @@ fn set_static_stack(stored: &mut StaticEntity, id: i32, stack: &ItemStack) -> bo
     }
 }
 
+/// [`set_entity_stack`] on the stored entity `entity`, then the equip game event of a mob's
+/// or an armor stand's equipment slot (`setItemSlot`).
+fn set_entity_stack_telling(
+    world: &mut dyn BlockWorld,
+    entity: i32,
+    id: i32,
+    stack: ItemStack,
+) -> bool {
+    let Some(record) = world.context().entities.get_mut(entity) else {
+        return false;
+    };
+    let worn = equipment_slot(id).and_then(|slot| {
+        let held = match &record.kind {
+            EntityKind::Mob(mob) => mob.mob.equipment.get(slot).clone(),
+            EntityKind::Static(stored) if stored.kind() == Some(StaticKind::ArmorStand) => {
+                armor_stand::item_in(stored, slot)
+            }
+            _ => return None,
+        };
+        Some((slot, held, stack.clone()))
+    });
+    if !set_entity_stack(record, id, stack) {
+        return false;
+    }
+    if let Some((slot, old, new)) = worn {
+        post_equip_event(world, EntityRef::Stored(entity), slot, &old, &new);
+    }
+    true
+}
+
 /// The container size of a chest vehicle (a chest boat or raft 27, a chest minecart 27, a
 /// hopper minecart 5); `None` for a vehicle without one. The bounds of
 /// `ContainerEntity.getChestVehicleSlot`.
@@ -896,16 +957,16 @@ fn write_slots(
         })
         .ok_or(()),
         Target::Player(connection) => {
-            let Some(player) = state.players.get_mut(&connection) else {
+            if !state.players.contains_key(&connection) {
                 return Ok(0);
-            };
+            }
             let mut count = 0;
             let mut crafting = false;
             for (id, stack) in writes {
                 if (500..504).contains(id) {
                     crafting = true;
                 }
-                if set_player_stack(player, *id, stack.clone()) {
+                if set_player_stack_telling(state, connection, *id, stack.clone()) {
                     count += 1;
                 }
             }
@@ -934,12 +995,11 @@ fn write_slots(
             let Some(count) = state.in_level(level, false, |state| {
                 let mut world = state.level_blocks();
                 unpack_vehicle(&mut world, entity, None);
-                let Some(entity) = world.context().entities.get_mut(entity) else {
-                    return 0;
-                };
                 writes
                     .iter()
-                    .filter(|(id, stack)| set_entity_stack(entity, *id, stack.clone()))
+                    .filter(|(id, stack)| {
+                        set_entity_stack_telling(&mut world, entity, *id, stack.clone())
+                    })
                     .count()
             }) else {
                 return Ok(0);
@@ -959,18 +1019,12 @@ pub(super) fn set_target_slot(
     stack: ItemStack,
 ) -> bool {
     match target {
-        Target::Player(connection) => state
-            .players
-            .get_mut(&connection)
-            .is_some_and(|player| set_player_stack(player, id, stack)),
+        Target::Player(connection) => set_player_stack_telling(state, connection, id, stack),
         Target::Entity(entity, level) => state
             .in_level(level, false, |state| {
                 let mut world = state.level_blocks();
                 unpack_vehicle(&mut world, entity, None);
-                let Some(entity) = world.context().entities.get_mut(entity) else {
-                    return false;
-                };
-                set_entity_stack(entity, id, stack)
+                set_entity_stack_telling(&mut world, entity, id, stack)
             })
             .unwrap_or(false),
         Target::Block(_) => false,
@@ -1659,6 +1713,56 @@ mod tests {
         assert_eq!(server.only_key(), "argument.resource_or_id.failed_to_parse");
         server.run("item replace entity @s weapon.mainhand from block 0 -60 0 container.0");
         assert_eq!(server.only_key(), "commands.item.source.not_a_container");
+    }
+
+    /// A replaced armor slot posts its equip event, for a player and for a mob.
+    #[test]
+    fn replacing_an_armor_slot_posts_the_equip_event() {
+        use plank_game::entity::EntityRef;
+        use plank_game::world::game_event::GameEvent;
+
+        let mut server = server();
+        let feet = server.state.players[&1].pos();
+        let player = EntityRef::Player(server.state.players[&1].entity_id());
+        let zombie = server
+            .state
+            .summon_entity("minecraft:zombie", feet, None)
+            .unwrap();
+        server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(zombie)
+            .unwrap()
+            .base
+            .tick_count = 1;
+        server.state.capture_game_events(feet);
+        let posted = |server: &mut super::super::setblock::test_support::Server, command: &str| {
+            server.run(command);
+            server
+                .state
+                .take_captured_game_events()
+                .into_iter()
+                .filter(|post| post.event == GameEvent::EQUIP || post.event == GameEvent::UNEQUIP)
+                .map(|post| (post.event, post.context.source))
+                .collect::<Vec<_>>()
+        };
+        let zombie = EntityRef::Stored(zombie);
+        for (target, source) in [("@s", player), ("@e[type=minecraft:zombie]", zombie)] {
+            let put = format!("item replace entity {target} armor.head with minecraft:iron_helmet");
+            assert_eq!(
+                posted(&mut server, &put),
+                [(GameEvent::EQUIP, Some(source))],
+                "{target}"
+            );
+            let clear = format!("item replace entity {target} armor.head with minecraft:air");
+            assert_eq!(
+                posted(&mut server, &clear),
+                [(GameEvent::UNEQUIP, Some(source))],
+                "{target}"
+            );
+        }
     }
 
     #[test]

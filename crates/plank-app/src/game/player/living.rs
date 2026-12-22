@@ -296,6 +296,7 @@ pub(in crate::game) struct PlayerCtx<'a> {
     in_water: bool,
     client_loaded: bool,
     spectator: bool,
+    sneaking: bool,
     /// The bed the player sleeps in.
     sleeping: Option<BlockPos>,
     /// A hurt woke it: the teleport out of the bed zeroes the motion before a knockback.
@@ -351,6 +352,7 @@ impl<'a> PlayerCtx<'a> {
             in_water: vitals.body.was_touching_water,
             client_loaded: player.has_client_loaded(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
+            sneaking: player.shift_key_down(),
             sleeping: player.sleeping().map(|sleep| sleep.pos),
             woke: false,
             motion: vitals.body.motion,
@@ -459,6 +461,10 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn is_spectator(&self) -> bool {
         self.spectator
+    }
+
+    fn sneaking(&self) -> bool {
+        self.sneaking
     }
 
     fn is_sleeping(&self) -> bool {
@@ -1329,11 +1335,18 @@ impl ServerState {
             let Some(connection) = self.connection_of(update.player) else {
                 continue;
             };
+            let Some(player) = self.players.get(&connection) else {
+                continue;
+            };
+            let worn = player.inventory().items.equipment_slot(update.slot);
+            let old = worn.stack().cloned().unwrap_or_default();
+            let new = update.stack.clone();
             let outcome = self.with_player_living(connection, &facts, |_, _, ctx| {
                 ctx.set_equipment(update.slot, update.stack);
             });
             if let Some(((), events)) = outcome {
                 self.apply_living_events(connection, events);
+                self.post_player_equip(connection, update.slot, &old, &new);
             }
         }
     }

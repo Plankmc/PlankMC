@@ -156,6 +156,8 @@ fn react(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, foun
             }
         }
     }
+    // The base `Projectile.onHit` landing post, after the spit's reaction.
+    super::hurting::land_event(world, id, found);
 }
 
 /// `getOwner() instanceof LivingEntity`: the resolved owner when it is a living entity.

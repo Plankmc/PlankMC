@@ -131,7 +131,7 @@ use crate::menu::slot::CONTAINER_MAX_STACK;
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
-use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center, post_equip_event};
 use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction, PlayerEquipmentUpdate, PlayerFacts, relative};
 
@@ -855,10 +855,12 @@ fn execute_unit(
             if charges == 4 {
                 return Chain::StoppingFailure(stack);
             }
-            world.set_block_default(
-                target,
-                with_int(anchor, "charges", charges + 1),
-                UpdateFlags::ALL,
+            let charged = with_int(anchor, "charges", charges + 1);
+            world.set_block_default(target, charged, UpdateFlags::ALL);
+            world.post_game_event(
+                GameEvent::BLOCK_CHANGE,
+                block_center(target),
+                &GameEventContext::of_state(charged),
             );
             play_block_sound(world, target, "minecraft:block.respawn_anchor.charge");
             stack.shrink(1);
@@ -910,6 +912,11 @@ fn execute_unit(
             match pickup(world, target) {
                 Some(filled) if !filled.is_empty() => {
                     play_block_centre_sound(world, target, sound, 1.0, 1.0);
+                    world.post_game_event(
+                        GameEvent::FLUID_PICKUP,
+                        block_center(target),
+                        &GameEventContext::default(),
+                    );
                     let filled = item_of(filled.item());
                     Chain::Success(consume_with_remainder(world, source, slot, stack, filled))
                 }
@@ -2222,9 +2229,16 @@ fn equip_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &mut ItemSta
                     return false;
                 };
                 let one = stack.split(1);
-                mob.mob.equipment.set(slot, one);
+                let old = mob.mob.equipment.set(slot, one.clone());
                 mob.mob.drop_chances.set(slot, 2.0);
                 mob.mob.persistence_required = true;
+                post_equip_event(
+                    world,
+                    crate::entity::EntityRef::Stored(id),
+                    slot,
+                    &old,
+                    &one,
+                );
                 return true;
             }
             Some(Take::Player(id)) => {
@@ -4366,6 +4380,43 @@ mod tests {
         world.take_game_events();
         fire(&mut world);
         assert!(world.take_game_events().is_empty(), "26.3 posts none");
+    }
+
+    /// Charging an anchor posts `BLOCK_CHANGE` with the new state, filling a bucket posts
+    /// `FLUID_PICKUP` at the block.
+    #[test]
+    fn anchor_charge_and_bucket_fill_post_in_26_4() {
+        use plank_data::GameVersion;
+
+        let front = BlockPos::new(0, 64, -1);
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            world.put(front, sw("respawn_anchor", &[("charges", "0")]));
+            dispenser(&mut world, "north", &[(0, stack("glowstone", 1))]);
+            world.take_game_events();
+            fire(&mut world);
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1, "one post: {posts:?}");
+            assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+            assert_eq!(get_int(world.state(front), "charges"), Some(1));
+            assert_eq!(posts[0].context.affected_state, Some(world.state(front)));
+
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            world.put(front, sw("water", &[]));
+            dispenser(&mut world, "north", &[(0, stack("bucket", 1))]);
+            world.take_game_events();
+            fire(&mut world);
+            let posts: Vec<_> = world
+                .take_game_events()
+                .into_iter()
+                .filter(|post| post.event == GameEvent::FLUID_PICKUP)
+                .collect();
+            assert_eq!(posts.len(), 1, "one pickup: {posts:?}");
+            assert_eq!(posts[0].origin, block_center(front));
+            assert_eq!(posts[0].context, GameEventContext::default());
+        });
     }
 
     /// An empty dropper posts `BLOCK_ACTIVATE` in 26.4 (it inherits the dispenser's

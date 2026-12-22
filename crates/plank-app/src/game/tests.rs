@@ -24,6 +24,12 @@ mod debug_level;
 mod dimension;
 /// The end's dragon fight without the dragon (M12, D3).
 mod end;
+/// The shared game event helpers: the player post and the capture.
+mod game_events_helpers;
+/// Game events posted for interactions, containers and leashes.
+mod game_events_interact;
+/// Game events posted for item use, placing and commands.
+mod game_events_items;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
 /// The `set_jigsaw_block` packet (jigsaw blocks).

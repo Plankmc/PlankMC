@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(heard.take(), (0, 0));
 
         ensure(&mut world, POS).unwrap();
-        openers::start_open(&mut world, POS, 4.5);
+        openers::start_open(&mut world, POS, 4.5, None);
         assert_eq!(run(&mut world, heard, 3), Vec::<usize>::new());
         assert!(is_conductor(&world, shulker, POS), "the event has not run");
         assert!(openers::trigger_event(&mut world, shulker, POS, 1, 1));
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(lid(&world).status(), AnimationStatus::Opened);
         assert!((lid(&world).progress() - 1.0).abs() < f32::EPSILON);
 
-        openers::stop_open(&mut world, POS);
+        openers::stop_open(&mut world, POS, None);
         assert!(openers::trigger_event(&mut world, shulker, POS, 1, 0));
         let updated = run(&mut world, heard, 12);
         assert_eq!(updated, [1, 10]);
@@ -265,7 +265,7 @@ mod tests {
             8,
             Vec3::new(0.2, 65.0, 0.2),
         ));
-        openers::start_open(&mut world, POS, 4.5);
+        openers::start_open(&mut world, POS, 4.5, None);
         assert!(openers::trigger_event(&mut world, shulker, POS, 1, 1));
         ticker(&mut world, POS);
         let y = world.context_ref().entities.get(item).unwrap().base.pos.y;
@@ -295,7 +295,7 @@ mod tests {
         // Pushed whenever the slab reaches it (0.05 a tick against 0.06 a push): 9 pushes in 10
         // ticks, the seventh missing it.
         assert!((open_y - 65.54).abs() < 1e-6, "{open_y}");
-        openers::stop_open(&mut world, POS);
+        openers::stop_open(&mut world, POS, None);
         assert!(openers::trigger_event(&mut world, shulker, POS, 1, 0));
         for _ in 0..12 {
             ticker(&mut world, POS);

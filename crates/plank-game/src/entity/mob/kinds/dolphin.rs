@@ -815,7 +815,8 @@ fn has_held_item(mob: &MobCtx<'_>) -> bool {
 
 /// `Dolphin.ItemGoal.dropItem`: take the main hand and throw it; whether there was one.
 fn drop_item(cx: &mut MobCtx<'_>) -> bool {
-    let stack = cx.mob_mut().mob.equipment.set(
+    let stack = super::super::pickup::replace_item_slot(
+        cx,
         plank_items::components::equippable::EquipmentSlot::Mainhand,
         plank_items::ItemStack::EMPTY,
     );

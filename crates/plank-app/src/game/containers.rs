@@ -93,8 +93,9 @@ use plank_game::container::openers;
 use plank_game::container::{
     ContainerKind, MenuKind, OpenRequest, Opener, Target, UseBlock, within_still_valid_range,
 };
-use plank_game::entity::EntityKind;
-use plank_game::entity::vehicle::record::{ContainerData, VehicleData};
+use plank_game::entity::mob::pickup::announce_screen_change;
+use plank_game::entity::vehicle::record::{ContainerData, MinecartKind, VehicleData, VehicleKind};
+use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InventoryOpen, PlayerRef};
 use plank_game::interaction::rules::{
     DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, distance_to_box_squared,
@@ -103,16 +104,18 @@ use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::loot::random::RandomSource;
+use plank_game::menu::click::ClickInput;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
 use plank_game::menu::furnace::{self as furnace_menu, FurnaceAwards};
 use plank_game::menu::horse::{SLOT_BODY_ARMOR, SLOT_SADDLE};
 use plank_game::menu::lectern::{self as lectern_menu, Button as LecternButton};
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
+use plank_game::world::game_event::{GameEvent, GameEventContext, SourceFlags};
 use plank_game::world::{BlockWorld, ContainerViewer};
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemSlot, ItemStack};
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
     MountScreenOpen, OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
@@ -146,6 +149,15 @@ struct Viewing {
     generations: [u64; 2],
     /// Whether opening counted the player (spectators are not counted).
     counted: bool,
+    /// The chest minecart or chest boat behind the menu, for its `container_close`.
+    chest_vehicle: Option<ChestVehicle>,
+}
+
+/// Where the chest vehicle behind a menu was last seen.
+#[derive(Debug, Clone, Copy)]
+struct ChestVehicle {
+    level: LevelId,
+    at: Vec3,
 }
 
 impl Viewing {
@@ -890,6 +902,7 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
             },
             generations: [generation, 0],
             counted: false,
+            chest_vehicle: None,
         },
     );
     let Some(player) = state.players.get_mut(&connection) else {
@@ -1209,7 +1222,7 @@ pub(crate) fn close_previous_menu(
     out: &mut MenuOutput,
 ) {
     // An open mount menu writes its saddle and armour back before it closes.
-    sync_mount_equipment(state, connection);
+    sync_mount_equipment(state, connection, ClickInput::Pickup);
     state.containers.mounts.remove(&connection);
     let Some(player) = state.players.get(&connection) else {
         return;
@@ -1224,7 +1237,8 @@ pub(crate) fn close_previous_menu(
     super::village::merchant::menu_removed(state, connection);
     state.containers.stations.remove(&connection);
     if let Some(previous) = state.containers.viewers.remove(&connection) {
-        stop_open(state, &previous);
+        let closer = state.players.get(&connection).map(closer_of);
+        stop_open(state, closer.as_ref(), &previous);
     }
 }
 
@@ -1373,7 +1387,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     };
     // Paper's `openMenu`: the window id is spent first, then `InventoryOpenEvent` for an
     // entity's container (a chest boat, a chest or hopper minecart); a cancel opens nothing
-    // (the container's `stopOpen` has no game event in Plank).
+    // and runs the container's `stopOpen` (a chest vehicle's `container_close`).
     if let Some(id) = entity {
         let scope = state.hook_scope();
         let cancelled = state
@@ -1391,6 +1405,13 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             })
             .is_cancelled();
         if cancelled {
+            if let Some(at) = chest_vehicle_position(state, id)
+                && let Some(closer) = state.players.get(&connection).map(closer_of)
+            {
+                state
+                    .level_blocks()
+                    .post_game_event(GameEvent::CONTAINER_CLOSE, at, &closer);
+            }
             return;
         }
     }
@@ -1418,10 +1439,14 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let menu_type = menu.logic.menu_type().unwrap_or_default();
     if counted {
         let mark = state.outbox_len();
+        let opener = state
+            .players
+            .get(&connection)
+            .map(|player| plank_game::entity::EntityRef::Player(player.entity_id()));
         {
             let mut world = state.level_blocks();
             for pos in request.target.positions() {
-                openers::start_open(&mut world, pos, range);
+                openers::start_open(&mut world, pos, range, opener);
             }
         }
         // `playSound` sends at once: the open sound reaches the opener before `open_screen`.
@@ -1429,6 +1454,10 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     }
     let mut out = MenuOutput::default();
     close_previous_menu(state, connection, &mut out);
+    let level = state.world.level;
+    let chest_vehicle = entity
+        .and_then(|id| chest_vehicle_position(state, id))
+        .map(|at| ChestVehicle { level, at });
     state.containers.viewers.insert(
         connection,
         Viewing {
@@ -1436,6 +1465,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             target: request.target,
             generations,
             counted,
+            chest_vehicle,
         },
     );
     let Some(player) = state.players.get_mut(&connection) else {
@@ -1586,7 +1616,11 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
 
 /// Writes the saddle and body armour of an open mount menu back into the mount's equipment
 /// (the menu's local slots are its own copy).
-pub(crate) fn sync_mount_equipment(state: &mut ServerState, connection: ConnectionId) {
+pub(crate) fn sync_mount_equipment(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    input: ClickInput,
+) {
     let Some(view) = state.containers.mounts.get(&connection).copied() else {
         return;
     };
@@ -1596,7 +1630,18 @@ pub(crate) fn sync_mount_equipment(state: &mut ServerState, connection: Connecti
     let Some(slots) = mount_equipment(player, view) else {
         return;
     };
-    write_mount_equipment(state, view, slots);
+    write_mount_equipment(state, view, slots, removal_posts(input));
+}
+
+/// How often a saddle or armour taken out of a mount screen by `input` is announced. A shift
+/// click empties the worn stack in place, so nothing sees a change; a number key replaces the
+/// slot with the stack still worn, so both the slot and the mount see it.
+const fn removal_posts(input: ClickInput) -> u8 {
+    match input {
+        ClickInput::QuickMove => 0,
+        ClickInput::Swap => 2,
+        _ => 1,
+    }
 }
 
 /// The saddle and body armour in `player`'s open mount menu, when it is `view`'s.
@@ -1615,11 +1660,13 @@ fn mount_equipment(player: &Player, view: MountView) -> Option<(ItemStack, ItemS
     ))
 }
 
-/// Sets the mount's saddle and body armour equipment.
+/// Sets the mount's saddle and body armour equipment and announces a changed slot, an emptied
+/// one `removals` times.
 fn write_mount_equipment(
     state: &mut ServerState,
     view: MountView,
     (saddle, body): (ItemStack, ItemStack),
+    removals: u8,
 ) {
     let Some(EntityKind::Mob(mob)) = state
         .block_changes
@@ -1630,8 +1677,19 @@ fn write_mount_equipment(
     else {
         return;
     };
-    mob.mob.equipment.set(EquipmentSlot::Saddle, saddle);
-    mob.mob.equipment.set(EquipmentSlot::Body, body);
+    let old_saddle = mob.mob.equipment.set(EquipmentSlot::Saddle, saddle.clone());
+    let old_body = mob.mob.equipment.set(EquipmentSlot::Body, body.clone());
+    let changed = [
+        (EquipmentSlot::Saddle, old_saddle, saddle),
+        (EquipmentSlot::Body, old_body, body),
+    ];
+    for (slot, old, new) in &changed {
+        // Every menu action writes both slots: build a world view only for a change.
+        if !old.is_same_item_same_components(new) {
+            let mut world = state.level_blocks();
+            announce_screen_change(&mut world, view.mount, *slot, old, new, removals);
+        }
+    }
 }
 
 /// The furnace menu type of `kind`; `None` for the other menus.
@@ -1693,10 +1751,98 @@ fn data_menu(
     }
 }
 
-/// `stopOpen` of every block of `viewing` (nothing for a block entity that is gone, was
-/// replaced or decoded again, like vanilla's `remove` check, nor for a player who was not
-/// counted). What it plays (a shulker box's close sound) is sent at once.
-fn stop_open(state: &mut ServerState, viewing: &Viewing) {
+/// `player` as the source of what closing its menu tells the game.
+fn closer_of(player: &Player) -> GameEventContext {
+    GameEventContext::of(EntityRef::Player(player.entity_id())).with_flags(SourceFlags {
+        spectator: player.is_spectator(),
+        stepping_carefully: player.shift_key_down(),
+        dampens_vibrations: false,
+    })
+}
+
+/// Where the chest minecart or chest boat `id` is; `None` for any other entity (a hopper
+/// minecart's menu tells the game nothing).
+fn chest_vehicle_position(state: &ServerState, id: i32) -> Option<Vec3> {
+    let entity = state.block_changes.context.entities.get(id)?;
+    let EntityKind::Vehicle(vehicle) = &entity.kind else {
+        return None;
+    };
+    matches!(
+        vehicle.kind,
+        VehicleKind::Boat { chest: true, .. } | VehicleKind::Minecart(MinecartKind::Chest)
+    )
+    .then_some(entity.base.pos)
+}
+
+/// Remembers where the chest vehicle behind `connection`'s menu is: its `container_close` is
+/// posted there even once the vehicle is gone.
+fn follow_chest_vehicle(state: &mut ServerState, connection: ConnectionId) {
+    let Some(at) = state
+        .containers
+        .viewers
+        .get(&connection)
+        .and_then(|viewing| viewing.target.entity())
+        .and_then(|id| chest_vehicle_position(state, id))
+    else {
+        return;
+    };
+    let level = state.world.level;
+    if let Some(vehicle) = state
+        .containers
+        .viewers
+        .get_mut(&connection)
+        .and_then(|viewing| viewing.chest_vehicle.as_mut())
+        && vehicle.level == level
+    {
+        vehicle.at = at;
+    }
+}
+
+/// `interact` and `openCustomInventoryScreen` of a chest vehicle: runs `open` and, when that
+/// gave the player the menu of the chest vehicle `id`, posts `container_open` at it and angers
+/// the piglins that see the player.
+pub(crate) fn open_and_announce(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    id: i32,
+    open: impl FnOnce(&mut ServerState),
+) {
+    let before = state.players.get(&connection).and_then(open_container_id);
+    open(state);
+    let opened = state
+        .containers
+        .viewers
+        .get(&connection)
+        .is_some_and(|viewing| {
+            viewing.target.entity() == Some(id) && Some(viewing.container_id) != before
+        });
+    if opened && let Some(at) = chest_vehicle_position(state, id) {
+        state.post_player_game_event(connection, GameEvent::CONTAINER_OPEN, at, None);
+        if let Some(player) = state.players.get(&connection).map(Player::entity_id) {
+            let mut world = state.level_blocks();
+            plank_game::entity::mob::kinds::piglin::anger_nearby_piglins(&mut world, player, true);
+        }
+    }
+}
+
+/// `stopOpen` of what `viewing` showed: a chest vehicle's `container_close`, or every block
+/// (nothing for a block entity that is gone, was replaced or decoded again, like vanilla's
+/// `remove` check, nor for a player who was not counted). What it plays (a shulker box's
+/// close sound) is sent at once.
+fn stop_open(state: &mut ServerState, closer: Option<&GameEventContext>, viewing: &Viewing) {
+    if let Some(vehicle) = viewing.chest_vehicle
+        && let Some(closer) = closer
+        && vehicle.level == state.world.level
+    {
+        let at = viewing
+            .target
+            .entity()
+            .and_then(|id| chest_vehicle_position(state, id))
+            .unwrap_or(vehicle.at);
+        state
+            .level_blocks()
+            .post_game_event(GameEvent::CONTAINER_CLOSE, at, closer);
+    }
     if !viewing.counted {
         return;
     }
@@ -1705,7 +1851,7 @@ fn stop_open(state: &mut ServerState, viewing: &Viewing) {
         let mut world = state.level_blocks();
         for (pos, generation) in viewing.blocks() {
             if world.context_ref().block_entities.generation(pos) == Some(generation) {
-                openers::stop_open(&mut world, pos);
+                openers::stop_open(&mut world, pos, closer.and_then(|context| context.source));
             }
         }
     }
@@ -1762,7 +1908,8 @@ fn reconcile(state: &mut ServerState, connection: ConnectionId) {
     }
     state.containers.viewers.remove(&connection);
     forget_crafter(state, connection, &viewing);
-    stop_open(state, &viewing);
+    let closer = state.players.get(&connection).map(closer_of);
+    stop_open(state, closer.as_ref(), &viewing);
 }
 
 /// Forgets the crafter and data views of `viewing` (a menu that closed).
@@ -1809,7 +1956,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
     if let Some(view) = state.containers.mounts.remove(&connection)
         && let Some(slots) = mount_equipment(player, view)
     {
-        write_mount_equipment(state, view, slots);
+        write_mount_equipment(state, view, slots, 1);
     }
     let Some(viewing) = state.containers.viewers.remove(&connection) else {
         return;
@@ -1837,7 +1984,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
         deliver_to(player, &mut state.block_changes.context.events, out);
         commit(state, &positions);
     }
-    stop_open(state, &viewing);
+    stop_open(state, Some(&closer_of(player)), &viewing);
 }
 
 /// The players with a container menu open, as the opener rechecks of the block world see them
@@ -1895,6 +2042,7 @@ pub(crate) fn tick(state: &mut ServerState) {
         .collect();
     viewers.sort_unstable();
     for &connection in &viewers {
+        follow_chest_vehicle(state, connection);
         reconcile(state, connection);
     }
     // `if (!containerMenu.stillValid(player)) closeContainer()`.

@@ -30,6 +30,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::super::breeding::{self, BreedOffspring};
+use super::super::pickup::replace_item_slot;
 use super::super::sounds::MobSoundSet;
 use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
 use super::super::species::Species;
@@ -48,6 +49,7 @@ use crate::interaction::use_on::InteractionResult;
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 pub mod genes;
 pub mod goals;
@@ -357,11 +359,11 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
     if !can_pick_up_and_eat_item(cx, stack) {
         return false;
     }
-    let mob = cx.mob_mut();
-    mob.mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, stack.clone());
-    mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
+    replace_item_slot(cx, EquipmentSlot::Mainhand, stack.clone());
+    cx.mob_mut()
+        .mob
+        .drop_chances
+        .set(EquipmentSlot::Mainhand, 2.0);
     true
 }
 
@@ -455,11 +457,8 @@ fn settle_for_snack(
     }
     try_to_sit(cx);
     update(cx, |posture| posture.eat(true));
-    let displaced_stack = cx
-        .mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, ItemStack::of(offered_item, 1));
+    let snack = ItemStack::of(offered_item, 1);
+    let displaced_stack = replace_item_slot(cx, EquipmentSlot::Mainhand, snack);
     drop_displaced_snack(cx, player, displaced_stack);
     InteractionResult::Success(SwingSource::Server)
 }
@@ -887,10 +886,8 @@ fn attempt_meal_finish(cx: &mut MobCtx<'_>, posture: &mut PandaData, snack: &Ite
     if posture.eat_counter > 100 && item_tagged(snack.item(), "minecraft:panda_eats_from_ground") {
         // A from-ground snack is finished with: out of the hand, and the panda
         // stands up with it.
-        cx.mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        replace_item_slot(cx, EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        cx.game_event(GameEvent::EAT);
         posture.sit(false);
     }
     posture.eat(false);

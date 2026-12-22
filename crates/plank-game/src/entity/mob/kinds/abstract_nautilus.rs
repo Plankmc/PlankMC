@@ -18,6 +18,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::Compound;
 
+use super::super::pickup::set_item_slot;
 use super::super::saddle;
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
@@ -32,6 +33,7 @@ use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `AbstractNautilus`'s shared fields.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -174,10 +176,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
             && tame
         {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::of(item, 1));
+            let armor = ItemStack::of(item, 1);
+            set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
     }
@@ -320,6 +320,7 @@ pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
     if let Some(sound) = dash_sound(cx.mob()).and_then(sound_id) {
         cx.sound(sound, 1.0, 1.0);
     }
+    cx.game_event(GameEvent::ENTITY_ACTION);
     if let Some(base) = nautilus_base_mut(cx)
         && !base.dash
         && base.dash_cooldown == 0

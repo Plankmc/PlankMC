@@ -38,6 +38,7 @@ use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::d1;
 use crate::entity::EntityKind;
+use crate::entity::EntityRef;
 use crate::entity::ai::MobAi;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::events::EntityEvent;
@@ -48,6 +49,7 @@ use crate::interaction::use_on::InteractionResult;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::{Particle, SoundSource, WorldEvent};
+use crate::world::game_event::{GameEvent, GameEventContext};
 
 /// `MushroomCow.TAG_STEW_EFFECTS`: the saved effects key.
 pub const STEW_EFFECTS_TAG: &str = "stew_effects";
@@ -273,12 +275,22 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
     // `itemStack.is(Items.SHEARS) && readyForShearing()`.
     if name == "minecraft:shears" && !baby {
+        // The event comes after the shear, from where the mooshroom stood; it is a cow by
+        // then, so the position and the player's facts are read first.
+        let position = cx.base().pos;
+        let mut context = GameEventContext::of(EntityRef::Player(player));
+        if let Some(facts) = cx.world.players().iter().find(|p| p.entity_id == player) {
+            context.source_flags.spectator = facts.spectator;
+            context.source_flags.stepping_carefully = facts.sneaking;
+        }
         // Paper rolls the table (`generateDefaultDrops`), then asks the hook.
         let drops = shearing_drops(cx);
         if !super::cow::may_shear(cx, player, hand) {
             return InteractionResult::Pass;
         }
         shear_with(cx, SoundSource::Players, &drops);
+        cx.world
+            .post_game_event(GameEvent::SHEAR, position, &context);
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
 

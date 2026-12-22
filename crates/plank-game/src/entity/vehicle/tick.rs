@@ -92,7 +92,8 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
 
 /// `VehicleEntity.hurtServer` on the stored vehicle `id`: `source` deals `amount`, and
 /// `creative` is the attacker's instabuild flag. The hurt wobble flips, the timer resets,
-/// the damage grows by ten times the amount; a creative attacker discards the vehicle and
+/// the damage grows by ten times the amount, `entity_damage` posts at the vehicle with
+/// the causing entity; a creative attacker discards the vehicle and
 /// more than 40 damage destroys it (dropping its item). Returns whether the hit was
 /// accepted: a record still in the store but already removed answers true with no change
 /// (vanilla's `isRemoved` branch), an id no longer in the store answers false.
@@ -130,6 +131,19 @@ pub fn hurt(
         base.needs_sync = true;
         vehicle.damage
     };
+    // `hurtServer`'s `gameEvent(ENTITY_DAMAGE, source.getEntity())`: at the vehicle, with
+    // the causing entity as the source, before the destroy branch below.
+    if let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) {
+        let context = match source.causing {
+            Some(causing) => crate::world::game_event::GameEventContext::of(causing),
+            None => crate::world::game_event::GameEventContext::default(),
+        };
+        world.post_game_event(
+            crate::world::game_event::GameEvent::ENTITY_DAMAGE,
+            pos,
+            &context,
+        );
+    }
     // `VehicleEntity.hurtServer`: the destroy branch also runs for a source the kind says
     // destroys it (a TNT cart hit by fire or an explosion), even under 40 damage.
     let source_destroys = should_source_destroy(world.as_dyn(), id, source);
@@ -196,7 +210,8 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) {
     // M11d MH: a container minecart scatters its contents before it goes
     // (`AbstractMinecartContainer.dropContents`).
     super::hopper_minecart::drop_contents(world, id);
-    remove_entity(world, id, RemovalReason::Killed);
+    // `Entity.kill`: removed, then `entity_die` at the vehicle, before its item drops.
+    crate::entity::static_entity::kill_entity(world, id, None);
     if !world.context_ref().rules.entity_drops {
         return;
     }

@@ -1112,3 +1112,38 @@ fn m11d_al_ai_step_heals_stops_dancing_and_cools_down_in_order() {
     assert!(data.dancing);
     assert_eq!((data.duplication_cooldown, data.can_duplicate), (0, true));
 }
+
+/// The held item drops once and posts one `unequip`, also when the equipment roll took it.
+#[test]
+fn a_killed_allay_drops_and_unequips_its_held_item_once() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:allay", AT);
+    let held = stack("minecraft:emerald", 1);
+    let entity = world.context().entities.get_mut(id).unwrap();
+    entity.base.tick_count = 1;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob");
+    };
+    mob.mob.equipment.set(EquipmentSlot::Mainhand, held.clone());
+    mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    world.take_game_events();
+    let source = crate::living::damage::DamageSource::of("minecraft:generic");
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 100.0);
+    assert!(outcome.died);
+    let unequips = world
+        .take_game_events()
+        .iter()
+        .filter(|post| post.event == crate::world::game_event::GameEvent::UNEQUIP)
+        .count();
+    assert_eq!(unequips, 1);
+    let drops = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(&entity.kind, EntityKind::Item(item) if item.stack().item() == held.item())
+        })
+        .count();
+    assert_eq!(drops, 1);
+}

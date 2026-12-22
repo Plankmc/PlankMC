@@ -2060,3 +2060,104 @@ fn m11d_pn_unhappy_and_sneeze_counters_sound_at_their_marks_before_moving() {
     assert_eq!(data.sit_amount_o.to_bits(), 0.5_f32.to_bits());
     assert_eq!(data.roll_counter, 0, "not rolling resets the counter");
 }
+
+/// The events posted since the last call, each at the panda with itself as the source.
+fn panda_posts(world: &mut MemoryWorld, id: i32) -> Vec<crate::world::game_event::GameEvent> {
+    world
+        .take_game_events()
+        .iter()
+        .map(|post| {
+            assert_eq!(post.origin, AT);
+            assert_eq!(
+                post.context.source,
+                Some(crate::entity::EntityRef::Stored(id))
+            );
+            post.event
+        })
+        .collect()
+}
+
+/// A listener beside a panda that has ticked, so its hand changes are announced.
+fn listen_to_ticked_panda(world: &mut MemoryWorld, id: i32) {
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .tick_count = 1;
+    world.listen(BlockPos::new(8, 64, 8), 16);
+    world.take_game_events();
+}
+
+/// A finished from-ground snack leaves the hand (`unequip`) and is eaten (`eat`).
+#[test]
+fn finishing_a_snack_posts_unequip_then_eat() {
+    use crate::entity::ai::test_support::Harness;
+    use crate::world::game_event::GameEvent;
+
+    let mut h = Harness::new("minecraft:panda", AT);
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+    h.run(|cx| {
+        super::update(cx.mob, |data| {
+            data.sit(true);
+            data.eat(true);
+            data.eat_counter = 101;
+        });
+        cx.mob.mob_mut().mob.equipment.set(
+            EquipmentSlot::Mainhand,
+            plank_items::ItemStack::of(bamboo, 1),
+        );
+    });
+    listen_to_ticked_panda(&mut h.world, h.id);
+    let seed = (0..1000)
+        .find(|candidate| JavaRandom::new(*candidate).next_int(20) == 1)
+        .expect("a hitting seed");
+    h.run(|cx| {
+        *cx.mob.e() = JavaRandom::new(seed);
+        super::tick(cx.mob);
+    });
+    assert_eq!(
+        panda_posts(&mut h.world, h.id),
+        [GameEvent::UNEQUIP, GameEvent::EAT]
+    );
+}
+
+/// Taking food into the hand, from the ground or from a player, is a hand change.
+#[test]
+fn taking_a_snack_in_hand_posts_unequip() {
+    use crate::world::game_event::GameEvent;
+
+    let bamboo = plank_items::ItemId::from_name("minecraft:bamboo").unwrap();
+
+    let (mut world, id) = world_with();
+    listen_to_ticked_panda(&mut world, id);
+    let mut players = NoPlayers;
+    assert!(pick_up_item(
+        &mut MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        },
+        &plank_items::ItemStack::of(bamboo, 1),
+    ));
+    assert_eq!(panda_posts(&mut world, id), [GameEvent::UNEQUIP]);
+
+    let (mut world, id) = world_with_player(bamboo);
+    listen_to_ticked_panda(&mut world, id);
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob")
+    };
+    mob.mob.ageable.as_mut().unwrap().in_love = 600;
+    interact(
+        &mut MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        },
+        PLAYER,
+        Hand::Main,
+    );
+    assert_eq!(panda_posts(&mut world, id), [GameEvent::UNEQUIP]);
+}

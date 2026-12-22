@@ -439,6 +439,56 @@ fn a_missing_equip_sound_draws_no_seed() {
     );
 }
 
+/// A mount screen putting a saddle on a horse plays the horse's saddle sound twice and posts
+/// `equip` twice.
+#[test]
+fn a_screen_saddle_sounds_and_posts_twice() {
+    use crate::world::game_event::GameEvent;
+
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:horse", AT);
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .tick_count = 1;
+    let saddle = item("minecraft:saddle", 1);
+    mob_mut(&mut world, id)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Saddle, saddle.clone());
+    world.listen(plank_types::BlockPos::new(0, 64, 0), 16);
+    world.take_game_events();
+    let _ = world.context().events.entities.take();
+    announce_screen_change(
+        &mut world,
+        id,
+        EquipmentSlot::Saddle,
+        &ItemStack::EMPTY,
+        &saddle,
+        1,
+    );
+    let posts: Vec<GameEvent> = world.take_game_events().iter().map(|p| p.event).collect();
+    assert_eq!(posts, [GameEvent::EQUIP, GameEvent::EQUIP]);
+    let horse_saddle =
+        crate::entity::mob::sounds::sound_id("minecraft:entity.horse.saddle").expect("sound");
+    let sounds: Vec<u32> = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            EntityEvent::Sound { sound, .. } => Some(*sound),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sounds, [horse_saddle, horse_saddle]);
+}
+
 /// `AbstractSkeleton.wantsToPickUp` refuses a spear for every skeleton kind; a zombie takes
 /// one.
 #[test]

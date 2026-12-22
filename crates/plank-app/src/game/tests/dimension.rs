@@ -6,14 +6,17 @@
 use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    ClientCommand, ClientCommandAction, PlayerInfoUpdate, PlayerLoaded, PlayerPosition,
-    RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, SystemChat, UpdateAttributes,
+    ClientCommand, ClientCommandAction, PlayerCombatKill, PlayerInfoUpdate, PlayerLoaded,
+    PlayerPosition, RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, SystemChat,
+    UpdateAttributes,
 };
-use plank_types::Vec3;
+use plank_types::{TextComponent, Vec3};
 
 use super::levels::{NETHER_UUID, run, saved_in, state_with_levels, three_levels};
 use super::*;
 use crate::game::player::{LevelChange, LevelTransition};
+use plank_game::living::combat_tracker::CombatEntry;
+use plank_game::stat::{StatKey, StatKind};
 
 /// Every packet of type `P` the recorder saw, decoded.
 pub(super) fn all<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
@@ -1046,4 +1049,124 @@ fn a_nether_command_block_uses_the_nether_as_its_source_level() {
         Some(stone),
         "the nether block's command ran in the nether"
     );
+}
+
+/// Alex and Bea (2) joined in the overworld: the state, Alex's packets and Bea's entity id.
+fn alex_and_bea() -> (ServerState, Recorder, i32) {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    storage.script_player(uuid_of("Bea"), saved_in(1));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let _bea = join(&mut state, &storage, &rx, 2, "Bea");
+    run(&mut state, &storage, &rx, 8);
+    let bea = state.players[&2].entity_id();
+    (state, alex, bea)
+}
+
+fn overworld_zombie(state: &mut ServerState) -> i32 {
+    let at = state.players[&1].pos();
+    let (mut world, _players) = state.entity_phase_parts();
+    let type_id = plank_game::entity::types::type_id("minecraft:zombie").unwrap();
+    let entity = plank_game::entity::mob::spawn::create(&mut world, type_id, at);
+    plank_game::entity::mob::spawn::add_mob(
+        &mut world,
+        entity,
+        plank_game::hooks::SpawnReason::Command,
+    )
+    .unwrap()
+}
+
+/// Alex remembers `player` and `mob` as hurting it just now, then burns to death in lava the
+/// way a level tick runs it: with the other levels' players set aside.
+fn die_remembering(
+    state: &mut ServerState,
+    player: Option<i32>,
+    mob: Option<plank_game::entity::EntityRef>,
+) {
+    let level = state.players[&1].level();
+    // Each level counts its own game time: stamp the memories on the one Alex dies in.
+    let time = state.level_state(level).expect("Alex's level").game_time();
+    let living = state.players.get_mut(&1).expect("Alex").living_mut();
+    living.kill_credit = player.map(|id| (id, time));
+    living.last_hurt_by_mob = mob.map(|entity| (entity, time));
+    living.health = 0.0;
+    // The killing blow as recorded in a level that sees no killer.
+    let blow = plank_game::living::damage::DamageSource::of("minecraft:lava");
+    living.combat.record(CombatEntry::new(blow, 4.0, 0.0), time);
+    state.in_level(level, true, |state| {
+        let source = plank_game::living::damage::DamageSource::of("minecraft:lava");
+        state.player_died_from(1, &source, true);
+    });
+    state.run_queued_level_work();
+    assert!(state.players[&1].is_dead());
+}
+
+/// The message of Alex's death screen.
+fn death_screen(recorder: &Recorder) -> TextComponent {
+    let mut kills = all::<PlayerCombatKill>(recorder);
+    kills.pop().expect("player_combat_kill").message
+}
+
+/// `death.attack.lava`, with the kill credit `killer` when there is one.
+fn lava_message(killer: Option<&str>) -> TextComponent {
+    let name = |name: &str| crate::game::chat::display_name(name, uuid_of(name));
+    match killer {
+        Some(killer) => TextComponent::translatable(
+            "death.attack.lava.player",
+            vec![name("Alex"), name(killer)],
+        ),
+        None => TextComponent::translatable("death.attack.lava", vec![name("Alex")]),
+    }
+}
+
+fn killed_by(state: &ServerState, name: &str) -> i32 {
+    state.players[&1]
+        .stats()
+        .get(&StatKey::new(StatKind::KilledBy, name.to_owned()))
+}
+
+#[test]
+fn a_player_killer_in_another_level_keeps_the_kill_credit() {
+    let (mut state, alex, bea) = alex_and_bea();
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(8.5, 70.0, -3.5), 0.0, 0.0);
+    assert_eq!(state.change_level(2, transition), LevelChange::Moved);
+    let zombie = overworld_zombie(&mut state);
+    die_remembering(
+        &mut state,
+        Some(bea),
+        Some(plank_game::entity::EntityRef::Stored(zombie)),
+    );
+    assert_eq!(killed_by(&state, "minecraft:player"), 1);
+    assert_eq!(killed_by(&state, "minecraft:zombie"), 0);
+    let kills = StatKey::custom(plank_game::stat::custom::PLAYER_KILLS);
+    assert_eq!(state.players[&2].stats().get(&kills), 1);
+    assert_eq!(death_screen(&alex), lava_message(Some("Bea")));
+}
+
+#[test]
+fn a_remembered_player_who_left_gives_no_mob_the_kill_credit() {
+    let (mut state, alex, _bea) = alex_and_bea();
+    let zombie = overworld_zombie(&mut state);
+    die_remembering(
+        &mut state,
+        Some(999_999),
+        Some(plank_game::entity::EntityRef::Stored(zombie)),
+    );
+    assert_eq!(killed_by(&state, "minecraft:player"), 0);
+    assert_eq!(killed_by(&state, "minecraft:zombie"), 0);
+    assert_eq!(death_screen(&alex), lava_message(None));
+}
+
+#[test]
+fn a_mob_killer_left_in_another_level_keeps_the_kill_credit() {
+    let (mut state, _alex, _bea) = alex_and_bea();
+    let zombie = overworld_zombie(&mut state);
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(8.5, 70.0, -3.5), 0.0, 0.0);
+    assert_eq!(state.change_level(1, transition), LevelChange::Moved);
+    die_remembering(
+        &mut state,
+        None,
+        Some(plank_game::entity::EntityRef::Stored(zombie)),
+    );
+    assert_eq!(killed_by(&state, "minecraft:zombie"), 1);
 }

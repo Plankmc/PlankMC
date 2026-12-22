@@ -26,6 +26,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_nbt::Compound;
 use plank_types::Vec3;
 
+use super::super::pickup::set_item_slot;
 use super::super::spawn::{AgeableGroup, Finalize, HorseGroup, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
@@ -42,6 +43,7 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `Horse.Variant` ids: seven coat colours.
 pub const VARIANTS: usize = 7;
@@ -449,10 +451,8 @@ pub fn abstract_interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> Intera
             return InteractionResult::Success(SwingSource::Client);
         }
         if equippable_in_body(item) && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty() {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::of(item, 1));
+            let armor = ItemStack::of(item, 1);
+            set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
     }
@@ -501,7 +501,7 @@ fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult
 
 /// `handleEating`: a golden carrot or apple puts a tamed adult in love (that alone uses
 /// the item), then heal, age a foal up and raise the temper; `true` when the item was
-/// used, with the eat sound played last.
+/// used, with the eat sound and the `eat` event last.
 fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     let Some((heal, age_up, temper)) = abstract_horse::food_values(item) else {
         return false;
@@ -544,6 +544,7 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     }
     if used {
         eating(cx);
+        cx.game_event(GameEvent::EAT);
     }
     used
 }

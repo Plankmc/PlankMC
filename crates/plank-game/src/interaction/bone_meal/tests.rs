@@ -1689,6 +1689,85 @@ fn popped_items_respect_block_drops() {
     }
 }
 
+/// A successful bone meal use posts `item_interact_finish` at the player's feet with the
+/// player as its source (`BoneMealItem.useOn`'s `causeUseVibration`); a meal that grows
+/// nothing posts nothing.
+#[test]
+fn bone_meal_posts_interact_finish() {
+    use crate::entity::EntityRef;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = on_soil("grass_block");
+    world.put(C, s("grass_block"));
+    world.listen(p(8, 64, 6), 16);
+    let mut stack = bone_meal(3);
+    assert!(meal(&mut world, &mut stack, C, Direction::Up).is_some());
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_FINISH]
+    );
+    assert_eq!(posts[0].origin, Vec3::new(8.5, 64.0, 6.5));
+    assert_eq!(
+        posts[0].context.source,
+        Some(EntityRef::Player(7)),
+        "the player is the source"
+    );
+
+    let mut world = on_soil("stone");
+    world.put(C, s("stone"));
+    world.listen(p(8, 64, 6), 16);
+    let mut stack = bone_meal(3);
+    assert!(meal(&mut world, &mut stack, C, Direction::Up).is_none());
+    assert!(world.take_game_events().is_empty(), "nothing grew, no post");
+}
+
+/// A sneaking player's bone-meal finish carries the stepping-carefully flag
+/// (`item_interact_finish` is in `#ignore_vibrations_sneaking`).
+#[test]
+fn bone_meal_finish_carries_the_sneaking_flag() {
+    use crate::world::game_event::GameEvent;
+
+    let mut world = on_soil("grass_block");
+    world.put(C, s("grass_block"));
+    world.listen(p(8, 64, 6), 16);
+    let mut who = player(GameMode::Survival);
+    who.secondary_use = true;
+    let mut signs = SignEditors::new();
+    let mut random = LegacyRandom::new(0);
+    let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+    let containers: &mut ContainerUse<'_> = &mut no_containers;
+    let mut context = UseContext {
+        luck: 0.0,
+        fall_flying: false,
+        placer: &who,
+        signs: &mut signs,
+        random: &mut random,
+        containers,
+        hotbar: None,
+    };
+    let mut stack = bone_meal(2);
+    assert!(
+        use_on(
+            &mut world,
+            &mut context,
+            Hand::Main,
+            &mut stack,
+            hit(C, Direction::Up)
+        )
+        .is_some()
+    );
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+        [GameEvent::ITEM_INTERACT_FINISH]
+    );
+    assert!(
+        posts[0].context.source_flags.stepping_carefully,
+        "the sneaking finish is marked"
+    );
+}
+
 /// MV-B2: 26.4 refuses bone meal on a small dripleaf half whose other half is missing (and
 /// grows nothing); 26.3 accepts it.
 #[test]

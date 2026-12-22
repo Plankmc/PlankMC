@@ -35,6 +35,7 @@ use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::GameEvent;
 
 /// `SnowGolem.PUMPKIN_FLAG`: bit 4 of `DATA_PUMPKIN_ID`.
 pub const PUMPKIN_FLAG: u8 = 16;
@@ -320,6 +321,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     }
     shear_with(cx, crate::world::events::SoundSource::Players, drops);
+    cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
     InteractionResult::Success(SwingSource::Server)
 }
 

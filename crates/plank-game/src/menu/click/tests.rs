@@ -741,6 +741,25 @@ fn pickup_all_backwards_with_button_1() {
     assert_eq!(h.inv.stack(9).unwrap(), item("stone", 17));
 }
 
+#[test]
+fn pickup_all_over_a_worn_item_records_the_unequip() {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let pumpkin = item("carved_pumpkin", 1);
+    let mut h = Harness::new()
+        .with(SLOT_HEAD, pumpkin.clone())
+        .with(12, pumpkin.clone());
+    h.blind(12, 0, ClickInput::Pickup);
+    let out = h.blind(13, 0, ClickInput::PickupAll);
+    assert_eq!(h.carried(), &item("carved_pumpkin", 2));
+    let equips: Vec<_> = out
+        .equips
+        .iter()
+        .map(|equip| (equip.slot, equip.previous.clone(), equip.new.clone()))
+        .collect();
+    assert_eq!(equips, [(EquipmentSlot::Head, pumpkin, ItemStack::EMPTY)]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // QUICK_MOVE rules of window 0
 // ---------------------------------------------------------------------------------------------

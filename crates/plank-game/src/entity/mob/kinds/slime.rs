@@ -261,6 +261,14 @@ pub fn set_size_entity(entity: &mut Entity, size: i32, update_health: bool) {
     spawn::sync_data(entity);
 }
 
+/// The cube size of `entity`; `None` for another entity.
+pub(crate) fn size_in(entity: &Entity) -> Option<i32> {
+    match &entity.kind {
+        EntityKind::Mob(mob) => data(&mob.species).map(|cube| cube.size),
+        _ => None,
+    }
+}
+
 /// `readAdditionalSaveData`'s first step: `setSize(Size + 1, false)` before the living keys.
 pub fn read_size(mob: &mut Mob, stored: &Compound) {
     if cube_kind(&mob.species).is_some() {
