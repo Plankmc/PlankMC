@@ -387,3 +387,20 @@ fn the_unlock_table_derives_from_the_jar_advancements() {
         });
     }
 }
+
+/// A field of the wrong shape fails the validation, naming the advancement.
+#[test]
+fn start_validation_names_the_advancement_with_a_misshapen_field() {
+    for field in [
+        r#""parent":3"#,
+        r#""rewards":[]"#,
+        r#""requirements":{}"#,
+        r#""requirements":[1]"#,
+    ] {
+        let text =
+            format!(r#"{{{field},"criteria":{{"c":{{"trigger":"minecraft:impossible"}}}}}}"#);
+        let error =
+            validate_entries(GameVersion::V26_3, &[("minecraft:a/misshapen", text)]).unwrap_err();
+        assert!(error.contains("minecraft:a/misshapen"), "{field}: {error}");
+    }
+}

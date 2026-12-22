@@ -410,13 +410,17 @@ fn decode_advancement(id: &str, raw: &Value) -> Result<(Advancement, Option<Stri
         .ok_or_else(|| format!("{id}: not an object"))?;
     let parent = object
         .get("parent")
-        .map(|p| p.as_str().map(str::to_owned).ok_or("parent"))
+        .map(|p| {
+            p.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{id}: parent is not a string"))
+        })
         .transpose()?;
     let display = object
         .get("display")
         .map(|d| decode_display(id, d))
         .transpose()?;
-    let rewards = match as_object(object.get("rewards"), "rewards")? {
+    let rewards = match as_object(object.get("rewards"), &format!("{id}: rewards"))? {
         Some(r) => Rewards {
             experience: r.get("experience").and_then(Value::as_i64).map_or(0, |v| {
                 i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
@@ -456,16 +460,18 @@ fn decode_advancement(id: &str, raw: &Value) -> Result<(Advancement, Option<Stri
     let requirements: Vec<Vec<usize>> = match object.get("requirements") {
         Some(raw) => raw
             .as_array()
-            .ok_or("requirements")?
+            .ok_or_else(|| format!("{id}: requirements is not a list"))?
             .iter()
             .map(|set| {
-                set.as_array().ok_or("requirement entry").map(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|name| criteria.iter().position(|c| c.name == name))
-                        .collect()
-                })
+                set.as_array()
+                    .ok_or_else(|| format!("{id}: a requirement entry is not a list"))
+                    .map(|names| {
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter_map(|name| criteria.iter().position(|c| c.name == name))
+                            .collect()
+                    })
             })
             .collect::<Result<_, _>>()?,
         None => (0..criteria.len()).map(|c| vec![c]).collect(),
