@@ -131,8 +131,8 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
 
 /// The species part of `actuallyHurt` after a hurt: the camel stands up at once.
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
-    let _ = (source, outcome);
-    super::camel::on_hurt(cx);
+    let _ = source;
+    super::camel::on_hurt(cx, outcome);
 }
 
 /// The species part of `hurtServer` after the living one: none.

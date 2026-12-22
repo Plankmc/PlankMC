@@ -845,9 +845,12 @@ pub fn look_control_frozen(world: &dyn BlockWorld, id: i32) -> bool {
     camel && crate::entity::mount::controlling_passenger(world, id).is_some()
 }
 
-/// `actuallyHurt`: the camel stands up at once.
-pub fn on_hurt(cx: &mut MobCtx<'_>) {
-    stand_up_instantly(cx);
+/// `actuallyHurt`: a hurt that goes through stands the camel up at once; a refused hit
+/// (cooldown, invulnerability, death) does nothing.
+pub fn on_hurt(cx: &mut MobCtx<'_>, outcome: &crate::living::damage::HurtOutcome) {
+    if outcome.hurt {
+        stand_up_instantly(cx);
+    }
 }
 
 /// `CamelBodyRotationControl`: the body does not turn while the camel refuses to move (it

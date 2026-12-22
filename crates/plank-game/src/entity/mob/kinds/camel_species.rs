@@ -86,8 +86,8 @@ impl super::d1::Hooks for Hooks {
         source: &crate::living::damage::DamageSource,
         outcome: &crate::living::damage::HurtOutcome,
     ) {
-        let _ = (source, outcome);
-        super::camel::on_hurt(cx);
+        let _ = source;
+        super::camel::on_hurt(cx, outcome);
     }
 
     fn interact(
