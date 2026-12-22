@@ -477,10 +477,11 @@ fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), Up
             }
         }
         root.insert("DataVersion", GameVersion::V26_4.data_version());
-        // Command storage is arbitrary NBT; the official fixer has no typed items there.
-        if !file
+        // Command storage (`data/<namespace>/command_storage.dat`) is arbitrary NBT; the
+        // official fixer has no typed items there.
+        if file
             .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("command_storage_"))
+            .is_none_or(|name| name != "command_storage.dat")
         {
             fix_items_tree(&mut root);
         }
@@ -1902,5 +1903,61 @@ mod failure_tests {
         // The marker stays, so the next start refuses the copy, and the original is intact.
         assert!(interrupted(&copy).is_some());
         assert_eq!(snapshot(&source), original);
+    }
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::*;
+
+    fn put(path: &Path, root: &Compound) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, nbt_file::encode_gzip_nbt(root).unwrap()).unwrap();
+    }
+
+    fn get(path: &Path) -> Compound {
+        nbt_file::read_gzip_nbt(path).unwrap().unwrap()
+    }
+
+    fn world() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let data = Compound::new()
+            .with("DataVersion", 5023i32)
+            .with("version", 19133i32);
+        put(
+            &dir.path().join("level.dat"),
+            &Compound::new().with("Data", data),
+        );
+        dir
+    }
+
+    fn upgrade(world: &Path) -> Result<UpgradeReport, UpgradeError> {
+        upgrade_world(world, GameVersion::V26_3, GameVersion::V26_4)
+    }
+
+    /// Command storage is free-form NBT: the upgrade stamps it and changes nothing in it.
+    #[test]
+    fn command_storage_contents_are_not_converted() {
+        let dir = world();
+        let item = Compound::new().with("id", "x").with(
+            "components",
+            Compound::new()
+                .with("minecraft:consumable", Compound::new())
+                .with("minecraft:equippable", Compound::new().with("slot", "head")),
+        );
+        let data = Compound::new().with("contents", Compound::new().with("a", item));
+        let document = Compound::new()
+            .with("DataVersion", 5023i32)
+            .with("data", data.clone());
+        let storage = dir.path().join("data/mymap/command_storage.dat");
+        put(&storage, &document);
+        // The same item in another saved data file gains the sounds.
+        let other = dir.path().join("data/mymap/other.dat");
+        put(&other, &document);
+        upgrade(dir.path()).unwrap();
+        let stored = get(&storage);
+        assert_eq!(stored.int("DataVersion"), Some(5136));
+        assert_eq!(stored.compound("data"), Some(&data));
+        assert_ne!(get(&other).compound("data"), Some(&data));
     }
 }
