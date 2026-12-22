@@ -325,7 +325,13 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
         let taken = match key {
             "minecraft:block_entity_data" | "minecraft:block_state" => true,
             "minecraft:custom_name" if nameable => {
-                entity.nbt.insert("CustomName", value.clone());
+                // A skull's key is the one of its component.
+                let field = if kind == "minecraft:skull" {
+                    "custom_name"
+                } else {
+                    "CustomName"
+                };
+                entity.nbt.insert(field, value.clone());
                 true
             }
             "minecraft:lock" if container || kind == "minecraft:beacon" => {

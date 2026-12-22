@@ -2800,4 +2800,18 @@ mod tests {
         assert_eq!(furnace.get("LootTable"), None);
         assert!(component_kept(&furnace, "minecraft:container_loot"));
     }
+
+    /// A head saves its name as `custom_name`; other block entities as `CustomName`.
+    #[test]
+    fn a_named_head_saves_its_name_under_custom_name() {
+        let named = || plank_nbt::Compound::new().with("minecraft:custom_name", "Head");
+        for head in ["minecraft:player_head", "minecraft:zombie_head"] {
+            let nbt = place_on_stone(item_with(head, named()));
+            assert_eq!(nbt.string("custom_name"), Some("Head"), "{head}");
+            assert_eq!(nbt.get("CustomName"), None, "{head}");
+        }
+        let chest = place_on_stone(item_with("minecraft:chest", named()));
+        assert_eq!(chest.string("CustomName"), Some("Head"));
+        assert_eq!(chest.get("custom_name"), None);
+    }
 }
