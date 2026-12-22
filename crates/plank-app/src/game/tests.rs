@@ -363,6 +363,34 @@ pub(super) fn state_full(
     (state, storage, Channel { rx, _tx: tx })
 }
 
+/// A new server over what `storage` holds, as after a kill: nothing in memory is kept. Its
+/// completions still arrive on the channel `storage` was made with.
+pub(super) fn restarted(storage: &Arc<MemoryStorage>, world: WorldInfo) -> ServerState {
+    let settings = Arc::new(ServerSettings {
+        view_distance: 2,
+        storage: StorageTuning {
+            max_concurrent_loads_per_player: 10_000,
+            max_generations_per_tick: 10_000,
+            ..StorageTuning::default()
+        },
+        white_list: false,
+        ..ServerSettings::default()
+    });
+    let setup = WorldSetup {
+        info: world,
+        generator: Arc::new(TestGenerator),
+        other_levels: Vec::new(),
+        storage: storage.clone(),
+        features: None,
+    };
+    ServerState::new(
+        settings,
+        Arc::new(SharedState::default()),
+        setup,
+        test_ports(),
+    )
+}
+
 /// Runs `body` with `subscriber` as this thread's subscriber, to capture the console lines it
 /// logs.
 ///
@@ -1196,6 +1224,7 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
         pos.z.floor() as i32,
     );
     let pig_chunk = pig_block.chunk();
+
     let pigs_in = |state: &mut ServerState| {
         let store = &state.block_changes.context.entities;
         state
@@ -1209,7 +1238,7 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
     };
     // A save built the records while the pig was ridden in the level.
     state.refresh_store_records();
-    assert_eq!(pigs_in(&mut state), 1);
+    assert_eq!(pigs_in(&mut state), 0);
     state.handle(Inbound::Leave { connection: 1 }, Instant::now());
     assert_eq!(
         pigs_in(&mut state),
@@ -2480,4 +2509,132 @@ fn unrequested_config_acknowledgement_and_cookie_response_disconnect_in_play() {
             "the disconnect reason names {needle}: {text}"
         );
     }
+}
+
+/// Whether any stored compound of `list` is a pig.
+fn holds_pig(list: &[plank_nbt::Compound]) -> bool {
+    list.iter()
+        .any(|record| record.string("id") == Some("minecraft:pig"))
+}
+
+/// The vehicle of one rider is in the player file of every save and in no chunk record
+/// (`saveParentVehicle`, `shouldBeSaved`), so after a kill it is exactly once on disk. A
+/// dismounted one is back in the chunk record.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one ride, its saves and the reload")]
+fn the_rolling_save_and_save_all_keep_a_ridden_vehicle_with_the_rider() {
+    let (mut state, storage, rx) = state_with(2, |t| t.autosave_period_ticks = 20, info());
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let at = state.players[&1].pos();
+    // It stays where it is: the test world has no ground.
+    let still = plank_nbt::Compound::new()
+        .with("NoGravity", true)
+        .with("NoAI", true);
+    let pig = state
+        .summon_entity("minecraft:pig", at, Some(&still))
+        .unwrap();
+    let key = plank_ports::ChunkKey::new(plank_ports::LevelId::OVERWORLD, ChunkPos::new(0, 0));
+    let chunk_holds_pig = |storage: &MemoryStorage| {
+        storage
+            .entities(key)
+            .is_some_and(|save| holds_pig(&save.entities))
+    };
+    let player_holds_pig = |storage: &MemoryStorage| {
+        storage
+            .player(uuid_of("Alex"))
+            .and_then(|save| save.raw)
+            .and_then(|raw| {
+                raw.compound("RootVehicle")?
+                    .compound("Entity")
+                    .map(|e| e.string("id") == Some("minecraft:pig"))
+            })
+            .unwrap_or(false)
+    };
+    // Unridden: the chunk's.
+    state.handle(
+        Inbound::Console {
+            line: "save-all".to_owned(),
+        },
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &rx);
+    assert!(chunk_holds_pig(&storage) && !player_holds_pig(&storage));
+
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    // Several autosave periods: the rolling player save and the chunk's.
+    for _ in 0..50 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    assert!(player_holds_pig(&storage), "the rolling save");
+    assert!(!chunk_holds_pig(&storage), "the chunk autosave");
+    assert!(
+        state.block_changes.context.entities.get(pig).is_some(),
+        "the pig stays in the level"
+    );
+    assert_eq!(state.players[&1].vehicle(), Some(pig));
+
+    storage.clear_requests();
+    state.handle(
+        Inbound::Console {
+            line: "save-all".to_owned(),
+        },
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &rx);
+    assert!(player_holds_pig(&storage), "/save-all");
+    assert!(!chunk_holds_pig(&storage));
+
+    state.handle(
+        Inbound::Console {
+            line: "ride Alex dismount".to_owned(),
+        },
+        Instant::now(),
+    );
+    assert_eq!(state.players[&1].vehicle(), None);
+    state.handle(
+        Inbound::Console {
+            line: "save-all".to_owned(),
+        },
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &rx);
+    assert!(chunk_holds_pig(&storage) && !player_holds_pig(&storage));
+
+    // Riding again, then a kill after the autosaves: the reload has the pig once.
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player_force(
+            &mut world,
+            &mut players,
+            player_id,
+            pig
+        ));
+    }
+    for _ in 0..50 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    drop(state);
+    let mut state = restarted(&storage, info());
+    join(&mut state, &storage, &rx, 1, "Alex");
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    let pigs = pig_ids(&state);
+    assert_eq!(pigs.len(), 1);
+    assert_eq!(state.players[&1].vehicle(), Some(pigs[0]));
 }

@@ -314,6 +314,7 @@ impl ItemStore {
                 .into_iter()
                 .flatten()
                 .filter_map(|&id| store.get(id))
+                .filter(|entity| !store.travels_with_player(entity))
             {
                 match nbt::encode_root(entity, &|id| store.get(id)) {
                     Some(compound) => out.push(compound),
@@ -417,7 +418,7 @@ fn disk_map(
     let mut map: FxHashMap<ChunkPos, Vec<Compound>> = FxHashMap::default();
     for entity in store.iter() {
         let chunk = chunk_of(entity);
-        if skip.contains(&chunk) {
+        if skip.contains(&chunk) || store.travels_with_player(entity) {
             continue;
         }
         // M11b (design D11): a vehicle carries its stored passengers; a passenger is not saved

@@ -57,15 +57,7 @@ pub(crate) fn save_everything(state: &mut ServerState) {
         .collect();
     connections.sort_unstable();
     for (_, connection) in connections {
-        let Some(level) = state.player_level(connection) else {
-            continue;
-        };
-        // M10b (B22): the pearls are taken for the save with their owner.
-        state.in_level(level, false, |state| state.save_pearls(connection));
-        let world_uuid = state.world_uuid_of(level);
-        if let Some(player) = state.players.get(&connection) {
-            crate::game::save_player(state.storage.as_ref(), world_uuid, player);
-        }
+        state.save_in_place(connection);
     }
     // M12: every loaded level's dirty chunks, in vanilla's order.
     let storage = std::sync::Arc::clone(&state.storage);

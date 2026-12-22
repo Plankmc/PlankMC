@@ -81,6 +81,9 @@ pub struct EntityStore {
     index: EntityIndex,
     /// The players' boxes, by entity id (their proxies' exact box test).
     player_boxes: BTreeMap<i32, Aabb>,
+    /// Every entity id a player of this store had. Ids are never used twice, so a passenger
+    /// id in this set is a player even while it has no proxy.
+    players_seen: FxHashSet<i32>,
     /// Visibility changes not taken yet.
     changes: Vec<VisibilityChange>,
     /// Spigot's `max-tnt-per-tick` counter (D18): primed TNT ticked this tick, reset by the
@@ -562,12 +565,45 @@ impl EntityStore {
 
     /// A player joined (or respawned) with `bounding_box`: their proxy is filed (D6).
     pub fn add_player(&mut self, id: i32, bounding_box: Aabb) {
+        self.note_player(id);
         self.index.insert_kind(
             IndexEntry::Player(id),
             feet(&bounding_box),
             (player_type_id(), true),
         );
         self.player_boxes.insert(id, bounding_box);
+    }
+
+    /// Records that `id` is a player's entity id (before it is made a passenger).
+    pub fn note_player(&mut self, id: i32) {
+        self.players_seen.insert(id);
+    }
+
+    /// `countPlayerPassengers`: the players riding `entity`, directly or through a rider.
+    pub fn player_passengers(&self, entity: &Entity) -> usize {
+        entity
+            .base
+            .passenger_ids
+            .iter()
+            .map(|id| {
+                if self.players_seen.contains(id) {
+                    1
+                } else {
+                    self.get(*id)
+                        .map_or(0, |rider| self.player_passengers(rider))
+                }
+            })
+            .sum()
+    }
+
+    /// Whether `entity` belongs to a stack that carries exactly one player: that player's
+    /// data holds the stack and the chunk's record leaves it out (`Entity.shouldBeSaved`).
+    pub fn travels_with_player(&self, entity: &Entity) -> bool {
+        let mut root = entity;
+        while let Some(up) = root.base.vehicle.and_then(|id| self.get(id)) {
+            root = up;
+        }
+        !root.base.passenger_ids.is_empty() && self.player_passengers(root) == 1
     }
 
     /// A player's accepted move changed their box: their proxy follows (D6).
@@ -680,7 +716,14 @@ impl EntityStore {
     /// are returned in the chunk's insertion order for the application to save (D9). The
     /// chunk's level is the caller's to push.
     pub fn unload_chunk(&mut self, chunk: ChunkPos) -> Vec<Entity> {
-        self.entities_in_chunk(chunk)
+        let mut leaving = self.entities_in_chunk(chunk);
+        // A stack that travels with its player stays (`ChunkEntitySlices.unload` removes
+        // only what it saves).
+        leaving.retain(|id| {
+            self.get(*id)
+                .is_none_or(|entity| !self.travels_with_player(entity))
+        });
+        leaving
             .into_iter()
             .filter_map(|id| self.remove(id, RemovalReason::UnloadedToChunk))
             .collect()

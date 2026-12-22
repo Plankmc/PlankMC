@@ -2057,15 +2057,7 @@ impl ServerState {
 
         // 7. Rolling player saves (R66), each stamped with its level's world UUID.
         for connection in self.player_saves.due(self.tick_count) {
-            let Some(level) = self.player_level(connection) else {
-                continue;
-            };
-            // M10b (B22): the pearls are saved with the player.
-            self.in_level(level, false, |state| state.save_pearls(connection));
-            let world_uuid = self.world_uuid_of(level);
-            if let Some(player) = self.players.get(&connection) {
-                save_player(self.storage.as_ref(), world_uuid, player);
-            }
+            self.save_in_place(connection);
         }
 
         // 8. Level autosave (R76).
@@ -2081,6 +2073,19 @@ impl ServerState {
         for player in self.players.values_mut() {
             player.flush();
         }
+    }
+
+    /// Saves a player who stays in the game: their pearls (M10b B22) and the stack they ride
+    /// go with their data.
+    pub(crate) fn save_in_place(&mut self, connection: ConnectionId) {
+        let Some(level) = self.player_level(connection) else {
+            return;
+        };
+        let world_uuid = self.world_uuid_of(level);
+        self.in_level(level, false, |state| {
+            state.save_pearls(connection);
+            riding::save_player_riding(state, connection, world_uuid);
+        });
     }
 
     /// The players' tracker tick (step 6b's tracking half): team colours first, then
