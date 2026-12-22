@@ -125,8 +125,8 @@ pub(super) fn play_with_pitch(cx: &mut MobCtx<'_>, name: &str) {
 }
 
 /// `dropFromGiftLootTable(table, spawnAtLocation)` (or the entity-interact table of a brush):
-/// rolls `table` from its random sequence and drops every stack at the mob. Whether the table gave anything
-/// (also when the hook refused a drop).
+/// rolls `table` from its random sequence and drops every stack at the mob. Whether the table
+/// gave anything (also when the hook refused a drop).
 pub(super) fn drop_gift(cx: &mut MobCtx<'_>, table: &str) -> bool {
     let stacks = gift_stacks(cx, table);
     let any = !stacks.is_empty();

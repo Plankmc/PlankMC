@@ -378,7 +378,7 @@ impl ArgumentType<CommandSource> for LootPredicateArgument {
     }
 }
 
-/// A parsed `loot_table`: a shipped table by id, or an inline table (decoded).
+/// A parsed `loot_table`: a loaded table by id, or an inline table (decoded).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LootTableValue {
     /// The decoded table.

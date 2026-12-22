@@ -89,6 +89,7 @@ The structure templates are converted once and cached as
 A damaged file is converted again from the inner jar. Older builds wrote
 `cache/mojang_<version>-<outer pin>.templates.json`; those files are not read any more and may
 be deleted.
+
 Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula), and both
 vanilla and Paper gate the start on it: they read `eula.txt` in the server directory (writing
 it with `eula=false` when it is missing or unreadable) and stop with "You need to agree to the
@@ -215,6 +216,17 @@ crates/plank-game/src/generated/loot_entities_26_4.json
 crates/plank-game/src/generated/loot_chests_26_3.json
 crates/plank-game/src/generated/loot_chests_26_4.json
 crates/plank-game/src/loot/trial_chamber.json
+crates/plank-game/src/generated/advancements.json
+crates/plank-game/src/generated/loot_blocks.json
+crates/plank-game/src/generated/loot_chests.json
+crates/plank-game/src/generated/loot_entities.json
+crates/plank-game/src/generated/recipe_unlocks.json
+crates/plank-game/src/generated/recipes.json
+data/26.3/worldgen/structure_template.json
+crates/plank-data/src/generated/context_providers.rs
+crates/plank-data/src/generated/enchantment_providers.rs
+crates/plank-data/src/generated/registry_data.rs
+crates/plank-data/src/generated/worldgen.rs
 ```
 
 Some loot tables and the trial spawner configs were also written by hand as text inside

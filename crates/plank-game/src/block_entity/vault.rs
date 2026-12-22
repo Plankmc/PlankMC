@@ -924,7 +924,7 @@ fn uuids(nbt: &Compound, key: &str) -> Vec<u128> {
         .collect()
 }
 
-/// The loot table `id`, from the trial chamber reward tables Plank ships.
+/// The loot table `id`, from the trial chamber reward tables.
 pub fn loot_table(id: &str) -> Option<&'static LootTable> {
     crate::loot::trial_chamber::table(id)
 }

@@ -11,7 +11,7 @@
 //! The feedback counts tracked drops (one per successful placement, empty replacements
 //! included) and is not broadcast to operators; the result is that count.
 //!
-//! Differences from vanilla: a loot table id Plank does not ship is an unknown element, an
+//! Differences from vanilla: a loot table id Plank does not load is an unknown element, an
 //! inline table that references a predicate by id does not decode (no predicate registry),
 //! and a killed entity's facts carry its type, position and equipment only. In 26.4 the
 //! table argument's param-set validation is not modelled (no argument validation exists
