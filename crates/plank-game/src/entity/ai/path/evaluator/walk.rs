@@ -644,19 +644,18 @@ impl WalkNodeEvaluator {
         x: i32,
         y: i32,
         z: i32,
-        mut best: Option<NodeId>,
+        best: Option<NodeId>,
     ) -> Option<NodeId> {
-        let min_y = cx.min_y();
-        let mut y = y - 1;
-        while y > min_y {
-            let t = self.cached_type(cx, mob, x, y, z);
-            if t != PathType::Water {
-                return best;
-            }
-            best = Some(update_cost_to_max(arena, x, y, z, t, mob.malus(t)));
-            y -= 1;
-        }
-        best
+        // Top down, never the lowest layer of the world.
+        (cx.min_y() + 1..y)
+            .rev()
+            .map_while(|under| {
+                let found = self.cached_type(cx, mob, x, under, z);
+                (found == PathType::Water)
+                    .then(|| update_cost_to_max(arena, x, under, z, found, mob.malus(found)))
+            })
+            .last()
+            .or(best)
     }
 
     /// `tryFindFirstGroundNodeBelow`: the first cell below that is not open (blocked when
