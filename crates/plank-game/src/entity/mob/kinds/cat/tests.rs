@@ -865,3 +865,67 @@ fn m11d_ct_phantom_is_scared_by_a_cat() {
         "the cat hissed"
     );
 }
+
+/// The prey each target goal of the mob finds over many interval draws.
+fn hunted(h: &mut Harness) -> Vec<Option<crate::entity::EntityRef>> {
+    use crate::entity::ai::goal::GoalKind;
+
+    let entity = h.world.context().entities.get_mut(h.id).unwrap();
+    let crate::entity::EntityKind::Mob(record) = &mut entity.kind else {
+        panic!("a mob");
+    };
+    let ai = record.ai.take().unwrap();
+    ai.targets
+        .goals
+        .iter()
+        .map(|entry| {
+            let mut goal = entry.goal.clone();
+            if !(0..200).any(|_| h.run(|cx| goal.can_use(cx))) {
+                return None;
+            }
+            match goal {
+                GoalKind::NonTameRandomTarget(goal) => goal.inner.target,
+                GoalKind::NearestAttackableTarget(goal) => goal.target,
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// A level with the hunter and one `prey` three blocks away, a baby when `baby`, in water
+/// when `wet`; returns the harness and the prey.
+fn with_prey(prey: &str, baby: bool, wet: bool) -> (Harness, crate::entity::EntityRef) {
+    let mut h = harness();
+    let id = h.world.add_mob(prey, Vec3::new(3.5, 64.0, 0.5));
+    if baby {
+        crate::entity::mob::breeding::set_age(&mut h.world, id, -24_000);
+    }
+    h.world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .physics
+        .in_water = wet;
+    (h, crate::entity::EntityRef::Stored(id))
+}
+
+/// `Cat.registerGoals`: an untamed cat hunts rabbits and baby turtles on land; a tamed one
+/// hunts nothing.
+#[test]
+fn an_untamed_cat_hunts_rabbits_and_baby_turtles_on_land() {
+    let (mut h, rabbit) = with_prey("minecraft:rabbit", false, false);
+    assert_eq!(hunted(&mut h), [Some(rabbit), None]);
+    let (mut h, turtle) = with_prey("minecraft:turtle", true, false);
+    assert_eq!(hunted(&mut h), [None, Some(turtle)]);
+    for (baby, wet) in [(false, false), (true, true)] {
+        let (mut h, _) = with_prey("minecraft:turtle", baby, wet);
+        assert_eq!(hunted(&mut h), [None, None], "{baby} {wet}");
+    }
+    for (prey, baby) in [("minecraft:rabbit", false), ("minecraft:turtle", true)] {
+        let (mut h, _) = with_prey(prey, baby, false);
+        edit(&mut h, |cat| cat.tame.tame = true);
+        assert_eq!(hunted(&mut h), [None, None], "tamed {prey}");
+    }
+}
