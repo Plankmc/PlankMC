@@ -296,8 +296,12 @@ impl ServerState {
             if let Some(killer_connection) = killer_connection
                 && killer_connection != connection
             {
-                let direct_entity_type = source.direct.map(|entity| self.entity_type_name(entity));
-                let source_entity_type = source.causing.map(|entity| self.entity_type_name(entity));
+                let direct_entity_type = source
+                    .direct
+                    .and_then(|entity| self.entity_type_name(entity));
+                let source_entity_type = source
+                    .causing
+                    .and_then(|entity| self.entity_type_name(entity));
                 self.trigger(
                     killer_connection,
                     crate::game::advancements::TriggerEvent::KilledEntity {
