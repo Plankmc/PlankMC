@@ -298,6 +298,8 @@ fn copy_over(cx: &mut MobCtx<'_>, converted: &mut Entity, params: ConversionPara
     mob.living.fall_flying = old_mob.living.fall_flying;
     mob.living.hurt_time = old_mob.living.hurt_time;
     mob.living.absorption = old_mob.living.absorption;
+    // `ConversionType.SINGLE`: `setSleepingPos`, the synched position without the pose.
+    mob.mob.sleeping_pos = old_mob.mob.sleeping_pos;
     mob.mob.body.body_yaw = old_mob.mob.body.body_yaw;
     mob.mob.body.old_body_yaw = old_mob.mob.body.body_yaw;
     if params.preserve_can_pick_up_loot {

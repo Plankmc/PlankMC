@@ -29,6 +29,10 @@ use crate::living::effects::Effects;
 use crate::living::impulse::ImpulseContext;
 use crate::util::java_random::JavaRandom;
 
+/// Paper's `Mth.square(16)` in `LivingEntity.readAdditionalSaveData`: the squared distance
+/// within which a saved sleeping position is believed.
+pub const MAX_SLEEPING_DISTANCE_SQR: f64 = 256.0;
+
 /// The `LivingEntity`, `Mob`, `AgeableMob` and `Animal` keys the codec owns.
 const MOB_KEYS: &[&str] = &[
     "Health",
@@ -138,7 +142,7 @@ pub(crate) fn load_live(
     mob.mob.body.body_yaw = yaw;
     mob.mob.body.old_body_yaw = yaw;
     load(mob, stored, type_id, e);
-    // Paper reads a sleeping position only within 4 blocks of the loaded position. The bed
+    // Paper reads a sleeping position only within 16 blocks of the loaded position. The bed
     // is checked by the first tick, or at once by a later load
     // ([`crate::entity::nbt::load_into`]).
     mob.mob.sleeping_pos = mob.mob.sleeping_pos.filter(|bed| {
@@ -147,7 +151,7 @@ pub(crate) fn load_live(
             base.pos.y - f64::from(bed.y),
             base.pos.z - f64::from(bed.z),
         );
-        dx * dx + dy * dy + dz * dz < 16.0
+        dx * dx + dy * dy + dz * dz < MAX_SLEEPING_DISTANCE_SQR
     });
     // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
     // when the egg's home is missing (the species codec has no position).

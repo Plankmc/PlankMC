@@ -145,8 +145,12 @@ fn wake_sleeping_at(world: &mut dyn BlockWorld, bed: BlockPos) -> bool {
         .entities
         .iter()
         .find(|entity| match &entity.kind {
+            // `getEntitiesOfClass(Villager, new AABB(pos), isSleeping)`: by the box, not by
+            // the sleeping position.
             EntityKind::Mob(mob) => {
-                matches!(mob.species, Species::Villager(_)) && mob.mob.sleeping_pos == Some(bed)
+                matches!(mob.species, Species::Villager(_))
+                    && mob.mob.sleeping_pos.is_some()
+                    && meets_block(&entity.base, bed)
             }
             _ => false,
         })
@@ -162,6 +166,18 @@ fn wake_sleeping_at(world: &mut dyn BlockWorld, bed: BlockPos) -> bool {
     }
     .stop_sleeping();
     true
+}
+
+/// Whether the box of `entity` overlaps the unit cube of `pos` (`AABB.intersects`).
+fn meets_block(entity: &crate::entity::EntityBase, pos: BlockPos) -> bool {
+    let half = f64::from(entity.width) / 2.0;
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    entity.pos.x - half < x + 1.0
+        && entity.pos.x + half > x
+        && entity.pos.y < y + 1.0
+        && entity.pos.y + f64::from(entity.height) > y
+        && entity.pos.z - half < z + 1.0
+        && entity.pos.z + half > z
 }
 
 /// `ServerPlayer.startSleepInBed`'s monster scan: a monster within 8 blocks horizontally and
@@ -616,3 +632,6 @@ mod tests {
         assert_eq!(asleep, 1);
     }
 }
+
+#[cfg(test)]
+mod wake_tests;

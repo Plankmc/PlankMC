@@ -61,12 +61,12 @@ use rustc_hash::FxHashMap;
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
-use super::super::player::Player;
 #[cfg(test)]
 use super::super::player::living::damage_sources;
 use super::super::player::living::{
     PlayerCtx, PlayerSources, damage_event, max_health_snapshot, source_of,
 };
+use super::super::player::{Player, StandUp, finish_wake};
 use super::super::tracking::Tracking;
 use super::{Entities, LEVEL_EVENT_RANGE, encode, projectile_view, tracked};
 
@@ -90,6 +90,11 @@ pub(crate) struct GamePlayers<'a> {
     pub(crate) entities: &'a mut Entities,
     /// The port's sound seed sequence.
     pub(crate) seed: i64,
+    /// The level's sleep counts and its `players_sleeping_percentage` rule, for the wake
+    /// of a hurt sleeper.
+    pub(crate) sleep_status: &'a mut (i32, i32),
+    /// See [`Self::sleep_status`].
+    pub(crate) sleep_percentage: i32,
     /// The players of the other levels, set aside while the level ticks (M12 Q3).
     pub(crate) away: &'a FxHashMap<ConnectionId, Player>,
     /// The living events held behind a `FlushAwards` marker until the entity phase ends
@@ -675,16 +680,6 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage. The
-        // level's sleeping status is announced by the next level tick.
-        super::super::player::wake_up_player(
-            self.players,
-            self.tracking,
-            world,
-            connection,
-            true,
-            None,
-        );
         let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
         })?;
@@ -969,6 +964,18 @@ impl GamePlayers<'_> {
                     );
                 }
                 LivingEvent::MotionChanged => player.vitals_mut().body.hurt_marked = true,
+                LivingEvent::StoppedSleeping { pos, yaw, pitch } => {
+                    let announce = Some((&mut *self.sleep_status, self.sleep_percentage));
+                    let stand = StandUp { pos, yaw, pitch };
+                    finish_wake(
+                        self.players,
+                        self.tracking,
+                        connection,
+                        stand,
+                        true,
+                        announce,
+                    );
+                }
                 LivingEvent::HealthSync => {
                     let living = player.living();
                     let packet = SetHealth {
@@ -1438,6 +1445,12 @@ impl ServerState {
     pub(in crate::game) fn entity_phase_parts(&mut self) -> (LevelBlocks<'_>, GamePlayers<'_>) {
         let inputs = self.level_inputs();
         let seed = inputs.game_time ^ 0x5DEE_CE66_D1CE_4E5B;
+        let sleep_percentage = self
+            .world
+            .level_state
+            .rules()
+            .get_int("players_sleeping_percentage")
+            .unwrap_or(100);
         let world = LevelBlocks::new(
             &mut self.world.chunks,
             &mut self.block_changes,
@@ -1453,6 +1466,8 @@ impl ServerState {
             tracking: &mut self.tracking,
             entities: &mut self.entities,
             seed,
+            sleep_status: &mut self.sleep_status,
+            sleep_percentage,
             away: &self.levels.away,
             held: Vec::new(),
         };

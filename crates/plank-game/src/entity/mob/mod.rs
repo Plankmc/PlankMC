@@ -207,14 +207,6 @@ pub(crate) fn sync_sleep_data(
     }
 }
 
-/// `AbstractBedBlock.getSleepHeight`: the highest point of the block's collision shape, as an
-/// absolute Y, `None` for an empty shape.
-fn bed_sleep_height(state: u16, pos: BlockPos) -> Option<f64> {
-    let shape = crate::blocks::support::collision_shape(state);
-    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
-    Some(f64::from(pos.y) + max_y)
-}
-
 /// `LivingEntity.setPosToBed`'s point over the bed at `bed`.
 fn lying_pos(bed: BlockPos, sleep_height: f64) -> Vec3 {
     Vec3::new(
@@ -718,7 +710,9 @@ impl MobCtx<'_> {
     /// bed becomes occupied and the motion stops.
     pub fn start_sleeping(&mut self, pos: BlockPos) -> bool {
         let state = self.world.state(pos);
-        let Some(sleep_height) = bed_sleep_height(state, pos) else {
+        let Some(sleep_height) =
+            crate::living::respawn::bed_sleep_height(self.world.as_dyn(), state, pos)
+        else {
             return false;
         };
         let Some(asleep) = with_property(state, "occupied", "true") else {
@@ -747,10 +741,7 @@ impl MobCtx<'_> {
         let Some(bed) = self.mob().mob.sleeping_pos else {
             return;
         };
-        let state = self.world.state(bed);
-        if crate::blocks::families::family(state) == crate::blocks::families::Family::Bed {
-            self.leave_bed(bed, state);
-        }
+        self.leave_bed(bed);
         self.mob_mut().mob.sleeping_pos = None;
         self.sync_sleep(None);
         refresh_dimensions_world(self.world, self.id);
@@ -759,24 +750,9 @@ impl MobCtx<'_> {
         }
     }
 
-    /// The bed's part of [`Self::stop_sleeping`]: free it, `onStopSleeping`, then
-    /// `findStandUpPosition` (above the bed when there is no spot).
-    fn leave_bed(&mut self, bed: BlockPos, state: u16) {
-        use crate::blocks::families::state::{get_dir, name};
-        if let Some(awake) = with_property(state, "occupied", "false") {
-            self.set_block(bed, awake, UpdateFlags::ALL);
-        }
-        let dimension = self.world.context_ref().environment.dimension;
-        let straw = name(state) == "minecraft:straw_bed";
-        if crate::living::respawn::bed_rule(dimension, straw).destroy_on_leave {
-            crate::blocks::sign::play_block_sound(
-                self.world,
-                bed,
-                "minecraft:block.straw_bed.break_leave",
-            );
-            self.set_block(bed, 0, UpdateFlags::ALL);
-        }
-        let facing = get_dir(state, "facing").unwrap_or(crate::world::Direction::North);
+    /// The bed's part of [`Self::stop_sleeping`] for this mob
+    /// ([`crate::living::respawn::leave_bed`]).
+    fn leave_bed(&mut self, bed: BlockPos) {
         let type_id = self.type_id();
         let (width, height, _) = dimensions(type_id, &Species::for_type(type_id), false);
         let who = crate::living::respawn::Dismount {
@@ -788,28 +764,12 @@ impl MobCtx<'_> {
             player: false,
         };
         let yaw = self.base().yaw;
-        let stand =
-            crate::living::respawn::bed_stand_up_for(self.world.as_dyn(), bed, facing, yaw, who)
-                .unwrap_or_else(|| {
-                    Vec3::new(
-                        f64::from(bed.x) + 0.5,
-                        f64::from(bed.y + 1) + 0.1,
-                        f64::from(bed.z) + 0.5,
-                    )
-                });
-        let (dx, dz) = (
-            f64::from(bed.x) + 0.5 - stand.x,
-            f64::from(bed.z) + 0.5 - stand.z,
-        );
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla narrows the angle to float"
-        )]
-        let look = (dz.atan2(dx).to_degrees() as f32 - 90.0 + 180.0).rem_euclid(360.0) - 180.0;
-        let base = self.base_mut();
-        base.pos = stand;
-        base.yaw = look;
-        base.pitch = 0.0;
+        if let Some((stand, look)) = crate::living::respawn::leave_bed(self.world, bed, yaw, who) {
+            let base = self.base_mut();
+            base.pos = stand;
+            base.yaw = look;
+            base.pitch = 0.0;
+        }
     }
 
     /// The `LAST_WOKEN` memory of a woken villager; while its AI is out (its own tick) the
@@ -835,7 +795,8 @@ impl MobCtx<'_> {
         self.sleeping_pos().is_some_and(|bed| {
             let state = self.world.state(bed);
             crate::blocks::families::family(state) == crate::blocks::families::Family::Bed
-                && bed_sleep_height(state, bed).is_some()
+                && crate::living::respawn::bed_sleep_height(self.world.as_dyn(), state, bed)
+                    .is_some()
         })
     }
 
@@ -846,9 +807,11 @@ impl MobCtx<'_> {
             return false;
         };
         let state = self.world.state(bed);
-        let Some(sleep_height) = bed_sleep_height(state, bed).filter(|_| {
-            crate::blocks::families::family(state) == crate::blocks::families::Family::Bed
-        }) else {
+        let Some(sleep_height) =
+            crate::living::respawn::bed_sleep_height(self.world.as_dyn(), state, bed).filter(
+                |_| crate::blocks::families::family(state) == crate::blocks::families::Family::Bed,
+            )
+        else {
             return false;
         };
         self.base_mut().pos = lying_pos(bed, sleep_height);

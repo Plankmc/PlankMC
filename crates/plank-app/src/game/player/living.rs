@@ -53,14 +53,14 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::LpVec3;
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{Identifier, TextComponent, Vec3};
+use plank_types::{BlockPos, Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
 use tracing::debug;
 
 use super::super::ServerState;
 use super::super::scoreboard::StatScoreChange;
 use super::super::tracking::LivingData;
-use super::Player;
+use super::{Player, StandUp, stand_up};
 use plank_game::stat::{StatKey, custom};
 
 /// The keys of the player's file the living state owns (D22): the stored document no longer
@@ -294,7 +294,10 @@ pub(in crate::game) struct PlayerCtx<'a> {
     in_water: bool,
     client_loaded: bool,
     spectator: bool,
-    sleeping: bool,
+    /// The bed the player sleeps in.
+    sleeping: Option<BlockPos>,
+    /// A hurt woke it: the teleport out of the bed zeroes the motion before a knockback.
+    woke: bool,
     motion: Vec3,
     motion_set: bool,
     /// The players behind damage sources, resolved on demand.
@@ -340,7 +343,8 @@ impl<'a> PlayerCtx<'a> {
             in_water: vitals.body.was_touching_water,
             client_loaded: player.has_client_loaded(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
-            sleeping: player.sleeping().is_some(),
+            sleeping: player.sleeping().map(|sleep| sleep.pos),
+            woke: false,
             motion: vitals.body.motion,
             motion_set: false,
             sources,
@@ -377,10 +381,14 @@ impl<'a> PlayerCtx<'a> {
             changed,
             motion,
             motion_set,
+            woke,
             mut events,
             inventory_changed,
             ..
         } = self;
+        if woke {
+            player.movement.vitals.body.motion = Vec3::default();
+        }
         if motion_set && !drop_motion {
             // Only the knockbacks set the motion here; `knockback` also sets `hasImpulse`,
             // whose motion goes to the trackers at the next tracker pass (D37 amendment).
@@ -446,7 +454,25 @@ impl LivingCtx for PlayerCtx<'_> {
     }
 
     fn is_sleeping(&self) -> bool {
-        self.sleeping
+        self.sleeping.is_some()
+    }
+
+    fn stop_sleeping(&mut self) {
+        let Some(bed) = self.sleeping.take() else {
+            return;
+        };
+        let stand = stand_up(self.world, bed, self.position, self.yaw, self.pitch);
+        self.position = stand.pos;
+        self.yaw = stand.yaw;
+        self.pitch = stand.pitch;
+        self.eyes = Vec3::new(stand.pos.x, stand.pos.y + 1.62, stand.pos.z);
+        self.motion = Vec3::default();
+        self.woke = true;
+        self.events.push(LivingEvent::StoppedSleeping {
+            pos: stand.pos,
+            yaw: stand.yaw,
+            pitch: stand.pitch,
+        });
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -1205,8 +1231,6 @@ impl ServerState {
         let Some(connection) = self.connection_of(target) else {
             return;
         };
-        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage.
-        self.wake_player(connection, true, true);
         let facts = self.player_facts();
         if let Some((_, events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
@@ -1290,6 +1314,9 @@ impl ServerState {
                             &mut self.players,
                         );
                     }
+                }
+                LivingEvent::StoppedSleeping { pos, yaw, pitch } => {
+                    self.finish_wake(connection, StandUp { pos, yaw, pitch }, true, true);
                 }
                 LivingEvent::HurtAnimation { yaw } => player.send(&HurtAnimation {
                     entity_id: VarInt(entity_id),

@@ -11,6 +11,7 @@ use crate::entity::players::NoPlayers;
 use crate::living::damage::DamageSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::memory::MemoryWorld;
+use crate::world::{BlockWorld, PlayerFacts};
 
 const BED: BlockPos = BlockPos::new(0, 64, 0);
 /// The top of a bed's shape (9/16) plus `setPosToBed`'s 1/8.
@@ -179,7 +180,10 @@ fn a_wake_stands_up_beside_the_bed_looking_at_it() {
     ctx(&mut world, &mut players, id).stop_sleeping();
     let base = &world.context_ref().entities.get(id).unwrap().base;
     assert_eq!(base.pos, Vec3::new(1.5, 64.0, 0.5));
-    assert_eq!((base.yaw, base.pitch), (90.0, 0.0));
+    // The official divisor is the float pi: east of the bed it looks at 89.999992.
+    #[allow(clippy::excessive_precision, reason = "the official value as printed")]
+    let official = 89.999_992_f32;
+    assert_eq!((base.yaw, base.pitch), (official, 0.0));
     assert_eq!(base.motion, motion);
 }
 
@@ -261,12 +265,15 @@ fn the_first_tick_wakes_a_loaded_sleeper_without_a_bed() {
     assert_eq!(mob(&world, id).mob.sleeping_pos, None);
 }
 
-/// Paper reads a sleeping position only within 4 blocks of the loaded position.
+/// Paper believes a saved sleeping position whose squared distance to the loaded position
+/// is below `Mth.square(16)`.
 #[test]
-fn a_far_sleeping_position_is_not_loaded() {
+fn a_sleeping_position_is_loaded_within_16_blocks() {
     let mut world = level();
-    let id = load(&mut world, &stored_sleeper([0.0, 68.0, 0.0]));
-    assert_eq!(mob(&world, id).mob.sleeping_pos, None);
+    let near = load(&mut world, &stored_sleeper([15.9, 64.0, 0.0]));
+    assert_eq!(mob(&world, near).mob.sleeping_pos, Some(BED));
+    let far = load(&mut world, &stored_sleeper([16.0, 64.0, 0.0]));
+    assert_eq!(mob(&world, far).mob.sleeping_pos, None);
 }
 
 /// A later load (`/data`) runs the bed check at once.
@@ -286,4 +293,89 @@ fn a_sleeping_position_given_to_a_live_mob_is_checked_at_once() {
     world.put(BED, 0);
     crate::entity::nbt::load_into(&mut world, id, &stored_sleeper([0.9, 64.0, 0.2]));
     assert_eq!(mob(&world, id).mob.sleeping_pos, None);
+}
+
+/// `doPush` is `other.push(mob)`, which does nothing on a sleeping player; the sleeper's own
+/// `pushEntities` then moves the mob. One share a tick, not two.
+#[test]
+fn a_mob_against_a_sleeping_player_moves_once_a_tick() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:cow", Vec3::new(0.9, 64.0, 0.5));
+    let feet = Vec3::new(0.5, 64.0, 0.5);
+    world.add_player(PlayerFacts::standing(5, feet));
+    let mut players = world.memory_players().clone();
+    players.set_sleeping(
+        5,
+        Some(crate::entity::players::SleepInfo { pos: BED, timer: 0 }),
+    );
+    super::push::push_entities(&mut MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    });
+    let motion = |world: &MemoryWorld| world.context_ref().entities.get(id).unwrap().base.motion;
+    assert_eq!(motion(&world), Vec3::ZERO, "the mob's side moves nobody");
+    let sleeper_box = PlayerFacts::standing(5, feet).bounding_box;
+    super::push::pushed_by_player(&mut world, feet, &sleeper_box, None);
+    assert_eq!(
+        motion(&world),
+        crate::living::tick::push_share(feet, Vec3::new(0.9, 64.0, 0.5)).unwrap()
+    );
+}
+
+/// Paper wakes a dying sleeper only when the death was not cancelled.
+#[test]
+fn a_cancelled_death_leaves_the_sleeper_asleep() {
+    let mut world = level();
+    let id = sleeper(&mut world);
+    let hooks = std::sync::Arc::new(crate::hooks::recording::RecordingHooks::new());
+    hooks.answer(
+        crate::hooks::HookId::EntityDeath,
+        crate::hooks::recording::Answer::Cancel,
+    );
+    world.context().hooks = hooks;
+    death::die(&mut world, id, &DamageSource::of("minecraft:generic"));
+    assert_eq!(mob(&world, id).mob.sleeping_pos, Some(BED));
+    assert!(occupied(&world));
+}
+
+/// `ConversionType.SINGLE` copies the sleeping position.
+#[test]
+fn a_conversion_keeps_the_sleeping_position() {
+    let mut world = level();
+    let id = sleeper(&mut world);
+    let witch = crate::entity::types::type_id("minecraft:witch").unwrap();
+    let mut players = NoPlayers;
+    let new = convert::convert_to(
+        &mut ctx(&mut world, &mut players, id),
+        witch,
+        crate::hooks::TransformReason::Lightning,
+    )
+    .expect("converted");
+    assert_eq!(mob(&world, new).mob.sleeping_pos, Some(BED));
+}
+
+/// `StrawBedBlock.getSleepHeight`: the head takes the foot's shape top (4/16), and has no
+/// height without its foot.
+#[test]
+fn a_mob_lies_on_a_straw_bed_head_at_the_foot_s_height() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let straw = |part: &str| {
+            plank_data::blocks::block("minecraft:straw_bed")
+                .unwrap()
+                .state_with(&[("facing", "north"), ("part", part), ("occupied", "false")])
+                .unwrap()
+        };
+        let mut world = level();
+        world.put(BED, straw("head"));
+        let id = spawn_villager(&mut world);
+        let mut players = NoPlayers;
+        assert!(
+            !ctx(&mut world, &mut players, id).start_sleeping(BED),
+            "no foot"
+        );
+        world.put(BlockPos::new(0, 64, 1), straw("foot"));
+        assert!(ctx(&mut world, &mut players, id).start_sleeping(BED));
+        assert_eq!(pos(&world, id).y, 64.0 + 0.25 + 0.125);
+    });
 }

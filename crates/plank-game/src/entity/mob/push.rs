@@ -243,8 +243,12 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     {
         return;
     }
-    let asleep =
-        matches!(other.entity, EntityRef::Stored(other_id) if sleeps(cx.world.as_dyn(), other_id));
+    // A sleeping `other` takes no push and gives none back. A sleeping player still moves
+    // the mob by its own `pushEntities` ([`pushed_by_player`]).
+    let asleep = match other.entity {
+        EntityRef::Stored(other_id) => sleeps(cx.world.as_dyn(), other_id),
+        EntityRef::Player(player) => cx.players.sleeping(player).is_some(),
+    };
     if !asleep {
         if let EntityRef::Stored(other_id) = other.entity
             && mob_pushable(cx.world.as_dyn(), other_id).is_some()

@@ -1443,6 +1443,9 @@ mod tests {
         // Awake in the morning (the schedule leaves Rest within twenty ticks), the same
         // item draws the walk (polled: the sink consumes the target once it is reached).
         h.run(|cx| cx.mob.stop_sleeping());
+        // It stands east of the bed: the pickup box (half width 0.3, inflated by 1) then
+        // reaches x 2.8, so an item at 2.5 (from 2.375) would be taken without a walk.
+        assert_eq!(h.mob(|mob| mob.base().pos.x), 1.5);
         h.world.set_game_time(25_000);
         h.world.context().environment.day_time = 1_000;
         let mut drawn = false;

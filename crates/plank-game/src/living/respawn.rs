@@ -267,7 +267,7 @@ pub fn find_respawn_with(
             }
             return RespawnTarget::Block {
                 pos: feet,
-                yaw: facing_yaw(feet, pos),
+                yaw: look_yaw(feet, pos),
                 pitch: 0.0,
                 anchor: true,
             };
@@ -281,7 +281,7 @@ pub fn find_respawn_with(
         return match bed_stand_up(world.as_dyn(), pos, facing, config.yaw) {
             Some(feet) => RespawnTarget::Block {
                 pos: feet,
-                yaw: facing_yaw(feet, pos),
+                yaw: look_yaw(feet, pos),
                 pitch: 0.0,
                 anchor: false,
             },
@@ -471,22 +471,83 @@ pub fn possible_to_respawn_in(state: u16) -> bool {
     !state::is_solid(state) && !liquid
 }
 
-/// `RespawnPosAngle.of(position, towards)`: the yaw from `feet` to the bottom centre of
-/// `towards`.
+/// The yaw of a body at `feet` looking at the bottom centre of `towards`
+/// (`RespawnPosAngle.of` and `LivingEntity.stopSleeping`): the 3D direction normalized,
+/// the official arc tangent, the FLOAT pi as divisor, narrowed to float at the end. A spot
+/// straight east of a bed therefore looks at 89.999992, not 90.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "vanilla narrows the angle to float"
 )]
-fn facing_yaw(feet: Vec3, towards: BlockPos) -> f32 {
+pub fn look_yaw(feet: Vec3, towards: BlockPos) -> f32 {
     let dx = f64::from(towards.x) + 0.5 - feet.x;
+    let dy = f64::from(towards.y) - feet.y;
     let dz = f64::from(towards.z) + 0.5 - feet.z;
-    let length = (dx * dx + dz * dz).sqrt();
+    let length = (dx * dx + dy * dy + dz * dz).sqrt();
     let (x, z) = if length < 1.0E-5 {
         (0.0, 0.0)
     } else {
         (dx / length, dz / length)
     };
-    wrap_degrees(z.atan2(x).to_degrees() - 90.0) as f32
+    let radians_to_degrees = f64::from(std::f32::consts::PI);
+    wrap_degrees(crate::util::mth::atan2(z, x) * 180.0 / radians_to_degrees - 90.0) as f32
+}
+
+/// `AbstractBedBlock.getSleepHeight` of the bed state `state` at `pos`, as an absolute Y:
+/// the top of the collision shape, `None` for an empty shape. A straw bed's head takes its
+/// foot's shape and has none without its foot (`StrawBedBlock.getSleepHeight`).
+pub fn bed_sleep_height(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<f64> {
+    let mut lies_on = state;
+    if name(state) == "minecraft:straw_bed" && state::get(state, "part") == Some("head") {
+        let (x, z) = match get_dir(state, "facing")? {
+            Direction::North => (0, 1),
+            Direction::South => (0, -1),
+            Direction::West => (1, 0),
+            Direction::East => (-1, 0),
+            Direction::Down | Direction::Up => return None,
+        };
+        lies_on = world.state(pos.offset(x, 0, z));
+        if name(lies_on) != "minecraft:straw_bed" || state::get(lies_on, "part") != Some("foot") {
+            return None;
+        }
+    }
+    let shape = crate::blocks::support::collision_shape(lies_on);
+    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
+    Some(f64::from(pos.y) + max_y)
+}
+
+/// The bed's part of `LivingEntity.stopSleeping` for a body of `who` facing `yaw`, whose
+/// sleeping position is `bed`: the bed is freed, then `onStopSleeping` (a straw bed breaks),
+/// then `findStandUpPosition`, or the spot above the bed when there is none. Returns where
+/// the body stands and the yaw looking back at the bed, `None` when `bed` holds no bed
+/// block (the body then gets up where it lies).
+pub fn leave_bed(
+    world: &mut dyn BlockWorld,
+    bed: BlockPos,
+    yaw: f32,
+    who: Dismount,
+) -> Option<(Vec3, f32)> {
+    let state = world.state(bed);
+    if crate::blocks::families::family(state) != crate::blocks::families::Family::Bed {
+        return None;
+    }
+    let awake = state::with_bool(state, "occupied", false);
+    world.set_block_default(bed, awake, UpdateFlags::ALL);
+    let dimension = world.context_ref().environment.dimension;
+    let straw = name(state) == "minecraft:straw_bed";
+    if bed_rule(dimension, straw).destroy_on_leave {
+        crate::blocks::sign::play_block_sound(world, bed, "minecraft:block.straw_bed.break_leave");
+        world.set_block_default(bed, 0, UpdateFlags::ALL);
+    }
+    let facing = get_dir(state, "facing").unwrap_or(Direction::North);
+    let stand = bed_stand_up_for(world.as_dyn(), bed, facing, yaw, who).unwrap_or_else(|| {
+        Vec3::new(
+            f64::from(bed.x) + 0.5,
+            f64::from(bed.y + 1) + 0.1,
+            f64::from(bed.z) + 0.5,
+        )
+    });
+    Some((stand, look_yaw(stand, bed)))
 }
 
 /// `Mth.wrapDegrees` for doubles.
@@ -536,7 +597,8 @@ pub struct Dismount {
 }
 
 impl Dismount {
-    const PLAYER: Self = Self {
+    /// A player's own dimensions and dangers.
+    pub const PLAYER: Self = Self {
         width: 0.6,
         height: 1.8,
         fire_immune: false,

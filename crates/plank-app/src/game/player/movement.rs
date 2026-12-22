@@ -1758,7 +1758,7 @@ impl Player {
     }
 
     /// `absSnapTo(x, y, z)`: x and z clamped to ±3.0E7 again, y as given.
-    fn set_pos(&mut self, pos: Vec3) {
+    pub(super) fn set_pos(&mut self, pos: Vec3) {
         self.pos = clamp_horizontal(pos);
     }
 
