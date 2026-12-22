@@ -1514,9 +1514,10 @@ fn choose_generator_with_prefetched(
             generate_structures,
         } => match noise_generator(seed, settings.as_deref(), biome_source, dimension) {
             Ok(generator) => {
-                // Prefetched positions are joined where they are first needed; with a
-                // store the background join runs too, so that they are stored.
-                let join_now = prefetched.is_none() || ring_store.is_some();
+                // Prefetched positions are joined where they are first needed, which
+                // also stores them: a thread of its own only to store them earlier
+                // would change what a new world's start allocates.
+                let join_now = prefetched.is_none();
                 let generator = generator
                     .with_structures(*generate_structures)
                     .with_terrain_cache(terrain_cache_for_radius(generation_radius))
