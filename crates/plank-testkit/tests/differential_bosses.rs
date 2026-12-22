@@ -1313,9 +1313,8 @@ fn dragon_fight_start_26_4() {
 }
 
 /// [`dragon_body`] on 26.4, stepping one tick at a time after the dimension change: the
-/// `ticking_step` delimiter must arrive in the end too (the lookup matches it by name in the
-/// trace's version table; with the 26.3 wire id no 26.4 step ever saw it). The fight itself
-/// then runs in bulk ticks.
+/// `ticking_step` delimiter must arrive in the end too. The fight itself then runs in bulk
+/// ticks.
 async fn dragon_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
