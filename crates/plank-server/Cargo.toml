@@ -40,6 +40,8 @@ uuid = { workspace = true, features = ["v4"] }
 tempfile.workspace = true
 plank-testkit.workspace = true
 plank-protocol.workspace = true
+# The stored player of the failed-join tests.
+plank-nbt.workspace = true
 
 [lints]
 workspace = true
