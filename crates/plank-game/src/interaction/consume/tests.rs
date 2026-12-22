@@ -400,7 +400,7 @@ fn chorus_teleport_search() {
     }
     let origin = Vec3::new(0.5, -60.0, 0.5);
     for _ in 0..20 {
-        let target = teleport_randomly(&mut world, origin, 0.6, 1.8, 16.0).unwrap();
+        let target = teleport_randomly(&mut world, origin, origin, 0.6, 1.8, 16.0).unwrap();
         assert!((target.x - origin.x).abs() <= 8.0 && (target.z - origin.z).abs() <= 8.0);
         assert!(target.y >= -60.0 && target.y < -59.0, "{target:?}");
     }
@@ -414,7 +414,14 @@ fn chorus_teleport_search() {
         }
     }
     assert_eq!(
-        teleport_randomly(&mut walls, Vec3::new(0.5, -60.0, 0.5), 0.6, 1.8, 16.0),
+        teleport_randomly(
+            &mut walls,
+            Vec3::new(0.5, -60.0, 0.5),
+            Vec3::new(0.5, -60.0, 0.5),
+            0.6,
+            1.8,
+            16.0
+        ),
         None
     );
 }

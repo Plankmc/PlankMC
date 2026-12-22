@@ -176,6 +176,20 @@ pub(crate) fn try_use_on_a_stick(
     )
 }
 
+/// `stopRiding` of the player on `connection`: the exit events can refuse it.
+pub(crate) fn stop_riding(state: &mut ServerState, connection: ConnectionId) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    if player.vehicle().is_none() {
+        return;
+    }
+    let id = player.entity_id();
+    let (mut world, mut players) = state.entity_phase_parts();
+    plank_game::entity::mount::dismount_player(&mut world, &mut players, id);
+    state.refresh_store_records();
+}
+
 /// A forced dismount of the player on `connection` (death, dimension change): the exit
 /// events fire but cannot cancel, and the placement runs.
 pub(crate) fn dismount_now(state: &mut ServerState, connection: ConnectionId) {

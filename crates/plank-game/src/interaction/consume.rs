@@ -526,12 +526,13 @@ pub fn named_sound(name: &str) -> Option<u32> {
 }
 
 /// `TeleportRandomlyConsumeEffect.apply`'s search for an entity of `width` × `height` with its
-/// feet at `feet`: up to 16 tries at `(±diameter/2, ±diameter/2 clamped to the level,
+/// feet at `feet` (`first` for the first try: where it sat before it got off): up to 16 tries at `(±diameter/2, ±diameter/2 clamped to the level,
 /// ±diameter/2)`, each dropped onto the first block below that blocks motion
 /// (`randomTeleport`) and kept when the box is free of collisions and liquids. Draws from the
 /// entity random.
 pub fn teleport_randomly(
     world: &mut dyn BlockWorld,
+    first: Vec3,
     feet: Vec3,
     width: f64,
     height: f64,
@@ -540,7 +541,8 @@ pub fn teleport_randomly(
     let diameter = f64::from(diameter);
     let min_y = f64::from(world.min_y());
     let max_y = f64::from(world.min_y() + world.height() - 1);
-    for _ in 0..TELEPORT_TRIES {
+    for attempt in 0..TELEPORT_TRIES {
+        let feet = if attempt == 0 { first } else { feet };
         let random = &mut world.context().entity_random;
         let x = feet.x + (random.next_double() - 0.5) * diameter;
         let y = (feet.y + (random.next_double() - 0.5) * diameter).clamp(min_y, max_y);

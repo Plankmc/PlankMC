@@ -472,3 +472,50 @@ fn packed_teleport_difference() {
         Some((BlockPos::new(0, 4, -1), (0x81 << 16) | (0x7f << 8) | 0x81))
     );
 }
+
+/// A rider gets off before the search: `teleport` is where the dismount left the eater.
+#[test]
+fn chorus_fruit_dismounts_a_rider_before_teleporting() {
+    use plank_game::world::game_event::GameEvent;
+
+    let mut scene = Scene::new("chorus_fruit", 2);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -10..=10 {
+        for z in -10..=10 {
+            scene.state.level_blocks().set_block_default(
+                BlockPos::new(x, -61, z),
+                stone,
+                plank_game::world::flags::UpdateFlags::ALL,
+            );
+        }
+    }
+    let at = scene.state.players[&1].pos();
+    let boat = scene
+        .state
+        .summon_entity("minecraft:oak_boat", at, None)
+        .unwrap();
+    let player_id = scene.state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = scene.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            boat
+        ));
+    }
+    scene.ticks(2);
+    let seat = scene.state.players[&1].pos();
+    scene.state.capture_game_events(seat);
+    scene.use_item();
+    scene.ticks(40);
+    assert_eq!(scene.state.players[&1].vehicle(), None);
+    let posts: Vec<_> = scene
+        .state
+        .take_captured_game_events()
+        .into_iter()
+        .filter(|post| post.event == GameEvent::TELEPORT)
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_ne!(posts[0].origin, seat, "where the dismount put the eater");
+}

@@ -382,12 +382,24 @@ impl ServerState {
         directional_particles: bool,
         silent: bool,
     ) {
+        let Some(seat) = self.players.get(&connection).map(Player::pos) else {
+            return;
+        };
+        // A rider gets off inside the first try, after its offsets were taken from the seat.
+        crate::game::riding::stop_riding(self, connection);
         let Some(origin) = self.players.get(&connection).map(Player::pos) else {
             return;
         };
         let target = {
             let mut world = self.level_blocks();
-            consume::teleport_randomly(&mut world, origin, PLAYER_WIDTH, PLAYER_HEIGHT, diameter)
+            consume::teleport_randomly(
+                &mut world,
+                seat,
+                origin,
+                PLAYER_WIDTH,
+                PLAYER_HEIGHT,
+                diameter,
+            )
         };
         let Some(target) = target else {
             return;
