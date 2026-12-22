@@ -201,9 +201,16 @@ fn anvil_mob_hits() {
     });
 }
 
-/// A mace smash's area push reaches a mob bystander: Alpha falls onto the victim cow
-/// with a mace; the second cow two blocks south is thrown back (its saved motion
-/// shows it), as a player bystander would be.
+/// A mace smash's area push reaches a mob bystander: Alpha falls onto the victim with a
+/// mace; the cow two blocks south is thrown back (its saved motion shows it), as a player
+/// bystander would be.
+///
+/// The victim is a chicken jockey's chicken, whose experience is fixed
+/// (`Chicken.getBaseExperienceReward`: 10, orbs of 7 and 3, which never merge). An adult
+/// cow's is drawn from its own random on every start (`Animal.getBaseExperienceReward`:
+/// `1 + random.nextInt(3)`), and 2 makes two orbs of 1 (`ExperienceOrb.getExperienceValue`)
+/// where 1 and 3 make one. The orbs are left out of the trace but take an entity label, so
+/// the item drops after them were numbered one higher whenever only one server drew 2.
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn mace_mob_push() {
@@ -216,9 +223,9 @@ fn mace_mob_push() {
             let victim = lab
                 .summon(
                     "victim",
-                    "cow",
+                    "chicken",
                     [13.5, -60.0, 6.5],
-                    "{NoAI:1b,PersistenceRequired:1b,Silent:1b}",
+                    "{NoAI:1b,PersistenceRequired:1b,Silent:1b,IsChickenJockey:1b}",
                 )
                 .await?;
             lab.summon(
