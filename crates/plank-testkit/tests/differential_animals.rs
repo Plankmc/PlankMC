@@ -766,6 +766,18 @@ async fn collect(lab: &mut Lab<'_>, label: &str, ids: &[&str]) -> Result<()> {
         .await
 }
 
+/// Asserts what Alpha's selected slot holds before a click, on whichever server runs: a
+/// stray item in it must not read as lost drops. `None` for an empty hand.
+async fn holding(lab: &mut Lab<'_>, label: &str, item: Option<&str>) -> Result<()> {
+    let answer = lab.cmd("data get entity Alpha SelectedItem").await?;
+    let right = match item {
+        Some(item) => answer.contains(&format!("\"minecraft:{item}\"")),
+        None => !answer.contains("minecraft:"),
+    };
+    anyhow::ensure!(right, "{label}: expected {item:?} in hand, got: {answer}");
+    Ok(())
+}
+
 /// Summons a still mob of `kind` tagged `tag` with the further `nbt` beside Alpha.
 async fn still(lab: &mut Lab<'_>, label: &str, kind: &str, nbt: &str) -> Result<String> {
     lab.summon(
@@ -822,6 +834,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
         "give Alpha minecraft:shears",
     ])
     .await?;
+    holding(lab, "carve", Some("shears")).await?;
     lab.s.use_on_step("carve", ALPHA, at, 1).await?;
     collect(lab, "carve", &["pumpkin_seeds"]).await?;
     // Sweet berries, several times over: one or two from the table's sequence each time.
@@ -829,6 +842,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
     for round in 0..6 {
         lab.cmd("setblock 2 -60 2 minecraft:sweet_berry_bush[age=3]")
             .await?;
+        holding(lab, &format!("berries {round}"), None).await?;
         lab.s
             .use_on_step(&format!("berries {round}"), ALPHA, at, 1)
             .await?;
@@ -840,6 +854,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
         "setblock 2 -59 2 minecraft:cave_vines[berries=true]",
     ])
     .await?;
+    holding(lab, "glow berries", None).await?;
     lab.s
         .use_on_step("glow berries", ALPHA, BlockPos::new(2, -59, 2), 2)
         .await?;
@@ -855,6 +870,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
         "give Alpha minecraft:shears",
     ])
     .await?;
+    holding(lab, "hive", Some("shears")).await?;
     lab.s.use_on_step("hive", ALPHA, at, 1).await?;
     collect(lab, "hive", &["honeycomb"]).await?;
     lab.cmd("kill @e[type=minecraft:bee]").await?;
@@ -866,6 +882,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
             "give Alpha minecraft:iron_hoe",
         ])
         .await?;
+        holding(lab, label, Some("iron_hoe")).await?;
         lab.s.use_on_step(label, ALPHA, at, 1).await?;
         collect(lab, label, &["hanging_roots"]).await?;
     }
@@ -908,6 +925,7 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.cmds(&["clear Alpha", "give Alpha minecraft:shears"])
             .await?;
         lab.steps(&format!("{label} settle"), 2).await?;
+        holding(lab, label, Some("shears")).await?;
         lab.interact(label, &mob).await?;
         collect(lab, label, ids).await?;
         lab.cmd("kill @e[tag=m]").await?;
