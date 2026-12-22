@@ -129,8 +129,6 @@ pub struct MovementEmissionFacts {
     pub spectator: bool,
     /// `isSteppingCarefully()` (sneaking).
     pub stepping_carefully: bool,
-    /// `dampensVibrations()` (a warden digging, an item entity).
-    pub dampens_vibrations: bool,
 }
 
 impl MovementEmissionFacts {
@@ -147,7 +145,6 @@ impl MovementEmissionFacts {
         on_ground: false,
         spectator: false,
         stepping_carefully: false,
-        dampens_vibrations: false,
     };
 
     /// The facts of a living entity: `MovementEmission.ALL` unless a species overrides it
@@ -166,18 +163,16 @@ impl MovementEmissionFacts {
             flap_speed: flap_speed(&mob.species),
             tick_count: entity.base.tick_count,
             on_ground: entity.base.on_ground,
-            // `Warden.dampensVibrations`: while digging or emerging.
-            dampens_vibrations: mob.is_digging_or_emerging(),
             ..Self::default()
         }
     }
 
-    /// The context's source facts: spectator, sneaking and dampening.
+    /// The context's source facts: spectator and sneaking (the post adds the dampening).
     pub fn source_flags(self) -> crate::world::game_event::SourceFlags {
         crate::world::game_event::SourceFlags {
             spectator: self.spectator,
             stepping_carefully: self.stepping_carefully,
-            dampens_vibrations: self.dampens_vibrations,
+            dampens_vibrations: false,
         }
     }
 }
@@ -496,12 +491,7 @@ impl MoveFacts {
                 };
             }
         };
-        let mut facts = Self::for_kind(kind, entity.base.no_gravity);
-        // `ItemEntity.dampensVibrations`.
-        if matches!(&entity.kind, EntityKind::Item(_)) {
-            facts.emission.dampens_vibrations = true;
-        }
-        facts
+        Self::for_kind(kind, entity.base.no_gravity)
     }
 
     /// The facts of a living stored entity (M11a design §5 TR): `getGravity` (the

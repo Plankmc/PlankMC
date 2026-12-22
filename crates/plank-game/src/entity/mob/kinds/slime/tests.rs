@@ -579,3 +579,61 @@ fn cube_contact_triggers_thorns() {
     }
     assert!(triggered, "Thorns triggers within 200 seeds");
 }
+
+/// `AbstractCubeMob.onSyncedDataUpdated`: a cube whose size changes while in water splashes
+/// one time in 20, whether it grows up or `/data` resizes it.
+#[test]
+fn a_size_change_in_water_splashes_one_time_in_twenty() {
+    use crate::world::game_event::GameEvent;
+    use plank_nbt::{Compound, Tag};
+
+    let mut lucky = 0;
+    while JavaRandom::new(lucky).next_int(20) != 0 {
+        lucky += 1;
+    }
+    let splashes = |world: &mut MemoryWorld| {
+        world
+            .take_game_events()
+            .into_iter()
+            .filter(|post| post.event == GameEvent::SPLASH)
+            .count()
+    };
+    let wet = |world: &mut MemoryWorld, id: i32, in_water: bool| {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.physics.in_water = in_water;
+        world.listen(BlockPos::new(0, 68, 0), 16);
+        world.context().entity_random = JavaRandom::new(lucky);
+        world.take_game_events();
+    };
+    for in_water in [true, false] {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:sulfur_cube", AT);
+        let entity = world.context().entities.get_mut(id).unwrap();
+        set_size_entity(entity, 1, true);
+        wet(&mut world, id, in_water);
+        crate::entity::mob::breeding::set_age(&mut world, id, 0);
+        assert_eq!(splashes(&mut world), usize::from(in_water), "grown up");
+
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:slime", AT);
+        let mut data = Compound::new();
+        data.insert("Size", 3);
+        data.insert(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(AT.x),
+                Tag::Double(AT.y),
+                Tag::Double(AT.z),
+            ]),
+        );
+        for (round, resized) in [(1, true), (2, false)] {
+            wet(&mut world, id, in_water);
+            crate::entity::nbt::load_into(&mut world, id, &data);
+            assert_eq!(
+                splashes(&mut world),
+                usize::from(in_water && resized),
+                "round {round}"
+            );
+        }
+    }
+}

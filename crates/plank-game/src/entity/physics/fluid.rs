@@ -24,10 +24,9 @@ use plank_types::{BlockPos, Vec3};
 
 use super::collide::floor;
 use super::inside::{ContactBody, is_type, play_entity_sound};
-use crate::entity::{EntityKind, EntityRef};
+use crate::entity::EntityRef;
 use crate::fluids::flow::flow_vector;
 use crate::fluids::state::fluid_state;
-use crate::living::damage::item_tagged;
 use crate::world::BlockWorld;
 
 /// Water's push scale.
@@ -115,30 +114,7 @@ pub fn update_body(
         heights.water = water;
         heights.in_water = true;
         if !body.in_water && !first_tick {
-            // `doWaterSplashEffect` does nothing for 26.3's `ExperienceOrb` and 26.4's
-            // `AreaEffectCloud`: no sound, no particle draws, no `splash` event.
-            let silent = if in_26_4 {
-                "minecraft:area_effect_cloud"
-            } else {
-                "minecraft:experience_orb"
-            };
-            let splashes = !is_type(body.type_id, silent);
-            // `Player.doWaterSplashEffect` skips a spectator.
-            if splashes && !(body.entity.is_player() && body.no_physics) {
-                splash(world, body);
-                // `Entity.doWaterSplashEffect` ends with `gameEvent(splash)`.
-                let context = crate::world::game_event::GameEventContext::of(body.entity)
-                    .with_flags(crate::world::game_event::SourceFlags {
-                        spectator: false,
-                        stepping_carefully: body.sneaking,
-                        dampens_vibrations: dampens_vibrations(world.as_dyn(), body),
-                    });
-                world.post_game_event(
-                    crate::world::game_event::GameEvent::SPLASH,
-                    body.pos,
-                    &context,
-                );
-            }
+            water_splash_effect(world, body);
         }
         body.fall_distance = 0.0;
         body.in_water = true;
@@ -171,19 +147,41 @@ pub fn update_body(
     heights
 }
 
-/// `Entity.dampensVibrations`: every warden, and an item entity whose stack is in the
-/// `dampens_vibrations` item tag.
-fn dampens_vibrations(world: &dyn BlockWorld, body: &ContactBody) -> bool {
-    if is_type(body.type_id, "minecraft:warden") {
-        return true;
-    }
-    let EntityRef::Stored(id) = body.entity else {
-        return false;
+/// `Entity.doWaterSplashEffect`: the sound, the particle draws, then `splash`. 26.3's
+/// experience orbs and 26.4's area effect clouds do nothing, and so does a spectator.
+fn water_splash_effect(world: &mut dyn BlockWorld, body: &ContactBody) {
+    let silent = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        "minecraft:area_effect_cloud"
+    } else {
+        "minecraft:experience_orb"
     };
-    world.context_ref().entities.get(id).is_some_and(|entity| {
-        matches!(&entity.kind, EntityKind::Item(item)
-            if item_tagged(item.stack().item(), "minecraft:dampens_vibrations"))
-    })
+    if is_type(body.type_id, silent) || (body.entity.is_player() && body.no_physics) {
+        return;
+    }
+    splash(world, body);
+    let context = crate::world::game_event::GameEventContext::of(body.entity).with_flags(
+        crate::world::game_event::SourceFlags {
+            spectator: false,
+            stepping_carefully: body.sneaking,
+            dampens_vibrations: false,
+        },
+    );
+    world.post_game_event(
+        crate::world::game_event::GameEvent::SPLASH,
+        body.pos,
+        &context,
+    );
+}
+
+/// `AbstractCubeMob.onSyncedDataUpdated`: a cube whose size changed while it is in water
+/// splashes one time in 20.
+pub(crate) fn splash_after_resize(world: &mut dyn BlockWorld, id: i32) {
+    let Some(body) = ContactBody::of_stored(world.as_dyn(), id) else {
+        return;
+    };
+    if body.in_water && world.context().entity_random.next_int(20) == 0 {
+        water_splash_effect(world, &body);
+    }
 }
 
 /// `applyCurrentsTo`: the summed impulse is stretched to 0.0045 when the lateral motion plus
@@ -480,7 +478,7 @@ fn normalize(v: Vec3) -> Vec3 {
 mod tests {
     use super::*;
     use crate::entity::orb::ExperienceOrb;
-    use crate::entity::{Entity, EntityBase};
+    use crate::entity::{Entity, EntityBase, EntityKind};
     use crate::util::java_random::JavaRandom;
     use crate::world::memory::MemoryWorld;
 

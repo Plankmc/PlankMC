@@ -17,6 +17,9 @@
 
 use plank_types::{BlockPos, SectionPos, Vec3};
 
+use crate::entity::EntityKind;
+use crate::entity::mob::species::Species;
+use crate::living::damage::item_tagged;
 use crate::world::BlockWorld;
 
 use super::events::{GameEvent, GameEventContext};
@@ -56,6 +59,25 @@ pub fn route_delivery(
     }
 }
 
+/// `Entity.dampensVibrations`: every warden, and an item entity whose stack is in the
+/// `dampens_vibrations` item tag.
+fn dampens_vibrations(world: &dyn BlockWorld, source: crate::entity::EntityRef) -> bool {
+    let crate::entity::EntityRef::Stored(id) = source else {
+        return false;
+    };
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| match &entity.kind {
+            EntityKind::Item(item) => {
+                item_tagged(item.stack().item(), "minecraft:dampens_vibrations")
+            }
+            EntityKind::Mob(mob) => matches!(mob.species, Species::Warden(_)),
+            _ => false,
+        })
+}
+
 /// Posts `event` at `origin` with `context`; returns whether any listener was reached.
 ///
 /// Each matching listener is delivered to its owner through
@@ -70,8 +92,15 @@ pub fn post_game_event(
 ) -> bool {
     let deliveries = collect_deliveries(world.as_dyn(), event, origin);
     let applicable = !deliveries.is_empty();
+    let mut context = *context;
+    if applicable
+        && let Some(source) = context.source
+        && dampens_vibrations(world.as_dyn(), source)
+    {
+        context.source_flags.dampens_vibrations = true;
+    }
     for delivery in deliveries {
-        world.handle_game_event(delivery, event, context, origin);
+        world.handle_game_event(delivery, event, &context, origin);
     }
     applicable
 }
@@ -195,6 +224,43 @@ mod tests {
             .iter()
             .map(|delivery| delivery.key.entity_id().unwrap().id())
             .collect()
+    }
+
+    /// `Entity.dampensVibrations` of the source, on every post: a warden always, an item
+    /// entity when its stack is in the tag.
+    #[test]
+    fn posts_carry_the_source_dampening() {
+        use crate::entity::item::ItemEntity;
+        use crate::entity::{Entity, EntityBase, EntityKind, add_fresh_entity};
+        use plank_items::{ItemId, ItemStack};
+
+        let mut world = MemoryWorld::new();
+        world.listen(BlockPos::new(0, 68, 0), 16);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let item = |world: &mut MemoryWorld, name: &str| {
+            let type_id = crate::entity::types::type_id("minecraft:item").unwrap();
+            let id = world.context().entity_ids.next();
+            let base = EntityBase::new(id, 0, type_id, at, 0.25, 0.25);
+            let stack = ItemStack::of(ItemId::from_name(name).unwrap(), 1);
+            let kind = EntityKind::Item(Box::new(ItemEntity::new(stack)));
+            add_fresh_entity(world, Entity { base, kind })
+        };
+        let cases = [
+            (item(&mut world, "minecraft:stick"), false),
+            (item(&mut world, "minecraft:white_wool"), true),
+            (world.add_mob("minecraft:warden", at), true),
+            (world.add_mob("minecraft:cow", at), false),
+        ];
+        for (id, dampens) in cases {
+            world.take_game_events();
+            let context = GameEventContext::of(EntityRef::Stored(id));
+            post_game_event(&mut world, GameEvent::HIT_GROUND, at, &context);
+            let posts = world.take_game_events();
+            assert_eq!(
+                posts[0].context.source_flags.dampens_vibrations, dampens,
+                "{id}"
+            );
+        }
     }
 
     #[test]

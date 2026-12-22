@@ -417,7 +417,7 @@ pub struct SourceFlags {
     pub spectator: bool,
     /// The source is sneaking (`isSteppingCarefully`).
     pub stepping_carefully: bool,
-    /// The source damps vibrations (a warden digging, an item entity).
+    /// The source damps vibrations (a warden, an item of a dampening tag).
     pub dampens_vibrations: bool,
 }
 
