@@ -35,7 +35,7 @@ use plank_ports::{
     PlayerSave, PoiInvalidation, PoiLoadResult, PoiSave, ShutdownReport, StorageBacklog,
     StorageError, StorageErrorKind, WorldStorage,
 };
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::compression::RegionCompression;
@@ -235,12 +235,82 @@ fn write_structure_file(path: &std::path::Path, template: &plank_nbt::Compound) 
     }
 }
 
-/// Reads a structure template file back (`NbtIo.readCompressed` with an unlimited
-/// accounter).
+/// The ids of the template files under `generated/<namespace>/structure/`, recursively
+/// and sorted (the template manager's directory listing).
+fn list_structure_templates(generated: &std::path::Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    let Ok(namespaces) = std::fs::read_dir(generated) else {
+        return ids;
+    };
+    for namespace in namespaces.flatten() {
+        let namespace_name = namespace.file_name().to_string_lossy().into_owned();
+        let structure_dir = namespace.path().join("structure");
+        let mut stack = vec![structure_dir];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "nbt")
+                    && let Ok(relative) = path.strip_prefix(namespace.path().join("structure"))
+                {
+                    let id_path = relative
+                        .with_extension("")
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !id_path.is_empty() {
+                        ids.push(format!("{namespace_name}:{id_path}"));
+                    }
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Reads a structure template file back (gzip NBT, decompressed up to the same limit
+/// the region records use), gated by its `DataVersion` like every other saved object: a
+/// template saved by a version Plank does not read directly is refused (and named in
+/// the log), so the manager falls through to its next source instead of decoding it as
+/// current. A file decompressing past the limit is refused the same way.
 fn read_structure_file(path: &std::path::Path) -> Option<plank_nbt::Compound> {
+    read_structure_file_capped(path, crate::region::MAX_DECOMPRESSED_BYTES)
+}
+
+/// [`read_structure_file`] with an explicit decompressed-size cap (the tests pass a
+/// small one).
+fn read_structure_file_capped(path: &std::path::Path, limit: usize) -> Option<plank_nbt::Compound> {
     let bytes = std::fs::read(path).ok()?;
-    let (raw, _) = RegionCompression::Gzip.decompress_prefix(&bytes, usize::MAX);
-    plank_nbt::from_file_bytes(&raw).ok().map(|(_, tag)| tag)
+    let (raw, error) = RegionCompression::Gzip.decompress_prefix(&bytes, limit);
+    if let Some(error) = error {
+        warn!(
+            "Structure template {} decompresses past {limit} bytes ({error}); refusing \
+             to load it",
+            path.display()
+        );
+        return None;
+    }
+    let (_, tag) = plank_nbt::from_file_bytes(&raw).ok()?;
+    let found = crate::gate::data_version(&tag);
+    if let crate::gate::Gate::Refuse { found } =
+        crate::gate::gate(crate::gate::DataKind::StructureTemplate, found)
+    {
+        let (min, max) = crate::gate::supported_range(crate::gate::DataKind::StructureTemplate);
+        warn!(
+            "Structure template {} holds DataVersion {found:?}, outside the supported \
+             range {min}..={max}; refusing to load it",
+            path.display()
+        );
+        return None;
+    }
+    Some(tag)
 }
 
 impl WorldStorage for AnvilStorage {
@@ -445,6 +515,10 @@ impl WorldStorage for AnvilStorage {
     fn load_structure_template(&self, id: &str) -> Option<plank_nbt::Compound> {
         let path = self.paths.structure_file(id)?;
         read_structure_file(&path)
+    }
+
+    fn list_structure_templates(&self) -> Vec<String> {
+        list_structure_templates(self.paths.root().join("generated").as_path())
     }
 
     fn flush(&self, token: u64) {
@@ -843,6 +917,72 @@ mod tests {
         assert_eq!(backlog.chunk_reads, 0);
         assert_eq!(backlog.dead_workers, 1);
         assert_eq!(counters.report().lost_writes, 5);
+    }
+
+    #[test]
+    fn structure_templates_list_from_the_generated_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = dir.path().join("generated");
+        for (namespace, rel) in [
+            ("test", "structure/build.nbt"),
+            ("test", "structure/deep/wall.nbt"),
+            ("minecraft", "structure/igloo/bottom.nbt"),
+            ("test", "other/ignored.nbt"),
+        ] {
+            let path = generated.join(namespace).join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+        }
+        assert_eq!(
+            list_structure_templates(&generated),
+            ["minecraft:igloo/bottom", "test:build", "test:deep/wall"]
+        );
+        assert!(list_structure_templates(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn structure_template_files_are_gated_by_data_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("build.nbt");
+        let write = |version: Option<i32>| {
+            let mut tag = plank_nbt::Compound::new().with("size", plank_nbt::Tag::List(Vec::new()));
+            if let Some(version) = version {
+                tag.insert("DataVersion", plank_nbt::Tag::Int(version));
+            }
+            assert!(write_structure_file(&path, &tag));
+            read_structure_file(&path)
+        };
+        // Older than the oldest format Plank reads directly (and missing or newer than
+        // the running version): refused, so the load falls through like a failed read.
+        assert!(write(Some(100)).is_none(), "a pre-5016 template is refused");
+        assert!(write(Some(5015)).is_none());
+        assert!(write(None).is_none(), "a versionless template is refused");
+        assert!(write(Some(5024)).is_none(), "a newer template is refused");
+        assert!(write(Some(5016)).is_some());
+        assert!(write(Some(5023)).is_some());
+        // In 26.4 mode a 26.3 template still opens (its palette format is unchanged),
+        // and a 26.4 one does; anything newer does not.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert!(write(Some(5023)).is_some());
+            assert!(write(Some(5136)).is_some());
+            assert!(write(Some(5137)).is_none());
+        });
+    }
+
+    #[test]
+    fn structure_template_files_over_the_cap_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("build.nbt");
+        let tag = plank_nbt::Compound::new()
+            .with("size", plank_nbt::Tag::List(Vec::new()))
+            .with("DataVersion", 5023);
+        assert!(write_structure_file(&path, &tag));
+        let decoded = plank_nbt::to_file_bytes("", &tag).unwrap().len();
+        assert!(
+            read_structure_file_capped(&path, decoded - 1).is_none(),
+            "a template decompressing past the cap is refused"
+        );
+        assert!(read_structure_file_capped(&path, decoded).is_some());
     }
 
     #[test]

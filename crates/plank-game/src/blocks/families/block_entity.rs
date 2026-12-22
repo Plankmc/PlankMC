@@ -148,6 +148,9 @@ pub fn default_fields(kind: u32) -> Compound {
                 crate::blocks::structure_block::Mode::Load,
             );
         }
+        "minecraft:jigsaw" => {
+            c = crate::blocks::jigsaw_block::Fields::fresh_fields();
+        }
         "minecraft:sculk_sensor"
         | "minecraft:calibrated_sculk_sensor"
         | "minecraft:sculk_shrieker"
@@ -173,7 +176,7 @@ pub fn new_with_defaults(kind: u32, x: i32, y: i32, z: i32) -> Option<BlockEntit
 
 /// [`new_with_defaults`] for the block entity a block change to `state` creates at `pos`
 /// (`EntityBlock.newBlockEntity`): a crafter also takes the block's `triggered`, a
-/// command block its `auto` (the repeating block is automatic), and a structure block
+/// command block its `auto` (the chain block is automatic), and a structure block
 /// its `mode`.
 pub fn new_for_block(kind: u32, state: u16, pos: BlockPos) -> Option<BlockEntity> {
     let mut entity = new_with_defaults(kind, pos.x, pos.y, pos.z)?;
@@ -394,4 +397,18 @@ fn container_items(stack: &ItemStack) -> Tag {
         }
     }
     Tag::List(items)
+}
+
+/// `BlockEntity.collectImplicitComponents` for a clone stack (`BlockState.getCloneItemStack`
+/// without the data modifier): a banner's item keeps what its block entity collects, its
+/// patterns and its custom name (`AbstractBannerBlock.getCloneItemStack` returns
+/// `BannerBlockEntity.getItem`, which applies them). Every other block entity's item is the
+/// block's plain one.
+pub fn apply_implicit_components(entity: &BlockEntity, stack: &mut ItemStack) {
+    if kind_name(entity.kind) != "minecraft:banner" {
+        return;
+    }
+    for (ty, value) in crate::loot::components::block_entity_components(entity) {
+        stack.set(ty, value);
+    }
 }

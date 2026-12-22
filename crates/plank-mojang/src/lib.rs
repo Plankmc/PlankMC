@@ -5,8 +5,8 @@
 //! The runtime copy of Mojang's official server jar, for the kinds of content Plank may not
 //! redistribute and for the data-driven registry data: the English translations
 //! (`assets/minecraft/lang/en_us.json`), the structure templates
-//! (`data/minecraft/structure/**/*.nbt`), the synchronized registry entries and the context
-//! and enchantment providers. The jar is
+//! (`data/minecraft/structure/**/*.nbt`), the synchronized registry entries, the context
+//! and enchantment providers and the resolved tags. The jar is
 //! downloaded from Mojang's launcher manifest into `cache/mojang_<version>.jar` next to the
 //! server, verified against the release's pinned SHA-1, and read with a zip reader (no
 //! Java); see [`cache`]. [`lang`] filters the translations, [`templates`] converts the
@@ -15,7 +15,7 @@
 //!
 //! Everything else Plank needs from the game (block states, packets, tags, loot, recipes,
 //! world generation JSON) are facts committed under `data/<version>/`. The translations,
-//! templates, registry data and providers are not: a server starts without them only by
+//! templates, registry data, providers and tags are not: a server starts without them only by
 //! failing, before the world opens, with a message saying which jar is missing and where
 //! it belongs.
 //!

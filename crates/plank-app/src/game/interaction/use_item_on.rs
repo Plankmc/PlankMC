@@ -332,6 +332,8 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            true,
+            i32::from(self.settings.view_distance) * 16,
         );
         self.spawn_from_events(items);
         self.drain_entity_events();
@@ -379,7 +381,8 @@ impl ServerState {
                 game_time,
                 obstacles,
             )
-            .with_players(players);
+            .with_players(players)
+            .with_generator(std::sync::Arc::clone(&self.world.generator));
             let interaction = &mut self.interaction;
             interaction
                 .signs
@@ -518,8 +521,8 @@ impl ServerState {
                 UseReply::SetRespawn { pos, anchor } => {
                     self.set_respawn_from_block(connection, *pos, *anchor);
                 }
-                UseReply::Message { key, overlay } => {
-                    self.send_player_message(connection, key, *overlay);
+                UseReply::Message { key, args, overlay } => {
+                    self.send_player_message(connection, key, args, *overlay);
                 }
                 // The bed's sleep (M11d CT's state, started here).
                 UseReply::StartSleep { pos } => self.start_sleep(connection, *pos),
@@ -740,14 +743,32 @@ impl ServerState {
             return;
         }
         let mut stack = before.clone();
-        let (mut outcome, menu) = self.run_use(connection, placer, |world, context| {
-            use_on::use_item_on(world, context, hand, &mut stack, &other_hand, hit)
-        });
+        // `player.getCooldowns().isOnCooldown(itemStack)`: the item's `useOn` is skipped, the
+        // block's own use is not.
+        let on_cooldown = self.on_cooldown(connection, &before);
+        let ((mut outcome, item_used), menu) =
+            self.run_use(connection, placer, |world, context| {
+                use_on::use_item_on_with(
+                    world,
+                    context,
+                    hand,
+                    &mut stack,
+                    &other_hand,
+                    hit,
+                    on_cooldown,
+                )
+            });
+        // `ItemStack.useOn` after a successful item interaction: the remainder, then the
+        // cooldown.
+        if item_used && matches!(outcome.result, InteractionResult::Success(_)) {
+            self.apply_after_use_components(connection, &before, &mut stack);
+        }
         if stack != before {
             self.store_hand_stack(connection, hand, stack);
         }
         // M11a: `SpawnEggItem.useOn` when nothing before it took the click.
-        if outcome.result == InteractionResult::Pass
+        if !on_cooldown
+            && outcome.result == InteractionResult::Pass
             && placer.mode != GameMode::Spectator
             && let Some(type_id) = spawn_egg_type(&before)
         {
@@ -766,7 +787,8 @@ impl ServerState {
             );
         }
         // M11c2 DF: `EndCrystalItem.useOn` when nothing before it took the click.
-        if outcome.result == InteractionResult::Pass
+        if !on_cooldown
+            && outcome.result == InteractionResult::Pass
             && placer.mode != GameMode::Spectator
             && is_end_crystal_item(&before)
         {

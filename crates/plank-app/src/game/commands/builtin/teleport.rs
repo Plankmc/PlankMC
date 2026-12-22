@@ -15,8 +15,8 @@
 //! player (`player_look_at`, from the source's anchor). Entity tracking and the locator bar see
 //! the new position.
 //!
-//! A non-player target (`Entity.teleportTo` in the same level, then `performTeleport`'s
-//! tail) gets the absolute position and angles (a relative angle adds the wrapped offset to its
+//! A non-player target (`Entity.teleportTo`, in the same level or across levels, then
+//! `performTeleport`'s tail) gets the absolute position and angles (a relative angle adds the wrapped offset to its
 //! own, the pitch is clamped to Â±90), keeps the lateral motion of relative axes only, loses
 //! its vertical motion and stands on the ground; a frame, painting or leash knot moves to the
 //! block containing the destination (keeping its offset in its block) and a static record's
@@ -384,7 +384,15 @@ fn move_to_level(
         SelectorTarget::Player(player) => {
             change_level(exec, player.connection, level, pos, angles, relatives)
         }
-        SelectorTarget::Entity(entity) => change_entity_level(entity.id),
+        SelectorTarget::Entity(entity) => change_entity_level(
+            exec,
+            target_level(target),
+            entity.id,
+            level,
+            pos,
+            (yaw, pitch),
+            relatives,
+        ),
     }
 }
 

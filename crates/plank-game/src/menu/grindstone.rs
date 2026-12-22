@@ -122,22 +122,27 @@ fn merge_items(first: &ItemStack, second: &ItemStack) -> ItemStack {
 }
 
 /// `computeResult`.
-pub fn compute_result(input: &ItemStack, additional: &ItemStack) -> ItemStack {
-    if input.is_empty() && additional.is_empty() {
+pub fn compute_result(left_stack: &ItemStack, right_stack: &ItemStack) -> ItemStack {
+    // Pick out the stack that stands alone, when exactly one side does.
+    let lone_stack = if right_stack.is_empty() {
+        Some(left_stack)
+    } else if left_stack.is_empty() {
+        Some(right_stack)
+    } else {
+        None
+    };
+    // An oversized stack on either side rules out every result, a lone
+    // stack included; this stays ahead of the lone-stack handling below.
+    if left_stack.count() > 1 || right_stack.count() > 1 {
         return ItemStack::EMPTY;
     }
-    if input.count() > 1 || additional.count() > 1 {
-        return ItemStack::EMPTY;
+    match lone_stack {
+        Some(only_stack) if has_any_enchantments(only_stack) => {
+            remove_non_curses(only_stack.clone())
+        }
+        Some(_) => ItemStack::EMPTY,
+        None => merge_items(left_stack, right_stack),
     }
-    if input.is_empty() || additional.is_empty() {
-        let item = if input.is_empty() { additional } else { input };
-        return if has_any_enchantments(item) {
-            remove_non_curses(item.clone())
-        } else {
-            ItemStack::EMPTY
-        };
-    }
-    merge_items(input, additional)
 }
 
 /// `getExperienceFromItem`: the minimum cost of every non-curse enchantment.
@@ -222,44 +227,55 @@ impl MenuLogic for GrindstoneMenu {
         clicked_index: usize,
         output: &mut MenuOutput,
     ) -> ItemStack {
-        let Some(clicked_slot) = menu_core.slots.get(clicked_index).copied() else {
+        let Some(clicked_entry) = menu_core.slots.get(clicked_index).copied() else {
             return ItemStack::EMPTY;
         };
-        let Some(mut held) = slot_access.stack(&clicked_slot) else {
+        let Some(mut clicked_stack) = slot_access.stack(&clicked_entry) else {
             output.refused_locked = true;
             return ItemStack::EMPTY;
         };
-        if held.is_empty() {
+        if clicked_stack.is_empty() {
             return ItemStack::EMPTY;
         }
-        let original_held = held.clone();
-        let both_inputs_filled = !local_stack(slot_access, SLOT_INPUT).is_empty()
+        let stack_before_move = clicked_stack.clone();
+        let both_inputs_occupied = !local_stack(slot_access, SLOT_INPUT).is_empty()
             && !local_stack(slot_access, SLOT_ADDITIONAL).is_empty();
-        let moved = match destination_for_shift_click(clicked_index, both_inputs_filled) {
-            Some((target_first, target_past_last, target_backwards)) => move_item_stack_to(
+        // No destination range means the stack stays put and counts as moved, so the
+        // write back and the count check below still run on it.
+        let moved = if let Some((range_first, range_past_last, visit_backwards)) =
+            destination_for_shift_click(clicked_index, both_inputs_occupied)
+        {
+            move_item_stack_to(
                 menu_core,
                 slot_access,
                 output,
-                &mut held,
-                target_first,
-                target_past_last,
-                target_backwards,
-            ),
-            None => true,
+                &mut clicked_stack,
+                range_first,
+                range_past_last,
+                visit_backwards,
+            )
+        } else {
+            true
         };
         if !moved {
             return ItemStack::EMPTY;
         }
-        if held.is_empty() {
-            slot_access.put_by_player(&clicked_slot, ItemStack::EMPTY, output);
+        if clicked_stack.is_empty() {
+            slot_access.put_by_player(&clicked_entry, ItemStack::EMPTY, output);
         } else {
-            slot_access.put_in_place(&clicked_slot, held.clone());
+            slot_access.put_in_place(&clicked_entry, clicked_stack.clone());
         }
-        if held.count() == original_held.count() {
+        if clicked_stack.count() == stack_before_move.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(menu_core, slot_access, clicked_index, &held, output);
-        original_held
+        self.on_take(
+            menu_core,
+            slot_access,
+            clicked_index,
+            &clicked_stack,
+            output,
+        );
+        stack_before_move
     }
 
     fn on_take(

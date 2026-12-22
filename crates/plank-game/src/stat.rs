@@ -124,9 +124,20 @@ impl StatKey {
     /// `None` when the type is no stat type or the value is no known statistic.
     pub fn from_criteria_name(name: &str) -> Option<Self> {
         let (kind_part, value_part) = name.split_once(':')?;
-        let kind = StatKind::from_name(&kind_part.replacen('.', ":", 1))?;
-        let key = Self::new(kind, value_part.replacen('.', ":", 1));
+        let kind = StatKind::from_name(&by_separator(kind_part))?;
+        let key = Self::new(kind, by_separator(value_part));
         key.value_id().is_some().then_some(key)
+    }
+}
+
+/// `Identifier.bySeparator(text, '.')`: the first dot splits namespace from path, and a
+/// missing (or empty) namespace is `minecraft` (`ObjectiveCriteria.byName` reads both halves
+/// of a criteria name this way).
+fn by_separator(text: &str) -> String {
+    match text.split_once('.') {
+        Some((namespace, path)) if !namespace.is_empty() => format!("{namespace}:{path}"),
+        Some((_, path)) => format!("minecraft:{path}"),
+        None => format!("minecraft:{text}"),
     }
 }
 
@@ -209,6 +220,21 @@ mod tests {
         assert_eq!(StatKind::from_name("minecraft:nope"), None);
         assert_eq!(StatKind::Mined.value_registry(), "minecraft:block");
         assert_eq!(StatKind::KilledBy.value_registry(), "minecraft:entity_type");
+    }
+
+    #[test]
+    fn criteria_names_default_the_minecraft_namespace() {
+        // `Identifier.bySeparator` gives both halves the `minecraft` namespace when it is
+        // left out (`ObjectiveCriteria.byName` parses them so).
+        let full = StatKey::from_criteria_name("minecraft.custom:minecraft.jump").expect("a stat");
+        assert_eq!(
+            StatKey::from_criteria_name("custom:minecraft.jump"),
+            Some(full.clone())
+        );
+        assert_eq!(StatKey::from_criteria_name("custom:jump"), Some(full));
+        assert_eq!(StatKey::from_criteria_name("minecraft.custom:jump"), {
+            StatKey::from_criteria_name("minecraft.custom:minecraft.jump")
+        });
     }
 
     #[test]

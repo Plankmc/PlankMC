@@ -222,33 +222,87 @@ fn parse_overlay(name: &str) -> Option<GameOverlay> {
     .find(|overlay| overlay_name(*overlay) == name)
 }
 
-/// The `custom_boss_events` saved-data compound vanilla writes, from the custom bars.
+/// The int stream of a UUID (`UUIDUtil.uuidToIntArray`): its four 32-bit halves, most
+/// significant first.
+fn uuid_to_ints(uuid: u128) -> Vec<i32> {
+    uuid.to_be_bytes()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| i32::from_be_bytes(*bytes))
+        .collect()
+}
+
+/// The UUID of a four-int stream (`UUIDUtil.uuidFromIntArray`), `None` for any other length
+/// (the official codec refuses a stream that is not exactly four ints).
+fn uuid_from_ints(values: &[i32]) -> Option<u128> {
+    let [_, _, _, _] = values else {
+        return None;
+    };
+    let mut bytes = [0_u8; 16];
+    for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+        chunk.copy_from_slice(&value.to_be_bytes());
+    }
+    Some(u128::from_be_bytes(bytes))
+}
+
+/// The UUIDs of a saved `Players` tag: the official list of int streams (one int array
+/// per UUID), or the names an old Plank save wrote. A name maps through the offline
+/// profile, the only mapping a server can make without a profile lookup; a joining player
+/// of an offline-mode server then matches it exactly.
+fn saved_players(tag: &Tag) -> Vec<u128> {
+    match tag {
+        // `UUIDUtil.CODEC_SET` is a list of UUID int streams.
+        Tag::List(entries) => entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Tag::IntArray(values) => uuid_from_ints(values),
+                Tag::String(name) => Some(plank_types::offline_uuid(name).as_u128()),
+                _ => None,
+            })
+            .collect(),
+        // Tolerated: one int array holding every UUID's four ints.
+        Tag::IntArray(values) => values
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter_map(|values| uuid_from_ints(values))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The `custom_boss_events` saved-data compound vanilla writes, from the custom bars
+/// (`CustomBossEvent.Packed.CODEC`: every field, the viewers as the official list of int streams).
 pub(crate) fn write_custom_boss_bars(bars: &BTreeMap<String, CustomBossBar>) -> Compound {
     let mut root = Compound::new();
     for (id, bar) in bars {
+        let players: Vec<Tag> = bar
+            .players
+            .iter()
+            .map(|uuid| Tag::IntArray(uuid_to_ints(*uuid)))
+            .collect();
         let entry = Compound::new()
             .with("Name", plank_protocol::text::to_nbt(bar.event.name()))
-            .with("Color", color_name(bar.event.color()))
-            .with("Overlay", overlay_name(bar.event.overlay()))
             .with("Visible", bar.event.visible())
             .with("Value", bar.value)
             .with("Max", bar.max)
-            .with(
-                "Players",
-                Tag::List(
-                    bar.players
-                        .iter()
-                        .map(|player| Tag::String(player.clone()))
-                        .collect(),
-                ),
-            );
+            .with("Color", color_name(bar.event.color()))
+            .with("Overlay", overlay_name(bar.event.overlay()))
+            .with("DarkenScreen", bar.event.darken_screen())
+            .with("PlayBossMusic", bar.event.play_boss_music())
+            .with("CreateWorldFog", bar.event.create_world_fog())
+            .with("Players", Tag::List(players));
         root.insert(id.clone(), entry);
     }
     root
 }
 
 /// The custom bars of a stored `CustomBossEvents` compound. Entries that do not decode are
-/// skipped, as vanilla's codec leaves an invalid document empty.
+/// skipped, as vanilla's codec leaves an invalid document empty. The defaults are the
+/// official ones (`Visible` false, `Value` 0, `Max` 100, white, progress, the flags false),
+/// and neither value nor maximum is clamped: the setters store them raw and only the
+/// broadcast progress is clamped.
 pub(crate) fn read_custom_boss_bars(data: Option<&Compound>) -> BTreeMap<String, CustomBossBar> {
     let mut bars = BTreeMap::new();
     let Some(data) = data else {
@@ -271,17 +325,21 @@ pub(crate) fn read_custom_boss_bars(data: Option<&Compound>) -> BTreeMap<String,
             .and_then(parse_overlay)
             .unwrap_or_default();
         let mut bar = CustomBossBar::new(custom_boss_bar_id(id), name, color, overlay);
-        bar.max = entry.int("Max").unwrap_or(100).max(1);
-        bar.value = entry.int("Value").unwrap_or(0).clamp(0, bar.max);
+        bar.max = entry.int("Max").unwrap_or(100);
+        bar.value = entry.int("Value").unwrap_or(0);
         bar.event.set_progress(bar.progress());
-        if !entry.boolean("Visible").unwrap_or(true) {
+        // Official load order: visibility first, then value, maximum, style, flags, players.
+        if !entry.boolean("Visible").unwrap_or(false) {
             bar.event.set_visible(false);
         }
-        if let Some(players) = entry.list("Players") {
-            bar.players = players
-                .iter()
-                .filter_map(|tag| tag.as_str().map(str::to_owned))
-                .collect();
+        bar.event
+            .set_darken_screen(entry.boolean("DarkenScreen").unwrap_or(false));
+        bar.event
+            .set_play_boss_music(entry.boolean("PlayBossMusic").unwrap_or(false));
+        bar.event
+            .set_create_world_fog(entry.boolean("CreateWorldFog").unwrap_or(false));
+        if let Some(tag) = entry.get("Players") {
+            bar.players = saved_players(tag).into_iter().collect();
         }
         bars.insert(id.to_owned(), bar);
     }
@@ -289,17 +347,19 @@ pub(crate) fn read_custom_boss_bars(data: Option<&Compound>) -> BTreeMap<String,
 }
 
 impl ServerState {
-    /// Adds a joining player to the custom bars that name them and sends what each bar queued.
+    /// Adds a joining player to the custom bars whose saved audience names their UUID and
+    /// sends what each bar queued (`CustomBossEvent.onPlayerConnect`).
     pub(in crate::game) fn show_custom_bossbars(&mut self, connection: ConnectionId) {
-        let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
-            return;
-        };
-        let Some(name) = self.players.get(&connection).map(|p| p.name().to_owned()) else {
+        let Some((entity_id, uuid)) = self
+            .players
+            .get(&connection)
+            .map(|player| (player.entity_id(), player.uuid().as_u128()))
+        else {
             return;
         };
         let players = &mut self.players;
         for bar in self.custom_bossbars.values_mut() {
-            if bar.players.contains(&name) {
+            if bar.players.contains(&uuid) {
                 bar.event.add_player(entity_id);
             }
             BossTracker.send(&mut bar.event, players);
@@ -331,7 +391,8 @@ mod custom_bar_tests {
         );
         bar.set_max(50);
         bar.set_value(20);
-        bar.players.insert("Alex".to_owned());
+        bar.players.insert(uuid_of("Alex"));
+        bar.event.set_darken_screen(true);
         bars.insert("demo:bar".to_owned(), bar);
 
         let saved = write_custom_boss_bars(&bars);
@@ -341,5 +402,109 @@ mod custom_bar_tests {
         let mut broken = Compound::new();
         broken.insert("demo:x", 1_i32);
         assert!(read_custom_boss_bars(Some(&broken)).is_empty());
+    }
+
+    fn uuid_of(name: &str) -> u128 {
+        plank_types::offline_uuid(name).as_u128()
+    }
+
+    fn entry(fields: Compound) -> Compound {
+        let mut root = Compound::new();
+        root.insert("demo:bar", fields);
+        root
+    }
+
+    #[test]
+    fn an_official_save_keeps_its_values_and_uuid_viewers() {
+        // What the official server writes: a list of int streams, four ints per viewer,
+        // no clamps (value 150 over max 100), visible omitted (false by default).
+        let alex = uuid_of("Alex");
+        let bravo = uuid_of("Bravo");
+        let ints: Vec<Tag> = [alex, bravo]
+            .into_iter()
+            .map(|uuid| Tag::IntArray(uuid_to_ints(uuid)))
+            .collect();
+        let saved = entry(
+            Compound::new()
+                .with(
+                    "Name",
+                    plank_protocol::text::to_nbt(&TextComponent::text("Paper")),
+                )
+                .with("Value", 150_i32)
+                .with("Max", 100_i32)
+                .with("Players", Tag::List(ints)),
+        );
+        let bars = read_custom_boss_bars(Some(&saved));
+        let bar = &bars["demo:bar"];
+        assert_eq!(bar.value, 150);
+        assert_eq!(bar.max, 100);
+        assert_eq!(bar.progress(), 1.0);
+        assert_eq!(bar.players, [alex, bravo].into_iter().collect());
+        assert!(!bar.event.visible(), "an omitted Visible is false");
+        // An element that is not an int stream is skipped, as the codec drops it.
+        let listed = entry(Compound::new().with(
+            "Players",
+            Tag::List(vec![
+                Tag::IntArray(vec![1, 2, 3, 4]),
+                Tag::Int(5),
+                Tag::String("Alex".to_owned()),
+            ]),
+        ));
+        assert_eq!(
+            read_custom_boss_bars(Some(&listed))["demo:bar"].players,
+            [uuid_from_ints(&[1, 2, 3, 4]).unwrap(), alex]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[test]
+    fn an_old_plank_save_names_map_once_and_save_as_uuids() {
+        let saved =
+            entry(Compound::new().with("Players", Tag::List(vec![Tag::String("Alex".to_owned())])));
+        let bars = read_custom_boss_bars(Some(&saved));
+        assert_eq!(
+            bars["demo:bar"].players,
+            [uuid_of("Alex")].into_iter().collect()
+        );
+        // The rewritten document holds the official int stream.
+        let rewritten = write_custom_boss_bars(&bars);
+        let players = rewritten
+            .compound("demo:bar")
+            .unwrap()
+            .list("Players")
+            .unwrap();
+        assert_eq!(players, [Tag::IntArray(uuid_to_ints(uuid_of("Alex")))]);
+        // Each int stream is the UUID's four big-endian halves.
+        let literal = entry(Compound::new().with(
+            "Players",
+            Tag::List(vec![Tag::IntArray(vec![0x1234_5678, 0x1234_5678, -1, -2])]),
+        ));
+        let uuid = read_custom_boss_bars(Some(&literal))["demo:bar"]
+            .players
+            .iter()
+            .copied()
+            .next()
+            .unwrap();
+        assert_eq!(uuid_to_ints(uuid), [0x1234_5678, 0x1234_5678, -1, -2]);
+    }
+
+    #[test]
+    fn every_saved_flag_round_trips() {
+        let mut bars = BTreeMap::new();
+        let mut bar = CustomBossBar::new(
+            custom_boss_bar_id("demo:bar"),
+            TextComponent::text("Bar"),
+            BossBarColor::Blue,
+            BossBarOverlay::Notched20,
+        );
+        bar.event.set_visible(false);
+        bar.event.set_play_boss_music(true);
+        bar.event.set_create_world_fog(true);
+        bar.set_max(7);
+        bar.set_value(9);
+        bars.insert("demo:bar".to_owned(), bar);
+        let saved = write_custom_boss_bars(&bars);
+        assert_eq!(read_custom_boss_bars(Some(&saved)), bars);
     }
 }

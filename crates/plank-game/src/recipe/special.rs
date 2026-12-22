@@ -1,8 +1,9 @@
 //! The special crafting recipes (`CustomRecipe`, RC §2.5): matching, assembly and the custom
 //! remaining items of book cloning and banner duplication.
 //!
-//! Map extending never matches: it needs map saved data, which Plank does not have (no map
-//! item can be extended, as if every map were unknown to the level).
+//! Map extending matches the shaped pattern (paper around the map, the map in the centre)
+//! when the caller supplies the filled map's scale from the level's map data
+//! ([`CraftingInput::map_scale`]); without it (unknown map data) it never matches.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -81,19 +82,21 @@ pub fn matches(special: &Special, input: &CraftingInput) -> bool {
             if input.width != 3 || input.height != 3 || input.ingredient_count != 9 {
                 return false;
             }
-            let mut found = false;
-            for stack in input.stacks() {
-                if map.test(stack.item()) {
-                    if found || !stack.has(ComponentType::MAP_ID) {
-                        return false;
-                    }
-                    found = true;
-                } else if !material.test(stack.item()) {
+            // The pattern (`###`, `#x#`, `###`): the filled map is the centre slot and every
+            // surrounding slot is the material; a map anywhere else matches nothing.
+            let Some(center) = input.get(1, 1) else {
+                return false;
+            };
+            if !map.test(center.item()) || !center.has(ComponentType::MAP_ID) {
+                return false;
+            }
+            for (index, stack) in input.items.iter().enumerate() {
+                if index != 4 && !material.test(stack.item()) {
                     return false;
                 }
             }
             // The level's map data must exist and be below the largest scale.
-            found && input.map_scale.is_some_and(|scale| scale < 4)
+            input.map_scale.is_some_and(|scale| scale < 4)
         }
         Special::FireworkRocket {
             shell, fuel, star, ..

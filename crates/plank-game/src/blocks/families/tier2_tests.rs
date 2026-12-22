@@ -518,6 +518,7 @@ fn shovel_flattens_dirt_and_douses_lit_campfires() {
 
     // A lit campfire: the campfire's own use puts it out, for everyone to hear.
     world.put(p(2, 0, 0), s("campfire"));
+    world.listen(p(2, 0, 0), 16);
     assert!(get_bool(world.state(p(2, 0, 0)), "lit"));
     let out = use_main(
         &mut world,
@@ -530,6 +531,22 @@ fn shovel_flattens_dirt_and_douses_lit_campfires() {
     assert!(!get_bool(world.state(p(2, 0, 0)), "lit"));
     let (_, events) = drain(&mut world);
     assert_eq!(events, [(1009, p(2, 0, 0), None)]);
+    // The douse posts `block_change` with the player as source.
+    let posts: Vec<crate::world::memory::GameEventPost> = world
+        .take_game_events()
+        .into_iter()
+        .filter(|post| post.origin == Vec3::new(2.5, 0.5, 0.5))
+        .collect();
+    assert_eq!(
+        posts,
+        [crate::world::memory::GameEventPost {
+            event: crate::world::game_event::GameEvent::BLOCK_CHANGE,
+            origin: Vec3::new(2.5, 0.5, 0.5),
+            context: crate::world::game_event::GameEventContext::of(
+                crate::entity::EntityRef::Player(USER)
+            ),
+        }]
+    );
     assert_eq!(shovel.damage(), 2);
     // Out already: nothing to douse, and campfires do not flatten.
     let out = use_main(
@@ -987,6 +1004,26 @@ fn farmland_and_paths_are_dirt_under_solid_blocks() {
     world.put(p(4, 1, 0), s("oak_fence_gate"));
     place(&mut world, &who, "dirt_path", top(p(4, -1, 0)));
     assert_eq!(world.state(p(4, 0, 0)), s("dirt_path"));
+}
+
+/// `DirtPathBlock.tick` (through the family) posts `BLOCK_CHANGE` with the dirt state.
+#[test]
+fn path_to_dirt_posts_the_block_change_vibration() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    world.put(p(0, 0, 0), s("dirt_path"));
+    world.put(p(0, 1, 0), s("stone"));
+    world.listen(p(0, 0, 0), 16);
+    let path = world.state(p(0, 0, 0));
+    crate::blocks::families::ticked::tilled(&mut world, path, p(0, 0, 0));
+    assert_eq!(world.state(p(0, 0, 0)), s("dirt"));
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(
+        posts[0].event,
+        crate::world::game_event::GameEvent::BLOCK_CHANGE
+    );
+    assert_eq!(posts[0].context.affected_state, Some(s("dirt")));
 }
 
 #[test]

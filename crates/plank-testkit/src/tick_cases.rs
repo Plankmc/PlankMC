@@ -45,7 +45,9 @@
 //!   [`TickScript::open_menu`] opens a block's menu between ticks.
 //! * [`TickScript::run_ticks`] runs many ticks at once (`tick step n`) and waits for them, for
 //!   the long stretches of a furnace or a brewing stand; [`TickScript::game_time`] reads the
-//!   clock.
+//!   clock. [`TickScript::use_run`] sends a use and runs the ticks it lives through in one
+//!   record: frozen ticks still tick players, so a use held across separate steps advances
+//!   by wall time, while inside one stepped run the player ticks once per game tick.
 //! * [`TickScript::block_data`] reads a block entity as the server holds it (a `tellraw` with an
 //!   `nbt` component, Paper only); [`saved_block_entity`], [`block_entity_rows`] and [`saved_block_entities`] read
 //!   the saved ones from [`TickServer::chunk_records`]; [`block_state_histogram`] counts the
@@ -118,27 +120,27 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use plank_config::PlankConfig;
 use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, AddTransientBlock, Animate, BlockEntityData, BlockEvent, BlockUpdate, BossEvent,
-    BossEventOperation, ContainerClose, ContainerSetData, Cooldown, DamageEvent, DebugEvent,
-    DebugEventValue, EntityDataValue, EntityEvent, EntityPositionSync, Explode, GameEvent,
-    HurtAnimation, InteractionHand, LevelEvent, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
-    OpenScreen, ParticleOptions, PlayerPosition, PositionPath, ProjectilePower, RemoveEntities,
-    RemoveMobEffect, SectionBlocksUpdate, SetEntityData, SetEntityMotion, SetExperience, SetHealth,
-    Sound, SoundEntity, SoundEventRef, TakeItemEntity, TeleportEntity, UpdateMobEffect, VecDelta,
-    debug_subscription, unpack_degrees,
+    AddEntity, AddEntityMotion, AddTransientBlock, Animate, BlockEntityData, BlockEvent,
+    BlockUpdate, BossEvent, BossEventOperation, ContainerClose, ContainerSetData, Cooldown,
+    DamageEvent, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent, EntityPositionSync,
+    Explode, GameEvent, HurtAnimation, InteractionHand, LevelEvent, MoveEntityPos,
+    MoveEntityPosRot, MoveEntityRot, OpenScreen, ParticleOptions, PlayerPosition, PositionPath,
+    ProjectilePower, RemoveEntities, RemoveMobEffect, SectionBlocksUpdate, SetEntityData,
+    SetEntityMotion, SetExperience, SetHealth, Sound, SoundEntity, SoundEventRef, TakeItemEntity,
+    TeleportEntity, UpdateMobEffect, VecDelta, debug_subscription, unpack_degrees,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, ChunkPos};
 
 use crate::blocks_cases::{canon, pos_text, state_name};
-use crate::client::{Captured, JoinTrace, Session, operators_json};
+use crate::client::{ADD_ENTITY_MOTION, Captured, JoinTrace, Session, operators_json};
 use crate::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch, with_dimensions,
@@ -1131,6 +1133,7 @@ fn is_entity_signal(id: i32) -> bool {
         cb::ADD_ENTITY
             | cb::REMOVE_ENTITIES
             | cb::SET_ENTITY_MOTION
+            | ADD_ENTITY_MOTION
             | cb::MOVE_ENTITY_POS
             | cb::MOVE_ENTITY_POS_ROT
             | cb::MOVE_ENTITY_ROT
@@ -1458,6 +1461,14 @@ fn entity_line(
                 format!("motion {label}")
             }
         }),
+        ADD_ENTITY_MOTION => decoded::<AddEntityMotion>(body).map(|m| {
+            let label = labels.label(m.entity_id.0);
+            if entities.motion {
+                format!("add_entity_motion {label} {}", motion3(m.impulse.0))
+            } else {
+                format!("add_entity_motion {label}")
+            }
+        }),
         cb::MOVE_ENTITY_POS => decoded::<MoveEntityPos>(body).map(|m| {
             format!(
                 "move {} {}{}",
@@ -1526,7 +1537,7 @@ fn other_entity_line(packet: &Captured, labels: &EntityLabels) -> Option<String>
             let ids: Vec<String> = r.entity_ids.iter().map(|id| labels.label(id.0)).collect();
             format!("remove [{}]", ids.join(", "))
         }),
-        cb::EXPLODE => decoded::<Explode>(body).map(|e| explode_text(&e)),
+        cb::EXPLODE => spawn_form::<Explode>(packet).map(|e| explode_text(&e)),
         cb::ADD_TRANSIENT_BLOCK => decoded::<AddTransientBlock>(body).map(|t| {
             format!(
                 "transient_block {} {}",
@@ -1594,6 +1605,13 @@ pub fn entity_text(entity: &Compound, keys: &[&str]) -> String {
 
 fn decoded<T: Decode>(body: &[u8]) -> Result<T, String> {
     decode_exact::<T>(body).map_err(|e| format!("<undecodable: {e}>"))
+}
+
+/// [`decoded`] for a packet whose layout the session's version decides.
+fn spawn_form<T: Decode>(packet: &Captured) -> Result<T, String> {
+    packet
+        .decode_spawn_form()
+        .map_err(|e| format!("<undecodable: {e}>"))
 }
 
 /// A registry entry name (`minecraft:` dropped), or `#id`.
@@ -2175,9 +2193,6 @@ pub fn histogram_text(counts: &BTreeMap<String, u32>) -> String {
 }
 
 /// The trace index of the first `ticking_step` with `steps` remaining at or after `from`.
-/// Matched by name in the trace's own version table: the wire id differs between 26.3
-/// and 26.4 (a packet was inserted ahead of it), so the 26.3 id alone never matches a
-/// 26.4 trace.
 pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<usize> {
     trace
         .packets
@@ -2268,7 +2283,8 @@ pub struct TickScript<'a> {
     server: &'a TickServer,
     /// The version the players speak.
     version: plank_data::GameVersion,
-    rcon: Rcon,
+    /// Taken out while a command runs on the helper thread (see `rcon_command`).
+    rcon: Option<Rcon>,
     players: Vec<TickPlayer>,
     options: RenderOptions,
     extras: RenderExtras,
@@ -2322,7 +2338,7 @@ impl<'a> TickScript<'a> {
         let mut script = Self {
             server,
             version: server.version,
-            rcon,
+            rcon: Some(rcon),
             players: joined,
             options: RenderOptions::default(),
             extras: RenderExtras::default(),
@@ -2444,7 +2460,7 @@ impl<'a> TickScript<'a> {
 
     /// Runs `command` through RCON between ticks and settles; nothing is recorded (set-up).
     pub async fn command(&mut self, command: &str) -> Result<String> {
-        let answer = self.rcon.command(command)?;
+        let answer = self.rcon_command(command).await?;
         self.settle().await?;
         Ok(answer)
     }
@@ -2454,10 +2470,56 @@ impl<'a> TickScript<'a> {
     pub async fn commands(&mut self, commands: &[&str]) -> Result<Vec<String>> {
         let mut answers = Vec::new();
         for command in commands {
-            answers.push(self.rcon.command(command)?);
+            answers.push(self.rcon_command(command).await?);
         }
         self.settle().await?;
         Ok(answers)
+    }
+
+    /// The RCON connection, for the synchronous queries that cannot read the players while
+    /// they wait ([`TickScript::query`], [`TickScript::game_time`]).
+    fn rcon(&mut self) -> Result<&mut Rcon> {
+        self.rcon.as_mut().context("RCON is busy")
+    }
+
+    /// Runs one command on the RCON connection while reading every player: a real client
+    /// answers keep-alives from its network thread even while the test waits for a command, so
+    /// a long command (a tick batch or a save on a loaded machine) must not leave them
+    /// unanswered (the server kicks a client whose keep-alive stays unanswered).
+    async fn rcon_command(&mut self, command: &str) -> Result<String> {
+        let mut rcon = self.rcon.take().context("RCON is busy")?;
+        let sent = command.to_owned();
+        let handle = std::thread::spawn(move || {
+            let reply = rcon.command(&sent);
+            (rcon, reply)
+        });
+        // A short first window keeps fast commands fast; the window grows so a long one is
+        // checked only now and then.
+        let mut window = Duration::from_millis(2);
+        let mut read_error = None;
+        while !handle.is_finished() {
+            // A script without players has nothing to read; wait instead of spinning.
+            let read = if self.players.is_empty() {
+                tokio::time::sleep(window).await;
+                Ok(())
+            } else {
+                self.read_all(Some(window)).await
+            };
+            if let Err(e) = read {
+                read_error = Some(e);
+                break;
+            }
+            window = (window * 2).min(Duration::from_millis(50));
+        }
+        // Still join after a read error: the command owns the connection until it returns.
+        let (rcon, reply) = handle
+            .join()
+            .map_err(|_| anyhow!("the RCON command thread panicked"))?;
+        self.rcon = Some(rcon);
+        if let Some(e) = read_error {
+            return Err(e);
+        }
+        reply
     }
 
     /// Adds a row of the script's own, reported after the records (labels used before get a
@@ -2494,7 +2556,7 @@ impl<'a> TickScript<'a> {
     /// until quiet as an action labelled `label`.
     pub async fn command_step(&mut self, label: &str, command: &str) -> Result<String> {
         let marks = self.begin();
-        let answer = self.rcon.command(command)?;
+        let answer = self.rcon_command(command).await?;
         self.end(label, &marks).await?;
         Ok(answer)
     }
@@ -2546,9 +2608,12 @@ impl<'a> TickScript<'a> {
     /// Runs one game tick (`tick step 1`) and records what every player received after its
     /// `ticking_step` until quiet.
     pub async fn step(&mut self, label: &str) -> Result<&StepRecord> {
-        let start_time = self.game_time()?;
+        // The marks come before the game-time query: the query reads the players while it
+        // waits, and what the server had already sent (a frozen tick's block updates, for
+        // example) belongs to this step.
         let marks = self.begin();
-        let answer = self.rcon.command("tick step 1")?;
+        let start_time = self.game_time_pumped().await?;
+        let answer = self.rcon_command("tick step 1").await?;
         if answer.to_ascii_lowercase().contains("unable") {
             bail!("tick step 1 answered {answer:?}");
         }
@@ -2578,7 +2643,7 @@ impl<'a> TickScript<'a> {
         // for the tick's game time to advance, reading every client so a slow tick is not cut
         // off by the quiet window before its packets arrive.
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.game_time()? < start_time + 1 {
+        while self.game_time_pumped().await? < start_time + 1 {
             if Instant::now() >= deadline {
                 bail!("tick step 1: the game time did not advance past {start_time}");
             }
@@ -2629,12 +2694,15 @@ impl<'a> TickScript<'a> {
 
     /// The game time (`time query gametime`, the last number of the answer).
     pub fn game_time(&mut self) -> Result<i64> {
-        let answer = self.rcon.command("time query gametime")?;
-        answer
-            .split(|c: char| !c.is_ascii_digit() && c != '-')
-            .rfind(|t| !t.is_empty())
-            .and_then(|t| t.parse().ok())
-            .with_context(|| format!("time query gametime answered {answer:?}"))
+        let answer = self.rcon()?.command("time query gametime")?;
+        parse_game_time(&answer)
+    }
+
+    /// The game time, read through [`TickScript::rcon_command`] so the players are read while
+    /// the query waits.
+    async fn game_time_pumped(&mut self) -> Result<i64> {
+        let answer = self.rcon_command("time query gametime").await?;
+        parse_game_time(&answer)
     }
 
     /// Runs `n` game ticks at once (`tick step n`, at the normal rate), waits until the game
@@ -2643,9 +2711,16 @@ impl<'a> TickScript<'a> {
     /// stretches of a timeline that no one compares tick by tick; [`TickScript::steps_run`]
     /// counts the `n` ticks.
     pub async fn run_ticks(&mut self, label: &str, n: u32) -> Result<&StepRecord> {
-        let start = self.game_time()?;
         let marks = self.begin();
-        let answer = self.rcon.command(&format!("tick step {n}"))?;
+        self.run_ticks_since(label, n, &marks).await
+    }
+
+    /// [`TickScript::run_ticks`] for a record that began at `marks`, so packets sent between
+    /// the marks and the tick command (a use started by [`TickScript::use_run`]) stay in the
+    /// same record as the ticks.
+    async fn run_ticks_since(&mut self, label: &str, n: u32, marks: &Marks) -> Result<&StepRecord> {
+        let start = self.game_time_pumped().await?;
+        let answer = self.rcon_command(&format!("tick step {n}")).await?;
         if answer.to_ascii_lowercase().contains("unable") {
             bail!("tick step {n} answered {answer:?}");
         }
@@ -2653,7 +2728,7 @@ impl<'a> TickScript<'a> {
             std::time::Instant::now() + Duration::from_millis(u64::from(n) * 50) + RUN_TICKS_MARGIN;
         loop {
             self.read_all(Some(Duration::from_millis(100))).await?;
-            let now = self.game_time()?;
+            let now = self.game_time_pumped().await?;
             if now >= start + i64::from(n) {
                 break;
             }
@@ -2662,7 +2737,31 @@ impl<'a> TickScript<'a> {
             }
         }
         self.steps_run += n;
-        self.end(label, &marks).await
+        self.end(label, marks).await
+    }
+
+    /// `name` uses its main hand on the centre of face `face` of `pos`, then the game runs
+    /// `ticks` game ticks in one stretch (`tick step`), the use and every tick it lives
+    /// through recorded together as one action labelled `label`.
+    ///
+    /// A use held across separate steps is not game-tick locked: `tick freeze` stops
+    /// entities and blocks but not players, so a player keeps ticking while the game is
+    /// frozen and an item's `onUseTick` would advance by wall time between steps. Inside one
+    /// stepped run the player ticks exactly once per game tick. `ticks` must cover the whole
+    /// use (with room for the use's packet to be applied a tick or two into the run).
+    pub async fn use_run(
+        &mut self,
+        label: &str,
+        name: &str,
+        pos: BlockPos,
+        face: u8,
+        ticks: u32,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?
+            .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
+            .await?;
+        self.run_ticks_since(label, ticks, &marks).await
     }
 
     /// `name` uses its empty main hand on the top face of `pos` between ticks (opening the
@@ -2719,9 +2818,10 @@ impl<'a> TickScript<'a> {
             "tellraw {player} [{{text:\"{marker}\"}},{{nbt:\"{{}}\",block:\"{} {} {}\"}}]",
             pos.x, pos.y, pos.z
         );
-        let answer = self.rcon.command(&command)?;
+        // The mark comes first: the pump during the command may already read the answer.
+        let mark = self.session(&player)?.mark();
+        let answer = self.rcon_command(&command).await?;
         let session = self.session(&player)?;
-        let mark = session.mark();
         let mut text = None;
         session
             .pump_until(DELIMITER_TIMEOUT, &mut |t| {
@@ -2750,7 +2850,7 @@ impl<'a> TickScript<'a> {
     /// Runs `command` through RCON between ticks without settling; nothing is recorded. For
     /// queries whose answer is the point (`execute if`, `time query`).
     pub fn query(&mut self, command: &str) -> Result<String> {
-        self.rcon.command(command)
+        self.rcon()?.command(command)
     }
 
     /// `save-all flush` between ticks; fails unless the server says it saved. A slow server
@@ -2826,7 +2926,6 @@ impl<'a> TickScript<'a> {
         let entities = self.entities;
         let movement = self.movement_signals;
         let reads = self.players.iter_mut().map(|player| async move {
-            let version = player.session.trace().version;
             let read = match duration {
                 Some(duration) => player.session.pump_for(duration).await.map(|()| true),
                 None => {
@@ -2834,7 +2933,7 @@ impl<'a> TickScript<'a> {
                         .session
                         .pump_until_signal_quiet(quiet, STEP_MAX, &mut |p| {
                             is_rendered_full(p, options, extras, entities)
-                                && (movement || !is_movement(p.id, version))
+                                && (movement || !is_movement(p.id))
                         })
                         .await
                 }
@@ -3055,9 +3154,10 @@ impl TickScript<'_> {
         let command = format!(
             "tellraw {player} [{{text:\"{marker}\"}},{{nbt:\"{{}}\",entity:\"{quoted}\",separator:{{text:\"{SEPARATOR}\"}}}}]"
         );
-        let answer = self.rcon.command(&command)?;
+        // The mark comes first: the pump during the command may already read the answer.
+        let mark = self.session(&player)?.mark();
+        let answer = self.rcon_command(&command).await?;
         let session = self.session(&player)?;
-        let mark = session.mark();
         let mut text = None;
         session
             .pump_until(DELIMITER_TIMEOUT, &mut |t| {
@@ -3155,31 +3255,16 @@ impl TickScript<'_> {
 // =============================================================================================
 
 /// Whether a clientbound play packet with this id is entity movement a tracker sends on its own
-/// update-interval slot (motion, relative moves, rotations, position syncs). The ids follow
-/// the trace's protocol version (the tables differ from 26.4 on).
-fn is_movement(id: i32, version: plank_data::GameVersion) -> bool {
-    use plank_data::GameVersion;
-    match version {
-        GameVersion::V26_4 => {
-            use plank_protocol::ids::play::clientbound as cb4;
-            matches!(
-                id,
-                cb4::SET_ENTITY_MOTION
-                    | cb4::MOVE_ENTITY_POS
-                    | cb4::MOVE_ENTITY_POS_ROT
-                    | cb4::MOVE_ENTITY_ROT
-                    | cb4::ENTITY_POSITION_SYNC
-            )
-        }
-        GameVersion::V26_3 => matches!(
-            id,
-            cb::SET_ENTITY_MOTION
-                | cb::MOVE_ENTITY_POS
-                | cb::MOVE_ENTITY_POS_ROT
-                | cb::MOVE_ENTITY_ROT
-                | cb::ENTITY_POSITION_SYNC
-        ),
-    }
+/// update-interval slot (motion, relative moves, rotations, position syncs).
+fn is_movement(id: i32) -> bool {
+    matches!(
+        id,
+        cb::SET_ENTITY_MOTION
+            | cb::MOVE_ENTITY_POS
+            | cb::MOVE_ENTITY_POS_ROT
+            | cb::MOVE_ENTITY_ROT
+            | cb::ENTITY_POSITION_SYNC
+    )
 }
 
 impl TickScript<'_> {
@@ -3361,6 +3446,15 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
     outputs.into_iter().flatten().collect()
 }
 
+/// The game time in a `time query gametime` answer (its last number).
+fn parse_game_time(answer: &str) -> Result<i64> {
+    answer
+        .split(|c: char| !c.is_ascii_digit() && c != '-')
+        .rfind(|t| !t.is_empty())
+        .and_then(|t| t.parse().ok())
+        .with_context(|| format!("time query gametime answered {answer:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -3389,6 +3483,7 @@ mod tests {
             state: State::Play,
             id,
             body,
+            version: plank_data::GameVersion::V26_3,
         }
     }
 
@@ -3959,6 +4054,40 @@ mod tests {
         assert!(labels.contains(&"more 2/2 @Alpha"), "{labels:?}");
         let place = report.get("place @Bravo").unwrap();
         assert!(place.contains("block_update (3, -60, 3) stone"), "{place}");
+    }
+
+    /// What the server sent before a step began is in that step's record, not lost to the
+    /// read the step does while it asks for the game time (a jigsaw's "Generate" lands in a
+    /// frozen tick, between the packet and the next step).
+    #[test]
+    fn step_records_what_was_already_waiting() {
+        let setup = TickSetup::default().with_distances(2, 2);
+        let server = TickServer::start(Kind::Plank, &setup).unwrap();
+        runtime()
+            .block_on(async {
+                let mut script = TickScript::start(&server, &["Alpha"])
+                    .await?
+                    .with_quiet(Duration::from_millis(200));
+                // Nothing reads the players here: the block update of a frozen tick waits on
+                // the socket when the step begins.
+                script.query("setblock 3 -60 3 minecraft:stone")?;
+                std::thread::sleep(Duration::from_millis(500));
+                let record = script.step("after").await?;
+                let player = &record.players[0];
+                anyhow::ensure!(
+                    player
+                        .early
+                        .iter()
+                        .chain(&player.lines)
+                        .any(|line| line == "block_update (3, -60, 3) stone"),
+                    "not recorded: early {:?}, lines {:?}",
+                    player.early,
+                    player.lines
+                );
+                script.finish().await
+            })
+            .unwrap();
+        server.stop().unwrap();
     }
 
     #[test]

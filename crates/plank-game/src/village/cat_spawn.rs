@@ -53,8 +53,8 @@ pub const CAT_SEARCH_Y: f64 = 8.0;
 /// The hut search radius.
 pub const HUT_SEARCH_RADIUS: i32 = 16;
 /// The structures cats spawn in (`StructureTags.CATS_SPAWN_IN`): exactly the swamp hut in
-/// 26.3 (`data/26.3/tags.json`; the registry is not synchronized, so `plank-data` has no
-/// network tag table entry for it).
+/// 26.3 (the registry is not synchronized, so the server jar's resolved structure tags,
+/// not the network tag tables, carry it).
 pub const CATS_SPAWN_IN: [&str; 1] = ["minecraft:swamp_hut"];
 
 /// `CatSpawner.tick`: the cats it spawned (0 or 1).

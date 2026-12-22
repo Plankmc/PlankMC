@@ -382,6 +382,39 @@ fn lingering_cloud_of_its_effects() {
     );
 }
 
+/// An exploding creeper runs `triggerOnDeathMobEffects(KILLED)` before its discard
+/// (`Creeper.explodeCreeper`): a weaving creeper leaves cobwebs on the floor around it.
+#[test]
+fn exploding_creeper_runs_its_death_effects() {
+    use plank_types::BlockPos;
+
+    let mut h = harness();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            h.world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let weaving = plank_data::effects::mob_effect_id("minecraft:weaving").unwrap();
+    let id = h.id;
+    mob_of(&mut h, id)
+        .living
+        .effects
+        .add(crate::living::effects::MobEffectInstance::new(
+            u32::from(weaving),
+            600,
+            0,
+        ));
+    h.mob(super::explode);
+    assert!(h.world.context_ref().entities.get(h.id).is_none());
+    let cobweb = plank_data::blocks::default_state("minecraft:cobweb").unwrap();
+    let webs = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| BlockPos::new(x, 64, z)))
+        .filter(|&pos| h.world.state(pos) == cobweb)
+        .count();
+    assert!((2..=3).contains(&webs), "{webs} cobwebs");
+}
+
 /// Through the mob tick and the species dispatch: flint and steel ignites, and the creeper
 /// explodes on its 30th tick, before its living tick.
 #[test]

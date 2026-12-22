@@ -151,6 +151,16 @@ impl SignEditors {
         self.editors.remove(&pos);
     }
 
+    /// Whether no sign has an editor.
+    pub fn is_empty(&self) -> bool {
+        self.editors.is_empty()
+    }
+
+    /// Keeps the claims `keep` accepts (`SignBlockEntity.tick` clearing a stale editor).
+    pub fn retain(&mut self, mut keep: impl FnMut(BlockPos, u128) -> bool) {
+        self.editors.retain(|pos, player| keep(*pos, *player));
+    }
+
     /// `getPlayerWhoMayEdit`.
     pub fn editor(&self, pos: BlockPos) -> Option<u128> {
         self.editors.get(&pos).copied()
@@ -214,6 +224,19 @@ pub fn is_facing_front(state: u16, pos: BlockPos, player: Vec3) -> bool {
     let player_angle =
         (crate::util::mth::atan2(dz, dx) * 180.0 / f64::from(std::f32::consts::PI)) as f32 - 90.0;
     wrap_degrees(player_angle - sign_angle).abs() <= 90.0
+}
+
+/// `MAX_SIGN_LINE_LENGTH`: Paper's `Paper.maxSignLength` (80 by default), the application
+/// limit on a raw sign line before its formatting is stripped.
+pub const MAX_SIGN_LINE_LENGTH: usize = 80;
+
+/// The line limiter of `ServerGamePacketListenerImpl.handleSignUpdate`: keeps the first
+/// [`MAX_SIGN_LINE_LENGTH`] code points of a raw line (a code point can be two UTF-16 units,
+/// so the cut is by code point, not by unit or byte).
+pub fn limit_sign_line(line: &str) -> &str {
+    line.char_indices()
+        .nth(MAX_SIGN_LINE_LENGTH)
+        .map_or(line, |(end, _)| &line[..end])
 }
 
 /// `ChatFormatting.stripFormatting`: removes `§` followed by a formatting code.
@@ -444,6 +467,16 @@ mod tests {
         assert_eq!(strip_formatting("§aHello §lworld§r!"), "Hello world!");
         assert_eq!(strip_formatting("50§ off"), "50§ off");
         assert_eq!(strip_formatting("§"), "§");
+    }
+
+    /// Paper's application limit counts code points (UTF-16 surrogate pairs included), not
+    /// bytes or UTF-16 units.
+    #[test]
+    fn sign_lines_keep_eighty_code_points() {
+        assert_eq!(limit_sign_line("short"), "short");
+        assert_eq!(limit_sign_line(&"a".repeat(80)), "a".repeat(80));
+        assert_eq!(limit_sign_line(&"a".repeat(81)), "a".repeat(80));
+        assert_eq!(limit_sign_line(&"é".repeat(81)), "é".repeat(80));
     }
 
     #[test]

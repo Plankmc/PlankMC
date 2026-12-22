@@ -386,6 +386,40 @@ fn wait_for_arena(state: &mut ServerState, storage: &MemoryStorage, channel: &Ch
     panic!("the arena never loaded");
 }
 
+/// A named dragon renames its bar (`EnderDragonFight.updateDragon` sets the display name
+/// when the dragon has a custom name).
+#[test]
+fn a_named_dragon_renames_its_bar() {
+    let (mut state, storage, rx, _recording) = end_state(end_world(None), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run_until_scanned(&mut state, &storage, &rx);
+    let (id, _uuid) = dragon(&mut state).expect("the fight started its dragon");
+    state.in_level(LevelId::END, true, |state| {
+        let entity = state
+            .block_changes
+            .context
+            .entities
+            .get_mut(id)
+            .expect("the dragon");
+        entity.base.custom_name = Some(plank_nbt::Tag::String("Renamed".into()));
+    });
+    run_frozen(&mut state, &storage, &rx, 2);
+    let name = state
+        .in_level(LevelId::END, true, |state| {
+            state
+                .world
+                .end_fight
+                .as_ref()
+                .expect("the fight")
+                .boss()
+                .name()
+                .to_plain_string()
+        })
+        .unwrap();
+    assert_eq!(name, "Renamed");
+}
+
 #[test]
 fn the_first_kill_activates_the_portal_spawns_the_egg_and_a_gateway() {
     let (mut state, storage, rx, recording) = end_state(end_world(None), false);

@@ -236,7 +236,13 @@ pub fn sounds(mob: &Mob, _type_id: i32) -> MobSoundSet {
             "minecraft:entity.chicken_picky.ambient",
             "minecraft:entity.chicken_picky.hurt",
             "minecraft:entity.chicken_picky.death",
-            "minecraft:entity.chicken.step",
+            // The built-in picky sound variant names the classic step in 26.3 and the picky
+            // step in 26.4.
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                "minecraft:entity.chicken_picky.step"
+            } else {
+                "minecraft:entity.chicken.step"
+            },
         ]
     } else {
         [

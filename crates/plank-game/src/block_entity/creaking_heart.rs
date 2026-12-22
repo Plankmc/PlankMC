@@ -716,8 +716,8 @@ fn spawn_protector(
 ) -> Option<i32> {
     let type_id = crate::entity::types::type_id("minecraft:creaking")?;
     for _ in 0..ATTEMPTS_PER_SPAWN {
-        let dx = random_between_inclusive(random, -SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
-        let dz = random_between_inclusive(random, -SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
+        let dx = random.next_int_between_inclusive(-SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
+        let dz = random.next_int_between_inclusive(-SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
         let mut search = BlockPos::new(pos.x + dx, pos.y + SPAWN_RANGE_Y, pos.z + dz);
         if !move_to_possible_spawn_position(world.as_dyn(), SPAWN_RANGE_Y, &mut search) {
             continue;
@@ -766,11 +766,6 @@ fn spawn_protector(
         return Some(id);
     }
     None
-}
-
-/// `Mth.randomBetweenInclusive`.
-fn random_between_inclusive(random: &mut LegacyRandom, min: i32, max: i32) -> i32 {
-    random.next_int_bounded(max - min + 1) + min
 }
 
 /// `EntityType.getSpawnAABB(x, y, z)`: the type's box at a position.
@@ -997,8 +992,8 @@ mod tests {
     fn spawn_gates() {
         let (mut world, pos) = world_with_heart(true);
         let mut random = crate::loot::random::LegacyRandom::new(0);
-        let dx = random_between_inclusive(&mut random, -SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
-        let dz = random_between_inclusive(&mut random, -SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
+        let dx = random.next_int_between_inclusive(-SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
+        let dz = random.next_int_between_inclusive(-SPAWN_RANGE_XZ, SPAWN_RANGE_XZ);
         let mut search = BlockPos::new(pos.x + dx, pos.y + SPAWN_RANGE_Y, pos.z + dz);
         assert!(
             move_to_possible_spawn_position(&world, SPAWN_RANGE_Y, &mut search),

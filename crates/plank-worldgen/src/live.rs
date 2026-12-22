@@ -339,7 +339,7 @@ fn sub_features(configured: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Runs `f` over a [`FeatureLevel`] built from a 3�3 snapshot of `level` around `center`
+/// Runs `f` over a [`FeatureLevel`] built from a 3×3 snapshot of `level` around `center`
 /// (a command's `/place`), then replays its writes, block entities, entities and ticks into
 /// `level`. The writes are recorded with their flags while the proto chunks keep their block
 /// entities ([`FeatureLevel::recording`]); only block entities that changed are written back.
@@ -347,6 +347,29 @@ fn sub_features(configured: &Value, out: &mut Vec<String>) {
 pub(crate) fn run_place<R>(
     level: &mut dyn PlaceLevel,
     center: ChunkPos,
+    seed: i64,
+    random: &mut Random,
+    f: impl FnOnce(&mut FeatureLevel<'_>, &mut Random) -> R,
+) -> R {
+    run_place_area(
+        level,
+        center,
+        ChunkPos::new(center.x - 1, center.z - 1),
+        ChunkPos::new(center.x + 1, center.z + 1),
+        seed,
+        random,
+        f,
+    )
+}
+
+/// [`run_place`] over the chunk rectangle `min..=max` instead of a 3×3 neighbourhood: a
+/// template placement writes straight to the level, so every chunk the template covers
+/// (plus one chunk of margin for the reads around its edge) is snapshotted and writable.
+pub(crate) fn run_place_area<R>(
+    level: &mut dyn PlaceLevel,
+    center: ChunkPos,
+    min: ChunkPos,
+    max: ChunkPos,
     seed: i64,
     random: &mut Random,
     f: impl FnOnce(&mut FeatureLevel<'_>, &mut Random) -> R,
@@ -359,9 +382,9 @@ pub(crate) fn run_place<R>(
     let zoom_seed = level.biome_zoom_seed();
     let mut originals = FxHashMap::default();
     let mut chunks = FxHashMap::default();
-    for dx in -1..=1 {
-        for dz in -1..=1 {
-            let pos = ChunkPos::new(center.x + dx, center.z + dz);
+    for chunk_x in min.x..=max.x {
+        for chunk_z in min.z..=max.z {
+            let pos = ChunkPos::new(chunk_x, chunk_z);
             let Some(chunk) = level.chunk(pos) else {
                 continue;
             };
@@ -372,14 +395,15 @@ pub(crate) fn run_place<R>(
         }
     }
     let mut writes = Vec::new();
-    let result =
-        {
-            let fallback = |_: i32, _: i32, _: i32| crate::plains_biome_id();
-            let mut feature_level =
-                FeatureLevel::new(&mut chunks, center, seed, heights.sea_level, &fallback)
-                    .recording(&mut writes, zoom_seed, random.clone());
-            f(&mut feature_level, random)
-        };
+    let result = {
+        let fallback = |_: i32, _: i32, _: i32| crate::plains_biome_id();
+        let mut feature_level =
+            FeatureLevel::new(&mut chunks, center, seed, heights.sea_level, &fallback)
+                .with_dimensions(heights.min_y, heights.height)
+                .with_write_area(min, max)
+                .recording(&mut writes, zoom_seed, random.clone());
+        f(&mut feature_level, random)
+    };
     for (pos, state, flags) in writes {
         level.set_block(pos, state, flags);
     }

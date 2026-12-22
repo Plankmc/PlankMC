@@ -80,7 +80,7 @@ which costs about 30 reference-count increments, and the game keeps mutating its
 | G2 | A player's rejoin sees their quit save (FIFO meta worker) |
 | G3 | Level files have a single writer (the meta worker) |
 | G4 | Each `RegionFile` has exactly one owner, with no locks |
-| G5 | After a **process** crash at any point of a write, the slot holds the old or the new copy (allocate before free, external `.mcc` committed before the header, header after data). Power loss or a kernel crash is **not** covered: nothing fsyncs data before the header, the same window Paper has |
+| G5 | After a **process** crash at any point of a write, the slot holds the old or the new copy (allocate before free, external `.mcc` committed before the header, header after data; a chunk that stays external keeps the compression its stub names, so payload and marker change together). Power loss or a kernel crash is **not** covered: the external payload is synced before its rename, but nothing orders the header against it, the same window Paper has |
 | G6 | `shutdown()` returns only when every accepted write is written or reported (after one retry), written regions are padded and fsynced, and the session lock is released |
 | G7 | Data Plank refused or could not read is never overwritten ([ADR 0009](0009-persistence-safety.md)) |
 | G8 | The application never relies on completion order across workers (holder states, a *doomed* flag, epochs) |

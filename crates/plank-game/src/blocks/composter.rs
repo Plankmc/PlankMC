@@ -70,28 +70,36 @@ pub fn use_item_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
     hand: Hand,
-    stack: &mut ItemStack,
-    state: u16,
+    held_stack: &mut ItemStack,
+    composter_state: u16,
     hit: Hit,
 ) -> Option<UseOutcome> {
     let _ = hand;
-    let fill = level(state);
-    if fill >= FULL_LEVEL || stack.is_empty() || !stack.has(ComponentType::COMPOSTABLE) {
+    let contents = level(composter_state);
+    if contents >= FULL_LEVEL
+        || held_stack.is_empty()
+        || !held_stack.has(ComponentType::COMPOSTABLE)
+    {
         return None;
     }
-    if fill < READY_LEVEL {
-        let pos = hit.pos;
-        let new_state = add_layer(world, pos, state, stack);
-        world.context().events.push(WorldEvent::LevelEvent {
-            event: FILL_EVENT,
-            pos,
-            data: i32::from(new_state != state),
-            global: false,
-            except: None,
-        });
-        if !context.placer.infinite_materials() {
-            stack.shrink(1);
-        }
+    // At the ready level the click is accepted but nothing is added, announced or consumed:
+    // the contents are only waiting for their tick to full.
+    if contents == READY_LEVEL {
+        return Some(UseOutcome::of(InteractionResult::Success(
+            SwingSource::Client,
+        )));
+    }
+    let at = hit.pos;
+    let after_layer = add_layer(world, at, composter_state, held_stack);
+    world.context().events.push(WorldEvent::LevelEvent {
+        event: FILL_EVENT,
+        pos: at,
+        data: i32::from(after_layer != composter_state),
+        global: false,
+        except: None,
+    });
+    if !context.placer.infinite_materials() {
+        held_stack.shrink(1);
     }
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,

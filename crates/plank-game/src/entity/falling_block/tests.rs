@@ -174,6 +174,7 @@ fn fall_delay_2_dragon_egg_5() {
 /// D17: `isFree` (air, `#fire`, liquids, replaceable blocks); a block on anything else stays.
 #[test]
 fn free_below_rules() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for name in [
         "air",
         "fire",

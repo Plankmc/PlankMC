@@ -16,7 +16,8 @@
 use plank_game::blocks::structure_block::{
     Fields, Mirror, Mode, Rotation, fields, is_structure_block, with_fields,
 };
-use plank_game::entity::Entity;
+use plank_game::entity::static_entity::StaticKind;
+use plank_game::entity::{Entity, EntityKind};
 use plank_game::world::BlockWorld;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::packets::play::{
@@ -294,10 +295,14 @@ fn template(state: &mut ServerState, id: &str) -> Option<TemplateData> {
     loaded
 }
 
-/// `getOrCreate`: the cached template, or a new empty one put in the cache.
+/// `getOrCreate`: the template the manager resolves (cache, generated folder, then
+/// the jar), or a new empty one put in the cache when there is none.
 fn template_or_create(state: &mut ServerState, id: &str) -> TemplateData {
     if let Some(Some(cached)) = state.structure_templates.get(id) {
         return cached.clone();
+    }
+    if let Some(loaded) = template(state, id) {
+        return loaded;
     }
     let created = TemplateData::empty();
     state
@@ -315,6 +320,31 @@ fn nbt_size(nbt: &Compound) -> (i32, i32, i32) {
             .unwrap_or(0)
     };
     (get(0), get(1), get(2))
+}
+
+/// The manager's `get` for `/place template`: the same resolution the structure block
+/// uses (the cache, then the world's generated folder, then the game's jar), so a build
+/// saved by a structure block places by the command too.
+pub(crate) fn command_template(state: &mut ServerState, id: &str) -> Option<TemplateData> {
+    template(state, id)
+}
+
+/// The template ids the manager lists (`listTemplates`): the generated folder's files,
+/// the cache's entries and the game's jar templates, sorted and deduplicated.
+pub(crate) fn template_ids(state: &ServerState) -> Vec<String> {
+    let mut ids: Vec<String> = plank_data::worldgen::structure_template_ids()
+        .map(str::to_owned)
+        .collect();
+    ids.extend(state.storage.list_structure_templates());
+    ids.extend(
+        state
+            .structure_templates
+            .iter()
+            .filter_map(|(id, cached)| cached.as_ref().map(|_| id.clone())),
+    );
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// `unloadStructure`: drops the template from the manager's cache.
@@ -403,11 +433,12 @@ fn place_template(state: &mut ServerState, pos: BlockPos, fields: &Fields, data:
             );
         }
         TemplateSource::Jar(id) => {
-            let _ = generator.place_template(
+            let _ = generator.place_jar_template(
                 id,
                 origin,
                 rotation,
                 mirror,
+                fields.ignore_entities,
                 fields.integrity,
                 fields.seed,
                 fields.strict,
@@ -469,23 +500,27 @@ pub(crate) fn save_structure(
         pos.y + fields.pos.1,
         pos.z + fields.pos.2,
     );
-    // `getOrCreate` puts the empty template in the cache before the fill.
-    template_or_create(state, id.as_str());
+    // `getOrCreate` resolves the existing template before the fill.
+    let existing = template_or_create(state, id.as_str());
     let filled = {
         let world = state.level_blocks();
         fill_from_world(&world, origin, fields.size, !fields.ignore_entities)
     };
     let (nbt, size) = if let Some(filled) = &filled {
         (filled.clone(), fields.size)
+    } else if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+        // 26.4 builds a fresh template for every save, so an empty fill replaces the
+        // old one with an empty template.
+        (empty_template_nbt(), (0, 0, 0))
     } else {
-        // A size with a zero axis fills nothing: the cached template stands.
-        let cached = template_or_create(state, id.as_str());
-        let nbt = if let TemplateSource::Nbt(nbt) = &cached.source {
+        // 26.3 fills the resolved template in place, so a size with a zero axis (which
+        // fills nothing) leaves that template standing.
+        let nbt = if let TemplateSource::Nbt(nbt) = &existing.source {
             nbt.clone()
         } else {
             empty_template_nbt()
         };
-        (nbt, cached.size)
+        (nbt, existing.size)
     };
     let data = TemplateData {
         size,
@@ -685,14 +720,57 @@ fn entity_info(entity: &Entity, min: BlockPos) -> Option<Tag> {
         pos.y - f64::from(min.y),
         pos.z - f64::from(min.z),
     );
-    let block_pos = (
-        relative.0.floor() as i32,
-        relative.1.floor() as i32,
-        relative.2.floor() as i32,
-    );
+    // A painting's block position is its attachment block; every other entity's is the
+    // block holding its position.
+    let painting_anchor = match &entity.kind {
+        EntityKind::Static(stored) if stored.kind() == Some(StaticKind::Painting) => {
+            stored.block_pos()
+        }
+        _ => None,
+    };
+    let block_pos = match painting_anchor {
+        Some(anchor) => (anchor.x - min.x, anchor.y - min.y, anchor.z - min.z),
+        None => (
+            relative.0.floor() as i32,
+            relative.1.floor() as i32,
+            relative.2.floor() as i32,
+        ),
+    };
     let mut tag = Compound::new()
         .with("pos", double_list(relative))
         .with("blockPos", int_list(block_pos));
     tag.insert("nbt", Tag::Compound(nbt));
     Some(Tag::Compound(tag))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plank_game::entity::static_entity::StaticEntity;
+    use plank_game::entity::{EntityBase, EntityKind};
+    use plank_types::Vec3;
+
+    /// A painting's saved `blockPos` is its attachment block relative to the area, not
+    /// the floor of its centre position (a wide painting's centre can sit in another
+    /// cell than its anchor).
+    #[test]
+    fn painting_anchor_is_the_attachment_block() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let painting = Entity {
+            base: EntityBase::new(7, 1, 0, Vec3::new(5.5, 65.5, 5.5), 0.0, 0.0),
+            kind: EntityKind::Static(StaticEntity {
+                raw: Compound::new()
+                    .with("id", "minecraft:painting")
+                    .with("block_pos", Tag::IntArray(vec![6, 64, 5]))
+                    .with("facing", 2),
+            }),
+        };
+        let tag = entity_info(&painting, BlockPos::new(0, 64, 0)).expect("a painting info");
+        let tag = tag.as_compound().expect("a compound");
+        assert_eq!(
+            tag.list("blockPos"),
+            Some(&[Tag::Int(6), Tag::Int(0), Tag::Int(5)][..]),
+            "the anchor block, not the floored centre (5, 1, 5)"
+        );
+    }
 }

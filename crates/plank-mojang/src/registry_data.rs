@@ -8,15 +8,21 @@
 //! with the biome entries reduced to the fields the network codec sends. The dimension
 //! types' kept fields are read from the same files. The same pass reads the context
 //! number providers, the enchantment providers and the predicates the context providers
-//! name by id. Everything else (recipes, loot, tags, world generation, ...) is another
-//! loader's concern and is not read here beyond listing its folder's entry identifiers.
+//! name by id. It also reads the tag files under `data/minecraft/tags/` and resolves them
+//! here, because resolution needs the entry lists collected in this pass: nested tags are
+//! expanded in file order, entries are de-duplicated, an unknown entry or tag that is not
+//! required is skipped, a required one fails, and a tag cycle fails. The resolved tags of
+//! the synchronized and built-in registries become the network tags (entry names turned
+//! into network ids), the structure tags become indices into the structure table, and the
+//! remaining registries keep their resolved entry names. Everything else (recipes, loot,
+//! world generation, ...) is another loader's concern.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts
 //! the same way.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 
@@ -67,6 +73,9 @@ pub struct LoadedRegistries {
     /// The context number providers, the predicates they name and the enchantment
     /// providers, each `(id, minified JSON)` sorted by id.
     pub providers: LoadedProviders,
+    /// The resolved tags of the release: network tags, structure tags and the remaining
+    /// registries' resolved tags by entry name.
+    pub tags: plank_data::tags::TagsData,
 }
 
 /// The provider registries read from one release's server jar in the same pass as the
@@ -113,12 +122,19 @@ impl Assets {
         let mut float_values: Vec<(String, Value)> = Vec::new();
         let mut enchantment_providers: Vec<(String, String)> = Vec::new();
         let mut all_predicates: Vec<(String, String)> = Vec::new();
+        let mut tag_files: Vec<(String, Value)> = Vec::new();
 
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).with_context(|| {
                 format!("reading entry {index} of {}", self.server_jar().display())
             })?;
             let name = entry.name()?.into_owned();
+            if let Some(path) = tag_file_path(&name) {
+                let value = read_value(&mut entry, &name)?;
+                drop(entry);
+                tag_files.push((path, value));
+                continue;
+            }
             if let Some(id) = predicate_id(&name) {
                 let value = read_value(&mut entry, &name)?;
                 drop(entry);
@@ -175,12 +191,14 @@ impl Assets {
         dimension_types.sort_by_key(|data| format!("{}.json", data.name));
 
         let synced_out = finish_synced(synced_names, &mut synced, &dynamic)?;
+        let tags = finish_tags(version, &dynamic, &synced_out, tag_files)?;
 
         Ok(LoadedRegistries {
             dynamic: dynamic.into_iter().collect(),
             synced: synced_out,
             dimension_types,
             providers,
+            tags,
         })
     }
 }
@@ -218,6 +236,283 @@ fn predicate_id(entry_name: &str) -> Option<String> {
     let rest = entry_name.strip_prefix("data/minecraft/predicate/")?;
     let id_path = rest.strip_suffix(".json")?;
     Some(format!("minecraft:{id_path}"))
+}
+
+/// The path of one tag file of the built-in data pack relative to its `tags` folder,
+/// without the `.json` suffix (e.g. `worldgen/biome/is_ocean`), or `None` for every other
+/// entry (the experimental packs under `datapacks/` included).
+fn tag_file_path(entry_name: &str) -> Option<String> {
+    let rest = entry_name.strip_prefix("data/minecraft/tags/")?;
+    let path = rest.strip_suffix(".json")?;
+    Some(path.to_owned())
+}
+
+/// Entry sets per registry: the static lists this version ships with, then the dynamic
+/// lists collected from the jar (a dynamic list replaces a static one of the same name,
+/// though no registry is both).
+fn tag_entry_sets(
+    version: plank_data::GameVersion,
+    dynamic: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut entries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for registry in plank_data::registry::STATIC_REGISTRIES {
+        if let Some(found) = plank_data::registry::static_registry_for(version, registry.name) {
+            entries.insert(
+                found.name.to_owned(),
+                found
+                    .entries
+                    .iter()
+                    .map(|entry| (*entry).to_owned())
+                    .collect(),
+            );
+        }
+    }
+    for (name, ids) in dynamic {
+        entries.insert(name.clone(), ids.iter().cloned().collect());
+    }
+    entries
+}
+
+/// Assigns the collected tag files to their registries: a file belongs to the registry
+/// whose folder path is the longest prefix of the file's path. Files of no known registry
+/// are ignored, as they were when only the known registries' tag folders were read.
+fn tag_files_by_registry(
+    entries: &BTreeMap<String, BTreeSet<String>>,
+    tag_files: Vec<(String, Value)>,
+) -> BTreeMap<String, BTreeMap<String, Value>> {
+    let mut paths: Vec<(String, String)> = entries
+        .keys()
+        .map(|registry| {
+            (
+                registry
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(registry)
+                    .to_owned(),
+                registry.clone(),
+            )
+        })
+        .collect();
+    paths.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    let mut raw: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    for (path, value) in tag_files {
+        let Some(found) = paths.iter().find(|(folder, _)| {
+            path.strip_prefix(folder.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        }) else {
+            continue;
+        };
+        let tag_path = &path[found.0.len() + 1..];
+        raw.entry(found.1.clone())
+            .or_default()
+            .insert(format!("minecraft:{tag_path}"), value);
+    }
+    raw
+}
+
+/// Resolves every tag of every registry into flat, ordered, de-duplicated entry lists.
+fn resolve_all_tags(
+    raw: &BTreeMap<String, BTreeMap<String, Value>>,
+    entries: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<BTreeMap<String, BTreeMap<String, Vec<String>>>> {
+    let mut out = BTreeMap::new();
+    for (registry, tags) in raw {
+        let registry_entries = entries
+            .get(registry)
+            .with_context(|| format!("registry {registry} missing from the entry lists"))?;
+        let mut cache: HashMap<String, Vec<String>> = HashMap::new();
+        let mut resolved = BTreeMap::new();
+        for tag in tags.keys() {
+            let mut stack = Vec::new();
+            let values = resolve_tag(tag, tags, registry_entries, &mut stack, &mut cache)
+                .with_context(|| format!("resolving tag #{tag} of {registry}"))?;
+            resolved.insert(tag.clone(), values);
+        }
+        out.insert(registry.clone(), resolved);
+    }
+    Ok(out)
+}
+
+/// Resolves one tag: its file's values in order, nested tags expanded where they appear,
+/// the first occurrence of each entry kept. A tag already fully resolved is served from
+/// the cache (resolving it again would give the same list); a tag on the current stack is
+/// a cycle. An unknown entry or nested tag fails unless it is not required.
+fn resolve_tag(
+    tag: &str,
+    raw: &BTreeMap<String, Value>,
+    entries: &BTreeSet<String>,
+    stack: &mut Vec<String>,
+    cache: &mut HashMap<String, Vec<String>>,
+) -> Result<Vec<String>> {
+    ensure!(!stack.iter().any(|t| t == tag), "tag cycle through #{tag}");
+    if let Some(done) = cache.get(tag) {
+        return Ok(done.clone());
+    }
+    stack.push(tag.to_owned());
+    let file = raw
+        .get(tag)
+        .with_context(|| format!("unknown tag #{tag}"))?;
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for value in file["values"].as_array().context("tag values")? {
+        let (id, required) = match value {
+            Value::String(id) => (id.as_str(), true),
+            Value::Object(object) => (
+                object
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .context("tag entry id")?,
+                object
+                    .get("required")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            ),
+            _ => bail!("malformed tag entry {value}"),
+        };
+        if let Some(reference) = id.strip_prefix('#') {
+            if raw.contains_key(reference) {
+                for entry in resolve_tag(reference, raw, entries, stack, cache)? {
+                    if seen.insert(entry.clone()) {
+                        out.push(entry);
+                    }
+                }
+            } else {
+                ensure!(!required, "missing required tag #{reference}");
+            }
+        } else if entries.contains(id) {
+            if seen.insert(id.to_owned()) {
+                out.push(id.to_owned());
+            }
+        } else {
+            ensure!(!required, "missing required entry {id}");
+        }
+    }
+    stack.pop();
+    cache.insert(tag.to_owned(), out.clone());
+    Ok(out)
+}
+
+/// Network ids per registry: the static lists in id order, then the synchronized lists
+/// (their ids are the network ids the running server assigns, in send order entries).
+fn tag_id_maps(
+    version: plank_data::GameVersion,
+    synced: &SyncedEntries,
+) -> HashMap<String, HashMap<String, u32>> {
+    let numbered = |entries: Vec<String>| -> HashMap<String, u32> {
+        entries
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, entry)| Some((entry, u32::try_from(index).ok()?)))
+            .collect()
+    };
+    let mut ids: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    for registry in plank_data::registry::STATIC_REGISTRIES {
+        if let Some(found) = plank_data::registry::static_registry_for(version, registry.name) {
+            ids.insert(
+                found.name.to_owned(),
+                numbered(
+                    found
+                        .entries
+                        .iter()
+                        .map(|entry| (*entry).to_owned())
+                        .collect(),
+                ),
+            );
+        }
+    }
+    for (name, entries) in synced {
+        ids.insert(
+            name.clone(),
+            numbered(entries.iter().map(|(id, _)| id.clone()).collect()),
+        );
+    }
+    ids
+}
+
+/// The structure table's entry ids: positions in the table's registry order (vanilla
+/// identifier order, `.json` suffix included).
+fn structure_id_map(version: plank_data::GameVersion) -> HashMap<String, u32> {
+    let mut names: Vec<&str> = plank_data::worldgen::tables(version)
+        .structures
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    names.sort_by(|a, b| vanilla_order(&format!("{a}.json"), &format!("{b}.json")));
+    names
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, entry)| Some((entry.to_owned(), u32::try_from(index).ok()?)))
+        .collect()
+}
+
+/// Turns the resolved tags into network tags, structure tags and the remaining registries'
+/// named tags.
+fn finish_tags(
+    version: plank_data::GameVersion,
+    dynamic: &BTreeMap<String, Vec<String>>,
+    synced: &SyncedEntries,
+    tag_files: Vec<(String, Value)>,
+) -> Result<plank_data::tags::TagsData> {
+    ensure!(!tag_files.is_empty(), "no tags in the server jar");
+    let entries = tag_entry_sets(version, dynamic);
+    let raw = tag_files_by_registry(&entries, tag_files);
+    let resolved = resolve_all_tags(&raw, &entries)?;
+    let ids = tag_id_maps(version, synced);
+    let structures = structure_id_map(version);
+    let mut tags = plank_data::tags::TagsData {
+        network: Vec::new(),
+        structure: Vec::new(),
+        other: Vec::new(),
+    };
+    for (registry, registry_tags) in &resolved {
+        if registry == "minecraft:worldgen/structure" {
+            for (tag, entries) in registry_tags {
+                let mut resolved_ids = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    resolved_ids.push(
+                        structures.get(entry).copied().with_context(|| {
+                            format!("structure tag {tag}: unknown entry {entry}")
+                        })?,
+                    );
+                }
+                tags.structure.push(plank_data::tags::TagData {
+                    name: tag.clone(),
+                    ids: resolved_ids,
+                });
+            }
+        } else if let Some(entry_ids) = ids.get(registry) {
+            let mut converted = Vec::with_capacity(registry_tags.len());
+            for (tag, entries) in registry_tags {
+                let mut resolved_ids = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    resolved_ids.push(
+                        entry_ids.get(entry).copied().with_context(|| {
+                            format!("{registry} tag {tag}: unknown entry {entry}")
+                        })?,
+                    );
+                }
+                converted.push(plank_data::tags::TagData {
+                    name: tag.clone(),
+                    ids: resolved_ids,
+                });
+            }
+            tags.network.push(plank_data::tags::RegistryTagsData {
+                registry: registry.clone(),
+                tags: converted,
+            });
+        } else {
+            tags.other.push(plank_data::tags::RegistryNamedTagsData {
+                registry: registry.clone(),
+                tags: registry_tags
+                    .iter()
+                    .map(|(tag, entries)| plank_data::tags::NamedTagData {
+                        name: tag.clone(),
+                        entries: entries.clone(),
+                    })
+                    .collect(),
+            });
+        }
+    }
+    Ok(tags)
 }
 
 /// Reads and parses the JSON of one jar entry.
@@ -635,6 +930,134 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tag_files_map_to_their_paths() {
+        assert_eq!(
+            tag_file_path("data/minecraft/tags/worldgen/biome/is_ocean.json"),
+            Some("worldgen/biome/is_ocean".to_owned())
+        );
+        assert_eq!(
+            tag_file_path("data/minecraft/tags/block/mineable/pickaxe.json"),
+            Some("block/mineable/pickaxe".to_owned())
+        );
+        assert_eq!(tag_file_path("data/minecraft/tags/block/a.txt"), None);
+        // The shipped experimental packs are not the built-in pack.
+        assert_eq!(
+            tag_file_path("data/minecraft/datapacks/x/data/minecraft/tags/block/a.json"),
+            None
+        );
+        assert_eq!(tag_file_path("data/minecraft/block/a.json"), None);
+    }
+
+    fn resolve_for_test(
+        raw: &BTreeMap<String, Value>,
+        entries: &BTreeSet<String>,
+        tag: &str,
+    ) -> Result<Vec<String>> {
+        let mut stack = Vec::new();
+        let mut cache = HashMap::new();
+        resolve_tag(tag, raw, entries, &mut stack, &mut cache)
+    }
+
+    #[test]
+    fn tag_resolution_expands_nested_tags_in_file_order() {
+        let raw: BTreeMap<String, Value> = [
+            (
+                "test:outer",
+                serde_json::json!({"values": ["test:b", "#test:inner", "test:a", "#test:inner"]}),
+            ),
+            (
+                "test:inner",
+                serde_json::json!({"values": ["test:c", "test:b"]}),
+            ),
+        ]
+        .into_iter()
+        .map(|(id, value)| (id.to_owned(), value))
+        .collect();
+        let entries: BTreeSet<String> = ["test:a", "test:b", "test:c"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        // File order after expansion, first occurrence kept: the nested tag's `test:b`
+        // duplicate and its second expansion add nothing.
+        assert_eq!(
+            resolve_for_test(&raw, &entries, "test:outer").unwrap(),
+            ["test:b", "test:c", "test:a"]
+        );
+    }
+
+    #[test]
+    fn tag_resolution_skips_unknown_entries_that_are_not_required() {
+        let raw: BTreeMap<String, Value> = [(
+            "test:tag",
+            serde_json::json!({"values": [
+                {"id": "test:missing", "required": false},
+                {"id": "#test:absent", "required": false},
+                "test:present",
+            ]}),
+        )]
+        .into_iter()
+        .map(|(id, value)| (id.to_owned(), value))
+        .collect();
+        let entries: BTreeSet<String> = ["test:present"].into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            resolve_for_test(&raw, &entries, "test:tag").unwrap(),
+            ["test:present"]
+        );
+    }
+
+    #[test]
+    fn tag_resolution_fails_on_unknown_required_entries_and_cycles() {
+        let entries: BTreeSet<String> = ["test:present"].into_iter().map(str::to_owned).collect();
+        let one = |values: Value| {
+            BTreeMap::from([("test:tag".to_owned(), serde_json::json!({"values": values}))])
+        };
+        // A plain string entry is required.
+        assert!(
+            resolve_for_test(
+                &one(serde_json::json!(["test:missing"])),
+                &entries,
+                "test:tag"
+            )
+            .is_err()
+        );
+        // An object without `required` is required too.
+        assert!(
+            resolve_for_test(
+                &one(serde_json::json!([{"id": "test:missing"}])),
+                &entries,
+                "test:tag"
+            )
+            .is_err()
+        );
+        // A required nested tag that does not exist fails.
+        assert!(
+            resolve_for_test(
+                &one(serde_json::json!(["#test:absent"])),
+                &entries,
+                "test:tag"
+            )
+            .is_err()
+        );
+        // A cycle through nested tags fails, as does a tag naming itself.
+        let cyclic: BTreeMap<String, Value> = [
+            ("test:a", serde_json::json!({"values": ["#test:b"]})),
+            ("test:b", serde_json::json!({"values": ["#test:a"]})),
+        ]
+        .into_iter()
+        .map(|(id, value)| (id.to_owned(), value))
+        .collect();
+        let message = format!(
+            "{:#}",
+            resolve_for_test(&cyclic, &entries, "test:a").unwrap_err()
+        );
+        assert!(message.contains("tag cycle"), "{message}");
+        let selfish = one(serde_json::json!(["#test:tag"]));
+        assert!(resolve_for_test(&selfish, &entries, "test:tag").is_err());
+        // A malformed entry shape fails loudly.
+        assert!(resolve_for_test(&one(serde_json::json!([7])), &entries, "test:tag").is_err());
+    }
+
     /// The loader reads both releases' provider tables from their jars: the counts, the
     /// id order and spot values of every table, and the installed slots hold the same
     /// tables the accessors serve.
@@ -928,6 +1351,22 @@ mod tests {
     /// expected SHA-1 and jar path, never with empty provider tables.
     #[test]
     fn installing_providers_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    /// The tags are read through the same cached jar as the registry data, in the same
+    /// pass: without a verified jar installing from an empty cache fails with the expected
+    /// SHA-1 and jar path, never with empty tag tables.
+    #[test]
+    fn installing_tags_from_an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
         let version = crate::version::game_version("26.3").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();

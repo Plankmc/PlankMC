@@ -165,20 +165,22 @@ fn t_switch(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, source_block:
 /// below. `set_block` calls it for every write of a rail state, also over the same block.
 pub fn affect_neighbors_after_removal(
     world: &mut dyn BlockWorld,
-    old_state: u16,
-    pos: BlockPos,
-    moved_by_piston: bool,
+    removed_state: u16,
+    cell: BlockPos,
+    piston_moved: bool,
 ) {
-    if moved_by_piston {
+    if piston_moved {
         return;
     }
-    let block = block_id(old_state);
-    if shape(old_state).is_slope() {
-        updater::update_neighbors_at(world, relative(pos, Direction::Up), block, None);
+    let removed_block = block_id(removed_state);
+    // A slope leaves the cell above to re-read its support; a straight rail leaves
+    // its own cell, then the cell below.
+    if shape(removed_state).is_slope() {
+        updater::update_neighbors_at(world, relative(cell, Direction::Up), removed_block, None);
     }
-    if is_straight(old_state) {
-        updater::update_neighbors_at(world, pos, block, None);
-        updater::update_neighbors_at(world, relative(pos, Direction::Down), block, None);
+    if is_straight(removed_state) {
+        updater::update_neighbors_at(world, cell, removed_block, None);
+        updater::update_neighbors_at(world, relative(cell, Direction::Down), removed_block, None);
     }
 }
 

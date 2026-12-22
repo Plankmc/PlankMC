@@ -660,8 +660,9 @@ pub enum EntityDataValue {
     /// `POSE` (see [`pose`]).
     Pose(i32),
     /// A registry-backed variant (`CAT_VARIANT` ..= `ZOMBIE_NAUTILUS_VARIANT`, and
-    /// `PAINTING_VARIANT`, a holder whose value is the registry id plus one): the serializer
-    /// id and the value.
+    /// `PAINTING_VARIANT`, whose wire form is a holder: the plain registry id stored
+    /// here is written plus one, 0 being an inline variant): the serializer id and the
+    /// plain registry id.
     Variant {
         /// Serializer id (21..=32, 34).
         serializer: i32,
@@ -1785,7 +1786,7 @@ mod tests {
     fn entity_data_rejects_unmodelled_serializers() {
         // Index 8, PARTICLE with a type id outside the registry (999 as a VarInt).
         assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0xE7, 0x07, 0xff]).is_err());
-        // Index 9, PAINTING_VARIANT (a holder: the registry id plus one) decodes (M10 W4).
+        // Index 9, PAINTING_VARIANT (wire holder: registry id plus one) decodes (M10 W4).
         assert!(decode_exact::<SetEntityData>(&[1, 9, 34, 25, 0xff]).is_ok());
         let bad = SetEntityData {
             entity_id: VarInt(1),

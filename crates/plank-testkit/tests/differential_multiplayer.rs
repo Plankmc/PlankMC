@@ -68,8 +68,15 @@ fn runtime() -> tokio::runtime::Runtime {
 /// spawn spread, and no entity left in the world.
 fn start_paper() -> ThrowawayPaper {
     let empty = tempfile::tempdir().unwrap();
-    let paper =
-        ThrowawayPaper::start(&empty.path().join("new"), &PaperProps::flat(VIEW_DISTANCE)).unwrap();
+    // The delayed-teleport-echo case runs its gamemode and teleport commands as this
+    // operator; listing it harms no other case (they join under other names).
+    let extras = ThrowawayExtras::default().file("ops.json", operators_json(&["DelayedEcho"], 4));
+    let paper = ThrowawayPaper::start_with(
+        &empty.path().join("new"),
+        &PaperProps::flat(VIEW_DISTANCE),
+        &extras,
+    )
+    .unwrap();
     for rule in [
         "gamerule spawn_mobs false",
         "gamerule spawn_monsters false",
@@ -111,6 +118,11 @@ where
 
     let (plank_out, plank_log) = capture_logs(|| {
         let world = TempWorld::empty().unwrap();
+        std::fs::write(
+            world.server_dir().join("ops.json"),
+            operators_json(&["DelayedEcho"], 4),
+        )
+        .unwrap();
         let config = reference_world(world.path());
         let plank = start_plank_in(world, plank_settings(), config, None).unwrap();
         let out = runtime().block_on(script(plank.local_addr()));
@@ -882,6 +894,7 @@ struct Checks {
     nan: String,
     double: String,
     flying: String,
+    delayed_echo: String,
 }
 
 /// One move up from the ground: no kick (`playerStandsOnSomething` is still true for a freshly
@@ -898,6 +911,9 @@ async fn movement_checks(addr: SocketAddr) -> Result<Checks> {
             .await
             .context("two positions")?,
         flying: cases::floating_kick(addr).await.context("floating")?.0,
+        delayed_echo: cases::delayed_teleport_echo_kick(addr)
+            .await
+            .context("delayed teleport echo")?,
     })
 }
 
@@ -916,6 +932,8 @@ fn movement_checks_match_paper() {
     assert_eq!(paper_single, SingleFloat(None), "Paper");
     assert_eq!(plank_single, SingleFloat(None), "Plank");
     assert_eq!(paper.eleven, [RelativeTeleport::BACK_TO_SPAWN], "Paper");
+    assert_eq!(paper.delayed_echo, cases::FLYING, "Paper");
+    assert_eq!(plank.delayed_echo, cases::FLYING, "Plank");
     let mut differences = Vec::new();
     compare_seq(
         "movement check outcomes",
@@ -1128,6 +1146,147 @@ fn late_joiner_pairing_matches_paper() {
         assert!(
             facts.leash && facts.boat_pairing && facts.player_pairing,
             "{name}: the late joiner missed a pairing link: {facts:?}"
+        );
+    }
+    assert_eq!(paper, plank, "Paper and Plank pairing facts differ");
+}
+
+/// What the late third viewer was told about the two boat riders, in role terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TwoRiderFacts {
+    /// The boat's pairing bundle named both riders.
+    boat_pairing: bool,
+    /// Alpha's pairing bundle named the boat with both passengers.
+    alpha_pairing: bool,
+    /// Bravo's pairing bundle named the boat with both passengers.
+    bravo_pairing: bool,
+}
+
+/// Alpha and Bravo ride one boat; Charlie joins afterwards and must still see both
+/// riders seated: every pairing bundle that names the boat carries the vehicle's full
+/// passenger list (`sendPairingData` builds the packet from the vehicle).
+async fn two_riders_pairing(addr: SocketAddr) -> Result<TwoRiderFacts> {
+    let mut alpha = Session::join_op(addr, "Alpha", 4).await?;
+    settle_chunks(&mut alpha).await?;
+    let spawn = spawn_of(alpha.trace())?;
+    alpha.run_command("gamemode creative Alpha").await?;
+    alpha
+        .run_command(&format!(
+            "summon minecraft:oak_boat {} {} {}",
+            spawn[0] + 2.5,
+            spawn[1],
+            spawn[2]
+        ))
+        .await?;
+    let mut bravo = join_settled(addr, "Bravo").await?;
+    alpha
+        .run_command("ride Alpha mount @e[type=minecraft:oak_boat,limit=1,sort=nearest]")
+        .await?;
+    alpha
+        .run_command("ride Bravo mount @e[type=minecraft:oak_boat,limit=1,sort=nearest]")
+        .await?;
+    pump_both(
+        &mut alpha,
+        &mut bravo,
+        Duration::from_secs(2),
+        Duration::from_millis(100),
+    )
+    .await?;
+    let mut charlie = join_settled(addr, "Charlie").await?;
+    pump_both(
+        &mut alpha,
+        &mut charlie,
+        Duration::from_secs(2),
+        Duration::from_millis(100),
+    )
+    .await?;
+    pump_both(
+        &mut bravo,
+        &mut charlie,
+        Duration::from_secs(2),
+        Duration::from_millis(100),
+    )
+    .await?;
+    let facts = two_rider_facts(charlie.trace())?;
+    alpha.disconnect().await?;
+    Ok(facts)
+}
+
+fn two_rider_facts(trace: &JoinTrace) -> Result<TwoRiderFacts> {
+    let packets = play(trace);
+    let by_uuid = |uuid: Uuid| -> Result<Option<i32>> {
+        for packet in &packets {
+            if packet.id == cb::ADD_ENTITY {
+                let add: AddEntity = decode(packet)?;
+                if add.uuid == uuid {
+                    return Ok(Some(add.entity_id.0));
+                }
+            }
+        }
+        Ok(None)
+    };
+    let by_type = |type_name: &str| -> Result<Option<i32>> {
+        let wanted = i32::from(plank_data::entities::entity_type_id(type_name).unwrap());
+        for packet in &packets {
+            if packet.id == cb::ADD_ENTITY {
+                let add: AddEntity = decode(packet)?;
+                if add.entity_type.0 == wanted {
+                    return Ok(Some(add.entity_id.0));
+                }
+            }
+        }
+        Ok(None)
+    };
+    let alpha_id = by_uuid(offline_uuid("Alpha"))
+        .context("no Alpha")?
+        .context("no Alpha")?;
+    let bravo_id = by_uuid(offline_uuid("Bravo"))
+        .context("no Bravo")?
+        .context("no Bravo")?;
+    let boat_id = by_type("minecraft:oak_boat")
+        .context("no boat")?
+        .context("no boat")?;
+    // The bundles Charlie received, as packet lists between delimiter pairs.
+    let mut bundles: Vec<Vec<&Captured>> = Vec::new();
+    let mut current: Option<Vec<&Captured>> = None;
+    for packet in &packets {
+        if packet.id == cb::BUNDLE_DELIMITER {
+            match current.take() {
+                Some(bundle) => bundles.push(bundle),
+                None => current = Some(Vec::new()),
+            }
+        } else if let Some(bundle) = &mut current {
+            bundle.push(packet);
+        }
+    }
+    let full_link = |bundle: &[&Captured], paired: i32| -> bool {
+        let has_add = bundle.iter().any(|packet| {
+            packet.id == cb::ADD_ENTITY
+                && decode::<AddEntity>(packet).is_ok_and(|a| a.entity_id.0 == paired)
+        });
+        let has_link = bundle.iter().any(|packet| {
+            packet.id == cb::SET_PASSENGERS
+                && decode::<SetPassengers>(packet).is_ok_and(|sp| {
+                    sp.vehicle.0 == boat_id
+                        && sp.passengers.iter().map(|v| v.0).eq([alpha_id, bravo_id])
+                })
+        });
+        has_add && has_link
+    };
+    Ok(TwoRiderFacts {
+        boat_pairing: bundles.iter().any(|b| full_link(b, boat_id)),
+        alpha_pairing: bundles.iter().any(|b| full_link(b, alpha_id)),
+        bravo_pairing: bundles.iter().any(|b| full_link(b, bravo_id)),
+    })
+}
+
+#[test]
+fn two_riders_pairing_matches_paper() {
+    let (paper, plank) = on_both_ops(two_riders_pairing);
+    for (name, facts) in [("Paper", &paper), ("Plank", &plank)] {
+        assert!(
+            facts.boat_pairing && facts.alpha_pairing && facts.bravo_pairing,
+            "{name}: a pairing bundle did not name both riders: {facts:?}"
         );
     }
     assert_eq!(paper, plank, "Paper and Plank pairing facts differ");

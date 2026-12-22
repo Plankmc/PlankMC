@@ -229,6 +229,8 @@ fn egg_interval_within_five_sigma() {
 /// The eggs and their variants.
 #[test]
 fn eggs_and_variants() {
+    use plank_data::{GameVersion, game_data};
+
     for variant in ["minecraft:temperate", "minecraft:warm", "minecraft:cold"] {
         let egg = plank_items::ItemId::from_name(egg_of(variant)).unwrap();
         assert_eq!(variant_of_egg(egg), Some(variant));
@@ -238,7 +240,16 @@ fn eggs_and_variants() {
     chicken(&mut h).sound_variant = "minecraft:picky";
     let adult = sounds(mob(&mut h), 0);
     assert_eq!(adult.ambient, id("minecraft:entity.chicken_picky.ambient"));
-    assert_eq!(adult.step, id("minecraft:entity.chicken.step"));
+    // The picky step sound differs by version: 26.3 names the classic step, 26.4 the picky one.
+    let step = |h: &mut Harness| sounds(mob(h), 0).step;
+    assert_eq!(
+        game_data::with_version(GameVersion::V26_3, || step(&mut h)),
+        id("minecraft:entity.chicken.step")
+    );
+    assert_eq!(
+        game_data::with_version(GameVersion::V26_4, || step(&mut h)),
+        id("minecraft:entity.chicken_picky.step")
+    );
     mob(&mut h).mob.ageable.as_mut().unwrap().age = -1;
     let baby = sounds(mob(&mut h), 0);
     assert_eq!(baby.ambient, id("minecraft:entity.baby_chicken.ambient"));

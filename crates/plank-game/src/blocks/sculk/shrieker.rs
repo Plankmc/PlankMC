@@ -115,6 +115,12 @@ pub fn can_respond(world: &dyn BlockWorld, state: u16) -> bool {
 /// sound, then the darkness around (applied by the application, which holds the player port).
 pub fn try_respond(world: &mut dyn BlockWorld, pos: BlockPos) {
     let state = world.state(pos);
+    try_respond_with_state(world, pos, state);
+}
+
+/// [`try_respond`] with the state known: the removal hook runs after the block was replaced,
+/// so it hands the removed state in.
+fn try_respond_with_state(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
     let warning = warning_level(world.as_dyn(), pos);
     if !can_respond(world.as_dyn(), state) || warning <= 0 {
         return;
@@ -136,6 +142,14 @@ pub fn try_respond(world: &mut dyn BlockWorld, pos: BlockPos) {
             radius: DARKNESS_RADIUS,
             source: None,
         });
+}
+
+/// `SculkShriekerBlockEntity.preRemoveSideEffects`: a shrieking shrieker that is removed
+/// still runs its pending response (the block is already replaced, so the old state comes in).
+pub fn pre_remove_side_effects(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
+    if state::get_bool(state, "shrieking") {
+        try_respond_with_state(world, pos, state);
+    }
 }
 
 /// `SculkShriekerBlockEntity.trySummonWarden`: at warning 4, the level's
@@ -162,9 +176,9 @@ fn play_warden_reply_sound(world: &mut dyn BlockWorld, pos: BlockPos, warning: i
         return;
     };
     let random = &mut world.context().random;
-    let x = pos.x + random.next_int_bounded(2 * WARNING_SOUND_RADIUS + 1) - WARNING_SOUND_RADIUS;
-    let y = pos.y + random.next_int_bounded(2 * WARNING_SOUND_RADIUS + 1) - WARNING_SOUND_RADIUS;
-    let z = pos.z + random.next_int_bounded(2 * WARNING_SOUND_RADIUS + 1) - WARNING_SOUND_RADIUS;
+    let x = pos.x + random.next_int_between_inclusive(-WARNING_SOUND_RADIUS, WARNING_SOUND_RADIUS);
+    let y = pos.y + random.next_int_between_inclusive(-WARNING_SOUND_RADIUS, WARNING_SOUND_RADIUS);
+    let z = pos.z + random.next_int_between_inclusive(-WARNING_SOUND_RADIUS, WARNING_SOUND_RADIUS);
     world
         .context()
         .events
@@ -194,8 +208,9 @@ pub fn set_warning(world: &mut dyn BlockWorld, pos: BlockPos, level: i32) {
 }
 
 /// `SculkShriekerBlockEntity.tryGetPlayer`: the player of a source entity, through its
-/// projectile owner. 26.4 then resolves a block-attached entity or armor stand through its
-/// last damage source (`getLastDamagingEntity`), which survives the record's removal.
+/// projectile owner. A block-attached entity or armor stand is then resolved through its
+/// last damage source (`getLastDamagingEntity`), which survives the record's removal;
+/// Paper backports this to 26.3 as well.
 pub fn try_get_player(world: &dyn BlockWorld, source: Option<EntityRef>) -> Option<EntityRef> {
     let source = source?;
     if matches!(source, EntityRef::Player(_)) {
@@ -217,8 +232,7 @@ pub fn try_get_player(world: &dyn BlockWorld, source: Option<EntityRef>) -> Opti
             return Some(owner);
         }
     }
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
-        && let Some((last, _)) = world.context_ref().removed_last_damage.get(&id)
+    if let Some((last, _)) = world.context_ref().removed_last_damage.get(&id)
         && let Some(causing) = last.causing
         && matches!(causing, EntityRef::Player(_))
     {
@@ -305,5 +319,67 @@ mod tests {
         assert!(updates[0].1.on_cooldown());
         // The cooldown refuses the next warning.
         assert_eq!(try_warn(&mut world, pos, 7), None);
+    }
+
+    /// `SculkShriekerBlockEntity.preRemoveSideEffects`: a shrieking shrieker broken while
+    /// sounding still responds (the reply sound and the Darkness around it); one that is not
+    /// shrieking does nothing.
+    #[test]
+    fn a_removed_shrieker_keeps_its_pending_response() {
+        let mut world = MemoryWorld::new();
+        world.context().random = crate::loot::random::LegacyRandom::new(1);
+        let pos = p(0, 0, 0);
+        let state = shrieker(&mut world, pos, true);
+        world.put(pos, state::with_bool(state, "shrieking", true));
+        set_warning(&mut world, pos, 1);
+        world.set_block_default(pos, 0, UpdateFlags::ALL);
+        let reply = crate::blocks::sign::sound_id("minecraft:entity.warden.nearby_close").unwrap();
+        assert!(
+            world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    crate::world::events::WorldEvent::Sound { sound, .. } if *sound == reply
+                )),
+            "the pending response plays its reply sound"
+        );
+        assert_eq!(world.context_ref().darkness_pulses.len(), 1);
+        assert_eq!(
+            world.context_ref().darkness_pulses[0].radius,
+            DARKNESS_RADIUS
+        );
+
+        // Not shrieking: no response.
+        let mut world = MemoryWorld::new();
+        let state = shrieker(&mut world, pos, true);
+        set_warning(&mut world, pos, 1);
+        assert!(!state::get_bool(state, "shrieking"));
+        world.set_block_default(pos, 0, UpdateFlags::ALL);
+        assert!(world.context_ref().events.events().is_empty());
+        assert!(world.context_ref().darkness_pulses.is_empty());
+    }
+
+    #[test]
+    fn a_removed_hanging_entity_resolves_its_attacker_in_both_versions() {
+        use crate::living::damage::DamageSource;
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                let mut source = DamageSource::of("minecraft:player_attack");
+                source.causing = Some(EntityRef::Player(3));
+                crate::entity::static_entity::hanging::record_last_damage(&mut world, 11, &source);
+                assert_eq!(
+                    try_get_player(&world, Some(EntityRef::Stored(11))),
+                    Some(EntityRef::Player(3)),
+                    "{version:?}"
+                );
+            });
+        }
     }
 }

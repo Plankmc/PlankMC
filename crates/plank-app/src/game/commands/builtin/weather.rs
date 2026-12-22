@@ -57,11 +57,13 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 
 fn set(exec: &mut Exec<'_>, kind: Kind, duration: i32) -> i32 {
     let requested = (duration != DEFAULT_TIME).then_some(duration);
+    // Paper passes the source's level: the weather of that level changes, no other.
+    let level = exec.source().level;
     let state = exec.state();
     match kind {
-        Kind::Clear => state.set_weather_clear(requested),
-        Kind::Rain => state.set_weather_rain(requested),
-        Kind::Thunder => state.set_weather_thunder(requested),
+        Kind::Clear => state.set_weather_clear(level, requested),
+        Kind::Rain => state.set_weather_rain(level, requested),
+        Kind::Thunder => state.set_weather_thunder(level, requested),
     };
     exec.success(
         TextComponent::translatable(format!("commands.weather.set.{}", kind.name()), vec![]),

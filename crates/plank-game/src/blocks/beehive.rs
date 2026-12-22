@@ -11,12 +11,15 @@ use plank_types::BlockPos;
 use crate::block_entity::LiveState;
 use crate::block_entity::beehive::{self, BeeReleaseStatus};
 use crate::blocks::families::state::{get_int, in_tag};
-use crate::blocks::sign::play_block_sound;
+use crate::blocks::sign::{play_block_sound, sound_id};
 use crate::entity::ai::goal::target::inflate;
 use crate::interaction::place_context::{Hand, Hit, Placer};
-use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
+use crate::interaction::use_on::{
+    InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
+};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::events::{SoundSource, WorldEvent};
 
 /// The honeycomb a harvested beehive drops (`harvest/beehive`: a constant count).
 pub const HARVEST_HONEYCOMB: i32 = 3;
@@ -39,6 +42,7 @@ pub fn use_item_on(
     let placer = context.placer;
     let name = stack.item().name();
     let mut emptied = false;
+    let mut replies = Vec::new();
     if name == "minecraft:shears" {
         let mut honeycomb = plank_items::ItemId::from_name("minecraft:honeycomb")
             .map(|item| ItemStack::of(item, HARVEST_HONEYCOMB))?;
@@ -60,25 +64,29 @@ pub fn use_item_on(
         emptied = true;
     } else if name == "minecraft:glass_bottle" {
         stack.shrink(1);
-        play_block_sound(world, pos, "minecraft:item.bottle.fill");
+        // `playSound(player, player.getX(), ..., BOTTLE_FILL, BLOCKS, 1, 1)`: at the player,
+        // excluded from hearing it.
+        if let Some(sound) = sound_id("minecraft:item.bottle.fill") {
+            world.context().events.push(WorldEvent::Sound {
+                sound,
+                source: SoundSource::Blocks,
+                pos: [placer.feet.x, placer.feet.y, placer.feet.z],
+                volume: 1.0,
+                pitch: 1.0,
+                except: Some(placer.entity_id),
+            });
+        }
         if let Some(element) = plank_items::ItemId::from_name("minecraft:honey_bottle") {
             let honey = ItemStack::of(element, 1);
             if stack.is_empty() {
                 *stack = honey;
             } else {
-                // No inventory reply exists: the extra bottle drops at the player, like
-                // vanilla's `player.drop` when the inventory is full.
-                world
-                    .context()
-                    .events
-                    .push(crate::world::events::WorldEvent::SpawnItem {
-                        pos: [placer.eyes.x, placer.eyes.y, placer.eyes.z],
-                        stack: honey,
-                        motion: None,
-                        pickup_delay: 0,
-                        thrower: None,
-                        owner: None,
-                    });
+                // `player.getInventory().add`: the application puts it into the inventory
+                // and drops it from the player only when that is full.
+                replies.push(UseReply::GiveItem {
+                    stack: honey,
+                    unless_present: false,
+                });
             }
         }
         emptied = true;
@@ -89,9 +97,10 @@ pub fn use_item_on(
     harvest(world, pos, state, placer);
     // `BeehiveBlock.useItemOn` returns `InteractionResult.SUCCESS` (client-predicted): the
     // server does not send the actor its own swing.
-    Some(UseOutcome::of(InteractionResult::Success(
-        SwingSource::Client,
-    )))
+    Some(UseOutcome {
+        result: InteractionResult::Success(SwingSource::Client),
+        replies,
+    })
 }
 
 /// The harvest after the item was taken: anger and release, or the honey reset under smoke.
@@ -209,4 +218,109 @@ pub fn anger_nearby_bees(world: &mut dyn BlockWorld, pos: BlockPos) {
 /// Whether the block at `pos` is a beehive or a bee nest.
 pub fn is_hive(state: u16) -> bool {
     in_tag(state, "minecraft:beehives")
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::{GameMode, Vec3};
+
+    use super::*;
+    use crate::blocks::sign::SignEditors;
+    use crate::interaction::place_context::Placer;
+    use crate::interaction::use_on::{ContainerUse, UseReply};
+    use crate::loot::random::LegacyRandom;
+    use crate::world::Direction;
+    use crate::world::memory::MemoryWorld;
+
+    const P: BlockPos = BlockPos::new(0, 64, 0);
+    const ID: i32 = 7;
+
+    fn stack(name: &str, count: i32) -> ItemStack {
+        ItemStack::of(
+            plank_items::ItemId::from_name(&format!("minecraft:{name}")).unwrap(),
+            count,
+        )
+    }
+
+    /// Clicks the full hive at `P` with `held` in the main hand through the block's click.
+    fn click(world: &mut MemoryWorld, held: &mut ItemStack) -> UseOutcome {
+        let who = Placer {
+            entity_id: ID,
+            uuid: 0xAB,
+            mode: GameMode::Survival,
+            yaw: 0.0,
+            pitch: 60.0,
+            eyes: Vec3::new(0.5, 66.0, -1.5),
+            feet: Vec3::new(0.5, 64.4, -1.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let mut signs = SignEditors::new();
+        let mut random = LegacyRandom::new(1);
+        let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+        let containers: &mut ContainerUse<'_> = &mut no_containers;
+        let mut context = UseContext {
+            luck: 0.0,
+            fall_flying: false,
+            placer: &who,
+            signs: &mut signs,
+            random: &mut random,
+            containers,
+            sequences: None,
+            hotbar: None,
+        };
+        let hit = Hit {
+            pos: P,
+            face: Direction::Up,
+            location: Vec3::new(0.5, 64.9, 0.5),
+            inside: false,
+        };
+        let state = world.state(P);
+        use_item_on(world, &mut context, Hand::Main, held, state, hit).unwrap()
+    }
+
+    fn full_hive() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        world.put(
+            P,
+            crate::redstone::interact::testing::sw("beehive", &[("honey_level", "5")]),
+        );
+        world
+    }
+
+    /// `BeehiveBlock.useItemOn` with stacked glass bottles: the filled bottle goes to the
+    /// inventory (`Inventory.add`), and the hand keeps the remaining bottles; only a full
+    /// inventory drops it. With one bottle the hand becomes the honey bottle.
+    #[test]
+    fn honey_bottles_go_to_the_inventory_before_dropping() {
+        let mut world = full_hive();
+        let mut held = stack("glass_bottle", 2);
+        let outcome = click(&mut world, &mut held);
+        assert_eq!(held, stack("glass_bottle", 1), "one bottle is left");
+        assert!(
+            matches!(
+                outcome.replies.as_slice(),
+                [UseReply::GiveItem { stack: honey, unless_present: false }]
+                    if honey.item().name() == "minecraft:honey_bottle"
+            ),
+            "the filled bottle is an inventory give: {:?}",
+            outcome.replies
+        );
+        assert!(
+            !world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|event| matches!(event, crate::world::events::WorldEvent::SpawnItem { .. })),
+            "nothing is dropped while the hand keeps bottles"
+        );
+
+        // One bottle: it becomes the honey bottle in the hand, with no give.
+        let mut world = full_hive();
+        let mut held = stack("glass_bottle", 1);
+        let outcome = click(&mut world, &mut held);
+        assert_eq!(held, stack("honey_bottle", 1));
+        assert!(outcome.replies.is_empty(), "{:?}", outcome.replies);
+    }
 }

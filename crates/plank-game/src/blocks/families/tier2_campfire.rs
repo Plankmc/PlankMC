@@ -15,10 +15,12 @@ use plank_types::BlockPos;
 
 use super::state::{get_bool, is_water_source, name, with_bool, with_dir};
 use super::tier2_tools::{hurt_held_item, level_event};
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, PlaceContext, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseOutcome};
 use crate::loot::random::RandomSource;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// `LevelEvent.SOUND_EXTINGUISH_FIRE`.
@@ -70,6 +72,12 @@ pub fn use_item_on(
         return None;
     }
     level_event(world, EXTINGUISH_EVENT, pos, None);
+    // `CampfireBlock.douse(player, ...)`: `block_change` with the player as source.
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &GameEventContext::of(EntityRef::Player(placer.entity_id)),
+    );
     world.set_block_default(pos, with_bool(state, "lit", false), UpdateFlags::ALL);
     let mut replies = Vec::new();
     hurt_held_item(stack, 1, placer, hand, random, &mut replies);

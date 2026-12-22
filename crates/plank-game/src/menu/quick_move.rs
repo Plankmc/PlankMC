@@ -74,25 +74,26 @@ pub fn move_item_stack_to(
     access: &mut Access<'_>,
     output: &mut MenuOutput,
     held: &mut ItemStack,
-    first_slot: usize,
-    past_last_slot: usize,
+    range_first: usize,
+    range_past_last: usize,
     visit_backwards: bool,
 ) -> bool {
-    let clamped_end = past_last_slot.min(menu_core.slots.len());
-    if first_slot >= clamped_end {
+    let capped_past_last = range_past_last.min(menu_core.slots.len());
+    if range_first >= capped_past_last {
         return false;
     }
-    let visit_order: Vec<usize> = if visit_backwards {
-        (first_slot..clamped_end).rev().collect()
-    } else {
-        (first_slot..clamped_end).collect()
-    };
+    // One materialised visit order serves both passes; backwards visits run it in
+    // reverse, so build it forwards and flip it in place.
+    let mut slots_to_visit: Vec<usize> = (range_first..capped_past_last).collect();
+    if visit_backwards {
+        slots_to_visit.reverse();
+    }
     // The merge pass runs before the empty slot pass, and the empty pass runs only
     // while something is still held.
     let merged_any = held.is_stackable()
-        && merge_into_matching_stacks(&menu_core.slots, access, held, &visit_order);
+        && merge_into_matching_stacks(&menu_core.slots, access, held, &slots_to_visit);
     let placed_any = !held.is_empty()
-        && place_into_first_open_slot(&menu_core.slots, access, output, held, &visit_order);
+        && place_into_first_open_slot(&menu_core.slots, access, output, held, &slots_to_visit);
     merged_any || placed_any
 }
 

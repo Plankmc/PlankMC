@@ -1299,7 +1299,7 @@ impl GrowCropGoal {
             if !crate::blocks::families::state::in_tag(state, "minecraft:bee_growables") {
                 continue;
             }
-            if let Some(grown) = grow_one(state) {
+            if let Some(grown) = grow_one(cx.mob.world.as_dyn_mut(), state, below) {
                 cx.mob
                     .world
                     .context()
@@ -1325,23 +1325,38 @@ impl GrowCropGoal {
     }
 }
 
-/// The next age of a `#minecraft:bee_growables` block, `None` when it is fully grown.
-#[allow(
-    clippy::match_same_arms,
-    reason = "the tag's blocks by their vanilla families"
-)]
-fn grow_one(state: u16) -> Option<u16> {
+/// The next state of a `#minecraft:bee_growables` block under a bee, from the class checks of
+/// `Bee.BeeGrowCropGoal.tick`: a `CropBlock`'s age conversion (a torchflower crop becomes the
+/// flower), a stem's or a sweet berry bush's next age, or cave vines' bone meal (written
+/// here, the caller reads the state back). `None` when it is fully grown or no class matches
+/// (a pitcher crop is tagged but is a double plant, not a `CropBlock`).
+fn grow_one(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> Option<u16> {
     use crate::blocks::families::state;
-    let name = state::name(state);
-    let age = state::get_int(state, "age")?;
-    let max = match name {
-        "minecraft:beetroots" => 3,
-        "minecraft:torchflower_crop" => 2,
-        "minecraft:sweet_berry_bush" => 3,
-        "minecraft:pumpkin_stem" | "minecraft:melon_stem" => 7,
-        _ => 7,
-    };
-    (age < max).then(|| state::with_int(state, "age", age + 1))
+    let class = plank_data::physics::block_of_state(state).map_or("", |block| block.class);
+    match class {
+        "CropBlock" | "CarrotBlock" | "PotatoBlock" | "BeetrootBlock" | "TorchflowerCropBlock" => {
+            let age = state::get_int(state, "age")?;
+            (age < crate::growth::crops::crop_max_age(class))
+                .then(|| crate::growth::crops::crop_state_for_age(state, age + 1))
+        }
+        "StemBlock" => {
+            let age = state::get_int(state, "age")?;
+            (age < crate::growth::crops::CROP_MAX_AGE)
+                .then(|| state::with_int(state, "age", age + 1))
+        }
+        "SweetBerryBushBlock" => {
+            let age = state::get_int(state, "age")?;
+            (age < crate::growth::berries::MAX_AGE).then(|| state::with_int(state, "age", age + 1))
+        }
+        "CaveVinesBlock" | "CaveVinesPlantBlock" => {
+            if state::get_bool(state, "berries") {
+                return None;
+            }
+            crate::growth::growing::perform_bonemeal(world, state, pos);
+            Some(world.state(pos))
+        }
+        _ => None,
+    }
 }
 
 // =============================================================================================

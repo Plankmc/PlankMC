@@ -6,6 +6,7 @@
 //! Confirmed against `EnderDragonFight` (the design's "purple" was wrong: the bar is pink,
 //! `BossBarColor.PINK` ordinal 0).
 
+use crate::entity::EntityBase;
 use crate::entity::boss_bar::{BossBarColor, BossBarOverlay, ServerBossEvent};
 use plank_types::TextComponent;
 
@@ -21,6 +22,16 @@ pub fn boss_bar(id: u128) -> ServerBossEvent {
     event.set_play_boss_music(true);
     event.set_create_world_fog(true);
     event
+}
+
+/// `Entity.getDisplayName` for a dragon with a custom name: the decoded component, `None`
+/// when it has no custom name (or it does not decode, where vanilla would show its name).
+pub fn custom_name(base: &EntityBase) -> Option<TextComponent> {
+    use plank_items::components::text::decode_component;
+    use plank_items::ops::NbtOps;
+    base.custom_name
+        .as_ref()
+        .and_then(|tag| decode_component(&NbtOps, tag, 0).ok())
 }
 
 /// The bar's progress: `health / maxHealth`.

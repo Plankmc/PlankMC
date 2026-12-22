@@ -42,6 +42,7 @@ pub mod book;
 pub mod consume;
 pub mod container;
 pub mod deep;
+pub mod dispense;
 pub mod equippable;
 pub mod firework;
 pub mod nbt;
@@ -58,6 +59,7 @@ use book::{WritableBookContent, WrittenBookContent};
 use consume::{Consumable, DeathProtection, FoodProperties};
 use container::{ContainerContents, ProjectilesWire};
 use deep::{ArmorTrim, BannerLayer, BlocksAttacks, KineticWeapon, PiercingWeapon, Weapon};
+use dispense::DispenseBehaviorHolder;
 use equippable::Equippable;
 use firework::{FireworkExplosion, Fireworks};
 use nbt::{
@@ -421,7 +423,7 @@ pub fn spec(ty: ComponentType) -> Spec {
         T::MINIMUM_ATTACK_CHARGE => Spec::Float(0.0, 1.0),
         T::POTION_DURATION_SCALE => Spec::Float(0.0, f32::MAX),
         T::ENCHANTMENT_GLINT_OVERRIDE => Spec::Bool,
-        T::ITEM_MODEL | T::TOOLTIP_STYLE | T::NOTE_BLOCK_SOUND | T::DISPENSE_BEHAVIOR => Spec::Id,
+        T::ITEM_MODEL | T::TOOLTIP_STYLE | T::NOTE_BLOCK_SOUND => Spec::Id,
         T::RARITY => Spec::Enum(&Rarity::TABLE),
         T::DYE
         | T::BASE_COLOR
@@ -524,7 +526,8 @@ pub fn spec(ty: ComponentType) -> Spec {
         | T::FIREWORKS
         | T::PROFILE
         | T::BANNER_PATTERNS
-        | T::CONTAINER => Spec::Structured,
+        | T::CONTAINER
+        | T::DISPENSE_BEHAVIOR => Spec::Structured,
         _ => Spec::Raw,
     }
 }
@@ -635,6 +638,8 @@ pub enum ComponentValue {
     BannerPatterns(Arc<Vec<BannerLayer>>),
     /// `container`.
     Container(Arc<ContainerContents>),
+    /// `dispense_behavior`.
+    DispenseBehavior(Arc<DispenseBehaviorHolder>),
     /// [`Spec::Raw`]: a default value of a type without a schema.
     Raw(Arc<Dyn>),
 }
@@ -929,6 +934,7 @@ impl ComponentValue {
             T::PROFILE => Self::Profile(Arc::decode(ops, v)?),
             T::BANNER_PATTERNS => Self::BannerPatterns(Arc::decode(ops, v)?),
             T::CONTAINER => Self::Container(Arc::decode(ops, v)?),
+            T::DISPENSE_BEHAVIOR => Self::DispenseBehavior(Arc::decode(ops, v)?),
             _ => return Err(mismatch(ty)),
         })
     }
@@ -999,6 +1005,7 @@ impl ComponentValue {
             Self::Profile(v) => v.encode(ops),
             Self::BannerPatterns(v) => v.encode(ops),
             Self::Container(v) => v.encode(ops),
+            Self::DispenseBehavior(v) => v.encode(ops),
             _ => Err(mismatch(ty)),
         }
     }
@@ -1078,7 +1085,8 @@ impl ComponentValue {
             | T::DEBUG_STICK_STATE
             | T::RECIPES
             | T::LOCK
-            | T::CONTAINER_LOOT => read_nbt_structured(ty, r)?,
+            | T::CONTAINER_LOOT
+            | T::DISPENSE_BEHAVIOR => read_nbt_structured(ty, r)?,
             _ => return Err(mismatch(ty)),
         })
     }
@@ -1119,6 +1127,7 @@ impl ComponentValue {
             Self::DebugStickState(v) => write_as_nbt(&**v, w),
             Self::Recipes(v) => write_as_nbt(&**v, w),
             Self::ContainerLoot(v) => write_as_nbt(&**v, w),
+            Self::DispenseBehavior(v) => write_as_nbt(&**v, w),
             Self::AttributeModifiers(v) => {
                 <List<Same> as WireAs<ItemAttributeModifiers>>::write(v, w)
             }

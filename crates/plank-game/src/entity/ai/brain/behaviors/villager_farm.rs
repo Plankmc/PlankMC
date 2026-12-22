@@ -1010,32 +1010,33 @@ pub fn throw_item(cx: &mut MobCtx<'_>, stack: ItemStack, target_pos: Vec3) {
 /// half a stack, else the part above 24, thrown at the target.
 pub fn throw_half_stack(
     cx: &mut MobCtx<'_>,
-    mut predicate: impl FnMut(&ItemStack) -> bool,
-    target_pos: Vec3,
+    mut is_shareable: impl FnMut(&ItemStack) -> bool,
+    recipient_pos: Vec3,
 ) {
-    let mut to_throw = ItemStack::EMPTY;
-    for slot in 0..VillagerInventory::SLOTS {
-        let Some(stack) = state_of(cx.mob()).map(|state| state.inventory.get_item(slot)) else {
+    for inventory_slot in 0..VillagerInventory::SLOTS {
+        let Some(candidate) =
+            state_of(cx.mob()).map(|record| record.inventory.get_item(inventory_slot))
+        else {
             return;
         };
-        if stack.is_empty() || !predicate(&stack) {
+        if candidate.is_empty() || !is_shareable(&candidate) {
             continue;
         }
-        let count = if stack.count() > stack.max_stack_size() / 2 {
-            stack.count() / 2
-        } else if stack.count() > 24 {
-            stack.count() - 24
+        let share_amount = if candidate.count() > candidate.max_stack_size() / 2 {
+            candidate.count() / 2
+        } else if candidate.count() > 24 {
+            candidate.count() - 24
         } else {
             continue;
         };
-        let mut stack = stack;
-        to_throw = stack.split(count);
-        if let Some(state) = state_of_mut(cx.mob_mut()) {
-            state.inventory.set_item(slot, stack);
+        let mut remainder = candidate;
+        let parcel = remainder.split(share_amount);
+        if let Some(record) = state_of_mut(cx.mob_mut()) {
+            record.inventory.set_item(inventory_slot, remainder);
         }
-        break;
-    }
-    if !to_throw.is_empty() {
-        throw_item(cx, to_throw, target_pos);
+        if !parcel.is_empty() {
+            throw_item(cx, parcel, recipient_pos);
+        }
+        return;
     }
 }

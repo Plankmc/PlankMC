@@ -136,12 +136,6 @@ pub fn block_distance_manhattan(a: BlockPos, b: BlockPos) -> i32 {
     (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs()
 }
 
-/// `UniformInt.of(min, max).sample(random)` on the entity random: `nextInt(max − min + 1) +
-/// min`.
-pub fn sample_uniform(e: &mut JavaRandom, min: i32, max: i32) -> i32 {
-    e.next_int(max - min + 1) + min
-}
-
 /// `PositionTracker.currentPosition`: a block's centre, a point, or an entity's feet (its
 /// eyes with `trackEyeHeight`); `None` when the entity is gone.
 pub fn tracker_position(mob: &MobCtx<'_>, tracker: &PositionTracker) -> Option<Vec3> {

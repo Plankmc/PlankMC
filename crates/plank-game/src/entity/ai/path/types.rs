@@ -837,6 +837,7 @@ mod tests {
 
     #[test]
     fn pathfindable_modes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let slab = state("oak_slab[type=bottom,waterlogged=true]");
         assert!(!is_pathfindable(slab, PathMode::Land));
         assert!(is_pathfindable(slab, PathMode::Water));
@@ -853,6 +854,7 @@ mod tests {
 
     #[test]
     fn raw_types() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(raw_type_of_state(state("air")), PathType::Open);
         assert_eq!(raw_type_of_state(state("stone")), PathType::Blocked);
         assert_eq!(raw_type_of_state(state("water")), PathType::Water);
@@ -914,6 +916,7 @@ mod tests {
     #[test]
     fn v26_4_path_types_come_from_the_pathfinding_tags() {
         use plank_data::GameVersion;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         plank_data::game_data::with_version(GameVersion::V26_4, || {
             for (text, expected) in [
@@ -957,6 +960,7 @@ mod tests {
         /// and as its floor (the `B` lines).
         #[test]
         fn walk_states_match_the_oracle() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let expected = load_digests(DIGEST);
             let mut probes = walk_probes();
             let lines = pathtype_state_lines(&mut probes, "Bw:");
@@ -977,6 +981,7 @@ mod tests {
         /// The hazards around an air cell, with and without a floor (the `C` lines).
         #[test]
         fn walk_hazards_match_the_oracle() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let expected = load_digests(DIGEST);
             let mut probes = walk_probes();
             let lines = pathtype_hazard_lines(&mut probes, "Cw:");

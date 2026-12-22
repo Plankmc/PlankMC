@@ -612,9 +612,18 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                         }
                         // Unlocking creates the score when missing (a fresh score is
                         // locked), and only holders actually unlocked are tracked; nobody
-                        // newly enabled is the `enable.failed` error.
+                        // newly enabled is the `enable.failed` error. A score created
+                        // here is sent to the objective's viewers when it unlocks
+                        // (`ScoreAccess.setLocked` with `requiresSync`).
                         let mut tracker = Tracker::new();
+                        let mut fresh = Vec::new();
                         for (index, holder) in holders.iter().enumerate() {
+                            let existed = exec
+                                .state()
+                                .scoreboard
+                                .board
+                                .score(&objective, &holder.name)
+                                .is_some();
                             let Some(score) = exec
                                 .state()
                                 .scoreboard_change()
@@ -625,7 +634,17 @@ fn players_tree(registry: &mut CommandRegistry) -> Builder {
                             if score.locked {
                                 score.locked = false;
                                 tracker.track(index, 1);
+                                if !existed {
+                                    fresh.push(crate::game::scoreboard::score_packet(
+                                        &holder.name,
+                                        &objective,
+                                        score,
+                                    ));
+                                }
                             }
+                        }
+                        for packet in &fresh {
+                            exec.state().broadcast_score(packet);
                         }
                         if tracker.display_count(false) == 0 {
                             return Err(command_error_key_with(

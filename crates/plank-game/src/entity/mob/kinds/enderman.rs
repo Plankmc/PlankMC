@@ -310,24 +310,26 @@ pub fn before_ai_step(cx: &mut MobCtx<'_>) {
 /// bright spot under the open sky makes it drop its target and teleport (`E.nextFloat × 30 <
 /// (light − 0.4) × 2`, after Paper's `RUNAWAY` escape).
 pub fn custom_server_ai_step(cx: &mut AiCx<'_, '_>) {
-    let tick_count = cx.mob.base().tick_count;
-    let change = data(cx.mob.mob()).map_or(0, |data| data.target_change_time);
-    if !crate::entity::ai::goal::movement::is_bright_outside(cx.mob)
-        || tick_count < change + MIN_DEAGGRESSION_TIME
-    {
+    let now = cx.mob.base().tick_count;
+    let last_change = data(cx.mob.mob()).map_or(0, |data| data.target_change_time);
+    if !crate::entity::ai::goal::movement::is_bright_outside(cx.mob) {
         return;
     }
-    let light = light_value(cx.mob);
-    if light <= 0.5 {
+    if now < last_change + MIN_DEAGGRESSION_TIME {
         return;
     }
-    let feet = cx.mob.base().block_pos();
-    if !crate::entity::ai::goal::movement::can_see_sky(cx.mob.world.as_dyn(), feet) {
+    let brightness = light_value(cx.mob);
+    if brightness <= 0.5 {
         return;
     }
-    if cx.mob.e().next_float() * 30.0 < (light - 0.4) * 2.0
-        && try_escape(cx.mob, EscapeReason::Runaway)
-    {
+    let spot = cx.mob.base().block_pos();
+    if !crate::entity::ai::goal::movement::can_see_sky(cx.mob.world.as_dyn(), spot) {
+        return;
+    }
+    // The roll is spent before the escape is asked (draw order matters).
+    let threshold = (brightness - 0.4) * 2.0;
+    let roll = cx.mob.e().next_float() * 30.0;
+    if roll < threshold && try_escape(cx.mob, EscapeReason::Runaway) {
         cx.mob.set_target(None, TargetReason::Unknown);
         teleport(cx.mob, Some(&mut *cx.nav));
     }
@@ -472,17 +474,27 @@ pub fn teleport_towards(
     nav: Option<&mut dyn Navigator>,
     target: &LivingFacts,
 ) -> bool {
-    let pos = cx.base().pos;
-    let half = f64::from(cx.base().height) * 0.5;
-    let dir = normalize(Vec3::new(
-        pos.x - target.pos.x,
-        pos.y + half - target.eye_pos.y,
-        pos.z - target.pos.z,
-    ));
-    let x = pos.x + (cx.e().next_double() - 0.5) * 8.0 - dir.x * 16.0;
-    let y = pos.y + f64::from(cx.e().next_int(16) - 8) - dir.y * 16.0;
-    let z = pos.z + (cx.e().next_double() - 0.5) * 8.0 - dir.z * 16.0;
-    teleport_to(cx, nav, x, y, z)
+    let from = cx.base().pos;
+    let separation = Vec3::new(
+        from.x - target.pos.x,
+        from.y + f64::from(cx.base().height) * 0.5 - target.eye_pos.y,
+        from.z - target.pos.z,
+    );
+    let dir = normalize(separation);
+    // Draw order matters: the direction is normalised first, then the x jitter,
+    // the y step and the z jitter come off the random in that order.
+    let jitter_span = 8.0;
+    let reach = 16.0;
+    let jitter_x = (cx.e().next_double() - 0.5) * jitter_span;
+    let step_y = f64::from(cx.e().next_int(16) - 8);
+    let jitter_z = (cx.e().next_double() - 0.5) * jitter_span;
+    teleport_to(
+        cx,
+        nav,
+        from.x + jitter_x - dir.x * reach,
+        from.y + step_y - dir.y * reach,
+        from.z + jitter_z - dir.z * reach,
+    )
 }
 
 /// `repeatedlyTryToTeleport`: up to 64 random teleports until one works (not as a passenger).
@@ -918,16 +930,14 @@ pub struct FreezeWhenLookedAt {
 impl FreezeWhenLookedAt {
     fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         self.target = cx.mob.target();
-        let Some(EntityRef::Player(player)) = self.target else {
+        let Some(EntityRef::Player(watched)) = self.target else {
             return false;
         };
-        let Some(facts) = cx.mob.living(EntityRef::Player(player)) else {
+        let Some(snapshot) = cx.mob.living(EntityRef::Player(watched)) else {
             return false;
         };
-        if facts.pos.distance_squared(cx.mob.base().pos) > 256.0 {
-            return false;
-        }
-        is_being_stared_by(cx.mob, player)
+        let in_range = snapshot.pos.distance_squared(cx.mob.base().pos) <= 256.0;
+        in_range && is_being_stared_by(cx.mob, watched)
     }
 
     fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
@@ -1018,22 +1028,25 @@ impl LookForPlayer {
     }
 
     fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if let Some(pending) = self.pending {
-            let Some(facts) = cx.mob.living(pending) else {
+        if let Some(waiting) = self.pending {
+            let Some(snapshot) = cx.mob.living(waiting) else {
                 return false;
             };
-            if !Self::anger_inducing(cx.mob, &facts) {
+            let provoked = Self::anger_inducing(cx.mob, &snapshot);
+            if !provoked {
                 return false;
             }
-            mob_look_at(cx.mob, pending, 10.0, 10.0);
+            let look_cap = 10.0;
+            mob_look_at(cx.mob, waiting, look_cap, look_cap);
             return true;
         }
-        if let Some(target) = self.target
-            && let Some(facts) = cx.mob.living(target)
-            && TargetingConditions::combat()
+        let held_facts = self.target.and_then(|held| cx.mob.living(held));
+        let engageable = held_facts.as_ref().is_some_and(|snapshot| {
+            TargetingConditions::combat()
                 .ignore_line_of_sight()
-                .test(cx.mob, None, &facts)
-        {
+                .test(cx.mob, None, snapshot)
+        });
+        if engageable {
             return true;
         }
         self.base.can_continue(cx)
@@ -1083,41 +1096,40 @@ impl LookForPlayer {
 /// `EndermanTakeBlockGoal.tick` (see the module documentation).
 fn take_block_tick(cx: &mut AiCx<'_, '_>) {
     let pos = cx.mob.base().pos;
+    // Draw order matters: x, y, z, spent even when the candidate turns out unloaded.
     let xt = floor(pos.x - 2.0 + cx.mob.e().next_double() * 4.0);
     let yt = floor(pos.y + cx.mob.e().next_double() * 3.0);
     let zt = floor(pos.z - 2.0 + cx.mob.e().next_double() * 4.0);
-    let at = BlockPos::new(xt, yt, zt);
+    let spot = BlockPos::new(xt, yt, zt);
     let world = cx.mob.world.as_dyn();
     // Paper: an unloaded block is left alone.
-    if !world.is_loaded(at) {
+    if !world.is_loaded(spot) {
         return;
     }
-    let state = world.state(at);
+    let sampled = world.state(spot);
     let feet = cx.mob.base().block_pos();
-    let from = Vec3::new(
-        f64::from(feet.x) + 0.5,
-        f64::from(yt) + 0.5,
-        f64::from(feet.z) + 0.5,
-    );
-    let to = Vec3::new(
-        f64::from(xt) + 0.5,
-        f64::from(yt) + 0.5,
-        f64::from(zt) + 0.5,
-    );
-    // A miss reports the block holding `to`: reachable.
-    let reachable =
-        crate::interaction::clip::clip(world, from, to, crate::interaction::clip::ClipFluid::None)
-            .is_none_or(|hit| hit.pos == at);
-    if !crate::blocks::families::state::in_tag(state, "minecraft:enderman_holdable") || !reachable {
+    let centre = |axis: i32| f64::from(axis) + 0.5;
+    let origin = Vec3::new(centre(feet.x), centre(yt), centre(feet.z));
+    let aim = Vec3::new(centre(xt), centre(yt), centre(zt));
+    // A miss reports the block holding the aim point: that still counts as in reach.
+    let in_reach = crate::interaction::clip::clip(
+        world,
+        origin,
+        aim,
+        crate::interaction::clip::ClipFluid::None,
+    )
+    .is_none_or(|hit| hit.pos == spot);
+    let holdable = crate::blocks::families::state::in_tag(sampled, "minecraft:enderman_holdable");
+    if !holdable || !in_reach {
         return;
     }
-    let left = crate::fluids::state::fluid_state(state).legacy_block();
-    if !change_block(cx.mob, at, left) {
+    let replacement = crate::fluids::state::fluid_state(sampled).legacy_block();
+    if !change_block(cx.mob, spot, replacement) {
         return;
     }
     cx.mob
-        .set_block(at, left, crate::world::flags::UpdateFlags::ALL);
-    let carried = plank_data::blocks::block_of_state(state).map_or(state, |b| b.default_state);
+        .set_block(spot, replacement, crate::world::flags::UpdateFlags::ALL);
+    let carried = plank_data::blocks::block_of_state(sampled).map_or(sampled, |b| b.default_state);
     set_carried(cx.mob, Some(carried));
 }
 

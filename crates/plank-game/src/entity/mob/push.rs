@@ -258,16 +258,23 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
 /// pushable mob whose box meets the player's `aabb`, in index order and under Paper's
 /// collision cap, gets `Entity.push(player)`'s share away from the player's `feet`. The
 /// player's own share is left alone (the client owns its motion); the cramming roll draws from
-/// the player's random and hurts only the player, so it is not modelled here. Returns whether
-/// a mob was pushed.
+/// the player's random and hurts only the player, so it is not modelled here.
+/// `pusher_team` is the pushing player's scoreboard team: a `never` collision rule there
+/// selects no target (`EntitySelector.pushableBy`). Returns whether a mob was pushed.
 pub fn pushed_by_player(
     world: &mut dyn BlockWorld,
     feet: Vec3,
     aabb: &plank_data::shapes::Aabb,
+    pusher_team: Option<u16>,
 ) -> bool {
     let mut targets = Vec::new();
     {
         let view = world.as_dyn();
+        // A mob has no modelled team, so the pushed side is the teamless `always` default;
+        // the pusher's own rule is the one that can refuse.
+        if !view.context_ref().teams.can_collide_ids(pusher_team, None) {
+            return false;
+        }
         view.context_ref()
             .entities
             .query_each(aabb, |entry, record| {

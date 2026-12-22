@@ -310,32 +310,39 @@ impl AngerManagement {
     /// `increaseAnger(entity, increment)`: the clamped live anger (a new suspect first takes
     /// its saved UUID anger, unclamped), then the highest anger refresh. Returns the new
     /// anger.
-    pub fn increase_anger(&mut self, entity: EntityRef, uuid: u128, increment: i32) -> i32 {
-        let new_suspect = !self.table.iter().any(|s| s.entity == entity);
-        let current = if let Some(index) = self.table.iter().position(|s| s.entity == entity) {
-            let suspect = &mut self.table[index];
-            suspect.anger = (suspect.anger + increment).min(MAX_ANGER);
-            suspect.anger
-        } else {
-            let anger = increment.min(MAX_ANGER);
-            self.table.push(Suspect {
-                entity,
-                uuid,
-                anger,
-            });
-            anger
-        };
-        let mut current_anger = current;
-        if new_suspect {
-            let serialized = self.remove_uuid(uuid);
-            current_anger += serialized;
-            self.put(entity, uuid, current_anger);
-            self.suspects.push(entity);
+    pub fn increase_anger(
+        &mut self,
+        suspect: EntityRef,
+        suspect_uuid: u128,
+        added_anger: i32,
+    ) -> i32 {
+        let first_time_seen = !self.table.iter().any(|entry| entry.entity == suspect);
+        let live_anger =
+            if let Some(slot) = self.table.iter().position(|entry| entry.entity == suspect) {
+                let entry = &mut self.table[slot];
+                entry.anger = (entry.anger + added_anger).min(MAX_ANGER);
+                entry.anger
+            } else {
+                let fresh_anger = added_anger.min(MAX_ANGER);
+                self.table.push(Suspect {
+                    entity: suspect,
+                    uuid: suspect_uuid,
+                    anger: fresh_anger,
+                });
+                fresh_anger
+            };
+        let mut total_anger = live_anger;
+        if first_time_seen {
+            // Its saved anger joins on top of the clamped live anger.
+            let saved_anger = self.remove_uuid(suspect_uuid);
+            total_anger += saved_anger;
+            self.put(suspect, suspect_uuid, total_anger);
+            self.suspects.push(suspect);
         }
         // Vanilla sorts after every increase (`sortAndUpdateHighestAnger`), so the active
         // entity is the top suspect at once, not only after the next anger tick.
         self.sort();
-        current_anger
+        total_anger
     }
 
     /// `clearAnger(entity)`.

@@ -121,8 +121,8 @@ fn frame_pairs_at_its_block_data_before_move() {
 }
 
 /// D41 (M10 W4 capture): a painting pairs at its block with its direction and its variant
-/// as a registry holder (kebab: 25); its first update is the sync at its block, then the
-/// values.
+/// as a plain registry id (kebab: 24; the wire form adds one); its first update is the
+/// sync at its block, then the values.
 #[test]
 fn painting_pairs_with_variant_holder() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
@@ -146,7 +146,7 @@ fn painting_pairs_with_variant_holder() {
                 9,
                 EntityDataValue::Variant {
                     serializer: entity_data_serializer::PAINTING_VARIANT,
-                    id: 25
+                    id: 24
                 }
             )
         ]
@@ -160,6 +160,59 @@ fn painting_pairs_with_variant_holder() {
         "{sent:?}"
     );
     assert_eq!(sync_pos(&sent[0].1), Vec3::new(0.0, -59.0, 7.0));
+}
+
+/// The first and last painting variants of the registry: the static view carries the
+/// plain registry id, and the packet encoding writes it plus one (the holder offset
+/// lives only in the codec). The first variant is the default, so the tracker omits
+/// it from the synched values; the last is summoned end to end for its wire byte.
+#[test]
+fn painting_variant_first_and_last_encode_as_registry_id_plus_one() {
+    use plank_protocol::Encode;
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let registry = plank_data::registry::synced_registry_for(
+        plank_data::game_data::current(),
+        "minecraft:painting_variant",
+    )
+    .expect("painting variant registry");
+    let last_id = i32::try_from(registry.len() - 1).unwrap();
+    for plain in [0, last_id] {
+        let value = super::wire_value(
+            plank_game::entity::static_entity::StaticValue::PaintingVariant(plain),
+        )
+        .expect("a painting variant converts");
+        assert_eq!(
+            value,
+            EntityDataValue::Variant {
+                serializer: entity_data_serializer::PAINTING_VARIANT,
+                id: plain,
+            },
+            "plain id {plain} stays plain in the static view"
+        );
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        assert_eq!(
+            out,
+            [34, u8::try_from(plain + 1).unwrap()],
+            "plain id {plain} on the wire"
+        );
+    }
+    let last = registry.entries[registry.len() - 1];
+    let nbt = Compound::new().with("facing", 2_i8).with("variant", last);
+    let id = summon(
+        &mut state,
+        "minecraft:painting",
+        Vec3::new(0.5, -58.5, 7.5),
+        &nbt,
+    );
+    let sent = about(&recorder, id);
+    let body = &sent[2].1;
+    let wire = u8::try_from(registry.len()).unwrap();
+    assert!(
+        body.windows(3).any(|w| w == [9, 34, wire]),
+        "{last}: expected index 9, serializer 34, wire {wire} in {body:?}"
+    );
 }
 
 /// D41 (M10 W4 capture): an armor stand pairs as `add_entity`, its values (glowing, name,
@@ -505,12 +558,55 @@ fn world_static_entities_visible_and_saved() {
     storage.clear_requests();
     save_and_write(&mut state, &storage);
     let saved = storage.entities(key(home)).expect("entity save");
+    assert_saved_entities(&saved.entities, &stored);
+}
+
+/// A static record is saved with its stored kind keys and the live common fields (its
+/// position and rotation are the loaded ones); the vehicle and the kinds Plank does not
+/// simulate are written back byte for byte.
+fn assert_saved_entities(saved: &[Compound], stored: &[Compound]) {
     let bytes = |c: &Compound| plank_nbt::to_network_bytes(&Tag::Compound(c.clone())).unwrap();
-    let mut saved_bytes: Vec<Vec<u8>> = saved.entities.iter().map(bytes).collect();
-    let mut stored_bytes: Vec<Vec<u8>> = stored.iter().map(bytes).collect();
-    saved_bytes.sort();
-    stored_bytes.sort();
-    assert_eq!(saved_bytes, stored_bytes);
+    let saved_of = |name: &str| {
+        saved
+            .iter()
+            .find(|entity| entity.string("id") == Some(name))
+            .unwrap_or_else(|| panic!("{name} saved"))
+    };
+    let input_of = |name: &str| {
+        stored
+            .iter()
+            .find(|entity| entity.string("id") == Some(name))
+            .unwrap_or_else(|| panic!("{name} stored"))
+    };
+    let frame_saved = saved_of("minecraft:item_frame");
+    let frame_in = input_of("minecraft:item_frame");
+    for key in [
+        "Facing",
+        "block_pos",
+        "Item",
+        "ItemRotation",
+        "Paper.SpawnReason",
+    ] {
+        assert_eq!(frame_saved.get(key), frame_in.get(key), "{key}");
+    }
+    assert_eq!(frame_saved.numbers("Pos"), frame_in.numbers("Pos"));
+    assert_eq!(
+        frame_saved.numbers("Rotation"),
+        frame_in.numbers("Rotation")
+    );
+    let stand_saved = saved_of("minecraft:armor_stand");
+    let stand_in = input_of("minecraft:armor_stand");
+    for key in ["Small", "Health", "NoGravity", "attributes"] {
+        assert_eq!(stand_saved.get(key), stand_in.get(key), "{key}");
+    }
+    assert_eq!(stand_saved.numbers("Pos"), stand_in.numbers("Pos"));
+    for name in [
+        "minecraft:oak_boat",
+        "minecraft:block_display",
+        "minecraft:marker",
+    ] {
+        assert_eq!(bytes(saved_of(name)), bytes(input_of(name)), "{name}");
+    }
 }
 
 /// A stand's equipment change re-syncs the attribute instances its modifiers changed: the

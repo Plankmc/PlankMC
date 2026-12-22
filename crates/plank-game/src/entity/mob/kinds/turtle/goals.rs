@@ -662,11 +662,32 @@ impl LayEgg {
                 change_allowed(cx, egg_pos, state).then_some(state)
             });
             if let Some(state) = state {
-                let pitch = 0.9 + cx.mob.l().next_float() * 0.2;
-                if let Some(sound) =
-                    crate::entity::mob::sounds::sound_id("minecraft:entity.turtle.lay_egg")
+                // `TurtleLayEggGoal`: a blocks sound at the turtle's block position, its pitch
+                // from the level random. 26.3 plays it for a silent turtle too; 26.4 skips
+                // both the sound and the draw.
+                if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+                    || !cx.mob.base().silent
                 {
-                    cx.mob.sound(sound, 0.3, pitch);
+                    let pitch = 0.9 + cx.mob.l().next_float() * 0.2;
+                    if let Some(sound) =
+                        crate::entity::mob::sounds::sound_id("minecraft:entity.turtle.lay_egg")
+                    {
+                        let at = cx.mob.base().block_pos();
+                        cx.mob.world.context().events.entities.push(
+                            crate::entity::events::EntityEvent::Sound {
+                                sound,
+                                source: crate::world::events::SoundSource::Blocks,
+                                pos: Vec3::new(
+                                    f64::from(at.x) + 0.5,
+                                    f64::from(at.y) + 0.5,
+                                    f64::from(at.z) + 0.5,
+                                ),
+                                volume: 0.3,
+                                pitch,
+                                except: None,
+                            },
+                        );
+                    }
                 }
                 cx.mob.world.set_block_default(
                     egg_pos,

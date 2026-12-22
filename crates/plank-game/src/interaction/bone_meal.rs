@@ -694,7 +694,7 @@ fn small_dripleaf_perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos)
     let cleared = fluid_block(world.state(above));
     world.set_block_default(above, cleared, CLEAR_UPPER_FLAGS);
     let facing = get_dir(state, "facing").unwrap_or(Direction::North);
-    let desired = world.context().random.next_int_between(2, 5);
+    let desired = world.context().random.next_int_in_range(2, 5);
     let mut height = 0;
     while height < desired
         && big_dripleaf_room(world.as_dyn(), BlockPos::new(pos.x, pos.y + height, pos.z))

@@ -211,8 +211,25 @@ pub struct Fields {
 impl Fields {
     /// `loadAdditional` over `nbt`, with its defaults for missing keys and its clamps.
     pub fn decode(nbt: &Compound) -> Self {
+        Self::decode_inner(nbt, true)
+    }
+
+    /// The live fields of a block entity in the world: the same defaults and parsing as
+    /// [`Fields::decode`], but without the load clamps. A corner scan writes its measured
+    /// offset and size straight into the live entity, and later live actions use them as
+    /// measured; the clamp returns when the chunk (or a template) loads the entity again.
+    pub fn decode_live(nbt: &Compound) -> Self {
+        Self::decode_inner(nbt, false)
+    }
+
+    fn decode_inner(nbt: &Compound, clamp_limits: bool) -> Self {
         let clamp = |key: &str, default: i32, min: i32, max: i32| {
-            nbt.int(key).unwrap_or(default).clamp(min, max)
+            let value = nbt.int(key).unwrap_or(default);
+            if clamp_limits {
+                value.clamp(min, max)
+            } else {
+                value
+            }
         };
         let mut fields = Self {
             name: String::new(),
@@ -341,11 +358,12 @@ impl Fields {
     }
 }
 
-/// The fields of the structure block entity at `pos`, when it has one.
+/// The fields of the structure block entity at `pos`, when it has one: a live read, so
+/// a detected offset or size past the edit limit is kept whole.
 pub fn fields(world: &dyn BlockWorld, pos: BlockPos) -> Option<Fields> {
     world
         .block_entity(pos)
-        .map(|entity| Fields::decode(&entity.nbt))
+        .map(|entity| Fields::decode_live(&entity.nbt))
 }
 
 /// Writes `fields` back into the block entity at `pos` (marking it changed, like vanilla's
@@ -501,7 +519,7 @@ pub fn detect_size(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
         if is_structure_block(state)
             && let Some(entity) = world.block_entity(at)
         {
-            let corner = Fields::decode(&entity.nbt);
+            let corner = Fields::decode_live(&entity.nbt);
             if corner.mode == Mode::Corner && corner.structure_name() == name {
                 corners.push(at);
             }

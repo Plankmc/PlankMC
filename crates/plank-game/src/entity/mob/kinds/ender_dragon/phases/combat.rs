@@ -112,26 +112,27 @@ impl StrafePhase {
 
     /// `setTarget(target)`: the path from the closest node to the player's node, ending on
     /// the player's block (its height offset above the player's feet).
-    pub fn set_target(&mut self, cx: &mut PhaseCx<'_>, target: EntityRef) {
-        let Some(target_pos) = living_position(cx, target) else {
+    pub fn set_target(&mut self, cx: &mut PhaseCx<'_>, prey: EntityRef) {
+        let Some(prey_feet) = living_position(cx, prey) else {
             return;
         };
-        let current = cx.find_closest_node();
-        let target_node = cx.find_closest_node_at(target_pos.x, target_pos.y, target_pos.z);
-        let final_x = mth_floor_double(target_pos.x);
-        let final_z = mth_floor_double(target_pos.z);
-        let (body_x, body_z) = (cx.body.pos.x, cx.body.pos.z);
-        let xd = f64::from(final_x) - body_x;
-        let zd = f64::from(final_z) - body_z;
-        let sd = (xd * xd + zd * zd).sqrt();
-        // `Math.min(0.4F + sd / 80.0 - 1.0, 10.0)` in double.
-        let ho = (f64::from(0.4_f32) + sd / 80.0 - 1.0).min(10.0);
-        let final_node = DragonNode::new(final_x, mth_floor_double(target_pos.y + ho), final_z);
-        self.path = cx.find_path(current, target_node, Some(final_node));
-        if let Some(path) = &mut self.path {
-            path.advance();
-            self.navigate(cx);
-        }
+        let dragon_feet = cx.body.pos;
+        let origin_slot = cx.find_closest_node();
+        let player_slot = cx.find_closest_node_at(prey_feet.x, prey_feet.y, prey_feet.z);
+        let end_x = mth_floor_double(prey_feet.x);
+        let end_z = mth_floor_double(prey_feet.z);
+        let offset_x = f64::from(end_x) - dragon_feet.x;
+        let offset_z = f64::from(end_z) - dragon_feet.z;
+        let horizontal = (offset_x * offset_x + offset_z * offset_z).sqrt();
+        // Height offset in double precision, evaluated in this order.
+        let rise = (f64::from(0.4_f32) + horizontal / 80.0 - 1.0).min(10.0);
+        let endpoint = DragonNode::new(end_x, mth_floor_double(prey_feet.y + rise), end_z);
+        self.path = cx.find_path(origin_slot, player_slot, Some(endpoint));
+        let Some(flown) = &mut self.path else {
+            return;
+        };
+        flown.advance();
+        self.navigate(cx);
     }
 
     /// `findNewTarget`.

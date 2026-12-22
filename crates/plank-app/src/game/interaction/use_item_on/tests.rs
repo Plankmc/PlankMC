@@ -53,6 +53,7 @@ fn join(
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),
@@ -366,9 +367,10 @@ fn sign_editor_comes_first_then_text_is_broadcast() {
     );
     clear(&recorder);
 
-    // The text: formatting codes stripped, broadcast with the next tick (no ack: the packet
-    // has no sequence).
-    sign_update(&mut state, sign, ["§aHello", "Plank", "", "M7"]);
+    // The text: the application limit keeps 80 code points of the raw line, then formatting
+    // codes are stripped; broadcast with the next tick (no ack: the packet has no sequence).
+    let long = format!("{}§cX", "a".repeat(80));
+    sign_update(&mut state, sign, [long.as_str(), "Plank", "", "M7"]);
     assert!(block_ids(&recorder).is_empty());
     state.tick(Instant::now());
     assert_eq!(
@@ -386,7 +388,11 @@ fn sign_editor_comes_first_then_text_is_broadcast() {
         .iter()
         .map(|l| l.as_str().unwrap())
         .collect();
-    assert_eq!(lines, ["Hello", "Plank", "", "M7"]);
+    // The 80th code point cut off the `§cX`, so the stripped line is 80 `a`s (were the
+    // strip first, the `X` would survive the limit).
+    assert_eq!(lines[0].chars().count(), 80);
+    assert!(lines[0].chars().all(|c| c == 'a'), "{:?}", lines[0]);
+    assert_eq!(&lines[1..], ["Plank", "", "M7"]);
     clear(&recorder);
 
     // The right is used up: another update is refused and the sign is resent at once.
@@ -1998,4 +2004,96 @@ fn fire_lighters_are_placements_only_in_26_4() {
             }
         });
     }
+}
+
+/// `ItemStack.useOn`: a successful block use applies the pre-use stack's `use_remainder`
+/// (the last stone becomes a bowl) and starts its `use_cooldown`.
+#[test]
+fn block_use_applies_the_remainder_and_starts_the_cooldown() {
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+    let bowl = ItemStack::of(ItemId::from_name("minecraft:bowl").unwrap(), 1);
+    let pearl = ItemStack::of(ItemId::from_name("minecraft:ender_pearl").unwrap(), 1);
+    let cooldown = pearl
+        .get(plank_items::components::ComponentType::USE_COOLDOWN)
+        .unwrap()
+        .clone();
+    let mut stone = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+    stone.set(
+        plank_items::components::ComponentType::USE_REMAINDER,
+        plank_items::components::ComponentValue::UseRemainder(std::sync::Arc::new(
+            plank_items::ItemStackTemplate::from_stack(&bowl).unwrap(),
+        )),
+    );
+    stone.set(
+        plank_items::components::ComponentType::USE_COOLDOWN,
+        cooldown,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_main_hand(stone);
+    place_on_top(&mut state, target, 1);
+    assert_eq!(state_name(&mut state, up(target)), "minecraft:stone");
+    assert_eq!(state.players[&1].main_hand_stack(), bowl);
+    // The cooldown group is the item's own (the component names none).
+    assert!(
+        sent::<play::Cooldown>(&recorder)
+            .iter()
+            .any(|cooldown| cooldown.group.to_string() == "minecraft:stone"
+                && cooldown.duration.0 == 20)
+    );
+}
+
+/// `ServerPlayerGameMode.useItemOn`: an item on cooldown is not used on a block.
+#[test]
+fn block_use_on_cooldown_is_skipped() {
+    let Setup {
+        mut state,
+        recorder,
+        target,
+        ..
+    } = setup("stone");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+    let pearl = ItemStack::of(ItemId::from_name("minecraft:ender_pearl").unwrap(), 1);
+    let cooldown = pearl
+        .get(plank_items::components::ComponentType::USE_COOLDOWN)
+        .unwrap()
+        .clone();
+    let mut stone = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 2);
+    stone.set(
+        plank_items::components::ComponentType::USE_COOLDOWN,
+        cooldown,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_main_hand(stone);
+    place_on_top(&mut state, target, 1);
+    assert_eq!(state_name(&mut state, up(target)), "minecraft:stone");
+    assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    clear(&recorder);
+    place_on_top(&mut state, up(target), 2);
+    assert_eq!(state_name(&mut state, up(up(target))), "minecraft:air");
+    assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+    assert!(sent::<play::Cooldown>(&recorder).is_empty());
 }

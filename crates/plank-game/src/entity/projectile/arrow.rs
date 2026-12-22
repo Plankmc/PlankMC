@@ -61,8 +61,8 @@ use crate::entity::item::{DEFAULT_PICKUP_DELAY, PickupTarget, SpawnSpec, default
 use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::fluid::update_body;
 use crate::entity::physics::inside::{
-    ContactBody, apply_effects_from_blocks, apply_recorded_effects, base_tick_stored, hurt_stored,
-    is_in_rain, write_back,
+    ContactBody, apply_effects_from_blocks, apply_recorded_effects, base_tick_stored,
+    hurt_stored_with_players, is_in_rain, write_back,
 };
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
@@ -874,7 +874,7 @@ pub(super) fn hurt_target(
             players.hurt(world, player, &hit).hurt
         }
         EntityRef::Stored(record) => {
-            let hurt = hurt_stored(world, record, &source, amount);
+            let hurt = hurt_stored_with_players(world, players, record, &source, amount);
             if let Some(entity) = world.context().entities.get_mut(record)
                 && matches!(
                     entity.kind,
@@ -991,10 +991,11 @@ fn add_arrow(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `EnchantmentHelper.doPostAttackEffectsWithItemSource` of a projectile hit: the
-/// victim's equipment first (Thorns: damage to the attacker, the armor's durability),
-/// then the weapon's effects (Fire Aspect). A player's equipment comes through the
-/// port, a mob's from its record; with no weapon only the victim's side runs.
+/// `EnchantmentHelper.doPostAttackEffectsWithItemSource` of a hit (a projectile's, or the
+/// dragon's wing and head contact): the victim's equipment first (Thorns: damage to the
+/// attacker, the armor's durability), then the weapon's effects (Fire Aspect). A player's
+/// equipment comes through the port, a mob's from its record; with no weapon only the
+/// victim's side runs.
 pub(crate) fn post_attack_effects(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
@@ -1103,7 +1104,7 @@ fn apply_post_attack_effect(
                         );
                     }
                     EntityRef::Stored(record) => {
-                        hurt_stored(world, record, &thorns, amount);
+                        let _ = hurt_stored_with_players(world, players, record, &thorns, amount);
                     }
                 }
             }

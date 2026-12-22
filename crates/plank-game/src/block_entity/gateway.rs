@@ -13,8 +13,9 @@
 //! by position ([`crate::world::WorldContext::gateway_cooldowns`], M12 Q2). It starts with the
 //! beam, with an entity entering the gateway ([`trigger_cooldown`]) and again when the beam's
 //! block event is run (`triggerEvent` sets it to 40 on the server too), and counts down by one
-//! per tick. A gateway the level has not ticked since it loaded derives it from its age: 40
-//! ticks after a beam at a positive multiple of 2400 ([`cooldown_at`]).
+//! per tick. It is never saved: a freshly loaded gateway (a new level, or a chunk unload and
+//! reload) has none, whatever its saved age sits inside ([`cooldown_at`] only describes the
+//! live ticking sequence after a beam).
 
 use plank_nbt::Tag;
 use plank_types::BlockPos;
@@ -33,9 +34,10 @@ pub const ATTENTION_INTERVAL: i64 = 2400;
 /// The beam's block event type (`triggerCooldown`).
 pub const EVENT_COOLDOWN: i32 = 1;
 
-/// The cooldown left at the end of the tick that brought the gateway to `age`: the 40 ticks
-/// after a beam at a positive multiple of [`ATTENTION_INTERVAL`] (see the module
-/// documentation).
+/// The cooldown a gateway ticking since its last beam has at the end of the tick that brought
+/// it to `age`: the 40 ticks after a beam at a positive multiple of [`ATTENTION_INTERVAL`].
+/// A freshly loaded gateway does not have this (see the module documentation); the live
+/// ticker stores its cooldown by position instead.
 pub fn cooldown_at(age: i64) -> i64 {
     let since = age.rem_euclid(ATTENTION_INTERVAL);
     if age - since > 0 && since <= COOLDOWN_TIME {
@@ -85,11 +87,12 @@ fn set_changed(world: &mut dyn BlockWorld, pos: BlockPos, age: i64) {
 }
 
 /// The gateway's cooldown at `pos`: the level's live value stored at this `age` (a gateway
-/// placed again starts over), or derived from `age`.
+/// placed again starts over). With no live entry the gateway was just loaded (or placed):
+/// vanilla restores no cooldown from the save, so it is 0 whatever the age.
 fn cooldown(world: &dyn BlockWorld, pos: BlockPos, age: i64) -> i64 {
     match world.context_ref().gateway_cooldowns.get(&pos) {
         Some(&(left, stored)) if stored == age => left,
-        _ => cooldown_at(age),
+        _ => 0,
     }
 }
 
@@ -256,6 +259,35 @@ mod tests {
         assert!(!trigger_event(&mut world, state, POS, 2, 0));
         world.take_block_entity(POS);
         assert!(!trigger_event(&mut world, state, POS, 1, 0));
+    }
+
+    /// Official 26.3 and 26.4 `TheEndGatewayBlockEntity`: `loadAdditional` restores the
+    /// age and the exit but no cooldown (`teleportCooldown` is transient, never saved), so
+    /// a freshly loaded gateway whose saved age sits inside a beam's 40 ticks is not
+    /// cooling down, and its ticker starts counting it from there without a beam until
+    /// the next multiple of 2400.
+    #[test]
+    fn a_freshly_loaded_gateway_is_not_cooling_down() {
+        let mut world = MemoryWorld::new();
+        gateway_with_age(&mut world, 2401);
+        assert!(!is_cooling_down(&world, POS), "no cooldown survives a load");
+        assert_eq!(
+            cooldown_at(2401),
+            39,
+            "the live-tick derivation the load discards"
+        );
+        world.step(39);
+        assert_eq!(saved_age(&world), Some(2440));
+        assert!(!is_cooling_down(&world, POS));
+        assert!(
+            take_beams(&mut world).is_empty(),
+            "no beam at 2440 on a fresh load"
+        );
+        world.step(2359);
+        assert!(take_beams(&mut world).is_empty());
+        world.step(2);
+        assert_eq!(take_beams(&mut world), [(1, 0)]);
+        assert!(is_cooling_down(&world, POS), "the beam at 4800 restarts it");
     }
 
     #[test]

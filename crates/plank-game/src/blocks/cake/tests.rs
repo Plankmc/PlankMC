@@ -5,6 +5,7 @@
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::*;
+use crate::blocks::families::state::with_bool;
 use crate::blocks::sign::SignEditors;
 use crate::interaction::place_context::Placer;
 use crate::interaction::use_on::{self, ContainerUse};
@@ -158,4 +159,62 @@ fn cake_slices_and_candle_drop() {
         })
         .collect();
     assert_eq!(drops, [stack("red_candle", 1)]);
+}
+
+/// The cake's game events and statistics: a candle on a cake posts `block_change` and
+/// counts the candle used, every slice posts `eat`, the last slice also `block_destroy`,
+/// and putting out a candle cake posts `block_change`.
+#[test]
+fn cake_posts_its_game_events_and_counts_the_candle() {
+    use crate::entity::EntityRef;
+    use crate::world::game_event::GameEvent;
+
+    let awards = crate::award::RecordingAwards::default();
+    let mut world = MemoryWorld::new();
+    world.context().award = Box::new(awards.clone());
+    world.put(P, block("cake"));
+    world.listen(P, 16);
+    let mut candle = stack("red_candle", 2);
+    assert_eq!(click(&mut world, &mut candle, false, None), SUCCESS);
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+    assert_eq!(posts[0].context.source, Some(EntityRef::Player(ID)));
+    let log = awards.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .any(|line| line == "award:7:Used:minecraft:red_candle:1"),
+        "{log:?}"
+    );
+
+    // A slice: `eat`.
+    let mut empty = ItemStack::EMPTY;
+    assert_eq!(
+        click(&mut world, &mut empty, false, Some(hungry())),
+        SUCCESS
+    );
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].event, GameEvent::EAT);
+
+    // The last slice: `eat` then `block_destroy`.
+    world.put(P, with_int(block("cake"), "bites", MAX_BITES));
+    assert!(world.take_game_events().is_empty());
+    assert_eq!(
+        click(&mut world, &mut empty, false, Some(hungry())),
+        SUCCESS
+    );
+    let events: Vec<_> = world
+        .take_game_events()
+        .iter()
+        .map(|post| post.event)
+        .collect();
+    assert_eq!(events, [GameEvent::EAT, GameEvent::BLOCK_DESTROY]);
+
+    // A lit candle cake put out: `block_change`.
+    world.put(P, with_bool(block("red_candle_cake"), "lit", true));
+    assert_eq!(click(&mut world, &mut empty, true, Some(hungry())), SUCCESS);
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
 }

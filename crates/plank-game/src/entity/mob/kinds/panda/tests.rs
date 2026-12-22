@@ -420,6 +420,7 @@ fn m11d_pn_spawn_rules_are_the_animal_and_walk_target_rules() {
 
 #[test]
 fn m11d_pn_is_food_is_the_panda_food_tag() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let item = |name: &str| plank_items::ItemId::from_name(name).unwrap();
     assert!(is_food(item("minecraft:bamboo")));
     // Cake is not breeding food, only eatable from the ground.

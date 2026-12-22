@@ -540,7 +540,9 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, fou
                 EntityRef::Player(_) => {
                     hurt_entity(world, players, id, hit.entity, source.clone(), DAMAGE)
                 }
-                EntityRef::Stored(record) => inside::hurt_stored(world, record, &source, DAMAGE),
+                EntityRef::Stored(record) => {
+                    inside::hurt_stored_with_players(world, players, record, &source, DAMAGE)
+                }
             };
             if hurt {
                 // `ShulkerBullet.onHitEntity`: the victim's post-attack effects,

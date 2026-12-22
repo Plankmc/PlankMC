@@ -25,6 +25,11 @@
 //! Known difference: Plank counts pearl tickets down while `/tick freeze` holds the level
 //! (vanilla purges only while the tick rate runs normally).
 //!
+//! Paper (its default behaviour) additionally holds an entity-ticking ticket on the chunk of
+//! every live ender pearl, ownerless pearls included, for exactly as long as the pearl exists
+//! ([`ChunkManager::sync_pearl_ticker_centres`]); the vanilla owner ticket above still applies
+//! to player-owned pearls on top of it.
+//!
 //! # Portal and travel tickets (M12 Q2)
 //!
 //! `portal` tickets (`placePortalTicket`: radius 3, 300 ticks, ticket level 30, so the centre
@@ -46,7 +51,7 @@ use std::collections::VecDeque;
 
 use plank_ports::{ConnectionId, WorldStorage};
 use plank_types::ChunkPos;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{ChunkHolder, ChunkManager, HolderState, PlayerTickets, Scheduled};
 
@@ -67,6 +72,11 @@ pub(crate) const SPAWN_TICKET_TIMEOUT: i64 = 20;
 
 /// The radius of the end's `dragon` ticket's square (`addTicketWithRadius(DRAGON, (0, 0), 9)`).
 pub(crate) const DRAGON_TICKET_RADIUS: i32 = 9;
+/// How far the `dragon` ticket simulates around its centre: `addTicketWithRadius` puts it at
+/// ticket level 33 − 9 = 24 (`TicketType.DRAGON` loads and simulates), and the simulation
+/// tracker spreads one level per chunk, so entity ticking (level ≤ 31) reaches Chebyshev 7
+/// and block ticking (level ≤ 32) Chebyshev 8.
+pub(crate) const DRAGON_TICKET_ENTITY_DISTANCE: i32 = 7;
 
 /// The radius of a `forced` ticket's square (ticket level 31: chunks within two are FULL).
 pub(crate) const FORCED_TICKET_RADIUS: i32 = 2;
@@ -120,6 +130,9 @@ pub(crate) struct TimedTickets {
     /// Whether the end's dragon ticket is held (`EnderDragonFight`, `game::end`; pearl
     /// tickets' slot only).
     dragon: bool,
+    /// The centres of Paper's ender-pearl keep-alive tickets while a live pearl is in them
+    /// (pearl tickets' slot only; no timeout, released with the pearl).
+    ticker: FxHashSet<ChunkPos>,
 }
 
 impl ChunkManager {
@@ -196,10 +209,11 @@ impl ChunkManager {
         self.add_timed_ticket(TimedTicket::Spawn, center);
     }
 
-    /// Whether every chunk of the `player_spawn` square around `center` is `Ready` (vanilla's
-    /// `getChunkRangeFuture` to `FULL`).
+    /// Whether every chunk of the `player_spawn` square around `center` is `Ready` and lit
+    /// (vanilla's `getChunkRangeFuture` to `FULL`, which follows lighting; Plank's `Ready`
+    /// precedes the lighting queue, so readiness alone would open the gate over unlit chunks).
     pub(in crate::game) fn spawn_area_ready(&self, center: ChunkPos) -> bool {
-        Self::square_of(center, SPAWN_TICKET_RADIUS).all(|pos| self.is_ready(pos))
+        Self::square_of(center, SPAWN_TICKET_RADIUS).all(|pos| self.is_lit(pos))
     }
 
     /// Adds or refreshes a ticket of `kind` at `center` (see
@@ -231,7 +245,8 @@ impl ChunkManager {
     /// Holds (`wanted`) or releases the end's `dragon` ticket: the square of radius 9 around
     /// chunk (0, 0) (vanilla adds it every tick while a player takes part in the fight and
     /// removes it once none does). A new one queues the positions that still need a load,
-    /// nearest the centre first, like a pearl ticket; it has no timeout.
+    /// nearest the centre first, like a pearl ticket; it has no timeout. While held it also
+    /// simulates (see [`DRAGON_TICKET_ENTITY_DISTANCE`], `ticking.rs`).
     pub(in crate::game) fn set_dragon_ticket(&mut self, wanted: bool, now: u64) {
         if self.pearl_tickets.dragon == wanted {
             return;
@@ -255,6 +270,52 @@ impl ChunkManager {
         });
         wanted.sort_by_key(|p| (i64::from(p.x * p.x) + i64::from(p.z * p.z), p.x, p.z));
         self.pearl_tickets.queue.extend(wanted);
+    }
+
+    /// Syncs Paper's ender-pearl keep-alive tickets (Paper's default, `legacyEnderPearlBehavior`
+    /// off) with the chunks holding a live pearl: a chunk with a pearl holds one ticket (radius
+    /// 2, ticket level 31: loads and simulates its centre, no timeout) however many pearls it
+    /// holds and whoever owns them; a chunk the last pearl left loses it the same step. The
+    /// application calls this every tick from the entity store (`game::player::pearls`).
+    pub(in crate::game) fn sync_pearl_ticker_centres(&mut self, centres: &[ChunkPos], now: u64) {
+        let wanted: FxHashSet<ChunkPos> = centres.iter().copied().collect();
+        let mut added: Vec<ChunkPos> = wanted
+            .iter()
+            .filter(|pos| !self.pearl_tickets.ticker.contains(pos))
+            .copied()
+            .collect();
+        added.sort_unstable_by_key(|pos| pos.pack());
+        for &center in &added {
+            let mut load: Vec<ChunkPos> = Self::square_of(center, PEARL_TICKET_RADIUS).collect();
+            for &pos in &load {
+                self.add_ref(pos);
+            }
+            load.retain(|pos| {
+                self.holders
+                    .get(pos)
+                    .is_some_and(|h| h.state == HolderState::Queued)
+            });
+            load.sort_by_key(|p| {
+                let dx = i64::from(p.x - center.x);
+                let dz = i64::from(p.z - center.z);
+                (dx * dx + dz * dz, p.x, p.z)
+            });
+            self.pearl_tickets.queue.extend(load);
+        }
+        let mut removed: Vec<ChunkPos> = self
+            .pearl_tickets
+            .ticker
+            .difference(&wanted)
+            .copied()
+            .collect();
+        removed.sort_unstable_by_key(|pos| pos.pack());
+        for center in removed {
+            self.pearl_tickets.ticker.remove(&center);
+            for pos in Self::square_of(center, PEARL_TICKET_RADIUS) {
+                self.remove_ref(pos, now);
+            }
+        }
+        self.pearl_tickets.ticker.extend(added);
     }
 
     /// One count-down of the timed tickets (the chunk step's first part), pearls, then portal
@@ -315,9 +376,27 @@ impl ChunkManager {
         self.timed_centres(TimedTicket::Pearl)
     }
 
+    /// The centres of Paper's ender-pearl keep-alive tickets, in ascending packed-key order
+    /// (they simulate their centre like a level-31 ticket, `ticking.rs`).
+    pub(super) fn pearl_ticker_centres(&self) -> Vec<ChunkPos> {
+        let mut centres: Vec<ChunkPos> = self.pearl_tickets.ticker.iter().copied().collect();
+        centres.sort_unstable_by_key(|pos| pos.pack());
+        centres
+    }
+
     /// The centres of the `portal` tickets, in ascending packed-key order (M12 Q2).
     pub(super) fn portal_ticket_centres(&self) -> Vec<ChunkPos> {
         self.timed_centres(TimedTicket::Portal)
+    }
+
+    /// The centre of the end's `dragon` ticket while it is held (the origin), empty otherwise
+    /// (it simulates Chebyshev 7 around it, `ticking.rs`).
+    pub(super) fn dragon_ticket_centres(&self) -> Vec<ChunkPos> {
+        if self.pearl_tickets.dragon {
+            vec![ChunkPos::new(0, 0)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The centres of the `forced` chunk tickets, in ascending packed-key order (they

@@ -74,6 +74,72 @@ fn the_activator_inverts_the_enabled_flag() {
     assert!(world.context_ref().entities.get(item).is_none());
 }
 
+/// `MinecartHopper.suckInItems`: after the overhead pull fails (an empty container above), the
+/// cart searches `getBoundingBox().inflate(0.25, 0.0, 0.25)`, so an item beside its wheels,
+/// below the suction box, is taken.
+#[test]
+fn it_takes_loose_items_beside_the_cart_when_the_container_above_is_empty() {
+    use crate::container::insert::testing::container;
+
+    let mut world = MemoryWorld::new();
+    let cart = cart(&mut world, Vec3::new(0.5, 64.0, 0.5));
+    let above = BlockPos::new(0, 65, 0);
+    let chest = plank_data::blocks::block("minecraft:chest")
+        .and_then(|block| block.state_with(&[("facing", "north")]))
+        .expect("chest");
+    container(&mut world, above, chest, "chest", &[]);
+    let item = item(&mut world, [0.5, 64.2, 1.3], stack("minecraft:stone", 2));
+    assert!(suck_in_items(&mut world, cart));
+    assert!(world.context_ref().entities.get(item).is_none());
+    assert_eq!(first_slot(&mut world, cart).map(|s| s.count()), Some(2));
+}
+
+/// Without a container above, the suction box is searched first and the widened body box
+/// after it: this item (beside the wheels, below the suction box) is taken too.
+#[test]
+fn it_takes_loose_items_beside_the_cart_without_a_container() {
+    let mut world = MemoryWorld::new();
+    let cart = cart(&mut world, Vec3::new(0.5, 64.0, 0.5));
+    let item = item(&mut world, [0.5, 64.2, 1.3], stack("minecraft:stone", 2));
+    assert!(suck_in_items(&mut world, cart));
+    assert!(world.context_ref().entities.get(item).is_none());
+    assert_eq!(first_slot(&mut world, cart).map(|s| s.count()), Some(2));
+}
+
+/// `HopperBlockEntity.addItem(container, itemEntity)` reports true only when the whole stack
+/// went in: a partly taken item keeps its rest and the scan goes on, so the cart's pull
+/// reports nothing consumed.
+#[test]
+fn a_partly_taken_item_does_not_end_the_scan() {
+    let mut world = MemoryWorld::new();
+    let cart = cart(&mut world, Vec3::new(0.5, 64.0, 0.5));
+    // One free place in the first slot, no empty slot anywhere.
+    let mut contents = crate::container::block_entity::ContainerContents::empty(5);
+    contents.set(
+        0,
+        plank_items::ItemSlot::from_stack(stack("minecraft:stone", 63)),
+    );
+    for index in 1..5 {
+        contents.set(
+            index,
+            plank_items::ItemSlot::from_stack(stack("minecraft:dirt", 64)),
+        );
+    }
+    crate::entity::vehicle::minecart_container::store_contents(&mut world, cart, &contents);
+    let item = item(&mut world, [0.5, 65.0, 0.5], stack("minecraft:stone", 2));
+    assert!(!suck_in_items(&mut world, cart));
+    assert_eq!(first_slot(&mut world, cart).map(|s| s.count()), Some(64));
+    let left = world
+        .context_ref()
+        .entities
+        .get(item)
+        .and_then(|e| match &e.kind {
+            crate::entity::EntityKind::Item(item) => Some(item.stack().count()),
+            _ => None,
+        });
+    assert_eq!(left, Some(1));
+}
+
 #[test]
 fn it_pulls_from_a_container_above() {
     use crate::container::insert::testing::{container, summary};

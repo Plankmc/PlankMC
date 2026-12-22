@@ -36,7 +36,9 @@
 //!
 //! * where water evaporates (`gameplay/water_evaporates`), water vanishes with the
 //!   `block.fire.extinguish` sound (volume 0.5, pitch `2.6 + (r − r) × 0.8` of the level
-//!   random); the smoke particles are not sent (the outbox has no particle event);
+//!   random); the smoke particles are not sent (the outbox has no particle event). 26.4
+//!   only does this inside the level's valid bounds (`isInValidBounds`): outside, nothing
+//!   happens and the bucket keeps its water (26.3 has no such check);
 //! * a container takes water through `placeLiquid` (waterlogging, campfires and candles put
 //!   out), even when it was waterlogged already;
 //! * anything else replaceable and not a liquid is destroyed with its drops first, then the
@@ -132,6 +134,12 @@ pub fn use_item(
 /// `BucketItem.use` (see the module documentation): `None` when the stack is not a bucket
 /// that acts on `use` (the powder snow bucket included), so the other item uses run. A stack
 /// for the player's inventory is left in [`ItemUse::give`].
+/// Whether `stack` is a bucket item (`BucketItem` overrides `Item.use`).
+pub fn has_use(stack: &ItemStack) -> bool {
+    bucket_of(stack).is_some()
+}
+
+/// `BucketItem.use` of a bucket in `stack`; `None` for every other item.
 pub fn use_item_with(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
@@ -195,6 +203,14 @@ pub fn use_item_with(
                 crate::entity::mob::bucket::spawn_mob_from_bucket(world, stack, target);
             }
             None => {}
+        }
+        if spawn.is_some() {
+            // `checkExtraContent` posts `entity_place` after the spawn, whatever it did.
+            world.post_game_event(
+                GameEvent::ENTITY_PLACE,
+                block_center(target),
+                &GameEventContext::of(EntityRef::Player(placer.entity_id)),
+            );
         }
         // `BucketItem.use` after a successful pour: the placed-block trigger for the
         // block just filled, then the used statistic.
@@ -355,6 +371,12 @@ fn use_sulfur_bucket(
         Some(placer.entity_id),
     );
     crate::entity::mob::kinds::sulfur_cube::spawn_from_bucket(world, stack, target);
+    // `MobBucketItem.checkExtraContent` (an empty content): `entity_place` at the target.
+    world.post_game_event(
+        GameEvent::ENTITY_PLACE,
+        block_center(target),
+        &GameEventContext::of(EntityRef::Player(placer.entity_id)),
+    );
     if !placer.infinite_materials() {
         filled_result(stack, placer, one("minecraft:bucket"), item_use);
     }
@@ -398,6 +420,12 @@ fn pour(
     }
     let except = user.map(|u| u.entity_id);
     if is_water_type(content) && world.context_ref().environment.water_evaporates {
+        // 26.4: only inside the level's valid bounds; outside, the bucket keeps its water.
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            && !world.in_bounds(pos)
+        {
+            return false;
+        }
         let random = &mut world.context().random;
         let (a, b) = (random.next_float(), random.next_float());
         let pitch = 2.6 + (a - b) * 0.8;
@@ -1196,6 +1224,32 @@ mod tests {
         assert_eq!(world.state(p(0, 0, 0)), s("lava"));
     }
 
+    /// R2-B3: 26.4 only evaporates inside the level's valid bounds; outside, nothing happens
+    /// and the bucket keeps its water (26.3 empties it anywhere).
+    #[test]
+    fn evaporating_water_outside_the_world_bounds_is_kept_only_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let mut world = floor();
+                world.context().environment.water_evaporates = true;
+                let outside = p(0, world.min_y() - 1, 0);
+                let stack = item("water_bucket", 1);
+                let poured = empty_contents(&mut world, Some(&survival()), &stack, outside, None);
+                let sounds = heard(&mut world);
+                if version == GameVersion::V26_4 {
+                    assert!(!poured);
+                    assert!(sounds.is_empty());
+                } else {
+                    assert!(poured);
+                    assert_eq!(sounds.len(), 1);
+                    assert_eq!(sounds[0].name, "minecraft:block.fire.extinguish");
+                }
+            });
+        }
+    }
+
     #[test]
     fn powder_snow_bucket() {
         let mut world = floor();
@@ -1275,6 +1329,7 @@ mod tests {
 
         // AX: an axolotl bucket pours its water and spawns the axolotl with its variant.
         let mut world = floor();
+        world.listen(p(0, 0, 0), 16);
         let mut stack = item("axolotl_bucket", 1);
         stack.set(ComponentType::AXOLOTL_VARIANT, ComponentValue::Enum(3));
         let (result, give) = click(&mut world, &survival(), &mut stack);
@@ -1301,6 +1356,22 @@ mod tests {
         assert_eq!(
             axolotls,
             [(plank_items::components::scalar::AxolotlVariant::Cyan, true)]
+        );
+        // `MobBucketItem.checkExtraContent`: the release posts `entity_place` at the target,
+        // with the player as source (after the water's `fluid_place`).
+        assert_eq!(
+            world
+                .take_game_events()
+                .into_iter()
+                .filter(|post| post.event == crate::world::game_event::GameEvent::ENTITY_PLACE)
+                .collect::<Vec<_>>(),
+            [crate::world::memory::GameEventPost {
+                event: crate::world::game_event::GameEvent::ENTITY_PLACE,
+                origin: Vec3::new(0.5, 0.5, 0.5),
+                context: crate::world::game_event::GameEventContext::of(
+                    crate::entity::EntityRef::Player(ME)
+                ),
+            }]
         );
 
         // A tadpole bucket: the age comes back from the bucket data.
@@ -1330,6 +1401,27 @@ mod tests {
                     _ => None,
                 });
         assert_eq!(tadpole_age, Some(120));
+
+        // The sulfur cube bucket (no fluid) posts it too.
+        let mut world = floor();
+        world.listen(p(0, 0, 0), 16);
+        let mut sulfur = item("sulfur_cube_bucket", 1);
+        let (result, give) = click(&mut world, &survival(), &mut sulfur);
+        assert_eq!((result, give), (SUCCESS, None));
+        assert_eq!(
+            world
+                .take_game_events()
+                .into_iter()
+                .filter(|post| post.event == crate::world::game_event::GameEvent::ENTITY_PLACE)
+                .collect::<Vec<_>>(),
+            [crate::world::memory::GameEventPost {
+                event: crate::world::game_event::GameEvent::ENTITY_PLACE,
+                origin: Vec3::new(0.5, 0.5, 0.5),
+                context: crate::world::game_event::GameEventContext::of(
+                    crate::entity::EntityRef::Player(ME)
+                ),
+            }]
+        );
 
         // Milk is drunk, not poured.
         let mut world = floor();

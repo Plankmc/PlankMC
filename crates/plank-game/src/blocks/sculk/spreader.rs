@@ -532,9 +532,9 @@ impl ChargeCursor {
         }
         // Spreading happens before the charge is spent, and the refreshed state after a
         // spread is the one the charge step sees.
-        let (mut standing_state, standing_behaviour) =
+        let (mut cursor_block_state, cursor_block_behaviour) =
             self.spread_at_cursor_block(world, spreader.is_world_generation, spread_veins);
-        self.charge = standing_behaviour.attempt_use_charge(
+        self.charge = cursor_block_behaviour.attempt_use_charge(
             self,
             world,
             catalyst_pos,
@@ -543,29 +543,28 @@ impl ChargeCursor {
             spread_veins,
         );
         if self.charge <= 0 {
-            standing_behaviour.on_discharged(world, standing_state, self.pos, random);
+            cursor_block_behaviour.on_discharged(world, cursor_block_state, self.pos, random);
             return;
         }
-        // Discharge at the old block comes before the move; a world-generation cursor
-        // that cannot move is spent here, before the delay updates below.
-        match valid_movement_pos(world, self.pos, random, catalyst_pos, spreader) {
-            Some(destination) => {
-                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
-                self.pos = destination;
-                standing_state = world.state(destination);
-            }
-            None if spreader.is_world_generation => {
-                standing_behaviour.on_discharged(world, standing_state, self.pos, random);
-                self.charge = 0;
-                return;
-            }
-            None => {}
+        // The move is chosen before anything discharges: discharge at the old
+        // block still comes first when it happens. A world-generation cursor
+        // with nowhere to move is spent here, before the delay updates below.
+        let moved_to = valid_movement_pos(world, self.pos, random, catalyst_pos, spreader);
+        if moved_to.is_none() && spreader.is_world_generation {
+            cursor_block_behaviour.on_discharged(world, cursor_block_state, self.pos, random);
+            self.charge = 0;
+            return;
         }
-        if is_sculk_behaviour_block(standing_state) {
-            self.facings = Some(available_faces(standing_state));
+        if let Some(destination) = moved_to {
+            cursor_block_behaviour.on_discharged(world, cursor_block_state, self.pos, random);
+            self.pos = destination;
+            cursor_block_state = world.state(destination);
         }
-        self.decay_delay = standing_behaviour.update_decay_delay(self.decay_delay);
-        self.update_delay = standing_behaviour.sculk_spread_delay();
+        if is_sculk_behaviour_block(cursor_block_state) {
+            self.facings = Some(available_faces(cursor_block_state));
+        }
+        self.decay_delay = cursor_block_behaviour.update_decay_delay(self.decay_delay);
+        self.update_delay = cursor_block_behaviour.sculk_spread_delay();
     }
 }
 
@@ -574,34 +573,38 @@ impl ChargeCursor {
 /// substrate access; `None` when nothing moved.
 fn valid_movement_pos(
     world: &mut dyn BlockWorld,
-    here: BlockPos,
+    cursor_home: BlockPos,
     random: &mut LegacyRandom,
     catalyst_pos: BlockPos,
-    spreader: &SculkSpreader,
+    growth_rules: &SculkSpreader,
 ) -> Option<BlockPos> {
     // The shuffle draws are spent before any neighbour is looked at; the scan then runs
-    // in that order, and the candidate is remembered before the substrate test decides
-    // whether to stop (the reach test precedes the state read, and the obstruction test
-    // only runs for behaviour blocks).
-    let mut chosen = here;
-    for step in shuffled(&NON_CORNER_NEIGHBOURS, random) {
-        let candidate = offset_pos(here, step);
-        if !can_move_to_pos(catalyst_pos, candidate, spreader) {
+    // in that order, and a qualifying neighbour is remembered before the substrate
+    // test decides whether to stop (the reach test precedes the state read, and the
+    // obstruction test only runs for behaviour blocks).
+    let mut remembered: Option<BlockPos> = None;
+    for neighbour_step in shuffled(&NON_CORNER_NEIGHBOURS, random) {
+        let neighbour_cell = offset_pos(cursor_home, neighbour_step);
+        if !can_move_to_pos(catalyst_pos, neighbour_cell, growth_rules) {
             continue;
         }
-        let there = world.state(candidate);
-        if !is_sculk_behaviour_block(there) {
+        let neighbour_state = world.state(neighbour_cell);
+        if !is_sculk_behaviour_block(neighbour_state) {
             continue;
         }
-        if !is_movement_unobstructed(world.as_dyn(), here, candidate) {
+        if !is_movement_unobstructed(world.as_dyn(), cursor_home, neighbour_cell) {
             continue;
         }
-        chosen = candidate;
-        if crate::blocks::sculk::vein::has_substrate_access(world.as_dyn(), there, candidate) {
+        remembered = Some(neighbour_cell);
+        if crate::blocks::sculk::vein::has_substrate_access(
+            world.as_dyn(),
+            neighbour_state,
+            neighbour_cell,
+        ) {
             break;
         }
     }
-    if chosen == here { None } else { Some(chosen) }
+    remembered
 }
 
 /// Whether the block of `state` implements `SculkBehaviour` (it always does in Plank, but
@@ -635,41 +638,43 @@ fn can_move_to_pos(origin: BlockPos, target: BlockPos, spreader: &SculkSpreader)
     dx * dx + dz * dz <= MAX_WORLDGEN_SPREAD * MAX_WORLDGEN_SPREAD
 }
 
-/// The straight step along `axis` a delta component asks for: the positive way when the
-/// component is zero or positive, the negative way otherwise.
-fn axis_step(axis: usize, step: i32) -> Direction {
-    match (axis, step >= 0) {
+/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
+/// the two straight ways free.
+fn is_movement_unobstructed(
+    world: &dyn BlockWorld,
+    origin_cell: BlockPos,
+    destination_cell: BlockPos,
+) -> bool {
+    if dist_manhattan(origin_cell, destination_cell) == 1 {
+        return true;
+    }
+    let sideways = destination_cell.x - origin_cell.x;
+    let up_down = destination_cell.y - origin_cell.y;
+    let north_south = destination_cell.z - origin_cell.z;
+    // The straight way along an axis follows the sign of its component: a tested
+    // axis with a zero component steps in its positive direction.
+    let straight_way = |axis: usize, amount: i32| match (axis, amount >= 0) {
         (0, true) => Direction::East,
         (0, false) => Direction::West,
         (1, true) => Direction::Up,
         (1, false) => Direction::Down,
         (2, true) => Direction::South,
         _ => Direction::North,
-    }
-}
-
-/// `isMovementUnobstructed`: a step to an adjacent block is free; a diagonal one needs one of
-/// the two straight ways free.
-fn is_movement_unobstructed(world: &dyn BlockWorld, start: BlockPos, target: BlockPos) -> bool {
-    if dist_manhattan(start, target) == 1 {
-        return true;
-    }
-    let (along_x, along_y, along_z) = (target.x - start.x, target.y - start.y, target.z - start.z);
+    };
     // The first idle axis (x before y, otherwise z) is skipped; the other two straight
-    // ways are tried in axis order, and the first clear one frees the step. A tested
-    // axis with a zero component steps in its positive direction.
-    let idle_axis = if along_x == 0 {
+    // ways are tried in axis order, and the first clear one frees the step.
+    let skipped_axis = if sideways == 0 {
         0
-    } else if along_y == 0 {
+    } else if up_down == 0 {
         1
     } else {
         2
     };
-    for (axis, step) in [along_x, along_y, along_z].into_iter().enumerate() {
-        if axis == idle_axis {
+    for (axis, amount) in [(0, sideways), (1, up_down), (2, north_south)] {
+        if axis == skipped_axis {
             continue;
         }
-        if is_unobstructed(world, start, axis_step(axis, step)) {
+        if is_unobstructed(world, origin_cell, straight_way(axis, amount)) {
             return true;
         }
     }

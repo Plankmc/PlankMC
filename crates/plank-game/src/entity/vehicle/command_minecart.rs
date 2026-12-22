@@ -163,8 +163,12 @@ pub fn set_last_output(world: &mut dyn BlockWorld, id: i32, output: Option<Tag>)
     }
 }
 
-/// `BaseCommandBlock`'s saved `LastExecution` (`-1` when never run).
+/// `BaseCommandBlock`'s saved `LastExecution` (`-1` when never run, and when updates are
+/// off: the load discards the saved time then).
 pub fn last_execution(world: &dyn BlockWorld, id: i32) -> i64 {
+    if !update_last_execution(world, id) {
+        return NO_LAST_EXECUTION;
+    }
     raw(world, id)
         .and_then(|raw| raw.long("LastExecution"))
         .unwrap_or(NO_LAST_EXECUTION)
@@ -262,11 +266,25 @@ fn perform_command(world: &mut dyn BlockWorld, id: i32) {
     }
     set_success_count(world, id, 0);
     if !command.is_empty() {
+        // The source snapshot at activation: the rest of the cart's tick (its yaw update)
+        // runs before the application drains this, and vanilla reads the rotation here.
+        let (pos, rot) = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or((plank_types::Vec3::ZERO, (0.0, 0.0)), |entity| {
+                (entity.base.pos, (entity.base.pitch, entity.base.yaw))
+            });
         world
             .context()
             .events
             .entities
-            .push(EntityEvent::CommandBlock { id, command });
+            .push(EntityEvent::CommandBlock {
+                id,
+                command,
+                pos,
+                rot,
+            });
     }
     update_execution(world, id, time);
 }

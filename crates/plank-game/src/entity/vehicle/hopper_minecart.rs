@@ -1,12 +1,14 @@
 //! Hopper minecart (M11d MH): it pulls items from the container above (or from item entities
-//! in its suction box) into its own five slots every tick while enabled, and it scatters its
-//! contents when destroyed.
+//! in its suction box) and from loose item entities beside its body into its own five slots
+//! every tick while enabled, and it scatters its contents when destroyed.
 //!
 //! The suction box is vanilla's `Hopper.SUCK_AABB` (`Block.column(16, 11, 32)`) moved to the
 //! cart: x/z half a block around it, y from 0.6875 above its feet to two blocks up. A block
 //! container directly above it is drained one item per pull; otherwise item entities in the
-//! box are absorbed. A powered activator rail disables it (`activateMinecart` inverts the
-//! state), saved as `Enabled`.
+//! box are absorbed. After that (an empty container above included) item entities in the
+//! cart's own box widened by 0.25 sideways are taken too (`MinecartHopper.suckInItems`).
+//! A powered activator rail disables it (`activateMinecart` inverts the state), saved as
+//! `Enabled`.
 
 use plank_items::{ItemSlot, ItemStack};
 use plank_types::{BlockPos, Vec3};
@@ -80,8 +82,29 @@ pub fn suck_box(world: &dyn BlockWorld, id: i32) -> Option<[f64; 6]> {
     ])
 }
 
-/// `MinecartHopper.suckInItems`: the container above (one item from it) or an item entity.
-pub fn suck_in_items(world: &mut dyn BlockWorld, id: i32) -> bool {
+/// The cart's own box widened sideways: `getBoundingBox().inflate(0.25, 0.0, 0.25)`.
+pub fn body_box(world: &dyn BlockWorld, id: i32) -> Option<[f64; 6]> {
+    let b = world.context_ref().entities.get(id)?.base.bounding_box();
+    Some([
+        b[0] - 0.25,
+        b[1],
+        b[2] - 0.25,
+        b[3] + 0.25,
+        b[4],
+        b[5] + 0.25,
+    ])
+}
+
+/// The living item entities whose box meets `area`.
+fn item_entities(world: &dyn BlockWorld, area: &[f64; 6]) -> Vec<i32> {
+    world.context_ref().entities.entities_in(area, |e| {
+        matches!(e.kind, EntityKind::Item(_)) && e.base.is_alive()
+    })
+}
+
+/// `HopperBlockEntity.suckInItems(level, hopper)`: one item from the container above, or,
+/// without one, from the item entities in the suction box.
+fn suck_from_above_or_box(world: &mut dyn BlockWorld, id: i32) -> bool {
     let pos = world
         .context_ref()
         .entities
@@ -119,15 +142,30 @@ pub fn suck_in_items(world: &mut dyn BlockWorld, id: i32) -> bool {
                 return true;
             }
         }
+        // An empty (or full) container above does not stop the cart's own search below.
         return false;
     }
     let Some(box_) = suck_box(world, id) else {
         return false;
     };
-    let items = world.context_ref().entities.entities_in(&box_, |e| {
-        matches!(e.kind, EntityKind::Item(_)) && e.base.is_alive()
-    });
-    for item in items {
+    for item in item_entities(world.as_dyn(), &box_) {
+        if add_item_entity(world, id, item) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `MinecartHopper.suckInItems`: the hopper pull, then item entities in the cart's widened box
+/// (beside its wheels, below the suction box too).
+pub fn suck_in_items(world: &mut dyn BlockWorld, id: i32) -> bool {
+    if suck_from_above_or_box(world, id) {
+        return true;
+    }
+    let Some(body) = body_box(world.as_dyn(), id) else {
+        return false;
+    };
+    for item in item_entities(world.as_dyn(), &body) {
         if add_item_entity(world, id, item) {
             return true;
         }
@@ -136,7 +174,8 @@ pub fn suck_in_items(world: &mut dyn BlockWorld, id: i32) -> bool {
 }
 
 /// `HopperBlockEntity.addItem(hopper, itemEntity)`: insert the entity's stack; a fully
-/// inserted one is emptied and discarded.
+/// inserted one is emptied and discarded, and only that counts as taken (`true`): a partly
+/// inserted stack keeps its rest and the caller goes on scanning.
 fn add_item_entity(world: &mut dyn BlockWorld, cart: i32, item: i32) -> bool {
     let Some(stack) = world
         .context_ref()
@@ -153,17 +192,15 @@ fn add_item_entity(world: &mut dyn BlockWorld, cart: i32, item: i32) -> bool {
         return false;
     }
     let left = add_to_cart(world, cart, stack);
-    if left.is_empty() {
+    let taken = left.is_empty();
+    if taken {
         remove_entity(world, item, RemovalReason::Discarded);
-        true
     } else if let Some(entity) = world.context().entities.get_mut(item)
         && let EntityKind::Item(item) = &mut entity.kind
     {
         item.set_stack(left);
-        true
-    } else {
-        false
     }
+    taken
 }
 
 /// `addItem(container, stack)` into the cart's container: merge into matching slots, then

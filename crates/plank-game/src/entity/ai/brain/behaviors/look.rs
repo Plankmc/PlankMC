@@ -3,7 +3,7 @@
 
 use plank_types::Vec3;
 
-use super::{distance_sqr, look_target, sample_uniform, tracker_position, tracker_visible};
+use super::{distance_sqr, look_target, tracker_position, tracker_visible};
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::behavior::{
@@ -142,7 +142,10 @@ impl RandomLookAround {
             MemoryId::LookTarget,
             MemoryValue::Look(PositionTracker::Point(point)),
         );
-        let cooldown = sample_uniform(cx.mob.e(), self.interval.0, self.interval.1);
+        let cooldown = cx
+            .mob
+            .e()
+            .next_int_between_inclusive(self.interval.0, self.interval.1);
         memories.set(MemoryId::GazeCooldownTicks, MemoryValue::Int(cooldown));
     }
 
@@ -245,7 +248,7 @@ impl SetEntityLookTargetSometimes {
     fn tick_down_and_check(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         if self.ticks_until_next_start == 0 {
             let (min, max) = self.interval;
-            self.ticks_until_next_start = cx.mob.l().next_int_bounded(max - min + 1) + min - 1;
+            self.ticks_until_next_start = cx.mob.l().next_int_between_inclusive(min, max) - 1;
             false
         } else {
             self.ticks_until_next_start -= 1;

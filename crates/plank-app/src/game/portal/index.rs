@@ -346,6 +346,7 @@ mod tests {
             index.in_square(center, 16),
             center,
             16,
+            None,
         );
         assert_eq!(found, Some(BlockPos::new(3, 64, -4)));
 
@@ -366,6 +367,7 @@ mod tests {
             index.in_square(center, 16),
             center,
             16,
+            None,
         );
         assert_eq!(found, Some(BlockPos::new(11, 64, 8)));
     }

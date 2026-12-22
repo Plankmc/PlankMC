@@ -525,6 +525,15 @@ impl WorldBorder {
             )
     }
 
+    /// Paper's `WorldBorder.isChunkInBounds`: only the chunk's maximum corner is checked
+    /// (a chunk partly outside the border still counts while that corner is inside).
+    pub fn is_chunk_in_bounds(&self, pos: ChunkPos) -> bool {
+        self.is_within_bounds(
+            f64::from(pos.min_block_x() + 15),
+            f64::from(pos.min_block_z() + 15),
+        )
+    }
+
     /// `WorldBorder.isWithinBounds(AABB)`: its min corner and its max corner less 1e-5.
     pub fn is_within_bounds_box(&self, aabb: &Aabb) -> bool {
         let epsilon = f64::from(1.0e-5_f32);
@@ -638,6 +647,12 @@ mod tests {
         border.set_size(32.0);
         assert!(border.is_within_bounds_chunk(ChunkPos::new(6, -4)));
         assert!(!border.is_within_bounds_chunk(ChunkPos::new(7, -4)));
+        // Paper's isChunkInBounds checks only the chunk's maximum corner: a chunk that
+        // starts outside the border still counts while that corner is inside.
+        border.set_size(20.0);
+        assert!(!border.is_within_bounds_chunk(ChunkPos::new(5, -4)));
+        assert!(border.is_chunk_in_bounds(ChunkPos::new(5, -4)));
+        assert!(!border.is_chunk_in_bounds(ChunkPos::new(6, -4)));
     }
 
     #[test]

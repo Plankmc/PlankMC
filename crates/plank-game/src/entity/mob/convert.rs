@@ -520,7 +520,9 @@ fn set_baby_true(converted: &mut Entity) {
             };
             super::kinds::zoglin::set_baby(mob, true);
         }
-        Target::Ageable(start) => super::breeding::set_age_of(converted, start),
+        Target::Ageable(start) => {
+            super::breeding::set_age_of(converted, start);
+        }
         Target::None => {}
     }
 }

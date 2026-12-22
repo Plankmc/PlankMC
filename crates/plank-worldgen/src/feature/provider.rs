@@ -417,7 +417,7 @@ impl IntProvider {
     pub fn sample(&self, random: &mut Random) -> i32 {
         match self {
             Self::Constant(value) => *value,
-            Self::Uniform { min, max } => between(random, *min, *max),
+            Self::Uniform { min, max } => random.next_int_between_inclusive(*min, *max),
             Self::BiasedToBottom { min, max } => {
                 let upper = random.next_int_bounded(max - min + 1);
                 min + random.next_int_bounded(upper + 1)
@@ -433,11 +433,12 @@ impl IntProvider {
                 }
                 let span = max - min;
                 if *plateau == span {
-                    return between(random, *min, *max);
+                    return random.next_int_between_inclusive(*min, *max);
                 }
                 let lower = (span - plateau) / 2;
                 let upper = span - lower;
-                min + between(random, 0, upper) + between(random, 0, lower)
+                min + random.next_int_between_inclusive(0, upper)
+                    + random.next_int_between_inclusive(0, lower)
             }
             Self::Weighted(entries) => select(entries, random).sample(random),
             Self::Clamped { source, min, max } => source.sample(random).clamp(*min, *max),
@@ -650,7 +651,7 @@ impl HeightProvider {
         match self {
             Self::Constant(value) => value.resolve(context),
             Self::Uniform { min, max } => {
-                between(random, min.resolve(context), max.resolve(context))
+                random.next_int_between_inclusive(min.resolve(context), max.resolve(context))
             }
             Self::BiasedToBottom { min, max, inner } => {
                 let min = min.resolve(context);
@@ -669,9 +670,9 @@ impl HeightProvider {
                 if max - min - inner < 0 {
                     min
                 } else {
-                    let upper = between(random, min + inner, max);
-                    let biased_upper = between(random, min, upper - 1);
-                    between(random, min, biased_upper - 1 + inner)
+                    let upper = random.next_int_in_range(min + inner, max);
+                    let biased_upper = random.next_int_in_range(min, upper - 1);
+                    random.next_int_in_range(min, biased_upper - 1 + inner)
                 }
             }
             Self::Trapezoid { min, max, plateau } => {
@@ -682,11 +683,12 @@ impl HeightProvider {
                 }
                 let span = max - min;
                 if *plateau >= span {
-                    return between(random, min, max);
+                    return random.next_int_between_inclusive(min, max);
                 }
                 let lower = (span - plateau) / 2;
                 let upper = span - lower;
-                min + between(random, 0, upper) + between(random, 0, lower)
+                min + random.next_int_between_inclusive(0, upper)
+                    + random.next_int_between_inclusive(0, lower)
             }
             Self::Weighted(entries) => select(entries, random).sample(random, context),
         }
@@ -839,10 +841,6 @@ fn select<'a, T>(entries: &'a [Weighted<T>], random: &mut Random) -> &'a T {
         }
     }
     &entries[0].value
-}
-
-fn between(random: &mut Random, min: i32, max: i32) -> i32 {
-    min + random.next_int_bounded(max - min + 1)
 }
 
 fn range(min: i32, max: i32) -> Result<(), ProviderError> {
@@ -1116,7 +1114,32 @@ impl BlockStateProvider {
 mod tests {
     use serde_json::json;
 
-    use super::{BlockStateProvider, block_state};
+    use super::{BlockStateProvider, HeightContext, HeightProvider, VerticalAnchor, block_state};
+    use crate::random::{Random, RandomSource as _};
+
+    /// The very-biased height sample draws its upper bound through the form
+    /// that returns the bound without a draw when both ends coincide
+    /// (`min + inner == max` here), so the whole sample takes two draws, not
+    /// three, and lands where a fresh generator taking those two draws lands.
+    #[test]
+    fn very_biased_height_skips_the_draw_when_inner_spans_the_range() {
+        let provider = HeightProvider::VeryBiasedToBottom {
+            min: VerticalAnchor::Absolute(10),
+            max: VerticalAnchor::Absolute(12),
+            inner: 2,
+        };
+        let context = HeightContext {
+            min_y: 0,
+            height: 64,
+            sea_level: 32,
+        };
+        let mut reference = Random::legacy(0);
+        let biased_upper = 10 + reference.next_int_bounded(2);
+        let expected = 10 + reference.next_int_bounded(biased_upper - 10 + 2);
+        let mut random = Random::legacy(0);
+        assert_eq!(provider.sample(&mut random, context), expected);
+        assert_eq!(random, reference);
+    }
 
     #[test]
     fn named_block_state_providers_follow_both_version_data_sets() {

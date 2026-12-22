@@ -457,20 +457,25 @@ pub struct CustomBossBar {
     pub max: i32,
     /// The current value.
     pub value: i32,
-    /// The names of the players the bar belongs to (the saved form of its viewers).
-    pub players: BTreeSet<String>,
+    /// The UUIDs (as `u128`) of the players the bar belongs to: the saved audience, kept
+    /// apart from the event's online viewers like the official `CustomBossEvent.players`.
+    pub players: BTreeSet<u128>,
 }
 
 impl CustomBossBar {
-    /// A bar with a name, a color and an overlay, at maximum value 100, value 0.
+    /// A bar with a name, a color and an overlay, at maximum value 100, value 0 and empty
+    /// progress (`CustomBossEvent`'s constructor sets progress 0 after the base event's full
+    /// one).
     pub fn new(
         id: u128,
         name: TextComponent,
         color: BossBarColor,
         overlay: BossBarOverlay,
     ) -> Self {
+        let mut event = ServerBossEvent::new(id, name, color, overlay);
+        event.set_progress(0.0);
         Self {
-            event: ServerBossEvent::new(id, name, color, overlay),
+            event,
             max: 100,
             value: 0,
             players: BTreeSet::new(),
@@ -549,6 +554,28 @@ mod tests {
         assert_eq!(event.id(), BAR);
         assert_eq!(event.color(), BossBarColor::Purple);
         assert_eq!(event.overlay(), BossBarOverlay::Progress);
+    }
+
+    #[test]
+    fn a_new_custom_bar_starts_empty() {
+        let mut bar = CustomBossBar::new(
+            BAR,
+            TextComponent::text("Boss"),
+            BossBarColor::White,
+            BossBarOverlay::Progress,
+        );
+        // The official constructor sets progress 0 on the fresh event: a viewer assigned
+        // before the first value change gets an empty bar, not a full one.
+        assert_eq!(bar.event.progress(), 0.0);
+        bar.event.add_player(1);
+        let updates = bar.event.drain();
+        assert_eq!(updates.len(), 1);
+        assert!(matches!(
+            updates[0].operation,
+            BossBarOperation::Add { progress, .. } if progress == 0.0
+        ));
+        // The saved audience starts empty.
+        assert!(bar.players.is_empty());
     }
 
     #[test]

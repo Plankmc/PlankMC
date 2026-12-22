@@ -630,3 +630,33 @@ impl LivingCtx for NoCtx<'_> {
         true
     }
 }
+
+/// `ItemStack.onUseTick`: a consumable's active use also runs the kinetic weapon's per-tick
+/// hit; the two components are not exclusive.
+#[test]
+fn a_consumable_use_runs_the_kinetic_weapon() {
+    let kinetic = iron_spear()
+        .get(ComponentType::KINETIC_WEAPON)
+        .unwrap()
+        .clone();
+    let delay = match &kinetic {
+        ComponentValue::KineticWeapon(kinetic) => kinetic.delay_ticks,
+        other => panic!("{other:?}"),
+    };
+    let mut apple = tool("minecraft:apple", &[]);
+    apple.set(ComponentType::KINETIC_WEAPON, kinetic);
+    let duration = crate::interaction::item_use::use_duration(&apple).unwrap();
+    let mut world = arena(&[]);
+    let mut ctx = NoCtx {
+        world: &mut world,
+        events: crate::living::LivingEvents::new(),
+    };
+    let mut state = LivingState::new_player();
+    state.use_state.start(
+        crate::interaction::place_context::Hand::Main,
+        apple.clone(),
+        duration,
+    );
+    crate::interaction::item_use::on_use_tick(&mut state, &mut ctx, &apple, duration - delay);
+    assert_eq!(state.weapons.kinetic_due, Some(delay));
+}

@@ -137,6 +137,32 @@ fn must_reach_caches_a_path_test_with_one_draw() {
 }
 
 #[test]
+fn can_attack_rejects_on_conditions_before_touching_the_reach_cache() {
+    let mut h = harness("zombie", Vec3::new(0.5, 64.0, 0.5));
+    let villager = add_mob(&mut h, "villager", Vec3::new(5.5, 64.0, 0.5));
+    let facts = h
+        .mob(|mob| mob.living(EntityRef::Stored(villager)))
+        .expect("facts");
+    let mut base = TargetBase::new(false, true);
+    base.reach_cache = 1;
+    base.reach_cache_time = 7;
+    // A range the villager is outside: the condition test rejects first, so the reach
+    // cache (its countdown included) is untouched and no path search happens.
+    let conditions = TargetingConditions::combat().range(1.0);
+    let searches = h.nav.requests.len();
+    assert!(!h.run(|cx| base.can_attack(cx, &facts, &conditions)));
+    assert_eq!(base.reach_cache, 1);
+    assert_eq!(base.reach_cache_time, 7);
+    assert_eq!(h.nav.requests.len(), searches);
+    // With conditions the villager passes, the countdown ticks down by one and the
+    // cached success answers without a new search.
+    let conditions = TargetingConditions::combat().range(35.0);
+    assert!(h.run(|cx| base.can_attack(cx, &facts, &conditions)));
+    assert_eq!(base.reach_cache_time, 6);
+    assert_eq!(h.nav.requests.len(), searches);
+}
+
+#[test]
 fn hurt_by_targets_the_attacker_once_per_hit_and_alerts_the_same_class() {
     let mut h = harness("zombie", Vec3::new(0.5, 64.0, 0.5));
     let me = h.id;

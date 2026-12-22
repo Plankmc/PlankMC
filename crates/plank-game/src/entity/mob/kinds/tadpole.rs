@@ -186,30 +186,15 @@ pub fn grow(cx: &mut MobCtx<'_>) -> bool {
     set_age(cx, age + 1)
 }
 
-/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant; the callback
-/// fudges the frog clear of whatever the tadpole grew beside (its larger box).
+/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant, the frog made
+/// persistent and fudged clear of whatever the tadpole grew beside (its larger box), and
+/// the grow-up sound played by the tadpole.
 fn grow_up(cx: &mut MobCtx<'_>) -> bool {
     let Some(frog) = crate::entity::types::type_id("minecraft:frog") else {
         return false;
     };
     let pos = cx.base().pos;
     let (prev_width, prev_height) = (cx.base().width, cx.base().height);
-    let Some(id) = super::super::convert::convert_to_with(
-        cx,
-        frog,
-        crate::hooks::TransformReason::Unknown,
-        super::super::convert::ConversionParams::single(true, true),
-        |cx, converted| {
-            crate::entity::physics::collide::fudge_position_after_size_change(
-                cx.world,
-                converted,
-                prev_width,
-                prev_height,
-            );
-        },
-    ) else {
-        return false;
-    };
     // The frog takes the variant of the biome it grew up in (the design: "keeps the
     // variant by biome"), picked from the level random like a spawn.
     let block = crate::entity::ai::goal::target::block_of(pos);
@@ -219,16 +204,32 @@ fn grow_up(cx: &mut MobCtx<'_>) -> bool {
         .and_then(|registry| registry.entry(biome_id))
         .unwrap_or("minecraft:plains");
     let variant = super::frog::pick_variant(biome, moon_brightness, &mut cx.world.context().random);
-    if let Some(entity) = cx.world.context().entities.get_mut(id)
-        && let crate::entity::EntityKind::Mob(mob) = &mut entity.kind
-        && let super::super::species::Species::Frog(data) = &mut mob.species
-    {
-        data.variant = variant;
-    }
-    if let Some(entity) = cx.world.context().entities.get_mut(id) {
-        super::super::spawn::sync_data(entity);
-    }
-    true
+    // `ConversionParams.single(this, false, false)`.
+    super::super::convert::convert_to_with(
+        cx,
+        frog,
+        crate::hooks::TransformReason::Unknown,
+        super::super::convert::ConversionParams::single(false, false),
+        |cx, entity| {
+            if let crate::entity::EntityKind::Mob(mob) = &mut entity.kind {
+                if let super::super::species::Species::Frog(data) = &mut mob.species {
+                    data.variant = variant;
+                }
+                mob.mob.persistence_required = true;
+                super::super::spawn::sync_data(entity);
+            }
+            crate::entity::physics::collide::fudge_position_after_size_change(
+                cx.world,
+                entity,
+                prev_width,
+                prev_height,
+            );
+            if let Some(sound) = crate::blocks::sign::sound_id("minecraft:entity.tadpole.grow_up") {
+                cx.sound(sound, 0.15, 1.0);
+            }
+        },
+    )
+    .is_some()
 }
 
 /// `Tadpole.mobInteract`: frog food on a tadpole that is not age-locked speeds its growth by

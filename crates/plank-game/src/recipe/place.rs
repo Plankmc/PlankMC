@@ -377,55 +377,62 @@ fn move_item_to_grid(
     Some(count - n)
 }
 
-/// `PlaceRecipeHelper.placeRecipe`: walks the grid row by row, calling `output(entry, cell)`
-/// for each of `entries` recipe cells, centring a recipe narrower or shorter than half the
-/// grid.
+/// `PlaceRecipeHelper.placeRecipe`: walks the grid row by row, calling
+/// `emit_placement(entry, cell)` for each of `placement_count` recipe cells, centring a
+/// recipe narrower or shorter than half the grid.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )] // tiny grid sizes; the centring offsets are never negative
 pub fn place_cells(
-    grid_width: usize,
-    grid_height: usize,
-    recipe_width: usize,
-    recipe_height: usize,
-    entries: usize,
-    mut output: impl FnMut(usize, usize),
+    available_width: usize,
+    available_height: usize,
+    pattern_width: usize,
+    pattern_height: usize,
+    placement_count: usize,
+    mut emit_placement: impl FnMut(usize, usize),
 ) {
-    let mut entry = 0;
-    let mut cell = 0;
-    let mut y = 0;
-    while y < grid_height {
-        let center_y = (recipe_height as f32) < grid_height as f32 / 2.0;
-        let start_y = (grid_height as f32 / 2.0 - recipe_height as f32 / 2.0).floor() as usize;
-        if center_y && start_y > y {
-            cell += grid_width;
-            y += 1;
+    // The centring of a smaller recipe does not depend on the walk position, so the
+    // first centred row and column are worked out once. The float arithmetic and its
+    // truncation stay as they were: grid and recipe sizes are tiny.
+    let centred_rows = (pattern_height as f32) < available_height as f32 / 2.0;
+    let first_centred_row =
+        (available_height as f32 / 2.0 - pattern_height as f32 / 2.0).floor() as usize;
+    let centred_columns = (pattern_width as f32) < available_width as f32 / 2.0;
+    let first_centred_column =
+        (available_width as f32 / 2.0 - pattern_width as f32 / 2.0).floor() as usize;
+    let past_pattern_column = if centred_columns {
+        first_centred_column + pattern_width
+    } else {
+        pattern_width
+    };
+    let pattern_columns = if centred_columns {
+        first_centred_column..past_pattern_column
+    } else {
+        0..pattern_width
+    };
+    let mut next_entry = 0;
+    let mut grid_index = 0;
+    let mut row = 0;
+    while row < available_height {
+        if centred_rows && first_centred_row > row {
+            grid_index += available_width;
+            row += 1;
         }
-        for x in 0..grid_width {
-            if entry >= entries {
+        for column in 0..available_width {
+            if next_entry >= placement_count {
                 return;
             }
-            let center_x = (recipe_width as f32) < grid_width as f32 / 2.0;
-            let start_x = (grid_width as f32 / 2.0 - recipe_width as f32 / 2.0).floor() as usize;
-            let (total, add) = if center_x {
-                (
-                    start_x + recipe_width,
-                    start_x <= x && x < start_x + recipe_width,
-                )
-            } else {
-                (recipe_width, x < recipe_width)
-            };
-            if add {
-                output(entry, cell);
-                entry += 1;
-            } else if total == x {
-                cell += grid_width - x;
+            if pattern_columns.contains(&column) {
+                emit_placement(next_entry, grid_index);
+                next_entry += 1;
+            } else if past_pattern_column == column {
+                grid_index += available_width - column;
                 break;
             }
-            cell += 1;
+            grid_index += 1;
         }
-        y += 1;
+        row += 1;
     }
 }

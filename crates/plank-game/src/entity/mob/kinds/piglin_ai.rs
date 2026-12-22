@@ -247,7 +247,7 @@ pub fn angry_at(cx: &MobCtx<'_>, mem: &Mem<'_>) -> Option<EntityRef> {
 /// `dontKillAnyMoreHoglinsForAWhile`.
 pub fn dont_kill_any_more_hoglins(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>) {
     let (min, max) = TIME_BETWEEN_HUNTS;
-    let ttl = cx.l().next_int_bounded(max - min + 1) + min;
+    let ttl = cx.l().next_int_between_inclusive(min, max);
     mem.set(
         cx,
         MemoryId::HuntedRecently,
@@ -736,7 +736,7 @@ impl RememberIfHoglinWasKilled {
         });
         if dead_hoglin {
             let (min, max) = TIME_BETWEEN_HUNTS;
-            let ttl = cx.mob.l().next_int_bounded(max - min + 1) + min;
+            let ttl = cx.mob.l().next_int_between_inclusive(min, max);
             memories.set_with_expiry(
                 MemoryId::HuntedRecently,
                 MemoryValue::Bool(true),

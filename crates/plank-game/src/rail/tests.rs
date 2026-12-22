@@ -613,6 +613,51 @@ fn powered_line_8() {
     );
 }
 
+/// The search reads a powered rail one below a flat step, but a climbing step does not:
+/// the cell below the climb is never tested, the climbed cell itself is.
+#[test]
+fn powered_search_flat_step_reads_below_a_climb_does_not() {
+    // Flat east-west, low-end step west: the powered (and fed) rail below the step counts.
+    let mut world = MemoryWorld::new();
+    let flat = st("powered_rail[shape=east_west]");
+    let fed = st("powered_rail[shape=east_west,powered=true]");
+    world.put(p(0, 64, 0), flat);
+    world.put(p(-1, 63, 0), fed);
+    world.put(p(-1, 63, 1), st("redstone_block"));
+    assert!(super::powered::find_powered_rail_signal(
+        &world,
+        p(0, 64, 0),
+        flat,
+        true,
+        0
+    ));
+
+    // Ascending east, stepping back climbs to (1, 65, 0): the fed rail below that
+    // cell is not read, whatever it carries.
+    let mut world = MemoryWorld::new();
+    let slope = st("powered_rail[shape=ascending_east]");
+    world.put(p(0, 64, 0), slope);
+    world.put(p(1, 63, 0), fed);
+    world.put(p(1, 63, 1), st("redstone_block"));
+    assert!(!super::powered::find_powered_rail_signal(
+        &world,
+        p(0, 64, 0),
+        slope,
+        false,
+        0
+    ));
+    // The climbed cell itself, fed, is found.
+    world.put(p(1, 65, 0), fed);
+    world.put(p(1, 65, 1), st("redstone_block"));
+    assert!(super::powered::find_powered_rail_signal(
+        &world,
+        p(0, 64, 0),
+        slope,
+        false,
+        0
+    ));
+}
+
 /// S8 D: powered and activator rails on one line never power each other; the activator rail
 /// beside the first powered rail turned north-south toward it when built and stays off.
 #[test]

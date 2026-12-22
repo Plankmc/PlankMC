@@ -261,7 +261,9 @@ impl MineshaftGenerator {
             let target = if surface <= sea_level {
                 sea_level
             } else {
-                context.random.next_int_bounded(surface - sea_level + 1) + sea_level
+                context
+                    .random
+                    .next_int_between_inclusive(sea_level, surface)
             };
             let dy = target - center.y;
             builder.offset_vertically(dy);

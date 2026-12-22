@@ -198,6 +198,8 @@ registries! {
     PaintingVariants = "minecraft:painting_variant";
     /// `minecraft:block_transformer`.
     BlockTransformers = "minecraft:block_transformer";
+    /// `minecraft:dispense_behavior`.
+    DispenseBehaviors = "minecraft:dispense_behavior";
     /// `minecraft:wolf_variant`.
     WolfVariants = "minecraft:wolf_variant";
     /// `minecraft:wolf_sound_variant`.
@@ -298,6 +300,10 @@ impl<R: RegistryKind> Ref<R> {
     /// unknown, and a name only the other version has that a canonical entry stands for
     /// resolves to that entry.
     pub fn from_name_in_version(name: &str) -> Option<Self> {
+        // Like `synced_index`: in this crate's tests the synchronized tables (which
+        // `id_in_version` may consult) are read from the official jar on first use.
+        #[cfg(test)]
+        plank_mojang::testing::install_registries().expect("official server jar");
         let id = Identifier::parse(name).ok()?;
         let id = plank_data::registry::id_in_version(R::NAME, id.as_str())?;
         Self::from_id(id)

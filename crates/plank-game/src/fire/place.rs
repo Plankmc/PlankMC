@@ -154,18 +154,25 @@ pub fn on_place(
 
 /// `BaseFireBlock.onPlace`: a new block (not a state change of the same block) lights an empty
 /// portal frame, or is removed when it cannot survive.
-fn base_on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, old_state: u16) {
-    if state::same_block(old_state, state) {
+fn base_on_place(world: &mut dyn BlockWorld, placed: u16, at: BlockPos, previous: u16) {
+    // A state change of the same block is not a placement: it neither lights a portal nor
+    // faces removal here.
+    if state::same_block(previous, placed) {
         return;
     }
-    if in_portal_dimension(world.as_dyn())
-        && let Some(shape) = portal::find_empty_portal_shape(world.as_dyn(), pos, Axis::X)
-    {
-        portal::create_portal_blocks(world, &shape);
+    // Only a dimension with portals searches for an empty frame, starting along x; lighting
+    // that frame takes precedence over the survival removal below.
+    let empty_frame = if in_portal_dimension(world.as_dyn()) {
+        portal::find_empty_portal_shape(world.as_dyn(), at, Axis::X)
+    } else {
+        None
+    };
+    if let Some(frame) = empty_frame {
+        portal::create_portal_blocks(world, &frame);
         return;
     }
-    if !can_survive(world.as_dyn(), state, pos) {
-        remove_block(world, pos, false);
+    if !can_survive(world.as_dyn(), placed, at) {
+        remove_block(world, at, false);
     }
 }
 

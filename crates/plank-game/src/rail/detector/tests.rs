@@ -9,7 +9,7 @@
 
 use plank_types::{BlockPos, Vec3};
 
-use super::{check_pressed, direct_signal, has_minecart_over, search_box, signal};
+use super::{check_pressed, direct_signal, has_minecart_over, on_place, search_box, signal};
 use crate::blocks::families::state::get_bool;
 use crate::entity::EntityKind;
 use crate::entity::vehicle::minecart;
@@ -132,6 +132,26 @@ fn powered(world: &mut MemoryWorld) -> u16 {
         crate::blocks::families::state::with_bool(state, "powered", true),
     );
     world.state(POS)
+}
+
+/// A placement over the same detector block (another shape) is not a new rail: it neither
+/// solves the shape nor checks the carts, even with a cart standing over it.
+#[test]
+fn same_block_placement_neither_solves_nor_checks_the_carts() {
+    let mut world = MemoryWorld::new();
+    stone(&mut world, BlockPos::new(0, 63, 0));
+    let placed = detector("east_west");
+    world.put(POS, placed);
+    cart(&mut world, Vec3::new(0.5, 64.0, 0.5), Vec3::ZERO);
+    on_place(&mut world, placed, POS, detector("north_south"), false);
+    assert_eq!(world.state(POS), placed);
+    assert!(!get_bool(world.state(POS), "powered"));
+    assert!(!has_scheduled_tick(
+        &world,
+        TickKind::Block,
+        POS,
+        block_id(placed)
+    ));
 }
 
 #[test]

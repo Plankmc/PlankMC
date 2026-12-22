@@ -223,7 +223,7 @@ impl LaunchConfig {
         // interfaces, as in the official listener. An unresolvable RCON address only disables
         // RCON (vanilla warns and continues), handled where the listener is built below.
         let settings = ServerSettings {
-            motd: TextComponent::text(props.motd.clone()),
+            motd: TextComponent::from_legacy_section(&props.motd),
             max_players: props.max_players,
             online_mode: props.online_mode,
             proxy_online_mode: plank.proxy_online_mode(props.online_mode),
@@ -250,12 +250,17 @@ impl LaunchConfig {
             function_permission_level: props.function_permission_level,
             broadcast_console_to_ops: props.broadcast_console_to_ops,
             broadcast_rcon_to_ops: props.broadcast_rcon_to_ops,
+            command_spam_threshold_seconds: props.command_spam_threshold_seconds,
+            chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
             spawn_protection: props.spawn_protection,
             player_idle_timeout: props.player_idle_timeout,
             max_chained_neighbor_updates: props.max_chained_neighbor_updates,
             light: light_settings(&plank),
             max_block_ticks: tick_cap(plank.ticks.max_block_ticks),
             max_fluid_ticks: tick_cap(plank.ticks.max_fluid_ticks),
+            command_block_permissions_level: command_block_level(
+                plank.command_blocks.permissions_level,
+            ),
             game_version: plank.world.game_version,
             status_contact_details: Some(props.status_contact_details.clone())
                 .filter(|text| !text.is_empty()),
@@ -268,10 +273,17 @@ impl LaunchConfig {
                 props.entity_broadcast_range_percentage,
             )
             .unwrap_or(100),
-            command_spam_threshold_seconds: props.command_spam_threshold_seconds,
-            chat_spam_threshold_seconds: props.chat_spam_threshold_seconds,
             bug_report_link: validated_bug_link(&props.bug_report_link),
             resource_pack: server_resource_pack(props),
+            portal_search_radius: radius(plank.portals.portal_search_radius),
+            portal_create_radius: radius(plank.portals.portal_create_radius),
+            portal_search_vanilla_dimension_scaling: plank
+                .portals
+                .portal_search_vanilla_dimension_scaling,
+            nether_ceiling_void_damage_height: ceiling_height(&plank),
+            enable_zombie_pigmen_portal_spawns: plank.portals.enable_zombie_pigmen_portal_spawns,
+            nerf_pigmen_from_nether_portals: plank.portals.nerf_pigmen_from_nether_portals,
+            disable_end_credits: plank.portals.disable_end_credits,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -316,53 +328,6 @@ impl LaunchConfig {
         let plank = PlankConfig::load_with_env(dir, env)?;
         Self::from_parts(&props, icon.as_deref(), dir, plank)
     }
-}
-
-/// Loads the status icon, as vanilla's `loadStatusIcon`: `server-icon.png` when present,
-/// else the world's `icon.png`. Only a 64×64 PNG is used; anything else logs an error and
-/// leaves the status without an icon (a bad `server-icon.png` does not fall back).
-fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
-    let server_icon = dir.join("server-icon.png");
-    let world_icon = dir.join(level_name).join("icon.png");
-    let path = if server_icon.is_file() {
-        server_icon
-    } else if world_icon.is_file() {
-        world_icon
-    } else {
-        return None;
-    };
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            error!("Couldn't load server icon: {error}");
-            return None;
-        }
-    };
-    match png_dimensions(&bytes) {
-        Some((64, 64)) => Some(bytes),
-        Some((width, height)) => {
-            error!(
-                "Couldn't load server icon: Invalid world icon size [{width}, {height}], \
-                 but expected [64, 64]"
-            );
-            None
-        }
-        None => {
-            error!("Couldn't load server icon: file is not a PNG");
-            None
-        }
-    }
-}
-
-/// The width and height from a PNG's IHDR chunk, when the bytes carry one.
-fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
-        return None;
-    }
-    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-    Some((width, height))
 }
 
 /// Resolves a `server-ip`/`rcon.ip` value to the address to bind, as vanilla's host-name
@@ -473,6 +438,90 @@ fn validated_bug_link(raw: &str) -> Option<String> {
         warn!("Failed to parse bug link {raw}");
         None
     }
+}
+
+/// Loads the status icon like vanilla's `MinecraftServer.loadStatusIcon`: `server-icon.png`
+/// when it is a regular file, else the world's `icon.png`. Only a 64×64 PNG is used; any
+/// other file logs an error and leaves the status without an icon (a bad `server-icon.png`
+/// does not fall back to the world icon).
+fn load_status_icon(dir: &Path, level_name: &str) -> Option<Vec<u8>> {
+    let server_icon = dir.join("server-icon.png");
+    let world_icon = dir.join(level_name).join("icon.png");
+    let path = if server_icon.is_file() {
+        server_icon
+    } else if world_icon.is_file() {
+        world_icon
+    } else {
+        return None;
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            error!("Couldn't load server icon: {error}");
+            return None;
+        }
+    };
+    match png_info(&bytes) {
+        Ok((64, 64)) => Some(bytes),
+        Ok((width, height)) => {
+            error!(
+                "Couldn't load server icon: Invalid world icon size [{width}, {height}], \
+                 but expected [64, 64]"
+            );
+            None
+        }
+        Err(reason) => {
+            error!("Couldn't load server icon: {reason}");
+            None
+        }
+    }
+}
+
+/// The dimensions of a PNG, validated like `PngInfo.fromStream` (both versions and Paper):
+/// the 8-byte signature, an IHDR chunk of exactly 13 bytes with the IHDR type, a bit depth
+/// and colour type from the allowed sets, and the 16-bit buffer bound.
+fn png_info(bytes: &[u8]) -> Result<(i32, i32), String> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let at = |offset: usize, length: usize| -> Result<&[u8], String> {
+        bytes
+            .get(offset..offset + length)
+            .ok_or_else(|| "PNG header is truncated".to_owned())
+    };
+    let be_i32 = |offset: usize| -> Result<i32, String> {
+        let field = at(offset, 4)?;
+        Ok(i32::from_be_bytes([field[0], field[1], field[2], field[3]]))
+    };
+    if at(0, 8)? != SIGNATURE.as_slice() {
+        return Err("bad PNG signature".to_owned());
+    }
+    let ihdr_length = be_i32(8)?;
+    if ihdr_length != 13 {
+        return Err(format!("bad length for IHDR chunk: {ihdr_length}"));
+    }
+    if at(12, 4)? != b"IHDR".as_slice() {
+        return Err("bad type for IHDR chunk".to_owned());
+    }
+    let width = be_i32(16)?;
+    let height = be_i32(20)?;
+    let bit_depth = at(24, 1)?[0];
+    if !matches!(bit_depth, 1 | 2 | 4 | 8 | 16) {
+        return Err(format!("invalid bit depth: {bit_depth}"));
+    }
+    let color_type = at(25, 1)?[0];
+    if !matches!(color_type, 0 | 2 | 3 | 4 | 6) {
+        return Err(format!("invalid color type: {color_type}"));
+    }
+    if bit_depth == 16 {
+        let estimate = 4i64 * i64::from(width) * i64::from(height) * 2;
+        // Java compares the long estimate with its int cast: a value outside the int range
+        // never equals its cast, so failing the conversion is the same check.
+        if i32::try_from(estimate).is_err() {
+            return Err(format!(
+                "bounds check failed, {width}x{height}@{bit_depth}, type: {color_type}"
+            ));
+        }
+    }
+    Ok((width, height))
 }
 
 /// Whether `level-type` names the flat preset. Vanilla lower-cases the value and parses it
@@ -698,6 +747,7 @@ fn install_registries(
 ) -> Result<()> {
     let loaded = assets.registry_data()?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
+    plank_data::tags::install_tags(version, loaded.tags);
     plank_data::providers::install_context_providers(
         version,
         loaded.providers.int_providers,
@@ -722,6 +772,8 @@ fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config.settings.light = light_settings(&config.plank);
     config.settings.max_block_ticks = tick_cap(config.plank.ticks.max_block_ticks);
     config.settings.max_fluid_ticks = tick_cap(config.plank.ticks.max_fluid_ticks);
+    config.settings.command_block_permissions_level =
+        command_block_level(config.plank.command_blocks.permissions_level);
     config.world.allow_end &= config.plank.levels.allow_end;
     config.settings.game_version = config.plank.world.game_version;
     config.net.game_version = config.plank.world.game_version;
@@ -754,6 +806,27 @@ fn net_settings(props: &ServerProperties, ip: IpAddr, plank: &PlankConfig) -> Ne
 /// A `[ticks]` cap of `plank.toml` as the game's per-tick cap (M9 D4).
 fn tick_cap(cap: std::num::NonZeroU32) -> usize {
     usize::try_from(cap.get()).unwrap_or(usize::MAX)
+}
+
+/// `[command-blocks] permissions-level` clamped to a permission level (vanilla's
+/// `PermissionLevel.byId` clamps out-of-range ids the same way).
+fn command_block_level(level: i32) -> u8 {
+    u8::try_from(level.clamp(0, 4)).unwrap_or(0)
+}
+
+/// A `[portals]` radius of `plank.toml` as the game's `i32` radius, saturating.
+fn radius(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// The `[portals]` ceiling of `plank.toml` as the game's optional height.
+fn ceiling_height(plank: &PlankConfig) -> Option<i32> {
+    match plank.portals.nether_ceiling_void_damage_height {
+        plank_config::NetherCeilingHeight::Disabled => None,
+        plank_config::NetherCeilingHeight::Height(height) => {
+            Some(i32::try_from(height).unwrap_or(i32::MAX))
+        }
+    }
 }
 
 /// The `[light]` table of `plank.toml` as the game's light settings (M8 D34, D36).
@@ -2101,6 +2174,22 @@ mod tests {
         assert_eq!(config.world.compression, RegionCompression::Zlib);
     }
 
+    /// The MOTD goes through the legacy section parser like Paper's `setMotd`: a colour code
+    /// becomes a component style, not literal text.
+    #[test]
+    fn the_motd_is_parsed_as_legacy_section_text() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut props = Properties::default();
+        props.set("motd", "§aHello §lWorld");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv")).unwrap();
+        let motd = &config.settings.motd;
+        assert_eq!(motd.to_plain_string(), "Hello World");
+        let json = motd.to_json().to_string();
+        assert!(json.contains("\"color\":\"green\""), "{json}");
+        assert!(json.contains("\"bold\":true"), "{json}");
+    }
+
     fn plank_config(velocity: (bool, bool, &str), bungee: (bool, bool)) -> PlankConfig {
         PlankConfig {
             proxies: ProxiesConfig {
@@ -2241,12 +2330,18 @@ mod tests {
             "[ticks]
 max-block-ticks = 9
 max-fluid-ticks = 2
+[command-blocks]
+permissions-level = 1
 ",
         )
         .unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert_eq!(config.settings.max_block_ticks, 9);
         assert_eq!(config.settings.max_fluid_ticks, 2);
+        assert_eq!(config.settings.command_block_permissions_level, 1);
+        // Out-of-range levels clamp like `PermissionLevel.byId`.
+        assert_eq!(command_block_level(-3), 0);
+        assert_eq!(command_block_level(9), 4);
         // A config built in code that sets only `plank.ticks` starts like a loaded one.
         let mut config = LaunchConfig::load(dir.path()).unwrap();
         config.plank.ticks.max_block_ticks = std::num::NonZeroU32::new(5).unwrap();
@@ -2336,13 +2431,16 @@ max-fluid-ticks = 2
         assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
     }
 
-    /// A minimal PNG: signature plus an IHDR chunk with the given dimensions.
-    fn png(width: u32, height: u32) -> Vec<u8> {
+    /// A PNG header: the signature, an IHDR chunk whose length field is `length` (13 in a
+    /// real PNG), the type, the dimensions and the five remaining IHDR bytes (bit depth 8,
+    /// truecolour with alpha, no compression, filter or interlace).
+    fn png_header(length: u32, width: u32, height: u32) -> Vec<u8> {
         let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-        bytes.extend_from_slice(&[0, 0, 0, 13]);
+        bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(b"IHDR");
         bytes.extend_from_slice(&width.to_be_bytes());
         bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
         bytes
     }
 
@@ -2354,17 +2452,17 @@ max-fluid-ticks = 2
         assert!(config.settings.favicon.is_none());
         // The world's icon.png is the fallback; a wrong size is refused.
         std::fs::create_dir_all(dir.path().join("world")).unwrap();
-        std::fs::write(dir.path().join("world/icon.png"), png(32, 32)).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png_header(13, 32, 32)).unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(
             config.settings.favicon.is_none(),
             "32x32 is not a server icon"
         );
-        std::fs::write(dir.path().join("world/icon.png"), png(64, 64)).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(config.settings.favicon.is_some(), "the world icon is used");
         // server-icon.png wins over the world icon.
-        std::fs::write(dir.path().join("server-icon.png"), png(64, 64)).unwrap();
+        std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(config.settings.favicon.is_some());
         // A malformed server icon is refused, with no fallback to the world icon.
@@ -2372,8 +2470,47 @@ max-fluid-ticks = 2
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(config.settings.favicon.is_none());
         // The dimension reader itself.
-        assert_eq!(png_dimensions(&png(64, 64)), Some((64, 64)));
-        assert_eq!(png_dimensions(b"short"), None);
+        assert_eq!(png_info(&png_header(13, 64, 64)), Ok((64, 64)));
+        assert!(png_info(b"short").is_err());
+    }
+
+    #[test]
+    fn a_malformed_png_header_is_not_advertised() {
+        let dir = tempfile::tempdir().unwrap();
+        // 64x64, but the IHDR chunk declares 12 payload bytes instead of the required 13.
+        std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(
+            config.settings.favicon.is_none(),
+            "the official parser refuses a 12-byte IHDR"
+        );
+    }
+
+    #[test]
+    fn only_a_64x64_png_is_advertised() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("server-icon.png"), png_header(13, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some());
+        std::fs::write(dir.path().join("server-icon.png"), png_header(13, 32, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none(), "32x64 is not an icon");
+        std::fs::write(dir.path().join("server-icon.png"), b"not a png").unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
+    }
+
+    #[test]
+    fn the_world_icon_is_the_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("world")).unwrap();
+        std::fs::write(dir.path().join("world/icon.png"), png_header(13, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_some(), "the world icon is used");
+        // A bad server-icon.png is refused; it does not fall back to the world icon.
+        std::fs::write(dir.path().join("server-icon.png"), png_header(12, 64, 64)).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert!(config.settings.favicon.is_none());
     }
 
     #[test]
