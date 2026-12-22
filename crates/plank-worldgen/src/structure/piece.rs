@@ -177,22 +177,18 @@ pub trait PieceExt: Piece {
         &self,
         level: &mut FeatureLevel<'_>,
         chunk_box: &BoundingBox,
-        (x0, y0, z0): (i32, i32, i32),
-        (x1, y1, z1): (i32, i32, i32),
+        low: (i32, i32, i32),
+        high: (i32, i32, i32),
         edge: u16,
         fill: u16,
         skip_air: bool,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    if skip_air && is_air(self.get_block(level, x, y, z, chunk_box)) {
-                        continue;
-                    }
-                    let inner = y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1;
-                    self.place_block(level, if inner { fill } else { edge }, x, y, z, chunk_box);
-                }
+        for (x, y, z) in box_cells(low, high) {
+            if skip_air && is_air(self.get_block(level, x, y, z, chunk_box)) {
+                continue;
             }
+            let state = shell_or_core((x, y, z), low, high, edge, fill);
+            self.place_block(level, state, x, y, z, chunk_box);
         }
     }
 
@@ -477,6 +473,31 @@ pub fn is_replaceable_by_structures(state: u16) -> bool {
         || block == known.glow_lichen
         || block == known.seagrass
         || block == known.tall_seagrass
+}
+
+/// The cells of the box from `low` to `high`, both included: y outermost, then x, then z.
+fn box_cells(
+    (low_x, low_y, low_z): (i32, i32, i32),
+    (high_x, high_y, high_z): (i32, i32, i32),
+) -> impl Iterator<Item = (i32, i32, i32)> {
+    (low_y..=high_y).flat_map(move |y| {
+        (low_x..=high_x).flat_map(move |x| (low_z..=high_z).map(move |z| (x, y, z)))
+    })
+}
+
+/// What a two-state box puts at a cell: `edge` on any of its six faces, `fill` within.
+fn shell_or_core(
+    (x, y, z): (i32, i32, i32),
+    (low_x, low_y, low_z): (i32, i32, i32),
+    (high_x, high_y, high_z): (i32, i32, i32),
+    edge: u16,
+    fill: u16,
+) -> u16 {
+    if x == low_x || x == high_x || y == low_y || y == high_y || z == low_z || z == high_z {
+        edge
+    } else {
+        fill
+    }
 }
 
 fn is_air(state: u16) -> bool {
