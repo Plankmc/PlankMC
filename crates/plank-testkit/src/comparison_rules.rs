@@ -67,6 +67,7 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.fishing_bobber.splash",
     "entity.fishing_bobber.throw",
     "entity.fox.sleep",
+    "entity.frostbite.throw",
     "entity.generic.burn",
     "entity.generic.drink",
     "entity.generic.eat",
@@ -77,6 +78,8 @@ const RANDOM_PITCH_SOUNDS: &[&str] = &[
     "entity.hoglin.converted_to_zombified",
     "entity.horse.eat",
     "entity.horse.eat_baby",
+    "entity.ice_ball.break",
+    "entity.ice_ball.throw",
     "entity.iron_golem.repair",
     "entity.item.pickup",
     "entity.lingering_potion.throw",
@@ -354,14 +357,6 @@ impl HeldData {
             .is_some_and(|held| held == value)
     }
 
-    /// Whether the client saw `label` spawn and was sent nothing at `index` since, so it holds
-    /// the default there.
-    pub fn untouched(&self, label: &str, index: &str) -> bool {
-        self.entities
-            .get(label)
-            .is_some_and(|values| !values.contains_key(index))
-    }
-
     /// The client was sent `value`.
     pub fn set(&mut self, label: &str, index: &str, value: &str) {
         self.entities
@@ -418,38 +413,16 @@ pub fn sound_shape(line: &str) -> Option<String> {
     Some(format!("sound {head} volume {volume}{pitch}"))
 }
 
-/// The synched values Plank's tracker resends at their default and Paper does not send, by
-/// index: the wither's false flag and its zero head targets, an adult's baby flag.
-const DEFAULT_VALUES: &[(&str, &str)] = &[
-    ("5", "false"),
-    ("16", "false"),
-    ("16", "0"),
-    ("17", "0"),
-    ("18", "0"),
-];
-
-/// `line` without the resends of a default ([`DEFAULT_VALUES`]) that change nothing: the
-/// client saw the entity spawn and holds the default, or holds that value already. A value
-/// going back to its default stays. Give it every line of one client in order, the
-/// `add_entity` lines with their labels included (`None`: an `entity_data` line with nothing
-/// left).
-pub fn without_default_resends(held: &mut HeldData, line: &str) -> Option<String> {
-    if let Some(rest) = line.strip_prefix("add_entity ") {
-        held.spawned(rest.split(' ').next().unwrap_or(""));
-    }
-    let Some((label, entries)) = data_entries(line) else {
+/// A rendered line without the mob flags (synched index 15) of an `entity_data` line, for the
+/// suites whose mobs are spawned by the game: the official server draws the left-handed flag
+/// at random at the spawn (`Mob.finalizeSpawn`, one in twenty). `None` when nothing else is
+/// left.
+pub fn without_mob_flags(line: &str) -> Option<String> {
+    let Some((label, mut entries)) = data_entries(line) else {
         return Some(line.to_owned());
     };
-    let mut kept = Vec::new();
-    for &(index, value) in &entries {
-        let resend = DEFAULT_VALUES.contains(&(index, value))
-            && (held.untouched(label, index) || held.holds(label, index, value));
-        if !resend {
-            kept.push((index, value));
-        }
-        held.set(label, index, value);
-    }
-    (!kept.is_empty()).then(|| data_line(label, &kept))
+    entries.retain(|&(index, _)| index != "15");
+    (!entries.is_empty()).then(|| data_line(label, &entries))
 }
 
 #[cfg(test)]
@@ -540,20 +513,16 @@ mod tests {
     }
 
     #[test]
-    fn only_default_resends_that_change_nothing_go() {
-        let mut held = HeldData::default();
-        let mut pass = |line: &str| without_default_resends(&mut held, line);
-        // Unknown entity: nothing is assumed about what the client holds.
-        assert!(pass("entity_data E9 [16=0]").is_some());
-        pass("add_entity E1 wither at (0, 0, 0) data 0");
+    fn only_the_mob_flags_go() {
         assert_eq!(
-            pass("entity_data E1 [16=0, 19=5]").as_deref(),
-            Some("entity_data E1 [19=5]")
+            without_mob_flags("entity_data E1 [9=1f, 15=b2]").as_deref(),
+            Some("entity_data E1 [9=1f]")
         );
-        assert!(pass("entity_data E1 [16=7]").is_some());
-        // Back to the default: a change, kept once.
-        assert!(pass("entity_data E1 [16=0]").is_some());
-        assert!(pass("entity_data E1 [16=0]").is_none());
+        assert!(without_mob_flags("entity_data E1 [15=b2]").is_none());
+        assert_eq!(
+            without_mob_flags("remove [E1]").as_deref(),
+            Some("remove [E1]")
+        );
     }
 
     #[test]
