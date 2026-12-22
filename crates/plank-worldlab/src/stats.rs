@@ -377,6 +377,59 @@ impl StatsReport {
     }
 }
 
+/// One row per group seen on either side, worst first: judged groups first, then failing
+/// ones, then by their larger ratio.
+fn group_rows(
+    totals_left: &BTreeMap<String, u64>,
+    totals_right: &BTreeMap<String, u64>,
+    mad_sum: &BTreeMap<String, u64>,
+    chunks: usize,
+    tolerance: &Tolerance,
+    pending: (u64, u64),
+) -> Vec<GroupRow> {
+    let n = chunks.max(1) as f64;
+    let mut names: Vec<&String> = totals_left.keys().chain(totals_right.keys()).collect();
+    names.sort();
+    names.dedup();
+    let mut groups: Vec<GroupRow> = names
+        .into_iter()
+        .map(|group| {
+            let l = totals_left.get(group).copied().unwrap_or(0);
+            let r = totals_right.get(group).copied().unwrap_or(0);
+            let mean = f64::midpoint(l as f64, r as f64);
+            let clump = dispersion(group);
+            let allowed = tolerance.rel * mean + tolerance.z * (mean * clump).sqrt();
+            let per_chunk = mean / n;
+            let chunk_mad = mad_sum.get(group).copied().unwrap_or(0) as f64 / n;
+            let chunk_allowed =
+                tolerance.chunk_rel * per_chunk + tolerance.chunk_z * (per_chunk * clump).sqrt();
+            GroupRow {
+                group: group.clone(),
+                left: l,
+                right: r,
+                total_ratio: ratio(l.abs_diff(r) as f64, allowed),
+                chunk_mad,
+                chunk_ratio: ratio(chunk_mad, chunk_allowed),
+                judged: mean >= tolerance.min_total
+                    && !(pending.0 + pending.1 > 0 && depends_on_post_processing(group)),
+            }
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        b.judged
+            .cmp(&a.judged)
+            .then(
+                a.ok().cmp(&b.ok()).then(
+                    b.total_ratio
+                        .max(b.chunk_ratio)
+                        .total_cmp(&a.total_ratio.max(a.chunk_ratio)),
+                ),
+            )
+            .then(a.group.cmp(&b.group))
+    });
+    groups
+}
+
 /// Compares the chunks FULL on both sides of `left` and `right` statistically.
 pub fn compare_stats(
     left: &NormalizedWorld,
@@ -425,46 +478,14 @@ pub fn compare_stats(
             .sum()
     };
     let (pending_left, pending_right) = (pending(left), pending(right));
-    let n = chunks.max(1) as f64;
-    let mut names: Vec<&String> = totals_left.keys().chain(totals_right.keys()).collect();
-    names.sort();
-    names.dedup();
-    let mut groups: Vec<GroupRow> = names
-        .into_iter()
-        .map(|group| {
-            let l = totals_left.get(group).copied().unwrap_or(0);
-            let r = totals_right.get(group).copied().unwrap_or(0);
-            let mean = f64::midpoint(l as f64, r as f64);
-            let clump = dispersion(group);
-            let allowed = tolerance.rel * mean + tolerance.z * (mean * clump).sqrt();
-            let per_chunk = mean / n;
-            let chunk_mad = mad_sum.get(group).copied().unwrap_or(0) as f64 / n;
-            let chunk_allowed =
-                tolerance.chunk_rel * per_chunk + tolerance.chunk_z * (per_chunk * clump).sqrt();
-            GroupRow {
-                group: group.clone(),
-                left: l,
-                right: r,
-                total_ratio: ratio(l.abs_diff(r) as f64, allowed),
-                chunk_mad,
-                chunk_ratio: ratio(chunk_mad, chunk_allowed),
-                judged: mean >= tolerance.min_total
-                    && !(pending_left + pending_right > 0 && depends_on_post_processing(group)),
-            }
-        })
-        .collect();
-    groups.sort_by(|a, b| {
-        b.judged
-            .cmp(&a.judged)
-            .then(
-                a.ok().cmp(&b.ok()).then(
-                    b.total_ratio
-                        .max(b.chunk_ratio)
-                        .total_cmp(&a.total_ratio.max(a.chunk_ratio)),
-                ),
-            )
-            .then(a.group.cmp(&b.group))
-    });
+    let groups = group_rows(
+        &totals_left,
+        &totals_right,
+        &mad_sum,
+        chunks,
+        &tolerance,
+        (pending_left, pending_right),
+    );
     let heightmaps = HeightmapType::CLIENT
         .iter()
         .filter_map(|&kind| height_row(left, right, &common, kind, &tolerance))

@@ -1384,7 +1384,7 @@ mod tests {
         assert!(format!("{error:#}").contains("expected"), "{error:#}");
     }
 
-    /// The same section with an explicit DataVersion (26.4 sections are 4096 entries).
+    /// The same section with an explicit `DataVersion` (26.4 sections are 4096 entries).
     fn section_of_version(section: Compound, version: plank_data::GameVersion) -> Compound {
         with_section(section).with("DataVersion", version.data_version())
     }

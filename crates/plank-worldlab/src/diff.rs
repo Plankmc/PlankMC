@@ -341,8 +341,7 @@ impl Category {
             Self::LivingHealth | Self::LivingFood | Self::LivingTiming => "player",
             Self::MobsMean | Self::MobsDistribution | Self::MobsTps => "metric",
             Self::Biome | Self::NoiseBiome => "cell",
-            Self::BiomeGrid => "section",
-            Self::NonAirCount | Self::FluidCount => "section",
+            Self::BiomeGrid | Self::NonAirCount | Self::FluidCount => "section",
             Self::Heightmap(_) => "column",
             Self::SkyLightState | Self::BlockLightState => "light section",
             Self::BlockEntity => "block entity",
@@ -1099,28 +1098,24 @@ impl DiffAccumulator {
                 example(pos, Some(block_pos(i)), Some(y), a, b)
             });
         self.add(Category::BlockState, count, examples);
-        match biome_size(l, r) {
-            Some(size) => {
-                let room = self.room(Category::Biome);
-                let (count, examples) =
-                    diff_paletted(&l.biomes, &r.biomes, size, room, |i, a, b| {
-                        let at = if size == SECTION_BIOMES {
-                            cell_pos(i)
-                        } else {
-                            block_pos(i)
-                        };
-                        example(pos, Some(at), Some(y), a, b)
-                    });
-                self.add(Category::Biome, count, examples);
-            }
-            None => {
-                let grid = |g: BiomeGrid| match g {
-                    BiomeGrid::Cells => "4x4x4 cells",
-                    BiomeGrid::Blocks => "16x16x16 blocks",
+        if let Some(size) = biome_size(l, r) {
+            let room = self.room(Category::Biome);
+            let (count, examples) = diff_paletted(&l.biomes, &r.biomes, size, room, |i, a, b| {
+                let at = if size == SECTION_BIOMES {
+                    cell_pos(i)
+                } else {
+                    block_pos(i)
                 };
-                let e = example(pos, None, Some(y), grid(l.biome_grid), grid(r.biome_grid));
-                self.add(Category::BiomeGrid, 1, vec![e]);
-            }
+                example(pos, Some(at), Some(y), a, b)
+            });
+            self.add(Category::Biome, count, examples);
+        } else {
+            let grid = |g: BiomeGrid| match g {
+                BiomeGrid::Cells => "4x4x4 cells",
+                BiomeGrid::Blocks => "16x16x16 blocks",
+            };
+            let e = example(pos, None, Some(y), grid(l.biome_grid), grid(r.biome_grid));
+            self.add(Category::BiomeGrid, 1, vec![e]);
         }
         // A noise container is only ever compared with another one, cell by cell.
         if let (Some(l_noise), Some(r_noise)) = (&l.noise_biomes, &r.noise_biomes) {

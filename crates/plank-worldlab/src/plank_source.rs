@@ -686,6 +686,7 @@ mod tests {
 
     #[test]
     fn a_finished_26_4_section_keeps_every_block_biome() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut section = Section::filled_for(plank_data::GameVersion::V26_4, 0, 0);
         let values: Vec<u32> = (0..4096).map(|i| if i % 2 == 0 { 1 } else { 5 }).collect();
         section.set_block_biomes(&values);
