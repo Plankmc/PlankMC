@@ -243,12 +243,12 @@ fn painting_variant_fixed() {
             for (label, give, at) in [
                 (
                     "kebab 1x1",
-                    "give Alpha minecraft:painting[painting/variant=minecraft:kebab] 1",
+                    "give Alpha minecraft:painting[painting/variant=kebab] 1",
                     BlockPos::new(4, -60, 4),
                 ),
                 (
                     "aztec 3x3",
-                    "give Alpha minecraft:painting[painting/variant=minecraft:aztec] 1",
+                    "give Alpha minecraft:painting[painting/variant=aztec] 1",
                     BlockPos::new(13, -59, 4),
                 ),
             ] {
