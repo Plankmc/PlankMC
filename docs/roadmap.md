@@ -116,8 +116,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   tracked-objective packet gating and the vanilla `scoreboard.dat` layout both ways) is
   compared with Paper and with the official 26.4 server; `execute` has `store`, `on`, `summon`,
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
-  `predicate`s included; `function` is not there yet, and predicate registry
-  ids need data packs); `data`, `clone`, `locate`, `item` and
+  `predicate`s included; `function` is not there yet, and of the predicate registry
+  only the three built-in ids exist); `data`, `clone`, `locate`, `item` and
   `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not);
   command blocks run (impulse, repeating and chain, with their saved fields, output capture
   and comparator signal, gated by the `command_blocks_work` rule and running at the
