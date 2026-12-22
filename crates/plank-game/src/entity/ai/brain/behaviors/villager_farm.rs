@@ -18,6 +18,7 @@ use plank_types::{BlockPos, Vec3};
 use super::villager::VillagerBehavior;
 use crate::blocks::families::state::{get_int, is_air, name as block_name};
 use crate::blocks::sign::play_block_sound;
+use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::memory::{
     Memories, MemoryId, MemoryValue, PositionTracker, WalkTarget,
@@ -32,6 +33,7 @@ use crate::loot::random::RandomSource;
 use crate::util::uuid::insecure_uuid;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{Direction, fluid_block, relative};
 
 #[cfg(test)]
@@ -532,6 +534,10 @@ fn plant_seed(cx: &mut AiCx<'_, '_>, pos: BlockPos) {
             continue;
         }
         cx.mob.world.set_block_default(pos, place, UpdateFlags::ALL);
+        let context = GameEventContext::of_entity_and_state(EntityRef::Stored(cx.mob.id), place);
+        cx.mob
+            .world
+            .post_game_event(GameEvent::BLOCK_PLACE, block_center(pos), &context);
         play_block_sound(cx.mob.world, pos, "minecraft:block.crop.planted");
         stack.shrink(1);
         if let Some(state) = villager_state_mut(cx) {

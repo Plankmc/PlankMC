@@ -655,3 +655,54 @@ fn structure_ai4_perch_tick_refreshes_direction_first() {
         assert_eq!(goal.looks_remaining, remaining);
     });
 }
+
+/// The `block_change` posts after the fox picks the block `placed` at the berry position.
+fn berry_posts(h: &mut Harness, placed: u16) -> Vec<crate::world::memory::GameEventPost> {
+    let pos = plank_types::BlockPos::new(1, 64, 0);
+    h.world.listen(plank_types::BlockPos::new(3, 64, 3), 16);
+    h.world.put(pos, placed);
+    let mut goal = EatBerriesGoal::new(1.2, 12, 1);
+    goal.block_pos = pos;
+    h.run(|cx| goal.on_reached_target(cx));
+    h.world
+        .take_game_events()
+        .into_iter()
+        .filter(|post| post.event == crate::world::game_event::GameEvent::BLOCK_CHANGE)
+        .collect()
+}
+
+/// Sweet berries post no block state, glow berries the state without them.
+#[test]
+fn a_fox_picking_berries_posts_block_change() {
+    use crate::world::game_event::{GameEventContext, block_center};
+
+    let at = block_center(plank_types::BlockPos::new(1, 64, 0));
+    let state = |name: &str, key: &str, value: &str| {
+        plank_data::blocks::block(name)
+            .and_then(|block| block.state_with(&[(key, value)]))
+            .unwrap()
+    };
+
+    let mut h = harness();
+    let bush = state("minecraft:sweet_berry_bush", "age", "3");
+    let posts = berry_posts(&mut h, bush);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].origin, at);
+    assert_eq!(
+        posts[0].context,
+        GameEventContext::of(EntityRef::Stored(h.id))
+    );
+
+    let mut h = harness();
+    let vine = state("minecraft:cave_vines", "berries", "true");
+    let posts = berry_posts(&mut h, vine);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].origin, at);
+    assert_eq!(
+        posts[0].context,
+        GameEventContext::of_entity_and_state(
+            EntityRef::Stored(h.id),
+            state("minecraft:cave_vines", "berries", "false")
+        )
+    );
+}

@@ -679,6 +679,53 @@ fn m11d_rb_the_raid_garden_eats_a_grown_carrot() {
     assert_eq!(goal.next_start_tick, 10);
 }
 
+/// Taking a stage off a carrot posts `block_change` with the rabbit as the source; eating
+/// the last stage does not.
+#[test]
+fn m11d_rb_the_raid_posts_block_change_only_while_the_carrot_stays() {
+    use crate::entity::ai::test_support::Harness;
+    use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+
+    let carrot = |age: &str| {
+        plank_data::blocks::block("minecraft:carrots")
+            .and_then(|block| block.state_with(&[("age", age)]))
+            .unwrap()
+    };
+    let raid = |age_at_tick: &str| {
+        let mut h = Harness::new("minecraft:rabbit", AT);
+        h.world.listen(BlockPos::new(3, 64, 3), 16);
+        let farmland = plank_data::blocks::default_state("minecraft:farmland").unwrap();
+        h.world.put(BlockPos::new(8, 63, 8), farmland);
+        h.world.put(BlockPos::new(8, 64, 8), carrot("7"));
+        let mut goal = RaidGardenGoal::new();
+        h.run(|cx| {
+            assert!(goal.can_use(cx));
+            goal.start(cx);
+        });
+        h.world.put(BlockPos::new(8, 64, 8), carrot(age_at_tick));
+        h.run(|cx| goal.tick(cx));
+        let posts: Vec<_> = h
+            .world
+            .take_game_events()
+            .into_iter()
+            .filter(|post| post.event == GameEvent::BLOCK_CHANGE)
+            .map(|post| (post.origin, post.context))
+            .collect();
+        (h.id, posts)
+    };
+
+    let (id, posts) = raid("7");
+    assert_eq!(
+        posts,
+        [(
+            block_center(BlockPos::new(8, 64, 8)),
+            GameEventContext::of(crate::entity::EntityRef::Stored(id))
+        )]
+    );
+    let (_, posts) = raid("0");
+    assert!(posts.is_empty(), "{posts:?}");
+}
+
 #[test]
 fn m11d_rb_the_hop_power_uses_the_speed_and_the_obstacle() {
     let close = |a: f32, b: f32| (a - b).abs() < 1e-6;

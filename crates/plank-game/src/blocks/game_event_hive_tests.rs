@@ -12,6 +12,14 @@ use plank_types::{BlockPos, GameMode, Vec3};
 use crate::block_entity::beehive::{Occupant, add_occupant, ticker};
 use crate::block_entity::{LiveState, with_live};
 use crate::blocks::sign::SignEditors;
+use crate::entity::ai::brain::behaviors::frog::TryLaySpawnOnFluidNearLand;
+use crate::entity::ai::brain::behaviors::villager::VillagerBehavior;
+use crate::entity::ai::brain::memory::{
+    Memories, MemoryId, MemoryValue, PositionTracker, WalkTarget,
+};
+use crate::entity::ai::test_support::Harness;
+use crate::entity::mob::kinds::villager;
+use crate::entity::mob::kinds::villager::data::profession_id;
 use crate::entity::projectile::{Projectile, ProjectileKind, get_mut};
 use crate::entity::{Entity, EntityBase, EntityKind, EntityRef, add_fresh_entity, types};
 use crate::interaction::place_context::{Hand, Hit, Placer};
@@ -307,5 +315,76 @@ fn water_into_a_lit_candle_posts_block_change() {
     assert_eq!(
         of_event(&world.take_game_events(), GameEvent::BLOCK_CHANGE),
         [(block_center(pos), GameEventContext::default())]
+    );
+}
+
+#[test]
+fn a_frog_laying_spawn_posts_block_place() {
+    let at = Vec3::new(8.5, 64.0, 8.5);
+    let mut h = Harness::new("minecraft:frog", at);
+    h.world.listen(p(8, 64, 8), 16);
+    h.world.put(p(8, 63, 7), s("water"));
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::AttackTarget,
+        MemoryId::WalkTarget,
+        MemoryId::IsPregnant,
+    ] {
+        memories.register(memory);
+    }
+    memories.set(
+        MemoryId::WalkTarget,
+        MemoryValue::WalkTarget(WalkTarget {
+            target: PositionTracker::Point(at),
+            speed: 1.0,
+            close_enough: 0,
+        }),
+    );
+    memories.set(MemoryId::IsPregnant, MemoryValue::Bool(true));
+    let mut behavior = TryLaySpawnOnFluidNearLand {
+        spawn_block: "minecraft:frogspawn",
+    };
+    h.run(|cx| cx.mob.base_mut().on_ground = true);
+    assert!(h.run(|cx| behavior.trigger(cx, &mut memories, 0)));
+    assert_eq!(
+        of_event(&h.world.take_game_events(), GameEvent::BLOCK_PLACE),
+        [(
+            block_center(p(8, 64, 7)),
+            GameEventContext::of_entity_and_state(EntityRef::Stored(h.id), s("frogspawn"))
+        )]
+    );
+}
+
+#[test]
+fn a_villager_replanting_posts_block_place() {
+    let mut h = Harness::new("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    h.world.listen(p(3, 64, 3), 16);
+    let farmer = profession_id("farmer").unwrap();
+    let seeds = ItemId::from_name("minecraft:wheat_seeds").unwrap();
+    let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(h.id).unwrap().kind else {
+        panic!("not a mob");
+    };
+    let state = villager::state_mut(mob).unwrap();
+    state.data.profession = farmer;
+    state.inventory.add_item(ItemStack::of(seeds, 1));
+    h.world.put(p(0, 62, 0), s("farmland"));
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::LookTarget,
+        MemoryId::WalkTarget,
+        MemoryId::SecondaryJobSite,
+    ] {
+        memories.register(memory);
+    }
+    let mut harvest = VillagerBehavior::HARVEST_FARMLAND;
+    assert!(h.run(|cx| harvest.check_extra(cx, &mut memories)));
+    h.run(|cx| harvest.start(cx, &mut memories, 100));
+    h.run(|cx| harvest.tick(cx, &mut memories, 101));
+    assert_eq!(
+        of_event(&h.world.take_game_events(), GameEvent::BLOCK_PLACE),
+        [(
+            block_center(p(0, 63, 0)),
+            GameEventContext::of_entity_and_state(EntityRef::Stored(h.id), s("wheat"))
+        )]
     );
 }
