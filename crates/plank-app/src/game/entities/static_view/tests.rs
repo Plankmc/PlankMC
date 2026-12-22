@@ -168,6 +168,8 @@ fn painting_pairs_with_variant_holder() {
 /// it from the synched values; the last is summoned end to end for its wire byte.
 #[test]
 fn painting_variant_first_and_last_encode_as_registry_id_plus_one() {
+    use plank_protocol::Encode;
+
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let registry = plank_data::registry::synced_registry_for(
         plank_data::game_data::current(),
