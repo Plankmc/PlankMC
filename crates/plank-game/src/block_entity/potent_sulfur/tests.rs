@@ -145,7 +145,8 @@ fn a_phase_lasts_its_countdown_in_seconds_then_switches() {
     tick_at(&mut world, 28 * 20);
     assert_eq!(phase(&world), Some("erupting"));
     assert_eq!(saved(&world), 0);
-    assert!(world.take_game_events().is_empty());
+    let events: Vec<_> = world.take_game_events().iter().map(|p| p.event).collect();
+    assert_eq!(events, [GameEvent::BLOCK_ACTIVATE]);
 
     tick_at(&mut world, 29 * 20);
     assert_eq!(phase(&world), Some("erupting"));
@@ -173,12 +174,29 @@ fn a_column_the_gas_cannot_leave_freezes_the_countdown() {
     assert_eq!(saved(&world), 27);
 }
 
+/// `validBlockState`: a geyser that rests again after being neither dormant nor erupting
+/// draws its countdown afresh; other neighbour updates keep it.
 #[test]
-fn a_reset_forgets_the_countdown() {
+fn a_geyser_that_rests_again_forgets_its_countdown() {
+    let mut world = column(4, "erupting");
+    tick_at(&mut world, 20);
+    let left = saved(&world);
+    assert!(left > 0);
+    let below = above(POS, -1);
+    world.set_block_default(below, block("minecraft:stone"), UpdateFlags::ALL);
+    assert_eq!(phase(&world), Some("wet"));
+    assert_eq!(saved(&world), left);
+    world.set_block_default(below, block("minecraft:magma_block"), UpdateFlags::ALL);
+    assert_eq!(phase(&world), Some("dormant"));
+    assert_eq!(saved(&world), -1);
+
     let mut world = column(1, "dormant");
     tick_at(&mut world, 20);
-    reset_countdown(&mut world, POS);
-    assert_eq!(saved(&world), -1);
+    let left = saved(&world);
+    let beside = BlockPos::new(POS.x + 1, POS.y, POS.z);
+    world.set_block_default(beside, block("minecraft:stone"), UpdateFlags::ALL);
+    assert_eq!(phase(&world), Some("dormant"));
+    assert_eq!(saved(&world), left);
 }
 
 #[test]
@@ -325,6 +343,12 @@ fn the_gas_gives_nausea_every_ten_ticks_to_the_living_it_reaches() {
 
 #[test]
 fn the_gas_needs_water_under_the_eyes_and_a_clear_line() {
+    // The control: each case below differs from it in one thing.
+    let mut world = pool("wet");
+    world.add_player(PlayerFacts::standing(1, Vec3::new(2.5, 65.0, 0.5)));
+    tick_at(&mut world, 10);
+    assert_eq!(nauseated_players(&world), [1]);
+
     let mut world = column(1, "wet");
     world.add_player(PlayerFacts::standing(1, Vec3::new(2.5, 65.0, 0.5)));
     tick_at(&mut world, 10);
@@ -344,6 +368,12 @@ fn the_gas_needs_water_under_the_eyes_and_a_clear_line() {
 
 #[test]
 fn a_change_to_an_eruption_announces_it() {
+    let quiet = |world: &mut MemoryWorld| {
+        world.context().events.drain();
+        while world.context().block_events.take_first().is_some() {}
+        world.take_game_events();
+        world.listen(BlockPos::new(0, 64, 3), 16);
+    };
     for (phase, sound) in [
         ("erupting", "minecraft:block.potent_sulfur.geyser_eruption"),
         (
@@ -351,11 +381,9 @@ fn a_change_to_an_eruption_announces_it() {
             "minecraft:block.potent_sulfur.geyser_continuous_eruption",
         ),
     ] {
-        let mut world = column(1, phase);
-        world.context().events.drain();
-        while world.context().block_events.take_first().is_some() {}
-        world.listen(BlockPos::new(0, 64, 3), 16);
-        on_place(&mut world, geyser(phase), POS);
+        let mut world = column(1, "dormant");
+        quiet(&mut world);
+        world.set_block_default(POS, geyser(phase), UpdateFlags::ALL);
         assert_eq!(sound_names(&world), [sound]);
         let queued = world.context_ref().block_events.records().to_vec();
         assert_eq!(queued.len(), 1);
@@ -366,13 +394,15 @@ fn a_change_to_an_eruption_announces_it() {
                 .iter()
                 .any(|post| post.event == GameEvent::BLOCK_ACTIVATE)
         );
+        // The block takes its own event, so the clients get it.
+        let behaviour = crate::blocks::vanilla();
+        assert!(behaviour.trigger_event(&mut world, geyser(phase), POS, 0, 0));
     }
     for phase in ["dry", "wet", "dormant"] {
-        let mut world = column(1, phase);
-        world.context().events.drain();
-        while world.context().block_events.take_first().is_some() {}
-        on_place(&mut world, geyser(phase), POS);
-        assert!(sound_names(&world).is_empty());
+        let mut world = column(1, "erupting");
+        quiet(&mut world);
+        world.set_block_default(POS, geyser(phase), UpdateFlags::ALL);
+        assert!(sound_names(&world).is_empty(), "{phase}");
         assert!(world.context_ref().block_events.records().is_empty());
     }
 }

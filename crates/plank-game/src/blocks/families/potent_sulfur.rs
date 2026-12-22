@@ -7,11 +7,12 @@
 //! * the block below is in `#minecraft:causes_continuous_geyser_eruptions` (and its fluid is
 //!   empty or a source): `continuous`;
 //! * the block below is in `#minecraft:causes_periodic_geyser_eruptions` (same fluid rule):
-//!   `erupting` stays, anything else becomes `dormant` (vanilla also resets the block entity's
-//!   countdown here; the block entity is not modelled);
+//!   `erupting` stays, anything else becomes `dormant`; a shape update that turns it dormant
+//!   from another state forgets the countdown ([`update_shape`]);
 //! * otherwise `wet`.
 //!
-//! The geyser itself (the block entity's plume, launches and nausea) is not modelled yet.
+//! The geyser itself (countdown, launches, nausea and the start of an eruption) is
+//! [`crate::block_entity::potent_sulfur`].
 
 use plank_types::BlockPos;
 
@@ -50,6 +51,16 @@ pub fn valid_block_state(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u
         };
     }
     with(state, PROPERTY, "wet")
+}
+
+/// `updateShape`: [`valid_block_state`]; a geyser that turns dormant draws its next countdown
+/// afresh.
+pub fn update_shape(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
+    let next = valid_block_state(world.as_dyn(), state, pos);
+    if value(next) == Some("dormant") && !matches!(value(state), Some("dormant" | "erupting")) {
+        crate::block_entity::potent_sulfur::reset_countdown(world, pos);
+    }
+    next
 }
 
 #[cfg(test)]
