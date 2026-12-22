@@ -217,3 +217,66 @@ fn compact_criterion(trigger: &str, conditions: &Value) -> Result<Option<Value>,
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    /// A stable text of the table: one line per trigger and recipe, recipes in the
+    /// registry order each list holds them in, the item lists sorted by item name.
+    fn table_text(recipes: &RecipeManager, table: &UnlockTable) -> String {
+        let id = |recipe: RecipeIdx| recipes.get(recipe).expect("a recipe").id.clone();
+        let mut lines = Vec::new();
+        for &recipe in &table.tick {
+            lines.push(format!("tick {}", id(recipe)));
+        }
+        for (block, recipe) in &table.enter_block {
+            lines.push(format!("enter_block {block} {}", id(*recipe)));
+        }
+        for (min, recipe) in &table.slots_occupied {
+            lines.push(format!("slots {min} {}", id(*recipe)));
+        }
+        let mut items: Vec<(&str, &Vec<RecipeIdx>)> = table
+            .by_item
+            .iter()
+            .map(|(item, list)| (item.name(), list))
+            .collect();
+        items.sort_unstable();
+        for (item, list) in items {
+            for &recipe in list {
+                lines.push(format!("item {item} {}", id(recipe)));
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// The unlock table derived from the manager, through one digest per release. The
+    /// expected digests were computed from the recipe unlock documents that were
+    /// committed before the advancements were read from the server jar, decoded by the
+    /// code of that time, not from what the loader gives.
+    #[test]
+    fn the_unlock_table_keeps_the_content_of_the_former_tables() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for (version, expected) in [
+            (
+                plank_data::GameVersion::V26_3,
+                "e3e11b5baa19aa234af899ecb0066a928d6b3cf2934c9991578103dba09accfa",
+            ),
+            (
+                plank_data::GameVersion::V26_4,
+                "d83215dbfc9b211919dbc27be2c6c0a38f5c6aad03c43e9d5825efe0d3fb2fb9",
+            ),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let text = table_text(manager_of(version), unlocks_of(version));
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(&text)),
+                    expected,
+                    "{version}"
+                );
+            });
+        }
+    }
+}

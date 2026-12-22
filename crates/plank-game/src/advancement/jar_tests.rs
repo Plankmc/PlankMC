@@ -9,6 +9,7 @@
 
 use super::*;
 use plank_data::GameVersion;
+use sha2::{Digest, Sha256};
 
 /// The plain advancements of `version` as the loader reads them from its jar.
 fn jar_entries(version: GameVersion) -> Vec<(String, String)> {
@@ -118,6 +119,36 @@ fn jar_advancements_build_both_managers_in_id_order() {
             version == GameVersion::V26_4,
             "{version}"
         );
+    }
+}
+
+/// Every advancement's id and text, in manager order, through one digest per release. The
+/// expected digests were computed from the advancement documents that were committed
+/// before the advancements were read from the server jar, not from what the loader gives.
+#[test]
+fn advancements_keep_the_ids_content_and_order_of_the_former_tables() {
+    for (version, count, expected) in [
+        (
+            GameVersion::V26_3,
+            1866,
+            "5bd0f9ff65fc2d6fe6cbf15677f43c28d754211f69f07c47b53b0a46a53921eb",
+        ),
+        (
+            GameVersion::V26_4,
+            1919,
+            "82aea32b26926fc1b3dea096b194ad8a34b572d0051ae37ee58f419db3064f08",
+        ),
+    ] {
+        let texts: std::collections::HashMap<String, String> =
+            jar_entries(version).into_iter().collect();
+        let manager = AdvancementManager::try_of(version).unwrap();
+        assert_eq!(manager.len(), count, "{version}");
+        assert_eq!(texts.len(), count, "{version}");
+        let mut hash = Sha256::new();
+        for (_, advancement) in manager.entries() {
+            hash.update(format!("{}\n{}\n", advancement.id, texts[&advancement.id]));
+        }
+        assert_eq!(format!("{:x}", hash.finalize()), expected, "{version}");
     }
 }
 
