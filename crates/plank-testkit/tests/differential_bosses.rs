@@ -54,8 +54,11 @@
     clippy::cast_precision_loss
 )]
 
+use std::cell::RefCell;
+
 use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::packets::play::InteractionHand;
+use plank_testkit::comparison_rules::{HeldData, data_entries, data_line, random_pitch};
 use plank_testkit::tick_cases::{TickSetup, command_coordinate};
 use plank_types::BlockPos;
 
@@ -63,15 +66,21 @@ use crate::differential_mobs::{
     ALPHA, Lab, Style, differential, differential_with, mask, preamble, setup,
 };
 
-/// A sound line reduced to its name, source and volume: the position and the pitch are drawn
-/// from the level random.
+/// A sound line reduced to its name, source, volume and fixed pitch: the position, and a
+/// pitch [`random_pitch`] says is drawn, differ between runs.
 fn sound_shape(l: &str) -> Option<String> {
     let rest = l.strip_prefix("sound ")?;
     let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
     let volume = tail
         .split_once(" volume ")
         .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
+    let name = head.split(' ').next().unwrap_or("");
+    let pitch = tail
+        .split_once(" pitch ")
+        .and_then(|(_, value)| value.parse().ok())
+        .filter(|&value| !random_pitch(name, value))
+        .map_or_else(String::new, |value| format!(" pitch {value}"));
+    Some(format!("sound {head} volume {volume}{pitch}"))
 }
 
 /// The synched values a tracker resends at their default, which Paper does not send (the known
@@ -91,14 +100,46 @@ pub(crate) fn strip_defaults(l: &str) -> String {
     out
 }
 
+/// The values [`strip_defaults`] takes for resends, by index.
+const DEFAULT_VALUES: &[(&str, &str)] = &[
+    ("5", "false"),
+    ("16", "false"),
+    ("16", "0"),
+    ("17", "0"),
+    ("18", "0"),
+];
+
+/// [`strip_defaults`] following what the client holds: a value at its default is left out only
+/// where it changes nothing (the client saw the entity spawn and holds the default, or holds
+/// that value already). A value going back to its default stays.
+fn without_default_resends(held: &mut HeldData, l: &str) -> Option<String> {
+    if let Some(rest) = l.strip_prefix("add_entity ") {
+        held.spawned(rest.split(' ').next().unwrap_or(""));
+    }
+    let Some((label, entries)) = data_entries(l) else {
+        return Some(l.to_owned());
+    };
+    let mut kept = Vec::new();
+    for &(index, value) in &entries {
+        let resend = DEFAULT_VALUES.contains(&(index, value))
+            && (held.untouched(label, index) || held.holds(label, index, value));
+        if !resend {
+            kept.push((index, value));
+        }
+        held.set(label, index, value);
+    }
+    (!kept.is_empty()).then(|| data_line(label, &kept))
+}
+
 /// The lines a wither build and its charge may show: everything deterministic but the
 /// random-driven motion (already hidden by [`Style::QUIET`]).
-fn wither_line(l: &str) -> Option<String> {
+fn wither_line(held: &mut HeldData, l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         return Some(sound);
     }
+    let l = &without_default_resends(held, l)?;
     if l.starts_with("entity_data ") {
-        return Some(strip_defaults(l));
+        return Some(l.to_owned());
     }
     let kept = l.starts_with("add_entity ")
         || l.starts_with("attributes ")
@@ -113,25 +154,21 @@ fn wither_line(l: &str) -> Option<String> {
 /// A breeze's lines: sounds with the breeze in their name (ambient rolls follow the tick
 /// count, which started earlier on one server), spawns without their label or position (the
 /// shot direction is drawn), synched data, and the hits' shape.
-fn breeze_line(l: &str) -> Option<String> {
+fn breeze_line(held: &mut HeldData, l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         if sound.contains("idle") || sound.contains("ambient") {
             return None;
         }
         return sound.contains("breeze").then_some(sound);
     }
+    let l = &without_default_resends(held, l)?;
     if l.starts_with("add_entity ") {
         let kind = l.split(' ').nth(2).unwrap_or("");
         let after = l.split_once(") ").map_or("", |(_, after)| after);
         return Some(format!("add_entity <e> {kind} {after}"));
     }
     if l.starts_with("entity_data E1 ") {
-        // A value reset to its default (the breeze standing again) is not sent by Plank's
-        // synched-data tracker: pinned.
-        if l == "entity_data E1 [6=pose 0]" {
-            return None;
-        }
-        return Some(strip_defaults(l));
+        return Some(l.to_owned());
     }
     if l.starts_with("attributes E1 ") || l.starts_with("entity_event E1 ") {
         return Some(l.to_owned());
@@ -173,7 +210,7 @@ fn mask_creaking_uuid(l: &str) -> String {
 
 /// A creaking heart's lines: block entity data without its UUID, spawns without their drawn
 /// position, block updates, sounds without position or pitch.
-fn creaking_line(l: &str) -> Option<String> {
+fn creaking_line(held: &mut HeldData, l: &str) -> Option<String> {
     if let Some(sound) = sound_shape(l) {
         // The creaking's spawn and step sounds are not broadcast by Plank (the spawn sound
         // goes through a mob context with no player port): pinned.
@@ -186,6 +223,9 @@ fn creaking_line(l: &str) -> Option<String> {
         return Some(mask_creaking_uuid(l));
     }
     if l.starts_with("add_entity ") {
+        // The heart's spawn draws the creaking's position and yaw.
+        held.spawned(l.split(' ').nth(1).unwrap_or(""));
+        let l = l.split_once(" rot ").map_or(l, |(head, _)| head);
         return Some(mask(l, " at (", ")"));
     }
     if l.starts_with("entity_data ") {
@@ -196,7 +236,7 @@ fn creaking_line(l: &str) -> Option<String> {
         if l.contains("15=") || l.ends_with("[9=1f]") || l.ends_with("[9=0f]") {
             return None;
         }
-        return Some(strip_defaults(&l));
+        return without_default_resends(held, &l);
     }
     // Plank sends the teardown event at the spawn as well: pinned.
     if l == "entity_event E1 60" {
@@ -259,12 +299,10 @@ async fn wither_body(lab: &mut Lab<'_>) -> Result<()> {
             .await?;
     }
     lab.steps("charge", 40).await?;
-    lab.window(
-        "wither built and charging",
-        from,
-        Style::QUIET,
-        &wither_line,
-    );
+    let held = RefCell::new(HeldData::default());
+    lab.window("wither built and charging", from, Style::QUIET, &|l| {
+        wither_line(&mut held.borrow_mut(), l)
+    });
 
     let positions: Vec<BlockPos> = (3..=5)
         .flat_map(|x| (-60..=-58).map(move |y| BlockPos::new(x, y, 2)))
@@ -316,7 +354,10 @@ async fn breeze_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     lab.s.run_ticks("fight", 80).await?;
-    lab.window("breeze against Alpha", from, Style::QUIET, &breeze_line);
+    let held = RefCell::new(HeldData::default());
+    lab.window("breeze against Alpha", from, Style::QUIET, &|l| {
+        breeze_line(&mut held.borrow_mut(), l)
+    });
     Ok(())
 }
 
@@ -356,12 +397,11 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&["gamerule spawn_monsters false", "gamerule spawn_mobs false"])
         .await?;
     lab.s.run_ticks("settle", 30).await?;
-    lab.window(
-        "heart awake and spawning",
-        from,
-        Style::QUIET,
-        &creaking_line,
-    );
+    // Both windows follow one client, so the teardown window knows the values sent before.
+    let held = RefCell::new(HeldData::default());
+    lab.window("heart awake and spawning", from, Style::QUIET, &|l| {
+        creaking_line(&mut held.borrow_mut(), l)
+    });
     lab.require_lines(from, "the heart spawning a creaking", |l| {
         l.starts_with("add_entity") && l.contains("creaking")
     })?;
@@ -369,7 +409,9 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.cmd("setblock 4 -59 2 minecraft:air").await?;
     lab.s.run_ticks("torn down", 60).await?;
-    lab.window("heart removed", from, Style::QUIET, &creaking_line);
+    lab.window("heart removed", from, Style::QUIET, &|l| {
+        creaking_line(&mut held.borrow_mut(), l)
+    });
     lab.require_lines(from, "the creaking torn down with its heart", |l| {
         l.starts_with("remove ")
     })?;
