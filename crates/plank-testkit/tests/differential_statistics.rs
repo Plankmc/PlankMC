@@ -302,10 +302,7 @@ async fn report(server: &Server, version: GameVersion) -> Report {
         .await
         .unwrap();
     s.wait(Duration::from_millis(500)).await.unwrap();
-    let stats_id = match version {
-        GameVersion::V26_3 => plank_protocol::ids_26_3::play::clientbound::AWARD_STATS,
-        GameVersion::V26_4 => plank_protocol::ids::play::clientbound::AWARD_STATS,
-    };
+    let stats_id = plank_protocol::ids_26_3::play::clientbound::AWARD_STATS;
     let packet = {
         let trace = s.session("Alpha").unwrap().trace();
         trace

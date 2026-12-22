@@ -52,7 +52,7 @@ use plank_protocol::types::{BitSet, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::BlockPos;
 
-use crate::client::{Captured, JoinTrace, SystemMessage};
+use crate::client::{ADD_ENTITY_MOTION, Captured, JoinTrace, SystemMessage};
 use crate::compare::ChunkView;
 use crate::stacks;
 
@@ -119,6 +119,7 @@ fn kind(id: i32) -> Kind {
         | cb::ENTITY_POSITION_SYNC
         | cb::TELEPORT_ENTITY
         | cb::SET_ENTITY_MOTION
+        | ADD_ENTITY_MOTION
         | cb::BUNDLE_DELIMITER
         | cb::SET_HEALTH
         | cb::SET_EXPERIENCE
@@ -916,6 +917,7 @@ mod tests {
             state: State::Play,
             id,
             body,
+            version: plank_data::GameVersion::V26_3,
         }
     }
 
@@ -1047,6 +1049,7 @@ mod tests {
                 state: State::Play,
                 id: cb::KEEP_ALIVE,
                 body: vec![0; 8],
+                version: plank_data::GameVersion::V26_3,
             },
             captured(cb::LIGHT_UPDATE, &light),
             captured(
@@ -1113,6 +1116,7 @@ mod tests {
                 state: State::Play,
                 id: cb::LEVEL_CHUNK_WITH_LIGHT,
                 body,
+                version: plank_data::GameVersion::V26_3,
             }
         };
         let forget = |x: i32, z: i32| {
@@ -1121,6 +1125,7 @@ mod tests {
                 state: State::Play,
                 id: cb::FORGET_LEVEL_CHUNK,
                 body: packed.to_be_bytes().to_vec(),
+                version: plank_data::GameVersion::V26_3,
             }
         };
         let trace = JoinTrace {
@@ -1183,6 +1188,7 @@ mod tests {
             state: State::Play,
             id: cb::CONTAINER_SET_SLOT,
             body: vec![0, state, 0, 36, 0],
+            version: plank_data::GameVersion::V26_3,
         };
         let packets = [slot(5), slot(6), slot(8)];
         let view = step_view(&packets, 1, &BTreeMap::new());

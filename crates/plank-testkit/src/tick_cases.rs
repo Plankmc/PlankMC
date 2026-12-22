@@ -126,21 +126,21 @@ use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, AddTransientBlock, Animate, BlockEntityData, BlockEvent, BlockUpdate, BossEvent,
-    BossEventOperation, ContainerClose, ContainerSetData, Cooldown, DamageEvent, DebugEvent,
-    DebugEventValue, EntityDataValue, EntityEvent, EntityPositionSync, Explode, GameEvent,
-    HurtAnimation, InteractionHand, LevelEvent, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
-    OpenScreen, ParticleOptions, PlayerPosition, PositionPath, ProjectilePower, RemoveEntities,
-    RemoveMobEffect, SectionBlocksUpdate, SetEntityData, SetEntityMotion, SetExperience, SetHealth,
-    Sound, SoundEntity, SoundEventRef, TakeItemEntity, TeleportEntity, UpdateMobEffect, VecDelta,
-    debug_subscription, unpack_degrees,
+    AddEntity, AddEntityMotion, AddTransientBlock, Animate, BlockEntityData, BlockEvent,
+    BlockUpdate, BossEvent, BossEventOperation, ContainerClose, ContainerSetData, Cooldown,
+    DamageEvent, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent, EntityPositionSync,
+    Explode, GameEvent, HurtAnimation, InteractionHand, LevelEvent, MoveEntityPos,
+    MoveEntityPosRot, MoveEntityRot, OpenScreen, ParticleOptions, PlayerPosition, PositionPath,
+    ProjectilePower, RemoveEntities, RemoveMobEffect, SectionBlocksUpdate, SetEntityData,
+    SetEntityMotion, SetExperience, SetHealth, Sound, SoundEntity, SoundEventRef, TakeItemEntity,
+    TeleportEntity, UpdateMobEffect, VecDelta, debug_subscription, unpack_degrees,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, ChunkPos};
 
 use crate::blocks_cases::{canon, pos_text, state_name};
-use crate::client::{Captured, JoinTrace, Session, operators_json};
+use crate::client::{ADD_ENTITY_MOTION, Captured, JoinTrace, Session, operators_json};
 use crate::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch, with_dimensions,
@@ -1133,6 +1133,7 @@ fn is_entity_signal(id: i32) -> bool {
         cb::ADD_ENTITY
             | cb::REMOVE_ENTITIES
             | cb::SET_ENTITY_MOTION
+            | ADD_ENTITY_MOTION
             | cb::MOVE_ENTITY_POS
             | cb::MOVE_ENTITY_POS_ROT
             | cb::MOVE_ENTITY_ROT
@@ -1460,6 +1461,14 @@ fn entity_line(
                 format!("motion {label}")
             }
         }),
+        ADD_ENTITY_MOTION => decoded::<AddEntityMotion>(body).map(|m| {
+            let label = labels.label(m.entity_id.0);
+            if entities.motion {
+                format!("add_entity_motion {label} {}", motion3(m.impulse.0))
+            } else {
+                format!("add_entity_motion {label}")
+            }
+        }),
         cb::MOVE_ENTITY_POS => decoded::<MoveEntityPos>(body).map(|m| {
             format!(
                 "move {} {}{}",
@@ -1528,7 +1537,7 @@ fn other_entity_line(packet: &Captured, labels: &EntityLabels) -> Option<String>
             let ids: Vec<String> = r.entity_ids.iter().map(|id| labels.label(id.0)).collect();
             format!("remove [{}]", ids.join(", "))
         }),
-        cb::EXPLODE => decoded::<Explode>(body).map(|e| explode_text(&e)),
+        cb::EXPLODE => spawn_form::<Explode>(packet).map(|e| explode_text(&e)),
         cb::ADD_TRANSIENT_BLOCK => decoded::<AddTransientBlock>(body).map(|t| {
             format!(
                 "transient_block {} {}",
@@ -1596,6 +1605,13 @@ pub fn entity_text(entity: &Compound, keys: &[&str]) -> String {
 
 fn decoded<T: Decode>(body: &[u8]) -> Result<T, String> {
     decode_exact::<T>(body).map_err(|e| format!("<undecodable: {e}>"))
+}
+
+/// [`decoded`] for a packet whose layout the session's version decides.
+fn spawn_form<T: Decode>(packet: &Captured) -> Result<T, String> {
+    packet
+        .decode_spawn_form()
+        .map_err(|e| format!("<undecodable: {e}>"))
 }
 
 /// A registry entry name (`minecraft:` dropped), or `#id`.
@@ -2177,9 +2193,6 @@ pub fn histogram_text(counts: &BTreeMap<String, u32>) -> String {
 }
 
 /// The trace index of the first `ticking_step` with `steps` remaining at or after `from`.
-/// Matched by name in the trace's own version table: the wire id differs between 26.3
-/// and 26.4 (a packet was inserted ahead of it), so the 26.3 id alone never matches a
-/// 26.4 trace.
 pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<usize> {
     trace
         .packets
@@ -2910,7 +2923,6 @@ impl<'a> TickScript<'a> {
         let entities = self.entities;
         let movement = self.movement_signals;
         let reads = self.players.iter_mut().map(|player| async move {
-            let version = player.session.trace().version;
             let read = match duration {
                 Some(duration) => player.session.pump_for(duration).await.map(|()| true),
                 None => {
@@ -2918,7 +2930,7 @@ impl<'a> TickScript<'a> {
                         .session
                         .pump_until_signal_quiet(quiet, STEP_MAX, &mut |p| {
                             is_rendered_full(p, options, extras, entities)
-                                && (movement || !is_movement(p.id, version))
+                                && (movement || !is_movement(p.id))
                         })
                         .await
                 }
@@ -3240,31 +3252,16 @@ impl TickScript<'_> {
 // =============================================================================================
 
 /// Whether a clientbound play packet with this id is entity movement a tracker sends on its own
-/// update-interval slot (motion, relative moves, rotations, position syncs). The ids follow
-/// the trace's protocol version (the tables differ from 26.4 on).
-fn is_movement(id: i32, version: plank_data::GameVersion) -> bool {
-    use plank_data::GameVersion;
-    match version {
-        GameVersion::V26_4 => {
-            use plank_protocol::ids::play::clientbound as cb4;
-            matches!(
-                id,
-                cb4::SET_ENTITY_MOTION
-                    | cb4::MOVE_ENTITY_POS
-                    | cb4::MOVE_ENTITY_POS_ROT
-                    | cb4::MOVE_ENTITY_ROT
-                    | cb4::ENTITY_POSITION_SYNC
-            )
-        }
-        GameVersion::V26_3 => matches!(
-            id,
-            cb::SET_ENTITY_MOTION
-                | cb::MOVE_ENTITY_POS
-                | cb::MOVE_ENTITY_POS_ROT
-                | cb::MOVE_ENTITY_ROT
-                | cb::ENTITY_POSITION_SYNC
-        ),
-    }
+/// update-interval slot (motion, relative moves, rotations, position syncs).
+fn is_movement(id: i32) -> bool {
+    matches!(
+        id,
+        cb::SET_ENTITY_MOTION
+            | cb::MOVE_ENTITY_POS
+            | cb::MOVE_ENTITY_POS_ROT
+            | cb::MOVE_ENTITY_ROT
+            | cb::ENTITY_POSITION_SYNC
+    )
 }
 
 impl TickScript<'_> {
@@ -3483,6 +3480,7 @@ mod tests {
             state: State::Play,
             id,
             body,
+            version: plank_data::GameVersion::V26_3,
         }
     }
 
