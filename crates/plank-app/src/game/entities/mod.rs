@@ -1205,17 +1205,26 @@ impl ServerState {
     /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
     /// `Ready` join it with fresh entity ids and pair at once (D9).
     fn entity_lifecycle(&mut self) {
+        let mut unloaded = FxHashSet::default();
         for pos in std::mem::take(&mut self.world.chunks.items.unloaded_chunks) {
             let store = &mut self.block_changes.context.entities;
             let gone = store.unload_chunk(pos);
             store.set_chunk_level(pos, Visibility::Hidden);
             for entity in gone {
+                unloaded.insert(entity.base.uuid);
                 let id = entity.id();
                 self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, &mut self.players);
                 // The frame's map markers go with it, as on every removal.
                 self.forget_frame_markers(id);
             }
+        }
+        // What a mob that left with its chunk held and stayed loaded drops its lead.
+        if !unloaded.is_empty() {
+            plank_game::entity::mob::leash::holders_gone(
+                &mut self.block_changes.context.entities,
+                &unloaded,
+            );
         }
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
             let record = self.redecode_mob(record);

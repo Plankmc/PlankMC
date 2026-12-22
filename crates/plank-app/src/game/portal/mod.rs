@@ -74,6 +74,7 @@ use plank_game::world::BlockWorld;
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::HeightmapKind;
+use rustc_hash::FxHashSet;
 use tracing::error;
 
 use super::ServerState;
@@ -1120,6 +1121,11 @@ impl ServerState {
                 // the copy arrives unleashed; an unresolved holder is kept on the copy.
                 plank_game::entity::mob::leash::drop_leash_at_dimension_change(&mut view, id);
                 let removed = remove_entity(&mut view, id, RemovalReason::ChangedDimension)?;
+                // What it held and stays behind drops its lead: the copy is a new holder.
+                plank_game::entity::mob::leash::holders_gone(
+                    &mut view.context().entities,
+                    &FxHashSet::from_iter([removed.base.uuid]),
+                );
                 let saved = encode_copy(&removed)?;
                 let Decoded::Record(mut copy) = decode(&saved) else {
                     return None;

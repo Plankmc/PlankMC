@@ -32,7 +32,7 @@ use bytes::Bytes;
 use plank_game::entity::{Entity, EntityRef};
 use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::{Encode, Packet, encode_packet};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -245,13 +245,23 @@ impl ServerState {
     }
 
     /// The player object holding leashes is gone or can no longer interact with its level
-    /// (quit, death, respawn, end credits, spectator): the mobs and vehicles it held in any
+    /// (quit, death, respawn, end credits): the mobs and vehicles it held in any
     /// level drop their leads at their next leash tick (`Leashable.tickLeash`).
     pub(crate) fn leash_holder_gone(&mut self, uuid: Uuid) {
+        let gone = FxHashSet::from_iter([uuid.as_u128()]);
         for changes in self.all_block_changes_mut() {
-            plank_game::entity::mob::leash::player_holder_gone(
+            plank_game::entity::mob::leash::holders_gone(&mut changes.context.entities, &gone);
+        }
+    }
+
+    /// The player `uuid` became a spectator or left spectator: the leashes it holds in any
+    /// level are cut at their next leash tick, unless it left spectator before that tick.
+    pub(crate) fn leash_holder_spectator(&mut self, uuid: Uuid, spectator: bool) {
+        for changes in self.all_block_changes_mut() {
+            plank_game::entity::mob::leash::holder_spectator(
                 &mut changes.context.entities,
                 uuid.as_u128(),
+                spectator,
             );
         }
     }

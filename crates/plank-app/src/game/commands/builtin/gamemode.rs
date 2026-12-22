@@ -136,15 +136,16 @@ impl ServerState {
         }
         // `ServerPlayer.setGameMode` to spectator: the shoulder entities come off, the
         // player stops riding, stops using its item and stops its location-based effects.
+        // A spectator holds no leash, in whichever level the mob is; the mob asks at its
+        // leash tick, so a player back before it keeps the leash.
+        if let Some(uuid) = self
+            .players
+            .get(&connection)
+            .map(crate::game::player::Player::uuid)
+        {
+            self.leash_holder_spectator(uuid, mode == GameMode::Spectator);
+        }
         if mode == GameMode::Spectator {
-            // A spectator holds no leash, in whichever level the mob is.
-            if let Some(uuid) = self
-                .players
-                .get(&connection)
-                .map(crate::game::player::Player::uuid)
-            {
-                self.leash_holder_gone(uuid);
-            }
             self.drop_shoulders_now(connection);
             crate::game::riding::dismount_now(self, connection);
             self.stop_using_item(connection);
