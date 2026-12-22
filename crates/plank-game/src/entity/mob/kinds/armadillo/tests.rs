@@ -406,3 +406,39 @@ fn scared_body_and_head_rotation_freeze() {
         "an idle armadillo keeps its head"
     );
 }
+
+/// Rolling up and out are entity actions, a shed scute is a placed entity.
+#[test]
+fn rolling_and_shedding_post_game_events() {
+    use crate::world::game_event::GameEvent;
+
+    let mut h = harness();
+    let at = Vec3::new(0.5, 64.0, 0.5);
+    let id = h.id;
+    h.world.listen(BlockPos::new(0, 64, 0), 16);
+    h.world.take_game_events();
+    let posted = |h: &mut Harness| -> Vec<GameEvent> {
+        h.world
+            .take_game_events()
+            .iter()
+            .map(|post| {
+                assert_eq!(post.origin, at);
+                assert_eq!(post.context.source, Some(EntityRef::Stored(id)));
+                post.event
+            })
+            .collect()
+    };
+    h.mob(|cx| super::roll_up(cx, None));
+    assert_eq!(posted(&mut h), [GameEvent::ENTITY_ACTION]);
+    h.mob(|cx| super::roll_up(cx, None));
+    assert_eq!(posted(&mut h), [], "already rolled up");
+    h.mob(super::roll_out);
+    assert_eq!(posted(&mut h), [GameEvent::ENTITY_ACTION]);
+    h.mob(super::roll_out);
+    assert_eq!(posted(&mut h), [], "not scared");
+    if let Species::Armadillo(data) = &mut mob_in(&mut h.world, id).species {
+        data.scute_time = 1;
+    }
+    h.run(|cx| super::custom_server_ai_step(cx, None));
+    assert_eq!(posted(&mut h), [GameEvent::ENTITY_PLACE]);
+}

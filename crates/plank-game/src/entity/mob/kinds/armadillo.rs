@@ -289,6 +289,7 @@ pub fn roll_up(cx: &mut MobCtx<'_>, nav: Option<&mut dyn Navigator>) {
         ageable.in_love = 0;
     }
     cx.base_mut().motion = plank_types::Vec3::ZERO;
+    cx.game_event(GameEvent::ENTITY_ACTION);
     make_sound(cx, "minecraft:entity.armadillo.roll");
     switch_to_state(cx, ArmadilloState::Rolling);
 }
@@ -298,6 +299,7 @@ pub fn roll_out(cx: &mut MobCtx<'_>) {
     if !is_scared(cx.mob()) {
         return;
     }
+    cx.game_event(GameEvent::ENTITY_ACTION);
     make_sound(cx, "minecraft:entity.armadillo.unroll_finish");
     switch_to_state(cx, ArmadilloState::Idle);
 }
@@ -340,6 +342,7 @@ fn scute_step(cx: &mut MobCtx<'_>) {
     }
     if super::chicken::drop_gift(cx, "minecraft:gameplay/armadillo_shed", None) {
         super::chicken::play_with_pitch(cx, "minecraft:entity.armadillo.scute_drop");
+        cx.game_event(GameEvent::ENTITY_PLACE);
     }
     let next = cx.e().next_int(6000) + 6000;
     if let Species::Armadillo(data) = &mut cx.mob_mut().species {
