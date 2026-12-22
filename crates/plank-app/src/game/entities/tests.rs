@@ -1880,3 +1880,82 @@ fn a_command_block_runs_at_gamemaster_level() {
         "level 2 runs"
     );
 }
+
+/// Live changes to a vehicle's common keys reach its saved compound: the tags of a command,
+/// on a vehicle loaded from disk and on a new one, and the name a minecart item gives.
+#[test]
+fn a_vehicle_saves_its_live_tags_and_name() {
+    use plank_items::ComponentType;
+    use plank_items::components::ComponentValue;
+    use plank_items::components::text::Text;
+
+    let home = ChunkPos::new(0, 0);
+    let stored = Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with("Pos", doubles([2.5, -60.0, 2.5]))
+        .with("NoGravity", true)
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with("CustomName", Tag::String("Kept".to_owned()))
+        .with("Tags", Tag::List(vec![Tag::String("old".to_owned())]));
+    let (mut state, storage, _channel, _recorder) = ready(|storage| {
+        storage.script_entities(
+            key(home),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: vec![stored.clone()],
+                raw: Arc::new(Compound::new()),
+            })),
+        );
+    });
+    state
+        .summon_entity(
+            "minecraft:oak_chest_boat",
+            plank_types::Vec3::new(0.5, -60.0, 0.5),
+            None,
+        )
+        .unwrap();
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:hopper_minecart").unwrap(), 1);
+    stack.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(Text::literal("Sorter"))),
+    );
+    plank_game::entity::vehicle::minecart::spawn_from_stack(
+        &mut state.level_blocks(),
+        plank_game::entity::vehicle::record::MinecartKind::Hopper,
+        plank_types::Vec3::new(4.5, -60.0, 4.5),
+        plank_types::Vec3::ZERO,
+        &stack,
+    )
+    .unwrap();
+    for line in [
+        "tag @e[type=minecraft:oak_boat] remove old",
+        "tag @e[type=minecraft:oak_boat] add shop",
+        "tag @e[type=minecraft:oak_chest_boat] add shop",
+    ] {
+        state.handle(
+            Inbound::Console {
+                line: line.to_owned(),
+            },
+            Instant::now(),
+        );
+    }
+    state.refresh_store_records();
+    save_and_write(&mut state, &storage);
+    let saved = storage.entities(key(home)).unwrap().entities;
+    let by_id = |id: &str| {
+        saved
+            .iter()
+            .find(|e| e.string("id") == Some(id))
+            .unwrap_or_else(|| panic!("{id} in {saved:?}"))
+    };
+    let shop = Tag::List(vec![Tag::String("shop".to_owned())]);
+    assert_eq!(by_id("minecraft:oak_boat").get("Tags"), Some(&shop));
+    assert_eq!(
+        by_id("minecraft:oak_boat").get("CustomName"),
+        Some(&Tag::String("Kept".to_owned()))
+    );
+    assert_eq!(by_id("minecraft:oak_chest_boat").get("Tags"), Some(&shop));
+    assert_eq!(
+        by_id("minecraft:hopper_minecart").get("CustomName"),
+        Some(&Tag::String("Sorter".to_owned()))
+    );
+}
