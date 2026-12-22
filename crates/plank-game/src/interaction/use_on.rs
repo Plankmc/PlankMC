@@ -27,6 +27,11 @@
 //! vine harvests, the composter at level 8, the lectern's menu, the jukebox's eject, the
 //! shelf's swap) and the item's `useOn` (`m9b_item_use_on`: bone meal, flint and steel, fire
 //! charges). Each answers `None` for a click it does not take, and the M9 path goes on.
+//! Honeycombs wax copper blocks, shears stop a plant head and cushion items are placed. A
+//! main-hand click on a fence ties the player's led mobs before the held item's turn, and
+//! one with a light item cycles a light block.
+//!
+//! A sign's click actions are read here and run by the application ([`UseReply`]).
 //!
 //! The M10 blocks (design D46) join the same two steps first (`m10_block_use_item_on`: TNT
 //! with flint and steel or a fire charge, cakes, respawn anchors; `m10_use_without_item`:
@@ -45,6 +50,7 @@
 
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
+use plank_types::text::{ClickEvent, DialogRef};
 use plank_types::{BlockPos, GameMode};
 
 use super::clip::{self, ClipFluid};
@@ -58,6 +64,7 @@ use crate::blocks::reactor::{AnalogKind, GrowingKind, Reactor, reactor};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::blocks::{composter, shelf};
 use crate::entity::EntityRef;
+use crate::entity::mob::leash;
 use crate::loot::random::{RandomSequences, RandomSource};
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
@@ -130,6 +137,19 @@ pub enum UseReply {
         /// The front side.
         front: bool,
     },
+    /// A sign's `run_command` line: the application runs it as the user from the sign at
+    /// `pos`.
+    SignCommand {
+        /// The sign.
+        pos: BlockPos,
+        /// The command, without its leading slash.
+        command: String,
+    },
+    /// A sign's `show_dialog` line.
+    ShowDialog(DialogRef),
+    /// The sign has click actions but not `allow_op_features`: the red
+    /// `sign.click_actions_disabled` overlay.
+    SignActionsDisabled,
     /// The tool in this hand broke while used (`onEquippedItemBroken`): the break entity event
     /// goes to the user and the players tracking them.
     ItemBroke {
@@ -326,6 +346,9 @@ pub fn use_item_on_with(
     let something_in_hands = !stack.is_empty() || !other_hand.is_empty();
     let original = stack.clone();
     let suppress_block = placer.secondary_use && something_in_hands;
+    // What a block that did not take the click still left to do (a sign's commands ahead
+    // of a cancelled one).
+    let mut carried = Vec::new();
     if !suppress_block {
         let outcome = block_use_item_on(world, context, hand, stack, state, hit);
         let result = outcome.result;
@@ -341,13 +364,22 @@ pub fn use_item_on_with(
             if outcome.result.consumes_action() {
                 return (outcome, false);
             }
+            carried = outcome.replies;
         }
     }
     if stack.is_empty() || on_cooldown {
-        return (UseOutcome::of(InteractionResult::Pass), false);
+        let outcome = UseOutcome {
+            result: InteractionResult::Pass,
+            replies: carried,
+        };
+        return (outcome, false);
     }
     let before = stack.clone();
-    let used = item_use_on(world, context, hand, stack, other_hand, hit);
+    let mut used = item_use_on(world, context, hand, stack, other_hand, hit);
+    if !carried.is_empty() {
+        carried.append(&mut used.replies);
+        used.replies = carried;
+    }
     if placer.infinite_materials() {
         // `hasInfiniteMaterials`: the count is restored after the use.
         *stack = before.copy_with_count(before.count());
@@ -463,6 +495,13 @@ fn m9b_item_use_on(
     match stack.item().name() {
         "minecraft:bone_meal" => super::bone_meal::use_on(world, context, hand, stack, hit),
         "minecraft:potion" => super::potion::use_on(world, context, hand, stack, hit),
+        "minecraft:honeycomb" => tier2_tools::wax_block(world, context.placer, hand, stack, hit),
+        "minecraft:shears" => {
+            tier2_tools::stop_plant_head(world, context.placer, context.random, hand, stack, hit)
+        }
+        name if name.ends_with("_cushion") => {
+            crate::entity::static_entity::cushion::use_item(world, context.placer, hand, stack, hit)
+        }
         "minecraft:flint_and_steel" | "minecraft:fire_charge" => {
             fire::starter::use_on(world, context, hand, stack, hit)
         }
@@ -615,6 +654,17 @@ fn block_use_item_on(
     state: u16,
     hit: Hit,
 ) -> UseOutcome {
+    // Paper: a light block takes a click only from a light item that may be used there.
+    if name(state) == "minecraft:light" {
+        let against = relative(hit.pos, hit.face.opposite());
+        let holds_light = stack.item().name() == "minecraft:light"
+            && (context.placer.may_build() || can_place_on(stack, world.as_dyn(), against));
+        return UseOutcome::of(if holds_light {
+            InteractionResult::TryWithEmptyHand
+        } else {
+            InteractionResult::Pass
+        });
+    }
     if let Some(outcome) = redstone::interact::use_item_on(world, context, hand, stack, state, hit)
     {
         return outcome;
@@ -692,7 +742,7 @@ fn block_use_item_on(
         }
         _ => {}
     }
-    UseOutcome::of(sign_use_item_on(world, context, stack, state, hit))
+    sign_use_item_on(world, context, stack, state, hit)
 }
 
 /// The `useItemOn` of the M9b blocks (D39): campfire food, composter items, jukebox discs,
@@ -783,21 +833,23 @@ fn m10_use_without_item(
     }
 }
 
-/// `SignBlock.useItemOn`: applicators (dyes, glow and ink sacs, honeycomb); a hanging sign
-/// item clicked under a ceiling hanging sign passes through.
+/// `SignBlock.useItemOn`: applicators (dyes, glow and ink sacs, honeycomb), then the
+/// side's click actions; a hanging sign item clicked under a ceiling hanging sign passes
+/// through.
 fn sign_use_item_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
     stack: &mut ItemStack,
     state: u16,
     hit: Hit,
-) -> InteractionResult {
+) -> UseOutcome {
+    let empty_hand = || UseOutcome::of(InteractionResult::TryWithEmptyHand);
     if !sign::is_sign(state) {
-        return InteractionResult::TryWithEmptyHand;
+        return empty_hand();
     }
     let pos = hit.pos;
     let Some(entity) = world.block_entity(pos) else {
-        return InteractionResult::Pass;
+        return UseOutcome::of(InteractionResult::Pass);
     };
     let placer = context.placer;
     // A hanging sign item clicked under a ceiling hanging sign places below it.
@@ -810,19 +862,21 @@ fn sign_use_item_on(
             )
         })
     {
-        return InteractionResult::Pass;
+        return UseOutcome::of(InteractionResult::Pass);
     }
     let applicator = Applicator::of_item(stack.item().name()).filter(|_| !stack.is_empty());
     let Some(applicator) = applicator.filter(|_| placer.may_build()) else {
-        return InteractionResult::TryWithEmptyHand;
+        return empty_hand();
     };
     if sign::is_waxed(&entity.nbt) || context.signs.other_is_editing(pos, placer.uuid) {
-        return InteractionResult::TryWithEmptyHand;
+        return empty_hand();
     }
     let front = sign::is_facing_front(state, pos, placer.feet);
     if !sign::apply(world, pos, front, applicator) {
-        return InteractionResult::TryWithEmptyHand;
+        return empty_hand();
     }
+    let mut outcome = UseOutcome::of(InteractionResult::Success(SwingSource::Client));
+    run_click_actions(world.as_dyn(), placer, pos, front, &mut outcome.replies);
     // `SignBlock.useItemOn` after a successful apply: the item-used statistic, then
     // `block_change` at the sign with the player and the sign's state (this handler
     // returns before the shared award below, so it awards here, once).
@@ -843,7 +897,69 @@ fn sign_use_item_on(
     if !placer.infinite_materials() {
         stack.shrink(1);
     }
-    InteractionResult::Success(SwingSource::Client)
+    outcome
+}
+
+/// `SignBlockEntity.executeClickCommandsIfPresent` for one side: the replies that run each
+/// line's click action, in order, or the refusal when the sign has no op features. Whether
+/// the side had any action; `false` as soon as a command is cancelled.
+fn run_click_actions(
+    world: &dyn BlockWorld,
+    placer: &Placer,
+    pos: BlockPos,
+    front: bool,
+    replies: &mut Vec<UseReply>,
+) -> bool {
+    let Some(entity) = world.block_entity(pos) else {
+        return false;
+    };
+    let allowed = sign::allows_op_features(&entity.nbt);
+    let mut any = false;
+    for event in sign::click_events(&entity.nbt, front) {
+        match event {
+            ClickEvent::RunCommand(command) => {
+                if allowed {
+                    let Some(command) = sign_command(world, placer, &command) else {
+                        return false;
+                    };
+                    replies.push(UseReply::SignCommand { pos, command });
+                }
+            }
+            ClickEvent::ShowDialog(dialog) => {
+                if allowed {
+                    replies.push(UseReply::ShowDialog(dialog));
+                }
+            }
+            ClickEvent::Custom { id, payload } => {
+                if allowed {
+                    tracing::debug!("Received custom click action {id} with payload {payload:?}");
+                }
+            }
+            _ => continue,
+        }
+        any = true;
+    }
+    if any && !allowed {
+        replies.push(UseReply::SignActionsDisabled);
+    }
+    any
+}
+
+/// Paper's `PlayerSignCommandPreprocessEvent`, a `PlayerCommandPreprocessEvent`: the line
+/// to run, `None` when cancelled.
+fn sign_command(world: &dyn BlockWorld, placer: &Placer, command: &str) -> Option<String> {
+    let command = command.strip_prefix('/').unwrap_or(command).to_owned();
+    let event = crate::hooks::Command {
+        player: placer.player(),
+        command: command.clone(),
+    };
+    let context = world.context_ref();
+    let scope = context.hook_scope();
+    match context.hooks.ask(|hooks| hooks.command(scope, &event)) {
+        crate::hooks::Decision::Allow => Some(command),
+        crate::hooks::Decision::Modify(changed) => Some(changed),
+        crate::hooks::Decision::Cancel => None,
+    }
 }
 
 /// The clicked block's `useWithoutItem`.
@@ -866,6 +982,10 @@ fn block_use_without_item(
             UseOutcome::of(toggle_open(world, context, state, pos))
         }
         Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
+        _ if leash::is_fence(world.as_dyn(), pos) => UseOutcome::of(fence_use(world, placer, pos)),
+        _ if name(state) == "minecraft:light" => {
+            UseOutcome::of(light_use(world, placer, state, pos))
+        }
         _ => {
             if let Some(outcome) =
                 crate::blocks::flower_pot::use_without_item(world, context, state, hit)
@@ -933,9 +1053,36 @@ fn moving_piston_use(world: &mut dyn BlockWorld, pos: BlockPos) -> InteractionRe
     InteractionResult::Consume
 }
 
-/// `SignBlock.useWithoutItem`: a waxed sign plays its refusal sound; otherwise the editor
-/// opens on the side the player faces, when nobody else edits it, the player may build and
-/// the side holds only plain text.
+/// `FenceBlock.useWithoutItem` (`LeadItem.bindPlayerMobs`): the mobs the player leads tie
+/// to a knot on the fence; with none the click passes on.
+fn fence_use(world: &mut dyn BlockWorld, placer: &Placer, pos: BlockPos) -> InteractionResult {
+    if leash::bind_player_mobs(world, placer.uuid, pos) {
+        InteractionResult::Success(SwingSource::Server)
+    } else {
+        InteractionResult::Pass
+    }
+}
+
+/// `LightBlock.useWithoutItem`: a game master steps the level (15 wraps to 0); anyone else
+/// consumes the click.
+fn light_use(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    state: u16,
+    pos: BlockPos,
+) -> InteractionResult {
+    if !super::rules::can_use_game_master_blocks(placer.mode, placer.op_level) {
+        return InteractionResult::Consume;
+    }
+    let level = state::get_int(state, "level").unwrap_or(15);
+    let next = state::with_int(state, "level", (level + 1) % 16);
+    world.set_block_default(pos, next, UpdateFlags::CLIENTS);
+    InteractionResult::Success(SwingSource::Server)
+}
+
+/// `SignBlock.useWithoutItem`: the side's click actions run; a waxed sign then plays its
+/// refusal sound; a side without actions opens the editor when nobody else edits it, the
+/// player may build and it holds only plain text.
 fn sign_use_without_item(
     world: &mut dyn BlockWorld,
     signs: &mut SignEditors,
@@ -947,22 +1094,23 @@ fn sign_use_without_item(
         return UseOutcome::of(InteractionResult::Pass);
     };
     let front = sign::is_facing_front(state, pos, placer.feet);
-    if sign::is_waxed(&entity.nbt) {
+    let waxed = sign::is_waxed(&entity.nbt);
+    let editable = sign::has_editable_text(&sign::text(&entity.nbt, front));
+    let mut outcome = UseOutcome::of(InteractionResult::Success(SwingSource::Server));
+    let ran = run_click_actions(world.as_dyn(), placer, pos, front, &mut outcome.replies);
+    if waxed {
         sign::play_block_sound(world, pos, sign::waxed_fail_sound(state));
-        return UseOutcome::of(InteractionResult::Success(SwingSource::Server));
+    } else if !ran {
+        if !signs.other_is_editing(pos, placer.uuid) && placer.may_build() && editable {
+            signs.allow(pos, placer.uuid);
+            outcome
+                .replies
+                .push(UseReply::OpenSignEditor { pos, front });
+        } else {
+            outcome.result = InteractionResult::Pass;
+        }
     }
-    let text = sign::text(&entity.nbt, front);
-    if !signs.other_is_editing(pos, placer.uuid)
-        && placer.may_build()
-        && sign::has_editable_text(&text)
-    {
-        signs.allow(pos, placer.uuid);
-        return UseOutcome {
-            result: InteractionResult::Success(SwingSource::Server),
-            replies: vec![UseReply::OpenSignEditor { pos, front }],
-        };
-    }
-    UseOutcome::of(InteractionResult::Pass)
+    outcome
 }
 
 /// `useWithoutItem` of doors, trapdoors and fence gates: opened or closed by hand (iron
@@ -2725,5 +2873,490 @@ mod tests {
         assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
         assert_eq!(posts[0].context.affected_state, Some(s("white_wool")));
         assert!(posts[0].context.source_flags.stepping_carefully);
+    }
+
+    /// The level events in the outbox with the player left out: (event, pos, except).
+    fn level_events_except(world: &MemoryWorld) -> Vec<(i32, BlockPos, Option<i32>)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::LevelEvent {
+                    event, pos, except, ..
+                } => Some((*event, *pos, *except)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const WAX_SOUND: &str = "minecraft:item.honeycomb.wax_on";
+
+    /// `HoneycombItem.useOn`: the waxed twin keeps the state's properties (both halves of a
+    /// door), one honeycomb is used, the wax sound and level event 3003 reach everyone but
+    /// the user and `block_change` is posted; blocks without a waxed twin pass.
+    #[test]
+    fn honeycomb_waxes_copper_blocks_keeping_properties() {
+        let awards = crate::award::RecordingAwards::default();
+        let mut world = MemoryWorld::new();
+        world.context().award = Box::new(awards.clone());
+        let stairs = p(0, 0, 0);
+        let properties = [("facing", "east"), ("half", "top"), ("shape", "straight")];
+        world.put(stairs, sw("cut_copper_stairs", &properties));
+        world.listen(stairs, 16);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("minecraft:honeycomb", 3);
+        let outcome = click_item(&mut world, &who, &mut stack, stairs);
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(
+            world.state(stairs),
+            sw("waxed_cut_copper_stairs", &properties)
+        );
+        assert_eq!(stack.count(), 2);
+        let heard = sounds(&world);
+        assert_eq!(
+            heard,
+            [Heard {
+                name: WAX_SOUND.to_owned(),
+                pos: [0.5, 0.5, 0.5],
+                volume: 1.0,
+                pitch: 1.0,
+                except: Some(ME),
+            }]
+        );
+        assert_eq!(level_events_except(&world), [(3003, stairs, Some(ME))]);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        assert_eq!(posts[0].context.affected_state, Some(world.state(stairs)));
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.contains(&"award:7:Used:minecraft:honeycomb:1".to_owned()),
+            "{log:?}"
+        );
+
+        // Waxed already, and not copper: nothing happens.
+        for (name, pos) in [("waxed_cut_copper_stairs", stairs), ("stone", p(2, 0, 0))] {
+            world.put(pos, s(name));
+            world.context().events.drain();
+            let outcome = click_item(&mut world, &who, &mut stack, pos);
+            assert_eq!(outcome.result, InteractionResult::Pass, "{name}");
+            assert_eq!(world.state(pos), s(name));
+            assert_eq!(stack.count(), 2);
+            assert!(sounds(&world).is_empty());
+        }
+
+        // A door's other half follows; creative keeps the stack. Sneaking, so the door is
+        // not opened first.
+        let lower = p(4, 0, 0);
+        let upper = p(4, 1, 0);
+        let half = |block: &str, half: &str| sw(block, &[("facing", "west"), ("half", half)]);
+        world.put(p(4, -1, 0), s("stone"));
+        world.put(lower, half("copper_door", "lower"));
+        world.put(upper, half("copper_door", "upper"));
+        let creative = Placer {
+            secondary_use: true,
+            ..looking_down(GameMode::Creative, 4.5, 0.5)
+        };
+        let mut stack = item("minecraft:honeycomb", 1);
+        let outcome = click_item(&mut world, &creative, &mut stack, lower);
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(lower), half("waxed_copper_door", "lower"));
+        assert_eq!(world.state(upper), half("waxed_copper_door", "upper"));
+        assert_eq!(stack.count(), 1);
+    }
+
+    /// Waxing one half of a double copper chest waxes both and keeps their contents; each
+    /// half gets its game event and level event, and the sound plays twice at the clicked
+    /// half.
+    #[test]
+    fn honeycomb_waxes_a_double_copper_chest() {
+        use plank_nbt::Tag;
+
+        let mut world = MemoryWorld::new();
+        let left = p(0, 0, 0);
+        let right = p(1, 0, 0);
+        let chest = |block: &str, kind: &str| sw(block, &[("facing", "north"), ("type", kind)]);
+        world.put(left, chest("copper_chest", "left"));
+        world.put(right, chest("copper_chest", "right"));
+        let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of("minecraft:chest"))
+            .unwrap();
+        for pos in [left, right] {
+            let mut entity =
+                crate::blocks::families::block_entity::new_with_defaults(kind, pos.x, pos.y, pos.z)
+                    .unwrap();
+            entity.nbt.insert("CustomName", Tag::String("kept".into()));
+            world.put_block_entity(pos, entity);
+        }
+        world.listen(left, 16);
+        let who = Placer {
+            secondary_use: true,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let mut stack = item("minecraft:honeycomb", 2);
+        let outcome = click_item(&mut world, &who, &mut stack, left);
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(left), chest("waxed_copper_chest", "left"));
+        assert_eq!(world.state(right), chest("waxed_copper_chest", "right"));
+        assert_eq!(stack.count(), 1);
+        for pos in [left, right] {
+            let entity = world.block_entity(pos).expect("the chest keeps its entity");
+            assert_eq!(entity.nbt.string("CustomName"), Some("kept"));
+        }
+        let heard = sounds(&world);
+        assert_eq!(
+            heard
+                .iter()
+                .map(|h| (h.name.as_str(), h.pos))
+                .collect::<Vec<_>>(),
+            [(WAX_SOUND, [0.5, 0.5, 0.5]); 2]
+        );
+        assert_eq!(
+            level_events_except(&world),
+            [(3003, left, Some(ME)), (3003, right, Some(ME))]
+        );
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.origin).collect::<Vec<_>>(),
+            [block_center(left), block_center(right)]
+        );
+    }
+
+    /// Paper's `EntityChangeBlockEvent` cancel: the block and the honeycomb stay, and a
+    /// survival player gets the held slot resent.
+    #[test]
+    fn honeycomb_waxing_can_be_cancelled() {
+        use std::sync::Arc;
+
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.put(pos, s("copper_block"));
+        let hooks = Arc::new(RecordingHooks::new());
+        hooks.answer(HookId::EntityChangeBlock, Answer::Cancel);
+        world.context().hooks = hooks;
+        for (mode, resync) in [(GameMode::Survival, true), (GameMode::Creative, false)] {
+            let who = looking_down(mode, 0.5, 0.5);
+            let mut stack = item("minecraft:honeycomb", 2);
+            let outcome = click_item(&mut world, &who, &mut stack, pos);
+            assert_eq!(outcome.result, InteractionResult::Pass);
+            assert_eq!(world.state(pos), s("copper_block"));
+            assert_eq!(stack.count(), 2);
+            assert_eq!(
+                outcome.replies,
+                if resync {
+                    vec![UseReply::ResyncHeldSlot {
+                        hand: Hand::Main,
+                        all: false,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                "{mode:?}"
+            );
+            assert!(sounds(&world).is_empty());
+        }
+    }
+
+    /// `ShearsItem.useOn`: a growing plant head goes to its last age so it stops growing;
+    /// the shears take one damage.
+    #[test]
+    fn shears_stop_a_growing_plant_head() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        world.listen(pos, 16);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        for head in ["kelp", "weeping_vines", "twisting_vines", "cave_vines"] {
+            world.put(pos, sw(head, &[("age", "3")]));
+            world.context().events.drain();
+            let mut stack = item("minecraft:shears", 1);
+            let outcome = click_item(&mut world, &who, &mut stack, pos);
+            assert_eq!(outcome.result, SUCCESS, "{head}");
+            assert_eq!(world.state(pos), sw(head, &[("age", "25")]), "{head}");
+            assert_eq!(stack.damage(), 1, "{head}");
+            let heard = sounds(&world);
+            assert_eq!(
+                heard
+                    .iter()
+                    .map(|h| (h.name.as_str(), h.except))
+                    .collect::<Vec<_>>(),
+                [("minecraft:block.growing_plant.crop", Some(ME))],
+                "{head}"
+            );
+            let posts = world.take_game_events();
+            assert_eq!(posts.len(), 1, "{head}: {posts:?}");
+            assert_eq!(posts[0].event, GameEvent::BLOCK_CHANGE);
+            assert_eq!(posts[0].context.affected_state, Some(world.state(pos)));
+        }
+        // At its last age already, or a body block: nothing.
+        for state in [sw("kelp", &[("age", "25")]), s("kelp_plant")] {
+            world.put(pos, state);
+            let mut stack = item("minecraft:shears", 1);
+            let outcome = click_item(&mut world, &who, &mut stack, pos);
+            assert_eq!(outcome.result, InteractionResult::Pass);
+            assert_eq!((world.state(pos), stack.damage()), (state, 0));
+        }
+        // Creative shears are not worn.
+        world.put(pos, sw("kelp", &[("age", "0")]));
+        let creative = looking_down(GameMode::Creative, 0.5, 0.5);
+        let mut stack = item("minecraft:shears", 1);
+        assert_eq!(
+            click_item(&mut world, &creative, &mut stack, pos).result,
+            SUCCESS
+        );
+        assert_eq!(stack.damage(), 0);
+        // Cave vines with berries: the harvest comes first; sneaking cuts and keeps them.
+        let berries = sw("cave_vines", &[("age", "3"), ("berries", "true")]);
+        world.put(pos, berries);
+        let mut stack = item("minecraft:shears", 1);
+        click_item(&mut world, &who, &mut stack, pos);
+        assert_eq!(
+            world.state(pos),
+            sw("cave_vines", &[("age", "3"), ("berries", "false")])
+        );
+        assert_eq!(stack.damage(), 0);
+        world.put(pos, berries);
+        let sneaking = Placer {
+            secondary_use: true,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        click_item(&mut world, &sneaking, &mut stack, pos);
+        assert_eq!(
+            world.state(pos),
+            sw("cave_vines", &[("age", "25"), ("berries", "true")])
+        );
+    }
+
+    /// A world with a fence at `(2, 0, 0)` and a cow led by the player `ME`.
+    fn fence_and_led_cow(fence: &str) -> (MemoryWorld, BlockPos, i32) {
+        use crate::entity::mob::leash;
+        use crate::world::PlayerFacts;
+
+        let mut world = MemoryWorld::new();
+        for x in -1..5 {
+            for z in -1..3 {
+                world.put(p(x, -1, z), s("stone"));
+            }
+        }
+        let pos = p(2, 0, 0);
+        world.put(pos, s(fence));
+        world.add_player(PlayerFacts::standing(ME, Vec3::new(0.5, 0.0, 0.5)));
+        let cow = world.add_mob("minecraft:cow", Vec3::new(1.5, 0.0, 1.5));
+        assert!(leash::set_leashed_to(
+            &mut world,
+            cow,
+            EntityRef::Player(ME)
+        ));
+        (world, pos, cow)
+    }
+
+    /// `FenceBlock.useWithoutItem`: a click with the main hand on a fence ties the player's
+    /// led mobs to a knot, whatever the held item; without such mobs it passes.
+    #[test]
+    fn a_fence_click_ties_led_mobs() {
+        use crate::entity::leash::Holder;
+        use crate::entity::mob::leash;
+
+        let who = Placer {
+            uuid: u128::from(ME.cast_unsigned()),
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let click = |world: &mut MemoryWorld, who: &Placer, hand: Hand, held: &str, pos| {
+            let mut stack = if held.is_empty() {
+                ItemStack::EMPTY
+            } else {
+                item(held, 1)
+            };
+            with_context(who, |context| {
+                use_item_on(
+                    world,
+                    context,
+                    hand,
+                    &mut stack,
+                    &ItemStack::EMPTY,
+                    top(pos),
+                )
+            })
+        };
+        let tied = |world: &MemoryWorld, pos| leash::leashables_held_by(world, Holder::Knot(pos));
+
+        for (fence, held) in [
+            ("oak_fence", ""),
+            ("oak_fence", "minecraft:stick"),
+            ("nether_brick_fence", ""),
+        ] {
+            let (mut world, pos, cow) = fence_and_led_cow(fence);
+            let outcome = click(&mut world, &who, Hand::Main, held, pos);
+            assert_eq!(
+                outcome.result,
+                InteractionResult::Success(SwingSource::Server),
+                "{fence} {held}"
+            );
+            assert!(leash::find_knot(&world, pos).is_some());
+            assert_eq!(tied(&world, pos), [cow]);
+        }
+
+        // The off hand does not tie, nor a sneaking player with something in hand.
+        let (mut world, pos, _) = fence_and_led_cow("oak_fence");
+        let outcome = click(&mut world, &who, Hand::Off, "", pos);
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        let sneaking = Placer {
+            secondary_use: true,
+            ..who
+        };
+        let outcome = click(&mut world, &sneaking, Hand::Main, "minecraft:stick", pos);
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert!(leash::find_knot(&world, pos).is_none());
+        // Nobody led: the click passes and leaves no knot.
+        let (mut world, pos, cow) = fence_and_led_cow("oak_fence");
+        leash::drop_leash(
+            &mut world,
+            cow,
+            false,
+            crate::hooks::UnleashReason::PlayerUnleash,
+        );
+        let outcome = click(&mut world, &who, Hand::Main, "", pos);
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert!(leash::find_knot(&world, pos).is_none());
+        // A fence gate is no fence: it opens.
+        let (mut world, pos, _) = fence_and_led_cow("oak_fence_gate");
+        click(&mut world, &who, Hand::Main, "", pos);
+        assert!(get_bool(world.state(pos), "open"));
+        assert!(leash::find_knot(&world, pos).is_none());
+    }
+
+    /// `LightBlock` as Paper has it: only a light item in the clicking hand reaches the
+    /// block, a game master then cycles its level, anyone else consumes the click.
+    #[test]
+    fn light_block_cycles_for_game_masters_holding_light() {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        let light = |level: &str| sw("light", &[("level", level), ("waterlogged", "false")]);
+        let master = Placer {
+            op_level: 2,
+            ..looking_down(GameMode::Creative, 0.5, 0.5)
+        };
+        for (from, to) in [("3", "4"), ("15", "0")] {
+            world.put(pos, light(from));
+            let mut stack = item("minecraft:light", 1);
+            let outcome = click_item(&mut world, &master, &mut stack, pos);
+            assert_eq!(
+                outcome.result,
+                InteractionResult::Success(SwingSource::Server)
+            );
+            assert_eq!(world.state(pos), light(to));
+        }
+        // Not a game master: consumed, neither cycled nor built against.
+        for who in [
+            looking_down(GameMode::Creative, 0.5, 0.5),
+            Placer {
+                op_level: 4,
+                ..looking_down(GameMode::Survival, 0.5, 0.5)
+            },
+        ] {
+            world.put(pos, light("7"));
+            let mut stack = item("minecraft:light", 1);
+            let outcome = click_item(&mut world, &who, &mut stack, pos);
+            assert_eq!(outcome.result, InteractionResult::Consume);
+            assert_eq!((world.state(pos), stack.count()), (light("7"), 1));
+            assert_eq!(world.state(p(0, 1, 0)), 0);
+        }
+        // An empty hand and another item leave the block alone.
+        world.put(pos, light("7"));
+        let mut empty = ItemStack::EMPTY;
+        let outcome = click_item(&mut world, &master, &mut empty, pos);
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        let mut stack = item("minecraft:stick", 1);
+        let outcome = click_item(&mut world, &master, &mut stack, pos);
+        assert_eq!(outcome.result, InteractionResult::Pass);
+        assert_eq!(world.state(pos), light("7"));
+    }
+
+    /// An oak sign at `(0, 0, 0)` whose front first line runs a command.
+    fn click_sign(world: &mut MemoryWorld, waxed: bool) -> BlockPos {
+        use plank_nbt::{Compound, Tag};
+
+        let pos = p(0, 0, 0);
+        world.put(pos, sw("oak_sign", &[("rotation", "0")]));
+        let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of("minecraft:sign"))
+            .unwrap();
+        let mut entity =
+            crate::blocks::families::block_entity::new_with_defaults(kind, pos.x, pos.y, pos.z)
+                .unwrap();
+        let line = Compound::new().with("text", "go").with(
+            "click_event",
+            Tag::Compound(
+                Compound::new()
+                    .with("action", "run_command")
+                    .with("command", "say hi"),
+            ),
+        );
+        let mut front = crate::blocks::sign::text(&entity.nbt, true);
+        front.insert(
+            "messages",
+            Tag::List(vec![
+                Tag::Compound(line),
+                Tag::Compound(Compound::new().with("text", "")),
+                Tag::Compound(Compound::new().with("text", "")),
+                Tag::Compound(Compound::new().with("text", "")),
+            ]),
+        );
+        entity.nbt.insert("front_text", Tag::Compound(front));
+        entity.nbt.insert("is_waxed", Tag::Byte(i8::from(waxed)));
+        entity.nbt.insert("allow_op_features", Tag::Byte(1));
+        world.put_block_entity(pos, entity);
+        pos
+    }
+
+    /// `SignBlock.useWithoutItem`: a side with a click command does not open the editor,
+    /// and a waxed one still plays its refusal sound.
+    #[test]
+    fn a_sign_with_a_click_command_does_not_open_the_editor() {
+        let who = looking_down(GameMode::Survival, 0.5, 3.5);
+        for waxed in [false, true] {
+            let mut world = MemoryWorld::new();
+            let pos = click_sign(&mut world, waxed);
+            let mut empty = ItemStack::EMPTY;
+            let outcome = click_item(&mut world, &who, &mut empty, pos);
+            assert_eq!(
+                outcome.result,
+                InteractionResult::Success(SwingSource::Server)
+            );
+            assert!(
+                !outcome
+                    .replies
+                    .iter()
+                    .any(|reply| matches!(reply, UseReply::OpenSignEditor { .. })),
+                "waxed {waxed}: {:?}",
+                outcome.replies
+            );
+            assert_eq!(sounds(&world).len(), usize::from(waxed));
+        }
+    }
+
+    /// `HoneycombItem.tryApplyToSign`: waxing a sign plays the wax sound for everyone with
+    /// level event 3003.
+    #[test]
+    fn waxing_a_sign_plays_the_wax_sound() {
+        let mut world = MemoryWorld::new();
+        let pos = click_sign(&mut world, false);
+        let who = looking_down(GameMode::Survival, 0.5, 3.5);
+        let mut stack = item("minecraft:honeycomb", 1);
+        let outcome = click_item(&mut world, &who, &mut stack, pos);
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(level_events_except(&world), [(3003, pos, None)]);
+        assert_eq!(
+            sounds(&world)
+                .iter()
+                .map(|h| (h.name.as_str(), h.except))
+                .collect::<Vec<_>>(),
+            [(WAX_SOUND, None)]
+        );
     }
 }

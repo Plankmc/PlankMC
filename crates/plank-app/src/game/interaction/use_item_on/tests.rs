@@ -19,7 +19,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::{BlockHitResult, BoundedString, VarInt};
 use plank_protocol::{Decode, Packet};
-use plank_types::{BlockPos, Difficulty, GameMode, GameProfile};
+use plank_types::{BlockPos, Difficulty, GameMode, GameProfile, Vec3};
 
 use super::super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
 use super::super::super::{Inbound, ServerState};
@@ -2255,4 +2255,353 @@ fn block_use_on_cooldown_is_skipped() {
     assert_eq!(state_name(&mut state, up(up(target))), "minecraft:air");
     assert_eq!(state.players[&1].main_hand_stack().count(), 1);
     assert!(sent::<play::Cooldown>(&recorder).is_empty());
+}
+
+/// Runs `f` under each game version.
+fn in_both_versions(f: impl Fn()) {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, &f);
+    }
+}
+
+fn set_survival(state: &mut ServerState) {
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+}
+
+fn empty_the_hand(state: &mut ServerState) {
+    let player = state.players.get_mut(&1).unwrap();
+    assert!(player.inventory_mut().items.set_main_hand(ItemStack::EMPTY));
+}
+
+fn block_state(name: &str) -> u16 {
+    plank_data::blocks::default_state(name).unwrap()
+}
+
+fn set(state: &mut ServerState, pos: BlockPos, block: u16) {
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(pos, block, UpdateFlags::ALL)
+    );
+}
+
+/// `HoneycombItem.useOn` through the packet: the copper block is waxed, the honeycomb and
+/// its use counted, and the effects go to the others only.
+#[test]
+fn a_honeycomb_click_waxes_copper() {
+    in_both_versions(|| {
+        let Setup {
+            mut state,
+            storage,
+            channel,
+            recorder,
+            target,
+        } = setup("honeycomb");
+        set_survival(&mut state);
+        let other = join(&mut state, &storage, &channel, 2, "Other");
+        set(&mut state, target, block_state("minecraft:copper_block"));
+        state.tick(Instant::now());
+        clear(&recorder);
+        clear(&other);
+        place_on_top(&mut state, target, 1);
+        assert_eq!(
+            state_name(&mut state, target),
+            "minecraft:waxed_copper_block"
+        );
+        assert_eq!(state.players[&1].main_hand_stack().count(), 1);
+        state.flush_awards();
+        assert_eq!(
+            stat(
+                &state,
+                plank_game::stat::StatKind::Used,
+                "minecraft:honeycomb"
+            ),
+            1
+        );
+        state.tick(Instant::now());
+        let wax = |recorder: &Recorder| {
+            let events = sent::<play::LevelEvent>(recorder)
+                .iter()
+                .filter(|event| event.event == 3003 && event.pos == target)
+                .count();
+            (events, sent::<Sound>(recorder).len())
+        };
+        assert_eq!(wax(&other), (1, 1));
+        assert_eq!(wax(&recorder), (0, 0));
+    });
+}
+
+/// `FenceBlock.useWithoutItem` through the packet: an empty hand ties the led cow to a
+/// knot, with a server swing that reaches the player too.
+#[test]
+fn an_empty_hand_fence_click_ties_a_led_cow() {
+    use plank_game::entity::EntityRef;
+    use plank_game::entity::leash::Holder;
+    use plank_game::entity::mob::leash;
+
+    in_both_versions(|| {
+        let Setup {
+            mut state,
+            recorder,
+            target,
+            ..
+        } = setup("stone");
+        set_survival(&mut state);
+        empty_the_hand(&mut state);
+        set(&mut state, target, block_state("minecraft:oak_fence"));
+        let feet = state.players[&1].pos();
+        let cow = state
+            .summon_entity(
+                "minecraft:cow",
+                Vec3::new(feet.x + 1.5, feet.y, feet.z),
+                None,
+            )
+            .expect("a cow");
+        let player = state.players[&1].entity_id();
+        assert!(leash::set_leashed_to(
+            &mut state.level_blocks(),
+            cow,
+            EntityRef::Player(player)
+        ));
+        clear(&recorder);
+        place_on_top(&mut state, target, 1);
+        let world = state.level_blocks();
+        assert!(leash::find_knot(&world, target).is_some(), "a knot");
+        assert_eq!(
+            leash::leashables_held_by(&world, Holder::Knot(target)),
+            [cow]
+        );
+        drop(world);
+        // The handler repeats its swing block, so a server swing is sent twice.
+        assert_eq!(sent::<play::SwingAnimation>(&recorder).len(), 2);
+    });
+}
+
+/// A sign two blocks south of the player, its front towards them, with one line per click
+/// event.
+fn command_sign(
+    setup: &mut Setup,
+    lines: [Option<(&str, &str, &str)>; 4],
+    allow_op_features: bool,
+) {
+    use plank_nbt::{Compound, Tag};
+
+    let sign = plank_data::blocks::block("minecraft:oak_sign")
+        .unwrap()
+        .state_with(&[("rotation", "8")])
+        .unwrap();
+    let target = setup.target;
+    set(&mut setup.state, target, sign);
+    let messages = lines
+        .iter()
+        .map(|line| {
+            let mut c = Compound::new().with("text", "x");
+            if let Some((action, key, value)) = line {
+                c.insert(
+                    "click_event",
+                    Tag::Compound(Compound::new().with("action", *action).with(*key, *value)),
+                );
+            }
+            Tag::Compound(c)
+        })
+        .collect();
+    let mut world = setup.state.level_blocks();
+    let entity = world.block_entity_mut(target).expect("the sign's entity");
+    let mut front = plank_game::blocks::sign::text(&entity.nbt, true);
+    front.insert("messages", Tag::List(messages));
+    entity.nbt.insert("front_text", Tag::Compound(front));
+    entity
+        .nbt
+        .insert("allow_op_features", Tag::Byte(i8::from(allow_op_features)));
+    drop(world);
+    empty_the_hand(&mut setup.state);
+    set_survival(&mut setup.state);
+    setup.state.tick(Instant::now());
+    clear(&setup.recorder);
+}
+
+/// The items of `name` the player holds anywhere.
+fn held_count(state: &ServerState, name: &str) -> i32 {
+    let items = &state.players[&1].inventory().items;
+    (0..36)
+        .filter_map(|slot| items.stack(slot))
+        .filter(|stack| !stack.is_empty() && stack.item().name() == name)
+        .map(|stack| stack.count())
+        .sum()
+}
+
+/// `SignBlockEntity.executeClickCommandsIfPresent`: each line's command runs in order with
+/// the gamemaster level, from the block's centre, as the player and without feedback; the
+/// editor stays closed.
+#[test]
+fn sign_click_commands_run_as_the_player_at_level_two() {
+    let mut setup = setup("stone");
+    command_sign(
+        &mut setup,
+        [
+            Some(("run_command", "command", "/setblock ~ ~1 ~ gold_block")),
+            None,
+            Some(("run_command", "command", "give @s diamond 2")),
+            Some(("run_command", "command", "op @s")),
+        ],
+        true,
+    );
+    let target = setup.target;
+    place_on_top(&mut setup.state, target, 1);
+    assert_eq!(
+        state_name(&mut setup.state, up(target)),
+        "minecraft:gold_block"
+    );
+    assert_eq!(held_count(&setup.state, "minecraft:diamond"), 2);
+    assert!(!setup.state.is_op(GameProfile::offline("Placer").id));
+    assert!(sent::<SystemChat>(&setup.recorder).is_empty());
+    assert!(sent::<play::OpenSignEditor>(&setup.recorder).is_empty());
+}
+
+/// Without `allow_op_features` nothing runs and the player is told so above the hotbar.
+#[test]
+fn sign_click_commands_are_refused_without_op_features() {
+    let mut setup = setup("stone");
+    command_sign(
+        &mut setup,
+        [
+            Some(("run_command", "command", "setblock ~ ~1 ~ gold_block")),
+            None,
+            None,
+            None,
+        ],
+        false,
+    );
+    let target = setup.target;
+    place_on_top(&mut setup.state, target, 1);
+    assert_eq!(state_name(&mut setup.state, up(target)), "minecraft:air");
+    let chats = sent::<SystemChat>(&setup.recorder);
+    assert_eq!(chats.len(), 1);
+    assert!(chats[0].overlay);
+    assert_eq!(
+        chats[0].content,
+        plank_types::TextComponent::translatable("sign.click_actions_disabled", vec![]).color(
+            plank_types::text::TextColor::Named(plank_types::text::NamedColor::Red)
+        )
+    );
+    assert!(sent::<play::OpenSignEditor>(&setup.recorder).is_empty());
+}
+
+/// A `show_dialog` line shows its dialog to the player.
+#[test]
+fn a_sign_shows_its_dialog() {
+    let mut setup = setup("stone");
+    command_sign(
+        &mut setup,
+        [
+            Some(("show_dialog", "dialog", "minecraft:server_links")),
+            None,
+            None,
+            None,
+        ],
+        true,
+    );
+    let target = setup.target;
+    place_on_top(&mut setup.state, target, 1);
+    assert_eq!(sent::<play::ShowDialog>(&setup.recorder).len(), 1);
+}
+
+/// A plugin that cancels the command (Paper's `PlayerSignCommandPreprocessEvent`) stops
+/// the sign's actions, and the click goes on to the editor.
+#[test]
+fn a_cancelled_sign_command_runs_nothing() {
+    use plank_game::hooks::HookId;
+    use plank_game::hooks::recording::{Answer, RecordingHooks};
+
+    let mut setup = setup("stone");
+    command_sign(
+        &mut setup,
+        [
+            Some(("run_command", "command", "setblock ~ ~1 ~ gold_block")),
+            None,
+            None,
+            None,
+        ],
+        true,
+    );
+    let hooks = Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::Command, Answer::Cancel);
+    super::super::super::tests::install_hooks(&mut setup.state, hooks);
+    let target = setup.target;
+    place_on_top(&mut setup.state, target, 1);
+    assert_eq!(state_name(&mut setup.state, up(target)), "minecraft:air");
+    assert_eq!(sent::<play::OpenSignEditor>(&setup.recorder).len(), 1);
+}
+
+/// A named zombie egg.
+fn named_egg(setup: &mut Setup) {
+    use plank_items::ops::NbtOps;
+    use plank_items::{ComponentType, ComponentValue};
+
+    let mut egg = ItemStack::of(ItemId::from_name("minecraft:cod_spawn_egg").unwrap(), 2);
+    let name = ComponentValue::decode(
+        ComponentType::CUSTOM_NAME,
+        &NbtOps,
+        &plank_nbt::Tag::String("Egbert".into()),
+    )
+    .unwrap();
+    egg.set(ComponentType::CUSTOM_NAME, name);
+    let player = setup.state.players.get_mut(&1).unwrap();
+    assert!(player.inventory_mut().items.set_main_hand(egg));
+}
+
+fn cod_names(state: &ServerState) -> Vec<Option<plank_nbt::Tag>> {
+    let cod = plank_data::entities::entity_type_id("minecraft:cod").unwrap();
+    state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|entity| entity.base.type_id == i32::from(cod))
+        .map(|entity| entity.base.custom_name.clone())
+        .collect()
+}
+
+/// A spawn egg used on a block or in water passes its stack to the spawned mob.
+#[test]
+fn spawn_eggs_on_blocks_and_in_water_keep_the_stack_name() {
+    let named = vec![Some(plank_nbt::Tag::String("Egbert".into()))];
+
+    let mut on_block = setup("stone");
+    named_egg(&mut on_block);
+    let target = on_block.target;
+    place_on_top(&mut on_block.state, target, 1);
+    assert_eq!(cod_names(&on_block.state), named);
+
+    let mut in_water = setup("stone");
+    named_egg(&mut in_water);
+    let feet = in_water.state.players[&1].pos();
+    #[allow(clippy::cast_possible_truncation)]
+    let below = BlockPos::new(
+        feet.x.floor() as i32,
+        feet.y.floor() as i32 - 1,
+        feet.z.floor() as i32,
+    );
+    set(&mut in_water.state, below, block_state("minecraft:water"));
+    in_water.state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::UseItem(play::UseItem {
+                hand: InteractionHand::MainHand,
+                sequence: VarInt(1),
+                yaw: 0.0,
+                pitch: 90.0,
+            }),
+        },
+        Instant::now(),
+    );
+    assert_eq!(cod_names(&in_water.state), named);
 }
