@@ -184,7 +184,7 @@ pub trait PieceExt: Piece {
         skip_air: bool,
     ) {
         for (x, y, z) in box_cells(low, high) {
-            if skip_air && is_air(self.get_block(level, x, y, z, chunk_box)) {
+            if spares_air(self, level, (x, y, z), chunk_box, skip_air) {
                 continue;
             }
             let state = shell_or_core((x, y, z), low, high, edge, fill);
@@ -238,7 +238,7 @@ pub trait PieceExt: Piece {
             if random.next_float() > probability {
                 continue;
             }
-            if skip_air && is_air(self.get_block(level, x, y, z, chunk_box)) {
+            if spares_air(self, level, (x, y, z), chunk_box, skip_air) {
                 continue;
             }
             if has_to_be_inside && !self.is_interior(level, x, y, z, chunk_box) {
@@ -498,6 +498,17 @@ fn shell_or_core(
     } else {
         fill
     }
+}
+
+/// Whether a fill that skips air leaves this cell of `piece` alone; reads only when it skips.
+fn spares_air<P: PieceExt + ?Sized>(
+    piece: &P,
+    level: &FeatureLevel<'_>,
+    (x, y, z): (i32, i32, i32),
+    chunk_box: &BoundingBox,
+    skip_air: bool,
+) -> bool {
+    skip_air && is_air(piece.get_block(level, x, y, z, chunk_box))
 }
 
 fn is_air(state: u16) -> bool {
