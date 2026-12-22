@@ -872,4 +872,18 @@ fn shoulder_parrots_play_their_ambient() {
         reference.state(),
         "no draw for a silent shoulder entity"
     );
+    // Empty shoulders cost no draw either.
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .set_shoulders(ShoulderData::default());
+    let reference = JavaRandom::new(seed);
+    state.block_changes.context.entity_random = JavaRandom::new(seed);
+    state.handle_player_shoulders(1);
+    assert_eq!(
+        state.block_changes.context.entity_random.state(),
+        reference.state(),
+        "no draw for empty shoulders"
+    );
 }

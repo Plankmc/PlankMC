@@ -764,14 +764,14 @@ pub fn ambient_sound(
     sound_id("minecraft:entity.parrot.ambient")
 }
 
-/// `Parrot.imitateNearbyMobs` over a mob list `(type_id, silent)` collected by the caller in
-/// level order: half the time, a random one plays its imitation at 0.7 volume with the
-/// parrot pitch. `None` when nothing plays (the caller then plays the ambient).
-pub fn imitate_mobs_sound(
+/// `Parrot.imitateNearbyMobs` after its 1 in 2 draw over a mob list `(type_id, silent)`
+/// collected by the caller in level order: a random one plays its imitation at 0.7 volume
+/// with the parrot pitch. `None` when nothing plays (the caller then plays the ambient).
+pub fn imitate_chosen_sound(
     random: &mut crate::util::java_random::JavaRandom,
     mobs: &[(i32, bool)],
 ) -> Option<(u32, f32, f32)> {
-    if random.next_int(2) != 0 || mobs.is_empty() {
+    if mobs.is_empty() {
         return None;
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
