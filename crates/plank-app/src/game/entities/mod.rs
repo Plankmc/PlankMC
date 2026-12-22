@@ -1125,7 +1125,10 @@ impl ServerState {
     /// queues each ejected passenger at removal, and a player still linked to that
     /// vehicle dismounts here, before the removal is tracked, through the ordinary
     /// dismount (exit events, Paper's boarding reset, placement). Stored riders
-    /// were already dismounted by the game and never match.
+    /// were already dismounted by the game and never match. As a safety net, a
+    /// queued release whose dismount a hook cancelled is then force-released when
+    /// the vehicle no longer exists, so the stale link cannot block moves for
+    /// ever (an unload-kept link is never queued and stays untouched).
     pub(in crate::game) fn release_rider_links(&mut self) {
         use plank_game::entity::players::PlayerPort as _;
 
@@ -1144,6 +1147,19 @@ impl ServerState {
                         &mut players,
                         release.rider,
                     );
+                    // Safety net: a cancelled eject leaves the link to a vehicle
+                    // that no longer exists; force-release it so it cannot block
+                    // moves for ever. (An unload-kept link is never queued, so it
+                    // is untouched.)
+                    if players.vehicle(release.rider) == Some(release.vehicle)
+                        && world.context_ref().entities.get(release.vehicle).is_none()
+                    {
+                        plank_game::entity::mount::force_dismount_player(
+                            &mut world,
+                            &mut players,
+                            release.rider,
+                        );
+                    }
                 }
             }
         }

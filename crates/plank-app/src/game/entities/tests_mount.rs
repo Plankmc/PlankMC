@@ -940,6 +940,41 @@ fn a_player_in_a_minecart_on_a_powered_activator_rail_is_dismounted_and_can_move
     assert_released_and_moves_down(&mut state, &recorder);
 }
 
+/// Hooks that cancel every dismount (Paper's cancellable exit events).
+#[derive(Debug)]
+struct CancelDismounts;
+
+impl plank_game::hooks::GameHooks for CancelDismounts {
+    fn vehicle_exit(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        _event: &plank_game::hooks::VehicleExit,
+    ) -> plank_game::hooks::Decision {
+        plank_game::hooks::Decision::Cancel
+    }
+
+    fn entity_dismount(
+        &self,
+        _scope: plank_game::hooks::Scope,
+        _event: &plank_game::hooks::EntityDismount,
+    ) -> plank_game::hooks::Decision {
+        plank_game::hooks::Decision::Cancel
+    }
+}
+
+/// Safety net: even when a hook cancels the removal eject's dismount, a link to a
+/// vehicle that no longer exists is force-released instead of blocking moves.
+#[test]
+fn a_cancelled_eject_still_releases_the_link_to_the_gone_vehicle() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    crate::game::tests::install_hooks(&mut state, std::sync::Arc::new(CancelDismounts));
+    let at = state.players[&1].pos();
+    let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+    let player_id = rider_on(&mut state, horse);
+    lethal_hit(&mut state, horse, player_id);
+    assert_released_and_moves(&mut state, &recorder);
+}
+
 /// The unload exception: a vehicle leaving for a chunk unload keeps its links for
 /// the save (the relation is not released).
 #[test]
