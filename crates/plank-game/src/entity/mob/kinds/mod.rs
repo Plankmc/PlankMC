@@ -550,6 +550,11 @@ impl Which {
     }
 }
 
+/// Whether `species` is an `Animal`.
+pub fn is_animal(species: &Species) -> bool {
+    Which::of(species).is_animal()
+}
+
 /// `registerGoals` (and the brain of a brain mob) of a fresh mob of `species`.
 pub fn register_goals(species: &Species, ai: &mut MobAi, type_id: i32) {
     match Which::of(species) {

@@ -580,6 +580,7 @@ pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
         |started| run_with(setup, Kind::Paper, body, Some(&|| started.now())),
         || run_with(setup, Kind::Plank, body, None),
     );
+    let (paper, plank) = (report_notes("Paper", paper), report_notes("Plank", plank));
     let problems = diff(&paper, &plank);
     println!(
         "{test}: Paper {} lines, Plank {} lines, {} differences",
@@ -600,6 +601,20 @@ pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
         first_difference_window(&paper, &plank),
     );
 }
+
+/// Prints the lines a scenario noted ([`NOTE`]) with the server's name and leaves them out of
+/// the comparison: figures that the two servers' random walks make differ.
+fn report_notes(server: &str, lines: Vec<String>) -> Vec<String> {
+    let (notes, lines): (Vec<String>, Vec<String>) =
+        lines.into_iter().partition(|line| line.starts_with(NOTE));
+    for note in notes {
+        println!("{server} {note}");
+    }
+    lines
+}
+
+/// Marks a line of a scenario's output as a note.
+pub(crate) const NOTE: &str = "note: ";
 
 /// Both traces for the 12 lines before and the 24 lines after the first differing line, so the
 /// failure message stays short enough for a log tail even when a trace has thousands of lines.

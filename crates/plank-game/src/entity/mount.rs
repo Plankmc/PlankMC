@@ -866,7 +866,7 @@ fn tick_passenger(
         if active {
             super::mob::tick::tick(world, players, rider);
         } else {
-            super::mob::tick::inactive_tick(world, rider);
+            super::mob::tick::inactive_tick(world, players, rider);
         }
         // `LivingEntity.rideTick`: the fall distance resets.
         if let Some(entity) = world.context().entities.get_mut(rider) {

@@ -282,8 +282,8 @@ fn the_inactive_tick_ages_and_runs_selectors_every_third_call() {
         m.mob.ageable.as_mut().unwrap().age = 5;
     });
     for _ in 0..6 {
-        inactive_tick(&mut world, baby);
-        inactive_tick(&mut world, adult);
+        inactive_tick(&mut world, &mut NoPlayers, baby);
+        inactive_tick(&mut world, &mut NoPlayers, adult);
     }
     assert_eq!(mob(&world, baby).mob.body.no_action_time, 6);
     assert_eq!(mob(&world, baby).mob.ageable.unwrap().age, 0);
@@ -309,8 +309,8 @@ fn the_inactive_tick_respects_the_age_lock_and_ages_unaware_mobs() {
         m.mob.aware = false;
     });
     for _ in 0..3 {
-        inactive_tick(&mut world, locked);
-        inactive_tick(&mut world, unaware);
+        inactive_tick(&mut world, &mut NoPlayers, locked);
+        inactive_tick(&mut world, &mut NoPlayers, unaware);
     }
     assert_eq!(mob(&world, locked).mob.ageable.unwrap().age, -10);
     assert_eq!(mob(&world, unaware).mob.ageable.unwrap().age, -7);
@@ -329,7 +329,7 @@ fn an_unaware_mob_runs_no_selector() {
     });
     world.step(3);
     for _ in 0..3 {
-        inactive_tick(&mut world, id);
+        inactive_tick(&mut world, &mut NoPlayers, id);
     }
     assert!(log.lock().unwrap().is_empty());
     // 3 per active tick (1, plus `Monster`'s 2 in the light), 1 per inactive one.

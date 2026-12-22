@@ -13,7 +13,9 @@
 //!   brain ticks their saved memories (home, job site, meeting point, heard bell, last slept)
 //!   are compared.
 //! * [`poi_professions`]: workstation claims by profession (a nitwit and a farmer refuse a
-//!   lectern, an unemployed villager takes it, and losing the lectern frees the place again).
+//!   lectern, an unemployed villager takes it, and losing the lectern frees the place again);
+//! * [`farms_outside_the_activation_range`]: farmers and scared villagers 40 to 60 blocks from
+//!   the only player keep harvesting and calling iron golems.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -36,7 +38,7 @@ use plank_testkit::tick_cases::entity_tags;
 use plank_types::ChunkPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_with, pinned, preamble, setup, shape_only,
+    ALPHA, Lab, NOTE, Style, differential, differential_with, pinned, preamble, setup, shape_only,
 };
 
 // =============================================================================================
@@ -439,6 +441,146 @@ async fn poi_professions_body(lab: &mut Lab<'_>) -> Result<()> {
         lines.extend(poi_profession_lines(lab, tag).await?);
     }
     push(lab, "lectern replaced", lines);
+    Ok(())
+}
+
+// =============================================================================================
+// Villages outside the activation range
+// =============================================================================================
+
+/// The z centres of the four farms, at x 42: all 39 blocks or more from the player.
+const FARMS: [i32; 4] = [-24, -8, 8, 24];
+/// The x centres of the two villager pens with a zombie, at z 42.
+const SCARES: [i32; 2] = [-22, 22];
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn farms_outside_the_activation_range() {
+    differential("villages_outside_the_activation_range", |lab| {
+        Box::pin(outside_body(lab))
+    });
+}
+
+/// A glass pen two blocks high around the 5 × 5 columns centred on `(x, z)`.
+fn pen(x: i32, z: i32) -> [String; 2] {
+    [
+        format!(
+            "fill {} -60 {} {} -59 {} minecraft:glass",
+            x - 3,
+            z - 3,
+            x + 3,
+            z + 3
+        ),
+        format!(
+            "fill {} -60 {} {} -59 {} minecraft:air",
+            x - 2,
+            z - 2,
+            x + 2,
+            z + 2
+        ),
+    ]
+}
+
+/// The number a `fill` or `execute if entity` answer reports (0 when it reports none).
+fn answered_count(answer: &str) -> u32 {
+    answer
+        .split(|c: char| !c.is_ascii_digit())
+        .find_map(|word| word.parse().ok())
+        .unwrap_or(0)
+}
+
+async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    // Work hours for the whole scenario.
+    lab.cmd("time set 2000").await?;
+    for z in FARMS {
+        for command in pen(42, z) {
+            lab.cmd(&command).await?;
+        }
+        lab.cmd(&format!(
+            "fill 40 -61 {} 44 -61 {} minecraft:farmland",
+            z - 2,
+            z + 2
+        ))
+        .await?;
+        lab.cmd(&format!("setblock 40 -60 {} minecraft:composter", z - 2))
+            .await?;
+    }
+    for x in SCARES {
+        for command in pen(x, 42) {
+            lab.cmd(&command).await?;
+        }
+    }
+    let answer = lab.cmd("time query gametime").await?;
+    let slept = plank_testkit::tick_cases::parse_game_time(&answer)?;
+    let common = "PersistenceRequired:1b,Silent:1b,VillagerDataFinalized:1b";
+    for (i, z) in FARMS.into_iter().enumerate() {
+        lab.cmd(&format!(
+            "summon minecraft:villager 42.5 -60 {z}.5 {{Tags:[\"farm{i}\"],{common},VillagerData:{{type:\"minecraft:plains\",profession:\"minecraft:farmer\",level:2}}}}"
+        ))
+        .await?;
+    }
+    for x in SCARES {
+        for dx in -1..=1 {
+            lab.cmd(&format!(
+                "summon minecraft:villager {}.5 -60 41.5 {{{common},VillagerData:{{type:\"minecraft:plains\",profession:\"minecraft:nitwit\",level:1}},Brain:{{memories:{{\"minecraft:last_slept\":{{value:{slept}L}}}}}}}}",
+                x + dx
+            ))
+            .await?;
+        }
+    }
+    // Past the 200 ticks in which a new entity is always active.
+    lab.s.run_ticks("past the first ticks", 240).await?;
+    for z in FARMS {
+        lab.cmd(&format!(
+            "fill 40 -60 {} 44 -60 {} minecraft:wheat[age=7] replace minecraft:air",
+            z - 2,
+            z + 2
+        ))
+        .await?;
+    }
+    for x in SCARES {
+        lab.cmd(&format!(
+            "summon minecraft:zombie {x}.5 -60 44.5 {{NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{{head:{{id:\"minecraft:iron_helmet\"}}}}}}"
+        ))
+        .await?;
+    }
+    lab.s.run_ticks("work and fright", 2400).await?;
+
+    let mut lines = Vec::new();
+    for (i, z) in FARMS.into_iter().enumerate() {
+        let worked = lab
+            .cmd(&format!(
+                "data get entity @e[tag=farm{i},limit=1] Brain.memories.\"minecraft:last_worked_at_poi\""
+            ))
+            .await?;
+        let ripe = lab
+            .cmd(&format!(
+                "fill 40 -60 {} 44 -60 {} minecraft:air replace minecraft:wheat[age=7]",
+                z - 2,
+                z + 2
+            ))
+            .await?;
+        let harvested = 24_u32.saturating_sub(answered_count(&ripe));
+        lab.out
+            .push(format!("{NOTE}farm {i}: {harvested} of 24 crops harvested"));
+        lines.push(format!(
+            "farm {i} worked at its composter: {}",
+            worked.contains('L')
+        ));
+        lines.push(format!("farm {i} harvested: {}", harvested > 0));
+    }
+    let golems = lab
+        .cmd("execute if entity @e[type=minecraft:iron_golem]")
+        .await?;
+    let golems = if golems.contains("passed") {
+        answered_count(&golems)
+    } else {
+        0
+    };
+    lab.out.push(format!("{NOTE}iron golems: {golems}"));
+    lines.push(format!("an iron golem was called: {}", golems > 0));
+    push(lab, "outside the activation range", lines);
     Ok(())
 }
 
