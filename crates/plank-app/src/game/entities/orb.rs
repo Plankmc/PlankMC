@@ -2,10 +2,11 @@
 //! generic one with the synched value at index 8 taken from the record) and the player's touch
 //! of one orb per tick.
 //!
-//! [`ServerState::touch_one_orb`] is `Player.aiStep`'s orb part (step 6b″): the orbs whose box
-//! meets the player's box inflated by (1, 0.5, 1), in the store's query order, among those the
-//! trackers already show, and one of them picked with the entity random (`Util.getRandom`,
-//! drawn even when the delay then refuses it). `playerTouch`: with the take-XP delay at 0 it
+//! [`ServerState::touch_one_orb`] is `Player.aiStep`'s orb part (step 6b″): the orbs in the
+//! player's pickup area (with its vehicle's box for a rider), in the store's query order,
+//! among those the trackers already show, and one of them picked with the entity random
+//! (`Util.getRandom`, drawn even when the delay then refuses it). `playerTouch`: with the
+//! take-XP delay at 0 it
 //! becomes 2, `take_item_entity` (count 1) goes to the orb's viewers, Mending repairs the
 //! equipment (`plank_game::entity::orb::repair_player_items`; the new stacks reach the player
 //! with the next menu broadcast), the rest become experience points, and the orb's count drops:
@@ -24,15 +25,9 @@ use plank_protocol::types::VarInt;
 
 use super::super::ServerState;
 use super::super::player::Player;
+use super::super::riding;
 use super::super::tracking::EntityView;
 use super::{encode, generic_view, tracking_range, type_info};
-
-/// Half the width of a player's box.
-const PLAYER_HALF_WIDTH: f64 = 0.3;
-/// Height of a standing player's box.
-const PLAYER_HEIGHT: f64 = 1.8;
-/// Height of a crouching player's box.
-const CROUCHING_HEIGHT: f64 = 1.5;
 
 /// The tracker view of an orb: the generic view, with the orb's value at index 8 when the
 /// record does not hold it (a loaded or summoned orb).
@@ -78,7 +73,6 @@ impl ServerState {
     /// `Player.aiStep`'s touch of experience orbs for the player on `connection`; see the
     /// module documentation. Returns whether an orb was taken.
     pub(in crate::game) fn touch_one_orb(&mut self, connection: ConnectionId) -> bool {
-        let crouching = self.tracking.is_crouching(connection);
         let Some(player) = self.players.get(&connection) else {
             return false;
         };
@@ -89,20 +83,7 @@ impl ServerState {
         {
             return false;
         }
-        let pos = player.pos();
-        let height = if crouching {
-            CROUCHING_HEIGHT
-        } else {
-            PLAYER_HEIGHT
-        };
-        let area = [
-            pos.x - PLAYER_HALF_WIDTH - 1.0,
-            pos.y - 0.5,
-            pos.z - PLAYER_HALF_WIDTH - 1.0,
-            pos.x + PLAYER_HALF_WIDTH + 1.0,
-            pos.y + height + 0.5,
-            pos.z + PLAYER_HALF_WIDTH + 1.0,
-        ];
+        let area = riding::pickup_area(player, &self.block_changes.context.entities);
         let tracked = &self.entities.store_tracked;
         let touching: Vec<i32> = self
             .block_changes

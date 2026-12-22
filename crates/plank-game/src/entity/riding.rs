@@ -15,6 +15,7 @@
 //! * A mob a player steers is simulated by that player's client: [`super::mob::tick`] runs
 //!   only the kind's `tickRidden` for it (no AI, no travel, no motion).
 
+use plank_data::shapes::Aabb;
 use plank_types::Vec3;
 
 use super::EntityKind;
@@ -275,6 +276,27 @@ fn is_mob(world: &dyn BlockWorld, id: i32) -> bool {
         world.context_ref().entities.get(id).map(|e| &e.kind),
         Some(EntityKind::Mob(_))
     )
+}
+
+/// The area a player touches entities in (`Player.aiStep`): its box grown by (1, 0.5, 1), or
+/// for a rider of a vehicle still in the level both boxes joined and grown sideways only.
+#[must_use]
+pub fn pickup_area(player: Aabb, vehicle: Option<Aabb>) -> Aabb {
+    let (mut area, up) = (player, if vehicle.is_some() { 0.0 } else { 0.5 });
+    if let Some(vehicle) = vehicle {
+        for axis in 0..3 {
+            area[axis] = area[axis].min(vehicle[axis]);
+            area[axis + 3] = area[axis + 3].max(vehicle[axis + 3]);
+        }
+    }
+    [
+        area[0] - 1.0,
+        area[1] - up,
+        area[2] - 1.0,
+        area[3] + 1.0,
+        area[4] + up,
+        area[5] + 1.0,
+    ]
 }
 
 #[cfg(test)]
