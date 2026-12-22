@@ -144,9 +144,11 @@ Each item is either a parity bug or a known structural difference
    `(long) * 1.110223E-16F`: a float multiplication, so the value has float precision
    (vanilla's `BitRandomSource` default is the same). Plank's randoms multiplied by the exact
    `2^-53`. `JavaRandom` and `LegacyRandom` have a `float_double` mode (`with_float_double`), and
-   since the user's decision the level's `random` and `entity_random` (`WorldContext`) always use
+   the level's `random` and `entity_random` (`WorldContext`) always use
    it. World generation is untouched: `plank-worldgen` keeps its own `LegacyRandom` instances
-   with the exact form, so no worldgen output or fixture changes. The known-differences rows
+   with the exact form, so no worldgen output or fixture changes. World generation therefore
+   follows the official jar's double form rather than Paper's float form; see the
+   "Biome climate sampling" row in [known differences](../known-differences.md). The known-differences rows
    "Shared entity random precision" and "Phantom spawn bonus precision" are removed, and the
    oracle tests' rounding workarounds (mobdata zombie conversion, phantom and pillager spawn
    bonus) are gone because Plank now produces Paper's doubles directly.
