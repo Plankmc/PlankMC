@@ -1195,6 +1195,7 @@ fn a_passenger_of_an_armor_stand_is_ticked() {
 
 /// A cushion record at [`AT`].
 fn cushion(world: &mut MemoryWorld, silent: bool) -> i32 {
+    world.listen(BlockPos::new(8, 64, 8), 16);
     let pos = [AT.x, AT.y, AT.z];
     let raw = plank_nbt::Compound::new()
         .with("id", "minecraft:cushion")

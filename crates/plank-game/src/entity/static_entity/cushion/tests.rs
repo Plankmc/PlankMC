@@ -48,6 +48,8 @@ fn world() -> MemoryWorld {
         .entities
         .set_chunk_level(ChunkPos::new(0, 0), Visibility::Ticking);
     world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(8.5, 64.0, 6.5)));
+    // Game events are recorded where something listens.
+    world.listen(FLOOR, 16);
     world
 }
 

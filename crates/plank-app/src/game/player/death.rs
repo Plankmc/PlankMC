@@ -562,7 +562,7 @@ mod tests {
     use crate::game::tests::{Recorder, pump, state_with};
     use crate::game::{Inbound, ServerState};
 
-    /// The op player `Alex`, standing on the flat world's grass.
+    /// The op player `Alex`, at the world spawn.
     fn standing() -> ServerState {
         plank_mojang::testing::install_registries().expect("official server jar");
         let spawn = SpawnPoint {
@@ -627,6 +627,14 @@ mod tests {
             state.player_command(1, &format!("gamerule mob_griefing {griefing}"));
             state.player_command(1, "gamerule keep_inventory true");
             let feet = state.players[&1].pos();
+            #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
+            let block = BlockPos::new(
+                feet.x.floor() as i32,
+                feet.y.floor() as i32,
+                feet.z.floor() as i32,
+            );
+            let (x, y, z) = (block.x, block.y - 1, block.z);
+            state.player_command(1, &format!("setblock {x} {y} {z} minecraft:grass_block"));
             let beside = Vec3::new(feet.x + 6.0, feet.y, feet.z);
             let nbt = plank_nbt::Compound::new().with("NoAI", true);
             state
@@ -637,12 +645,6 @@ mod tests {
                 &format!("damage Alex 100 minecraft:mob_attack by @e[type={killer},limit=1]"),
             );
             assert!(state.players[&1].is_dead(), "{killer}");
-            #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
-            let block = BlockPos::new(
-                feet.x.floor() as i32,
-                feet.y.floor() as i32,
-                feet.z.floor() as i32,
-            );
             assert_eq!(
                 state.level_blocks().state(block) == rose,
                 grows,

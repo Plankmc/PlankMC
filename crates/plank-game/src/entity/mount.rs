@@ -191,6 +191,7 @@ pub fn mount_player_on_join(
     mount_player_impl(world, players, player, vehicle, true, false)
 }
 
+#[allow(clippy::too_many_lines, reason = "startRiding in vanilla's order")]
 fn mount_player_impl(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,

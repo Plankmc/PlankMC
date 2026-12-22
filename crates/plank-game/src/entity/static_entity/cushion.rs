@@ -109,8 +109,7 @@ fn place_cushion(
         return fail;
     }
     // `Direction.fromYRot(rotation).toYRot()`: the nearest quarter turn.
-    #[allow(clippy::cast_precision_loss, reason = "a quarter turn index")]
-    let yaw = ((placer.yaw / 90.0 + 0.5).floor().rem_euclid(4.0)) * 90.0;
+    let yaw = (placer.yaw / 90.0 + 0.5).floor().rem_euclid(4.0) * 90.0;
     let Some(id) = place::spawn(world, new_raw(pos, yaw, stack)) else {
         return fail;
     };
