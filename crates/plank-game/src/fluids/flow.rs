@@ -239,33 +239,48 @@ fn spread(world: &mut dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16, flu
     if fluid.is_empty() {
         return;
     }
-    let below = relative(pos, Direction::Down);
-    let below_state = world.state(below);
-    let below_fluid = fluid_state(below_state);
-    if can_maybe_pass_through(
-        world.as_dyn(),
+    let under = relative(pos, Direction::Down);
+    let under_state = world.state(under);
+    if let Some(poured) = downward_flow(world.as_dyn(), kind, pos, state, under, under_state) {
+        spread_to(world, kind, under, under_state, Direction::Down, poured);
+        // Counted after the write below, which the count may see.
+        if source_neighbour_count(world.as_dyn(), kind, pos) < 3 {
+            return;
+        }
+    } else if !fluid.is_source() && is_hole(world.as_dyn(), kind, pos, state, under, under_state) {
+        return;
+    }
+    spread_to_sides(world, kind, pos, fluid, state);
+}
+
+/// What the cell `under` (in `under_state`) receives from the fluid above it at `pos`, `None`
+/// when nothing can go down.
+fn downward_flow(
+    world: &dyn BlockWorld,
+    kind: Kind,
+    pos: BlockPos,
+    state: u16,
+    under: BlockPos,
+    under_state: u16,
+) -> Option<FluidState> {
+    let held = fluid_state(under_state);
+    if !can_maybe_pass_through(
+        world,
         kind,
         pos,
         state,
         Direction::Down,
-        below,
-        below_state,
-        below_fluid,
+        under,
+        under_state,
+        held,
     ) {
-        let new = new_liquid(world.as_dyn(), kind, below, below_state);
-        if below_fluid.can_be_replaced_with(world.as_dyn(), below, new.fluid, Direction::Down)
-            && hold::can_hold_fluid(world.as_dyn(), below, below_state, new)
-        {
-            spread_to(world, kind, below, below_state, Direction::Down, new);
-            if source_neighbour_count(world.as_dyn(), kind, pos) >= 3 {
-                spread_to_sides(world, kind, pos, fluid, state);
-            }
-            return;
-        }
+        return None;
     }
-    if fluid.is_source() || !is_hole(world.as_dyn(), kind, pos, state, below, below_state) {
-        spread_to_sides(world, kind, pos, fluid, state);
-    }
+    // The new fluid is worked out first: both tests below ask about it, in this order.
+    let poured = new_liquid(world, kind, under, under_state);
+    let accepted = held.can_be_replaced_with(world, under, poured.fluid, Direction::Down)
+        && hold::can_hold_fluid(world, under, under_state, poured);
+    if accepted { Some(poured) } else { None }
 }
 
 /// `spreadToSides(level, pos, fluid, state)`: the targets of [`spread_targets`], written in
