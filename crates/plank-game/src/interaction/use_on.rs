@@ -308,7 +308,13 @@ pub fn use_item_on_with(
     let original = stack.clone();
     let suppress_block = placer.secondary_use && something_in_hands;
     if !suppress_block {
-        let outcome = block_use_item_on(world, context, hand, stack, state, hit);
+        let outcome = if hand == Hand::Main
+            && crate::blocks::respawn_anchor::leaves_to_off_hand(state, other_hand)
+        {
+            UseOutcome::of(InteractionResult::Pass)
+        } else {
+            block_use_item_on(world, context, hand, stack, state, hit)
+        };
         let result = outcome.result;
         if result.consumes_action() {
             world
