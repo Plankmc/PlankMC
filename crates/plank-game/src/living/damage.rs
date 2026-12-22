@@ -1,5 +1,5 @@
 //! The damage pipeline (M10 design D23, DM §1.2 with Paper's form): the gates, the cooldown
-//! branch, `actually_hurt` (armor, resistance, enchantment protection, absorption,
+//! branch, `actually_hurt_paper` (armor, resistance, enchantment protection, absorption,
 //! exhaustion, combat record, health), kill credit, `damage_event`, `mark_hurt`, knockback,
 //! `hurt_animation`, the totem, death or the hurt sound.
 //!
@@ -25,7 +25,7 @@
 //! run on the amount clamped at 0 decides whether anything is blocked; the share actually
 //! taken off is resolved on the amount after the freezing and helmet factors and the damage
 //! cooldown's `lastHurt` (`lastHurt` keeps the amount minus that share); the blocking item's
-//! effects (durability, the disable, a partial block's push) run inside `actually_hurt` after
+//! effects (durability, the disable, a partial block's push) run inside `actually_hurt_paper` after
 //! the armor's durability. A blocked hit is never marked hurt, gets no `hurt_animation` and
 //! is not a success (`success = !blocked`, no `lastDamageSource`); when it took full damage
 //! the item's block sound replaces the `damage_event` (unless the item broke on the block),
@@ -304,6 +304,19 @@ impl SourceEntities {
     }
 }
 
+/// 26.4 `Player.hurtServer`: a zero-damage hit still hurts a player when its weapon is in
+/// `#knocks_back_players_even_with_zero_damage` (a snowball knocks back; the Paper 26.4
+/// server does it, the Paper 26.3 server does not).
+fn knocks_back_at_zero_damage(entities: &SourceEntities) -> bool {
+    plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && entities.direct.as_ref().is_some_and(|direct| {
+            item_tagged(
+                direct.weapon.item(),
+                "minecraft:knocks_back_players_even_with_zero_damage",
+            )
+        })
+}
+
 /// Whether `item` is in the `minecraft:item` tag `tag`.
 pub(crate) fn item_tagged(item: plank_items::ItemId, tag: &'static str) -> bool {
     plank_data::tags::static_tag("minecraft:item", tag)
@@ -348,11 +361,10 @@ pub fn hurt(
     }
     ctx.stop_sleeping();
     // Paper does not filter a zero-damage hit in `Player.hurtServer`: it gets this far and
-    // wakes a sleeper, then `LivingEntity.hurtServer` refuses it for a player.
-    if ctx.is_player()
-        && amount == 0.0
-        && plank_data::game_data::current() == plank_data::GameVersion::V26_3
-    {
+    // wakes a sleeper, then `LivingEntity.hurtServer` refuses it for a player, except in
+    // 26.4 for a weapon in `#knocks_back_players_even_with_zero_damage` (measured on the
+    // Paper 26.3 and 26.4 servers: `differential_paper_gates`).
+    if ctx.is_player() && amount == 0.0 && !knocks_back_at_zero_damage(&entities) {
         return refused;
     }
     let mut amount = amount.max(0.0);
@@ -372,28 +384,16 @@ pub fn hurt(
         entities.direct.as_ref().map(|d| &d.weapon),
     )
     .is_some();
-    // Paper 26.3 disables both factors here (`if (false && ...)`): they are modifiers
-    // inside its damage event, applied to the cooldown-reduced amount in [`deal`].
-    let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
-    if !paper
-        && source.is_tagged(tags::IS_FREEZING)
-        && entity_type_tagged(ctx.entity_type(), "minecraft:freeze_hurts_extra_types")
-    {
-        amount *= 5.0;
-    }
-    let before_helmet = amount;
+    // Paper disables vanilla's freezing and helmet factors here (`if (false && ...)`):
+    // they are modifiers inside its damage event, applied to the cooldown-reduced amount
+    // in [`deal`] (measured on the Paper 26.3 and 26.4 servers).
     let helmet =
         source.is_tagged(tags::DAMAGES_HELMET) && !ctx.equipment(EquipmentSlot::Head).is_empty();
-    if helmet && !paper {
-        amount *= 0.75;
-    }
     if !amount.is_finite() {
         amount = f32::MAX;
     }
     let hit = Hit {
         raw,
-        amount,
-        before_helmet,
         helmet,
         source_position,
     };
@@ -460,8 +460,8 @@ pub fn hurt(
     if full {
         let blocking = Blocking {
             blocked,
-            // `fullyBlocked`: nothing left after the blocking (the stored `lastHurt`:
-            // the amount minus the share in vanilla, Paper's computeAmount on 26.3).
+            // `fullyBlocked`: nothing left after the blocking (the stored `lastHurt`,
+            // Paper's `computeAmountFromEntityDamageEvent`).
             fully: blocked && state.last_hurt <= 0.0,
             // The block sound needs the item read at the start, unless it broke on the block.
             sound_item: (blocked && !broke && shield::blocks_attacks(&item_in_use).is_some())
@@ -812,10 +812,6 @@ fn observe_damage(ctx: &mut dyn LivingCtx, source: &DamageSource, dealt: f32) {
 struct Hit {
     /// The amount clamped at 0 (Paper's `originalDamage` of the blocking).
     raw: f32,
-    /// After the freezing and helmet factors.
-    amount: f32,
-    /// After the freezing factor (the helmet's durability).
-    before_helmet: f32,
     /// The helmet takes durability and a quarter off.
     helmet: bool,
     /// `getSourcePosition` (the raw position, else the direct entity's).
@@ -848,10 +844,9 @@ fn deal(
     entities: &SourceEntities,
     hit: &Hit,
 ) -> Option<Applied> {
-    // Paper 26.3 gates on the raw amount (its hurtServer disables the freezing and
-    // helmet factors before the gate); vanilla gates on the factored amount.
-    let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
-    let amount = if paper { hit.raw } else { hit.amount };
+    // Paper gates on the raw amount (its hurtServer disables the freezing and helmet
+    // factors before the gate); the official server gates on the factored amount.
+    let amount = hit.raw;
     let cooldown = state.damage_cooldown > 10 && !source.is_tagged(tags::BYPASSES_COOLDOWN);
     if cooldown && amount <= state.last_hurt {
         return None;
@@ -877,58 +872,12 @@ fn deal(
         crate::hooks::Decision::Cancel => return None,
         crate::hooks::Decision::Modify(changed) => (previous + changed, changed),
     };
-    if paper {
-        return Some(deal_paper(
-            state, ctx, source, kind, entities, hit, amount, reduced, previous, cooldown,
-        ));
-    }
-    let shield_share = shield::blocked_damage(
-        state,
-        ctx,
-        source,
-        hit.source_position,
-        reduced,
-        entities.direct.as_ref().map(|d| &d.weapon),
-    )
-    .unwrap_or(0.0);
-    let helmet_damage = hit
-        .helmet
-        .then_some(hit.before_helmet - previous - shield_share);
-    let block = Block {
-        original: hit.raw,
-        blocked: shield_share,
-    };
-    if !cooldown {
-        state.last_hurt = amount - shield_share;
-        state.damage_cooldown = 20;
-    }
-    let (dealt, broke, absorbed, resisted, health_damage) = actually_hurt(
-        state,
-        ctx,
-        source,
-        kind,
-        entities,
-        reduced - shield_share,
-        helmet_damage,
-        block,
-    );
-    if cooldown {
-        state.last_hurt = amount - shield_share;
-    } else {
-        state.hurt_time = 10;
-    }
-    Some(Applied {
-        dealt,
-        broke,
-        shield_share,
-        full: !cooldown,
-        absorbed,
-        resisted,
-        health_damage,
-    })
+    Some(deal_paper(
+        state, ctx, source, kind, entities, hit, amount, reduced, previous, cooldown,
+    ))
 }
 
-/// Paper 26.3's event modifiers of one hurt (each a float, as `handleEntityDamage`
+/// Paper's event modifiers of one hurt (each a float, as `handleEntityDamage`
 /// stores them), the sequential damage after the magic step and the final damage.
 struct PaperMods {
     /// `INVULNERABILITY_REDUCTION`: −`lastHurt` in the cooldown branch, else 0.
@@ -953,7 +902,7 @@ struct PaperMods {
     final_damage: f32,
 }
 
-/// Paper 26.3's cooldown branches: `handleEntityDamage` on the raw amount — the
+/// Paper's cooldown branches: `handleEntityDamage` on the raw amount — the
 /// invulnerability reduction first, then freezing, hard-hat, blocking, armor,
 /// resistance, magic and absorption as event modifiers — and `lastHurt` becomes
 /// BASE + BLOCKING + FREEZING + `HARD_HAT` (`computeAmountFromEntityDamageEvent`).
@@ -1193,14 +1142,6 @@ fn actually_hurt_paper(
     (mods.after_magic, broke, absorbed, dmg)
 }
 
-/// The blocking a hurt's `actually_hurt` applies: the hit's amount before the blocking and
-/// the share taken off (0: nothing blocked, no item effects).
-#[derive(Clone, Copy)]
-struct Block {
-    original: f32,
-    blocked: f32,
-}
-
 /// What the tail of a full hurt knows about the blocking.
 struct Blocking<'a> {
     /// Paper's dry run blocked something: no `markHurt`, no `hurt_animation`.
@@ -1212,7 +1153,7 @@ struct Blocking<'a> {
 }
 
 /// `ServerPlayer`'s pvp gate and `Player`'s stage (abilities, dead, difficulty scaling): the
-/// amount to go on with, `None` when refused (a zero amount refuses).
+/// amount to go on with, `None` when refused (Paper lets a zero amount through).
 fn player_stage(
     state: &LivingState,
     ctx: &mut dyn LivingCtx,
@@ -1241,32 +1182,17 @@ fn player_stage(
     if state.is_dead_or_dying() {
         return None;
     }
-    let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
     let amount = if scales_with_difficulty(kind, entities.causing.as_ref()) {
         let difficulty = ctx.world().context_ref().environment.difficulty;
-        // Paper returns here on peaceful, before anything wakes a sleeper.
-        if paper && difficulty == 0 {
+        // Paper returns here on peaceful, before anything wakes a sleeper, in 26.4 too
+        // (measured: `differential_paper_gates`).
+        if difficulty == 0 {
             return None;
         }
         scale_for_difficulty(amount, difficulty)
     } else {
         amount
     };
-    // `Player.hurtServer`: a zero-damage hit is refused unless the weapon is in
-    // `#knocks_back_players_even_with_zero_damage` (26.4; a snowball still knocks back).
-    // Paper 26.3 lets it through to the wake ([`hurt`]) and refuses it there.
-    if amount == 0.0 && !paper {
-        let knocks_back = plank_data::game_data::current() == plank_data::GameVersion::V26_4
-            && entities.direct.as_ref().is_some_and(|direct| {
-                item_tagged(
-                    direct.weapon.item(),
-                    "minecraft:knocks_back_players_even_with_zero_damage",
-                )
-            });
-        if !knocks_back {
-            return None;
-        }
-    }
     Some(amount)
 }
 
@@ -1424,123 +1350,6 @@ pub fn scale_for_difficulty(amount: f32, difficulty: i32) -> f32 {
     }
 }
 
-/// `actuallyHurt` in Paper's form (the helmet's durability from the cooldown-reduced amount
-/// before the ×0.75, the armor's durability, the blocking item's effects when something was
-/// blocked (M10b B40), then armor, resistance, enchantment protection, absorption; exhaustion,
-/// the combat record and the health when damage is left). When a player victim's blocking
-/// item took it all (the final damage is 0), the hurt triggers and the blocked statistic
-/// fire here, at Paper's duplicate trigger point, before the hurt's tail plays the block
-/// sound (the tail fires them again). Returns the damage after the reductions (health
-/// and absorption) and whether the blocking item broke.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the pipeline's stages share the hurt's facts"
-)]
-fn actually_hurt(
-    state: &mut LivingState,
-    ctx: &mut dyn LivingCtx,
-    source: &DamageSource,
-    kind: &DamageType,
-    entities: &SourceEntities,
-    damage: f32,
-    helmet_damage: Option<f32>,
-    block: Block,
-) -> (f32, bool, f32, f32, f32) {
-    if let Some(helmet) = helmet_damage {
-        hurt_equipment(ctx, source, helmet, &[EquipmentSlot::Head]);
-    }
-    let mut damage = damage;
-    let armor = !source.is_tagged(tags::BYPASSES_ARMOR);
-    if armor {
-        // The horse's `hurtArmor` hurts only its body armour; every other mob keeps the
-        // player-like list (the wolf's body armour is damaged by its own absorption).
-        let slots: &[EquipmentSlot] = if ctx.entity_type() == "minecraft:horse" {
-            &crate::entity::mob::kinds::horse::HURT_ARMOR_SLOTS
-        } else {
-            &[
-                EquipmentSlot::Feet,
-                EquipmentSlot::Legs,
-                EquipmentSlot::Chest,
-                EquipmentSlot::Head,
-            ]
-        };
-        hurt_equipment(ctx, source, damage, slots);
-    }
-    let broke = block.blocked > 0.0
-        && shield::blocking_item_effects(
-            state,
-            ctx,
-            source,
-            entities.direct.as_ref(),
-            block.original,
-            block.blocked,
-        );
-    if armor {
-        damage = after_armor(state, ctx, source, entities, damage);
-    }
-    let (mut damage, resisted) = after_magic(state, ctx, source, damage);
-    // The species' override of `getDamageAfterMagicAbsorb` (the witch's resistance, M11b).
-    damage = crate::entity::mob::kinds::damage_after_magic(&*ctx, source, damage);
-    let reduced = damage;
-    // M11d WF: `Wolf.actuallyHurt`: the wolf armor takes the hit instead of the wolf.
-    let victim = ctx.entity_id();
-    let player = ctx.is_player();
-    if !player
-        && crate::entity::mob::kinds::wolf::absorbs_hurt(ctx.world(), victim, source, reduced)
-    {
-        return (0.0, broke, 0.0, 0.0, 0.0);
-    }
-    let left = (damage - state.absorption).max(0.0);
-    state.set_absorption(state.absorption - (reduced - left));
-    // Paper 26.3's health branch runs for a non-player even at zero damage
-    // (`dmg > 0 || !human`): the combat record, the (unchanged) health and the
-    // `entity_damage` game event all happen; vanilla 26.4 and players keep `dmg != 0`.
-    let paper_zero_branch =
-        !player && plank_data::game_data::current() == plank_data::GameVersion::V26_3;
-    if left != 0.0 || paper_zero_branch {
-        if ctx.is_player() && !ctx.abilities().invulnerable {
-            state.food.add_exhaustion(kind.exhaustion);
-        }
-        record_damage(state, ctx, source, entities, left);
-        let health = state.health - left;
-        set_health(state, ctx, health);
-        // `this.gameEvent(GameEvent.ENTITY_DAMAGE)`: the hurt entity is the source.
-        let reference = if ctx.is_player() {
-            crate::entity::EntityRef::Player(ctx.entity_id())
-        } else {
-            crate::entity::EntityRef::Stored(ctx.entity_id())
-        };
-        crate::world::game_event::post_entity_game_event(
-            ctx.world(),
-            crate::world::game_event::GameEvent::ENTITY_DAMAGE,
-            reference,
-            crate::world::game_event::GameEventContext::of(reference),
-        );
-    }
-    // Paper's blocked branch of `actuallyHurt`: a player whose blocking item took off
-    // a positive share and whose final damage is 0 fires the hurt triggers (and the
-    // blocked statistic) here, before the hurt's tail plays the block sound; the flush
-    // marker puts the awards queued so far on the wire at this point.
-    let duplicate_triggers = left == 0.0 && player && block.blocked > 0.0;
-    if duplicate_triggers {
-        fire_hurt_triggers(
-            ctx,
-            source,
-            entities,
-            block.original,
-            reduced,
-            block.blocked,
-        );
-        ctx.world().context().award.award_stat(
-            victim,
-            crate::award::stat::DAMAGE_BLOCKED_BY_SHIELD,
-            round10(block.blocked),
-        );
-        ctx.events().push(LivingEvent::FlushAwards);
-    }
-    (reduced, broke, reduced - left, resisted, left)
-}
-
 /// `CombatRules.getDamageAfterAbsorb` with the entity's armor (floored) and toughness and the
 /// weapon's `armor_effectiveness` (Breach).
 #[allow(
@@ -1579,38 +1388,6 @@ pub fn armor_fraction(damage: f32, armor: f32, toughness: f32) -> f32 {
 /// `Mth.clamp`: `min` when below, else at most `max` (never panics).
 fn java_clamp(value: f32, min: f32, max: f32) -> f32 {
     if value < min { min } else { value.min(max) }
-}
-
-/// `getDamageAfterMagicAbsorb`: resistance (`× (25 − 5 (amplifier + 1)) / 25`, at least 0),
-/// then the equipment's enchantment protection capped at 20.
-fn after_magic(
-    state: &LivingState,
-    ctx: &mut dyn LivingCtx,
-    source: &DamageSource,
-    damage: f32,
-) -> (f32, f32) {
-    if source.is_tagged(tags::BYPASSES_EFFECTS) {
-        return (damage, 0.0);
-    }
-    let mut damage = damage;
-    let mut resisted = 0.0;
-    if !source.is_tagged(tags::BYPASSES_RESISTANCE)
-        && let Some(resistance) =
-            effect_id("minecraft:resistance").and_then(|id| state.effects.active.get(&id))
-    {
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a small amplifier as vanilla's float product"
-        )]
-        let offset = (25 - (resistance.amplifier + 1) * 5) as f32;
-        let before = damage;
-        damage = (damage * offset / 25.0).max(0.0);
-        resisted = before - damage;
-    }
-    if damage <= 0.0 {
-        return (0.0, resisted);
-    }
-    (protection_step(ctx, source, damage), resisted)
 }
 
 /// The enchantment-protection half of `getDamageAfterMagicAbsorb` (Paper's magic
@@ -2599,7 +2376,7 @@ mod tests {
         assert!(ctx.take().contains(&LivingEvent::EntityEvent(49)));
     }
 
-    /// D23 (Paper): the helmet's own durability is taken inside `actually_hurt` from the
+    /// D23 (Paper): the helmet's own durability is taken inside `actually_hurt_paper` from the
     /// amount before the ×0.75 less the cooldown's last hurt, so a refused hit in the window
     /// spares it.
     #[test]
@@ -2628,10 +2405,11 @@ mod tests {
         assert_eq!(state.health, 12.0);
     }
 
-    /// Paper 26.3: the cooldown compares and subtracts the raw amount, and the freezing
-    /// and helmet factors apply to the reduced amount: a generic 2, then an anvil's 10
-    /// inside the window deals (10 − 2) × 0.75 = 6 and stores lastHurt 8. Vanilla 26.4
-    /// applies the factors first: 10 × 0.75 − 2 = 5.5, lastHurt 7.5.
+    /// Paper: the cooldown compares and subtracts the raw amount, and the freezing and
+    /// helmet factors apply to the reduced amount: a generic 2, then an anvil's 10 inside
+    /// the window deals (10 − 2) × 0.75 = 6 and stores lastHurt 8 (measured on the Paper
+    /// 26.3 and 26.4 servers, `differential_paper_gates`: health 12; the official order
+    /// would leave 12.5).
     #[test]
     fn paper_cooldown_subtracts_before_the_helmet_factor() {
         fn run(version: plank_data::GameVersion) -> (f32, f32) {
@@ -2651,23 +2429,21 @@ mod tests {
                 (state.health, state.last_hurt)
             })
         }
-        assert_eq!(
-            run(plank_data::GameVersion::V26_3),
-            (12.0, 8.0),
-            "Paper: (10 - 2) x 0.75"
-        );
-        assert_eq!(
-            run(plank_data::GameVersion::V26_4),
-            (12.5, 7.5),
-            "vanilla: 10 x 0.75 - 2"
-        );
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            assert_eq!(run(version), (12.0, 8.0), "{version:?}: (10 - 2) x 0.75");
+        }
     }
 
-    /// Paper 26.3's float order: `actuallyHurt` uses `(float) event.getFinalDamage()`,
+    /// Paper's float order: `actuallyHurt` uses `(float) event.getFinalDamage()`,
     /// a double sum of the float modifiers in enum order, which can differ from the
     /// sequential float chain by one ulp when several modifiers apply. This hurt
     /// (helmet factor, 28 armor / 11 toughness, Resistance III, Protection IV on four
-    /// sticks) leaves health bits `0x419cc992` on 26.4 and `0x419cc993` on 26.3.
+    /// sticks) leaves health bits `0x419cc993`, where the sequential chain would leave
+    /// `0x419cc992` (the Paper 26.3 and 26.4 servers show the double sum on a like hit,
+    /// `differential_paper_gates`).
     #[test]
     fn paper_final_damage_is_the_double_sum_of_the_modifiers() {
         fn health_bits(version: plank_data::GameVersion) -> u32 {
@@ -2695,8 +2471,9 @@ mod tests {
                 state.health.to_bits()
             })
         }
-        assert_eq!(health_bits(plank_data::GameVersion::V26_4), 0x419c_c992);
-        assert_eq!(health_bits(plank_data::GameVersion::V26_3), 0x419c_c993);
+        for version in [plank_data::GameVersion::V26_3, plank_data::GameVersion::V26_4] {
+            assert_eq!(health_bits(version), 0x419c_c993, "{version:?}");
+        }
     }
 
     /// D23 (S21): resistance I–IV leave 8, 6, 4, 2 of 10; V leaves 0 and still counts as a
@@ -3208,10 +2985,11 @@ mod tests {
         );
     }
 
-    /// Paper 26.3: a zero-damage hurt of a mob still posts `entity_damage` (a snowball on
-    /// a cow reaches a sculk sensor 3 blocks away); 26.4 vanilla does not.
+    /// Paper: a zero-damage hurt of a mob still posts `entity_damage` (a snowball on a
+    /// cow reaches a sculk sensor 3 blocks away), on the Paper 26.3 and 26.4 servers
+    /// (`differential_paper_gates`).
     #[test]
-    fn zero_damage_mob_hurt_posts_entity_damage_only_on_paper() {
+    fn zero_damage_mob_hurt_posts_entity_damage() {
         use crate::world::memory::MemoryWorld;
         fn sensor_phase(version: plank_data::GameVersion) -> Option<String> {
             plank_data::game_data::with_version(version, || {
@@ -3245,7 +3023,7 @@ mod tests {
             sensor_phase(plank_data::GameVersion::V26_3).as_deref(),
             Some("active")
         );
-        assert_ne!(
+        assert_eq!(
             sensor_phase(plank_data::GameVersion::V26_4).as_deref(),
             Some("active")
         );

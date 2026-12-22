@@ -164,7 +164,7 @@ async fn knockback_full_resistance_mob(lab: &mut Lab<'_>) -> Result<()> {
         "motion before",
         "data get entity @e[tag=k,limit=1] Motion",
     )?;
-    lab.cmds(&["damage @e[tag=k,limit=1] 1 minecraft:generic at 2.5 -60 4.5"])
+    lab.cmds(&["damage @e[tag=k,limit=1] 1 minecraft:mob_attack at 2.5 -60 4.5"])
         .await?;
     row(
         lab,
@@ -181,7 +181,7 @@ async fn knockback_full_resistance_player(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 2).await?;
     let from = lab.s.records().len();
     lab.s
-        .command_step("hit", "damage Alpha 1 minecraft:generic at 2.5 -60 0.5")
+        .command_step("hit", "damage Alpha 1 minecraft:mob_attack at 2.5 -60 0.5")
         .await?;
     lab.steps("after", 3).await?;
     received(lab, "received", from);
@@ -247,12 +247,12 @@ async fn stacked_armor_one_ulp(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "attribute Alpha minecraft:armor base set 28",
         "attribute Alpha minecraft:armor_toughness base set 11",
-        "effect give Alpha minecraft:resistance 1000 3 true",
+        "effect give Alpha minecraft:resistance 1000 0 true",
     ])
     .await?;
     lab.steps("worn", 25).await?;
     row(lab, "health before", "data get entity Alpha Health")?;
-    lab.cmds(&["damage Alpha 37.183018 minecraft:falling_block"])
+    lab.cmds(&["damage Alpha 30.02 minecraft:falling_block"])
         .await?;
     row(lab, "health after", "data get entity Alpha Health")
 }
@@ -296,7 +296,7 @@ async fn zero_damage_snowball_on_a_player(lab: &mut Lab<'_>) -> Result<()> {
         "ball",
         "snowball",
         [-2.5, -59.0, 0.5],
-        "{Tags:[\"ball\"],NoGravity:1b}",
+        "{Tags:[\"ball\"],NoGravity:1b,Motion:[0.5d,0.0d,0.0d]}",
     )
     .await?;
     let from = lab.s.records().len();

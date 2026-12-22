@@ -34,7 +34,9 @@ use crate::world::game_event::{GameEvent, GameEventContext};
 /// Whether the mob's species refuses shearing outright: a wolf (its owner rule is the
 /// player's, checked in [`can_shear_equipment`]), a villager in both versions (Paper's rule
 /// in 26.3, the abstract villager's in 26.4), and a wandering trader in 26.4 only (the
-/// abstract villager covers it there; Paper's 26.3 rule names only the villager).
+/// abstract villager covers it there; Paper's 26.3 rule names only the villager). Both are
+/// measured: the Paper 26.3 server shears the trader, the Paper 26.4 server does not
+/// (`differential_paper_gates`).
 fn refused(mob: &Mob) -> bool {
     match mob.species {
         Species::Wolf(_) | Species::Villager(_) => true,
