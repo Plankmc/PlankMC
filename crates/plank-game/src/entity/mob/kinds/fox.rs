@@ -1100,6 +1100,14 @@ impl super::d1::Hooks for Hooks {
     }
 }
 
+/// `Fox.checkAndPerformAttack`'s `playSound(SoundEvents.FOX_BITE, 1.0F, 1.0F)`: at the fox,
+/// unit volume and pitch, after the hurt whatever it returned.
+pub fn play_bite(cx: &mut MobCtx<'_>) {
+    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.fox.bite") {
+        cx.sound(sound, 1.0, 1.0);
+    }
+}
+
 pub mod goals;
 
 #[cfg(test)]
