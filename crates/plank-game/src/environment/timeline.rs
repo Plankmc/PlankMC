@@ -174,31 +174,40 @@ impl Track {
 
     /// The sampled argument at the clock's total ticks `ticks`.
     pub fn sample(&self, ticks: i64) -> Argument {
-        let ticks = self
+        // A repeating timeline folds the clock into its period before anything reads it.
+        let now = self
             .period_ticks
             .map_or(ticks, |period| ticks.rem_euclid(i64::from(period)));
-        let Some(last) = self.segments.last() else {
+        // The first segment still running wins; past them all, the closing one answers.
+        let running = self
+            .segments
+            .iter()
+            .find(|candidate| now < i64::from(candidate.to_ticks));
+        let Some(&Segment {
+            easing,
+            from_ticks,
+            from,
+            to_ticks,
+            to,
+        }) = running.or_else(|| self.segments.last())
+        else {
             return Argument::Float {
                 value: 0.0,
                 alpha: 1.0,
             };
         };
-        let segment = self
-            .segments
-            .iter()
-            .find(|segment| ticks < i64::from(segment.to_ticks))
-            .unwrap_or(last);
-        if ticks <= i64::from(segment.from_ticks) {
-            return segment.from;
+        if now <= i64::from(from_ticks) {
+            return from;
         }
-        if ticks >= i64::from(segment.to_ticks) {
-            return segment.to;
+        if now >= i64::from(to_ticks) {
+            return to;
         }
-        // Java: `(float) (ticks - from) / (to - from)`, the int divisor promoted to float.
+        let elapsed = now - i64::from(from_ticks);
+        let span = to_ticks - from_ticks;
+        // Java divides `(float) elapsed` by the int span promoted to float.
         #[allow(clippy::cast_precision_loss)]
-        let alpha = (ticks - i64::from(segment.from_ticks)) as f32
-            / (segment.to_ticks - segment.from_ticks) as f32;
-        Argument::lerp(segment.easing.apply(alpha), segment.from, segment.to)
+        let fraction = elapsed as f32 / span as f32;
+        Argument::lerp(easing.apply(fraction), from, to)
     }
 
     /// The track's layer over `subject` at the clock's total ticks `ticks`.
