@@ -64,6 +64,7 @@ impl Quaternion {
     }
 
     /// The same rotation scaled to unit length (a zero quaternion becomes not a number).
+    #[must_use]
     pub fn normalized(self) -> Self {
         let Self { x, y, z, w } = self;
         let inverse = 1.0 / (x * x + (y * y + (z * z + w * w))).sqrt();
@@ -345,6 +346,7 @@ impl Matrix {
 
     /// One sweep of Jacobi rotations over the three off-diagonal pairs of a symmetric
     /// matrix, gathering the rotations in `basis`.
+    #[allow(clippy::manual_midpoint, reason = "the server's float operations")]
     fn jacobi_sweep(&mut self, basis: &mut Quaternion) {
         for (axis, p, q) in [(Axis::Z, 0, 1), (Axis::Y, 0, 2), (Axis::X, 1, 2)] {
             let m = self.0;

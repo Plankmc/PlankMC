@@ -221,7 +221,7 @@ impl SynchedData {
                 return;
             }
             // `set` would take the two zeros for the same value.
-            if *old == value {
+            if *old == 0.0 && value == 0.0 {
                 self.reset(index);
             }
         }
