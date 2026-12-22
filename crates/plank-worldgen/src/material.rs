@@ -2307,16 +2307,14 @@ fn generate_bands(random: &mut Random) -> Result<Vec<u16>, SurfaceError> {
 }
 
 fn make_bands(random: &mut Random, bands: &mut [u16], base_width: usize, state: u16) {
-    let count = 6 + random.next_int_bounded(10);
-    for _ in 0..count {
+    let cells = i32::try_from(bands.len()).unwrap_or(i32::MAX);
+    let stroke_total = 6 + random.next_int_bounded(10);
+    for _ in 0..stroke_total {
+        // Draw order matters: the width, then where the stroke starts.
         let width = base_width + usize::try_from(random.next_int_bounded(3)).unwrap_or(0);
-        let start = usize::try_from(
-            random.next_int_bounded(i32::try_from(bands.len()).unwrap_or(i32::MAX)),
-        )
-        .unwrap_or(0);
-        for value in bands.iter_mut().skip(start).take(width) {
-            *value = state;
-        }
+        let first = usize::try_from(random.next_int_bounded(cells)).unwrap_or(0);
+        let past_last = bands.len().min(first + width);
+        bands[first..past_last].fill(state);
     }
 }
 
