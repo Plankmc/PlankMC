@@ -407,43 +407,34 @@ fn slope_distance(
     world: &dyn BlockWorld,
     kind: Kind,
     pos: BlockPos,
-    pass: i32,
-    from: Direction,
+    steps: i32,
+    back: Direction,
     state: u16,
     context: &mut SpreadContext,
 ) -> i32 {
-    let mut lowest = NO_HOLE;
-    for direction in HORIZONTAL {
-        if direction == from {
-            continue;
-        }
-        let next = relative(pos, direction);
-        let Some(next_state) = context.state(world, next) else {
+    let mut shortest = NO_HOLE;
+    for ahead in HORIZONTAL.into_iter().filter(|&side| side != back) {
+        let Some((next, next_state)) = context.open_neighbour(world, kind, pos, state, ahead)
+        else {
             continue;
         };
-        let next_fluid = fluid_state(next_state);
-        if !can_pass_through(
-            world, kind, pos, state, direction, next, next_state, next_fluid,
-        ) {
-            continue;
-        }
+        // The first hole in side order ends the search at this depth.
         if context.is_hole(world, kind, next) {
-            return pass;
+            return steps;
         }
-        if pass < params(world, kind).slope_distance {
-            let distance = slope_distance(
+        if steps < params(world, kind).slope_distance {
+            shortest = shortest.min(slope_distance(
                 world,
                 kind,
                 next,
-                pass + 1,
-                direction.opposite(),
+                steps + 1,
+                ahead.opposite(),
                 next_state,
                 context,
-            );
-            lowest = lowest.min(distance);
+            ));
         }
     }
-    lowest
+    shortest
 }
 
 /// `canMaybePassThrough`: the target is not a source of this fluid, may hold fluid, and the
@@ -640,6 +631,25 @@ impl SpreadContext {
                 self.states[key] = state.map_or(Cached::Unloaded, Cached::State);
                 state
             }
+        }
+    }
+
+    /// The cell `side` of `pos` (in `state`) that this fluid could flow on into, with its state.
+    fn open_neighbour(
+        &mut self,
+        world: &dyn BlockWorld,
+        kind: Kind,
+        pos: BlockPos,
+        state: u16,
+        side: Direction,
+    ) -> Option<(BlockPos, u16)> {
+        let next = relative(pos, side);
+        let next_state = self.state(world, next)?;
+        let held = fluid_state(next_state);
+        if can_pass_through(world, kind, pos, state, side, next, next_state, held) {
+            Some((next, next_state))
+        } else {
+            None
         }
     }
 
