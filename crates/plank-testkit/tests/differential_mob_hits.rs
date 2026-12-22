@@ -35,7 +35,7 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
         "tp Alpha 10.5 -60 6.5 0 0",
         "time set 18000",
         "difficulty normal",
-        "gamerule doMobSpawning false",
+        "gamerule spawn_mobs false",
         "fill 8 -61 4 26 -61 10 minecraft:stone",
     ])
     .await?;
