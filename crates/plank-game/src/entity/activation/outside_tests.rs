@@ -26,6 +26,11 @@ fn state_of(name: &str) -> u16 {
 
 /// A stone floor at y 63 around the origin, a player 48 blocks away, work hours.
 fn level() -> MemoryWorld {
+    level_with_player(PLAYER_X)
+}
+
+/// [`level`] with the player at `x`.
+fn level_with_player(x: f64) -> MemoryWorld {
     let mut world = MemoryWorld::new();
     for x in -16..=16 {
         for z in -16..=16 {
@@ -38,12 +43,7 @@ fn level() -> MemoryWorld {
         day_time: 2000,
         ..Environment::default()
     });
-    let player = PlayerFacts::standing(9000, Vec3::new(PLAYER_X, 64.0, 0.5));
-    world
-        .context()
-        .entities
-        .add_player(9000, player.bounding_box);
-    world.add_player(player);
+    world.add_player(PlayerFacts::standing(9000, Vec3::new(x, 64.0, 0.5)));
     world.context().entities.activation.set_server_tick(LEFT);
     world
 }
@@ -88,6 +88,16 @@ fn run(world: &mut MemoryWorld, ticks: i64) {
         world.set_game_time(NOW + server - LEFT);
         tick_entities(world, &mut NoPlayers);
     }
+}
+
+/// Moves the server tick between two immunity checks: the first check of an entity that left
+/// its box at [`LEFT`] is at `LEFT + 1`, the next one at `LEFT + 21`.
+fn between_checks(world: &mut MemoryWorld) {
+    world
+        .context()
+        .entities
+        .activation
+        .set_server_tick(LEFT + 5);
 }
 
 /// The ticks of immunity the check of server tick `at` granted.
@@ -408,4 +418,309 @@ fn axolotls_and_frogs_are_not_pushed_by_fluids() {
         let type_id = crate::entity::types::type_id(name).unwrap();
         assert!(!Species::for_type(type_id).is_pushed_by_fluid(), "{name}");
     }
+}
+
+// Projectiles and passengers.
+
+fn pos_tag(pos: Vec3) -> plank_nbt::Tag {
+    plank_nbt::Tag::List(
+        [pos.x, pos.y, pos.z]
+            .into_iter()
+            .map(plank_nbt::Tag::Double)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Adds the record stored as `compound` at `pos`.
+fn add_record(world: &mut MemoryWorld, compound: Compound, pos: Vec3) -> i32 {
+    let compound = compound.with("Pos", pos_tag(pos));
+    let crate::entity::nbt::Decoded::Record(record) = crate::entity::nbt::decode(&compound) else {
+        panic!("a record: {compound:?}");
+    };
+    let mut record = record;
+    record.base.id = world.context_ref().entity_ids.next();
+    add_fresh_entity(world, *record)
+}
+
+fn add(world: &mut MemoryWorld, name: &str, pos: Vec3) -> i32 {
+    add_record(world, Compound::new().with("id", name), pos)
+}
+
+/// A projectile of `name` flying east, old, inside an activation box at [`LEFT`] only.
+fn flying(world: &mut MemoryWorld, name: &str, pos: Vec3) -> i32 {
+    let id = add(world, name, pos);
+    outside(world, id);
+    let base = &mut entity(world, id).base;
+    base.on_ground = false;
+    base.motion = Vec3::new(0.3, 0.1, 0.0);
+    id
+}
+
+/// An arrow of `name` resting on the floor, stuck in it or not.
+fn resting_arrow(world: &mut MemoryWorld, name: &str, stuck: bool) -> i32 {
+    let compound = Compound::new()
+        .with("id", name)
+        .with("inGround", stuck)
+        .with("life", 0_i16);
+    let id = add_record(world, compound, Vec3::new(0.5, 64.0, 0.5));
+    outside(world, id);
+    id
+}
+
+fn position(world: &mut MemoryWorld, id: i32) -> Vec3 {
+    entity(world, id).base.pos
+}
+
+fn arrow_life(world: &mut MemoryWorld, id: i32) -> i32 {
+    let EntityKind::Projectile(projectile) = &entity(world, id).kind else {
+        panic!("a projectile");
+    };
+    projectile.kind.arrow().unwrap().life
+}
+
+const THROTTLED: [&str; 4] = [
+    "minecraft:arrow",
+    "minecraft:spectral_arrow",
+    "minecraft:llama_spit",
+    "minecraft:shulker_bullet",
+];
+
+#[test]
+fn a_flying_projectile_outside_the_range_waits_for_its_immunity_check() {
+    for name in THROTTLED {
+        let mut world = level();
+        let start = Vec3::new(0.5, 100.0, 0.5);
+        let id = flying(&mut world, name, start);
+        between_checks(&mut world);
+        run(&mut world, 15);
+        assert_eq!(position(&mut world, id), start, "{name}");
+        // Airborne: active for 100 ticks.
+        assert_eq!(granted(&mut world, id, LEFT + 21), 100, "{name}");
+        assert_ne!(position(&mut world, id), start, "{name}");
+    }
+}
+
+/// `checkDespawn` does not wait for the activation range.
+#[test]
+fn a_shulker_bullet_outside_the_range_goes_in_peaceful() {
+    let mut world = level();
+    let id = flying(
+        &mut world,
+        "minecraft:shulker_bullet",
+        Vec3::new(0.5, 100.0, 0.5),
+    );
+    world.context().environment.difficulty = 0;
+    run(&mut world, 1);
+    assert!(world.context_ref().entities.get(id).is_none());
+}
+
+#[test]
+fn throwables_fireballs_rockets_and_tridents_always_tick() {
+    for name in [
+        "minecraft:snowball",
+        "minecraft:ender_pearl",
+        "minecraft:trident",
+        "minecraft:small_fireball",
+        "minecraft:wind_charge",
+        "minecraft:wither_skull",
+    ] {
+        assert!(
+            super::always_active(crate::entity::types::type_id(name).unwrap()),
+            "{name}"
+        );
+    }
+    let mut world = level();
+    let start = Vec3::new(0.5, 100.0, 0.5);
+    let ids =
+        ["minecraft:snowball", "minecraft:trident"].map(|name| flying(&mut world, name, start));
+    run(&mut world, 1);
+    for id in ids {
+        assert_ne!(position(&mut world, id), start);
+    }
+}
+
+#[test]
+fn a_young_projectile_outside_the_range_ticks() {
+    let mut world = level();
+    let start = Vec3::new(0.5, 100.0, 0.5);
+    let id = flying(&mut world, "minecraft:arrow", start);
+    entity(&mut world, id).base.tick_count = 100;
+    run(&mut world, 1);
+    assert_ne!(position(&mut world, id), start);
+}
+
+/// The player's box reaches 16 blocks past itself: to x 32.2.
+#[test]
+fn a_projectile_is_active_within_the_misc_range() {
+    let mut world = level();
+    let near = Vec3::new(32.5, 100.0, 0.5);
+    let far = Vec3::new(31.5, 100.0, 0.5);
+    let [near_id, far_id] = [near, far].map(|pos| {
+        let id = flying(&mut world, "minecraft:arrow", pos);
+        entity(&mut world, id).base.motion = Vec3::new(0.0, 0.1, 0.0);
+        id
+    });
+    between_checks(&mut world);
+    run(&mut world, 1);
+    assert_ne!(position(&mut world, near_id), near);
+    assert_eq!(position(&mut world, far_id), far);
+}
+
+#[test]
+fn only_a_stuck_arrow_counts_its_life_while_inactive() {
+    let mut world = level();
+    let arrow = resting_arrow(&mut world, "minecraft:arrow", true);
+    let spectral = resting_arrow(&mut world, "minecraft:spectral_arrow", true);
+    between_checks(&mut world);
+    run(&mut world, 10);
+    assert_eq!(arrow_life(&mut world, arrow), 10);
+    assert_eq!(arrow_life(&mut world, spectral), 0);
+}
+
+#[test]
+fn a_resting_arrow_that_is_not_stuck_stays_active() {
+    let mut world = level();
+    let id = resting_arrow(&mut world, "minecraft:arrow", false);
+    assert_eq!(granted(&mut world, id, LEFT + 1), 1);
+}
+
+/// Fluids push an arrow only while it is not stuck.
+#[test]
+fn a_stuck_arrow_in_water_has_no_water_immunity() {
+    for (stuck, expected) in [(true, -1), (false, 100)] {
+        let mut world = level();
+        let id = resting_arrow(&mut world, "minecraft:arrow", stuck);
+        entity(&mut world, id).base.physics.in_water = true;
+        assert_eq!(granted(&mut world, id, LEFT + 1), expected, "stuck {stuck}");
+    }
+}
+
+/// A bobber on the ground, cast by the level's player, who holds the rod.
+fn bobber_on_land(world: &mut MemoryWorld) -> i32 {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let rod = plank_items::ItemId::from_name("minecraft:fishing_rod").unwrap();
+    let mut player = world.players()[0];
+    player.hands[0] = rod;
+    world.add_player(player);
+    let caster = crate::entity::projectile::fishing_hook::Caster {
+        entity_id: player.entity_id,
+        // The level's player port knows its players by their entity id.
+        uuid: u128::try_from(player.entity_id).unwrap(),
+        feet: player.feet,
+        eyes: player.eyes,
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    let stack = plank_items::ItemStack::of(rod, 1);
+    let id = crate::entity::projectile::fishing_hook::cast(world, &caster, &stack).expect("a cast");
+    let base = &mut entity(world, id).base;
+    base.pos = Vec3::new(0.5, 64.0, 0.5);
+    base.old_pos = base.pos;
+    base.motion = Vec3::ZERO;
+    outside(world, id);
+    world.context().entities.moved(id);
+    id
+}
+
+fn hook_life(world: &mut MemoryWorld, id: i32) -> i32 {
+    let EntityKind::Projectile(projectile) = &entity(world, id).kind else {
+        panic!("a projectile");
+    };
+    let crate::entity::projectile::ProjectileKind::FishingHook(hook) = &projectile.kind else {
+        panic!("a bobber");
+    };
+    hook.life
+}
+
+/// 24 blocks from its owner a bobber on land runs one tick in 20: its own move is cancelled,
+/// so it stays on the ground and counts its life once per check.
+#[test]
+fn a_bobber_on_land_outside_the_range_ticks_once_a_second() {
+    let mut world = level_with_player(24.5);
+    let id = bobber_on_land(&mut world);
+    world.step(101);
+    assert_eq!(hook_life(&mut world, id), 6);
+    assert!(entity(&mut world, id).base.on_ground);
+
+    // The owner puts the rod away: the bobber goes with its next tick, not at once.
+    let mut player = world.players()[0];
+    player.hands = Default::default();
+    world.add_player(player);
+    world.step(19);
+    assert!(world.context_ref().entities.get(id).is_some());
+    world.step(1);
+    assert!(world.context_ref().entities.get(id).is_none());
+}
+
+/// Passengers of every kind tick with their vehicle, whatever it is.
+#[test]
+fn a_rider_that_is_no_mob_ticks_with_its_vehicle() {
+    for vehicle in [
+        "minecraft:cow",
+        "minecraft:minecart",
+        "minecraft:armor_stand",
+    ] {
+        let mut world = level_with_player(8.5);
+        let pos = Vec3::new(0.5, 64.0, 0.5);
+        let vehicle_id = if vehicle == "minecraft:cow" {
+            world.add_mob(vehicle, pos)
+        } else {
+            add(&mut world, vehicle, pos)
+        };
+        let tnt = add_record(
+            &mut world,
+            Compound::new()
+                .with("id", "minecraft:tnt")
+                .with("fuse", 80_i16),
+            pos,
+        );
+        assert!(crate::entity::mount::mount_force(
+            &mut world, tnt, vehicle_id
+        ));
+        run(&mut world, 10);
+        let EntityKind::PrimedTnt(state) = &entity(&mut world, tnt).kind else {
+            panic!("tnt");
+        };
+        assert_eq!(state.fuse, 70, "{vehicle}");
+    }
+}
+
+/// A rider of an inactive vehicle runs its own inactive tick: an item ages without moving
+/// and a firework rocket ages until it explodes.
+#[test]
+fn a_rider_of_an_inactive_vehicle_runs_its_inactive_tick() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut world = level();
+    let pos = Vec3::new(0.5, 64.0, 0.5);
+    let cow = add_outside(&mut world, "minecraft:cow", pos);
+    let item = add_record(
+        &mut world,
+        Compound::new().with("id", "minecraft:item").with(
+            "Item",
+            Compound::new()
+                .with("id", "minecraft:stone")
+                .with("count", 1_i32),
+        ),
+        pos,
+    );
+    let rocket = add_record(
+        &mut world,
+        Compound::new()
+            .with("id", "minecraft:firework_rocket")
+            .with("Life", 0_i32)
+            .with("LifeTime", 5_i32),
+        pos,
+    );
+    for rider in [item, rocket] {
+        assert!(crate::entity::mount::mount_force(&mut world, rider, cow));
+        outside(&mut world, rider);
+    }
+    run(&mut world, 5);
+    let EntityKind::Item(state) = &entity(&mut world, item).kind else {
+        panic!("an item");
+    };
+    assert_eq!(state.age, 5);
+    assert!(world.context_ref().entities.get(rocket).is_some());
+    run(&mut world, 1);
+    assert!(world.context_ref().entities.get(rocket).is_none());
 }

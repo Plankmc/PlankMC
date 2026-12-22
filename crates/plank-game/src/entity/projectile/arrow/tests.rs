@@ -293,6 +293,8 @@ fn arrow_flight_and_landing_backoff() {
 #[test]
 fn life_paper_rules_s3() {
     let mut world = world();
+    // No player here: keep the activation range from throttling the old arrows.
+    world.context().entities.activation.disable();
     let dropped = spawn(
         &mut world,
         "minecraft:arrow",

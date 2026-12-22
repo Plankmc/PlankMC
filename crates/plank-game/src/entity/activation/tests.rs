@@ -33,6 +33,7 @@ fn resting(id: i32, type_id: i32, tick_count: i32) -> ActivationFacts {
         on_ground: true,
         in_water: false,
         motion: Vec3::default(),
+        arrow_in_ground: None,
     }
 }
 

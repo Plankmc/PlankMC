@@ -259,7 +259,7 @@ impl EntityStore {
     pub fn check_activation(&mut self, id: i32) -> Activity {
         match self.get(id) {
             Some(entity) => {
-                let facts = ActivationFacts::of(&entity.base);
+                let facts = ActivationFacts::of_entity(entity);
                 self.activation.check(&facts)
             }
             None => Activity::Active,

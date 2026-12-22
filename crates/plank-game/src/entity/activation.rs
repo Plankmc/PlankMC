@@ -30,9 +30,17 @@
 //! An inactive entity runs its kind's inactive tick instead (items: pickup delay, age,
 //! despawn; clouds: their end; mobs: `crate::entity::mob::tick::inactive_tick`, in which a
 //! villager still thinks); that is the kind's code. Orbs, static entities, fangs and the other
-//! kinds do nothing. Projectiles are not throttled here: Paper throttles arrows, llama spit,
-//! shulker bullets and fishing hooks, but an airborne one is immune at every check, so the
-//! difference is at most the 19 ticks before the first one (`docs/known-differences.md`).
+//! kinds do nothing.
+//!
+//! # Projectiles
+//!
+//! Arrows, spectral arrows, llama spit, shulker bullets and fishing hooks are throttled like
+//! other misc entities; throwables, fireballs, wind charges, wither skulls, firework rockets,
+//! eyes of ender and tridents never are ([`always_active`]). An arrow is pushed by fluids only
+//! while it is not stuck, and a resting arrow that is not stuck stays active (1). An inactive
+//! tick does nothing, except that a stuck `minecraft:arrow` (not a spectral one) counts its
+//! despawn `life` and a firework rocket riding an inactive vehicle ages and explodes
+//! (`crate::entity::projectile::inactive_tick`).
 //!
 //! # Mobs (M11a design D12)
 //!
@@ -328,6 +336,8 @@ pub struct ActivationFacts {
     pub in_water: bool,
     /// `deltaMovement`.
     pub motion: Vec3,
+    /// `isInGround()` of an arrow (spectral arrows and tridents too); `None` for the rest.
+    pub arrow_in_ground: Option<bool>,
 }
 
 impl ActivationFacts {
@@ -346,6 +356,24 @@ impl ActivationFacts {
             on_ground: base.on_ground,
             in_water: base.physics.in_water,
             motion: base.motion,
+            arrow_in_ground: None,
+        }
+    }
+
+    /// The facts of the stored `entity`: [`of`](Self::of) its base, with what an arrow adds
+    /// (a stuck arrow is not pushed by fluids).
+    pub fn of_entity(entity: &super::Entity) -> Self {
+        let facts = Self::of(&entity.base);
+        let super::EntityKind::Projectile(projectile) = &entity.kind else {
+            return facts;
+        };
+        match projectile.kind.arrow() {
+            Some(arrow) => Self {
+                in_water: facts.in_water && !arrow.in_ground,
+                arrow_in_ground: Some(arrow.in_ground),
+                ..facts
+            },
+            None => facts,
         }
     }
 }
@@ -389,6 +417,9 @@ pub fn immunity(facts: &ActivationFacts, entity: &EntityActivation, server_tick:
     // Paper's next rule (`!onGround` and not a flier: 10) cannot apply after the one above.
     if flies(facts.type_id) && !facts.on_ground {
         return 10;
+    }
+    if facts.arrow_in_ground == Some(false) {
+        return 1;
     }
     // SPIGOT-6644: orbs keep their 20-tick target refresh.
     if is_orb(facts.type_id) {
