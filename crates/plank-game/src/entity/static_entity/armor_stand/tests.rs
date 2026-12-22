@@ -157,6 +157,11 @@ fn a_stand_pushes_the_rideable_cart_it_stands_in() {
 
 #[test]
 fn a_stand_leaves_other_carts_and_distant_ones_alone() {
+    // The control: each case below differs from it in one thing.
+    let (mut world, id, cart) = stand_beside_cart(&[], false, MinecartKind::Rideable, 0.3);
+    tick(&mut world, id);
+    assert!(motion_of(&world, cart).x > 0.0);
+    assert!(motion_of(&world, id).x < 0.0);
     for (extra, no_gravity, kind, offset) in [
         (None, false, MinecartKind::Chest, 0.3),
         (Some("Marker"), false, MinecartKind::Rideable, 0.3),

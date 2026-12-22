@@ -2813,7 +2813,12 @@ mod tests {
 
     #[test]
     fn a_silent_or_grounded_parrot_plays_no_fly_sound() {
-        for (silent, floored) in [(true, false), (false, true)] {
+        // The first case is the control: the others differ from it in one thing each.
+        for (silent, floored, heard) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
             let mut world = MemoryWorld::new();
             if floored {
                 floor(&mut world, 4, (-2, 4), (-2, 2));
@@ -2825,7 +2830,7 @@ mod tests {
                 fly_dist: 2.0,
                 ..MoveState::default()
             };
-            move_with(
+            let outcome = move_with(
                 &mut world,
                 id,
                 &mut state,
@@ -2833,13 +2838,15 @@ mod tests {
                 MoverType::SelfMove,
                 Vec3::new(0.5, -0.01, 0.0),
             );
+            assert_eq!(outcome.flap, !floored, "{silent} {floored}");
             let fly = crate::entity::mob::sounds::sound_id("minecraft:entity.parrot.fly").unwrap();
             let sounds = world.context().events.entities.take();
-            assert!(
-                !sounds.iter().any(|event| matches!(
+            assert_eq!(
+                sounds.iter().any(|event| matches!(
                     event,
                     crate::entity::events::EntityEvent::Sound { sound, .. } if *sound == fly
                 )),
+                heard,
                 "{silent} {floored}: {sounds:?}"
             );
         }

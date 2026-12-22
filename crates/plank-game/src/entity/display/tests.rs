@@ -432,4 +432,17 @@ fn zeros_of_two_signs_differ_on_the_wire() {
     packed(&mut base);
     display.sync(&mut base);
     assert!(!base.data.is_dirty());
+    // The view range defaults to 1, so neither zero is a reset.
+    for zero in [0.0_f32, -0.0, 0.0] {
+        display.view_range = zero;
+        display.sync(&mut base);
+        let sent: Vec<_> = packed(&mut base)
+            .into_iter()
+            .map(|(index, value)| match value {
+                DataValue::Float(v) => (index, v.to_bits()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, [(17, zero.to_bits())]);
+    }
 }
