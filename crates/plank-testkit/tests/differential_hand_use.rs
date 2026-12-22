@@ -1,0 +1,205 @@
+//! Items used by hand against a throwaway Paper, under both versions.
+//!
+//! The scenarios share the lab of [`crate::differential_mobs`]: each one is a script run on
+//! Paper and, beside it, on an in-process Plank, producing the same kind of text (what Alpha
+//! received, normalised), and the texts must be equal. Every use goes through the packets a
+//! client sends for a right click; nothing is summoned in the item's place.
+//!
+//! * `boats_by_hand`: boats and rafts on the ground, on water, at the edge of reach and
+//!   where there is no room.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_hand_use::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(clippy::too_many_lines)]
+
+use std::future::Future;
+use std::pin::Pin;
+
+use anyhow::Result;
+use plank_protocol::packets::play::InteractionHand;
+use plank_testkit::interaction::face_centre;
+use plank_types::BlockPos;
+
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup,
+};
+
+/// `Direction` ids of the wire.
+const UP: u8 = 1;
+const NORTH: u8 = 2;
+
+/// The floor block a click on the ground hits (Alpha at 10.5 -60 6.5, looking south and 35
+/// degrees down).
+const GROUND: BlockPos = BlockPos::new(10, -61, 8);
+
+/// A line of the trace: sounds lose their drawn pitch, spawns their drawn position; motion
+/// is left out.
+fn line(l: &str) -> Option<String> {
+    if is_pickup(l) {
+        return None;
+    }
+    if let Some(rest) = l.strip_prefix("sound ") {
+        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
+        let volume = tail
+            .split_once(" volume ")
+            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
+        return Some(format!("sound {head} volume {volume}"));
+    }
+    if l.starts_with("motion ") || l.starts_with("sync ") || l.starts_with("move ") {
+        return None;
+    }
+    if l.starts_with("add_entity ") {
+        return Some(mask(l, " at (", ") data"));
+    }
+    Some(l.to_owned())
+}
+
+/// Puts `item` in the held slot.
+async fn hold(lab: &mut Lab<'_>, item: &str) -> Result<()> {
+    lab.cmd(&format!(
+        "item replace entity Alpha hotbar.0 with minecraft:{item}"
+    ))
+    .await?;
+    lab.steps("hold", 2).await
+}
+
+async fn use_on(lab: &mut Lab<'_>, label: &str, pos: BlockPos, face: u8) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
+        .await?;
+    lab.s.end(label, &marks).await?;
+    lab.steps(label, 3).await
+}
+
+async fn use_air(lab: &mut Lab<'_>, label: &str, pitch: f32) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .use_item(InteractionHand::MainHand, 0.0, pitch)
+        .await?;
+    lab.s.end(label, &marks).await?;
+    lab.steps(label, 3).await
+}
+
+/// A right click on a block: the click on it, then the use of the item.
+async fn click(lab: &mut Lab<'_>, label: &str, pos: BlockPos, face: u8, pitch: f32) -> Result<()> {
+    let marks = lab.s.begin();
+    let session = lab.s.session(ALPHA)?;
+    session
+        .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
+        .await?;
+    session
+        .use_item(InteractionHand::MainHand, 0.0, pitch)
+        .await?;
+    lab.s.end(label, &marks).await?;
+    lab.steps(label, 3).await
+}
+
+/// Adds the answer of a command to the compared lines.
+async fn answer(lab: &mut Lab<'_>, command: &str) -> Result<()> {
+    let answer = lab.cmd(command).await?;
+    lab.out.push(format!("{command}: {answer}"));
+    Ok(())
+}
+
+/// Ends a part: compares its packets and removes what it put down.
+async fn part(lab: &mut Lab<'_>, title: &str, from: usize) -> Result<usize> {
+    lab.section(title, from, Style::QUIET, &line);
+    lab.cmd("kill @e[type=!minecraft:player]").await?;
+    lab.steps("clear", 25).await?;
+    Ok(lab.s.records().len())
+}
+
+async fn preamble(lab: &mut Lab<'_>) -> Result<usize> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "clear Alpha",
+        "tp Alpha 10.5 -60 6.5 0 0",
+        "time set 18000",
+        "difficulty peaceful",
+        "gamerule spawn_mobs false",
+        "scoreboard objectives add boats minecraft.used:minecraft.oak_boat",
+        "scoreboard objectives add carts minecraft.used:minecraft.minecart",
+        "scoreboard objectives add buckets minecraft.used:minecraft.water_bucket",
+    ])
+    .await?;
+    lab.steps("settle", 10).await?;
+    Ok(lab.s.records().len())
+}
+
+async fn boats(lab: &mut Lab<'_>) -> Result<()> {
+    let from = preamble(lab).await?;
+    hold(lab, "oak_boat 3").await?;
+    click(lab, "on the ground", GROUND, UP, 35.0).await?;
+    answer(lab, "data get entity @e[type=oak_boat,limit=1] Rotation").await?;
+    click(lab, "onto that boat", GROUND, UP, 35.0).await?;
+    answer(lab, "scoreboard players get Alpha boats").await?;
+    let from = part(lab, "on the ground", from).await?;
+
+    hold(lab, "oak_boat").await?;
+    use_air(lab, "at the feet", 90.0).await?;
+    use_air(lab, "past the reach", 20.8).await?;
+    use_air(lab, "at the reach", 21.4).await?;
+    let from = part(lab, "feet and reach", from).await?;
+
+    lab.cmd("gamemode creative Alpha").await?;
+    hold(lab, "oak_boat").await?;
+    click(lab, "in creative", GROUND, UP, 35.0).await?;
+    answer(lab, "clear Alpha minecraft:oak_boat 0").await?;
+    lab.cmd("gamemode survival Alpha").await?;
+    let from = part(lab, "creative", from).await?;
+
+    hold(lab, "oak_chest_boat").await?;
+    click(lab, "a chest boat", GROUND, UP, 35.0).await?;
+    let from = part(lab, "chest boat", from).await?;
+    hold(lab, "bamboo_raft").await?;
+    click(lab, "a raft", GROUND, UP, 35.0).await?;
+    let from = part(lab, "raft", from).await?;
+
+    lab.cmd("summon minecraft:cow 10.5 -60 8.8 {NoAI:1b,Silent:1b}")
+        .await?;
+    hold(lab, "oak_boat").await?;
+    click(lab, "into a cow", GROUND, UP, 35.0).await?;
+    part(lab, "no room", from).await?;
+
+    lab.cmd("fill 8 -61 8 13 -61 12 minecraft:water").await?;
+    // The splashes of the water's arrival are not the boat's.
+    lab.steps("water", 40).await?;
+    let from = lab.s.records().len();
+    hold(lab, "oak_boat").await?;
+    use_air(lab, "on water", 35.0).await?;
+    answer(lab, "scoreboard players get Alpha boats").await?;
+    part(lab, "on water", from).await?;
+    Ok(())
+}
+
+type Script = for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
+
+fn on_26_4(test: &str, script: Script) {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut newer = setup();
+    newer.version = plank_data::GameVersion::V26_4;
+    differential_with(&newer, test, script);
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn boats_by_hand() {
+    differential("hand_boats", |lab| Box::pin(boats(lab)));
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn boats_by_hand_26_4() {
+    on_26_4("hand_boats_26_4", |lab| Box::pin(boats(lab)));
+}

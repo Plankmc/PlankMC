@@ -9,13 +9,11 @@
 //!    view and inflated by one; if one's box (inflated by its pick radius) holds the eye,
 //!    the use passes;
 //! 3. a block hit spawns the boat at the hit location, facing the player; it must fit
-//!    there (`noCollision`), else the use fails;
-//! 4. the boat is added, the item is consumed (not in creative) and the use succeeds with
-//!    the client's swing.
-//!
-//! The `ENTITY_PLACE` game event has no listeners in Plank, and the item-used statistic
-//! is not tracked; the custom name of the stack is not copied to the boat yet (the spawn
-//! egg path does not copy it either).
+//!    there (`noCollision`: no block, no boat, minecart or pushable living entity, the
+//!    user included), else the use fails;
+//! 4. the boat is added with the stack's custom name, `entity_place` is posted, the item
+//!    is consumed (not in creative), its use is counted and the use succeeds with the
+//!    client's swing.
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -25,9 +23,17 @@ use super::clip::{self, ClipFluid};
 use super::place_context::Placer;
 use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::entity::index::IndexEntry;
+use crate::entity::mob::species::Species;
 use crate::entity::physics::shapes::CollisionContext;
+use crate::entity::projectile::ProjectileKind;
+use crate::entity::static_entity::{StaticKind, armor_stand};
 use crate::entity::vehicle::record::VehicleKind;
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext};
+
+/// The margin the server takes off the new boat's box before the entity test.
+const COLLISION_EPSILON: f64 = 1.0e-7;
 
 /// Whether `stack` is a boat item (`BoatItem` overrides `Item.use`).
 pub fn has_use(stack: &ItemStack) -> bool {
@@ -67,39 +73,79 @@ pub fn use_item(
             world.as_dyn(),
             &box_,
             &CollisionContext::empty(),
-        )
+        ) && !entity_in_the_box(world.as_dyn(), &box_)
     });
     if !spot_free {
         return Some(UseOutcome::of(InteractionResult::Fail));
     }
-    if kind.spawn(world, location, placer.yaw).is_none() {
+    let Some(id) = kind.spawn(world, location, placer.yaw) else {
         return Some(UseOutcome::of(InteractionResult::Fail));
+    };
+    if let Some(plank_items::ComponentValue::Text(name)) =
+        stack.get(plank_items::ComponentType::CUSTOM_NAME)
+        && let Ok(tag) = plank_items::components::text::text_to_nbt(name)
+        && let Some(entity) = world.context().entities.get_mut(id)
+    {
+        entity.base.custom_name = Some(tag);
     }
+    world.post_game_event(
+        GameEvent::ENTITY_PLACE,
+        location,
+        &GameEventContext::of(EntityRef::Player(placer.entity_id)),
+    );
+    let item = stack.item().name();
     // `ItemStack.consume(1, player)`: creative players keep the stack.
     if !placer.infinite_materials() {
         stack.shrink(1);
     }
+    world
+        .context()
+        .award
+        .award(placer.entity_id, crate::stat::StatKind::Used, item, 1);
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
     )))
 }
 
-/// The entities the pick ray may stop at (`EntitySelector.CAN_BE_PICKED`): a stored record
-/// that is pickable (alive, a living entity or a vehicle: `LivingEntity.isPickable` and
-/// `AbstractBoat`/`AbstractMinecart`'s `!isRemoved`), or a player that is not a spectator.
+/// The entities the pick ray may stop at (`EntitySelector.CAN_BE_PICKED`, `isPickable`),
+/// each with its box inflated by its pick radius: living entities (a marker armor stand is
+/// not), vehicles, primed TNT, falling blocks, hanging entities, end crystals, shulker
+/// bullets and redirectable projectiles (radius 1), and players that are not spectators.
 fn pickable_box(
     world: &dyn BlockWorld,
     entry: IndexEntry,
-    record: Option<&crate::entity::Entity>,
+    record: Option<&Entity>,
 ) -> Option<Aabb> {
     match (entry, record) {
-        (IndexEntry::Entity(_), Some(record)) => {
-            let pickable = record.base.is_alive()
-                && matches!(
-                    record.kind,
-                    crate::entity::EntityKind::Mob(_) | crate::entity::EntityKind::Vehicle(_)
-                );
-            pickable.then(|| record.base.bounding_box())
+        (IndexEntry::Entity(_), Some(record)) if record.base.is_alive() => {
+            let radius = match &record.kind {
+                EntityKind::Mob(_)
+                | EntityKind::Vehicle(_)
+                | EntityKind::PrimedTnt(_)
+                | EntityKind::FallingBlock(_) => 0.0,
+                EntityKind::Static(entity)
+                    if !(entity.kind() == Some(StaticKind::ArmorStand)
+                        && armor_stand::is_marker(&entity.raw)) =>
+                {
+                    0.0
+                }
+                EntityKind::Projectile(projectile)
+                    if projectile.kind.is_redirectable()
+                        || matches!(projectile.kind, ProjectileKind::ShulkerBullet(_)) =>
+                {
+                    1.0
+                }
+                _ => return None,
+            };
+            let [x0, y0, z0, x1, y1, z1] = record.bounding_box();
+            Some([
+                x0 - radius,
+                y0 - radius,
+                z0 - radius,
+                x1 + radius,
+                y1 + radius,
+                z1 + radius,
+            ])
         }
         (IndexEntry::Player(id), _) => world
             .players()
@@ -108,6 +154,33 @@ fn pickable_box(
             .map(|p| p.bounding_box),
         _ => None,
     }
+}
+
+/// The entity part of the new boat's `noCollision`: a boat collides with every entity that
+/// can be collided with or pushed (vehicles, shulkers, pushable living entities and
+/// players), the user too.
+fn entity_in_the_box(world: &dyn BlockWorld, box_: &Aabb) -> bool {
+    let intersects = |other: &Aabb| {
+        (0..3).all(|axis| {
+            box_[axis] < other[axis + 3] - COLLISION_EPSILON
+                && box_[axis + 3] > other[axis] + COLLISION_EPSILON
+        })
+    };
+    let player_in_it = world
+        .players()
+        .iter()
+        .any(|p| p.alive && !p.spectator && intersects(&p.bounding_box));
+    player_in_it
+        || !world
+            .context_ref()
+            .entities
+            .entities_in(box_, |entity| {
+                crate::entity::vehicle::minecart::is_pushable(entity)
+                    && !matches!(&entity.kind, EntityKind::Mob(mob)
+                        if matches!(mob.species, Species::Bat(_)))
+                    && intersects(&entity.bounding_box())
+            })
+            .is_empty()
 }
 
 /// `AABB.contains(Vec3)`: the half-open box test.

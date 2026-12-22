@@ -26,6 +26,8 @@ mod dimension;
 mod end;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
+/// Items used by hand through the real use packets.
+mod hand_use;
 /// The `set_jigsaw_block` packet (jigsaw blocks).
 mod jigsaw_blocks;
 /// The nether and the end beside the overworld (M12).
