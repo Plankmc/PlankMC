@@ -18,6 +18,7 @@
 
 use plank_data::entities::{entity_type_id, entity_type_named};
 use plank_game::entity::mob::Mob;
+use plank_game::entity::mob::egg_config;
 use plank_game::entity::mob::spawn::{self as mob_spawn, SpawnGroupData};
 use plank_game::entity::mob::species::Species;
 use plank_game::entity::nbt::{self, Decoded};
@@ -321,13 +322,33 @@ impl ServerState {
         try_move_down: bool,
         moved_up: bool,
     ) -> Option<i32> {
-        let added = mob_spawn::spawn_from_egg(
+        self.spawn_from_egg_with_stack(
+            type_id,
+            spawn_pos,
+            try_move_down,
+            moved_up,
+            &ItemStack::EMPTY,
+        )
+    }
+
+    /// [`ServerState::spawn_from_egg`] of the egg `stack`: its components and `entity_data`
+    /// configure the mob.
+    pub(crate) fn spawn_from_egg_with_stack(
+        &mut self,
+        type_id: i32,
+        spawn_pos: BlockPos,
+        try_move_down: bool,
+        moved_up: bool,
+        stack: &ItemStack,
+    ) -> Option<i32> {
+        let added = mob_spawn::spawn_from_egg_with_stack(
             &mut self.level_blocks(),
             type_id,
             spawn_pos,
             try_move_down,
             moved_up,
             SpawnReason::SpawnerEgg,
+            stack,
         );
         self.push_chunk_levels();
         self.drain_entity_events();
@@ -344,6 +365,10 @@ impl ServerState {
         parent: i32,
         hand: Hand,
     ) -> Option<i32> {
+        let stack = self.players.get(&connection).map(|player| match hand {
+            Hand::Main => player.main_hand_stack(),
+            Hand::Off => player.off_hand_stack(),
+        })?;
         let (type_id, pos) = {
             let parent = self.block_changes.context.entities.get(parent)?;
             (parent.base.type_id, parent.base.pos)
@@ -368,7 +393,8 @@ impl ServerState {
                 mob.mob.body.head_yaw = 0.0;
                 mob.mob.body.body_yaw = 0.0;
             }
-            mob_spawn::sync_data(&mut entity);
+            // The egg's components only: a baby takes no `entity_data`.
+            egg_config::apply_components(&mut entity, &stack);
             mob_spawn::add_mob(&mut world, entity, SpawnReason::SpawnerEgg)
         };
         self.push_chunk_levels();
@@ -445,5 +471,44 @@ impl ServerState {
         let id = self.add_store_entity(entity);
         self.refresh_store_records();
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use plank_game::entity::data::index;
+    use plank_items::ItemId;
+    use plank_items::components::text::Text;
+
+    use super::*;
+    use crate::game::entities::tests::ready;
+
+    /// `spawnOffspringFromSpawnEgg`: the baby takes the egg's components (the name is synced
+    /// with it); the parent stays unnamed.
+    #[test]
+    fn an_egg_used_on_a_mob_names_the_baby() {
+        let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+        let at = state.players[&1].pos();
+        let parent = state
+            .summon_entity("minecraft:cow", Vec3::new(at.x + 2.0, at.y, at.z), None)
+            .unwrap();
+        let egg = ItemId::from_name("minecraft:cow_spawn_egg").unwrap();
+        let mut stack = ItemStack::of(egg, 1);
+        stack.set(
+            ComponentType::CUSTOM_NAME,
+            ComponentValue::Text(Arc::new(Text::literal("Calf"))),
+        );
+        state.set_hand_item(1, Hand::Main, stack);
+        let baby = state
+            .spawn_egg_offspring(1, parent, Hand::Main)
+            .expect("a baby");
+        let entities = &state.block_changes.context.entities;
+        let baby = &entities.get(baby).unwrap().base;
+        assert_eq!(baby.custom_name, Some(Tag::String("Calf".into())));
+        let slot = index(baby.type_id, "DATA_CUSTOM_NAME").unwrap();
+        assert!(baby.data.get(slot).is_some());
+        assert_eq!(entities.get(parent).unwrap().base.custom_name, None);
     }
 }

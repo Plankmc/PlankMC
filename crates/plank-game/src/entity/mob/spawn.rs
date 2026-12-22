@@ -1495,6 +1495,28 @@ pub fn spawn_from_egg(
     moved_up: bool,
     reason: SpawnReason,
 ) -> Option<i32> {
+    spawn_from_egg_with_stack(
+        world,
+        type_id,
+        spawn_pos,
+        try_move_down,
+        moved_up,
+        reason,
+        &ItemStack::EMPTY,
+    )
+}
+
+/// [`spawn_from_egg`] of the egg `stack`: its components and `entity_data` configure the mob
+/// after its `finalizeSpawn` ([`super::egg_config::apply_stack_config`]).
+pub fn spawn_from_egg_with_stack(
+    world: &mut dyn BlockWorld,
+    type_id: i32,
+    spawn_pos: BlockPos,
+    try_move_down: bool,
+    moved_up: bool,
+    reason: SpawnReason,
+    stack: &ItemStack,
+) -> Option<i32> {
     // `EntityType.create`'s `canSpawn`: `isAllowedInPeaceful() || difficulty != PEACEFUL`, so
     // a monster is not made in peaceful and a dispenser keeps its egg.
     if world.context_ref().environment.difficulty == 0
@@ -1527,6 +1549,7 @@ pub fn spawn_from_egg(
     let yaw = world.context().random.next_float() * 360.0;
     crate::block_entity::spawner::set_spawn_yaw(&mut entity, yaw);
     finalize_spawn(world, &mut entity, reason, &mut SpawnGroupData::default());
+    super::egg_config::apply_stack_config(&mut entity, stack);
     let id = add_mob(world, entity, reason)?;
     play_ambient_sound(world, id);
     Some(id)
