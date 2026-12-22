@@ -361,7 +361,9 @@ fn a_gone_creeper_leaves_no_killer() {
     );
     scene.ticks(2);
     scene.console("kill @e[type=minecraft:creeper]");
-    scene.ticks(2);
+    // Past the death animation: the creeper is out of the level (officially its
+    // explosion discards it at once).
+    scene.ticks(25);
     scene.console("damage Bravo 100 minecraft:generic");
     scene.ticks(2);
     assert!(scene.state.players[&2].is_dead());
@@ -414,7 +416,8 @@ fn a_killed_zombie_leaves_no_killer() {
     );
     scene.ticks(2);
     scene.console("kill @e[type=minecraft:zombie]");
-    scene.ticks(2);
+    // Past the death animation: the zombie is out of the level.
+    scene.ticks(25);
     scene.console("damage Bravo 100 minecraft:in_fire");
     scene.ticks(2);
     assert!(scene.state.players[&2].is_dead());
