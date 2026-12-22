@@ -323,7 +323,7 @@ pub fn do_click(
             throw(core, logic, access, player, out, slot_index, button);
         }
         ClickInput::PickupAll if slot_index >= 0 => {
-            pickup_all(core, logic, access, player, slot_index, button);
+            pickup_all(core, logic, access, player, out, slot_index, button);
         }
         _ => {}
     }
@@ -1002,6 +1002,7 @@ fn pickup_all(
     logic: &mut dyn MenuLogic,
     access: &mut Access<'_>,
     player: &PlayerState,
+    out: &mut MenuOutput,
     slot_index: i32,
     button: i32,
 ) {
@@ -1050,6 +1051,8 @@ fn pickup_all(
             }
         }
     }
+    // A worn item gathered up still changes what the player wears.
+    out.equips.append(&mut sink.equips);
 }
 
 #[cfg(test)]
