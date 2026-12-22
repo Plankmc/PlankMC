@@ -26,8 +26,8 @@
 //!
 //! Known differences: the spawn group's shared variant (every rabbit reads the biome, as the
 //! fox); a killer bunny loaded from NBT keeps no automatic name (the load has no entity
-//! base); its attack sound is not played; the move control's `nextJumpSpeed` bookkeeping is
-//! redone at the tick from the wanted speed instead of at every `setWantedPosition`.
+//! base); the move control's `nextJumpSpeed` bookkeeping is redone at the tick from the wanted
+//! speed instead of at every `setWantedPosition`.
 
 use plank_items::ItemId;
 use plank_nbt::{Compound, Tag};

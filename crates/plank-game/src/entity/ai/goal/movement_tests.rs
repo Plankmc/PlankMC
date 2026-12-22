@@ -605,3 +605,74 @@ fn move_through_village_never_finds_a_village() {
     assert_eq!(goal.visited.len(), 16, "one visited point dropped");
     assert_eq!(next_e(&mut h), expected(1, |_| {}));
 }
+
+/// `Wolf.WolfAvoidEntityGoal`: after the plain test passes, an untamed wolf rolls
+/// `nextInt(5)` against the llama's strength; a tamed wolf rolls nothing. The goal drops the
+/// wolf's target when it starts and on every tick.
+#[test]
+fn a_wolf_rolls_against_the_llama_strength_after_the_base_test() {
+    use crate::entity::mob::species::Species;
+
+    let mut h = harness("wolf", Vec3::new(0.5, 64.0, 0.5));
+    let llama = add_mob(&mut h, "llama", Vec3::new(5.5, 64.0, 0.5));
+    h.nav.stable = true;
+    h.nav.path = Some(crate::entity::ai::path::path::Path::new(
+        Vec::new(),
+        BlockPos::new(0, 64, 0),
+        true,
+    ));
+    let plain = || AvoidEntityGoal::new(EntityClass::Llama, 24.0, 1.5, 1.5);
+    let wild = || plain().with_predicate(AvoidPredicate::WolfLlama);
+    let mut outcomes = [0; 2];
+    for strength in [1, 3, 5] {
+        if let Species::Llama(data) = &mut mob_mut(&mut h, llama).species {
+            data.set_strength(strength);
+        }
+        for seed in 0..40 {
+            seed_e(&mut h, seed);
+            let mut base = plain();
+            if !h.run(|cx| base.can_use(cx)) {
+                continue;
+            }
+            let mut after_base = h.world.context().entity_random.clone();
+            let avoids = strength >= after_base.next_int(5);
+            seed_e(&mut h, seed);
+            let mut goal = wild();
+            assert_eq!(h.run(|cx| goal.can_use(cx)), avoids, "{strength} {seed}");
+            assert_eq!(next_e(&mut h), after_base.next_int_unbounded());
+            assert!(strength < 5 || avoids, "the strongest llama always wins");
+            outcomes[usize::from(avoids)] += 1;
+        }
+    }
+    assert!(outcomes[0] > 0 && outcomes[1] > 0, "{outcomes:?}");
+
+    let id = h.id;
+    let villager = add_mob(&mut h, "villager", Vec3::new(3.5, 64.0, 0.5));
+    let target = Some(crate::entity::EntityRef::Stored(villager));
+    let mut goal = wild();
+    set_target(&mut h, target);
+    h.run(|cx| goal.start(cx));
+    assert_eq!(mob_mut(&mut h, id).mob.target, None);
+    set_target(&mut h, target);
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(mob_mut(&mut h, id).mob.target, None);
+    // The plain goal leaves the target alone.
+    let mut goal = plain();
+    set_target(&mut h, target);
+    h.run(|cx| goal.start(cx));
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(mob_mut(&mut h, id).mob.target, target);
+
+    // A tamed wolf: the base test's draws and no roll.
+    if let Species::Wolf(data) = &mut mob_mut(&mut h, id).species {
+        data.tame.tame = true;
+    }
+    seed_e(&mut h, 2);
+    let mut base = plain();
+    assert!(h.run(|cx| base.can_use(cx)));
+    let drawn = next_e(&mut h);
+    seed_e(&mut h, 2);
+    let mut goal = wild();
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    assert_eq!(next_e(&mut h), drawn);
+}

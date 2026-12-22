@@ -39,6 +39,8 @@ use super::d1;
 pub mod goals;
 use crate::entity::ai::control::{MoveControl, MoveOperation, rotlerp};
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::lightning::ThunderOutcome;
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 use crate::world::game_event::GameEvent;
 
@@ -114,6 +116,13 @@ pub struct Hooks;
 impl d1::Hooks for Hooks {
     fn ai_step(&self, cx: &mut MobCtx<'_>) {
         throw_up_sand(cx);
+    }
+
+    // `Turtle.thunderHit`: lethal damage, without the base's fire.
+    fn thunder_hit(&self, cx: &mut MobCtx<'_>, _bolt: i32) -> ThunderOutcome {
+        let source = DamageSource::of("minecraft:lightning_bolt");
+        crate::world::explosion::hurt_stored(cx.world, cx.id, &source, f32::MAX);
+        ThunderOutcome::Handled
     }
 
     fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, type_id: i32) {

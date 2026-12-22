@@ -534,7 +534,7 @@ pub fn destroy_block(
         return false;
     }
     let block_entity = world.block_entity(pos).cloned();
-    // The beehive's occupants before the break empties it (the trigger reads them).
+    // The beehive's occupants before the break (the trigger counts from them).
     let bee_count = crate::blocks::beehive::is_hive(state).then(|| {
         if let Some(live) = world.context_ref().block_entities.get(pos)
             && let crate::block_entity::LiveState::Beehive(hive) = &live.state
@@ -658,7 +658,8 @@ fn debug_stick_destroy(
     out.message = done.message;
 }
 
-/// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first;
+/// `Block.playerWillDestroy`: a creative player's non-empty shulker box or filled beehive
+/// drops itself first;
 /// a survival player's break of a shulker box unpacks its pending loot table with the
 /// player; a creative player's piston head destroys its fitting base first without drops
 /// ([`piston::head::player_will_destroy`]); a door's upper half, a two-high plant's upper half
@@ -679,6 +680,9 @@ fn player_will_destroy(
         && let Some(entity) = block_entity
     {
         drops::creative_shulker_drop(world, pos, state, entity);
+        if digger.block_drops {
+            drops::creative_hive_drop(world, pos, state, entity);
+        }
     }
     if !instabuild(digger.mode)
         && let Some(entity) = block_entity
@@ -773,26 +777,6 @@ fn player_destroy(
     tool: &ItemStack,
     bee_count: Option<usize>,
 ) {
-    // `BeehiveBlock.playerDestroy`: the destroyed-hive trigger with the tool and the
-    // occupant count from before the break.
-    if let Some(count) = bee_count {
-        let num_bees = i32::try_from(count).unwrap_or(i32::MAX);
-        world.context().award.trigger_facts(
-            digger.entity_id,
-            crate::award::trigger::BEE_NEST_DESTROYED,
-            crate::award::TriggerFacts {
-                block_state: Some(state),
-                item: Some(tool.clone()),
-                num_bees: Some(num_bees),
-                position: Some(Vec3::new(
-                    f64::from(pos.x) + 0.5,
-                    f64::from(pos.y) + 0.5,
-                    f64::from(pos.z) + 0.5,
-                )),
-                ..crate::award::TriggerFacts::default()
-            },
-        );
-    }
     drops::drop_resources(
         world,
         random,
@@ -805,7 +789,70 @@ fn player_destroy(
         },
         digger.block_drops,
     );
+    if let Some(held) = bee_count
+        && let Some(hive) = block_entity
+    {
+        hive_destroyed(world, digger.entity_id, pos, state, &hive.nbt, held, tool);
+    }
+    // `TurtleEggBlock.playerDestroy`: the clutch comes back with one egg less.
+    if plank_data::blocks::block_of_state(state).is_some_and(|b| b.name == "minecraft:turtle_egg") {
+        crate::entity::push_up::decrease_eggs(world, state, pos, false);
+    }
     melt_ice(world, pos, state, tool);
+}
+
+/// `BeehiveBlock.playerDestroy` after the drops: without Silk Touch the occupants come out
+/// after the breaker and the bees around are angered; then the destroyed-hive trigger with
+/// the tool and the occupants that stayed inside.
+fn hive_destroyed(
+    world: &mut dyn BlockWorld,
+    player: i32,
+    pos: BlockPos,
+    state: u16,
+    nbt: &plank_nbt::Compound,
+    held: usize,
+    tool: &ItemStack,
+) {
+    let staying = if has_enchantment_in(tool, "minecraft:prevents_bee_spawns_when_mining") {
+        held
+    } else {
+        let staying =
+            crate::block_entity::beehive::release_removed(world, pos, state, nbt, Some(player));
+        crate::redstone::signal::update_neighbour_for_output_signal(
+            world,
+            pos,
+            crate::world::block_id(state),
+        );
+        crate::blocks::beehive::anger_nearby_bees(world, pos);
+        staying
+    };
+    world.context().award.trigger_facts(
+        player,
+        crate::award::trigger::BEE_NEST_DESTROYED,
+        crate::award::TriggerFacts {
+            block_state: Some(state),
+            item: Some(tool.clone()),
+            num_bees: Some(i32::try_from(staying).unwrap_or(i32::MAX)),
+            position: Some(Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            ..crate::award::TriggerFacts::default()
+        },
+    );
+}
+
+/// Whether `tool` has an enchantment of the enchantment tag `tag`.
+fn has_enchantment_in(tool: &ItemStack, tag: &str) -> bool {
+    let tag = plank_data::tags::registry_tag("minecraft:enchantment", tag);
+    match tool.get(ComponentType::ENCHANTMENTS) {
+        Some(plank_items::ComponentValue::Enchantments(enchantments)) => enchantments
+            .levels
+            .keys()
+            .any(|e| tag.is_some_and(|t| t.contains(e.id()))),
+        _ => false,
+    }
 }
 
 /// `IceBlock.playerDestroy`: without an enchantment from `#prevents_ice_melting`, ice above a
@@ -818,16 +865,7 @@ fn melt_ice(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, tool: &ItemSt
     if !crate::blocks::classes::is_ice_block(block.class) {
         return;
     }
-    let prevents =
-        plank_data::tags::registry_tag("minecraft:enchantment", "minecraft:prevents_ice_melting");
-    let protected = match tool.get(ComponentType::ENCHANTMENTS) {
-        Some(plank_items::ComponentValue::Enchantments(enchantments)) => enchantments
-            .levels
-            .keys()
-            .any(|e| prevents.is_some_and(|t| t.contains(e.id()))),
-        _ => false,
-    };
-    if protected {
+    if has_enchantment_in(tool, "minecraft:prevents_ice_melting") {
         return;
     }
     // Where water evaporates (the Nether), vanilla only removes the block.

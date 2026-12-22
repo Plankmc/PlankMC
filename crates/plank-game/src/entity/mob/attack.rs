@@ -1000,4 +1000,59 @@ mod tests {
         );
         assert_eq!(causes(Some(sword)), ["minecraft:magic"]);
     }
+
+    /// `playAttackSound`: the panda bites and the killer bunny attacks audibly (the pitch
+    /// from the entity random); another rabbit is quiet, and so is a silent panda.
+    #[test]
+    fn pandas_and_killer_bunnies_have_an_attack_sound() {
+        use super::super::kinds::rabbit::RabbitVariant;
+        use crate::entity::events::EntityEvent;
+        use crate::world::events::SoundSource;
+
+        let bite = super::super::sounds::sound_id("minecraft:entity.panda.bite").unwrap();
+        let rabbit = super::super::sounds::sound_id("minecraft:entity.rabbit.attack").unwrap();
+        let heard = |kind: &str, variant: Option<RabbitVariant>, silent: bool| {
+            let (mut world, a, v) = arena(kind, "minecraft:cow");
+            if let Some(variant) = variant
+                && let super::super::species::Species::Rabbit(data) =
+                    &mut mob_mut(&mut world, a).species
+            {
+                data.variant = variant;
+            }
+            world.context().entities.get_mut(a).unwrap().base.silent = silent;
+            mob_mut(&mut world, a)
+                .living
+                .attributes
+                .set_base("minecraft:attack_damage", 2.0);
+            world.context().events.entities.take();
+            assert!(hit(&mut world, a, EntityRef::Stored(v)), "{kind}");
+            world
+                .context()
+                .events
+                .entities
+                .take()
+                .into_iter()
+                .filter_map(|event| match event {
+                    EntityEvent::Sound {
+                        sound,
+                        source,
+                        volume,
+                        pitch,
+                        ..
+                    } if sound == bite || sound == rabbit => Some((sound, source, volume, pitch)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            heard("minecraft:panda", None, false),
+            [(bite, SoundSource::Neutral, 1.0, 1.0)]
+        );
+        let killer = heard("minecraft:rabbit", Some(RabbitVariant::Evil), false);
+        assert_eq!(killer.len(), 1, "{killer:?}");
+        assert_eq!((killer[0].0, killer[0].1), (rabbit, SoundSource::Hostile));
+        assert!((0.8..=1.2).contains(&killer[0].3));
+        assert!(heard("minecraft:rabbit", Some(RabbitVariant::Brown), false).is_empty());
+        assert!(heard("minecraft:panda", None, true).is_empty());
+    }
 }
