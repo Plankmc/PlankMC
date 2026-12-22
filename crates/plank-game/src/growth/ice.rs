@@ -6,7 +6,7 @@
 //!   change at its own position (`Level.neighborChanged`), so the water flows through M9's
 //!   engine. Sky light plays no part.
 //! * **Snow layers** (`SnowLayerBlock.randomTick`): block light above 11 → the loot
-//!   ([`WorldEvent::DropResources`]) and `removeBlock`.
+//!   ([`WorldEvent::DropResources`]), `removeBlock`, then `BLOCK_DESTROY` with the layer's state.
 //! * **Frosted ice** (`FrostedIceBlock`, Paper's `environment.frosted-ice` at its defaults):
 //!   `onPlace` runs on every state change and schedules a tick 60..120 ahead (level random).
 //!   The tick draws `nextInt(3)`; when it is 0 or the block has fewer than four frosted
@@ -80,6 +80,7 @@ pub fn random_tick(
                 breaker: None,
             });
             remove_block(world, pos, false);
+            post_block_destroy(world, state, pos);
         }
         Reactor::Ice | Reactor::FrostedIce
             if block_light(world, pos) > ICE_MELT_LIGHT - dampening(state) =>
@@ -555,5 +556,25 @@ mod tests {
             frosted(0),
             "two frosted neighbours left: it stays"
         );
+    }
+
+    /// A snow layer melting on its random tick posts `BLOCK_DESTROY` with the layer's state.
+    #[test]
+    fn a_melting_snow_layer_posts_block_destroy() {
+        let snow = with_int(s("snow"), "layers", 3);
+        let mut world = floor_world();
+        world.put(I, snow);
+        world.listen(I, 16);
+        world.set_block_light(I, 11);
+        random_tick(&mut world, snow, I, &mut SimpleRandom::new(2));
+        assert!(world.take_game_events().is_empty());
+        world.set_block_light(I, 12);
+        random_tick(&mut world, snow, I, &mut SimpleRandom::new(2));
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::BLOCK_DESTROY);
+        assert_eq!(posts[0].origin, block_center(I));
+        assert_eq!(posts[0].context.source, None);
+        assert_eq!(posts[0].context.affected_state, Some(snow));
     }
 }

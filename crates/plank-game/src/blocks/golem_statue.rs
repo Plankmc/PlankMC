@@ -3,7 +3,7 @@
 //! **Pose cycling** ([`use_item_on`]): a non-empty item that is not an axe (and, on a
 //! weathering statue, not honeycomb) plays `entity.copper_golem_become_statue` at the block
 //! and moves the pose to the next one (standing, sitting, running, star; the last wraps to
-//! the first). An empty hand does nothing.
+//! the first), and posts `block_change` with the player. An empty hand does nothing.
 //!
 //! **Back to a golem** ([`remove_statue`]): an axe on the *unaffected* weathering statue
 //! spawns the copper golem again: at the block centre (y at the block's bottom), facing the
@@ -14,10 +14,12 @@
 use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
 
+use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::world::BlockWorld;
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The statue poses, in order.
 pub const POSES: [&str; 4] = ["standing", "sitting", "running", "star"];
@@ -75,6 +77,11 @@ pub fn use_item_on(
     {
         world.set_block(pos, new_state, UpdateFlags::ALL, UPDATE_LIMIT);
     }
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &GameEventContext::of(EntityRef::Player(context.placer.entity_id)),
+    );
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
     )))

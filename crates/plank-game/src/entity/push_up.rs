@@ -330,6 +330,13 @@ fn decrease_eggs(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, silent: 
         destroy_block(world, pos, false, None, UPDATE_LIMIT);
     } else {
         world.set_block_default(pos, with_int(state, "eggs", eggs - 1), UpdateFlags::CLIENTS);
+        // One egg is gone though the block stays: the clutch as it was.
+        crate::world::game_event::post_game_event(
+            world,
+            crate::world::game_event::GameEvent::BLOCK_DESTROY,
+            crate::world::game_event::block_center(pos),
+            &crate::world::game_event::GameEventContext::of_state(state),
+        );
         crate::world::destroy_particles_event(world, silent, pos, state);
     }
 }
