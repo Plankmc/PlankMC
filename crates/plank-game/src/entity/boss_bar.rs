@@ -388,7 +388,6 @@ impl ServerBossEvent {
             return;
         }
         self.visible = visible;
-        // The flag is stored first: the add operation is built from the shown bar.
         let operation = if visible {
             self.add_operation()
         } else {
