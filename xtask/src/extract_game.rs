@@ -1,6 +1,6 @@
 //! `cargo xtask extract-data`, game data step: the generator output the domain crates decode.
 //!
-//! Writes six minified JSON files into `data/<version>/` (ADR 0005; copied next to the crates
+//! Writes four minified JSON files into `data/<version>/` (ADR 0005; copied next to the crates
 //! that decode them by `cargo xtask codegen`):
 //!
 //! * `item_components.json`: the default components of every item, from
@@ -9,13 +9,6 @@
 //!   item has it and more than half of the items share one value; an item lists only the types
 //!   that are not in `common` or whose value differs from it. The defaults of an item are
 //!   `common` overlaid with its own entry.
-//! * `recipe_unlocks.json`: recipe id → the criteria of the hidden `advancement/recipes/` tree
-//!   that unlock it (any one suffices), in recipe registry order. Each criterion is one of
-//!   `{"trigger": "minecraft:inventory_changed", "items": <item or #tag>}`,
-//!   `{"trigger": "minecraft:inventory_changed", "slots_occupied_min": n}`,
-//!   `{"trigger": "minecraft:enter_block", "block": <block>}` or
-//!   `{"trigger": "minecraft:tick"}`. The `recipe_unlocked` criterion every advancement carries
-//!   for its own recipe is implied and not listed.
 //! * `loot_blocks.json`: `{"predicates": {id: predicate}, "tables": {id: table}}`: every table of
 //!   `loot_table/blocks/` in identifier order, values unchanged, plus the predicate files the
 //!   tables reference by id (`"condition": "minecraft:tool/can_silk_touch"`).
@@ -29,9 +22,8 @@
 //!   names; and the `archaeology/` tables (type `minecraft:archaeology`, ids
 //!   `minecraft:archaeology/...`) a brushable block's `LootTable` names.
 //!
-//! The recipes themselves are not extracted any more: they are read from the official
-//! server jar at startup, verified and sorted there, so this step only lists the pack's
-//! recipe ids and their registry order to order the unlocks by.
+//! The recipes and the advancements (the recipe unlock tree included) are not extracted:
+//! they are read from the official server jar at startup, verified and sorted there.
 //!
 //! Every assumption a decoder relies on is verified here, so a new version fails extraction
 //! instead of producing data the crates misread.
@@ -86,16 +78,11 @@ pub fn run(inputs: &Inputs<'_>) -> Result<()> {
     let components = item_components(inputs).context("item_components.json")?;
     write_json_minified(&inputs.out.join("item_components.json"), &components)?;
 
-    let unlocks = recipe_unlocks(inputs).context("recipe_unlocks.json")?;
-    write_json_minified(&inputs.out.join("recipe_unlocks.json"), &unlocks)?;
-
     let loot = loot_blocks(inputs).context("loot_blocks.json")?;
     write_json_minified(&inputs.out.join("loot_blocks.json"), &loot)?;
     let loot = loot_entities(inputs).context("loot_entities.json")?;
     write_json_minified(&inputs.out.join("loot_entities.json"), &loot)?;
 
-    let advancements = advancements(inputs).context("advancements.json")?;
-    write_json_minified(&inputs.out.join("advancements.json"), &advancements)?;
     let loot = loot_chests(inputs).context("loot_chests.json")?;
     write_json_minified(&inputs.out.join("loot_chests.json"), &loot)?;
     Ok(())
@@ -188,199 +175,6 @@ fn item_components(inputs: &Inputs<'_>) -> Result<Value> {
         common.len()
     );
     Ok(json!({ "common": common, "items": items }))
-}
-
-// ---------------------------------------------------------------------------------------------
-// Recipe unlocks
-// ---------------------------------------------------------------------------------------------
-
-fn recipe_unlocks(inputs: &Inputs<'_>) -> Result<Value> {
-    // The recipes themselves are read from the server jar at startup; here only
-    // their ids and registry order are listed, to check the rewarded recipes
-    // against and to order the unlocks by.
-    let recipe_ids: Vec<String> = registry_files(&inputs.pack.join("recipe"))?
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    let files = registry_files(&inputs.pack.join("advancement/recipes"))?;
-    let blocks = inputs.registry("minecraft:block")?;
-    let mut by_recipe: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for (id, path) in &files {
-        let advancement = read_json(path)?;
-        if id == "minecraft:root" {
-            ensure!(
-                advancement["criteria"]
-                    .as_object()
-                    .is_some_and(|c| c.values().all(|v| v["trigger"] == "minecraft:impossible"))
-                    && advancement.get("rewards").is_none(),
-                "recipes/root is not the expected empty root"
-            );
-            continue;
-        }
-        let (recipe, criteria) = unlock_criteria(inputs, blocks, &advancement)
-            .with_context(|| format!("advancement recipes/{}", &id["minecraft:".len()..]))?;
-        ensure!(
-            recipe_ids.contains(&recipe),
-            "{id}: unknown recipe {recipe}"
-        );
-        ensure!(
-            by_recipe.insert(recipe.clone(), criteria).is_none(),
-            "recipe {recipe} is rewarded by more than one advancement"
-        );
-    }
-
-    // Recipe registry order.
-    let mut out = Map::new();
-    for id in &recipe_ids {
-        if let Some(criteria) = by_recipe.remove(id) {
-            out.insert(id.clone(), Value::Array(criteria));
-        }
-    }
-    println!("recipe_unlocks: {} recipes", out.len());
-    Ok(Value::Object(out))
-}
-
-/// Returns the rewarded recipe and the unlock criteria of one `recipes/` advancement.
-fn unlock_criteria(
-    inputs: &Inputs<'_>,
-    blocks: &BTreeSet<String>,
-    advancement: &Value,
-) -> Result<(String, Vec<Value>)> {
-    let object = advancement.as_object().context("not an object")?;
-    for key in object.keys() {
-        ensure!(
-            ["parent", "criteria", "requirements", "rewards"].contains(&key.as_str()),
-            "unexpected key `{key}`"
-        );
-    }
-    ensure!(
-        advancement["parent"] == "minecraft:recipes/root",
-        "unexpected parent"
-    );
-    let rewards = advancement["rewards"].as_object().context("no rewards")?;
-    ensure!(rewards.len() == 1, "rewards other than recipes");
-    let [recipe] = rewards["recipes"]
-        .as_array()
-        .context("no reward recipes")?
-        .as_slice()
-    else {
-        bail!("not exactly one reward recipe");
-    };
-    let recipe = recipe.as_str().context("recipe id")?.to_owned();
-
-    let criteria = advancement["criteria"].as_object().context("no criteria")?;
-    let [group] = advancement["requirements"]
-        .as_array()
-        .context("no requirements")?
-        .as_slice()
-    else {
-        bail!("not exactly one requirement group");
-    };
-    let group: BTreeSet<&str> = group
-        .as_array()
-        .context("requirement group")?
-        .iter()
-        .map(|v| v.as_str().context("criterion name"))
-        .collect::<Result<_>>()?;
-    let names: BTreeSet<&str> = criteria.keys().map(String::as_str).collect();
-    ensure!(
-        group == names,
-        "the requirement group is not every criterion"
-    );
-
-    let mut has_the_recipe = false;
-    let mut out = Vec::new();
-    for (name, criterion) in criteria {
-        match unlock_criterion(inputs, blocks, &recipe, criterion).with_context(|| name.clone())? {
-            Some(unlock) => out.push(unlock),
-            None => has_the_recipe = true,
-        }
-    }
-    ensure!(has_the_recipe, "no recipe_unlocked criterion");
-    ensure!(!out.is_empty(), "no unlock criterion");
-    Ok((recipe, out))
-}
-
-/// Classifies one criterion: `None` for the `recipe_unlocked` criterion of the rewarded recipe,
-/// else the compact unlock criterion.
-fn unlock_criterion(
-    inputs: &Inputs<'_>,
-    blocks: &BTreeSet<String>,
-    recipe: &str,
-    criterion: &Value,
-) -> Result<Option<Value>> {
-    let trigger = criterion["trigger"].as_str().context("trigger")?;
-    let conditions = criterion.get("conditions");
-    let fields = |expected: &[&str]| -> Result<&Map<String, Value>> {
-        let c = conditions
-            .and_then(Value::as_object)
-            .context("no conditions")?;
-        ensure!(
-            c.keys().map(String::as_str).eq(expected.iter().copied()),
-            "unexpected conditions {c:?}"
-        );
-        Ok(c)
-    };
-    match trigger {
-        "minecraft:recipe_unlocked" => {
-            ensure!(
-                fields(&["recipes"])?["recipes"] == recipe,
-                "unlocks another recipe"
-            );
-            Ok(None)
-        }
-        "minecraft:inventory_changed" => {
-            let c = conditions
-                .and_then(Value::as_object)
-                .context("no conditions")?;
-            if c.contains_key("slots") {
-                let min = fields(&["slots"])?["slots"]
-                    .as_object()
-                    .filter(|s| s.len() == 1)
-                    .and_then(|s| s.get("occupied"))
-                    .and_then(Value::as_object)
-                    .filter(|o| o.len() == 1)
-                    .and_then(|o| o.get("min"))
-                    .and_then(Value::as_u64)
-                    .context("slots condition other than occupied.min")?;
-                Ok(Some(json!({"trigger": trigger, "slots_occupied_min": min})))
-            } else {
-                let [predicate] = fields(&["items"])?["items"]
-                    .as_array()
-                    .context("items list")?
-                    .as_slice()
-                else {
-                    bail!("not exactly one item predicate");
-                };
-                let predicate = predicate.as_object().context("item predicate")?;
-                ensure!(
-                    predicate.len() == 1,
-                    "item predicate with more than `items`"
-                );
-                let items = predicate
-                    .get("items")
-                    .context("item predicate without items")?;
-                check_ingredient(inputs, items)?;
-                ensure!(items.is_string(), "item list predicates are not expected");
-                Ok(Some(json!({"trigger": trigger, "items": items})))
-            }
-        }
-        "minecraft:enter_block" => {
-            let block = fields(&["blocks"])?["blocks"]
-                .as_str()
-                .context("blocks must be one block id")?;
-            ensure!(blocks.contains(block), "unknown block {block}");
-            Ok(Some(json!({"trigger": trigger, "block": block})))
-        }
-        "minecraft:tick" => {
-            ensure!(
-                conditions.is_none_or(|c| c.as_object().is_some_and(Map::is_empty)),
-                "tick with conditions"
-            );
-            Ok(Some(json!({"trigger": trigger})))
-        }
-        _ => bail!("trigger {trigger} is not one of the four recipe unlock kinds"),
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -534,23 +328,6 @@ fn check_item(inputs: &Inputs<'_>, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn check_ingredient(inputs: &Inputs<'_>, value: &Value) -> Result<()> {
-    match value {
-        Value::String(s) => match s.strip_prefix('#') {
-            Some(tag) => {
-                ensure!(inputs.has_item_tag(tag), "unknown item tag #{tag}");
-                Ok(())
-            }
-            None => check_item(inputs, value),
-        },
-        Value::Array(list) => {
-            ensure!(!list.is_empty(), "empty ingredient");
-            list.iter().try_for_each(|v| check_item(inputs, v))
-        }
-        _ => bail!("malformed ingredient {value}"),
-    }
-}
-
 /// Checks item and tag entries and collects predicate references (string `condition`s).
 fn check_loot(inputs: &Inputs<'_>, value: &Value, references: &mut BTreeSet<String>) -> Result<()> {
     match value {
@@ -598,74 +375,4 @@ fn check_loot(inputs: &Inputs<'_>, value: &Value, references: &mut BTreeSet<Stri
             .try_for_each(|v| check_loot(inputs, v, references)),
         _ => Ok(()),
     }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Advancements
-// ---------------------------------------------------------------------------------------------
-
-/// `advancements.json`: every advancement of the vanilla data pack, keyed by id, values
-/// unchanged, sorted by id (the order `serde_json` writes objects in). The game reads the
-/// criteria (trigger and conditions), requirements, rewards, display and parent.
-///
-/// Verified here: every criterion is non-empty, every requirement names a criterion of its
-/// advancement, every parent exists, and a visible root has a background (vanilla's
-/// `Advancement.validate`).
-fn advancements(inputs: &Inputs<'_>) -> Result<Value> {
-    let dir = inputs.pack.join("advancement");
-    let files = registry_files(&dir)?;
-    let ids: BTreeSet<&str> = files.iter().map(|(id, _)| id.as_str()).collect();
-    let mut entries = BTreeMap::new();
-    for (id, file) in &files {
-        let value = read_json(file)?;
-        let object = value
-            .as_object()
-            .with_context(|| format!("advancement {id} is not an object"))?;
-        let criteria = object
-            .get("criteria")
-            .and_then(Value::as_object)
-            .with_context(|| format!("advancement {id} has no criteria"))?;
-        ensure!(!criteria.is_empty(), "advancement {id} has no criteria");
-        let names: BTreeSet<&str> = criteria.keys().map(String::as_str).collect();
-        if let Some(requirements) = object.get("requirements") {
-            let mut referenced = BTreeSet::new();
-            for set in requirements
-                .as_array()
-                .with_context(|| format!("advancement {id} requirements"))?
-            {
-                let set = set
-                    .as_array()
-                    .with_context(|| format!("advancement {id} requirement entry"))?;
-                ensure!(!set.is_empty(), "advancement {id} has an empty requirement");
-                for name in set {
-                    let name = name.as_str().context("requirement name")?;
-                    ensure!(
-                        names.contains(name),
-                        "advancement {id} requires unknown criterion {name}"
-                    );
-                    referenced.insert(name);
-                }
-            }
-            ensure!(
-                referenced == names,
-                "advancement {id}: requirements do not name every criterion"
-            );
-        }
-        if let Some(parent) = object.get("parent") {
-            let parent = parent.as_str().context("parent")?;
-            ensure!(
-                ids.contains(parent),
-                "advancement {id} has unknown parent {parent}"
-            );
-        }
-        if let Some(display) = object.get("display") {
-            ensure!(
-                object.contains_key("parent") || display.get("background").is_some(),
-                "visible root advancement {id} has no background"
-            );
-        }
-        entries.insert(id.clone(), value);
-    }
-    println!("advancements: {} entries", entries.len());
-    Ok(Value::Object(entries.into_iter().collect()))
 }

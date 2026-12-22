@@ -22,7 +22,6 @@ mod jar_tests;
 pub mod listeners;
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use plank_items::ops::JsonOps;
 use plank_items::{Codec, ComponentType, ComponentValue, ItemId, ItemStack, ItemStackTemplate};
@@ -182,28 +181,23 @@ pub struct AdvancementManager {
 }
 
 impl AdvancementManager {
-    /// The vanilla advancements, decoded on first use.
+    /// The vanilla advancements, built on first use.
     ///
     /// # Panics
     ///
-    /// If the embedded `advancements.json` does not decode (a codegen bug caught by tests).
+    /// If the installed advancements have not been handed over yet, or do not decode.
     pub fn vanilla() -> &'static Self {
         Self::of(plank_data::game_data::current())
     }
 
-    /// The vanilla advancements of `version`, decoded on first use.
+    /// The vanilla advancements of `version`, built on first use from the ones read
+    /// from the official server jar (see [`Self::try_of`]).
+    ///
+    /// # Panics
+    ///
+    /// If `version`'s advancements have not been installed yet, or do not decode.
     pub fn of(version: plank_data::GameVersion) -> &'static Self {
-        static MANAGERS: [OnceLock<AdvancementManager>; 2] = [OnceLock::new(), OnceLock::new()];
-        #[cfg(test)]
-        plank_mojang::testing::install_registries().expect("official server jar");
-        let slot = match version {
-            plank_data::GameVersion::V26_3 => &MANAGERS[0],
-            plank_data::GameVersion::V26_4 => &MANAGERS[1],
-        };
-        slot.get_or_init(|| {
-            Self::from_json(crate::embedded::advancements_json(version))
-                .unwrap_or_else(|e| panic!("advancements.json: {e}"))
-        })
+        Self::try_of(version).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Decodes the advancement document (`{id: advancement}`).

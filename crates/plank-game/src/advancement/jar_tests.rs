@@ -1,6 +1,8 @@
-//! The advancements read from the official server jar: equality with the
-//! committed document while it exists, the start-up validation, the first-use
-//! build and its concurrency.
+//! The advancements read from the official server jar: the manager they build,
+//! the start-up validation, the first-use build and its concurrency, and the
+//! unlock table derived from them. The figures asserted are the jar's own; the
+//! committed documents these once equalled left the repository with the switch to
+//! reading the jar.
 //!
 //! Under nextest every test runs in its own process, so the hand-over slots and
 //! manager caches these tests look at start empty or freshly installed.
@@ -40,139 +42,6 @@ fn validate_entries(version: GameVersion, entries: &[(&str, String)]) -> Result<
     let verdict = AdvancementManager::validate_installed(version);
     drop(plank_data::advancements::take_advancements(version));
     verdict
-}
-
-/// The streamed build and the committed document give the same advancements, in
-/// the same order, with the same indexes. This test goes with the committed
-/// document and is removed together with it.
-#[test]
-fn jar_advancements_equal_the_committed_document() {
-    plank_mojang::testing::install_registries().expect("official server jar");
-    for version in plank_data::game_version::ALL {
-        let document = crate::embedded::advancements_json(version);
-        let committed: Value = serde_json::from_str(document).unwrap();
-        let committed = committed.as_object().unwrap();
-        let loaded = jar_entries(version);
-
-        // Same ids in the same order, and every entry parses to the same JSON.
-        let jar_ids: Vec<&str> = loaded.iter().map(|(id, _)| id.as_str()).collect();
-        let doc_ids: Vec<&str> = committed.keys().map(String::as_str).collect();
-        assert_eq!(jar_ids, doc_ids, "{version}: ids and order");
-        for (id, text) in &loaded {
-            let value: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(value, committed[id], "{version}: {id}");
-        }
-
-        // The managers are equal field by field.
-        let from_document = plank_data::game_data::with_version(version, || {
-            AdvancementManager::from_json(document).unwrap()
-        });
-        let block = plank_data::packed::pack_entries(loaded).unwrap();
-        let from_jar = plank_data::game_data::with_version(version, || {
-            AdvancementManager::from_block(&block).unwrap()
-        });
-        assert_managers_equal(version, &from_document, &from_jar);
-    }
-}
-
-/// Every field of two managers, hash maps compared as maps.
-fn assert_managers_equal(version: GameVersion, a: &AdvancementManager, b: &AdvancementManager) {
-    assert_eq!(a.entries.len(), b.entries.len(), "{version}: entries");
-    for (index, (x, y)) in a.entries.iter().zip(&b.entries).enumerate() {
-        let id = &x.id;
-        assert_eq!(x.id, y.id, "{version}: id of {index}");
-        assert_eq!(x.parent, y.parent, "{version}: parent of {id}");
-        assert_eq!(x.children, y.children, "{version}: children of {id}");
-        assert_eq!(x.root, y.root, "{version}: root of {id}");
-        assert_eq!(x.display, y.display, "{version}: display of {id}");
-        assert_eq!(x.rewards, y.rewards, "{version}: rewards of {id}");
-        // Criteria with their order, names, triggers and conditions.
-        assert_eq!(x.criteria, y.criteria, "{version}: criteria of {id}");
-        assert_eq!(
-            x.requirements, y.requirements,
-            "{version}: requirements of {id}"
-        );
-        assert_eq!(
-            x.sends_telemetry_event, y.sends_telemetry_event,
-            "{version}: telemetry of {id}"
-        );
-        assert_eq!(x.x.to_bits(), y.x.to_bits(), "{version}: x of {id}");
-        assert_eq!(x.y.to_bits(), y.y.to_bits(), "{version}: y of {id}");
-    }
-    assert_eq!(a.by_id, b.by_id, "{version}: by_id");
-    assert_eq!(a.by_trigger, b.by_trigger, "{version}: by_trigger");
-    assert_eq!(
-        a.inventory_by_item, b.inventory_by_item,
-        "{version}: inventory_by_item"
-    );
-    assert_eq!(
-        a.inventory_slots, b.inventory_slots,
-        "{version}: inventory_slots"
-    );
-    assert_eq!(a.by_recipe, b.by_recipe, "{version}: by_recipe");
-    assert_eq!(a.key_hashes, b.key_hashes, "{version}: key_hashes");
-}
-
-/// The text of every entry is the committed one too (key order inside the
-/// conditions included). Goes with the committed document.
-#[test]
-fn jar_advancement_texts_equal_the_committed_texts() {
-    for version in plank_data::game_version::ALL {
-        let committed: Value =
-            serde_json::from_str(crate::embedded::advancements_json(version)).unwrap();
-        for (id, text) in jar_entries(version) {
-            assert_eq!(
-                text,
-                serde_json::to_string(&committed[&id]).unwrap(),
-                "{version}: {id}"
-            );
-        }
-    }
-}
-
-/// The unlock table derived from the manager built on the jar equals the one the
-/// committed unlock document gives, and the `recipes/` tree has exactly one
-/// advancement more than there are unlocked recipes: the empty root. Goes with the
-/// committed documents.
-#[test]
-fn jar_unlock_table_equals_the_committed_unlocks() {
-    plank_mojang::testing::install_registries().expect("official server jar");
-    for version in plank_data::game_version::ALL {
-        let unlocks: Value =
-            serde_json::from_str(crate::embedded::recipe_unlocks_json(version)).unwrap();
-        let unlocked = unlocks.as_object().unwrap().len();
-        assert_eq!(
-            unlocked,
-            match version {
-                GameVersion::V26_3 => 1739,
-                GameVersion::V26_4 => 1791,
-            },
-            "{version}: unlocked recipes"
-        );
-        let loaded = jar_entries(version);
-        let tree: Vec<&str> = loaded
-            .iter()
-            .map(|(id, _)| id.as_str())
-            .filter(|id| id.starts_with("minecraft:recipes/"))
-            .collect();
-        // The one file more: the empty root, which rewards and unlocks nothing.
-        assert_eq!(tree.len(), unlocked + 1, "{version}: recipes/ files");
-        assert!(tree.contains(&"minecraft:recipes/root"), "{version}");
-
-        plank_data::game_data::with_version(version, || {
-            let recipes = crate::recipe::manager_of(version);
-            let block = plank_data::packed::pack_entries(loaded.clone()).unwrap();
-            let manager = AdvancementManager::from_block(&block).unwrap();
-            let derived =
-                crate::recipe::unlock::UnlockTable::from_advancements(recipes, &manager).unwrap();
-            let committed = crate::recipe::unlock::UnlockTable::from_json(
-                recipes,
-                crate::embedded::recipe_unlocks_json(version),
-            )
-            .unwrap();
-            assert!(derived == committed, "{version}: unlock tables differ");
-        });
-    }
 }
 
 /// Both releases build their managers from the jar: counts, order by plain id and a
@@ -408,4 +277,49 @@ fn concurrent_first_use_builds_one_manager_per_version() {
         }
     }
     assert!(!std::ptr::eq(results[0][0], results[0][1]));
+}
+
+/// The unlock table is derived from the manager and the recipes of each release:
+/// the crafting table unlocks on the first tick, the eleven boats and rafts on
+/// entering water, and the chest once ten slots are in use.
+#[test]
+fn the_unlock_table_derives_from_the_jar_advancements() {
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let table = crate::recipe::unlock::unlocks_of(version);
+            let recipes = crate::recipe::manager_of(version);
+            let recipe = |name: &str| recipes.by_id(name).unwrap();
+            assert_eq!(
+                table.on_tick(),
+                [recipe("minecraft:crafting_table")],
+                "{version}"
+            );
+            assert!(table.has_enter_block(), "{version}");
+            let water = table.on_enter_block("minecraft:water");
+            assert_eq!(water.len(), 11, "{version}");
+            assert!(water.contains(&recipe("minecraft:oak_boat")), "{version}");
+            assert!(
+                table.on_enter_block("minecraft:lava").is_empty(),
+                "{version}"
+            );
+            let empty = plank_items::ItemStack::EMPTY;
+            assert_eq!(
+                table.on_inventory_changed(&empty, 10),
+                [recipe("minecraft:chest")],
+                "{version}"
+            );
+            assert!(
+                table.on_inventory_changed(&empty, 9).is_empty(),
+                "{version}"
+            );
+            // Recipes with an item or tag unlock come out in registry order.
+            let log = plank_items::ItemId::from_name("minecraft:oak_log").unwrap();
+            let from_log = table.on_inventory_changed(&plank_items::ItemStack::of(log, 1), 1);
+            assert!(
+                from_log.contains(&recipe("minecraft:oak_planks")),
+                "{version}"
+            );
+            assert!(from_log.windows(2).all(|w| w[0] < w[1]), "{version}");
+        });
+    }
 }

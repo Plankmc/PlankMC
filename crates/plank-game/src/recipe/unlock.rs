@@ -19,7 +19,7 @@ use super::{RecipeManager, manager_of};
 use crate::advancement::AdvancementManager;
 
 /// The unlock criteria indexed by what triggers them; recipes in registry order.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct UnlockTable {
     by_item: HashMap<ItemId, Vec<RecipeIdx>>,
     slots_occupied: Vec<(usize, RecipeIdx)>,
@@ -27,16 +27,19 @@ pub struct UnlockTable {
     tick: Vec<RecipeIdx>,
 }
 
-/// The vanilla unlock table, decoded on first use.
+/// The vanilla unlock table, derived on first use.
 ///
 /// # Panics
 ///
-/// If the embedded `recipe_unlocks.json` does not decode.
+/// If the advancements or recipes are not installed, or the advancements are not
+/// the recipe unlock tree the table is derived from.
 pub fn unlocks() -> &'static UnlockTable {
     unlocks_of(plank_data::game_data::current())
 }
 
-/// The vanilla unlock table of `version`, decoded on first use.
+/// The vanilla unlock table of `version`, derived on first use from the advancement
+/// manager of `version` and its recipes. Nothing builds it at server start: only a
+/// caller that asks for it pays for it.
 pub fn unlocks_of(version: plank_data::GameVersion) -> &'static UnlockTable {
     static TABLES: [OnceLock<UnlockTable>; 2] = [OnceLock::new(), OnceLock::new()];
     let slot = match version {
@@ -44,37 +47,14 @@ pub fn unlocks_of(version: plank_data::GameVersion) -> &'static UnlockTable {
         plank_data::GameVersion::V26_4 => &TABLES[1],
     };
     slot.get_or_init(|| {
-        UnlockTable::from_json(
-            manager_of(version),
-            crate::embedded::recipe_unlocks_json(version),
-        )
-        .unwrap_or_else(|e| panic!("recipe_unlocks.json: {e}"))
+        plank_data::game_data::with_version(version, || {
+            UnlockTable::from_advancements(manager_of(version), AdvancementManager::of(version))
+                .unwrap_or_else(|e| panic!("recipe unlocks: {e}"))
+        })
     })
 }
 
 impl UnlockTable {
-    /// Decodes `recipe_unlocks.json` (recipe id → criteria).
-    pub fn from_json(manager: &RecipeManager, json: &str) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let object = value.as_object().ok_or("not an object")?;
-        let mut entries: Vec<(RecipeIdx, &Vec<Value>)> = object
-            .iter()
-            .map(|(id, criteria)| {
-                let recipe = manager.by_id(id).ok_or(format!("unknown recipe {id}"))?;
-                let criteria = criteria.as_array().ok_or(format!("{id}: criteria"))?;
-                Ok((recipe, criteria))
-            })
-            .collect::<Result<_, String>>()?;
-        entries.sort_by_key(|(recipe, _)| *recipe);
-        let mut table = Self::default();
-        for (recipe, criteria) in entries {
-            for criterion in criteria {
-                table.add(recipe, criterion)?;
-            }
-        }
-        Ok(table)
-    }
-
     /// Derives the table from the advancements of the hidden `recipes/` tree: every
     /// entry below `recipes/root` rewards one recipe and unlocks it by any one of its
     /// criteria; the `recipe_unlocked` criterion every one of them carries for its own

@@ -5,16 +5,6 @@
 
 use plank_data::GameVersion;
 
-/// Recipe id to the criteria that unlock it, in recipe registry order (`recipe_unlocks.json`).
-pub const RECIPE_UNLOCKS_JSON_26_3: &str = include_str!("generated/recipe_unlocks_26_3.json");
-/// The 26.4 counterpart of [`RECIPE_UNLOCKS_JSON_26_3`].
-pub const RECIPE_UNLOCKS_JSON_26_4: &str = include_str!("generated/recipe_unlocks_26_4.json");
-
-/// Every vanilla advancement keyed by id (`advancements.json`).
-pub const ADVANCEMENTS_JSON_26_3: &str = include_str!("generated/advancements_26_3.json");
-/// The 26.4 counterpart of [`ADVANCEMENTS_JSON_26_3`].
-pub const ADVANCEMENTS_JSON_26_4: &str = include_str!("generated/advancements_26_4.json");
-
 /// Block loot tables and the predicates they reference by id (`loot_blocks.json`).
 pub const LOOT_BLOCKS_JSON_26_3: &str = include_str!("generated/loot_blocks_26_3.json");
 /// The 26.4 counterpart of [`LOOT_BLOCKS_JSON_26_3`].
@@ -32,22 +22,6 @@ pub const LOOT_ENTITIES_JSON_26_4: &str = include_str!("generated/loot_entities_
 pub const LOOT_CHESTS_JSON_26_3: &str = include_str!("generated/loot_chests_26_3.json");
 /// The 26.4 counterpart of [`LOOT_CHESTS_JSON_26_3`].
 pub const LOOT_CHESTS_JSON_26_4: &str = include_str!("generated/loot_chests_26_4.json");
-
-/// The recipe unlock document of `version`.
-pub fn recipe_unlocks_json(version: GameVersion) -> &'static str {
-    match version {
-        GameVersion::V26_3 => RECIPE_UNLOCKS_JSON_26_3,
-        GameVersion::V26_4 => RECIPE_UNLOCKS_JSON_26_4,
-    }
-}
-
-/// The advancements document of `version`.
-pub fn advancements_json(version: GameVersion) -> &'static str {
-    match version {
-        GameVersion::V26_3 => ADVANCEMENTS_JSON_26_3,
-        GameVersion::V26_4 => ADVANCEMENTS_JSON_26_4,
-    }
-}
 
 /// The block loot document of `version`.
 pub fn loot_blocks_json(version: GameVersion) -> &'static str {

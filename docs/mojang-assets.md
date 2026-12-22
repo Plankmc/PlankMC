@@ -26,7 +26,19 @@ Two things the server needs are Mojang's:
   from the biome files, which order each biome's carvers and placed features;
 - the recipes (`data/minecraft/recipe/**/*.json`, subfolders such as `brewing/`
   included), whose registry order fixes the recipe indices, display ids and group
-  numbers on the wire.
+  numbers on the wire;
+- the advancements (`data/minecraft/advancement/**/*.json`, the hidden `recipes/` unlock
+  tree included), whose plain identifier order (not the recipe order, which compares
+  with the `.json` suffix) fixes the advancement indices the client and the save file
+  see, and whose criteria keep their file order. The loader verifies every entry (a
+  non-empty criteria object, requirement groups that are not empty, name known criteria
+  and together every criterion, a parent that exists, a background on a root with a
+  display) and gives the `recipes/` tree its exact shape: the empty root, and one
+  rewarded recipe per entry that exists and is rewarded once, with one requirement
+  group over every criterion, the `recipe_unlocked` criterion of that recipe and at
+  least one criterion of the four kinds the unlock evaluator models, with exactly their
+  conditions and known items, item tags and blocks. That the parents form no cycle is
+  checked at server start over the ids alone.
 
 Everything else Plank reads from the game is a fact (block states, packets and loot
 tables) and stays committed under `data/<version>/`.
@@ -63,12 +75,18 @@ a start whose EULA is not accepted makes no network call and writes no jar.
 `plank_data::lang::install`, `plank_data::worldgen::install_worldgen`,
 `plank_data::worldgen::install_structure_templates`, the registry installers,
 `plank_data::tags::install_tags`, `plank_data::trades::install_trades` and
-`plank_data::recipes::install_recipes` receive the data; all are idempotent. The dense
+`plank_data::recipes::install_recipes` and `plank_data::advancements::install_advancements`
+receive the data; all are idempotent. The dense
 template JSON is the same format as before, so world generation behaviour is unchanged.
 A server running the older release also reads the canonical release's jar at startup,
 because the engine runs on the canonical tables while serving the older one — with one
-exception: only the running release's recipes are read there, and their text is handed
-over to the recipe decode and freed by it, so no raw recipe text stays in memory.
+exception: only the running release's recipes and advancements are read there, and their
+text is handed over in the compact form `plank_data::packed` writes, so no raw text stays
+in memory: an idle server holds one compressed block per table, validates the entries at
+start one at a time (each decoded and dropped, keeping no manager), and builds the
+decoded manager at the first use, after which the block is freed. The recipe unlock table
+(only tests ask for it) is derived on demand from the advancement manager and the recipe
+manager.
 
 ## Tests and tools
 
@@ -149,4 +167,12 @@ data/26.3/recipes.json
 data/26.4/recipes.json
 crates/plank-game/src/generated/recipes_26_3.json
 crates/plank-game/src/generated/recipes_26_4.json
+data/26.3/advancements.json
+data/26.4/advancements.json
+data/26.3/recipe_unlocks.json
+data/26.4/recipe_unlocks.json
+crates/plank-game/src/generated/advancements_26_3.json
+crates/plank-game/src/generated/advancements_26_4.json
+crates/plank-game/src/generated/recipe_unlocks_26_3.json
+crates/plank-game/src/generated/recipe_unlocks_26_4.json
 ```

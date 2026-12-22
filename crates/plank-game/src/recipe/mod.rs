@@ -12,7 +12,7 @@
 //! * [`matching`] and [`special`]: `matches`, `assemble` and remaining items;
 //! * [`stacked`]: the bipartite picker; [`place`]: recipe-book placement;
 //! * [`display`]: book displays; [`book`]: the per-player recipe book;
-//! * [`unlock`]: the narrow unlock evaluator over `recipe_unlocks.json` (D30).
+//! * [`unlock`]: the narrow unlock evaluator, derived from the recipe advancements (D30).
 
 pub mod book;
 pub mod brewing;
