@@ -4120,7 +4120,7 @@ mod tests {
                     min_ticks_in_hive: 0,
                     exit_tick_counter: 0,
                 }],
-                saved_flower_pos: None,
+                ..crate::block_entity::beehive::BeehiveLive::default()
             };
             live.encode(&mut be.nbt);
             world.put_block_entity(hive, be);
