@@ -2020,7 +2020,7 @@ mod tests {
 
         assert!(leash_of(&world, mob).is_none());
         assert_eq!(dropped_leads(&world), 1);
-        let events = &world.context_ref().events.entities;
+        let events = world.context_ref().events.entities.events();
         let lead = events
             .iter()
             .position(|event| matches!(event, entity::events::EntityEvent::Spawned { .. }));
