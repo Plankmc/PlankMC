@@ -28,6 +28,7 @@
 //! ends, in the same tick ([`ServerState::run_queued_level_work`]). Respawns that cross levels
 //! share the queue and the leaving step ([`ServerState::leave_level`]).
 
+use crate::game::levels::holding_player;
 use plank_game::environment::attributes;
 use plank_game::world::WorldBorder;
 use plank_ports::{ConnectionId, LevelId};
@@ -362,34 +363,41 @@ impl ServerState {
 
     /// Step 4 of the module documentation, once the game works on the new level.
     fn arrive_in_level(&mut self, connection: ConnectionId, transition: &LevelTransition) {
-        let Some(mut player) = self.players.remove(&connection) else {
+        let Some(player) = self.players.remove(&connection) else {
             return;
         };
-        player.teleport_to_destination(
-            transition.pos,
-            transition.motion,
-            transition.yaw,
-            transition.pitch,
-            transition.relatives,
+        let center = holding_player(
+            self,
+            |s| &mut s.players,
+            connection,
+            player,
+            |s, player| {
+                player.teleport_to_destination(
+                    transition.pos,
+                    transition.motion,
+                    transition.yaw,
+                    transition.pitch,
+                    transition.relatives,
+                );
+                if transition.reset_flying_ticks {
+                    player.reset_flying_ticks();
+                }
+                // The client dropped every chunk: the view starts over around the new position.
+                let view = player.view_for(&s.settings, chunk_of(player.pos()));
+                player.chunks = ChunkTracker::new(view);
+                player.send(&SetChunkCacheCenter {
+                    x: VarInt(view.center.x),
+                    z: VarInt(view.center.z),
+                });
+                player.living.use_state.stop();
+                player.send_abilities();
+                player.send_level_info(&s.settings, &s.world);
+                player.send_all_player_info_after_teleport(&s.world);
+                s.tracking.add_player(player, &s.players);
+                player.take_moved_chunk();
+                player.ticket_chunk()
+            },
         );
-        if transition.reset_flying_ticks {
-            player.reset_flying_ticks();
-        }
-        // The client dropped every chunk: the view starts over around the new position.
-        let view = player.view_for(&self.settings, chunk_of(player.pos()));
-        player.chunks = ChunkTracker::new(view);
-        player.send(&SetChunkCacheCenter {
-            x: VarInt(view.center.x),
-            z: VarInt(view.center.z),
-        });
-        player.living.use_state.stop();
-        player.send_abilities();
-        player.send_level_info(&self.settings, &self.world);
-        player.send_all_player_info_after_teleport(&self.world);
-        self.tracking.add_player(&mut player, &self.players);
-        player.take_moved_chunk();
-        let center = player.ticket_chunk();
-        self.players.insert(connection, player);
         self.resend_player_effects(connection);
         if let Some(player) = self.players.get_mut(&connection) {
             // `sendPostEffects`: none.

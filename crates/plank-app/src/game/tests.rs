@@ -32,6 +32,8 @@ mod jigsaw_blocks;
 pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
+/// What a caught panic leaves behind across levels.
+mod panic;
 /// Plugin hooks and channels (ADR 0022).
 mod plugins;
 /// Portal travel (M12 Q2).

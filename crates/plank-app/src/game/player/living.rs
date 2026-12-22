@@ -24,6 +24,7 @@
 //! spin; the synched values carry the stuck arrows (index 12); the impulse context's keys are
 //! the living state's; the save document gets the player's pearls (`player/pearls.rs`).
 
+use crate::game::levels::holding_player;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -1109,7 +1110,7 @@ impl ServerState {
         // the lazy sources are compared with in tests.
         #[cfg(test)]
         let oracle = damage_sources(self.players.values());
-        let mut player = self.players.remove(&connection)?;
+        let player = self.players.remove(&connection)?;
         let entity_id = player.entity_id();
         // The player is out of the map and the body changes it: its source is the state
         // before the body ran, as the old list had it.
@@ -1121,23 +1122,28 @@ impl ServerState {
             .map_or(Vec3::new(position.x, position.y + 1.62, position.z), |f| {
                 f.eyes
             });
-        let (result, events) = {
-            let (mut world, players) = self.level_blocks_with_players(facts.to_vec());
-            let sources = PlayerSources {
-                own,
-                players,
-                #[cfg(test)]
-                oracle: &oracle,
-            };
-            let mut ctx = PlayerCtx::new(&mut world, &player, eyes, sources);
-            let result = body(
-                &mut player.living,
-                &mut player.movement.vitals.body,
-                &mut ctx,
-            );
-            (result, ctx.finish(&mut player, false))
-        };
-        self.players.insert(connection, player);
+        let (result, events) = holding_player(
+            self,
+            |s| &mut s.players,
+            connection,
+            player,
+            |s, player| {
+                let (mut world, players) = s.level_blocks_with_players(facts.to_vec());
+                let sources = PlayerSources {
+                    own,
+                    players,
+                    #[cfg(test)]
+                    oracle: &oracle,
+                };
+                let mut ctx = PlayerCtx::new(&mut world, player, eyes, sources);
+                let result = body(
+                    &mut player.living,
+                    &mut player.movement.vitals.body,
+                    &mut ctx,
+                );
+                (result, ctx.finish(player, false))
+            },
+        );
         Some((result, events))
     }
 
