@@ -26,6 +26,7 @@ pub use data::{
     TradeData, TradeSet, trade_data,
 };
 pub use generate::{
-    MerchantInfo, add_offers_from_trade_set, create_offer, default_max_stack_size, trade_set_random,
+    MerchantInfo, add_offers_from_trade_set, create_offer, default_max_stack_size,
+    trade_set_random, trade_set_sequence,
 };
 pub use int_provider::{ContextFloatProvider, ContextIntProvider};

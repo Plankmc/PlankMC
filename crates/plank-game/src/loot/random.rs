@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 
+use plank_nbt::{Compound, Tag};
+
 /// `5.9604645E-8F`: 2^-24, the unit of `nextFloat`.
 const FLOAT_UNIT: f32 = 5.960_464_5e-8;
 
@@ -420,7 +422,8 @@ impl RandomSource for LegacyRandom {
     }
 }
 
-/// The level's random sequences (`RandomSequences`): one [`Xoroshiro`] per id, created
+/// The server's random sequences (`RandomSequences`, one store for every level): one
+/// [`Xoroshiro`] per id, created
 /// on first use from the seed defaults (salt 0, world seed and sequence id included,
 /// until `/random reset` changes them) like
 /// `RandomSequences.createSequence`.
@@ -431,6 +434,8 @@ pub struct RandomSequences {
     include_world_seed: bool,
     include_sequence_id: bool,
     sequences: HashMap<String, Xoroshiro>,
+    /// Whether the saved form may be out of date (`SavedData.isDirty`).
+    dirty: bool,
 }
 
 impl RandomSequences {
@@ -442,7 +447,72 @@ impl RandomSequences {
             include_world_seed: true,
             include_sequence_id: true,
             sequences: HashMap::new(),
+            dirty: false,
         }
+    }
+
+    /// The store of a world with `world_seed` from the `data` compound of its
+    /// `minecraft:random_sequences` saved data (`None`: no file): the seed defaults and each
+    /// sequence's two state words. An entry without them is skipped.
+    pub fn from_saved(world_seed: i64, data: Option<&Compound>) -> Self {
+        let mut store = Self::new(world_seed);
+        let Some(data) = data else {
+            return store;
+        };
+        let flag = |name| data.byte(name).is_none_or(|value| value != 0);
+        store.salt = data.int("salt").unwrap_or(0);
+        store.include_world_seed = flag("include_world_seed");
+        store.include_sequence_id = flag("include_sequence_id");
+        for (id, entry) in data
+            .compound("sequences")
+            .into_iter()
+            .flat_map(Compound::iter)
+        {
+            let Some(&[lo, hi]) = entry
+                .as_compound()
+                .and_then(|entry| entry.long_array("source"))
+            else {
+                continue;
+            };
+            let state = Seed128 {
+                lo: lo.cast_unsigned(),
+                hi: hi.cast_unsigned(),
+            };
+            store
+                .sequences
+                .insert(id.to_owned(), Xoroshiro::from_seed128(state));
+        }
+        store
+    }
+
+    /// The `data` compound to save when the store was used or changed since the last call, in
+    /// id order; the two flags are written only when they are not their default.
+    pub fn take_changes(&mut self) -> Option<Compound> {
+        if !std::mem::take(&mut self.dirty) {
+            return None;
+        }
+        let mut data = Compound::new();
+        data.insert("salt", self.salt);
+        if !self.include_world_seed {
+            data.insert("include_world_seed", Tag::Byte(0));
+        }
+        if !self.include_sequence_id {
+            data.insert("include_sequence_id", Tag::Byte(0));
+        }
+        let mut ids: Vec<&String> = self.sequences.keys().collect();
+        ids.sort_unstable();
+        let mut sequences = Compound::new();
+        for id in ids {
+            let state = &self.sequences[id];
+            let mut entry = Compound::new();
+            entry.insert(
+                "source",
+                Tag::LongArray(vec![state.lo.cast_signed(), state.hi.cast_signed()]),
+            );
+            sequences.insert(id, Tag::Compound(entry));
+        }
+        data.insert("sequences", Tag::Compound(sequences));
+        Some(data)
     }
 
     /// The world seed (ES: the slime chunks).
@@ -456,6 +526,8 @@ impl RandomSequences {
         let (salt, include_seed, include_id) =
             (self.salt, self.include_world_seed, self.include_sequence_id);
         let world_seed = self.world_seed;
+        // The caller takes the generator to draw from it.
+        self.dirty = true;
         self.sequences
             .entry(id.to_owned())
             .or_insert_with(|| sequence_with(world_seed, id, salt, include_seed, include_id))
@@ -466,6 +538,7 @@ impl RandomSequences {
         let (salt, include_seed, include_id) =
             (self.salt, self.include_world_seed, self.include_sequence_id);
         let world_seed = self.world_seed;
+        self.dirty = true;
         self.sequences.insert(
             id.to_owned(),
             sequence_with(world_seed, id, salt, include_seed, include_id),
@@ -482,6 +555,7 @@ impl RandomSequences {
         include_sequence_id: bool,
     ) {
         let world_seed = self.world_seed;
+        self.dirty = true;
         self.sequences.insert(
             id.to_owned(),
             sequence_with(
@@ -498,12 +572,14 @@ impl RandomSequences {
     /// (they are recreated from the defaults on next use).
     pub fn clear(&mut self) -> usize {
         let count = self.sequences.len();
+        self.dirty = true;
         self.sequences.clear();
         count
     }
 
     /// `RandomSequences.setSeedDefaults`: the parameters new sequences are created with.
     pub fn set_defaults(&mut self, salt: i32, include_world_seed: bool, include_sequence_id: bool) {
+        self.dirty = true;
         self.salt = salt;
         self.include_world_seed = include_world_seed;
         self.include_sequence_id = include_sequence_id;
@@ -670,6 +746,33 @@ pub fn md5(data: &[u8]) -> [u8; 16] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_sequences_continue_where_they_were() {
+        let mut store = RandomSequences::new(42);
+        assert_eq!(store.take_changes(), None, "nothing drawn");
+        store.set_defaults(5, false, true);
+        store.get("minecraft:blocks/stone").next_long();
+        let data = store.take_changes().expect("drawn");
+        assert_eq!(data.int("salt"), Some(5));
+        assert_eq!(data.byte("include_world_seed"), Some(0));
+        assert_eq!(
+            data.byte("include_sequence_id"),
+            None,
+            "the default is left out"
+        );
+        assert_eq!(store.take_changes(), None, "saved");
+
+        let mut loaded = RandomSequences::from_saved(42, Some(&data));
+        assert_eq!(loaded.take_changes(), None, "loading changes nothing");
+        for id in ["minecraft:blocks/stone", "minecraft:blocks/dirt"] {
+            assert_eq!(
+                loaded.get(id).next_long(),
+                store.get(id).next_long(),
+                "{id}: the stored position, and the stored defaults for a new one"
+            );
+        }
+    }
+
     use super::*;
 
     fn hex(bytes: &[u8]) -> String {

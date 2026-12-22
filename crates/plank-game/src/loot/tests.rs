@@ -40,7 +40,7 @@ pub(crate) fn tool(name: &str, enchantments: &[(&str, i32)]) -> ItemStack {
 }
 
 fn roll(
-    world: &MemoryWorld,
+    world: &mut MemoryWorld,
     random: &mut DropRandom,
     state: u16,
     tool: &ItemStack,
@@ -76,57 +76,57 @@ fn every_block_table_decodes() {
 
 #[test]
 fn stone_drops_cobblestone() {
-    let world = MemoryWorld::new();
-    let mut random = DropRandom::new(1, 2);
+    let mut world = MemoryWorld::new();
+    let mut random = DropRandom::new(2);
     let stone = state("minecraft:stone");
     let pick = tool("minecraft:diamond_pickaxe", &[]);
     assert_eq!(
-        summary(&roll(&world, &mut random, stone, &pick)),
+        summary(&roll(&mut world, &mut random, stone, &pick)),
         [("minecraft:cobblestone", 1)]
     );
     let silk = tool("minecraft:diamond_pickaxe", &[("minecraft:silk_touch", 1)]);
     assert_eq!(
-        summary(&roll(&world, &mut random, stone, &silk)),
+        summary(&roll(&mut world, &mut random, stone, &silk)),
         [("minecraft:stone", 1)]
     );
     // The table does not check the tool: the hand-break refusal is `hasCorrectToolForDrops`.
     assert_eq!(
-        summary(&roll(&world, &mut random, stone, &ItemStack::EMPTY)),
+        summary(&roll(&mut world, &mut random, stone, &ItemStack::EMPTY)),
         [("minecraft:cobblestone", 1)]
     );
 }
 
 #[test]
 fn slab_double_drops_two() {
-    let world = MemoryWorld::new();
-    let mut random = DropRandom::new(1, 2);
+    let mut world = MemoryWorld::new();
+    let mut random = DropRandom::new(2);
     let slab = block("minecraft:stone_slab").unwrap();
     let double = slab.state_with(&[("type", "double")]).unwrap();
     let bottom = slab.state_with(&[("type", "bottom")]).unwrap();
     let pick = tool("minecraft:wooden_pickaxe", &[]);
     assert_eq!(
-        summary(&roll(&world, &mut random, double, &pick)),
+        summary(&roll(&mut world, &mut random, double, &pick)),
         [("minecraft:stone_slab", 2)]
     );
     assert_eq!(
-        summary(&roll(&world, &mut random, bottom, &pick)),
+        summary(&roll(&mut world, &mut random, bottom, &pick)),
         [("minecraft:stone_slab", 1)]
     );
 }
 
 #[test]
 fn ore_silk_touch_and_fortune_distribution() {
-    let world = MemoryWorld::new();
-    let mut random = DropRandom::new(42, 7);
+    let mut world = MemoryWorld::new();
+    let mut random = DropRandom::new(7);
     let ore = state("minecraft:diamond_ore");
     let silk = tool("minecraft:diamond_pickaxe", &[("minecraft:silk_touch", 1)]);
     assert_eq!(
-        summary(&roll(&world, &mut random, ore, &silk)),
+        summary(&roll(&mut world, &mut random, ore, &silk)),
         [("minecraft:diamond_ore", 1)]
     );
     let plain = tool("minecraft:diamond_pickaxe", &[]);
     assert_eq!(
-        summary(&roll(&world, &mut random, ore, &plain)),
+        summary(&roll(&mut world, &mut random, ore, &plain)),
         [("minecraft:diamond", 1)]
     );
 
@@ -136,7 +136,7 @@ fn ore_silk_touch_and_fortune_distribution() {
     let mut histogram = [0u32; 5];
     let rolls = 20_000;
     for _ in 0..rolls {
-        let drops = roll(&world, &mut random, ore, &fortune);
+        let drops = roll(&mut world, &mut random, ore, &fortune);
         assert_eq!(drops.len(), 1);
         assert_eq!(drops[0].item().name(), "minecraft:diamond");
         histogram[usize::try_from(drops[0].count()).unwrap()] += 1;
@@ -152,7 +152,7 @@ fn ore_silk_touch_and_fortune_distribution() {
     let redstone = state("minecraft:redstone_ore");
     let mut seen_max = 0;
     for _ in 0..2000 {
-        let drops = roll(&world, &mut random, redstone, &fortune);
+        let drops = roll(&mut world, &mut random, redstone, &fortune);
         let count = drops.iter().map(ItemStack::count).sum::<i32>();
         assert!((4..=8).contains(&count), "{count}");
         seen_max = seen_max.max(count);
@@ -162,18 +162,18 @@ fn ore_silk_touch_and_fortune_distribution() {
 
 #[test]
 fn leaves_shears_and_random_chances() {
-    let world = MemoryWorld::new();
-    let mut random = DropRandom::new(3, 4);
+    let mut world = MemoryWorld::new();
+    let mut random = DropRandom::new(4);
     let leaves = state("minecraft:oak_leaves");
     let shears = tool("minecraft:shears", &[]);
     assert_eq!(
-        summary(&roll(&world, &mut random, leaves, &shears)),
+        summary(&roll(&mut world, &mut random, leaves, &shears)),
         [("minecraft:oak_leaves", 1)]
     );
     // By hand: saplings at 5 %, sticks at 2 % (1–2), apples at 0.5 %; mostly nothing.
     let mut saplings = 0;
     for _ in 0..10_000 {
-        for stack in roll(&world, &mut random, leaves, &ItemStack::EMPTY) {
+        for stack in roll(&mut world, &mut random, leaves, &ItemStack::EMPTY) {
             assert_ne!(stack.item().name(), "minecraft:oak_leaves");
             if stack.item().name() == "minecraft:oak_sapling" {
                 saplings += 1;
@@ -186,7 +186,7 @@ fn leaves_shears_and_random_chances() {
 #[test]
 fn location_check_and_entity_conditions() {
     let mut world = MemoryWorld::new();
-    let mut random = DropRandom::new(5, 6);
+    let mut random = DropRandom::new(6);
     let grass = block("minecraft:tall_grass").unwrap();
     let lower = grass.state_with(&[("half", "lower")]).unwrap();
     let upper = grass.state_with(&[("half", "upper")]).unwrap();
@@ -194,11 +194,11 @@ fn location_check_and_entity_conditions() {
     let shears = tool("minecraft:shears", &[]);
     // Lower half with the upper half above, sheared: two short grass.
     assert_eq!(
-        summary(&roll(&world, &mut random, lower, &shears)),
+        summary(&roll(&mut world, &mut random, lower, &shears)),
         [("minecraft:short_grass", 2)]
     );
     world.put(BlockPos::new(0, 65, 0), state("minecraft:air"));
-    assert!(roll(&world, &mut random, lower, &shears).is_empty());
+    assert!(roll(&mut world, &mut random, lower, &shears).is_empty());
 
     // Snow layers drop snowballs only when an entity broke them.
     let snow = block("minecraft:snow")
@@ -207,11 +207,11 @@ fn location_check_and_entity_conditions() {
         .unwrap();
     let shovel = tool("minecraft:iron_shovel", &[]);
     assert_eq!(
-        summary(&roll(&world, &mut random, snow, &shovel)),
+        summary(&roll(&mut world, &mut random, snow, &shovel)),
         [("minecraft:snowball", 3)]
     );
     let pos = BlockPos::new(0, 64, 0);
-    let nobody = drops::block_drops(&world, &mut random, pos, snow, None, Breaker::NONE);
+    let nobody = drops::block_drops(&mut world, &mut random, pos, snow, None, Breaker::NONE);
     assert!(nobody.is_empty());
 }
 
@@ -239,7 +239,7 @@ fn items_list(entries: &[(&str, i32, i8)]) -> Tag {
 #[test]
 fn shulker_box_keeps_contents() {
     let mut world = MemoryWorld::new();
-    let mut random = DropRandom::new(1, 1);
+    let mut random = DropRandom::new(1);
     let pos = BlockPos::new(2, 64, 2);
     let shulker = state("minecraft:red_shulker_box");
     let mut entity = block_entity("minecraft:shulker_box", pos);
@@ -253,7 +253,7 @@ fn shulker_box_keeps_contents() {
 
     // The loot table copies the contents and the name into the dropped item.
     let drops = drops::block_drops(
-        &world,
+        &mut world,
         &mut random,
         pos,
         shulker,
@@ -311,7 +311,7 @@ fn removing_an_unopened_shulker_box_does_not_roll_its_table() {
         .get("minecraft:chests/simple_dungeon")
         .clone();
     let mut random_before = world.context().random.clone();
-    let mut random = DropRandom::new(1, 1);
+    let mut random = DropRandom::new(1);
     drops::pre_remove_side_effects(&mut world, &mut random.level, pos, shulker, &entity);
     assert!(
         world.context().events.events().is_empty(),
@@ -337,7 +337,7 @@ fn removing_an_unopened_shulker_box_does_not_roll_its_table() {
 #[test]
 fn chests_scatter_their_contents_on_removal() {
     let mut world = MemoryWorld::new();
-    let mut random = DropRandom::new(1, 1);
+    let mut random = DropRandom::new(1);
     let pos = BlockPos::new(-3, 64, 5);
     let chest = state("minecraft:chest");
     let mut entity = block_entity("minecraft:chest", pos);
@@ -393,7 +393,7 @@ fn breaking_a_chest_through_set_block_drops_contents_and_the_chest() {
         .insert("Items", items_list(&[("minecraft:diamond", 5, 4)]));
     world.context().events.drain();
     crate::world::destroy_block(&mut world, pos, true, None, 512);
-    let mut random = DropRandom::new(0, 0);
+    let mut random = DropRandom::new(0);
     drops::resolve_drop_resources(&mut world, &mut random, true);
     let spawned: Vec<(&str, i32)> = world
         .context()
@@ -419,14 +419,14 @@ fn breaking_a_chest_through_set_block_drops_contents_and_the_chest() {
 
 #[test]
 fn copy_state_and_pop_resource_offsets() {
-    let world = MemoryWorld::new();
-    let mut random = DropRandom::new(9, 9);
+    let mut world = MemoryWorld::new();
+    let mut random = DropRandom::new(9);
     let hive = block("minecraft:beehive")
         .unwrap()
         .state_with(&[("honey_level", "3")])
         .unwrap();
     let silk = tool("minecraft:iron_axe", &[("minecraft:silk_touch", 1)]);
-    let drops = roll(&world, &mut random, hive, &silk);
+    let drops = roll(&mut world, &mut random, hive, &silk);
     let Some(ComponentValue::BlockState(props)) = drops[0].get(ComponentType::BLOCK_STATE) else {
         panic!("{drops:?}");
     };

@@ -131,7 +131,7 @@ impl BlockChanges {
 
     /// Hands what the levels share to `incoming`, the level the game is about to work on
     /// (`game::levels`): the game-rule snapshot, the crossbow sound flags, the statistics
-    /// port, the acknowledgements waiting for the end of the tick and the debug audience (the
+    /// port, the loot random sequences, the acknowledgements waiting for the end of the tick and the debug audience (the
     /// test probe too).
     pub fn hand_over_shared(&mut self, incoming: &mut Self) {
         let (from, to) = (&mut self.context, &mut incoming.context);
@@ -142,6 +142,9 @@ impl BlockChanges {
         );
         std::mem::swap(&mut from.crossbow_sounds, &mut to.crossbow_sounds);
         std::mem::swap(&mut from.award, &mut to.award);
+        // `MinecraftServer.randomSequences`: one store for every level. Levels tick one after
+        // the other on the game thread, so the level worked on has it.
+        std::mem::swap(&mut from.loot_sequences, &mut to.loot_sequences);
         std::mem::swap(&mut self.acks, &mut incoming.acks);
         std::mem::swap(&mut self.debug_audience, &mut incoming.debug_audience);
         #[cfg(test)]

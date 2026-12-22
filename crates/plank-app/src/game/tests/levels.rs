@@ -512,3 +512,31 @@ fn the_hat_and_the_game_mode_reach_the_other_levels() {
     );
     assert!(info_actions(&alex).contains(&mode));
 }
+
+/// `MinecraftServer.randomSequences` is one store: every level draws from it, a sequence goes
+/// on where another level left it, and it keeps the world seed.
+#[test]
+fn every_level_draws_from_one_sequence_store() {
+    use plank_game::loot::random::{RandomSequences, RandomSource};
+
+    const ID: &str = "minecraft:blocks/diamond_ore";
+    let world = three_levels();
+    let seed = world.seed;
+    let (mut state, ..) = state_with_levels(world, &[LevelId::NETHER, LevelId::END]);
+    let mut expected = RandomSequences::new(seed);
+    for level in [
+        LevelId::OVERWORLD,
+        LevelId::NETHER,
+        LevelId::END,
+        LevelId::OVERWORLD,
+    ] {
+        assert!(state.enter_level(level));
+        let store = &mut state.block_changes.context.loot_sequences;
+        assert_eq!(store.world_seed(), seed, "{level:?}");
+        assert_eq!(
+            store.get(ID).next_long(),
+            expected.get(ID).next_long(),
+            "{level:?}"
+        );
+    }
+}

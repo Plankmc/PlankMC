@@ -1450,16 +1450,10 @@ fn roll_from_sequence(
     pos: BlockPos,
 ) -> Vec<ItemStack> {
     let sequence = table.random_sequence.as_deref().unwrap_or(id);
-    let mut sequences = std::mem::replace(
-        &mut world.context().loot_sequences,
-        crate::loot::random::RandomSequences::new(0),
-    );
-    let mut random = sequences.get(sequence).clone();
-    let ctx = chamber_context(world.as_dyn(), pos, None);
-    let items = crate::loot::eval::generate(table, &ctx, &mut random);
-    *sequences.get(sequence) = random;
-    world.context().loot_sequences = sequences;
-    items
+    crate::loot::with_sequence(world, sequence, |world, random| {
+        let ctx = chamber_context(world, pos, None);
+        crate::loot::eval::generate(table, &ctx, random)
+    })
 }
 
 /// The decoded reward table `id`.
@@ -1553,15 +1547,11 @@ fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &Equipment
         .random_sequence
         .clone()
         .unwrap_or_else(|| equipment.loot_table.clone());
-    let mut sequences = std::mem::replace(
-        &mut world.context().loot_sequences,
-        crate::loot::random::RandomSequences::new(0),
-    );
-    let mut random = sequences.get(&sequence).clone();
-    let items = {
+    let origin = mob.base.block_pos();
+    let items = crate::loot::with_sequence(world, &sequence, |world, random| {
         let ctx = crate::loot::eval::LootContext {
-            world: world.as_dyn(),
-            pos: mob.base.block_pos(),
+            world,
+            pos: origin,
             state: 0,
             block_entity: None,
             tool: None,
@@ -1569,10 +1559,8 @@ fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &Equipment
             luck: 0.0,
             maps: None,
         };
-        crate::loot::eval::generate(table, &ctx, &mut random)
-    };
-    *sequences.get(&sequence) = random;
-    world.context().loot_sequences = sequences;
+        crate::loot::eval::generate(table, &ctx, random)
+    });
     let EntityKind::Mob(state) = &mut mob.kind else {
         return;
     };

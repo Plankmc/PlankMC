@@ -144,8 +144,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   regression oracle; joining with a real 26.4 launcher client is still a manual playtest.
   A 26.3 world can be upgraded to 26.4 on a numbered copy (the adjacent step only, the
   original never modified); a full DataFixerUpper port is still missing.
-- Worlds: old chunks are not blended; the per-player spawn finder and
-  `random_sequences.dat` are not used or kept.
+- Worlds: old chunks are not blended; the per-player spawn finder is not used or kept.
 - Server operation: the GS4 query listener, the `rate-limit` connection kick, the code of
   conduct prompt, chat text filtering and the JSON-RPC management server are not
   implemented (their keys are written to a fresh `server.properties`); everything else in

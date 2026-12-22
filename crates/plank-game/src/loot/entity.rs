@@ -13,7 +13,7 @@ use plank_items::ItemStack;
 use plank_types::BlockPos;
 
 use super::eval::{EntityRoll, LootContext, generate_entity};
-use super::random::{LegacyRandom, RandomSequences};
+use super::random::LegacyRandom;
 use super::table::{LootTable, decode_entity_table};
 use crate::world::BlockWorld;
 
@@ -171,13 +171,9 @@ pub fn roll_with_tool(
         return generate(&*world, table, params, origin, luck, tool, &mut random);
     }
     if let Some(sequence) = &table.random_sequence {
-        let mut sequences =
-            std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
-        let mut random = sequences.get(sequence).clone();
-        let items = generate(&*world, table, params, origin, luck, tool, &mut random);
-        *sequences.get(sequence) = random;
-        world.context().loot_sequences = sequences;
-        items
+        super::with_sequence(world, sequence, |world, random| {
+            generate(world, table, params, origin, luck, tool, random)
+        })
     } else {
         let mut random = world.context().random.clone();
         let items = generate(&*world, table, params, origin, luck, tool, &mut random);
@@ -222,13 +218,7 @@ pub fn roll_table(
         }
     };
     if let Some(sequence) = &table.random_sequence {
-        let mut sequences =
-            std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
-        let mut random = sequences.get(sequence).clone();
-        let items = run(world, &mut random);
-        *sequences.get(sequence) = random;
-        world.context().loot_sequences = sequences;
-        items
+        super::with_sequence(world, sequence, run)
     } else {
         let mut random = world.context().random.clone();
         let items = run(world, &mut random);

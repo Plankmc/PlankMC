@@ -34,6 +34,22 @@ pub use drops::{Breaker, DropRandom, drop_resources, pop_resource, resolve_drop_
 pub use installed::validate_installed;
 pub use table::LootTable;
 
+use crate::world::BlockWorld;
+
+/// Rolls with the sequence `id` of the server's store: its generator is copied out while `roll`
+/// draws from it and written back after. `roll` only reads the world, so nothing else can draw
+/// meanwhile, and the store itself never leaves the context.
+pub(crate) fn with_sequence<R>(
+    world: &mut dyn BlockWorld,
+    id: &str,
+    roll: impl FnOnce(&dyn BlockWorld, &mut dyn random::RandomSource) -> R,
+) -> R {
+    let mut generator = world.context().loot_sequences.get(id).clone();
+    let out = roll(world.as_dyn(), &mut generator);
+    *world.context().loot_sequences.get(id) = generator;
+    out
+}
+
 /// The decoded block tables, by block registry id, and the decoding failures.
 #[derive(Debug, Default)]
 pub struct BlockTables {

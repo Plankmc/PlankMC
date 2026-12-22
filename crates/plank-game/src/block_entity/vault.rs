@@ -49,7 +49,7 @@ use plank_types::BlockPos;
 
 use crate::blocks::families::state;
 use crate::loot::eval::{self, LootContext};
-use crate::loot::random::{RandomSequences, RandomSource};
+use crate::loot::random::RandomSource;
 use crate::loot::table::LootTable;
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction};
@@ -816,12 +816,9 @@ fn resolve_items_to_eject(
         .random_sequence
         .clone()
         .unwrap_or_else(|| config.loot_table.clone());
-    let mut sequences =
-        std::mem::replace(&mut world.context().loot_sequences, RandomSequences::new(0));
-    let mut random = sequences.get(&sequence).clone();
-    let items = {
+    crate::loot::with_sequence(world, &sequence, |world, random| {
         let context = LootContext {
-            world: world.as_dyn(),
+            world,
             pos,
             state: 0,
             block_entity: None,
@@ -830,11 +827,8 @@ fn resolve_items_to_eject(
             luck,
             maps: None,
         };
-        eval::generate(table, &context, &mut random)
-    };
-    *sequences.get(&sequence) = random;
-    world.context().loot_sequences = sequences;
-    items
+        eval::generate(table, &context, random)
+    })
 }
 
 /// `playInsertFailSound`: at most every 15 ticks.

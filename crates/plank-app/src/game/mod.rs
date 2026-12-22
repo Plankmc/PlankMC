@@ -73,6 +73,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use plank_game::loot::random::RandomSequences;
 use plank_ports::{
     ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, MapsSave, Outbound,
     PlayerLoadRequest, PlayerLoadResult, SpawnGate, SpawnRequest, WorldStorage,
@@ -695,6 +696,10 @@ impl ServerState {
                     changes.context.features = features;
                 }
                 changes.context.hooks = hooks;
+                // `MinecraftServer.randomSequences`: seeded with the world seed, then handed
+                // from level to level (`BlockChanges::hand_over_shared`).
+                changes.context.loot_sequences =
+                    RandomSequences::from_saved(world_seed, info.random_sequences.as_ref());
                 changes.context.award = Box::new(awards.clone());
                 changes
             },
@@ -2292,6 +2297,13 @@ impl ServerState {
         // The root `stopwatches` saved data is global, like the scoreboard.
         let mut stopwatches = self.stopwatches.take_changes(monotonic_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
+        // The loot random sequences are global too, held by the level worked on.
+        let mut random_sequences = self
+            .block_changes
+            .context
+            .loot_sequences
+            .take_changes()
+            .map(Box::new);
         // Maps are their own saved-data files in one server-wide store, with the id counter.
         self.storage.save_maps(MapsSave {
             maps: self
@@ -2324,6 +2336,7 @@ impl ServerState {
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
                 save.stopwatches = stopwatches.take();
+                save.random_sequences = random_sequences.take();
                 save.command_storage.clone_from(&command_storage);
                 save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
                     &self.custom_bossbars,
