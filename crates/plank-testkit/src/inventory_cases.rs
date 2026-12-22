@@ -9,8 +9,9 @@
 //!   each player received after every step as `(label, value)` rows of a [`Report`].
 //! * [`events`] renders the packets a step produced as normalised lines: entity ids become
 //!   player names and `E1`, `E2`, ... per row; sound seeds, item velocities and motion are left
-//!   out, and so are the pitches the server draws at random ([`random_pitch`]) and players'
-//!   spawns; spawn rotations show as [`spawn_rotation`]; Paper's hash-ordered collections (attribute lists, the initial
+//!   out, and so are the pitches the server draws at random ([`random_pitch`]); spawns of
+//!   players and other entities alike show their rotation ([`spawn_rotation`]); Paper's
+//!   hash-ordered collections (attribute lists, the initial
 //!   `recipe_book_add`, consecutive unlock packets) are sorted; the chest lid `block_event`
 //!   Paper repeats every 5 ticks (spike S4) is shown only when it changes; `stateId`s and
 //!   stacks (decoded with `plank-items`, patch as a map) are compared exactly.
@@ -837,8 +838,7 @@ fn render(
             let add: AddEntity = body_of(packet)?;
             let kind = entry_name("minecraft:entity_type", add.entity_type.0);
             state.things.insert(add.entity_id.0, add.entity_type.0);
-            // A player's spawn is not shown; its synched data and removal are.
-            if !emit || kind == "minecraft:player" {
+            if !emit {
                 return Ok(None);
             }
             let mut line = format!(
@@ -1645,35 +1645,35 @@ mod tests {
     }
 
     #[test]
-    fn players_are_known_by_name_among_the_canonical_types() {
-        let add = |id: i32, name: &str| {
-            captured(
-                cb::ADD_ENTITY,
-                enc(&AddEntity {
-                    entity_id: VarInt(id),
-                    uuid: plank_types::offline_uuid("x"),
-                    entity_type: VarInt(type_id("minecraft:entity_type", name)),
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                    velocity: plank_protocol::types::LpVec3(plank_types::Vec3::ZERO),
-                    pitch: 0,
-                    yaw: 0,
-                    head_yaw: 0,
-                    data: VarInt(0),
-                }),
-            )
-        };
+    fn a_player_spawn_is_shown_with_its_name_position_and_rotation() {
+        let player = captured(
+            cb::ADD_ENTITY,
+            enc(&AddEntity {
+                entity_id: VarInt(7),
+                uuid: plank_types::offline_uuid("x"),
+                entity_type: VarInt(type_id("minecraft:entity_type", "minecraft:player")),
+                x: 1.5,
+                y: -60.0,
+                z: 0.5,
+                velocity: plank_protocol::types::LpVec3(plank_types::Vec3::ZERO),
+                pitch: 32,
+                yaw: 64,
+                head_yaw: 64,
+                data: VarInt(0),
+            }),
+        );
         let trace = JoinTrace {
-            packets: vec![
-                add(1, "minecraft:player"),
-                add(2, "minecraft:zombie_villager"),
-            ],
+            packets: vec![player],
             ..JoinTrace::default()
         };
-        let lines = events(&trace, 0, &BTreeMap::new(), Options::default());
+        let names = BTreeMap::from([(7, "Alpha".to_owned())]);
+        let lines = events(&trace, 0, &names, Options::default());
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].starts_with("add_entity E1 type "), "{lines:?}");
+        assert!(lines[0].starts_with("add_entity Alpha type "), "{lines:?}");
+        assert!(
+            lines[0].ends_with(" at (1.50, -60.00, 0.50) rot 90 45 head 90"),
+            "{lines:?}"
+        );
     }
 
     #[test]
