@@ -273,10 +273,8 @@ fn guardian_beam_winds_up_then_hits() {
     assert_eq!(mob(&mut h.world, h.id).mob.target, None);
     assert!(!h.run(|cx| goal.can_continue(cx)));
     h.run(|cx| goal.stop(cx));
-    assert_eq!(
-        synched(&mut h.world, h.id, "DATA_ID_ATTACK_TARGET"),
-        Some(DataValue::Int(0))
-    );
+    // No target is the default: the slot holds nothing.
+    assert_eq!(synched(&mut h.world, h.id, "DATA_ID_ATTACK_TARGET"), None);
     // Stopping triggers the stroll.
     assert!(
         guardian::data(&mob(&mut h.world, h.id).species)

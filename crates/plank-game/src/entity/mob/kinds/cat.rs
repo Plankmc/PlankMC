@@ -678,7 +678,9 @@ fn set_pose(cx: &mut MobCtx<'_>, pose: i32) {
     let Some(slot) = index(type_id, "DATA_POSE") else {
         return;
     };
-    cx.base_mut().data.set(slot, DataValue::Int(pose));
+    cx.base_mut()
+        .data
+        .set_typed(type_id, slot, DataValue::Int(pose));
 }
 
 /// `setSprinting(sprinting)`: bit 3 of the shared flags, the other bits kept.

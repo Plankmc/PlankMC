@@ -1567,7 +1567,9 @@ fn set_dancing(cx: &mut MobCtx<'_>, dancing: bool) {
         data.dancing = dancing;
     }
     if let Some(slot) = index(type_id, "DATA_IS_DANCING") {
-        cx.base_mut().data.set(slot, DataValue::Boolean(dancing));
+        cx.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(dancing));
     }
 }
 
