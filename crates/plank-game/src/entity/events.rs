@@ -180,6 +180,17 @@ pub enum EntityEvent {
         /// The motion added.
         motion: Vec3,
     },
+    /// A potent sulfur geyser under a player: the fall distance is clamped and, with
+    /// `launch`, the server-side motion rises while its vertical part is below
+    /// `max_motion_y`. No velocity packet: the client launches itself.
+    PlayerGeyser {
+        /// The player's entity id.
+        target: i32,
+        /// Whether the motion is pushed (not for a flying or riding player).
+        launch: bool,
+        /// The vertical motion from which the push stops.
+        max_motion_y: f64,
+    },
     /// Set a player on fire (`igniteForTicks` / `igniteForSeconds`).
     PlayerIgnite {
         /// The player's entity id.

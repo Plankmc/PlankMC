@@ -55,6 +55,7 @@ mod arrows;
 mod drops;
 mod explosion;
 mod falling;
+mod geyser;
 mod item;
 mod mob_view;
 mod orb;
@@ -1591,6 +1592,11 @@ impl ServerState {
                     self.push_player(target, motion);
                 }
                 EntityEvent::PlayerIgnite { target, ticks } => self.ignite_player(target, ticks),
+                EntityEvent::PlayerGeyser {
+                    target,
+                    launch,
+                    max_motion_y,
+                } => geyser::launch_player(self, target, launch, max_motion_y),
                 EntityEvent::PlayerDied {
                     target,
                     source,
@@ -2175,6 +2181,7 @@ impl ServerState {
             | EntityEvent::PlayerFall { .. }
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
+            | EntityEvent::PlayerGeyser { .. }
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::CommandBlock { .. }

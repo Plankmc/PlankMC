@@ -26,6 +26,7 @@ pub mod crossbow;
 pub mod death;
 pub mod despawn;
 pub mod drops;
+pub mod egg_config;
 pub mod equipment;
 pub mod equipment_shear;
 pub mod inventory;
@@ -45,6 +46,7 @@ pub mod spawn_data;
 pub mod species;
 pub mod state;
 pub mod steer;
+pub mod step_sounds;
 pub mod tame;
 #[cfg(test)]
 mod tests;

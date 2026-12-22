@@ -1397,6 +1397,7 @@ impl GamePlayers<'_> {
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::PlayerFall { .. }
+            | EntityEvent::PlayerGeyser { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
             | EntityEvent::StructureBlockTrigger { .. }
@@ -1434,6 +1435,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::SoundEntity { .. } => true,
         EntityEvent::AddTransientBlock { .. }
         | EntityEvent::Explode(_)
+        | EntityEvent::PlayerGeyser { .. }
         | EntityEvent::PlayerMove { .. }
         | EntityEvent::PlayerTeleportRelative { .. }
         | EntityEvent::ReleasePoi { .. }
