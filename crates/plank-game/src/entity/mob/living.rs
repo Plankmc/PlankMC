@@ -512,6 +512,12 @@ fn apply_event(
     hurt: bool,
     generic_hurt: Option<u32>,
 ) -> Option<EntityEvent> {
+    if let LivingEvent::EffectUpdated { effect, .. } | LivingEvent::EffectRemoved { effect } =
+        *event
+    {
+        let removed = matches!(event, LivingEvent::EffectRemoved { .. });
+        return rider_effect(world, id, effect, removed);
+    }
     let entity = world.context().entities.get_mut(id)?;
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return None;
@@ -601,6 +607,39 @@ fn apply_event(
         volume,
         pitch,
         except: None,
+    })
+}
+
+/// The effect packet the player passengers of the mob `id` get (the passengers that are
+/// not stored records), if it has any.
+fn rider_effect(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    effect: u32,
+    removed: bool,
+) -> Option<EntityEvent> {
+    let entities = &world.context_ref().entities;
+    let riders: Vec<i32> = entities
+        .get(id)?
+        .base
+        .passenger_ids
+        .iter()
+        .copied()
+        .filter(|rider| entities.get(*rider).is_none())
+        .collect();
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id)?.kind else {
+        return None;
+    };
+    // The snapshot is taken with or without riders, so later ones stay in step.
+    let change = if removed {
+        Err(effect)
+    } else {
+        Ok(mob.living.effects.take_wire(effect)?)
+    };
+    (!riders.is_empty()).then_some(EntityEvent::RiderEffect {
+        vehicle: id,
+        riders,
+        change,
     })
 }
 

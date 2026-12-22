@@ -1120,89 +1120,13 @@ impl ServerState {
         });
     }
 
-    /// Releases player riders whose vehicle left the level or ejected them
-    /// (`Entity.setRemoved` / `ejectPassengers` eject every passenger): the game
-    /// queues each ejected passenger at removal, and a player still linked to that
-    /// vehicle dismounts here, before the removal is tracked, through the ordinary
-    /// dismount (exit events, Paper's boarding reset, placement). Stored riders
-    /// were already dismounted by the game and never match. As a safety net, a
-    /// queued release whose dismount a hook cancelled is then force-released when
-    /// the vehicle no longer exists, so the stale link cannot block moves for
-    /// ever (an unload-kept link is never queued and stays untouched).
-    pub(in crate::game) fn release_rider_links(&mut self) {
-        use plank_game::entity::players::PlayerPort as _;
-
-        let releases = std::mem::take(&mut self.block_changes.context.pending_rider_releases);
-        if releases.is_empty() {
-            return;
-        }
-        let mut matched = false;
-        let mut gone: Vec<(i32, i32, Vec<i32>)> = Vec::new();
-        {
-            let (mut world, mut players) = self.entity_phase_parts();
-            for release in &releases {
-                if players.vehicle(release.rider) == Some(release.vehicle) {
-                    matched = true;
-                    plank_game::entity::mount::dismount_player(
-                        &mut world,
-                        &mut players,
-                        release.rider,
-                    );
-                    // Safety net: a cancelled eject leaves the link to a vehicle
-                    // that no longer exists; force-release it so it cannot block
-                    // moves for ever. (An unload-kept link is never queued, so it
-                    // is untouched.)
-                    if players.vehicle(release.rider) == Some(release.vehicle)
-                        && world.context_ref().entities.get(release.vehicle).is_none()
-                    {
-                        plank_game::entity::mount::force_dismount_player(
-                            &mut world,
-                            &mut players,
-                            release.rider,
-                        );
-                    }
-                    if world.context_ref().entities.get(release.vehicle).is_none() {
-                        gone.push((release.vehicle, release.rider, release.passengers.clone()));
-                    }
-                }
-            }
-        }
-        if matched {
-            self.refresh_store_records();
-        }
-        // `ServerPlayer.removeVehicle` sends the vehicle its final passenger
-        // list; the tracker cannot diff a vehicle that already left the store,
-        // so send it here: to the rider directly, and to the vehicle's viewers.
-        let mut notified: Vec<i32> = Vec::new();
-        for (vehicle, rider, snapshot) in gone {
-            let ejected: Vec<i32> = releases
-                .iter()
-                .filter(|release| release.vehicle == vehicle)
-                .map(|release| release.rider)
-                .collect();
-            let packet = plank_protocol::packets::play::SetPassengers {
-                vehicle: VarInt(vehicle),
-                passengers: snapshot
-                    .into_iter()
-                    .filter(|id| !ejected.contains(id))
-                    .map(VarInt)
-                    .collect(),
-            };
-            if let Some(player) = self
-                .players
-                .values_mut()
-                .find(|player| player.entity_id() == rider)
-            {
-                player.send(&packet);
-            }
-            if !notified.contains(&vehicle)
-                && let Some(bytes) = encode(&packet)
-            {
-                notified.push(vehicle);
-                self.tracking
-                    .send_to_entity_viewers(vehicle, &bytes, &mut self.players);
-            }
-        }
+    /// A player passenger whose vehicle left the level, ejected it or split dismounts
+    /// ([`plank_game::entity::mount::release_player`]): the packets of
+    /// `ServerPlayer.removeVehicle`, then the dismount's teleport.
+    fn release_rider(&mut self, release: &plank_game::entity::mount::RiderRelease) {
+        let (mut world, mut players) = self.entity_phase_parts();
+        plank_game::entity::mount::release_player(&mut world, &mut players, release);
+        self.refresh_store_records();
     }
 
     /// Applies the conversions' queued team moves to the board (`convertCommon`): the
@@ -1580,9 +1504,6 @@ impl ServerState {
         self.fill_last_hurt_by_player();
         // Conversions since the last drain move their team membership to the new UUIDs.
         self.drain_team_transfers();
-        // Riders ejected by removals since the last drain release before the removals
-        // themselves are tracked below.
-        self.release_rider_links();
         for event in self.block_changes.context.events.entities.take() {
             match event {
                 EntityEvent::PlayerHurt {
@@ -1606,6 +1527,7 @@ impl ServerState {
                     silent,
                 } => self.port_death(target, &source, silent),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
+                EntityEvent::RiderRelease(release) => self.release_rider(&release),
                 EntityEvent::CommandBlock { id, command } => {
                     self.run_command_block(id, &command);
                 }
@@ -1956,6 +1878,11 @@ impl ServerState {
                 self.push_chunk_levels();
                 self.pair_store_entity(*id);
             }
+            EntityEvent::RiderEffect {
+                vehicle,
+                riders,
+                change,
+            } => player_port::send_rider_effect(&mut self.players, *vehicle, riders, *change),
             EntityEvent::Removed { id, .. } => {
                 self.entities.store_tracked.swap_remove(id);
                 self.tracking.remove_entity(*id, &mut self.players);
@@ -2136,6 +2063,7 @@ impl ServerState {
             | EntityEvent::PlayerEffect { .. }
             // The drain refreshes the merchant's prices before this tracker pass.
             | EntityEvent::MerchantPrices { .. }
+            | EntityEvent::RiderRelease(_)
             | EntityEvent::Explode(_) => {}
         }
     }

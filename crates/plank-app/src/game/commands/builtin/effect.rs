@@ -720,7 +720,7 @@ impl ServerState {
     }
 }
 
-fn update_packet(entity_id: VarInt, wire: &EffectWire) -> UpdateMobEffect {
+pub(in crate::game) fn update_packet(entity_id: VarInt, wire: &EffectWire) -> UpdateMobEffect {
     UpdateMobEffect {
         entity_id,
         effect: VarInt(i32::try_from(wire.effect).unwrap_or(i32::MAX)),

@@ -42,6 +42,7 @@ use plank_game::entity::players::{
 };
 use plank_game::entity::store::Visibility;
 use plank_game::living::damage::{DamageSource, HurtOutcome};
+use plank_game::living::effects::EffectWire;
 use plank_game::living::{LivingCtx, LivingEvent, LivingState, tick};
 use plank_game::world::BlockWorld;
 use plank_game::world::events::SoundSource;
@@ -52,8 +53,8 @@ use plank_protocol::packets::play::command::EntityEvent as EntityEventPacket;
 use plank_protocol::packets::play::entity::SetEntityMotion;
 use plank_protocol::packets::play::{
     Cooldown, EntityDataItem, EntityDataValue, HurtAnimation, LevelEvent, PlayerCombatEnd,
-    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, Sound, SoundEventRef,
-    TakeItemEntity, UpdateMobEffect, relative,
+    PlayerCombatEnter, RemoveMobEffect, SetEntityLink, SetHealth, SetPassengers, Sound,
+    SoundEventRef, TakeItemEntity, UpdateMobEffect, relative,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_types::{GameMode, Identifier, Vec3};
@@ -61,6 +62,7 @@ use rustc_hash::FxHashMap;
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
+use super::super::commands::builtin::effect::update_packet;
 use super::super::player::Player;
 #[cfg(test)]
 use super::super::player::living::damage_sources;
@@ -274,6 +276,46 @@ impl PlayerPort for GamePlayers<'_> {
                 relative::Y_ROT | relative::X_ROT,
             );
         }
+    }
+
+    fn ride_effects(&mut self, player: i32, vehicle: i32, effects: &[EffectWire]) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            for wire in effects {
+                p.send(&update_packet(VarInt(vehicle), wire));
+            }
+        }
+    }
+
+    fn left_vehicle(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        vehicle: i32,
+        passengers: &[i32],
+        effects: &[u32],
+    ) {
+        self.drain(world);
+        let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return;
+        };
+        for &effect in effects {
+            p.send(&RemoveMobEffect {
+                entity_id: VarInt(vehicle),
+                effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
+            });
+        }
+        p.send(&SetPassengers {
+            vehicle: VarInt(vehicle),
+            passengers: passengers.iter().copied().map(VarInt).collect(),
+        });
     }
 
     fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
@@ -1081,6 +1123,11 @@ impl GamePlayers<'_> {
                     );
                 }
             }
+            EntityEvent::RiderEffect {
+                vehicle,
+                riders,
+                change,
+            } => send_rider_effect(self.players, vehicle, &riders, change),
             EntityEvent::Removed { id, .. } => {
                 self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, self.players);
@@ -1268,7 +1315,29 @@ impl GamePlayers<'_> {
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
             | EntityEvent::StructureBlockTrigger { .. }
-            | EntityEvent::MerchantPrices { .. } => {}
+            | EntityEvent::MerchantPrices { .. }
+            | EntityEvent::RiderRelease(_) => {}
+        }
+    }
+}
+
+/// A living vehicle's effect change to its player passengers.
+pub(super) fn send_rider_effect(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    vehicle: i32,
+    riders: &[i32],
+    change: Result<EffectWire, u32>,
+) {
+    for p in players
+        .values_mut()
+        .filter(|p| riders.contains(&p.entity_id()) && !p.is_disconnected())
+    {
+        match change {
+            Ok(wire) => p.send(&update_packet(VarInt(vehicle), &wire)),
+            Err(effect) => p.send(&RemoveMobEffect {
+                entity_id: VarInt(vehicle),
+                effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
+            }),
         }
     }
 }
@@ -1298,6 +1367,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerPush { .. }
         | EntityEvent::PlayerIgnite { .. }
         | EntityEvent::PlayerEffect { .. }
+        | EntityEvent::RiderEffect { .. }
         | EntityEvent::SoundEntity { .. } => true,
         EntityEvent::AddTransientBlock { .. }
         | EntityEvent::Explode(_)
@@ -1318,7 +1388,9 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::CommandBlock { .. }
         | EntityEvent::CommandBlockRun { .. }
                 | EntityEvent::StructureBlockTrigger { .. }
-        | EntityEvent::MerchantPrices { .. } => false,
+        | EntityEvent::MerchantPrices { .. }
+        // The main drain dismounts the rider (it needs the game state).
+        | EntityEvent::RiderRelease(_) => false,
     }
 }
 

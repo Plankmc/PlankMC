@@ -332,6 +332,19 @@ pub enum EntityEvent {
         /// The effect instance.
         effect: crate::living::effects::MobEffectInstance,
     },
+    /// A player passenger leaves its vehicle
+    /// ([`crate::entity::mount::release_player`]); queued ahead of a vehicle's
+    /// [`EntityEvent::Removed`], so the rider's packets come before the removal.
+    RiderRelease(Box<crate::entity::mount::RiderRelease>),
+    /// A living vehicle's effect changed (`sendEffectToPassengers`, `onEffectsRemoved`).
+    RiderEffect {
+        /// The vehicle.
+        vehicle: i32,
+        /// Its player passengers.
+        riders: Vec<i32>,
+        /// The effect added or updated, or the id of the one removed.
+        change: Result<crate::living::effects::EffectWire, u32>,
+    },
     /// A witnessed kill changed a trading witness's reputation (`onReputationEventFrom`'s
     /// tail in the death handling): the application recomputes the merchant's special
     /// prices, updates its sell item and resends the offers, here in the death's own tick

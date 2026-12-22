@@ -874,13 +874,14 @@ fn a_player_on_a_splitting_slime_is_dismounted_and_can_move() {
     assert!(children >= 2, "the slime split: {children} children left");
 }
 
-#[test]
+/// A powered activator rail three blocks east of the player, and a minecart one block
+/// above it with player 1 aboard. No tick ran since the mount: the first cart tick on
+/// the powered rail already ejects.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "fixture coordinates near spawn"
 )]
-fn a_player_in_a_minecart_on_a_powered_activator_rail_is_dismounted_and_can_move() {
-    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+fn rider_over_activator_rail(state: &mut ServerState) -> i32 {
     let at = state.players[&1].pos();
     let spot = Vec3::new(at.x + 3.0, at.y, at.z);
     let rail_pos = BlockPos::new(
@@ -925,19 +926,78 @@ fn a_player_in_a_minecart_on_a_powered_activator_rail_is_dismounted_and_can_move
     let cart = state
         .summon_entity("minecraft:minecart", cart_at, None)
         .unwrap();
-    // No settle tick: the first cart tick on the powered rail already ejects.
-    let player_id = state.players[&1].entity_id();
-    {
-        let (mut world, mut players) = state.entity_phase_parts();
-        assert!(mount::mount_player(
-            &mut world,
-            &mut players,
-            player_id,
-            cart
-        ));
-    }
-    assert_eq!(state.players[&1].vehicle(), Some(cart), "the player rides");
+    board(state, cart);
+    cart
+}
+
+#[test]
+fn a_player_in_a_minecart_on_a_powered_activator_rail_is_dismounted_and_can_move() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    rider_over_activator_rail(&mut state);
     assert_released_and_moves_down(&mut state, &recorder);
+}
+
+/// The eject of a live cart reaches its rider as the source sends it:
+/// `ServerPlayer.removeVehicle`'s list, then the dismount's position, then the
+/// tracker's own list on its next pass. The first list here is the tracker's for the
+/// mount, which no tick had run for yet.
+#[test]
+fn an_activator_eject_sends_the_list_then_the_position() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let cart = rider_over_activator_rail(&mut state);
+    clear(&recorder);
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    assert_eq!(
+        dismount_packets(&recorder, cart),
+        [
+            Sent::Passengers(vec![state.players[&1].entity_id()]),
+            Sent::Passengers(vec![]),
+            Sent::Position,
+            Sent::Passengers(vec![])
+        ]
+    );
+}
+
+/// Paper: a cancelled ejection keeps the passenger in the cart's list; the rail asks
+/// again on the next powered tick.
+#[test]
+fn a_cancelled_activator_eject_keeps_the_rider_and_asks_again() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    crate::game::tests::install_hooks(&mut state, std::sync::Arc::new(CancelDismounts));
+    let cart = rider_over_activator_rail(&mut state);
+    let player_id = state.players[&1].entity_id();
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.players[&1].vehicle(), Some(cart), "rides on");
+    let listed = state.block_changes.context.entities.get(cart).unwrap();
+    assert_eq!(listed.base.passenger_ids, [player_id], "stays listed");
+    crate::game::tests::install_hooks(&mut state, std::sync::Arc::new(plank_game::hooks::NoHooks));
+    clear(&recorder);
+    state.tick(Instant::now());
+    assert_eq!(state.players[&1].vehicle(), None, "asked again and ejected");
+}
+
+/// Mounts player 1 on `vehicle` through the port, without a tick.
+fn board(state: &mut ServerState, vehicle: i32) {
+    let player_id = state.players[&1].entity_id();
+    mount_as(state, player_id, vehicle);
+    assert_eq!(
+        state.players[&1].vehicle(),
+        Some(vehicle),
+        "the player rides"
+    );
+}
+
+fn mount_as(state: &mut ServerState, player_id: i32, vehicle: i32) {
+    let (mut world, mut players) = state.entity_phase_parts();
+    assert!(mount::mount_player(
+        &mut world,
+        &mut players,
+        player_id,
+        vehicle
+    ));
 }
 
 /// Hooks that cancel every dismount (Paper's cancellable exit events).
@@ -1007,4 +1067,309 @@ fn a_player_whose_mount_peaceful_removes_is_dismounted_and_can_move() {
     rider_on(&mut state, zombie);
     assert!(state.set_difficulty(plank_types::Difficulty::Peaceful, true));
     assert_released_and_moves(&mut state, &recorder);
+}
+
+// =============================================================================================
+// What the rider and a viewer are sent, and where the rider is put.
+// =============================================================================================
+
+/// The packets of a dismount that name `vehicle` (or move the receiver), in sending order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sent {
+    Passengers(Vec<i32>),
+    Position,
+    Removed,
+    Effect(i32),
+    EffectRemoved(i32),
+}
+
+fn dismount_packets(recorder: &Recorder, vehicle: i32) -> Vec<Sent> {
+    use plank_protocol::packets::play::{RemoveEntities, RemoveMobEffect, UpdateMobEffect};
+
+    packets(recorder)
+        .iter()
+        .filter_map(|(kind, body)| match *kind {
+            cb::SET_PASSENGERS => {
+                let p: SetPassengers = decode(body);
+                (p.vehicle.0 == vehicle)
+                    .then(|| Sent::Passengers(p.passengers.iter().map(|v| v.0).collect()))
+            }
+            cb::PLAYER_POSITION => Some(Sent::Position),
+            cb::REMOVE_ENTITIES => {
+                let p: RemoveEntities = decode(body);
+                p.entity_ids
+                    .iter()
+                    .any(|id| id.0 == vehicle)
+                    .then_some(Sent::Removed)
+            }
+            cb::UPDATE_MOB_EFFECT => {
+                let p: UpdateMobEffect = decode(body);
+                (p.entity_id.0 == vehicle).then_some(Sent::Effect(p.effect.0))
+            }
+            cb::REMOVE_MOB_EFFECT => {
+                let p: RemoveMobEffect = decode(body);
+                (p.entity_id.0 == vehicle).then_some(Sent::EffectRemoved(p.effect.0))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn destroy_vehicle(state: &mut ServerState, vehicle: i32, attacker: i32) {
+    let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(plank_game::entity::EntityRef::Player(attacker));
+    source.direct = Some(plank_game::entity::EntityRef::Player(attacker));
+    assert!(plank_game::entity::vehicle::tick::hurt(
+        &mut state.level_blocks(),
+        vehicle,
+        &source,
+        100.0,
+        false,
+    ));
+}
+
+/// Alex (the rider) and Bravo, a viewer beside him.
+fn two_players() -> (ServerState, Recorder, Recorder, i32, i32) {
+    let (mut state, storage, channel, alex) = ready(|_| {});
+    let bravo = super::projectile_view::tests::second_player(&mut state, &storage, &channel);
+    let alex_id = state.players[&1].entity_id();
+    let bravo_id = state.players[&2].entity_id();
+    (state, alex, bravo, alex_id, bravo_id)
+}
+
+#[test]
+fn a_destroyed_cart_sends_its_rider_the_list_the_position_then_the_removal() {
+    let (mut state, alex, bravo, _alex_id, bravo_id) = two_players();
+    let at = state.players[&1].pos();
+    let cart = state.summon_entity("minecraft:minecart", at, None).unwrap();
+    board(&mut state, cart);
+    state.tick(Instant::now());
+    clear(&alex);
+    clear(&bravo);
+    destroy_vehicle(&mut state, cart, bravo_id);
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    assert_eq!(
+        dismount_packets(&alex, cart),
+        [Sent::Passengers(vec![]), Sent::Position, Sent::Removed]
+    );
+    // The source's tracker never runs for a removed vehicle: the viewer gets the
+    // removal only.
+    let viewer: Vec<Sent> = dismount_packets(&bravo, cart)
+        .into_iter()
+        .filter(|sent| *sent != Sent::Position)
+        .collect();
+    assert_eq!(viewer, [Sent::Removed]);
+}
+
+#[test]
+fn two_riders_of_a_destroyed_boat_each_get_the_list_after_their_own_removal() {
+    let (mut state, alex, bravo, alex_id, bravo_id) = two_players();
+    let at = state.players[&1].pos();
+    let boat = state.summon_entity("minecraft:oak_boat", at, None).unwrap();
+    board(&mut state, boat);
+    mount_as(&mut state, bravo_id, boat);
+    state.tick(Instant::now());
+    let listed = state.block_changes.context.entities.get(boat).unwrap();
+    assert_eq!(listed.base.passenger_ids, [alex_id, bravo_id]);
+    clear(&alex);
+    clear(&bravo);
+    destroy_vehicle(&mut state, boat, bravo_id);
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    assert_eq!(
+        dismount_packets(&alex, boat),
+        [
+            Sent::Passengers(vec![bravo_id]),
+            Sent::Position,
+            Sent::Removed
+        ]
+    );
+    assert_eq!(
+        dismount_packets(&bravo, boat),
+        [Sent::Passengers(vec![]), Sent::Position, Sent::Removed]
+    );
+}
+
+#[test]
+fn a_player_with_a_mob_in_a_destroyed_boat_gets_the_mob_in_the_list() {
+    let (mut state, alex, _bravo, _alex_id, bravo_id) = two_players();
+    let at = state.players[&1].pos();
+    let boat = state.summon_entity("minecraft:oak_boat", at, None).unwrap();
+    let cow = state.summon_entity("minecraft:cow", at, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), cow, boat));
+    board(&mut state, boat);
+    state.tick(Instant::now());
+    clear(&alex);
+    destroy_vehicle(&mut state, boat, bravo_id);
+    state.tick(Instant::now());
+    assert_eq!(
+        dismount_packets(&alex, boat),
+        [Sent::Passengers(vec![cow]), Sent::Position, Sent::Removed]
+    );
+}
+
+/// `LivingEntity.dismountVehicle` of a removed vehicle: the rider's x and z at the higher
+/// y, then the nearest free position within half the rider's box. A stone over the
+/// western part of the seat pushes the rider east, clear of it.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "fixture coordinates near spawn"
+)]
+fn assert_placed_clear_of_a_low_ceiling(kind: &str) {
+    let (mut state, _alex, _bravo, _alex_id, bravo_id) = two_players();
+    let at = state.players[&1].pos();
+    let floor = at.y.floor() as i32;
+    let (bx, bz) = (at.x.floor() as i32 + 3, at.z.floor() as i32);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in bx - 1..=bx + 3 {
+        assert!(state.level_blocks().set_block_default(
+            BlockPos::new(x, floor - 1, bz),
+            stone,
+            UpdateFlags::CLIENTS
+        ));
+    }
+    let spot = Vec3::new(f64::from(bx) + 1.1, f64::from(floor), f64::from(bz) + 0.5);
+    let vehicle = state.summon_entity(kind, spot, None).unwrap();
+    board(&mut state, vehicle);
+    state.tick(Instant::now());
+    assert!(state.level_blocks().set_block_default(
+        BlockPos::new(bx, floor + 1, bz),
+        stone,
+        UpdateFlags::CLIENTS
+    ));
+    let seat = state.players[&1].pos();
+    let vehicle_y = state
+        .block_changes
+        .context
+        .entities
+        .get(vehicle)
+        .unwrap()
+        .base
+        .pos
+        .y;
+    destroy_vehicle(&mut state, vehicle, bravo_id);
+    state.tick(Instant::now());
+    let placed = state.players[&1].pos();
+    assert!(
+        (placed.x - (f64::from(bx) + 1.3)).abs() < 1e-5,
+        "pushed out of the stone: {seat:?} -> {placed:?}"
+    );
+    assert!(
+        (placed.y - seat.y.max(vehicle_y)).abs() < 1e-5,
+        "{placed:?}"
+    );
+    assert!((placed.z - seat.z).abs() < 1e-5, "{placed:?}");
+}
+
+#[test]
+fn a_destroyed_cart_under_a_low_ceiling_puts_its_rider_in_free_space() {
+    assert_placed_clear_of_a_low_ceiling("minecraft:minecart");
+}
+
+#[test]
+fn a_destroyed_boat_under_a_low_ceiling_puts_its_rider_in_free_space() {
+    assert_placed_clear_of_a_low_ceiling("minecraft:oak_boat");
+}
+
+/// `SPLIT_ON_DEATH.convert` detaches the first rider while the slime is still in the
+/// level: the rider lands on top of the slime, at the slime's x and z.
+#[test]
+fn a_splitting_slime_puts_its_rider_on_top_of_it() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let big = plank_nbt::Compound::new().with("Size", 3);
+    let slime = state
+        .summon_entity("minecraft:slime", at, Some(&big))
+        .unwrap();
+    let player_id = rider_on(&mut state, slime);
+    lethal_hit(&mut state, slime, player_id);
+    let mut top = None;
+    for _ in 0..40 {
+        if let Some(entity) = state.block_changes.context.entities.get(slime) {
+            let pos = entity.base.pos;
+            top = Some(Vec3::new(pos.x, entity.base.bounding_box()[4], pos.z));
+        }
+        if state.players[&1].vehicle().is_none() {
+            break;
+        }
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.players[&1].vehicle(), None);
+    assert_eq!(Some(state.players[&1].pos()), top);
+}
+
+/// `ServerPlayer.startRiding` / `removeVehicle` and `LivingEntity.sendEffectToPassengers`:
+/// a living mount's effects go to its player rider, on the way on, while ridden and on the
+/// way off (before the passengers list and the dismount's position).
+#[test]
+fn a_living_mounts_effects_reach_its_rider_and_leave_with_it() {
+    use plank_game::entity::mob::living;
+    use plank_game::living::effects::MobEffectInstance;
+
+    let effect = |name: &str| {
+        plank_data::registry::static_registry("minecraft:mob_effect")
+            .and_then(|registry| registry.id_of(name))
+            .unwrap()
+    };
+    let (speed, strength) = (effect("minecraft:speed"), effect("minecraft:strength"));
+    let wire = |id: u32| i32::try_from(id).unwrap();
+    let (mut state, alex, bravo, alex_id, _bravo_id) = two_players();
+    let at = state.players[&1].pos();
+    let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+    assert!(living::give_effect(
+        &mut state.level_blocks(),
+        horse,
+        MobEffectInstance::new(speed, 2000, 0)
+    ));
+    state.tick(Instant::now());
+    clear(&alex);
+    clear(&bravo);
+    board(&mut state, horse);
+    assert_eq!(
+        dismount_packets(&alex, horse),
+        [Sent::Position, Sent::Effect(wire(speed))]
+    );
+    state.tick(Instant::now());
+    clear(&alex);
+    assert!(living::give_effect(
+        &mut state.level_blocks(),
+        horse,
+        MobEffectInstance::new(strength, 2000, 0)
+    ));
+    state.tick(Instant::now());
+    assert_eq!(
+        dismount_packets(&alex, horse),
+        [Sent::Effect(wire(strength))]
+    );
+    clear(&alex);
+    assert!(living::clear_effect(
+        &mut state.level_blocks(),
+        horse,
+        strength
+    ));
+    state.tick(Instant::now());
+    assert_eq!(
+        dismount_packets(&alex, horse),
+        [Sent::EffectRemoved(wire(strength))]
+    );
+    clear(&alex);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::dismount_player(&mut world, &mut players, alex_id));
+    }
+    assert_eq!(
+        dismount_packets(&alex, horse),
+        [
+            Sent::EffectRemoved(wire(speed)),
+            Sent::Passengers(vec![]),
+            Sent::Position
+        ]
+    );
+    assert!(
+        !dismount_packets(&bravo, horse)
+            .iter()
+            .any(|sent| matches!(sent, Sent::Effect(_) | Sent::EffectRemoved(_))),
+        "a viewer gets no effect packet"
+    );
 }
