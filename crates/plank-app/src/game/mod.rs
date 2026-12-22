@@ -279,6 +279,7 @@ impl GameLoop {
         let mut last_warning = Instant::now();
         let mut sprint_work = false;
         let mut last_start: Option<Instant> = None;
+        let _unwind = FailOnUnwind::of(&self.state);
         // The watchdog (vanilla's `ServerWatchdog`): it watches the next scheduled tick
         // published below and halts the process when a tick hangs past `max-tick-time`.
         let watchdog = watchdog::Watchdog::new(origin);
@@ -384,6 +385,31 @@ impl GameLoop {
             self.state
                 .tick_samples
                 .record(self.state.tick_count, elapsed);
+        }
+    }
+}
+
+/// Ends the process when a panic outside the guarded paths unwinds the game thread: what was
+/// queued is written first, then the stop is asked for with a failure.
+struct FailOnUnwind {
+    shared: Arc<SharedState>,
+    storage: Arc<dyn WorldStorage>,
+}
+
+impl FailOnUnwind {
+    fn of(state: &ServerState) -> Self {
+        Self {
+            shared: Arc::clone(&state.shared),
+            storage: Arc::clone(&state.storage),
+        }
+    }
+}
+
+impl Drop for FailOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.storage.shutdown();
+            self.shared.fail();
         }
     }
 }
@@ -2560,7 +2586,11 @@ impl ServerState {
         }));
         if stopped.is_err() {
             error!("The shutdown after the panic failed as well; storage reports what was lost");
+            // What was queued before that reaches the disk before the process ends.
+            let _ = self.storage.shutdown();
         }
+        // Nothing ticks any more: the process ends, so a supervisor can restart it.
+        self.shared.fail();
     }
 }
 
