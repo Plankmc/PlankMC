@@ -97,12 +97,15 @@ async fn scenes(lab: &mut Lab<'_>) -> Result<()> {
 /// Writes the answer of `command` as the row `name`.
 fn row(lab: &mut Lab<'_>, name: &str, command: &str) -> Result<()> {
     let answer = lab.s.query(command)?;
-    lab.out.push(format!("{name}: {}", answer.trim()));
+    let line = format!("{name}: {}", answer.trim());
+    println!("{:?} {:?} row {line}", lab.s.version(), lab.s.kind());
+    lab.out.push(line);
     Ok(())
 }
 
 /// A healed survival player with nothing on, standing at the origin, and no other entity.
 async fn fresh(lab: &mut Lab<'_>, scene: &str) -> Result<()> {
+    println!("{:?} {:?} scene {scene}", lab.s.version(), lab.s.kind());
     lab.out.push(format!("## {scene}"));
     lab.cmds(&[
         "difficulty normal",
@@ -135,7 +138,9 @@ fn received(lab: &mut Lab<'_>, name: &str, from: usize) {
         .map(|line| line.split(" at (").next().unwrap_or_default().to_owned())
         .collect();
     // Entity labels of the sources are spawn order, the same on both servers.
-    lab.out.push(format!("{name}: {}", lines.join(" | ")));
+    let line = format!("{name}: {}", lines.join(" | "));
+    println!("{:?} {:?} row {line}", lab.s.version(), lab.s.kind());
+    lab.out.push(line);
 }
 
 /// A mob with knockback resistance 1 and a motion of its own takes a positioned hit: the motion
@@ -406,16 +411,17 @@ async fn shear_trader_equipment(lab: &mut Lab<'_>) -> Result<()> {
         fresh(lab, &format!("shearing a {kind}'s equipment")).await?;
         lab.cmds(&["item replace entity Alpha weapon.mainhand with minecraft:shears"])
             .await?;
-        lab.summon(
-            "t",
-            kind,
-            [0.5, -60.0, 2.5],
-            "{Tags:[\"t\"],NoAI:1b,Silent:1b,equipment:{head:{id:\"minecraft:stick\",count:1,\
+        let t = lab
+            .summon(
+                "t",
+                kind,
+                [0.5, -60.0, 2.5],
+                "{Tags:[\"t\"],NoAI:1b,Silent:1b,equipment:{head:{id:\"minecraft:stick\",count:1,\
              components:{\"minecraft:equippable\":{slot:\"head\",can_be_sheared:1b}}}}}",
-        )
-        .await?;
+            )
+            .await?;
         lab.steps("settle", 2).await?;
-        lab.interact("shear", "t").await?;
+        lab.interact("shear", &t).await?;
         lab.steps("after", 3).await?;
         row(
             lab,
