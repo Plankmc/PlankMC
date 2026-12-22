@@ -24,7 +24,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use sha1::{Digest, Sha1};
@@ -108,16 +108,18 @@ impl Assets {
             outer: cache_dir.join(format!("mojang_{}.jar", version.id)),
             inner: cache_dir.join(format!("mojang_{}.server.jar", version.id)),
         };
-        let found = sha1_file(&assets.inner);
-        if found.as_ref().is_ok_and(|sha1| sha1 == version.inner_sha1) {
-            return Ok(assets);
-        }
-        let present = assets.inner.exists();
-        let found = match found {
-            Ok(sha1) => format!("has SHA-1 {sha1}"),
-            Err(_) if present => "cannot be read".to_owned(),
-            Err(_) => "is missing".to_owned(),
+        // Only a regular file is opened: reading a pipe or a device might never end.
+        let found = match fs::metadata(&assets.inner) {
+            Ok(metadata) if !metadata.is_file() => "is not a regular file".to_owned(),
+            Ok(_) => match sha1_file(&assets.inner) {
+                Ok(sha1) if sha1 == version.inner_sha1 => return Ok(assets),
+                Ok(sha1) => format!("has SHA-1 {sha1}"),
+                Err(error) => format!("cannot be read ({error:#})"),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
+            Err(error) => format!("cannot be read ({error})"),
         };
+        let present = fs::symlink_metadata(&assets.inner).is_ok();
         verify_outer(&assets.outer)
             .and_then(|()| assets.extract_inner())
             .with_context(|| {
@@ -152,10 +154,26 @@ impl Assets {
         &self.inner
     }
 
-    /// Extracts the nested server jar from the verified outer jar over the cached one. The
-    /// entry is hashed while it is written to the temporary file, and only a file with the
-    /// pinned SHA-1 is renamed into place.
+    /// Extracts the nested server jar from the verified outer jar over the cached one, and
+    /// accepts what is then in its place only by its own hash: another process may have
+    /// replaced it first, or have disturbed this one's write.
     fn extract_inner(&self) -> Result<()> {
+        let written = self.write_inner();
+        if file_has_sha1(&self.inner, self.version.inner_sha1) {
+            return Ok(());
+        }
+        written?;
+        bail!(
+            "{} does not have SHA-1 {} after it was written",
+            self.inner.display(),
+            self.version.inner_sha1
+        )
+    }
+
+    /// Writes the nested server jar over the cached one. The entry is hashed while it is
+    /// written to the temporary file, and only bytes with the pinned SHA-1 are renamed into
+    /// place.
+    fn write_inner(&self) -> Result<()> {
         let file = fs::File::open(&self.outer)
             .with_context(|| format!("opening {}", self.outer.display()))?;
         let mut archive = zip::ZipArchive::new(file)
@@ -178,14 +196,6 @@ impl Assets {
                 self.version.inner_sha1
             );
             Ok(())
-        })
-        .or_else(|error| {
-            // Another process may have replaced it first; only the right bytes count.
-            if file_has_sha1(&self.inner, self.version.inner_sha1) {
-                Ok(())
-            } else {
-                Err(error)
-            }
         })
     }
 
@@ -357,19 +367,46 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>> {
 }
 
 /// Lowercase hex SHA-1 of `bytes`.
-fn sha1_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha1_hex(bytes: &[u8]) -> String {
     hex_of(&Sha1::digest(bytes))
 }
 
 /// Distinguishes the temporary files of concurrent [`write_atomic`] calls in one process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// The temporary file one [`write_atomic`] call writes before renaming it into place: the
-/// process id keeps processes apart, the counter the calls of one process. It keeps the
-/// `.tmp` ending, so a leftover temporary is still recognisable as one.
+/// A new name for the temporary file of one write: the process id and the time keep
+/// processes apart (two containers sharing the folder may have the same id), the counter the
+/// calls of one process. It keeps the `.tmp` ending, so a leftover temporary is still
+/// recognisable as one.
 fn temporary_path(path: &Path) -> PathBuf {
     let call = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_extension(format!("{}.{call}.tmp", std::process::id()))
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    path.with_extension(format!("{}.{nanos:x}.{call}.tmp", std::process::id()))
+}
+
+/// How many names [`create_temporary`] tries before it gives up.
+const TEMP_ATTEMPTS: usize = 16;
+
+/// Creates a file that did not exist yet, asking `name` for another path while the one it
+/// gave is taken. A file another writer holds is never opened.
+fn create_temporary(mut name: impl FnMut() -> PathBuf) -> Result<(PathBuf, fs::File)> {
+    let mut attempt = 1;
+    loop {
+        let temp = name();
+        match fs::File::options().write(true).create_new(true).open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < TEMP_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("creating {}", temp.display()));
+            }
+        }
+    }
 }
 
 /// Writes `bytes` to `path` with [`write_atomic_with`].
@@ -379,24 +416,25 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Writes what `fill` produces to `path` through a temporary file in the same folder, so a
 /// partial file never takes its place; when `fill` fails nothing is replaced. Concurrent
-/// writers each use their own temporary file; the last rename wins and all of them leave
-/// complete content.
-fn write_atomic_with(path: &Path, fill: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
-    let temp = temporary_path(path);
-    let written = fs::File::create(&temp)
-        .with_context(|| format!("creating {}", temp.display()))
-        .and_then(|mut file| {
-            fill(&mut file)?;
-            file.sync_all()?;
-            Ok(())
-        });
+/// writers each create their own temporary file and the last rename wins. A caller that
+/// must know what is in place afterwards checks the file itself.
+pub(crate) fn write_atomic_with(
+    path: &Path,
+    fill: impl FnOnce(&mut fs::File) -> Result<()>,
+) -> Result<()> {
+    let (temp, mut file) = create_temporary(|| temporary_path(path))?;
+    let written = fill(&mut file).and_then(|()| Ok(file.sync_all()?));
+    drop(file);
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
     if fs::rename(&temp, path).is_err() {
         // Windows cannot rename over an existing file; another process may have written it.
-        let _ = fs::remove_file(path);
+        // The target only goes when there is still something to put in its place.
+        if temp.exists() {
+            let _ = fs::remove_file(path);
+        }
         if let Err(error) = fs::rename(&temp, path) {
             let _ = fs::remove_file(&temp);
             return Err(error)
@@ -719,6 +757,88 @@ mod tests {
             }
         }
         assert!(differences.is_empty(), "{differences:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_endless_device_at_the_inner_path_is_replaced_not_read() {
+        let fixture = Fixture::new();
+        fs::write(fixture.outer_path(), &fixture.outer).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", fixture.inner_path()).unwrap();
+        let (version, dir) = (fixture.version, fixture.dir.path().to_path_buf());
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(Assets::cached(version, &dir).map(|_| ())));
+        finished
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the check ends")
+            .unwrap();
+        assert!(
+            fs::symlink_metadata(fixture.inner_path())
+                .unwrap()
+                .is_file()
+        );
+        assert!(fs::read(fixture.inner_path()).unwrap() == fixture.inner);
+    }
+
+    /// The process memory is a regular file whose first byte cannot be read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_error_keeps_why_the_inner_jar_cannot_be_read() {
+        let fixture = Fixture::new();
+        std::os::unix::fs::symlink("/proc/self/mem", fixture.inner_path()).unwrap();
+        let message = format!("{:#}", fixture.ensure_offline().unwrap_err());
+        assert!(message.contains("cannot be read"), "{message}");
+        assert!(message.contains("os error"), "{message}");
+    }
+
+    /// Another server places the jar between this one's check and its extraction, which
+    /// then fails: what is on disk counts, so only the right bytes are accepted.
+    #[test]
+    fn the_loser_of_a_race_accepts_only_the_right_file_of_the_winner() {
+        for right in [true, false] {
+            let fixture = Fixture::new();
+            fs::write(fixture.inner_path(), b"old").unwrap();
+            let opened = Assets::open(fixture.version, fixture.dir.path(), |outer| {
+                let placed: &[u8] = if right { &fixture.inner } else { b"other" };
+                fs::write(fixture.inner_path(), placed)?;
+                fs::write(outer, b"half a jar")?;
+                Ok(())
+            });
+            assert_eq!(opened.is_ok(), right, "{opened:?}");
+        }
+    }
+
+    #[test]
+    fn a_write_whose_temporary_is_gone_leaves_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        fs::write(&path, b"good").unwrap();
+        let written = write_atomic_with(&path, |_| {
+            for entry in fs::read_dir(dir.path())? {
+                let found = entry?.path();
+                if found != path {
+                    fs::remove_file(found)?;
+                }
+            }
+            Ok(())
+        });
+        assert!(written.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"good");
+    }
+
+    /// A name another writer already holds is passed over, its file untouched.
+    #[test]
+    fn a_taken_temporary_name_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir.path().join("taken.tmp");
+        let free = dir.path().join("free.tmp");
+        fs::write(&taken, b"another writer's").unwrap();
+        let mut names = [taken.clone(), free.clone()].into_iter();
+        let (temp, _file) = create_temporary(|| names.next().unwrap()).unwrap();
+        assert_eq!(temp, free);
+        assert_eq!(fs::read(&taken).unwrap(), b"another writer's");
+        let error = create_temporary(|| taken.clone()).unwrap_err();
+        assert!(format!("{error:#}").contains("taken.tmp"), "{error:#}");
     }
 
     #[test]
