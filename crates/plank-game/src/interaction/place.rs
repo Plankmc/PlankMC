@@ -174,6 +174,10 @@ pub fn block_of_item(stack: &ItemStack) -> Option<u16> {
 /// `level.isUnobstructed(state, pos)`: the state's collision shape at `pos` hits no entity
 /// that blocks building.
 pub fn unobstructed(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    // The shape is taken with a placement context, in which scaffolding has none.
+    if family(state) == Family::Scaffolding {
+        return true;
+    }
     let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
     blocks::support::collision_shape(state)
         .iter()
