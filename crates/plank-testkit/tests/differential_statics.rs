@@ -225,7 +225,7 @@ fn painting_variant() {
 }
 
 /// A painting with its variant fixed by the item's component (kebab on a 1x1 space,
-/// aztec on a 3x3 wall): the entity_data line carries the variant id, compared
+/// aztec on a 3x3 wall): the `entity_data` line carries the variant id, compared
 /// unmasked — a holder raised twice on either side shows a different id here.
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]

@@ -162,35 +162,57 @@ fn painting_pairs_with_variant_holder() {
     assert_eq!(sync_pos(&sent[0].1), Vec3::new(0.0, -59.0, 7.0));
 }
 
-/// The first and last painting variants of the registry, from the static view through
-/// the real packet encoding: the wire value is the plain registry id plus one (the
-/// holder offset lives only in the codec), in the current version's registry order.
+/// The first and last painting variants of the registry: the static view carries the
+/// plain registry id, and the packet encoding writes it plus one (the holder offset
+/// lives only in the codec). The first variant is the default, so the tracker omits
+/// it from the synched values; the last is summoned end to end for its wire byte.
 #[test]
 fn painting_variant_first_and_last_encode_as_registry_id_plus_one() {
+    use plank_protocol::Encode;
+
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
-    let registry = plank_data::registry::static_registry_for(
+    let registry = plank_data::registry::synced_registry_for(
         plank_data::game_data::current(),
         "minecraft:painting_variant",
     )
     .expect("painting variant registry");
-    let first = registry.entries[0];
-    let last = registry.entries[registry.len() - 1];
-    for (name, plain) in [(first, 1_u8), (last, u8::try_from(registry.len()).unwrap())] {
-        let nbt = Compound::new().with("facing", 2_i8).with("variant", name);
-        let id = summon(
-            &mut state,
-            "minecraft:painting",
-            Vec3::new(0.5, -58.5, 7.5),
-            &nbt,
+    let last_id = i32::try_from(registry.len() - 1).unwrap();
+    for plain in [0, last_id] {
+        let value = super::wire_value(
+            plank_game::entity::static_entity::StaticValue::PaintingVariant(plain),
+        )
+        .expect("a painting variant converts");
+        assert_eq!(
+            value,
+            EntityDataValue::Variant {
+                serializer: entity_data_serializer::PAINTING_VARIANT,
+                id: plain,
+            },
+            "plain id {plain} stays plain in the static view"
         );
-        let sent = about(&recorder, id);
-        let body = &sent[2].1;
-        assert!(
-            body.windows(3).any(|w| w == [9, 34, plain]),
-            "{name}: expected index 9, serializer 34, wire {plain} in {body:?}"
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        assert_eq!(
+            out,
+            [34, u8::try_from(plain + 1).unwrap()],
+            "plain id {plain} on the wire"
         );
-        clear(&recorder);
     }
+    let last = registry.entries[registry.len() - 1];
+    let nbt = Compound::new().with("facing", 2_i8).with("variant", last);
+    let id = summon(
+        &mut state,
+        "minecraft:painting",
+        Vec3::new(0.5, -58.5, 7.5),
+        &nbt,
+    );
+    let sent = about(&recorder, id);
+    let body = &sent[2].1;
+    let wire = u8::try_from(registry.len()).unwrap();
+    assert!(
+        body.windows(3).any(|w| w == [9, 34, wire]),
+        "{last}: expected index 9, serializer 34, wire {wire} in {body:?}"
+    );
 }
 
 /// D41 (M10 W4 capture): an armor stand pairs as `add_entity`, its values (glowing, name,
