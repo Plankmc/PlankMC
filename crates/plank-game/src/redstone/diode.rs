@@ -160,28 +160,28 @@ pub fn neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if !same_block(world.state(pos), state) {
         return;
     }
-    if can_survive(world.as_dyn(), state, pos) {
-        match reactor(state) {
-            Reactor::Comparator => comparator::check_tick_on_neighbor(world, state, pos),
-            _ => repeater::check_tick_on_neighbor(world, state, pos),
+    if !can_survive(world.as_dyn(), state, pos) {
+        // The drop is recorded while the block and its block entity are still there.
+        let block_entity = if blocks::has_block_entity(state) {
+            world.block_entity(pos).cloned()
+        } else {
+            None
+        };
+        world.context().events.push(WorldEvent::DropResources {
+            pos,
+            state,
+            block_entity,
+            breaker: None,
+        });
+        remove_block(world, pos, false);
+        for side in Direction::ALL {
+            updater::update_neighbors_at(world, relative(pos, side), block_id(state), None);
         }
         return;
     }
-    let block_entity = if blocks::has_block_entity(state) {
-        world.block_entity(pos).cloned()
-    } else {
-        None
-    };
-    world.context().events.push(WorldEvent::DropResources {
-        pos,
-        state,
-        block_entity,
-        breaker: None,
-    });
-    remove_block(world, pos, false);
-    let block = block_id(state);
-    for direction in Direction::ALL {
-        updater::update_neighbors_at(world, relative(pos, direction), block, None);
+    match reactor(state) {
+        Reactor::Comparator => comparator::check_tick_on_neighbor(world, state, pos),
+        _ => repeater::check_tick_on_neighbor(world, state, pos),
     }
 }
 
@@ -642,5 +642,21 @@ mod tests {
         // Head to head (its output into us): not.
         world.put(front, state("repeater", &[("facing", "west")]));
         assert!(!should_prioritize(&world, repeater, at));
+    }
+
+    #[test]
+    fn unsupported_diode_records_its_drop_before_the_removal_updates() {
+        let mut world = MemoryWorld::new();
+        let at = p(0, 0);
+        let repeater = state("repeater", &[]);
+        put(&mut world, at, repeater);
+        world
+            .context()
+            .updater
+            .set_listener(updater::UpdateListener::Outbox);
+        neighbor_changed(&mut world, repeater, at);
+        let events = world.context().events.drain().collect::<Vec<_>>();
+        assert!(matches!(events[0], WorldEvent::DropResources { .. }));
+        assert!(events.len() > 1, "the removal reported its updates");
     }
 }
