@@ -13,11 +13,12 @@
 //! `replace` (all), `masked` (non-air) or `filtered <predicate>`. Block entities are written
 //! after their blocks (their custom data merged into the destination block entity); `move`
 //! clears the source region afterwards. Unless `strict`, the destination's neighbours are
-//! told each block changed. The feedback is `commands.clone.success` (count) broadcast to
-//! ops; no block copied is `commands.clone.failed`.
+//! told each block changed. The source region's scheduled block ticks are copied to the
+//! destination with the blocks (`LevelTicks.copyAreaFrom`, sub-tick order shifted above the
+//! copied set); fluid ticks are not, as in vanilla. The feedback is `commands.clone.success`
+//! (count) broadcast to ops; no block copied is `commands.clone.failed`.
 //!
-//! Differences from vanilla: scheduled block and fluid ticks are not copied yet, and a block
-//! entity's components are kept as its NBT only.
+//! Differences from vanilla: a block entity's components are kept as its NBT only.
 
 use std::collections::VecDeque;
 
@@ -28,6 +29,7 @@ use plank_nbt::Compound;
 use plank_ports::LevelId;
 use plank_types::BlockPos;
 use plank_types::text::{TextComponent, TranslationArg};
+use plank_world::ScheduledTick;
 
 use super::setblock::place_flags;
 use crate::game::commands::arguments::{
@@ -92,33 +94,24 @@ impl Dimension {
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let own_level_run = begin_end(registry, Dimension::Source, Dimension::Source);
-    let source_level_run = begin_end(
-        registry,
-        Dimension::Named("sourceDimension"),
-        Dimension::Source,
-    );
-    let cross_level_run = begin_end(
-        registry,
-        Dimension::Named("sourceDimension"),
-        Dimension::Named("targetDimension"),
-    );
-    let source_argument = argument("sourceDimension", DimensionArgument)
-        .then(source_level_run)
-        .then(cross_level_run);
-    let from_branch = literal("from").then(source_argument);
-    let clone_command = literal("clone")
+    let plain = begin_end(registry, Dimension::Source);
+    let from = begin_end(registry, Dimension::Named("sourceDimension"));
+    let node = literal("clone")
         .requires(Requirement::Level(LEVEL))
-        .then(own_level_run)
-        .then(from_branch);
-    registry.register(clone_command);
+        .then(plain)
+        .then(literal("from").then(argument("sourceDimension", DimensionArgument).then(from)));
+    registry.register(node);
 }
 
 /// `<begin> <end> <destination> [modes]`, and the `to <dimension>` alternative.
-fn begin_end(registry: &mut CommandRegistry, from: Dimension, to: Dimension) -> Builder {
+///
+/// One tree: the plain destination is in the command source's level, the `to` branch names
+/// its own. Two trees under one argument would merge, the later one's destination winning
+/// even when no `to` was typed.
+fn begin_end(registry: &mut CommandRegistry, from: Dimension) -> Builder {
     argument("begin", BlockPosArgument).then(
         argument("end", BlockPosArgument)
-            .then(destination(registry, from, to))
+            .then(destination(registry, from, Dimension::Source))
             .then(
                 literal("to").then(argument("targetDimension", DimensionArgument).then(
                     destination(registry, from, Dimension::Named("targetDimension")),
@@ -274,6 +267,96 @@ impl Region {
             max: BlockPos::new(self.max.x + by.x, self.max.y + by.y, self.max.z + by.z),
         }
     }
+
+    /// Whether `pos` is inside (`BoundingBox.isInside`).
+    fn contains(&self, pos: BlockPos) -> bool {
+        (self.min.x..=self.max.x).contains(&pos.x)
+            && (self.min.y..=self.max.y).contains(&pos.y)
+            && (self.min.z..=self.max.z).contains(&pos.z)
+    }
+
+    /// The chunks the region touches.
+    fn chunks(&self) -> impl Iterator<Item = plank_types::ChunkPos> + use<> {
+        let (min, max) = (self.min, self.max);
+        ((min.x >> 4)..=(max.x >> 4)).flat_map(move |x| {
+            ((min.z >> 4)..=(max.z >> 4)).map(move |z| plank_types::ChunkPos::new(x, z))
+        })
+    }
+}
+
+/// `LevelTicks.copyAreaFrom`'s source side: every runnable block tick of the region's
+/// containers (the pending, not yet unpacked saved ticks are not copied; vanilla's
+/// `LevelChunkTicks.getAll` returns the queue only).
+fn scheduled_block_ticks(exec: &mut Exec<'_>, region: &Region) -> Vec<ScheduledTick> {
+    let world = exec.state().level_blocks();
+    // `copyAreaFrom` takes this game tick's collected ticks before the chunk containers: a
+    // command block runs while some of them are no longer, or not yet, run.
+    let mut out: Vec<ScheduledTick> = world
+        .context_ref()
+        .block_ticks
+        .in_flight()
+        .filter(|tick| region.contains(tick.pos))
+        .cloned()
+        .collect();
+    for chunk in region.chunks() {
+        let origin = BlockPos::new(chunk.min_block_x(), 0, chunk.min_block_z());
+        let Some(ticks) = world.ticks(origin) else {
+            continue;
+        };
+        out.extend(
+            ticks
+                .blocks
+                .scheduled()
+                .iter()
+                .filter(|tick| region.contains(tick.pos))
+                .cloned(),
+        );
+    }
+    out
+}
+
+/// `LevelTicks.copyAreaFrom`'s destination side: schedules each tick at its offset position,
+/// its sub-tick order moved above the copied set (`sub - min + max + 1`).
+fn place_scheduled_ticks(exec: &mut Exec<'_>, ticks: &[ScheduledTick], offset: BlockPos) {
+    let (Some(min), Some(max)) = (
+        ticks.iter().map(|tick| tick.sub_tick_order).min(),
+        ticks.iter().map(|tick| tick.sub_tick_order).max(),
+    ) else {
+        return;
+    };
+    for tick in ticks {
+        let pos = BlockPos::new(
+            tick.pos.x.wrapping_add(offset.x),
+            tick.pos.y.wrapping_add(offset.y),
+            tick.pos.z.wrapping_add(offset.z),
+        );
+        let mut world = exec.state().level_blocks();
+        let added = world.ticks_mut(pos).is_some_and(|ticks| {
+            ticks.blocks.schedule(ScheduledTick {
+                kind: tick.kind,
+                pos,
+                trigger_tick: tick.trigger_tick,
+                priority: tick.priority,
+                sub_tick_order: tick
+                    .sub_tick_order
+                    .wrapping_sub(min)
+                    .wrapping_add(max)
+                    .wrapping_add(1),
+                flowing: tick.flowing,
+            })
+        });
+        if added
+            && let Some(head) = world
+                .ticks(pos)
+                .and_then(|ticks| ticks.blocks.peek())
+                .map(|tick| tick.trigger_tick)
+        {
+            world
+                .context()
+                .block_ticks
+                .head_scheduled(pos.chunk(), head);
+        }
+    }
 }
 
 /// One copied block.
@@ -349,6 +432,17 @@ fn clone(
     }
     let count = with_level(exec, to_level, |exec| {
         place(exec, destination, from.min, collected, strict)
+    });
+    // `toDimension.getBlockTicks().copyAreaFrom(fromDimension.getBlockTicks(), from, offset)`,
+    // after the blocks, before the count check.
+    let offset = BlockPos::new(
+        destination.x - from.min.x,
+        destination.y - from.min.y,
+        destination.z - from.min.z,
+    );
+    let ticks = with_level(exec, from_level, |exec| scheduled_block_ticks(exec, &from));
+    with_level(exec, to_level, |exec| {
+        place_scheduled_ticks(exec, &ticks, offset);
     });
     if count == 0 {
         return Err(command_error_key("commands.clone.failed", vec![]));
@@ -551,6 +645,32 @@ mod tests {
 
     use super::super::setblock::test_support::{args, key, server, state_of};
 
+    /// The system chat components a recorder received, then clears the recording.
+    fn chats(recorder: &crate::game::tests::Recorder) -> Vec<plank_types::TextComponent> {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode;
+        use plank_protocol::packets::play::SystemChat;
+        use plank_protocol::types::VarInt;
+
+        let mut recorded = recorder.0.lock().unwrap();
+        let chats = recorded
+            .iter()
+            .filter_map(|message| match message {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    (id == plank_protocol::ids::play::clientbound::SYSTEM_CHAT)
+                        .then(|| SystemChat::decode(&mut body).ok())
+                        .flatten()
+                        .map(|chat| chat.content)
+                }
+                _ => None,
+            })
+            .collect();
+        recorded.clear();
+        chats
+    }
+
     #[test]
     fn clones_a_region_and_reports_the_count() {
         let mut server = server();
@@ -642,6 +762,174 @@ mod tests {
         let entity = world.block_entity(BlockPos::new(5, -60, 5)).unwrap();
         assert_eq!(entity.nbt.string("CustomName"), Some("Box"));
         assert_eq!(entity.nbt.int("x"), Some(5));
+    }
+
+    #[test]
+    fn scheduled_block_ticks_travel() {
+        let mut server = server();
+        let source = BlockPos::new(0, -60, 0);
+        server.run("setblock 0 -60 0 stone");
+        server.chats();
+        {
+            let mut world = server.state.level_blocks();
+            plank_game::world::ticks::schedule_block_tick(
+                &mut world,
+                source,
+                state_of("minecraft:stone"),
+                5,
+            );
+        }
+        let source_tick = {
+            let world = server.state.level_blocks();
+            world
+                .ticks(source)
+                .unwrap()
+                .blocks
+                .scheduled()
+                .iter()
+                .find(|tick| tick.pos == source)
+                .cloned()
+                .expect("the stone's tick")
+        };
+        server.run("clone 0 -60 0 0 -60 0 5 -60 5");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.success");
+        let destination = BlockPos::new(5, -60, 5);
+        let copied = {
+            let world = server.state.level_blocks();
+            world
+                .ticks(destination)
+                .unwrap()
+                .blocks
+                .scheduled()
+                .iter()
+                .find(|tick| tick.pos == destination)
+                .cloned()
+        };
+        let copied = copied.expect("the clone copied the scheduled tick");
+        assert_eq!(copied.trigger_tick, source_tick.trigger_tick);
+        // The copied set is moved above every sub-tick it had: one tick becomes `sub + 1`.
+        assert_eq!(copied.sub_tick_order, source_tick.sub_tick_order + 1);
+    }
+
+    /// A clone that runs in the middle of the block tick run (a command block's) also copies
+    /// the ticks already collected for this game tick, run or not (`copyAreaFrom`).
+    #[test]
+    fn ticks_collected_for_this_game_tick_travel() {
+        use plank_game::world::level;
+
+        let mut server = server();
+        server.run("setblock 0 -60 0 stone");
+        server.run("setblock 1 -60 0 stone");
+        server.chats();
+        {
+            let mut world = server.state.level_blocks();
+            for x in 0..2 {
+                plank_game::world::ticks::schedule_block_tick(
+                    &mut world,
+                    BlockPos::new(x, -60, 0),
+                    state_of("minecraft:stone"),
+                    0,
+                );
+            }
+            level::prepare_block_ticks(&mut world);
+            // One has run, the other still waits.
+            assert!(level::block_tick_step(&mut world));
+        }
+        server.run("clone 0 -60 0 1 -60 0 5 -60 5");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.success");
+        let world = server.state.level_blocks();
+        for x in [5, 6] {
+            let pos = BlockPos::new(x, -60, 5);
+            let copied = world.ticks(pos).unwrap().blocks.scheduled();
+            assert!(copied.iter().any(|tick| tick.pos == pos), "no tick at {x}");
+        }
+    }
+
+    /// `clone from <dimension>` without `to` writes into the command source's level, not the
+    /// source dimension; `to` names its own, and a mode works on both. The tree is one chain
+    /// (two merged trees made the second destination win even without `to`).
+    #[test]
+    fn from_dimension_defaults_to_the_command_source_level() {
+        use plank_ports::{LevelId, NameAndId};
+        use plank_types::GameProfile;
+
+        use crate::game::commands::builtin::setblock::test_support::join;
+        use crate::game::tests::levels::{run, saved_in, state_with_levels, three_levels};
+
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(GameProfile::offline("Alex").id, saved_in(1));
+        let alex = join(&mut state, &storage, &channel, 1, "Alex");
+        state.admin.op(NameAndId::of(&GameProfile::offline("Alex")));
+        run(&mut state, &storage, &channel, 8);
+        state.player_command(1, "execute in minecraft:the_nether run forceload add 0 0");
+        // The forced chunk loads during the level tick.
+        run(&mut state, &storage, &channel, 4);
+        state.player_command(
+            1,
+            "execute in minecraft:the_nether run setblock 0 64 0 stone",
+        );
+        state.player_command(1, "setblock 0 64 0 stone");
+        run(&mut state, &storage, &channel, 1);
+        let stone = state_of("minecraft:stone");
+        let block = |state: &mut crate::game::ServerState, level, pos| {
+            state
+                .in_level(level, false, |state| state.level_blocks().state(pos))
+                .unwrap()
+        };
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(0, 64, 0)),
+            stone,
+            "the source block was placed"
+        );
+        // No `to`: the destination is in the overworld, the command source's level.
+        state.player_command(1, "clone from minecraft:the_nether 0 64 0 0 64 0 5 64 5");
+        run(&mut state, &storage, &channel, 1);
+        assert_eq!(
+            chats(&alex).iter().map(key).next_back().as_deref(),
+            Some("commands.clone.success")
+        );
+        assert_eq!(
+            block(&mut state, LevelId::OVERWORLD, BlockPos::new(5, 64, 5)),
+            stone
+        );
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(5, 64, 5)),
+            0
+        );
+        // `to` picks the destination level instead.
+        state.player_command(
+            1,
+            "clone from minecraft:overworld 0 64 0 0 64 0 to minecraft:the_nether 8 64 8",
+        );
+        run(&mut state, &storage, &channel, 1);
+        assert_eq!(
+            chats(&alex).iter().map(key).next_back().as_deref(),
+            Some("commands.clone.success")
+        );
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(8, 64, 8)),
+            stone
+        );
+        assert_ne!(
+            block(&mut state, LevelId::OVERWORLD, BlockPos::new(8, 64, 8)),
+            stone
+        );
+        // A mode on the plain destination: `move` clears the source in the nether.
+        state.player_command(
+            1,
+            "clone from minecraft:the_nether 0 64 0 0 64 0 10 64 10 replace move",
+        );
+        run(&mut state, &storage, &channel, 1);
+        assert_eq!(
+            block(&mut state, LevelId::OVERWORLD, BlockPos::new(10, 64, 10)),
+            stone
+        );
+        assert_eq!(
+            block(&mut state, LevelId::NETHER, BlockPos::new(0, 64, 0)),
+            0
+        );
     }
 
     #[test]

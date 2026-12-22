@@ -33,6 +33,9 @@ pub const PLAYER_EYE_HEIGHT: f64 = 1.62;
 pub struct PlayerView {
     /// The connection that identifies the player in the game state.
     pub connection: ConnectionId,
+    /// The player's entity id: the level's entity lookup (and so every mixed selector
+    /// scan) is ordered by it, players among the entities.
+    pub entity_id: i32,
     /// Profile UUID.
     pub uuid: Uuid,
     /// Profile name (vanilla's plain-text name).
@@ -74,6 +77,7 @@ impl PlayerView {
     pub fn new(connection: ConnectionId, uuid: Uuid, name: &str, pos: Vec3) -> Self {
         Self {
             connection,
+            entity_id: 0,
             uuid,
             name: name.to_owned(),
             display_name: TextComponent::text(name),
