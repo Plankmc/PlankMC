@@ -1196,11 +1196,18 @@ impl ServerState {
             let Some(connection) = self.connection_of(update.player) else {
                 continue;
             };
+            let Some(player) = self.players.get(&connection) else {
+                continue;
+            };
+            let worn = player.inventory().items.equipment_slot(update.slot);
+            let old = worn.stack().cloned().unwrap_or_default();
+            let new = update.stack.clone();
             let outcome = self.with_player_living(connection, &facts, |_, _, ctx| {
                 ctx.set_equipment(update.slot, update.stack);
             });
             if let Some(((), events)) = outcome {
                 self.apply_living_events(connection, events);
+                self.post_player_equip(connection, update.slot, &old, &new);
             }
         }
     }
