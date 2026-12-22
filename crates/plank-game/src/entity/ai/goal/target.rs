@@ -45,6 +45,11 @@ pub enum EntityClass {
     Raider,
     /// `AbstractPiglin`: the piglin and the piglin brute (a zombified piglin is a `Zombie`).
     AbstractPiglin,
+    /// `AbstractIllager`: the pillager, vindicator, evoker and illusioner (neither the witch
+    /// nor the ravager).
+    AbstractIllager,
+    /// `Llama`: the llama and the trader llama.
+    Llama,
     /// `Guardian`: the guardian and the elder guardian (M11c1 GS).
     Guardian,
     /// A class without subclasses: exactly this entity type.
@@ -116,6 +121,19 @@ impl EntityClass {
             ),
             Self::Zombie => crate::entity::types::is_zombie(type_id),
             Self::AbstractPiglin => ids.piglins.contains(&type_id),
+            Self::AbstractIllager => matches!(
+                crate::entity::types::type_name(type_id),
+                Some(
+                    "minecraft:pillager"
+                        | "minecraft:vindicator"
+                        | "minecraft:evoker"
+                        | "minecraft:illusioner"
+                )
+            ),
+            Self::Llama => matches!(
+                crate::entity::types::type_name(type_id),
+                Some("minecraft:llama" | "minecraft:trader_llama")
+            ),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
             Self::Guardian => matches!(
                 crate::entity::types::type_name(type_id),
@@ -163,6 +181,8 @@ pub enum TargetSelector {
     AngryAt,
     /// IP: not a baby (the ravager's villager goal).
     NotBaby,
+    /// The trader llama's zombie goal: any zombie but a zombified piglin.
+    NotZombifiedPiglin,
     /// IP: `LivingEntity.attackable()` (the vindicator's Johnny goal): not an armor stand.
     Attackable,
     /// NF: the ghast's `Math.abs(target.getY() - ghast.getY()) <= 4`, tested with the mob.
@@ -201,6 +221,9 @@ impl TargetSelector {
             | Self::HealableRaider => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby && !facts.in_water),
             Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
+            Self::NotZombifiedPiglin => Some(|facts: &LivingFacts| {
+                crate::entity::types::type_name(facts.type_id) != Some("minecraft:zombified_piglin")
+            }),
             Self::Attackable => Some(|facts: &LivingFacts| {
                 crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
             }),
@@ -254,6 +277,7 @@ impl TargetSelector {
             Self::None
             | Self::TurtleBabyOnLand
             | Self::NotBaby
+            | Self::NotZombifiedPiglin
             | Self::Attackable
             | Self::WolfPrey
             | Self::FoxLandPrey

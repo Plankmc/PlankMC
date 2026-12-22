@@ -126,6 +126,8 @@ pub enum TickingKind {
     Conduit,
     /// `minecraft:vault` (V1).
     Vault,
+    /// `minecraft:potent_sulfur`, only while the block is not dry.
+    PotentSulfur,
 }
 
 /// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
@@ -160,6 +162,7 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:beacon", T::Beacon),
                 ("minecraft:conduit", T::Conduit),
                 ("minecraft:vault", T::Vault),
+                ("minecraft:potent_sulfur", T::PotentSulfur),
             ]
             .into_iter()
             .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
@@ -186,6 +189,10 @@ pub fn ticks(kind: u32, state: u16, environment: &Environment) -> bool {
         // A creaking heart ticks only while it is not uprooted (`getTicker`).
         Some(TickingKind::CreakingHeart) => {
             plank_data::blocks::property_of(state, "creaking_heart_state") != Some("uprooted")
+        }
+        // A dry geyser has no ticker.
+        Some(TickingKind::PotentSulfur) => {
+            plank_data::blocks::property_of(state, "potent_sulfur_state") != Some("dry")
         }
         Some(_) => true,
     }
@@ -464,6 +471,7 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::Beacon) => crate::block_entity::beacon::ticker(world, pos),
         Some(TickingKind::Conduit) => crate::block_entity::conduit::ticker(world, pos),
         Some(TickingKind::Vault) => crate::block_entity::vault::ticker(world, pos),
+        Some(TickingKind::PotentSulfur) => crate::block_entity::potent_sulfur::ticker(world, pos),
         None => {}
     }
 }
@@ -881,5 +889,24 @@ mod tests {
         assert_eq!(fastutil_order(&repeated), order);
         assert_eq!(fastutil_max_fill(32), 24);
         assert_eq!(fastutil_max_fill(64), 48);
+    }
+
+    #[test]
+    fn a_geyser_ticks_unless_it_is_dry() {
+        let sulfur = kind("minecraft:potent_sulfur");
+        let environment = MemoryWorld::new().context().environment;
+        let dry = state("minecraft:potent_sulfur");
+        assert!(!ticks(sulfur, dry, &environment));
+        for phase in ["wet", "dormant", "erupting", "continuous"] {
+            let state = crate::blocks::families::state::with(dry, "potent_sulfur_state", phase);
+            assert!(ticks(sulfur, state, &environment), "{phase}");
+        }
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(1, 64, 0);
+        let wet = crate::blocks::families::state::with(dry, "potent_sulfur_state", "wet");
+        world.set_block_default(pos, wet, crate::world::flags::UpdateFlags::ALL);
+        assert_eq!(positions(&world), [pos]);
+        world.set_block_default(pos, dry, crate::world::flags::UpdateFlags::ALL);
+        assert!(positions(&world).is_empty());
     }
 }

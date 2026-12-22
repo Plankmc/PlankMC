@@ -1204,13 +1204,23 @@ pub struct TagQuery {
     pub tag: Nbt,
 }
 
-/// One entry of [`SetGameRule`]: a game rule's registry id and the text of its new value.
+/// One entry of [`SetGameRule`] and [`GameRuleValues`]: a game rule's registry id and the
+/// text of its value.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct GameRuleEntry {
     /// The rule's id, e.g. `minecraft:keep_inventory`.
     pub game_rule: Identifier,
     /// The value in the rule's serialized form (`GameRule.deserialize` reads it).
     pub value: String,
+}
+
+/// `minecraft:game_rule_values` (clientbound): every game rule of the level with its
+/// serialized value, the answer to a client command asking for them.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::GAME_RULE_VALUES)]
+pub struct GameRuleValues {
+    /// The rules, in no particular order.
+    pub values: Vec<GameRuleEntry>,
 }
 
 /// `minecraft:set_game_rule` (serverbound): the changes made on the game rules screen.
@@ -1772,11 +1782,23 @@ mod tests {
                 },
             ],
         };
+        let rules_entries = rules.entries.clone();
         let bytes = encode_packet(&rules).unwrap();
         assert_eq!(bytes[0], u8::try_from(sb::SET_GAME_RULE).unwrap());
         assert_eq!(
             Serverbound::decode_packet(&bytes).unwrap(),
             Serverbound::SetGameRule(rules)
         );
+
+        let values = GameRuleValues {
+            values: rules_entries,
+        };
+        let bytes = encode_packet(&values).unwrap();
+        assert_eq!(bytes[0], u8::try_from(cb::GAME_RULE_VALUES).unwrap());
+        // The count, then each identifier and value.
+        assert_eq!(&bytes[1..3], [2, 24]);
+        assert_eq!(&bytes[3..27], b"minecraft:keep_inventory");
+        assert_eq!(&bytes[27..32], b"\x04true");
+        assert_eq!(decode_exact::<GameRuleValues>(&bytes[1..]).unwrap(), values);
     }
 }

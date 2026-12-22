@@ -930,13 +930,44 @@ fn dist_sqr(a: Vec3, b: Vec3) -> f64 {
 #[cfg(test)]
 mod tests;
 
-/// The sting's part of `doHurtTarget`, called after the hurt landed: the poison by
+/// `setStingerCount(count + 1)` on a living victim, with its synched value.
+fn leave_stinger(cx: &mut MobCtx<'_>, target: crate::entity::EntityRef) {
+    match target {
+        crate::entity::EntityRef::Player(player) => cx.players.apply(
+            &mut *cx.world,
+            player,
+            crate::entity::players::PlayerChange::AddStinger,
+        ),
+        crate::entity::EntityRef::Stored(id) => {
+            let Some(entity) = cx.world.context().entities.get_mut(id) else {
+                return;
+            };
+            let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                return;
+            };
+            mob.living.stinger_count += 1;
+            let count = mob.living.stinger_count;
+            if let Some(slot) =
+                crate::entity::data::index(entity.base.type_id, "DATA_STINGER_COUNT_ID")
+            {
+                entity
+                    .base
+                    .data
+                    .set(slot, crate::entity::data::DataValue::Int(count));
+            }
+        }
+    }
+}
+
+/// The sting's part of `doHurtTarget`, called after the hurt landed: a stinger left in a
+/// living victim, the poison by
 /// difficulty (10 s normal, 18 s hard, none otherwise), the stung flag, the anger dropped and
 /// the sting sound.
 pub fn after_hurt_target(cx: &mut MobCtx<'_>, target: crate::entity::EntityRef) {
     if !matches!(cx.mob().species, Species::Bee(_)) {
         return;
     }
+    leave_stinger(cx, target);
     let difficulty = cx.world.context_ref().environment.difficulty;
     let poison_seconds = match difficulty {
         2 => POISON_SECONDS_NORMAL,

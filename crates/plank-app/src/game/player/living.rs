@@ -612,11 +612,24 @@ pub(in crate::game) fn write_equipment(player: &mut Player, slot: EquipmentSlot,
 }
 
 impl Player {
+    /// A tick in an erupting geyser: the fall the player accumulated is cut to one block
+    /// and, when `launch` and the server-side upward motion is below `max_motion_y`, the
+    /// motion rises. The client launches itself, so no velocity is sent.
+    pub(in crate::game) fn lift_in_geyser(&mut self, launch: bool, max_motion_y: f64) {
+        let motion_y = self.movement.vitals.body.motion.y;
+        super::gliding::check_fall_distance_accumulation(&mut self.living, motion_y);
+        if launch && motion_y < max_motion_y {
+            // A float in the official source.
+            self.movement.vitals.body.motion.y += f64::from(0.2_f32);
+        }
+    }
+
     /// The synched living values of the player now (D33).
     pub(in crate::game) fn living_data(&self) -> LivingData {
         let effects = self.living.effects.data();
         LivingData {
             arrow_count: self.living.arrow_count,
+            stinger_count: self.living.stinger_count,
             health: self.living.health,
             absorption: self.living.absorption,
             air: self.living.air,

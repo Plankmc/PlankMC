@@ -42,7 +42,7 @@
 //!
 //! # Gaps
 //!
-//! The arrow-count decay and the combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
+//! The combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
 //! adjustments), and the impulse of a non-player entity.
 
 use plank_items::ItemStack;
@@ -322,6 +322,29 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     reattach(world, players, id, ai);
 }
 
+/// The stuck arrows and stingers of the stored mob `id` fall out one by one, their synched
+/// counts following.
+fn decay_stuck(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    if !crate::living::arrows::tick(&mut mob.living) {
+        return;
+    }
+    let counts = [
+        ("DATA_ARROW_COUNT_ID", mob.living.arrow_count),
+        ("DATA_STINGER_COUNT_ID", mob.living.stinger_count),
+    ];
+    for (name, count) in counts {
+        if let Some(slot) = crate::entity::data::index(entity.base.type_id, name) {
+            entity.base.data.set(slot, DataValue::Int(count));
+        }
+    }
+}
+
 /// The tick with the AI out of the record.
 fn run(
     world: &mut dyn BlockWorld,
@@ -339,6 +362,7 @@ fn run(
     super::living::with_living(world, id, |state, ctx| {
         crate::inventory::use_state::updating_using_item(state, ctx);
     });
+    decay_stuck(world, id);
     // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
     // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
     let (refreshed, changed) = world.context().entities.get_mut(id).map_or(

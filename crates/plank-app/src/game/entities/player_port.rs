@@ -521,6 +521,14 @@ impl PlayerPort for GamePlayers<'_> {
             PlayerChange::DamageEquipment { slot, amount } => {
                 self.damage_equipment(world, connection, slot, amount);
             }
+            PlayerChange::AddStinger => {
+                if let Some(p) = self.players.get_mut(&connection) {
+                    let living = p.living_mut();
+                    living.stinger_count += 1;
+                    let count = living.stinger_count;
+                    self.tracking.sync_stinger_count(connection, count);
+                }
+            }
             change => {
                 if let Some(p) = self.players.get_mut(&connection) {
                     apply_simple(p, &change);
@@ -573,6 +581,7 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
                 .set(impact, plank_game::living::impulse::IMPACT_GRACE);
         }
         PlayerChange::AddArrow
+        | PlayerChange::AddStinger
         | PlayerChange::AddEffect { .. }
         | PlayerChange::RemoveEffect { .. }
         | PlayerChange::InstantEffect { .. }

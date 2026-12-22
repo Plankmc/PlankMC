@@ -21,6 +21,7 @@ use super::llama::{self, LlamaData, caravan, goals};
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::GoalKind;
 use crate::entity::ai::goal::animal::PanicGoal;
+use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 use crate::entity::data::SynchedData;
 
 /// `TraderLlama.DEFAULT_DESPAWN_DELAY`.
@@ -64,10 +65,28 @@ pub struct Hooks;
 impl super::d1::Hooks for Hooks {
     fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
         llama::register_goals(ai, type_id);
-        // `TraderLlama.registerGoals`: a panic at 1 and the trader defence at target 1.
+        // `TraderLlama.registerGoals`: a panic at 1, the trader defence at target 1, then
+        // zombies (not zombified piglins) and illagers in sight at target 2.
         ai.goals.add(1, GoalKind::Panic(PanicGoal::new(2.0)));
         ai.targets
             .add(1, GoalKind::Llama(caravan::LlamaGoal::defend_trader()));
+        ai.targets.add(
+            2,
+            GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::new(
+                EntityClass::Zombie,
+                10,
+                true,
+                false,
+                TargetSelector::NotZombifiedPiglin,
+            )),
+        );
+        ai.targets.add(
+            2,
+            GoalKind::NearestAttackableTarget(NearestAttackableTargetGoal::simple(
+                EntityClass::AbstractIllager,
+                true,
+            )),
+        );
     }
 
     fn finalize(
