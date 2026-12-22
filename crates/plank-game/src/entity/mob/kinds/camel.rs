@@ -1043,8 +1043,8 @@ pub fn jump_cooldown(mob: &Mob) -> i32 {
 
 /// `Camel.mobInteract`: the held item (saddle equips), food, else a ride when fewer than two
 /// passengers; a sneaking player would open the horse screen, which the menu package owns.
-/// Uneaten food returns `fedFood`'s result directly (the no-super `Pass`); anything else
-/// that cannot ride fails outright, except a baby holding a golden dandelion, which alone
+/// Uneaten food returns `fedFood`'s result directly (the no-super `Pass`); a ride consumes
+/// even when the mount is refused; anything else that cannot ride fails outright, except a baby holding a golden dandelion, which alone
 /// reaches the `Animal` super (the age lock).
 pub fn interact(
     cx: &mut MobCtx<'_>,
@@ -1071,9 +1071,9 @@ pub fn interact(
             camel.eating = false;
         }
         refresh(cx);
-        if crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id) {
-            return InteractionResult::Consume;
-        }
+        // Consumed whether or not the mount is allowed.
+        crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
+        return InteractionResult::Consume;
     }
     let golden_holding =
         super::super::steer::player_facts(cx.world.as_dyn(), player).is_some_and(|facts| {
@@ -1341,6 +1341,41 @@ mod tests {
         );
 
         assert!(!state(m11d_mob(&world, id)).unwrap().eating);
+    }
+
+    /// A mount that is refused still consumes the click (`mobInteract` answers `CONSUME`
+    /// whatever `startRiding` said).
+    #[test]
+    fn a_refused_camel_mount_still_consumes() {
+        use crate::entity::players::PlayerPort;
+        use crate::interaction::use_on::InteractionResult;
+        use crate::world::PlayerFacts;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        world.add_player(PlayerFacts::standing(
+            M11D_PLAYER,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let id = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        let mut players = world.memory_players().clone();
+        players.set_boarding_cooldown(M11D_PLAYER, 20);
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+
+        let result = interact(
+            &mut cx,
+            M11D_PLAYER,
+            crate::interaction::place_context::Hand::Main,
+        );
+
+        assert_eq!(result, InteractionResult::Consume);
+        assert!(
+            players.vehicle(M11D_PLAYER).is_none(),
+            "the mount was refused"
+        );
     }
 
     #[test]
