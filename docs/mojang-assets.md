@@ -51,19 +51,27 @@ precedent as Paper:
 1. At startup, before the world opens, `plank-server` calls `plank_mojang::Assets::ensure`
    for the targeted release (`plank_mojang::version::GAME_VERSIONS`, one entry per release,
    each with its pinned SHA-1).
-2. The jar is cached next to the server as `cache/mojang_<version>.jar`. A cached jar whose
-   SHA-1 matches is used **without any network access**, so an air-gapped host runs when the
-   operator copies a verified jar there.
-3. Otherwise the version manifest is read from Mojang's launcher metadata
-   (`piston-meta.mojang.com`), the server download is resolved, and the jar is written to a
-   temporary file, SHA-1 verified against both the manifest and the pinned checksum, and
-   renamed into place. One log line names the URL and the destination.
-4. If the jar is missing and cannot be downloaded, startup fails before the world opens with
-   a message naming the expected SHA-1 and the path the jar belongs at.
+2. The downloaded file is Mojang's bundler jar, cached next to the server as
+   `cache/mojang_<version>.jar`. The real server jar is nested in it at
+   `META-INF/versions/<version>/server-<version>.jar` and is extracted to
+   `cache/mojang_<version>.server.jar`. That inner jar is the one the server reads, and each
+   release pins its SHA-1 as well.
+3. Every start checks the inner jar against its pin. When it matches, it is used **without
+   any network access**, and the outer jar is neither hashed nor needed.
+4. When the inner jar is missing or does not match, the outer jar is verified against its
+   pin and the inner jar is extracted again: written to a temporary file, checked, and
+   renamed over the old one. Replacing a wrong file logs one warning that names it. An
+   air-gapped host therefore runs when the operator copies a verified bundler jar there.
+5. If the outer jar is needed and is missing or wrong, the version manifest is read from
+   Mojang's launcher metadata (`piston-meta.mojang.com`), the server download is resolved,
+   and the jar is written to a temporary file, SHA-1 verified against both the manifest and
+   the pinned checksum, and renamed into place. One log line names the URL and the
+   destination.
+6. If the inner jar cannot be made right (no verified outer jar and no download, or the file
+   cannot be replaced), startup fails before the world opens with a message naming the file,
+   the expected and found SHA-1, and where the official jar belongs.
 
-The downloaded file is Mojang's bundler jar; the real server jar is nested at
-`META-INF/versions/<version>/server-<version>.jar` and is extracted once to
-`cache/mojang_<version>.server.jar`. Entries are read with a zip reader, no Java is needed.
+Entries are read with a zip reader, no Java is needed.
 Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula), and both
 vanilla and Paper gate the start on it: they read `eula.txt` in the server directory (writing
 it with `eula=false` when it is missing or unreadable) and stop with "You need to agree to the
@@ -92,7 +100,7 @@ manager.
 
 Tests and developer tools read the same cache through `plank_mojang::testing`
 (`target/mojang-cache` at the workspace root, or `$PLANK_MOJANG_CACHE`), downloading once per
-test host and verifying the SHA-1. Unit tests that only need a small template use a hand-written
+test host and verifying the SHA-1; a test process checks each release's jar once. Unit tests that only need a small template use a hand-written
 fixture. `cargo xtask extract-lang` and `cargo xtask extract-templates` dump the content into
 the ignored `target/xtask-cache/` for debugging.
 
