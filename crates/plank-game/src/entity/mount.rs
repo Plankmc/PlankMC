@@ -27,7 +27,7 @@
 //!   left or was removed stops riding; one in the tick list gets `commonTick`, then when the
 //!   vehicle's tick was active `rideTick` (no motion, its tick, the fall distance reset, then
 //!   [`position_rider`]), otherwise no motion, its inactive tick and [`position_rider`]; then
-//!   its own passengers, recursively.
+//!   its own passengers, recursively. Passengers of every kind tick this way, on any vehicle.
 //! * [`position_rider`]: the vehicle's passenger attachment point (rotated by the vehicle's yaw)
 //!   minus the passenger's vehicle attachment point (chicken `(0, 0.7, −0.1)`, a chick
 //!   `(0, 0.375, 0)`, spider `(0, 0.765, 0)`, others their height; zombie, husk and skeleton
@@ -913,12 +913,14 @@ fn tick_passenger(
         if active {
             super::mob::tick::tick(world, players, rider);
         } else {
-            super::mob::tick::inactive_tick(world, rider);
+            super::mob::tick::inactive_tick(world, players, rider);
         }
         // `LivingEntity.rideTick`: the fall distance resets.
         if let Some(entity) = world.context().entities.get_mut(rider) {
             entity.base.fall_distance = 0.0;
         }
+    } else {
+        super::ride_tick(world, players, rider, active);
     }
     if carries(world.as_dyn(), vehicle, rider) {
         position_rider(world, vehicle, rider);

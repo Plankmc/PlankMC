@@ -3469,7 +3469,11 @@ async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Out
 }
 
 /// The game time in a `time query gametime` answer (its last number).
-fn parse_game_time(answer: &str) -> Result<i64> {
+///
+/// # Errors
+///
+/// When the answer holds no number.
+pub fn parse_game_time(answer: &str) -> Result<i64> {
     answer
         .split(|c: char| !c.is_ascii_digit() && c != '-')
         .rfind(|t| !t.is_empty())
