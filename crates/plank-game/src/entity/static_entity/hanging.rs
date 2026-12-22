@@ -405,13 +405,15 @@ pub fn is_hanging(entity: &Entity) -> bool {
     matches!(&entity.kind, EntityKind::Static(stored) if Spec::of(stored).is_some())
 }
 
-/// The tick of a hanging entity (`BlockAttachedEntity.tick`): every 101 ticks of its life the
-/// entity checks that it survives, else it is discarded with its drops.
+/// The tick of a hanging entity (`BlockAttachedEntity.tick`): every 101 ticks of its life,
+/// the first one offset by its id (Paper), the entity checks that it survives, else it is
+/// discarded with its drops.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
-    if !entity.base.is_alive() || entity.base.tick_count % (CHECK_INTERVAL + 1) != 0 {
+    let offset = entity.base.id.rem_euclid(CHECK_INTERVAL);
+    if !entity.base.is_alive() || (entity.base.tick_count + offset) % (CHECK_INTERVAL + 1) != 0 {
         return;
     }
     if record_survives(world, id) {

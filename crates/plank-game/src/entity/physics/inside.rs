@@ -735,6 +735,7 @@ pub fn hurt_stored(
     ) {
         return crate::entity::mob::living::hurt_stored(world, id, source, amount).hurt;
     }
+    let creative = crate::entity::static_entity::is_creative_player(world.as_dyn(), source.causing);
     let Some(entity) = world.context().entities.get_mut(id) else {
         return false;
     };
@@ -747,7 +748,9 @@ pub fn hurt_stored(
         "minecraft:out_of_world" | "minecraft:generic_kill"
     );
     if !entity.base.is_alive()
-        || (entity.base.invulnerable && !bypasses)
+        || ((entity.base.invulnerable || entity.base.invulnerable_time > 0)
+            && !bypasses
+            && !creative)
         || (fire_immune && FIRE_DAMAGE.contains(&source.kind.as_str()))
     {
         return false;

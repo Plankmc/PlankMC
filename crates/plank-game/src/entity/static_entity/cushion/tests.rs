@@ -441,3 +441,92 @@ fn a_cushion_placed_in_fire_breaks_at_once() {
     assert_eq!(items(&world).len(), 1);
     assert_eq!(stack.count(), 1);
 }
+
+/// The bolt keeps striking its box after the cushion broke: the dropped item is still
+/// invulnerable then.
+#[test]
+fn the_item_of_a_struck_cushion_survives_the_bolt() {
+    let mut world = world();
+    let cushion = placed(&mut world);
+    let bolt = lightning::create(&mut world, SPOT);
+    let bolt = crate::entity::add_fresh_entity(&mut world, bolt);
+    world.step(12);
+    assert!(
+        world.context_ref().entities.get(cushion).is_none(),
+        "struck"
+    );
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .get(bolt)
+            .is_none_or(|e| e.base.tick_count > 2),
+        "the bolt ran"
+    );
+    let found: Vec<String> = items(&world).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(found, ["minecraft:red_cushion"]);
+}
+
+/// `Entity.load` reads no passenger list: the `entity_data` of an item brings no riders into
+/// the placed entity, neither now nor after it is saved and loaded again.
+#[test]
+fn item_entity_data_brings_no_passengers() {
+    use crate::entity::nbt::{Decoded, decode, encode};
+    use plank_items::components::nbt::TypedData;
+    use plank_items::registry::{EntityTypes, Ref};
+    use plank_nbt::{Compound, Tag};
+
+    let with_rider = |item: &str, kind: &str| {
+        let rider = Compound::new().with("id", "minecraft:command_block_minecart");
+        let data = TypedData::<EntityTypes>::new(
+            Ref::from_name(kind).unwrap(),
+            Compound::new().with("Passengers", Tag::List(vec![Tag::Compound(rider)])),
+        );
+        let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), 1);
+        stack.set(
+            ComponentType::ENTITY_DATA,
+            ComponentValue::EntityData(Arc::new(data)),
+        );
+        stack
+    };
+    for (item, kind) in [
+        ("minecraft:red_cushion", "minecraft:cushion"),
+        ("minecraft:armor_stand", "minecraft:armor_stand"),
+        ("minecraft:item_frame", "minecraft:item_frame"),
+    ] {
+        let mut world = world();
+        world.put(BlockPos::new(8, 64, 9), state("minecraft:stone"));
+        let mut stack = with_rider(item, kind);
+        let result = if kind == "minecraft:cushion" {
+            use_on(&mut world, &mut stack, top_of(FLOOR, SPOT))
+        } else {
+            let hit = if kind == "minecraft:item_frame" {
+                Hit {
+                    pos: BlockPos::new(8, 64, 9),
+                    face: Direction::North,
+                    location: Vec3::new(8.5, 64.5, 9.0),
+                    inside: false,
+                }
+            } else {
+                top_of(FLOOR, SPOT)
+            };
+            place::use_on(&mut world, &placer(0.0), Hand::Main, &mut stack, hit)
+                .expect("a placing item")
+                .result
+        };
+        assert!(result.consumes_action(), "{kind}: {result:?}");
+        let placed = world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|e| matches!(e.kind, EntityKind::Static(_)))
+            .expect("placed");
+        assert!(placed.base.passengers.is_empty(), "{kind}");
+        let saved = encode(placed).expect("saved");
+        assert_eq!(saved.get("Passengers"), None, "{kind}");
+        let Decoded::Record(loaded) = decode(&saved) else {
+            panic!("{kind} loads again");
+        };
+        assert!(loaded.base.passengers.is_empty(), "{kind}");
+    }
+}

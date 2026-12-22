@@ -882,7 +882,8 @@ pub(crate) fn fire_immune(base: &EntityBase, item: &ItemEntity) -> bool {
 }
 
 /// `ItemEntity.hurtServer(level, source, amount)` of the item `id`: refused when removed,
-/// invulnerable (unless the source bypasses it), a fire source on a fire-immune item, or a
+/// invulnerable for good or for a time (unless the source bypasses it or a creative player
+/// causes it), a fire source on a fire-immune item, or a
 /// type the stack's `damage_resistant` holds; otherwise `hurtMarked` (the motion goes to the
 /// viewers), the health drops by `amount` (truncated) and at 0 the stack's `onDestroyed`
 /// (shulker boxes and bundles spill their contents) and the discard. Returns whether the hurt
@@ -891,8 +892,11 @@ pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amount: 
     let Some((base, item)) = item_ref(world, id) else {
         return false;
     };
+    let invulnerable = (base.invulnerable || base.invulnerable_time > 0)
+        && !damage_in_tag(&source.kind, "minecraft:bypasses_invulnerability")
+        && !crate::entity::static_entity::is_creative_player(world.as_dyn(), source.causing);
     if !base.is_alive()
-        || base.invulnerable && !damage_in_tag(&source.kind, "minecraft:bypasses_invulnerability")
+        || invulnerable
         || damage_in_tag(&source.kind, "minecraft:is_fire") && fire_immune(base, item)
         || !can_be_hurt_by(item.stack(), &source.kind)
     {
