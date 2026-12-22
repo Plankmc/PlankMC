@@ -695,6 +695,39 @@ fn m11d_bt_boat_boards_a_mob_and_pushes_boats() {
     );
 }
 
+/// `Entity.push` moves no side that carries a passenger: a ridden horse stays put when a
+/// drifting boat touches it, and a ridden boat is not moved by what it pushes.
+#[test]
+fn a_push_moves_no_vehicle_with_a_passenger() {
+    for (ridden_horse, ridden_boat) in [(true, false), (false, true)] {
+        let mut world = MemoryWorld::new();
+        fill(&mut world, 63, stone());
+        let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 64.0, 8.5));
+        let horse = world.add_mob("minecraft:horse", Vec3::new(9.3, 64.0, 8.5));
+        if ridden_horse {
+            let rider = world.add_mob("minecraft:zombie", Vec3::new(9.3, 64.0, 8.5));
+            assert!(crate::entity::mount::mount(&mut world, rider, horse));
+        }
+        if ridden_boat {
+            // Two zombies fill the boat, so the horse cannot board it.
+            for _ in 0..2 {
+                let rider = world.add_mob("minecraft:zombie", Vec3::new(8.5, 64.0, 8.5));
+                assert!(crate::entity::mount::mount(&mut world, rider, id));
+            }
+        }
+        let mut players = NoPlayers;
+        let mut cx = VehicleCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        push_and_board(&mut cx);
+        let (boat, pushed) = (base(&world, id).motion, base(&world, horse).motion);
+        assert_eq!(pushed.x > 0.0, !ridden_horse, "horse {pushed:?}");
+        assert_eq!(boat.x < 0.0, !ridden_boat, "boat {boat:?}");
+    }
+}
+
 /// A destroyed chest boat scatters its contents (three level-random draws per slot, empty
 /// ones included); an unloaded one drops nothing, and a pending loot table is rolled first.
 #[test]
