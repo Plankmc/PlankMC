@@ -2619,7 +2619,7 @@ mod tests {
             ),
             (s::PAINTING_VARIANT, "minecraft:painting_variant", true),
         ];
-        for (serializer, registry, _holder) in cases {
+        for (serializer, registry, holder) in cases {
             let (old, new) = shifted_or_first(registry);
             // Variant values are plain registry ids everywhere except the wire
             // codec, which writes the holder offset for the painting variant.
