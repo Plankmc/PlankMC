@@ -866,7 +866,8 @@ fn rider_packets(lab: &mut Lab<'_>, title: &str, vehicle: &str, from: usize) {
 
 /// A saddled pig ridden by Alpha is killed: Alpha (the rider) and Bravo (the observer)
 /// each see the same eject and removal packets as on Paper, and Alpha's next move must
-/// land.
+/// land. The pig is `NoAI`: an entity carrying a player is not frozen in the source
+/// (`TickRateManager.isEntityFrozen`), so an AI pig would stroll in real time.
 async fn rider_pig_killed_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
     lab.cmds(&[
@@ -882,7 +883,7 @@ async fn rider_pig_killed_body(lab: &mut Lab<'_>) -> Result<()> {
             "pig",
             "pig",
             [2.5, -60.0, 0.5],
-            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+            "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
         )
         .await?;
     lab.steps("settle", 2).await?;
