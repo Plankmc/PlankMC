@@ -34,6 +34,7 @@
 //! Sound seeds come from the port's own sequence (the level's is lent to the world; seeds are
 //! stripped by every comparison).
 
+use crate::game::levels::holding_player;
 use plank_game::blocks::sculk::warden::WardenTracker;
 use plank_game::combat::shield;
 use plank_game::entity::events::EntityEvent;
@@ -749,7 +750,7 @@ impl GamePlayers<'_> {
         #[cfg(test)]
         let oracle = damage_sources(self.players.values());
         let crouching = self.tracking.is_crouching(connection);
-        let mut player = self.players.remove(&connection)?;
+        let player = self.players.remove(&connection)?;
         // The hurt player is out of the map and the body changes it: its source is the state
         // before the body ran, as the old list had it.
         let own = (player.entity_id(), source_of(&player));
@@ -760,19 +761,27 @@ impl GamePlayers<'_> {
             Knockback::Direction(x, z) => Some((x, z)),
             Knockback::Default | Knockback::None => None,
         };
-        let sources = PlayerSources {
-            own,
-            players: &*self.players,
-            #[cfg(test)]
-            oracle: &oracle,
-        };
-        let mut ctx =
-            PlayerCtx::new(world, &player, eyes, sources).with_direct_knockback(direct_knockback);
-        let result = body(player.living_mut(), &mut ctx);
-        // `HitKnockback::None` drops the pipeline's push (the hurt still marks the motion, as
-        // vanilla's `markHurt` does).
-        let events = ctx.finish(&mut player, knockback == Knockback::None);
-        self.players.insert(connection, player);
+        let (result, events) = holding_player(
+            self,
+            |s| &mut *s.players,
+            connection,
+            player,
+            |s, player| {
+                let sources = PlayerSources {
+                    own,
+                    players: &*s.players,
+                    #[cfg(test)]
+                    oracle: &oracle,
+                };
+                let mut ctx = PlayerCtx::new(world, player, eyes, sources)
+                    .with_direct_knockback(direct_knockback);
+                let result = body(player.living_mut(), &mut ctx);
+                // `HitKnockback::None` drops the pipeline's push (the hurt still marks the
+                // motion, as vanilla's `markHurt` does).
+                let events = ctx.finish(player, knockback == Knockback::None);
+                (result, events)
+            },
+        );
         self.send_living_events(world, connection, events);
         Some(result)
     }
