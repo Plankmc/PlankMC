@@ -338,7 +338,12 @@ mod tests {
             |items: &[&str]| -> HashSet<String> { items.iter().map(|s| (*s).to_owned()).collect() };
         (
             RecipeChecks {
-                items: set(&["minecraft:stick", "minecraft:oak_planks", "minecraft:paper"]),
+                items: set(&[
+                    "minecraft:stick",
+                    "minecraft:oak_planks",
+                    "minecraft:paper",
+                    "minecraft:blaze_rod",
+                ]),
                 item_tags: set(&["minecraft:planks"]),
                 potions: HashSet::new(),
                 trim_patterns: HashSet::new(),
@@ -352,7 +357,7 @@ mod tests {
 
     /// The recipes the synthetic unlock entries may reward.
     fn recipe_ids() -> HashSet<&'static str> {
-        ["minecraft:stick", "minecraft:oak_planks"]
+        ["minecraft:test_gadget", "minecraft:oak_planks"]
             .into_iter()
             .collect()
     }
@@ -376,38 +381,38 @@ mod tests {
     }
 
     fn recipes_root() -> Value {
-        json!({"criteria": {"impossible": {"trigger": "minecraft:impossible"}}})
+        json!({"criteria": {"sealed": {"trigger": "minecraft:impossible"}}})
     }
 
-    /// A well-formed unlock advancement of the stick recipe.
+    /// A well-formed unlock advancement of an invented recipe.
     fn unlock() -> Value {
         json!({
             "parent": "minecraft:recipes/root",
             "criteria": {
-                "has_the_recipe": {
-                    "conditions": {"recipes": "minecraft:stick"},
+                "already_known": {
+                    "conditions": {"recipes": "minecraft:test_gadget"},
                     "trigger": "minecraft:recipe_unlocked"
                 },
-                "has_planks": {
-                    "conditions": {"items": [{"items": "#minecraft:planks"}]},
+                "holds_rod": {
+                    "conditions": {"items": [{"items": "minecraft:blaze_rod"}]},
                     "trigger": "minecraft:inventory_changed"
                 }
             },
-            "requirements": [["has_the_recipe", "has_planks"]],
-            "rewards": {"recipes": ["minecraft:stick"]}
+            "requirements": [["already_known", "holds_rod"]],
+            "rewards": {"recipes": ["minecraft:test_gadget"]}
         })
     }
 
-    /// Rejects `entry` as the unlock `minecraft:recipes/misc/stick` of a tree with
+    /// Rejects `entry` as the unlock `minecraft:recipes/misc/test_gadget` of a tree with
     /// its root; the error names the advancement and holds `fragment`.
     fn assert_unlock_rejected(why: &str, entry: &Value, fragment: &str) {
         let error = verify(&[
             ("minecraft:recipes/root", &recipes_root()),
-            ("minecraft:recipes/misc/stick", entry),
+            ("minecraft:recipes/misc/test_gadget", entry),
         ])
         .expect_err(why);
         assert!(
-            error.contains("minecraft:recipes/misc/stick"),
+            error.contains("minecraft:recipes/misc/test_gadget"),
             "{why}: {error}"
         );
         assert!(error.contains(fragment), "{why}: {error}");
@@ -462,7 +467,7 @@ mod tests {
         // suffix) would put `a-b` first: advancements are NOT in recipe order.
         let sorted = verify(&[
             ("minecraft:story/a-b", &child),
-            ("minecraft:recipes/misc/stick", &unlock()),
+            ("minecraft:recipes/misc/test_gadget", &unlock()),
             ("minecraft:story/a", &display_root),
             ("minecraft:recipes/root", &recipes_root()),
         ])
@@ -471,7 +476,7 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "minecraft:recipes/misc/stick",
+                "minecraft:recipes/misc/test_gadget",
                 "minecraft:recipes/root",
                 "minecraft:story/a",
                 "minecraft:story/a-b",
@@ -598,7 +603,7 @@ mod tests {
             "minecraft:recipes/root",
             &json!({
                 "criteria": {"c": {"trigger": "minecraft:impossible"}},
-                "rewards": {"recipes": ["minecraft:stick"]}
+                "rewards": {"recipes": ["minecraft:test_gadget"]}
             }),
         )])
         .unwrap_err();
@@ -622,12 +627,15 @@ mod tests {
             ("minecraft:recipes/root", &recipes_root()),
             ("minecraft:recipes/other", &root()),
             (
-                "minecraft:recipes/misc/stick",
+                "minecraft:recipes/misc/test_gadget",
                 &mutated(&|e| e["parent"] = json!("minecraft:recipes/other")),
             ),
         ])
         .unwrap_err();
-        assert!(error.contains("minecraft:recipes/misc/stick"), "{error}");
+        assert!(
+            error.contains("minecraft:recipes/misc/test_gadget"),
+            "{error}"
+        );
         assert!(error.contains("unexpected parent"), "{error}");
         assert_unlock_rejected(
             "no parent",
@@ -650,7 +658,9 @@ mod tests {
         );
         assert_unlock_rejected(
             "two reward recipes",
-            &mutated(&|e| e["rewards"]["recipes"] = json!(["minecraft:stick", "minecraft:paper"])),
+            &mutated(&|e| {
+                e["rewards"]["recipes"] = json!(["minecraft:test_gadget", "minecraft:paper"])
+            }),
             "not exactly one reward recipe",
         );
         assert_unlock_rejected(
@@ -667,7 +677,7 @@ mod tests {
         );
         assert_unlock_rejected(
             "two requirement groups",
-            &mutated(&|e| e["requirements"] = json!([["has_the_recipe"], ["has_planks"]])),
+            &mutated(&|e| e["requirements"] = json!([["already_known"], ["holds_rod"]])),
             "not exactly one requirement group",
         );
         assert_unlock_rejected(
@@ -687,11 +697,11 @@ mod tests {
                 "parent": "minecraft:recipes/root",
                 "criteria": criteria,
                 "requirements": [names],
-                "rewards": {"recipes": ["minecraft:stick"]}
+                "rewards": {"recipes": ["minecraft:test_gadget"]}
             })
         };
         let own = json!({
-            "conditions": {"recipes": "minecraft:stick"},
+            "conditions": {"recipes": "minecraft:test_gadget"},
             "trigger": "minecraft:recipe_unlocked"
         });
         let tick = json!({"trigger": "minecraft:tick"});
@@ -721,7 +731,7 @@ mod tests {
         assert_unlock_rejected(
             "recipe_unlocked with more conditions",
             &with_criteria(json!({
-                "r": {"conditions": {"recipes": "minecraft:stick", "x": 1}, "trigger": "minecraft:recipe_unlocked"},
+                "r": {"conditions": {"recipes": "minecraft:test_gadget", "x": 1}, "trigger": "minecraft:recipe_unlocked"},
                 "t": tick
             })),
             "unexpected conditions",
@@ -737,7 +747,7 @@ mod tests {
         verify(&[
             ("minecraft:recipes/root", &recipes_root()),
             (
-                "minecraft:recipes/misc/stick",
+                "minecraft:recipes/misc/test_gadget",
                 &with_criteria(
                     json!({"r": own, "t": {"conditions": {}, "trigger": "minecraft:tick"}}),
                 ),
@@ -753,22 +763,22 @@ mod tests {
             json!({
                 "parent": "minecraft:recipes/root",
                 "criteria": {
-                    "r": {"conditions": {"recipes": "minecraft:stick"}, "trigger": "minecraft:recipe_unlocked"},
+                    "r": {"conditions": {"recipes": "minecraft:test_gadget"}, "trigger": "minecraft:recipe_unlocked"},
                     "i": {"conditions": conditions, "trigger": "minecraft:inventory_changed"}
                 },
                 "requirements": [["r", "i"]],
-                "rewards": {"recipes": ["minecraft:stick"]}
+                "rewards": {"recipes": ["minecraft:test_gadget"]}
             })
         };
         let block = |conditions: Value| {
             json!({
                 "parent": "minecraft:recipes/root",
                 "criteria": {
-                    "r": {"conditions": {"recipes": "minecraft:stick"}, "trigger": "minecraft:recipe_unlocked"},
+                    "r": {"conditions": {"recipes": "minecraft:test_gadget"}, "trigger": "minecraft:recipe_unlocked"},
                     "b": {"conditions": conditions, "trigger": "minecraft:enter_block"}
                 },
                 "requirements": [["r", "b"]],
-                "rewards": {"recipes": ["minecraft:stick"]}
+                "rewards": {"recipes": ["minecraft:test_gadget"]}
             })
         };
         assert_unlock_rejected(
@@ -849,7 +859,7 @@ mod tests {
         ] {
             verify(&[
                 ("minecraft:recipes/root", &recipes_root()),
-                ("minecraft:recipes/misc/stick", &entry),
+                ("minecraft:recipes/misc/test_gadget", &entry),
             ])
             .unwrap();
         }
@@ -859,25 +869,28 @@ mod tests {
     fn an_unlock_rewards_a_recipe_that_exists_and_is_rewarded_once() {
         let mut unknown = unlock();
         unknown["rewards"]["recipes"] = json!(["minecraft:nothing"]);
-        unknown["criteria"]["has_the_recipe"]["conditions"]["recipes"] = json!("minecraft:nothing");
+        unknown["criteria"]["already_known"]["conditions"]["recipes"] = json!("minecraft:nothing");
         let error = verify(&[
             ("minecraft:recipes/root", &recipes_root()),
-            ("minecraft:recipes/misc/stick", &unknown),
+            ("minecraft:recipes/misc/test_gadget", &unknown),
         ])
         .unwrap_err();
-        assert!(error.contains("minecraft:recipes/misc/stick"), "{error}");
+        assert!(
+            error.contains("minecraft:recipes/misc/test_gadget"),
+            "{error}"
+        );
         assert!(
             error.contains("unknown recipe minecraft:nothing"),
             "{error}"
         );
         let error = verify(&[
             ("minecraft:recipes/root", &recipes_root()),
-            ("minecraft:recipes/misc/stick", &unlock()),
-            ("minecraft:recipes/misc/stick_again", &unlock()),
+            ("minecraft:recipes/misc/test_gadget", &unlock()),
+            ("minecraft:recipes/misc/test_gadget_again", &unlock()),
         ])
         .unwrap_err();
         assert!(
-            error.contains("minecraft:recipes/misc/stick_again"),
+            error.contains("minecraft:recipes/misc/test_gadget_again"),
             "{error}"
         );
         assert!(error.contains("more than one advancement"), "{error}");
