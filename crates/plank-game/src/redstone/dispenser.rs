@@ -1044,7 +1044,8 @@ fn execute_unit(
             Chain::Success(stack)
         }
         DispenseBehaviorKind::Shear => {
-            let worked = shear_beehive(world, target) || shear_entity_in_front(world, target);
+            let worked =
+                shear_beehive(world, target, &stack) || shear_entity_in_front(world, target);
             if worked {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
                 Chain::Success(stack)
@@ -1790,7 +1791,7 @@ fn execute(
             // a full beehive first, then the entities in front; one damage on any
             // success. A refusal in 26.4 is the exhausted chain.
             let pos = source.target();
-            let worked = shear_beehive(world, pos) || shear_entity_in_front(world, pos);
+            let worked = shear_beehive(world, pos, &stack) || shear_entity_in_front(world, pos);
             if worked {
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
@@ -2461,7 +2462,7 @@ fn reset_honey_level(world: &mut dyn BlockWorld, pos: BlockPos, hive: u16) {
 
 /// `ShearsDispenseItemBehavior.tryShearBeehive`: the shear sound, three honeycomb popped from
 /// the hive, the honey level reset.
-fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos, tool: &ItemStack) -> bool {
     let hive = world.state(pos);
     if !full_beehive(hive) {
         return false;
@@ -2472,7 +2473,7 @@ fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
         crate::blocks::beehive::HARVEST_TABLE,
         pos,
         hive,
-        None,
+        Some(tool),
     );
     let block_drops = world.context_ref().rules.block_drops;
     for drop in honeycomb {

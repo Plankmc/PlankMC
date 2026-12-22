@@ -125,14 +125,25 @@ pub fn use_without_item(
 }
 
 /// The harvest of `CaveVines.use` by `picker` (a player or a fox) of vines with berries:
-/// the `harvest/cave_vine` table popped at the block and the pick sound, both drawing from
-/// the level random `random`, then the berries cleared.
+/// [`drop_glow_berries`], then [`clear_glow_berries`].
 pub fn harvest_glow_berry(
     world: &mut dyn BlockWorld,
     random: &mut dyn RandomSource,
     pos: BlockPos,
     state: u16,
     picker: crate::entity::EntityRef,
+) {
+    drop_glow_berries(world, random, pos, state);
+    clear_glow_berries(world, pos, state, picker);
+}
+
+/// The first half of the harvest: the `harvest/cave_vine` table popped at the block and the
+/// pick sound, both drawing from the level random `random`.
+pub fn drop_glow_berries(
+    world: &mut dyn BlockWorld,
+    random: &mut dyn RandomSource,
+    pos: BlockPos,
+    state: u16,
 ) {
     let drops = crate::loot::interact::roll_block_interact(world, HARVEST_TABLE, pos, state, None);
     // `block_drops` off spawns nothing; the positions are drawn either way.
@@ -144,6 +155,15 @@ pub fn harvest_glow_berry(
     }
     let pitch = random.next_float_between(PICK_PITCH.0, PICK_PITCH.1);
     super::eggs::play_sound(world, pos, PICK_SOUND, 1.0, pitch);
+}
+
+/// The second half: the berries cleared, which draws from the level's own random.
+pub fn clear_glow_berries(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    picker: crate::entity::EntityRef,
+) {
     let picked = with_bool(state, "berries", false);
     world.set_block_default(pos, picked, UpdateFlags::CLIENTS);
     // `gameEvent(BLOCK_CHANGE, pos, Context.of(sourceEntity, newState))`.

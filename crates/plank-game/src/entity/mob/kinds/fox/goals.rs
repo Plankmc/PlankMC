@@ -1597,8 +1597,10 @@ impl EatBerriesGoal {
         let pos = self.block_pos;
         let picker = crate::entity::EntityRef::Stored(cx.mob.id);
         let mut random = cx.mob.world.context().random.clone();
-        crate::growth::growing::harvest_glow_berry(cx.mob.world, &mut random, pos, block, picker);
+        crate::growth::growing::drop_glow_berries(cx.mob.world, &mut random, pos, block);
+        // Written back before the block changes, whose updates draw from the same random.
         cx.mob.world.context().random = random;
+        crate::growth::growing::clear_glow_berries(cx.mob.world, pos, block, picker);
     }
 }
 
