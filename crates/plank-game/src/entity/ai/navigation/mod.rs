@@ -1016,46 +1016,49 @@ impl PathNavigation {
         b.x * a.x + b.y * a.y + b.z * a.z < 0.0
     }
 
-    /// `doStuckDetection(mobPos)`.
+    /// `doStuckDetection(mobPos)`: the movement check once per interval, then the node timeout.
     fn do_stuck_detection(&mut self, mob: &MobCtx<'_>, mob_pos: Vec3) {
         let speed = mob.mob().mob.body.speed;
         if self.tick - self.last_stuck_check > STUCK_CHECK_INTERVAL {
-            let effective = if speed >= 1.0 { speed } else { speed * speed };
-            let threshold = effective * 100.0 * STUCK_THRESHOLD_DISTANCE_FACTOR;
-            let threshold = f64::from(threshold);
-            if length_sqr(sub(mob_pos, self.last_stuck_check_pos)) < threshold * threshold {
-                self.is_stuck = true;
-                self.path = None;
-            } else {
-                self.is_stuck = false;
-            }
-            self.last_stuck_check = self.tick;
-            self.last_stuck_check_pos = mob_pos;
-        }
-        if let Some(path) = &self.path
-            && !path.is_done()
-        {
-            let pos = path.nodes[path.next].pos();
-            let time = mob.game_time();
-            if pos == self.timeout_cached_node {
-                self.timeout_timer += time - self.last_timeout_check;
-            } else {
-                self.timeout_cached_node = pos;
-                let distance = length_sqr(sub(mob_pos, bottom_center(pos))).sqrt();
-                self.timeout_limit = if speed > 0.0 {
-                    distance / f64::from(speed) * 20.0
-                } else {
-                    0.0
-                };
-            }
-            #[allow(clippy::cast_precision_loss, reason = "vanilla's long to double")]
-            let timer = self.timeout_timer as f64;
-            if self.timeout_limit > 0.0 && timer > self.timeout_limit * 3.0 {
-                self.reset_stuck_timeout();
+            let pace = if speed >= 1.0 { speed } else { speed * speed };
+            let required = f64::from(pace * 100.0 * STUCK_THRESHOLD_DISTANCE_FACTOR);
+            // Decided against the old snapshot, which is replaced afterwards.
+            self.is_stuck =
+                length_sqr(sub(mob_pos, self.last_stuck_check_pos)) < required * required;
+            if self.is_stuck {
                 self.path = None;
             }
-            self.last_timeout_check = time;
+            self.reset_stuck_check(mob_pos);
         }
+        // A path dropped just above is no longer timed.
+        self.check_node_timeout(mob, mob_pos, speed);
+    }
+
+    /// Drops the path when the mob takes three times the expected time to reach its next node.
+    fn check_node_timeout(&mut self, mob: &MobCtx<'_>, mob_pos: Vec3, speed: f32) {
+        let Some(path) = self.path.as_ref().filter(|path| !path.is_done()) else {
+            return;
+        };
+        let heading = path.nodes[path.next].pos();
+        let now = mob.game_time();
+        if heading == self.timeout_cached_node {
+            self.timeout_timer += now - self.last_timeout_check;
+        } else {
+            self.timeout_cached_node = heading;
+            let distance = length_sqr(sub(mob_pos, bottom_center(heading))).sqrt();
+            self.timeout_limit = if speed > 0.0 {
+                distance / f64::from(speed) * 20.0
+            } else {
+                0.0
+            };
+        }
+        #[allow(clippy::cast_precision_loss, reason = "vanilla's long to double")]
+        let waited = self.timeout_timer as f64;
+        if self.timeout_limit > 0.0 && waited > self.timeout_limit * 3.0 {
+            self.reset_stuck_timeout();
+            self.path = None;
+        }
+        self.last_timeout_check = now;
     }
 
     /// `resetStuckCheck`: restarts the 100-tick movement check at `mob_pos`.
