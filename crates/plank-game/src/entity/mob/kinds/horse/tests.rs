@@ -2105,8 +2105,8 @@ fn gallop_counter_reset_reads_only_the_client_input_in_26_4() {
     }
 }
 
-/// `AbstractHorse.handleEating`: a used food is an `eat` event; an unused one and a llama's
-/// meal post nothing.
+/// `AbstractHorse.handleEating`: a used food is an `eat` event; an unused one posts nothing
+/// and a llama's meal is only the player's click.
 #[test]
 fn feeding_a_horse_by_hand_posts_eat() {
     use crate::interaction::place_context::Hand;
@@ -2137,22 +2137,28 @@ fn feeding_a_horse_by_hand_posts_eat() {
             .iter()
             .map(|post| {
                 assert_eq!(post.origin, AT);
-                assert_eq!(
-                    post.context.source,
-                    Some(crate::entity::EntityRef::Stored(id))
-                );
+                // The meal is the horse's, the click the player's.
+                let source = if post.event == GameEvent::ENTITY_INTERACT {
+                    crate::entity::EntityRef::Player(PLAYER)
+                } else {
+                    crate::entity::EntityRef::Stored(id)
+                };
+                assert_eq!(post.context.source, Some(source));
                 post.event
             })
             .collect()
     };
     assert_eq!(
         feed("minecraft:horse", "minecraft:wheat", false),
-        [GameEvent::EAT]
+        [GameEvent::EAT, GameEvent::ENTITY_INTERACT]
     );
     assert_eq!(
         feed("minecraft:horse", "minecraft:wheat", true),
         [],
         "tamed, grown and at full health"
     );
-    assert_eq!(feed("minecraft:llama", "minecraft:hay_block", false), []);
+    assert_eq!(
+        feed("minecraft:llama", "minecraft:hay_block", false),
+        [GameEvent::ENTITY_INTERACT]
+    );
 }

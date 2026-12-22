@@ -93,9 +93,14 @@ fn a_sheared_snow_golem_posts_shear_with_the_player() {
     give(&mut h.world, "minecraft:shears");
     let result = h.mob(|cx| super::interact(cx, PLAYER, Hand::Main));
     assert!(matches!(result, InteractionResult::Success(_)));
+    // The click the golem took follows its shear (`Mob.interact`).
+    let player = Some(EntityRef::Player(PLAYER));
     assert_eq!(
         seen(&mut h.world),
-        [(GameEvent::SHEAR, AT, Some(EntityRef::Player(PLAYER)))]
+        [
+            (GameEvent::SHEAR, AT, player),
+            (GameEvent::ENTITY_INTERACT, AT, player)
+        ]
     );
 
     // The dispenser posts its own event: the golem's part posts none.
@@ -281,12 +286,21 @@ fn a_fox_mouth_item_posts_unequip() {
 fn an_allay_posts_unequip_when_given_and_relieved_of_an_item() {
     let mut h = listening("minecraft:allay");
     let source = Some(EntityRef::Stored(h.id));
+    // Each click the allay took follows its change of hand (`Mob.interact`).
+    let posts = [
+        (GameEvent::UNEQUIP, AT, source),
+        (
+            GameEvent::ENTITY_INTERACT,
+            AT,
+            Some(EntityRef::Player(PLAYER)),
+        ),
+    ];
     give(&mut h.world, "minecraft:diamond");
     h.mob(|cx| super::interact(cx, PLAYER, Hand::Main));
-    assert_eq!(seen(&mut h.world), [(GameEvent::UNEQUIP, AT, source)]);
+    assert_eq!(seen(&mut h.world), posts);
     give(&mut h.world, "");
     h.mob(|cx| super::interact(cx, PLAYER, Hand::Main));
-    assert_eq!(seen(&mut h.world), [(GameEvent::UNEQUIP, AT, source)]);
+    assert_eq!(seen(&mut h.world), posts);
 }
 
 /// The trader's drink: the bottle into the hand, the finished bucket, the emptied hand.

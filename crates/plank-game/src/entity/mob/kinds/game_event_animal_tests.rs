@@ -68,14 +68,20 @@ fn ticked(world: &mut MemoryWorld, id: i32) {
         .tick_count = 1;
 }
 
-/// The events posted since the last call, each at the mob with the mob as its source.
+/// The events posted since the last call, each at the mob with the mob as its source, but
+/// for the player's click on it.
 fn posted(world: &mut MemoryWorld, id: i32) -> Vec<GameEvent> {
     world
         .take_game_events()
         .iter()
         .map(|post| {
             assert_eq!(post.origin, AT);
-            assert_eq!(post.context.source, Some(EntityRef::Stored(id)));
+            let source = if post.event == GameEvent::ENTITY_INTERACT {
+                EntityRef::Player(PLAYER)
+            } else {
+                EntityRef::Stored(id)
+            };
+            assert_eq!(post.context.source, Some(source));
             post.event
         })
         .collect()
@@ -110,13 +116,15 @@ fn a_dashing_camel_announces_the_dash() {
 #[test]
 fn a_camel_announces_a_meal_that_did_something() {
     let (mut world, id) = level("minecraft:camel", "minecraft:cactus");
+    // A meal that did something also takes the click (`Mob.interact`).
+    let meal = [GameEvent::EAT, GameEvent::ENTITY_INTERACT];
     interact(&mut world, id);
-    assert_eq!(posted(&mut world, id), [GameEvent::EAT], "falls in love");
+    assert_eq!(posted(&mut world, id), meal, "falls in love");
     interact(&mut world, id);
     assert_eq!(posted(&mut world, id), [], "in love, grown, full health");
     mob_mut(&mut world, id).living.health = 1.0;
     interact(&mut world, id);
-    assert_eq!(posted(&mut world, id), [GameEvent::EAT]);
+    assert_eq!(posted(&mut world, id), meal);
 }
 
 /// `Wolf.tick`: the shake announces itself on its first frame only.
@@ -142,7 +150,10 @@ fn wolf_armor_put_on_by_the_owner_is_an_equip() {
     }
     ticked(&mut world, id);
     interact(&mut world, id);
-    assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
+    assert_eq!(
+        posted(&mut world, id),
+        [GameEvent::EQUIP, GameEvent::ENTITY_INTERACT]
+    );
 }
 
 #[test]
@@ -153,7 +164,10 @@ fn nautilus_armor_put_on_by_hand_is_an_equip() {
     }
     ticked(&mut world, id);
     interact(&mut world, id);
-    assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
+    assert_eq!(
+        posted(&mut world, id),
+        [GameEvent::EQUIP, GameEvent::ENTITY_INTERACT]
+    );
 }
 
 #[test]
@@ -174,7 +188,10 @@ fn horse_armor_put_on_by_hand_is_an_equip() {
     }
     ticked(&mut world, id);
     interact(&mut world, id);
-    assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
+    assert_eq!(
+        posted(&mut world, id),
+        [GameEvent::EQUIP, GameEvent::ENTITY_INTERACT]
+    );
 }
 
 /// `MushroomCow.mobInteract`: the shear event comes from where the mooshroom stood, with the
