@@ -341,20 +341,9 @@ pub fn player_controls(mob: &Mob) -> bool {
     super::super::saddle::is_saddled(mob)
 }
 
-/// `getRiddenInput`: the shared nautilus steering.
-pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput, game_time: i64) -> Vec3 {
-    abstract_nautilus::ridden_input(mob, input, game_time)
-}
-
-/// `getRiddenSpeed`: the shared nautilus speed.
-pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
-    let _ = rider_sprinting;
-    abstract_nautilus::ridden_speed(mob)
-}
-
 /// `tickRidden`: the shared nautilus rotation and dash.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-    abstract_nautilus::tick_ridden(cx, rider, input);
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
+    abstract_nautilus::tick_ridden(cx, rider);
 }
 
 /// `canJump`: saddled.
@@ -362,14 +351,9 @@ pub fn can_jump(mob: &Mob) -> bool {
     abstract_nautilus::can_jump(mob)
 }
 
-/// `onPlayerJump`: the shared dash charge.
-pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    abstract_nautilus::on_player_jump(cx, power);
-}
-
 /// `handleStartJump`: the shared dash start.
-pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
-    abstract_nautilus::handle_start_jump(cx, scale);
+pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
+    abstract_nautilus::handle_start_jump(cx);
 }
 
 /// `handleStopJump`: nothing.

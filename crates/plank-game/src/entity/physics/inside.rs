@@ -295,6 +295,9 @@ impl ContactBody {
         let facts = u16::try_from(base.type_id)
             .ok()
             .and_then(plank_data::entities::entity_type);
+        // `isClientAuthoritative`: `getControllingPassenger` is a player.
+        let client_authoritative =
+            crate::entity::riding::controlling_player_of_level(world, id).is_some();
         Some(Self {
             entity: EntityRef::Stored(id),
             type_id: base.type_id,
@@ -321,9 +324,9 @@ impl ContactBody {
             // `isSleeping` of a mob; `isHeartBound` of a creaking.
             sleeping: matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.sleeping_pos.is_some()),
             heart_bound: matches!(&entity.kind, EntityKind::Mob(mob) if crate::entity::mob::kinds::creaking::is_heart_bound(mob)),
-            // `isClientAuthoritative`: `getControllingPassenger` is a player.
-            client_authoritative: crate::entity::riding::controlling_player_of_level(world, id)
-                .is_some(),
+            client_authoritative,
+            known_movement: client_authoritative
+                .then(|| crate::entity::riding::known_movement(world, id)),
             // `ItemEntity.fireImmune`: the stack's `damage_resistant` counts too (netherite
             // in lava is never set on fire).
             fire_immune: match &entity.kind {

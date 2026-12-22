@@ -39,7 +39,7 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
         "tp Alpha 0.5 -60 0.5 0 0",
         "time set 6000",
         "difficulty peaceful",
-        "gamerule doMobSpawning false",
+        "gamerule spawn_mobs false",
     ])
     .await
 }
@@ -374,8 +374,8 @@ async fn overworld_map_in_nether(server: &TickServer) -> Result<Vec<String>> {
             "execute in minecraft:the_nether run tp Bravo 0.5 -60 0.5 0 0",
             "time set 6000",
             "difficulty peaceful",
-            "gamerule doMobSpawning false",
-            "gamerule doDaylightCycle false",
+            "gamerule spawn_mobs false",
+            "gamerule advance_time false",
         ],
     )
     .await?;
@@ -446,8 +446,8 @@ async fn empty_map_sound(server: &TickServer) -> Result<Vec<String>> {
             "tp Bravo 2.5 -60 0.5 0 0",
             "time set 6000",
             "difficulty peaceful",
-            "gamerule doMobSpawning false",
-            "gamerule doDaylightCycle false",
+            "gamerule spawn_mobs false",
+            "gamerule advance_time false",
         ],
     )
     .await?;
@@ -520,8 +520,8 @@ async fn marker_removed_on_disconnect(server: &TickServer) -> Result<Vec<String>
             "tp Bravo 10.5 -60 10.5 0 0",
             "time set 6000",
             "difficulty peaceful",
-            "gamerule doMobSpawning false",
-            "gamerule doDaylightCycle false",
+            "gamerule spawn_mobs false",
+            "gamerule advance_time false",
         ],
     )
     .await?;
@@ -673,7 +673,7 @@ async fn mark_banner_phase_a(server: &TickServer) -> Result<()> {
         "tp Alpha 0.5 -60 0.5 0 0",
         "time set 6000",
         "difficulty peaceful",
-        "gamerule doMobSpawning false",
+        "gamerule spawn_mobs false",
         "setblock 2 -60 2 minecraft:white_banner",
         "give Alpha minecraft:map 1",
     ])

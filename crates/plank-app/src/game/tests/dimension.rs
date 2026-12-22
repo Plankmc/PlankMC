@@ -6,14 +6,17 @@
 use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    ClientCommand, ClientCommandAction, PlayerInfoUpdate, PlayerLoaded, PlayerPosition,
-    RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, SystemChat, UpdateAttributes,
+    ClientCommand, ClientCommandAction, PlayerCombatKill, PlayerInfoUpdate, PlayerLoaded,
+    PlayerPosition, RemoveEntities, Respawn, Serverbound, SetDefaultSpawnPosition, SystemChat,
+    UpdateAttributes,
 };
-use plank_types::Vec3;
+use plank_types::{TextComponent, Vec3};
 
 use super::levels::{NETHER_UUID, run, saved_in, state_with_levels, three_levels};
 use super::*;
 use crate::game::player::{LevelChange, LevelTransition};
+use plank_game::living::combat_tracker::CombatEntry;
+use plank_game::stat::{StatKey, StatKind};
 
 /// Every packet of type `P` the recorder saw, decoded.
 pub(super) fn all<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
@@ -801,6 +804,107 @@ fn tp_moves_a_non_player_across_levels() {
     );
 }
 
+/// `/spreadplayers` sends every target to the level the command runs in (official 26.3 and
+/// 26.4 `SpreadPlayersCommand.setPlayerPositions`: `entity.teleportTo(level, ...)` for
+/// players and non-players alike): a cow and a player in the nether are spread by a
+/// command run in the overworld and end up in the overworld at the chosen spot.
+#[test]
+fn spreadplayers_moves_targets_into_the_source_level() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    // Safe ground in the overworld for the spread search.
+    state.console_command("fill -8 -61 -8 8 -61 8 minecraft:stone");
+    state.console_command("execute in minecraft:the_nether run summon minecraft:cow 0.5 63.5 0.5");
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(0.5, 64.0, 0.5), 0.0, 0.0);
+    assert_eq!(state.change_level(1, transition), LevelChange::Moved);
+    let cows = |state: &mut ServerState, level: LevelId| {
+        state
+            .in_level(level, false, |state| {
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .filter(|e| {
+                        plank_game::entity::types::type_name(e.base.type_id)
+                            == Some("minecraft:cow")
+                    })
+                    .map(|e| e.base.pos)
+                    .collect::<Vec<Vec3>>()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(cows(&mut state, LevelId::NETHER).len(), 1);
+    state.console_command("spreadplayers 0 0 1 10 false @e");
+    let spread = cows(&mut state, LevelId::OVERWORLD);
+    assert_eq!(spread.len(), 1, "the cow is in the overworld: {spread:?}");
+    assert!(
+        cows(&mut state, LevelId::NETHER).is_empty(),
+        "the cow left the nether"
+    );
+    let cow = spread[0];
+    assert_eq!(cow.y, -60.0, "standing on the overworld floor: {cow:?}");
+    assert!(cow.x.abs() <= 10.0 && cow.z.abs() <= 10.0, "{cow:?}");
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::OVERWORLD),
+        "the player followed"
+    );
+}
+
+/// A cross-level `/tp` that selects a vehicle and its passenger goes on after the
+/// vehicle's move recreates the passenger (official `Entity.teleport` returns null for a
+/// removed entity and `performTeleport` skips it silently).
+#[test]
+fn tp_across_levels_skips_a_target_its_vehicle_already_moved() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    state.console_command(
+        "summon minecraft:minecart 0.5 -59.5 0.5 {Passengers:[{id:\"minecraft:pig\"}]}",
+    );
+    state.console_command("summon minecraft:cow 2.5 -59.5 2.5");
+    let count = |state: &mut ServerState, level: LevelId| {
+        state
+            .in_level(level, false, |state| {
+                state.block_changes.context.entities.iter().count()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(count(&mut state, LevelId::OVERWORLD), 3);
+    state.console_command("execute in minecraft:the_nether run tp @e[type=!player] 0 80 0");
+    assert_eq!(
+        count(&mut state, LevelId::NETHER),
+        3,
+        "every target moved, the recreated passenger included"
+    );
+    assert_eq!(count(&mut state, LevelId::OVERWORLD), 0);
+}
+
+/// A cross-level `/tp` with `~` on Y keeps the entity's vertical motion and on-ground
+/// state on the copy: official `performTeleport`'s tail runs on the removed original.
+#[test]
+fn tp_across_levels_keeps_the_copys_vertical_motion() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    state.console_command("summon minecraft:cow 0.5 -59.5 0.5 {Motion:[0.0,0.5,0.0],OnGround:0b}");
+    state
+        .console_command("execute in minecraft:the_nether run tp @e[type=minecraft:cow] 0.5 ~ 0.5");
+    let moved = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state.block_changes.context.entities.iter().find_map(|e| {
+                (plank_game::entity::types::type_name(e.base.type_id) == Some("minecraft:cow"))
+                    .then_some((e.base.motion.y, e.base.on_ground))
+            })
+        })
+        .flatten()
+        .expect("the cow is in the nether");
+    assert_eq!(moved.0, 0.5, "the copy keeps its vertical motion");
+    assert!(!moved.1, "the copy keeps its on-ground state");
+}
+
 /// `/give` drops what does not fit at a player in the nether, in the nether.
 #[test]
 fn console_give_overflow_drops_in_the_players_level() {
@@ -945,4 +1049,124 @@ fn a_nether_command_block_uses_the_nether_as_its_source_level() {
         Some(stone),
         "the nether block's command ran in the nether"
     );
+}
+
+/// Alex and Bea (2) joined in the overworld: the state, Alex's packets and Bea's entity id.
+fn alex_and_bea() -> (ServerState, Recorder, i32) {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    storage.script_player(uuid_of("Bea"), saved_in(1));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let _bea = join(&mut state, &storage, &rx, 2, "Bea");
+    run(&mut state, &storage, &rx, 8);
+    let bea = state.players[&2].entity_id();
+    (state, alex, bea)
+}
+
+fn overworld_zombie(state: &mut ServerState) -> i32 {
+    let at = state.players[&1].pos();
+    let (mut world, _players) = state.entity_phase_parts();
+    let type_id = plank_game::entity::types::type_id("minecraft:zombie").unwrap();
+    let entity = plank_game::entity::mob::spawn::create(&mut world, type_id, at);
+    plank_game::entity::mob::spawn::add_mob(
+        &mut world,
+        entity,
+        plank_game::hooks::SpawnReason::Command,
+    )
+    .unwrap()
+}
+
+/// Alex remembers `player` and `mob` as hurting it just now, then burns to death in lava the
+/// way a level tick runs it: with the other levels' players set aside.
+fn die_remembering(
+    state: &mut ServerState,
+    player: Option<i32>,
+    mob: Option<plank_game::entity::EntityRef>,
+) {
+    let level = state.players[&1].level();
+    // Each level counts its own game time: stamp the memories on the one Alex dies in.
+    let time = state.level_state(level).expect("Alex's level").game_time();
+    let living = state.players.get_mut(&1).expect("Alex").living_mut();
+    living.kill_credit = player.map(|id| (id, time));
+    living.last_hurt_by_mob = mob.map(|entity| (entity, time));
+    living.health = 0.0;
+    // The killing blow as recorded in a level that sees no killer.
+    let blow = plank_game::living::damage::DamageSource::of("minecraft:lava");
+    living.combat.record(CombatEntry::new(blow, 4.0, 0.0), time);
+    state.in_level(level, true, |state| {
+        let source = plank_game::living::damage::DamageSource::of("minecraft:lava");
+        state.player_died_from(1, &source, true);
+    });
+    state.run_queued_level_work();
+    assert!(state.players[&1].is_dead());
+}
+
+/// The message of Alex's death screen.
+fn death_screen(recorder: &Recorder) -> TextComponent {
+    let mut kills = all::<PlayerCombatKill>(recorder);
+    kills.pop().expect("player_combat_kill").message
+}
+
+/// `death.attack.lava`, with the kill credit `killer` when there is one.
+fn lava_message(killer: Option<&str>) -> TextComponent {
+    let name = |name: &str| crate::game::chat::display_name(name, uuid_of(name));
+    match killer {
+        Some(killer) => TextComponent::translatable(
+            "death.attack.lava.player",
+            vec![name("Alex"), name(killer)],
+        ),
+        None => TextComponent::translatable("death.attack.lava", vec![name("Alex")]),
+    }
+}
+
+fn killed_by(state: &ServerState, name: &str) -> i32 {
+    state.players[&1]
+        .stats()
+        .get(&StatKey::new(StatKind::KilledBy, name.to_owned()))
+}
+
+#[test]
+fn a_player_killer_in_another_level_keeps_the_kill_credit() {
+    let (mut state, alex, bea) = alex_and_bea();
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(8.5, 70.0, -3.5), 0.0, 0.0);
+    assert_eq!(state.change_level(2, transition), LevelChange::Moved);
+    let zombie = overworld_zombie(&mut state);
+    die_remembering(
+        &mut state,
+        Some(bea),
+        Some(plank_game::entity::EntityRef::Stored(zombie)),
+    );
+    assert_eq!(killed_by(&state, "minecraft:player"), 1);
+    assert_eq!(killed_by(&state, "minecraft:zombie"), 0);
+    let kills = StatKey::custom(plank_game::stat::custom::PLAYER_KILLS);
+    assert_eq!(state.players[&2].stats().get(&kills), 1);
+    assert_eq!(death_screen(&alex), lava_message(Some("Bea")));
+}
+
+#[test]
+fn a_remembered_player_who_left_gives_no_mob_the_kill_credit() {
+    let (mut state, alex, _bea) = alex_and_bea();
+    let zombie = overworld_zombie(&mut state);
+    die_remembering(
+        &mut state,
+        Some(999_999),
+        Some(plank_game::entity::EntityRef::Stored(zombie)),
+    );
+    assert_eq!(killed_by(&state, "minecraft:player"), 0);
+    assert_eq!(killed_by(&state, "minecraft:zombie"), 0);
+    assert_eq!(death_screen(&alex), lava_message(None));
+}
+
+#[test]
+fn a_mob_killer_left_in_another_level_keeps_the_kill_credit() {
+    let (mut state, _alex, _bea) = alex_and_bea();
+    let zombie = overworld_zombie(&mut state);
+    let transition = LevelTransition::new(LevelId::NETHER, Vec3::new(8.5, 70.0, -3.5), 0.0, 0.0);
+    assert_eq!(state.change_level(1, transition), LevelChange::Moved);
+    die_remembering(
+        &mut state,
+        None,
+        Some(plank_game::entity::EntityRef::Stored(zombie)),
+    );
+    assert_eq!(killed_by(&state, "minecraft:zombie"), 1);
 }

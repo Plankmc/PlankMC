@@ -1384,6 +1384,7 @@ mod tests {
 
     #[test]
     fn cave_system_mask_is_pinned() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // Pins the per-cave draw order (position, radius factors, room gate, tunnel
         // settings and the tunnel seed draw) of a whole cave system.
         let generator = crate::density::NoiseGenerator::new(0, "minecraft:overworld").unwrap();
@@ -1416,6 +1417,7 @@ mod tests {
 
     #[test]
     fn canyon_tunnel_mask_is_pinned() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // Pins the width-profile draws, the per-step radius/rotation draws and the
         // carve order of one canyon passage.
         let generator = crate::density::NoiseGenerator::new(0, "minecraft:overworld").unwrap();

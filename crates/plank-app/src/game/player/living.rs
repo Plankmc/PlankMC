@@ -24,6 +24,7 @@
 //! spin; the synched values carry the stuck arrows (index 12); the impulse context's keys are
 //! the living state's; the save document gets the player's pearls (`player/pearls.rs`).
 
+use crate::game::levels::holding_player;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -53,14 +54,14 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::LpVec3;
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{Identifier, TextComponent, Vec3};
+use plank_types::{BlockPos, Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
 use tracing::debug;
 
 use super::super::ServerState;
 use super::super::scoreboard::StatScoreChange;
 use super::super::tracking::LivingData;
-use super::Player;
+use super::{Player, StandUp, stand_up};
 use plank_game::stat::{StatKey, custom};
 
 /// The keys of the player's file the living state owns (D22): the stored document no longer
@@ -111,8 +112,9 @@ pub(in crate::game) struct Vitals {
     pub health_sync: HealthSync,
     /// The moves accepted since the last living tick (`from`, `to`), for the contact pass.
     pub movements: Vec<(Vec3, Vec3)>,
-    /// The moves accepted since the last fall check: from, to, on ground before and after, and
-    /// whether the client's target was above the last good position (`movedUpwards`).
+    /// The moves accepted since the last fall check: from, to, whether the move was a jump
+    /// (leaving the ground upwards), the client's ground flag after it, and whether the
+    /// client's target was above the last good position (`movedUpwards`).
     pub(super) fall_moves: Vec<(Vec3, Vec3, bool, bool, bool)>,
     /// `getKnownMovement` (M10b B11, B46): the last accepted move's delta.
     pub known_movement: Vec3,
@@ -126,7 +128,7 @@ impl Vitals {
         &mut self,
         from: Vec3,
         to: Vec3,
-        was_on_ground: bool,
+        jumped: bool,
         on_ground: bool,
         moved_upwards: bool,
     ) {
@@ -135,7 +137,7 @@ impl Vitals {
         }
         self.movements.push((from, to));
         self.fall_moves
-            .push((from, to, was_on_ground, on_ground, moved_upwards));
+            .push((from, to, jumped, on_ground, moved_upwards));
         self.known_movement = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
     }
 }
@@ -295,7 +297,10 @@ pub(in crate::game) struct PlayerCtx<'a> {
     client_loaded: bool,
     spectator: bool,
     sneaking: bool,
-    sleeping: bool,
+    /// The bed the player sleeps in.
+    sleeping: Option<BlockPos>,
+    /// A hurt woke it: the teleport out of the bed zeroes the motion before a knockback.
+    woke: bool,
     motion: Vec3,
     motion_set: bool,
     /// The players behind damage sources, resolved on demand.
@@ -326,6 +331,12 @@ impl<'a> PlayerCtx<'a> {
         sources: PlayerSources<'a>,
     ) -> Self {
         let vitals = &player.movement.vitals;
+        let known_movement = plank_game::entity::riding::player_known_movement(
+            &*world,
+            player.entity_id(),
+            player.vehicle(),
+            vitals.known_movement,
+        );
         Self {
             world,
             name: player.profile.name.clone(),
@@ -342,7 +353,8 @@ impl<'a> PlayerCtx<'a> {
             client_loaded: player.has_client_loaded(),
             spectator: player.game_mode() == plank_types::GameMode::Spectator,
             sneaking: player.shift_key_down(),
-            sleeping: player.sleeping().is_some(),
+            sleeping: player.sleeping().map(|sleep| sleep.pos),
+            woke: false,
             motion: vitals.body.motion,
             motion_set: false,
             sources,
@@ -352,7 +364,7 @@ impl<'a> PlayerCtx<'a> {
             pitch: player.pitch(),
             main_arm_is_right: player.main_hand() == 1,
             eyes,
-            known_movement: vitals.known_movement,
+            known_movement,
             inventory: (0..INVENTORY_SLOTS)
                 .map(|slot| player.inventory().items.client_view(slot))
                 .collect(),
@@ -379,10 +391,14 @@ impl<'a> PlayerCtx<'a> {
             changed,
             motion,
             motion_set,
+            woke,
             mut events,
             inventory_changed,
             ..
         } = self;
+        if woke {
+            player.movement.vitals.body.motion = Vec3::default();
+        }
         if motion_set && !drop_motion {
             // Only the knockbacks set the motion here; `knockback` also sets `hasImpulse`,
             // whose motion goes to the trackers at the next tracker pass (D37 amendment).
@@ -452,7 +468,25 @@ impl LivingCtx for PlayerCtx<'_> {
     }
 
     fn is_sleeping(&self) -> bool {
-        self.sleeping
+        self.sleeping.is_some()
+    }
+
+    fn stop_sleeping(&mut self) {
+        let Some(bed) = self.sleeping.take() else {
+            return;
+        };
+        let stand = stand_up(self.world, bed, self.position, self.yaw, self.pitch);
+        self.position = stand.pos;
+        self.yaw = stand.yaw;
+        self.pitch = stand.pitch;
+        self.eyes = Vec3::new(stand.pos.x, stand.pos.y + 1.62, stand.pos.z);
+        self.motion = Vec3::default();
+        self.woke = true;
+        self.events.push(LivingEvent::StoppedSleeping {
+            pos: stand.pos,
+            yaw: stand.yaw,
+            pitch: stand.pitch,
+        });
     }
 
     fn events(&mut self) -> &mut LivingEvents {
@@ -654,8 +688,8 @@ impl ServerState {
         self.tracking
             .sync_players_before_phase(&mut self.players, &self.world.chunks);
         // `ServerPlayer.doTick`: the time statistics, applied after the loop through the
-        // award path (the players are borrowed by it). TIME_SINCE_REST stays the value the
-        // phantom spawner reads (`PlayerRest`), kept in the statistics too.
+        // award path (the players are borrowed by it). TIME_SINCE_REST is awarded one per
+        // awake tick; the phantom spawner reads the same timer (`PlayerRest`).
         let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
         for (connection, player) in &mut self.players {
             tick::common_tick(&mut player.living);
@@ -682,7 +716,7 @@ impl ServerState {
                 changes.push((
                     *connection,
                     StatKey::custom(custom::TIME_SINCE_REST),
-                    StatScoreChange::Set(player.rest.ticks()),
+                    StatScoreChange::Add(1),
                 ));
             }
             // `doTick`: `if (isDiscrete()) awardStat(CROUCH_TIME)`.
@@ -1228,7 +1262,7 @@ impl ServerState {
         // the lazy sources are compared with in tests.
         #[cfg(test)]
         let oracle = damage_sources(self.players.values());
-        let mut player = self.players.remove(&connection)?;
+        let player = self.players.remove(&connection)?;
         let entity_id = player.entity_id();
         // The player is out of the map and the body changes it: its source is the state
         // before the body ran, as the old list had it.
@@ -1240,23 +1274,28 @@ impl ServerState {
             .map_or(Vec3::new(position.x, position.y + 1.62, position.z), |f| {
                 f.eyes
             });
-        let (result, events) = {
-            let (mut world, players) = self.level_blocks_with_players(facts.to_vec());
-            let sources = PlayerSources {
-                own,
-                players,
-                #[cfg(test)]
-                oracle: &oracle,
-            };
-            let mut ctx = PlayerCtx::new(&mut world, &player, eyes, sources);
-            let result = body(
-                &mut player.living,
-                &mut player.movement.vitals.body,
-                &mut ctx,
-            );
-            (result, ctx.finish(&mut player, false))
-        };
-        self.players.insert(connection, player);
+        let (result, events) = holding_player(
+            self,
+            |s| &mut s.players,
+            connection,
+            player,
+            |s, player| {
+                let (mut world, players) = s.level_blocks_with_players(facts.to_vec());
+                let sources = PlayerSources {
+                    own,
+                    players,
+                    #[cfg(test)]
+                    oracle: &oracle,
+                };
+                let mut ctx = PlayerCtx::new(&mut world, player, eyes, sources);
+                let result = body(
+                    &mut player.living,
+                    &mut player.movement.vitals.body,
+                    &mut ctx,
+                );
+                (result, ctx.finish(player, false))
+            },
+        );
         Some((result, events))
     }
 
@@ -1331,8 +1370,6 @@ impl ServerState {
         let Some(connection) = self.connection_of(target) else {
             return;
         };
-        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage.
-        self.wake_player(connection, true, true);
         let facts = self.player_facts();
         if let Some((_, events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
@@ -1409,26 +1446,17 @@ impl ServerState {
                     self.tracking.sync_health(connection, health);
                 }
                 LivingEvent::DamageEvent { source } => {
-                    if let Some(bytes) = encode(&damage_event(entity_id, &source)) {
-                        self.tracking.send_to_player_viewers_and_self(
-                            connection,
-                            &bytes,
-                            &mut self.players,
-                        );
-                    }
+                    self.send_self_and_viewers(connection, &damage_event(entity_id, &source));
+                }
+                LivingEvent::StoppedSleeping { pos, yaw, pitch } => {
+                    self.finish_wake(connection, StandUp { pos, yaw, pitch }, true, true);
                 }
                 LivingEvent::HurtAnimation { yaw } => player.send(&HurtAnimation {
                     entity_id: VarInt(entity_id),
                     yaw,
                 }),
                 LivingEvent::EntityEvent(event) => {
-                    if let Some(bytes) = encode(&EntityEvent { entity_id, event }) {
-                        self.tracking.send_to_player_viewers_and_self(
-                            connection,
-                            &bytes,
-                            &mut self.players,
-                        );
-                    }
+                    self.send_self_and_viewers(connection, &EntityEvent { entity_id, event });
                 }
                 LivingEvent::Sound {
                     sound,
@@ -1477,10 +1505,10 @@ impl ServerState {
                     exclude_self,
                 } => {
                     let pos = player.pos();
-                    if let Some(holder) = SoundEventRef::registry(sound) {
+                    if let Some(sound) = SoundEventRef::registry(sound) {
                         crate::game::inventory::play_sound_now_except(
                             self,
-                            holder,
+                            sound,
                             source,
                             [pos.x, pos.y, pos.z],
                             volume,
@@ -1497,6 +1525,14 @@ impl ServerState {
         // Food hooks of eats that raised no event (the saturation effect outside the tick).
         if let Some(player) = self.players.get_mut(&connection) {
             super::using::send_food_syncs(player);
+        }
+    }
+
+    /// Sends `packet` to the player and to everyone who tracks it.
+    fn send_self_and_viewers<P: Packet + Encode>(&mut self, connection: ConnectionId, packet: &P) {
+        if let Some(bytes) = encode(packet) {
+            self.tracking
+                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
         }
     }
 

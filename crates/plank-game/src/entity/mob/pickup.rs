@@ -27,10 +27,12 @@ use super::MobCtx;
 use crate::entity::events::EntityEvent;
 use crate::entity::index::IndexEntry;
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
+use crate::entity::players::NoPlayers;
 use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::hooks::{Decision, EntityDropItem, EntityPickupItem, ItemRef, Observed};
 use crate::menu::slot::equippable;
 use crate::util::uuid::insecure_uuid;
+use crate::world::BlockWorld;
 use crate::world::game_event::post_equip_event;
 
 /// The armour slots (`EquipmentSlot.Type.HUMANOID_ARMOR`).
@@ -72,7 +74,14 @@ fn wants_to_pick_up(type_id: i32, stack: &ItemStack) -> bool {
             stack.item().name() != "minecraft:glow_ink_sac"
                 && !item_tagged(stack, "minecraft:spears")
         }
-        Some("minecraft:skeleton") => !item_tagged(stack, "minecraft:spears"),
+        // `AbstractSkeleton.wantsToPickUp`.
+        Some(
+            "minecraft:skeleton"
+            | "minecraft:stray"
+            | "minecraft:bogged"
+            | "minecraft:parched"
+            | "minecraft:wither_skeleton",
+        ) => !item_tagged(stack, "minecraft:spears"),
         // M11c1 PG: the brute takes golden axes only (the piglin asks its brain, see
         // `tick_with`).
         Some("minecraft:piglin_brute") => stack.item().name() == "minecraft:golden_axe",
@@ -554,6 +563,67 @@ pub(crate) fn set_item_slot(
         &equipped,
     );
     super::kinds::on_equip(None, cx, slot);
+}
+
+/// Announces what a mount screen did to the saddle or armour slot of the mob `id`, after the
+/// slot was written. An item put in runs `onEquipItem` twice (`ArmorSlot.setByPlayer`, then
+/// the mount's `setItemSlot`): the equip sound with its draw, and `equip`, each time. One
+/// taken out posts `unequip` `removals` times.
+pub fn announce_screen_change(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    slot: EquipmentSlot,
+    old: &ItemStack,
+    new: &ItemStack,
+    removals: u8,
+) {
+    let wearer = EntityRef::Stored(id);
+    if new.is_empty() {
+        for _ in 0..removals {
+            post_equip_event(world, wearer, slot, old, new);
+        }
+        return;
+    }
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    for _ in 0..2 {
+        screen_equip_sound(&mut cx, slot, new);
+        post_equip_event(&mut *cx.world, wearer, slot, old, new);
+    }
+}
+
+/// `onEquipItem`'s sound for a mount screen's slot: the species' saddle sound, or the item's
+/// own for armour.
+fn screen_equip_sound(cx: &mut MobCtx<'_>, slot: EquipmentSlot, stack: &ItemStack) {
+    use super::species::Species;
+
+    let Some(equippable) = equippable(stack).filter(|e| e.slot == slot) else {
+        return;
+    };
+    if cx.base().silent {
+        return;
+    }
+    let _seed = cx.e().next_long();
+    let sound = if slot == EquipmentSlot::Saddle {
+        let name = match cx.mob().species {
+            Species::Camel(_)
+            | Species::CamelHusk(_)
+            | Species::Nautilus(_)
+            | Species::ZombieNautilus(_) => super::saddle::saddle_sound(cx.mob()),
+            // The horses, the only other mounts with a screen and a saddle.
+            _ => "minecraft:entity.horse.saddle",
+        };
+        super::sounds::sound_id(name)
+    } else {
+        equippable.equip_sound.as_ref().and_then(sound_id)
+    };
+    if let Some(sound) = sound {
+        cx.sound(sound, 1.0, 1.0);
+    }
 }
 
 /// `setItemSlot(slot, stack)` without the equip sound, which stays with the caller: the slot

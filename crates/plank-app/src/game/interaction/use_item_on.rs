@@ -897,7 +897,8 @@ impl ServerState {
 
     /// `EndCrystalItem.useOn` at `pos`: on obsidian or bedrock with an empty block above and
     /// no entity in the two blocks there, a crystal is placed (bottom hidden) and the fight
-    /// checks whether it completes the respawn ritual. The item is consumed.
+    /// checks whether it completes the respawn ritual. The item is consumed and, as
+    /// `ItemStack.useOn` does for a successful item interaction, its use is counted.
     fn use_end_crystal(
         &mut self,
         connection: ConnectionId,
@@ -942,6 +943,14 @@ impl ServerState {
         self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         self.consume_hand_item(connection, hand);
         self.try_respawn_end_dragon();
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Used,
+                "minecraft:end_crystal",
+            ),
+            1,
+        );
         InteractionResult::Success(SwingSource::Client)
     }
 }

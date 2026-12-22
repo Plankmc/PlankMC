@@ -139,9 +139,17 @@ pub fn sync(type_id: i32, flags: u8, synched: &mut SynchedData) {
     }
 }
 
-/// `onClimbable` of a spider or a cave spider: its climbing bit (it replaces the block test);
-/// `None` for every other mob.
+/// The `onClimbable` overrides, which replace the block test: a spider's or cave spider's
+/// climbing bit, and `false` for `AbstractHorse` (the horses, donkeys, llamas and camels),
+/// the happy ghast, the ghast and the phantom; `None` for every other mob.
 pub fn climbable_override(mob: &Mob) -> Option<bool> {
+    if super::abstract_horse::with_horse(mob, |_| ()).is_some()
+        || super::camel::state(mob).is_some()
+        || super::happy_ghast::is_happy_ghast(&mob.species)
+        || matches!(mob.species, Species::Ghast(_) | Species::Phantom(_))
+    {
+        return Some(false);
+    }
     mob.species.spider().map(|data| data.climbing())
 }
 

@@ -51,6 +51,8 @@ impl DataSlot {
             (DataValue::Int(v), DataDefault::Int(d)) => *v == d,
             (DataValue::Float(v), DataDefault::Float(d)) => v.to_bits() == d.to_bits(),
             (DataValue::Boolean(v), DataDefault::Bool(d)) => *v == d,
+            // The `pose` serializer is the pose's id: standing is 0.
+            (DataValue::Int(0), DataDefault::Name("standing")) => self.serializer_name() == "pose",
             _ => false,
         }
     }

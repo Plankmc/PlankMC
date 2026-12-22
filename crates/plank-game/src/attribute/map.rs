@@ -52,24 +52,20 @@ impl AttributeInstance {
     /// that sum times its amount, then each `AddMultipliedTotal` multiplies the running total
     /// by `1 + amount`; the result is clamped by the definition.
     pub fn value(&self, definition: Option<&AttributeDefinition>) -> f64 {
-        let of = |operation: Operation| {
+        let amounts = |wanted: Operation| {
             self.modifiers
                 .iter()
-                .map(|(modifier, _)| modifier)
-                .filter(move |modifier| modifier.operation == operation)
+                .filter(move |(modifier, _)| modifier.operation == wanted)
+                .map(|(modifier, _)| modifier.amount)
         };
-        let mut base = self.base;
-        for modifier in of(Operation::AddValue) {
-            base += modifier.amount;
-        }
-        let mut total = base;
-        for modifier in of(Operation::AddMultipliedBase) {
-            total += base * modifier.amount;
-        }
-        for modifier in of(Operation::AddMultipliedTotal) {
-            total *= 1.0 + modifier.amount;
-        }
-        definition.map_or(total, |definition| definition.sanitize(total))
+        // Folds in storage order: the floating-point result depends on it.
+        let flat = amounts(Operation::AddValue).fold(self.base, |sum, amount| sum + amount);
+        // Every share is of the flat value, never of the growing one.
+        let shared =
+            amounts(Operation::AddMultipliedBase).fold(flat, |sum, amount| sum + flat * amount);
+        let compounded = amounts(Operation::AddMultipliedTotal)
+            .fold(shared, |product, amount| product * (1.0 + amount));
+        definition.map_or(compounded, |definition| definition.sanitize(compounded))
     }
 }
 
@@ -725,5 +721,27 @@ mod tests {
         let mut grown = saved;
         grown.push(entry(names::ARMOR, 0.0));
         assert_eq!(out.list(KEY), Some(grown.as_slice()));
+    }
+
+    /// Floating-point results depend on the order within a phase: storage order.
+    #[test]
+    fn each_phase_follows_storage_order() {
+        let value = |base: f64, operation: Operation, amounts: &[f64]| {
+            let mut instance = AttributeInstance::new(base);
+            for (index, amount) in amounts.iter().enumerate() {
+                let added = modifier(&format!("t:{index}"), *amount, operation);
+                instance.modifiers.push((added, false));
+            }
+            instance.value(None)
+        };
+        let add = Operation::AddValue;
+        assert_eq!(value(0.0, add, &[1e16, 1.0, -1e16]), 0.0);
+        assert_eq!(value(0.0, add, &[1e16, -1e16, 1.0]), 1.0);
+        let scale = Operation::AddMultipliedBase;
+        assert_eq!(value(1.0, scale, &[1e16, 1.0, -1e16]), 0.0);
+        assert_eq!(value(1.0, scale, &[1e16, -1e16, 1.0]), 1.0);
+        let total = Operation::AddMultipliedTotal;
+        assert_eq!(value(1e308, total, &[1.0, -0.5]), f64::INFINITY);
+        assert_eq!(value(1e308, total, &[-0.5, 1.0]), 1e308);
     }
 }

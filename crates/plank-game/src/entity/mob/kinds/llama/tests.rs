@@ -1194,15 +1194,11 @@ fn mob_at(world: &dyn BlockWorld, id: i32) -> &crate::entity::mob::Mob {
     mob
 }
 
-/// The saddled jump start and launch for one llama kind (see [`llama_jump_case`]).
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "vanilla casts the jump strength to float"
-)]
-fn llama_jump_launch(cx: &mut MobCtx<'_>, kind: &str, jump_strength: f64) {
+/// The saddled jump start for one llama kind (see [`llama_jump_case`]).
+fn llama_jump_launch(cx: &mut MobCtx<'_>, kind: &str) {
     use crate::entity::events::EntityEvent;
 
-    crate::entity::mob::kinds::handle_start_jump(cx, 1.0);
+    crate::entity::mob::kinds::handle_start_jump(cx);
     let played: Vec<(u32, f32, f32)> = cx
         .world
         .context_ref()
@@ -1229,33 +1225,14 @@ fn llama_jump_launch(cx: &mut MobCtx<'_>, kind: &str, jump_strength: f64) {
     let id = cx.id;
     let data = data_of(&*cx.world, id);
     assert!(!data.horse.is_standing(), "{kind}: a llama does not rear");
-    // The player faces yaw 0, so the forward push is +z.
-    crate::entity::mob::kinds::tick_ridden(cx, PLAYER, Vec3::new(0.0, 0.0, 1.0));
-    let motion = cx.base().motion;
-    let strength = jump_strength as f32;
-    assert_eq!(motion.y, f64::from(strength), "{kind}: the jump impulse");
-    assert_eq!(motion.z, f64::from(0.4_f32), "{kind}: the forward push");
-    assert_eq!(
-        data_of(&*cx.world, id).horse.player_jump_pending_scale,
-        0.0,
-        "{kind}: the charge is spent"
-    );
 }
 
 /// One ridden-jump case for a llama kind: without a saddle the rider does not control it
 /// (`getControllingPassenger` needs one, and a llama wears a carpet, not a saddle, in
-/// normal play), `canJump` is false and the jump charge does nothing; with a saddle in
-/// the slot the inherited horse jump path applies — the charge is stored, the start jump
-/// plays the horse jump sound at 0.4/1.0 and does not rear (a llama cannot rear), and
-/// the next grounded ridden tick launches with the jump-strength impulse.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "vanilla casts the ridden speed and jump strength to float"
-)]
+/// normal play) and `canJump` is false; with a saddle in the slot the start jump plays the
+/// horse jump sound at 0.4/1.0 and does not rear (a llama cannot rear). The jump itself is
+/// the client's.
 fn llama_jump_case(kind: &str, saddled: bool) {
-    use crate::entity::events::EntityEvent;
-    use crate::entity::riding::RideInput;
-
     let mut world = MemoryWorld::new();
     world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
     let id = world.add_mob(kind, AT);
@@ -1279,79 +1256,19 @@ fn llama_jump_case(kind: &str, saddled: bool) {
         saddled,
         "{kind} saddled={saddled}: canJump"
     );
-    let input = RideInput {
-        forward: true,
-        right: true,
-        ..RideInput::default()
-    };
-    if saddled {
-        assert_eq!(
-            crate::entity::mob::kinds::ridden_input(mob_at(&world, id), input, 0),
-            Vec3::new(0.5, 0.0, 1.0),
-            "{kind}: the ridden input halves sideways"
-        );
-        assert_eq!(
-            crate::entity::mob::kinds::ridden_speed(mob_at(&world, id), false),
-            mob_at(&world, id)
-                .living
-                .attributes
-                .value("minecraft:movement_speed") as f32,
-            "{kind}: the ridden speed is the movement-speed attribute"
-        );
-    } else {
-        assert_eq!(
-            crate::entity::mob::kinds::ridden_input(mob_at(&world, id), input, 0),
-            Vec3::ZERO,
-            "{kind}: an unsaddled llama is not steered"
-        );
-        assert_eq!(
-            crate::entity::mob::kinds::ridden_speed(mob_at(&world, id), false),
-            0.0,
-            "{kind}: an unsaddled llama has no ridden speed"
-        );
-    }
     world.context().entities.get_mut(id).unwrap().base.on_ground = true;
-    let jump_strength = mob_at(&world, id)
-        .living
-        .attributes
-        .value("minecraft:jump_strength");
     let mut players = world.memory_players().clone();
     let mut cx = MobCtx {
         world: &mut world,
         players: &mut players,
         id,
     };
-    crate::entity::mob::kinds::on_player_jump(&mut cx, 90);
-    let data = data_of(&*cx.world, id);
     if saddled {
-        assert_eq!(
-            data.horse.player_jump_pending_scale, 1.0,
-            "{kind}: a full charge"
-        );
-        assert!(
-            data.horse.allow_stand_sliding,
-            "{kind}: the charge allows stand sliding"
-        );
-        llama_jump_launch(&mut cx, kind, jump_strength);
-    } else {
-        assert_eq!(
-            data.horse.player_jump_pending_scale, 0.0,
-            "{kind}: no charge"
-        );
-        assert!(
-            cx.world
-                .context_ref()
-                .events
-                .entities
-                .events()
-                .iter()
-                .all(|event| !matches!(event, EntityEvent::Sound { .. })),
-            "{kind}: no jump sound"
-        );
+        llama_jump_launch(&mut cx, kind);
     }
 }
 
-/// The llama's ridden jump path (a trader llama too): inherited from the abstract horse,
+/// The llama's ridden jump start (a trader llama too): inherited from the abstract horse,
 /// gated on a saddle, without rearing.
 #[test]
 fn llama_ridden_jump_follows_the_saddle() {

@@ -186,9 +186,9 @@ pub fn grow(cx: &mut MobCtx<'_>) -> bool {
     set_age(cx, age + 1)
 }
 
-/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant, the frog made
-/// persistent and fudged clear of whatever the tadpole grew beside (its larger box),
-/// and the grow-up sound played by the tadpole.
+/// `Tadpole.ageUp`: the conversion to a frog with the biome's variant; the callback makes the
+/// frog persistent, fudges it clear of whatever the tadpole grew beside (its larger box) and
+/// plays the grow-up sound of the tadpole.
 fn grow_up(cx: &mut MobCtx<'_>) -> bool {
     let Some(frog) = crate::entity::types::type_id("minecraft:frog") else {
         return false;

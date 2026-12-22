@@ -9,7 +9,9 @@ use plank_items::{ComponentType, ComponentValue, ItemId};
 use plank_nbt::Compound;
 use plank_types::{BlockPos, GameMode, Vec3};
 
-use crate::block_entity::beehive::{Occupant, add_occupant, ticker};
+use crate::block_entity::beehive::{
+    BeeReleaseStatus, Occupant, add_occupant, empty_all_living, ticker,
+};
 use crate::block_entity::{LiveState, with_live};
 use crate::blocks::sign::SignEditors;
 use crate::entity::ai::brain::behaviors::frog::TryLaySpawnOnFluidNearLand;
@@ -462,4 +464,87 @@ fn a_villager_replanting_posts_block_place() {
             GameEventContext::of_entity_and_state(EntityRef::Stored(h.id), s("wheat"))
         )]
     );
+}
+
+/// The spawn reason saved with a bee stays; the hook is asked with `BEEHIVE`.
+#[test]
+fn a_released_bee_keeps_its_saved_spawn_reason() {
+    for (saved, kept) in [
+        (Some("BREEDING"), SpawnReason::Breeding),
+        (None, SpawnReason::Natural),
+    ] {
+        let mut world = listening();
+        let pos = p(0, 64, 0);
+        hive_with_bee(&mut world, pos, "0", false);
+        if let Some(saved) = saved {
+            with_live(&mut world, pos, |_, live| {
+                let LiveState::Beehive(hive) = &mut live.state else {
+                    panic!("not a hive");
+                };
+                hive.stored[0]
+                    .entity_data
+                    .insert("Paper.SpawnReason", saved);
+            })
+            .unwrap();
+        }
+        let hooks = std::sync::Arc::new(RecordingHooks::new());
+        world.context().hooks = hooks.clone();
+        world.context().environment.day_time = 1000;
+        ticker(&mut world, pos);
+        let bee = bee_of(&world);
+        let entity = world.context_ref().entities.get(bee).unwrap();
+        assert_eq!(entity.base.spawn_reason, Some(kept));
+        let asked = hooks
+            .calls_of(HookId::EntitySpawn)
+            .into_iter()
+            .any(|call| {
+                matches!(call, Call::EntitySpawn(_, event) if event.reason == SpawnReason::Beehive)
+            });
+        assert!(asked);
+    }
+}
+
+/// Every bee a release refuses stays in the hive, in order: a cancelled spawn on a harvest,
+/// or the night for a release that is not an emergency.
+#[test]
+fn a_refused_emptying_keeps_every_bee_in_the_hive() {
+    let nectar_flags = |world: &mut MemoryWorld, pos: BlockPos| {
+        with_live(world, pos, |_, live| {
+            let LiveState::Beehive(hive) = &mut live.state else {
+                panic!("not a hive");
+            };
+            hive.stored
+                .iter()
+                .map(Occupant::has_nectar)
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    let pos = p(0, 64, 0);
+    let mut world = listening();
+    hive_with_bee(&mut world, pos, "5", false);
+    hive_with_bee(&mut world, pos, "5", true);
+    let hooks = std::sync::Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntitySpawn, Answer::Cancel);
+    world.context().hooks = hooks;
+    let mut held = item("shears");
+    click_hive(&mut world, pos, &mut held, false);
+    assert_eq!(nectar_flags(&mut world, pos), [false, true]);
+    let bee_type = types::type_id("minecraft:bee").unwrap();
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .all(|entity| entity.base.type_id != bee_type)
+    );
+
+    let mut world = listening();
+    hive_with_bee(&mut world, pos, "0", true);
+    hive_with_bee(&mut world, pos, "0", false);
+    world.context().environment.day_time = 18_000;
+    let state = world.state(pos);
+    let released = empty_all_living(&mut world, pos, state, None, BeeReleaseStatus::BeeReleased);
+    assert!(released.is_empty());
+    assert_eq!(nectar_flags(&mut world, pos), [true, false]);
 }

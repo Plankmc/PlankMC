@@ -93,6 +93,7 @@ use plank_game::container::openers;
 use plank_game::container::{
     ContainerKind, MenuKind, OpenRequest, Opener, Target, UseBlock, within_still_valid_range,
 };
+use plank_game::entity::mob::pickup::announce_screen_change;
 use plank_game::entity::vehicle::record::{ContainerData, MinecartKind, VehicleData, VehicleKind};
 use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InventoryOpen, PlayerRef};
@@ -103,13 +104,14 @@ use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::loot::random::RandomSource;
+use plank_game::menu::click::ClickInput;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
 use plank_game::menu::furnace::{self as furnace_menu, FurnaceAwards};
 use plank_game::menu::horse::{SLOT_BODY_ARMOR, SLOT_SADDLE};
 use plank_game::menu::lectern::{self as lectern_menu, Button as LecternButton};
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
-use plank_game::world::game_event::{GameEvent, GameEventContext, SourceFlags, post_equip_event};
+use plank_game::world::game_event::{GameEvent, GameEventContext, SourceFlags};
 use plank_game::world::{BlockWorld, ContainerViewer};
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemSlot, ItemStack};
@@ -1220,7 +1222,7 @@ pub(crate) fn close_previous_menu(
     out: &mut MenuOutput,
 ) {
     // An open mount menu writes its saddle and armour back before it closes.
-    sync_mount_equipment(state, connection);
+    sync_mount_equipment(state, connection, ClickInput::Pickup);
     state.containers.mounts.remove(&connection);
     let Some(player) = state.players.get(&connection) else {
         return;
@@ -1385,7 +1387,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     };
     // Paper's `openMenu`: the window id is spent first, then `InventoryOpenEvent` for an
     // entity's container (a chest boat, a chest or hopper minecart); a cancel opens nothing
-    // (the container's `stopOpen` has no game event in Plank).
+    // and runs the container's `stopOpen` (a chest vehicle's `container_close`).
     if let Some(id) = entity {
         let scope = state.hook_scope();
         let cancelled = state
@@ -1403,6 +1405,13 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             })
             .is_cancelled();
         if cancelled {
+            if let Some(at) = chest_vehicle_position(state, id)
+                && let Some(closer) = state.players.get(&connection).map(closer_of)
+            {
+                state
+                    .level_blocks()
+                    .post_game_event(GameEvent::CONTAINER_CLOSE, at, &closer);
+            }
             return;
         }
     }
@@ -1607,7 +1616,11 @@ pub(crate) fn open_mount_screen(state: &mut ServerState, connection: ConnectionI
 
 /// Writes the saddle and body armour of an open mount menu back into the mount's equipment
 /// (the menu's local slots are its own copy).
-pub(crate) fn sync_mount_equipment(state: &mut ServerState, connection: ConnectionId) {
+pub(crate) fn sync_mount_equipment(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    input: ClickInput,
+) {
     let Some(view) = state.containers.mounts.get(&connection).copied() else {
         return;
     };
@@ -1617,7 +1630,18 @@ pub(crate) fn sync_mount_equipment(state: &mut ServerState, connection: Connecti
     let Some(slots) = mount_equipment(player, view) else {
         return;
     };
-    write_mount_equipment(state, view, slots);
+    write_mount_equipment(state, view, slots, removal_posts(input));
+}
+
+/// How often a saddle or armour taken out of a mount screen by `input` is announced. A shift
+/// click empties the worn stack in place, so nothing sees a change; a number key replaces the
+/// slot with the stack still worn, so both the slot and the mount see it.
+const fn removal_posts(input: ClickInput) -> u8 {
+    match input {
+        ClickInput::QuickMove => 0,
+        ClickInput::Swap => 2,
+        _ => 1,
+    }
 }
 
 /// The saddle and body armour in `player`'s open mount menu, when it is `view`'s.
@@ -1636,12 +1660,13 @@ fn mount_equipment(player: &Player, view: MountView) -> Option<(ItemStack, ItemS
     ))
 }
 
-/// Sets the mount's saddle and body armour equipment; a changed slot is announced
-/// (`setItemSlot`).
+/// Sets the mount's saddle and body armour equipment and announces a changed slot, an emptied
+/// one `removals` times.
 fn write_mount_equipment(
     state: &mut ServerState,
     view: MountView,
     (saddle, body): (ItemStack, ItemStack),
+    removals: u8,
 ) {
     let Some(EntityKind::Mob(mob)) = state
         .block_changes
@@ -1661,8 +1686,8 @@ fn write_mount_equipment(
     for (slot, old, new) in &changed {
         // Every menu action writes both slots: build a world view only for a change.
         if !old.is_same_item_same_components(new) {
-            let wearer = EntityRef::Stored(view.mount);
-            post_equip_event(&mut state.level_blocks(), wearer, *slot, old, new);
+            let mut world = state.level_blocks();
+            announce_screen_change(&mut world, view.mount, *slot, old, new, removals);
         }
     }
 }
@@ -1931,7 +1956,7 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
     if let Some(view) = state.containers.mounts.remove(&connection)
         && let Some(slots) = mount_equipment(player, view)
     {
-        write_mount_equipment(state, view, slots);
+        write_mount_equipment(state, view, slots, 1);
     }
     let Some(viewing) = state.containers.viewers.remove(&connection) else {
         return;

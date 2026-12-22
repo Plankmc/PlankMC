@@ -140,6 +140,7 @@ fn teleport_relative(world: &mut dyn BlockWorld, entry: IndexEntry, delta: Vec3)
             if let Some(entity) = world.context().entities.get_mut(id) {
                 let pos = entity.base.pos;
                 entity.base.pos = Vec3::new(pos.x + delta.x, pos.y + delta.y, pos.z + delta.z);
+                entity.base.forget_known_position();
             }
             world.context().entities.moved(id);
         }

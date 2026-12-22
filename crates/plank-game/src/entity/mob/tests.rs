@@ -1021,7 +1021,7 @@ fn volume_of_the_charged_jump() {
             players: &mut players,
             id,
         };
-        super::kinds::handle_start_jump(&mut cx, 1.0);
+        super::kinds::handle_start_jump(&mut cx);
         let sounds: Vec<(f32, f32)> = world
             .context()
             .events
@@ -1307,6 +1307,25 @@ fn eye_height_of_follows_baby_scale_and_sleeping_pose() {
         0.2,
         "sleeping dimensions are fixed: the scale attribute does not apply"
     );
+}
+
+/// A mob saved asleep loads with the sleeping box, 0.2 by 0.2, not its standing one.
+#[test]
+fn a_mob_loaded_asleep_has_the_sleeping_box() {
+    let mut e = JavaRandom::new(7);
+    let stored = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.6875),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 20.0_f32)
+        .with("sleeping_pos", Tag::IntArray(vec![64, 64, 64]));
+    let villager = super::nbt::decode(&stored, "villager", type_id("villager"), &mut e).unwrap();
+    assert_eq!((villager.base.width, villager.base.height), (0.2, 0.2));
 }
 
 /// `OwnableEntity.getOwner`'s UUID for the ownable kinds the relation reads it from:

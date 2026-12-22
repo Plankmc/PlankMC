@@ -252,31 +252,38 @@ pub fn find_random_spawn_pos(
     let how_far = 0.22_f32 * seconds_remaining as f32 - 0.24_f32;
     let start_angle = random.next_float() * (std::f32::consts::PI * 2.0);
     let far_floor = mth_floor(how_far);
-    for attempt in 0..max_tries {
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "the source's int attempt as a float"
-        )]
-        let angle = start_angle + std::f32::consts::PI * attempt as f32 / 8.0;
-        let spawn_x = center.x
-            + mth_floor(crate::util::mth::cos(angle) * 32.0 * how_far)
-            + random.next_int_bounded(3) * far_floor;
-        let spawn_z = center.z
-            + mth_floor(crate::util::mth::sin(angle) * 32.0 * how_far)
-            + random.next_int_bounded(3) * far_floor;
-        let spawn_y = world.surface_height(spawn_x, spawn_z);
-        if (spawn_y - center.y).abs() <= 96 {
-            let pos = BlockPos::new(spawn_x, spawn_y, spawn_z);
-            if (!world.is_village(pos) || seconds_remaining <= 7)
-                && checks.has_chunks_at(spawn_x - 10, spawn_z - 10, spawn_x + 10, spawn_z + 10)
-                && world.is_position_entity_ticking(pos)
-                && (checks.ravager_spawn_ok(pos) || checks.is_snow_below_and_air(pos))
-            {
-                return Some(pos);
-            }
-        }
-    }
-    None
+    // The candidates are drawn one at a time, x before z, until one is accepted.
+    (0..max_tries)
+        .map(|attempt| {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "the source's int attempt as a float"
+            )]
+            let angle = start_angle + std::f32::consts::PI * attempt as f32 / 8.0;
+            let x = center.x
+                + mth_floor(crate::util::mth::cos(angle) * 32.0 * how_far)
+                + random.next_int_bounded(3) * far_floor;
+            let z = center.z
+                + mth_floor(crate::util::mth::sin(angle) * 32.0 * how_far)
+                + random.next_int_bounded(3) * far_floor;
+            BlockPos::new(x, world.surface_height(x, z), z)
+        })
+        .find(|&pos| accepts_wave(world, checks, center, pos, seconds_remaining))
+}
+
+/// Whether a wave may appear at `pos`; each test is asked only after the ones before it passed.
+fn accepts_wave(
+    world: &dyn RaidWorld,
+    checks: &dyn SpawnChecks,
+    center: BlockPos,
+    pos: BlockPos,
+    seconds_remaining: i32,
+) -> bool {
+    (pos.y - center.y).abs() <= 96
+        && (!world.is_village(pos) || seconds_remaining <= 7)
+        && checks.has_chunks_at(pos.x - 10, pos.z - 10, pos.x + 10, pos.z + 10)
+        && world.is_position_entity_ticking(pos)
+        && (checks.ravager_spawn_ok(pos) || checks.is_snow_below_and_air(pos))
 }
 
 /// One raider a [`RaiderFactory`] created (`RaiderType.entityType.create` plus finalize and

@@ -34,6 +34,7 @@
 //! Sound seeds come from the port's own sequence (the level's is lent to the world; seeds are
 //! stripped by every comparison).
 
+use crate::game::levels::holding_player;
 use plank_game::blocks::sculk::warden::WardenTracker;
 use plank_game::combat::shield;
 use plank_game::entity::events::EntityEvent;
@@ -42,6 +43,7 @@ use plank_game::entity::players::{
 };
 use plank_game::entity::store::Visibility;
 use plank_game::living::damage::{DamageSource, HurtOutcome};
+use plank_game::living::effects::EffectWire;
 use plank_game::living::{LivingCtx, LivingEvent, LivingState, tick};
 use plank_game::world::BlockWorld;
 use plank_game::world::events::SoundSource;
@@ -61,12 +63,13 @@ use rustc_hash::FxHashMap;
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
-use super::super::player::Player;
+use super::super::commands::builtin::effect::update_packet;
 #[cfg(test)]
 use super::super::player::living::damage_sources;
 use super::super::player::living::{
     PlayerCtx, PlayerSources, damage_event, max_health_snapshot, source_of,
 };
+use super::super::player::{Player, StandUp, finish_wake};
 use super::super::tracking::Tracking;
 use super::{Entities, LEVEL_EVENT_RANGE, encode, projectile_view, tracked};
 
@@ -90,6 +93,11 @@ pub(crate) struct GamePlayers<'a> {
     pub(crate) entities: &'a mut Entities,
     /// The port's sound seed sequence.
     pub(crate) seed: i64,
+    /// The level's sleep counts and its `players_sleeping_percentage` rule, for the wake
+    /// of a hurt sleeper.
+    pub(crate) sleep_status: &'a mut (i32, i32),
+    /// See [`Self::sleep_status`].
+    pub(crate) sleep_percentage: i32,
     /// The players of the other levels, set aside while the level ticks (M12 Q3).
     pub(crate) away: &'a FxHashMap<ConnectionId, Player>,
     /// The living events held behind a `FlushAwards` marker until the entity phase ends
@@ -241,6 +249,16 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn ride_tick(&mut self, player: i32) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.ride_tick();
+        }
+    }
+
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         if let Some(p) = self
             .players
@@ -293,6 +311,46 @@ impl PlayerPort for GamePlayers<'_> {
                 passengers: passengers.iter().copied().map(VarInt).collect(),
             });
         }
+    }
+
+    fn ride_effects(&mut self, player: i32, vehicle: i32, effects: &[EffectWire]) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            for wire in effects {
+                p.send(&update_packet(VarInt(vehicle), wire));
+            }
+        }
+    }
+
+    fn left_vehicle(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        player: i32,
+        vehicle: i32,
+        passengers: &[i32],
+        effects: &[u32],
+    ) {
+        self.drain(world);
+        let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        else {
+            return;
+        };
+        for &effect in effects {
+            p.send(&RemoveMobEffect {
+                entity_id: VarInt(vehicle),
+                effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
+            });
+        }
+        p.send(&SetPassengers {
+            vehicle: VarInt(vehicle),
+            passengers: passengers.iter().copied().map(VarInt).collect(),
+        });
     }
 
     fn turn_rider(&mut self, player: i32, delta_rotation: f32, body_yaw: f32) -> f32 {
@@ -687,16 +745,6 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
-        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage. The
-        // level's sleeping status is announced by the next level tick.
-        super::super::player::wake_up_player(
-            self.players,
-            self.tracking,
-            world,
-            connection,
-            true,
-            None,
-        );
         let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
         })?;
@@ -761,7 +809,7 @@ impl GamePlayers<'_> {
         #[cfg(test)]
         let oracle = damage_sources(self.players.values());
         let crouching = self.tracking.is_crouching(connection);
-        let mut player = self.players.remove(&connection)?;
+        let player = self.players.remove(&connection)?;
         // The hurt player is out of the map and the body changes it: its source is the state
         // before the body ran, as the old list had it.
         let own = (player.entity_id(), source_of(&player));
@@ -772,19 +820,27 @@ impl GamePlayers<'_> {
             Knockback::Direction(x, z) => Some((x, z)),
             Knockback::Default | Knockback::None => None,
         };
-        let sources = PlayerSources {
-            own,
-            players: &*self.players,
-            #[cfg(test)]
-            oracle: &oracle,
-        };
-        let mut ctx =
-            PlayerCtx::new(world, &player, eyes, sources).with_direct_knockback(direct_knockback);
-        let result = body(player.living_mut(), &mut ctx);
-        // `HitKnockback::None` drops the pipeline's push (the hurt still marks the motion, as
-        // vanilla's `markHurt` does).
-        let events = ctx.finish(&mut player, knockback == Knockback::None);
-        self.players.insert(connection, player);
+        let (result, events) = holding_player(
+            self,
+            |s| &mut *s.players,
+            connection,
+            player,
+            |s, player| {
+                let sources = PlayerSources {
+                    own,
+                    players: &*s.players,
+                    #[cfg(test)]
+                    oracle: &oracle,
+                };
+                let mut ctx = PlayerCtx::new(world, player, eyes, sources)
+                    .with_direct_knockback(direct_knockback);
+                let result = body(player.living_mut(), &mut ctx);
+                // `HitKnockback::None` drops the pipeline's push (the hurt still marks the
+                // motion, as vanilla's `markHurt` does).
+                let events = ctx.finish(player, knockback == Knockback::None);
+                (result, events)
+            },
+        );
         self.send_living_events(world, connection, events);
         Some(result)
     }
@@ -1020,6 +1076,18 @@ impl GamePlayers<'_> {
                     );
                 }
                 LivingEvent::MotionChanged => player.vitals_mut().body.hurt_marked = true,
+                LivingEvent::StoppedSleeping { pos, yaw, pitch } => {
+                    let announce = Some((&mut *self.sleep_status, self.sleep_percentage));
+                    let stand = StandUp { pos, yaw, pitch };
+                    finish_wake(
+                        self.players,
+                        self.tracking,
+                        connection,
+                        stand,
+                        true,
+                        announce,
+                    );
+                }
                 LivingEvent::HealthSync => {
                     let living = player.living();
                     let packet = SetHealth {
@@ -1199,6 +1267,11 @@ impl GamePlayers<'_> {
                     );
                 }
             }
+            EntityEvent::RiderEffect {
+                vehicle,
+                riders,
+                change,
+            } => send_rider_effect(self.players, vehicle, &riders, change),
             EntityEvent::Removed { id, .. } => {
                 self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, self.players);
@@ -1410,7 +1483,29 @@ impl GamePlayers<'_> {
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
             | EntityEvent::StructureBlockTrigger { .. }
-            | EntityEvent::MerchantPrices { .. } => {}
+            | EntityEvent::MerchantPrices { .. }
+            | EntityEvent::RiderRelease(_) => {}
+        }
+    }
+}
+
+/// A living vehicle's effect change to its player passengers.
+pub(super) fn send_rider_effect(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    vehicle: i32,
+    riders: &[i32],
+    change: Result<EffectWire, u32>,
+) {
+    for p in players
+        .values_mut()
+        .filter(|p| riders.contains(&p.entity_id()) && !p.is_disconnected())
+    {
+        match change {
+            Ok(wire) => p.send(&update_packet(VarInt(vehicle), &wire)),
+            Err(effect) => p.send(&RemoveMobEffect {
+                entity_id: VarInt(vehicle),
+                effect: VarInt(i32::try_from(effect).unwrap_or(i32::MAX)),
+            }),
         }
     }
 }
@@ -1441,6 +1536,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerPush { .. }
         | EntityEvent::PlayerIgnite { .. }
         | EntityEvent::PlayerEffect { .. }
+        | EntityEvent::RiderEffect { .. }
         | EntityEvent::SoundEntity { .. } => true,
         EntityEvent::AddTransientBlock { .. }
         | EntityEvent::Explode(_)
@@ -1462,7 +1558,9 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::CommandBlock { .. }
         | EntityEvent::CommandBlockRun { .. }
                 | EntityEvent::StructureBlockTrigger { .. }
-        | EntityEvent::MerchantPrices { .. } => false,
+        | EntityEvent::MerchantPrices { .. }
+        // The main drain dismounts the rider (it needs the game state).
+        | EntityEvent::RiderRelease(_) => false,
     }
 }
 
@@ -1512,6 +1610,12 @@ impl ServerState {
     pub(in crate::game) fn entity_phase_parts(&mut self) -> (LevelBlocks<'_>, GamePlayers<'_>) {
         let inputs = self.level_inputs();
         let seed = inputs.game_time ^ 0x5DEE_CE66_D1CE_4E5B;
+        let sleep_percentage = self
+            .world
+            .level_state
+            .rules()
+            .get_int("players_sleeping_percentage")
+            .unwrap_or(100);
         let world = LevelBlocks::new(
             &mut self.world.chunks,
             &mut self.block_changes,
@@ -1527,6 +1631,8 @@ impl ServerState {
             tracking: &mut self.tracking,
             entities: &mut self.entities,
             seed,
+            sleep_status: &mut self.sleep_status,
+            sleep_percentage,
             away: &self.levels.away,
             held: Vec::new(),
         };

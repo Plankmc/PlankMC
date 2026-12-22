@@ -233,19 +233,18 @@ impl PendingCommands {
 /// Vanilla's `Commands.getParseException`: none when the input was consumed, the only branch
 /// error if exactly one branch failed, else "unknown command" (nothing matched) or "incorrect
 /// argument" (a prefix matched), at the reader's cursor.
-pub fn parse_error(parse: &ParseResults<CommandSource>) -> Option<CommandSyntaxError> {
-    if !parse.reader().can_read() {
+pub fn parse_error(results: &ParseResults<CommandSource>) -> Option<CommandSyntaxError> {
+    if !results.reader().can_read() {
         return None;
     }
-    if let [(_, error)] = parse.exceptions() {
-        return Some(error.clone());
-    }
-    let error = if parse.context().range().is_empty() {
-        built_in::dispatcher_unknown_command()
-    } else {
-        built_in::dispatcher_unknown_argument()
-    };
-    Some(error.with_context(parse.reader()))
+    let at_cursor = |general: CommandSyntaxError| general.with_context(results.reader());
+    Some(match results.exceptions() {
+        [(_, only_failure)] => only_failure.clone(),
+        _ if results.context().range().is_empty() => {
+            at_cursor(built_in::dispatcher_unknown_command())
+        }
+        _ => at_cursor(built_in::dispatcher_unknown_argument()),
+    })
 }
 
 /// `Commands.finishParsing` without the output: the executable chain, or the error.
@@ -802,5 +801,25 @@ mod tests {
         assert_eq!(trim_prefix("/list"), "list");
         assert_eq!(trim_prefix("//list"), "/list");
         assert_eq!(trim_prefix("list"), "list");
+    }
+
+    /// One failed branch is reported as it is even when nothing matched; several failures
+    /// with nothing matched are an unknown command, at the cursor.
+    #[test]
+    fn a_single_branch_error_wins_over_the_empty_match() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+        let mut dispatcher = plank_brigadier::CommandDispatcher::new();
+        dispatcher.register(argument("n", integer()).executes(|_| Ok(1)));
+        let error = parse_error(&dispatcher.parse("x", console())).expect("an error");
+        assert_eq!(error.error_type().translation_key(), "parsing.int.expected");
+
+        dispatcher.register(argument("m", integer()).executes(|_| Ok(1)));
+        let error = parse_error(&dispatcher.parse("x", console())).expect("an error");
+        assert_eq!(
+            error.error_type().translation_key(),
+            "command.unknown.command"
+        );
+        assert_eq!(error.cursor(), Some(0));
+        assert!(parse_error(&dispatcher.parse("", console())).is_none());
     }
 }

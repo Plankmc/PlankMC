@@ -640,11 +640,18 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
             facts.on_ground = player.on_ground;
             facts.crouching = player.sneaking;
             facts.abilities_flying = player.creative_flying;
+            facts.known_movement = crate::entity::riding::player_known_movement(
+                world,
+                player.entity_id,
+                player.vehicle,
+                player.known_movement,
+            );
             facts.player = Some(PlayerFactsPart {
                 game_mode: player.game_mode,
                 food_level: 20,
                 saturation: 5.0,
                 experience_level: 0,
+                input: player.input,
             });
             if let Some(vehicle) = player.vehicle {
                 facts.vehicle = facts_from_world(world, EntityRef::Stored(vehicle)).map(Box::new);
@@ -659,7 +666,7 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
             facts.on_ground = base.on_ground;
             facts.on_fire = base.remaining_fire_ticks > 0;
             facts.silent = base.silent;
-            facts.known_movement = base.motion;
+            facts.known_movement = crate::entity::riding::known_movement(world, id);
             facts.bb_width = base.width;
             facts.bb_height = base.height;
             facts.fall_distance = base.fall_distance;

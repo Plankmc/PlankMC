@@ -202,6 +202,18 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
     let cube_size = super::mob::kinds::slime::size_in(entity);
     load_record(entity, *decoded, &document);
     let resized = super::mob::kinds::slime::size_in(entity) != cube_size;
+    // After the first tick `readAdditionalSaveData` checks the bed itself.
+    if matches!(entity.kind, EntityKind::Mob(_)) && entity.base.tick_count > 0 {
+        let mut players = super::players::NoPlayers;
+        let mut cx = super::mob::MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        if cx.is_sleeping() && !cx.set_pos_to_bed() {
+            cx.stop_sleeping();
+        }
+    }
     world.context().entities.moved(id);
     if resized {
         super::physics::fluid::splash_after_resize(world, id);
@@ -267,12 +279,7 @@ fn load_record(entity: &mut Entity, decoded: Entity, document: &Compound) {
         let EntityKind::Mob(mob) = &entity.kind else {
             unreachable!();
         };
-        let (width, height, _) = super::mob::scaled_dimensions(
-            type_id,
-            &mob.species,
-            mob.is_baby(),
-            super::mob::scale_of(mob),
-        );
+        let (width, height) = super::mob::box_dimensions(mob, type_id);
         entity.base.width = width;
         entity.base.height = height;
         entity.base.needs_sync = true;
@@ -299,6 +306,8 @@ impl EntityBase {
         self.height = loaded.height;
         self.pos = loaded.pos;
         self.old_pos = loaded.old_pos;
+        // `Entity.load` ends in `reapplyPosition`.
+        self.forget_known_position();
         self.motion = loaded.motion;
         self.yaw = loaded.yaw;
         self.pitch = loaded.pitch;
@@ -1485,5 +1494,28 @@ mod tests {
         assert!(record.base.silent, "a key the data lacks stays");
         assert_eq!(record.base.uuid, uuid);
         assert_eq!(types::type_name(record.base.type_id), Some("minecraft:pig"));
+    }
+
+    /// A loaded position forgets the known one (`Entity.load` ends in `reapplyPosition`): the
+    /// next base tick's speed is zero.
+    #[test]
+    fn a_loaded_position_has_no_speed() {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+        world
+            .context()
+            .entities
+            .get_mut(cow)
+            .unwrap()
+            .base
+            .compute_speed();
+        let merge = plank_nbt::Compound::new().with(
+            "Pos",
+            plank_nbt::Tag::List([10.5, 64.0, 0.5].map(plank_nbt::Tag::Double).to_vec()),
+        );
+        load_into(&mut world, cow, &merge);
+        let base = &mut world.context().entities.get_mut(cow).unwrap().base;
+        base.compute_speed();
+        assert_eq!(base.last_known_speed(), Vec3::ZERO);
     }
 }

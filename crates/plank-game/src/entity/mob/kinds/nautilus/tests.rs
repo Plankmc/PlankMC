@@ -483,7 +483,7 @@ fn m11d_nt_a_wild_adult_refuses_plain_nautilus_food() {
 }
 
 #[test]
-fn m11d_nt_the_dash_launches_from_the_pending_jump() {
+fn m11d_nt_a_start_jump_sets_the_dash_and_its_cooldown() {
     use plank_items::components::equippable::EquipmentSlot;
 
     let (mut world, id) = world_with(item("minecraft:saddle"));
@@ -502,19 +502,15 @@ fn m11d_nt_the_dash_launches_from_the_pending_jump() {
         players: &mut players,
         id,
     };
-    abstract_nautilus::on_player_jump(&mut cx, 90);
-    abstract_nautilus::handle_start_jump(&mut cx, 1.0);
+    abstract_nautilus::handle_start_jump(&mut cx);
     assert!(
         cx.mob()
             .species
             .nautilus_base()
             .is_some_and(|base| base.dash)
     );
-    let input = plank_types::Vec3::new(0.0, 0.0, 1.0);
-    abstract_nautilus::tick_ridden(&mut cx, PLAYER, input);
-    let motion = cx.base().motion;
-    // Out of water the momentum is 0.5: the look at yaw 0 is +z.
-    assert!((motion.z - 0.5).abs() < 1.0e-6, "{motion:?}");
+    // The dash itself is the client's: the server only holds the cooldown.
+    assert_eq!(cx.base().motion, plank_types::Vec3::ZERO);
     assert_eq!(
         cx.mob().species.nautilus_base().unwrap().dash_cooldown,
         abstract_nautilus::DASH_COOLDOWN_TICKS

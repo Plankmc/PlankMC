@@ -44,6 +44,7 @@
 //! hands `client_command` over unparked, and a respawn asked for while players are parked
 //! waits for the end of that level's work (`game::player::dimension`).
 
+use crate::game::levels::holding_player;
 use plank_data::registry::{static_registry, synced_registry};
 use plank_game::attribute::definitions::names;
 use plank_game::living::LivingState;
@@ -202,61 +203,71 @@ impl ServerState {
     ) {
         let op_level = self.op_level_of(connection);
         let tree = self.commands.tree_packet(op_level);
-        let Some(mut player) = self.players.remove(&connection) else {
+        let Some(player) = self.players.remove(&connection) else {
             return;
         };
         let all = keep == Keep::All;
-        match keep {
-            Keep::Inventory(keep_inventory) => {
-                let keep = keep_inventory || player.is_spectator();
-                player.restore_after_death(keep);
-            }
-            Keep::All => {
-                // Paper reuses the player and `restoreFrom(itself, true)` keeps everything;
-                // only the sent values (`lastSent*`) and the load window start over.
-                player.living.experience.force_sync();
-                player.movement.vitals.health_sync = HealthSync::new();
-                player.movement.restart_load_timer_after_respawn();
-            }
-        }
-        if destination.missing {
-            // CraftBukkit (SPIGOT-5988): an obstructed respawn point is forgotten.
-            player.living.respawn.set_config(None);
-        }
-        player.send_respawn_sequence(
-            &self.settings,
-            &self.world,
-            destination,
-            op_level,
-            &tree,
-            immediate,
-            all,
+        let (center, ignored) = holding_player(
+            self,
+            |s| &mut s.players,
+            connection,
+            player,
+            |s, player| {
+                match keep {
+                    Keep::Inventory(keep_inventory) => {
+                        let keep = keep_inventory || player.is_spectator();
+                        player.restore_after_death(keep);
+                    }
+                    Keep::All => {
+                        // Paper reuses the player and `restoreFrom(itself, true)` keeps everything;
+                        // only the sent values (`lastSent*`) and the load window start over.
+                        player.living.experience.force_sync();
+                        player.movement.vitals.health_sync = HealthSync::new();
+                        player.movement.restart_load_timer_after_respawn();
+                    }
+                }
+                if destination.missing {
+                    // CraftBukkit (SPIGOT-5988): an obstructed respawn point is forgotten.
+                    player.living.respawn.set_config(None);
+                }
+                player.send_respawn_sequence(
+                    &s.settings,
+                    &s.world,
+                    destination,
+                    op_level,
+                    &tree,
+                    immediate,
+                    all,
+                );
+                if !all
+                    && s.world.level_state.hardcore()
+                    && player.change_game_mode(GameMode::Spectator)
+                {
+                    // `ServerPlayerGameMode.changeGameModeForPlayer` broadcasts the tab list game
+                    // mode to every player, the respawned one included.
+                    let update = PlayerInfoUpdate {
+                        actions: 1 << player_info_action::UPDATE_GAME_MODE,
+                        entries: vec![player.info_entry()],
+                    };
+                    player.send(&update);
+                    for other in s.players.values_mut() {
+                        other.send(&update);
+                    }
+                    player.finish_game_mode_change();
+                }
+                s.tracking.add_player(player, &s.players);
+                player.take_moved_chunk();
+                let center = player.ticket_chunk();
+                // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
+                let ignored = player.is_spectator()
+                    && !s
+                        .world
+                        .level_state
+                        .rules()
+                        .get_bool("spectators_generate_chunks");
+                (center, ignored)
+            },
         );
-        if !all && self.world.level_state.hardcore() && player.change_game_mode(GameMode::Spectator)
-        {
-            // `ServerPlayerGameMode.changeGameModeForPlayer` broadcasts the tab list game
-            // mode to every player, the respawned one included.
-            let update = PlayerInfoUpdate {
-                actions: 1 << player_info_action::UPDATE_GAME_MODE,
-                entries: vec![player.info_entry()],
-            };
-            player.send(&update);
-            for other in self.players.values_mut() {
-                other.send(&update);
-            }
-            player.finish_game_mode_change();
-        }
-        self.tracking.add_player(&mut player, &self.players);
-        player.take_moved_chunk();
-        let center = player.ticket_chunk();
-        // `ChunkMap.skipPlayer`: a spectator generates no chunks while the rule is off.
-        let ignored = player.is_spectator()
-            && !self
-                .world
-                .level_state
-                .rules()
-                .get_bool("spectators_generate_chunks");
-        self.players.insert(connection, player);
         // The player's tickets in this level: moved, or new after a change of level.
         self.world
             .chunks

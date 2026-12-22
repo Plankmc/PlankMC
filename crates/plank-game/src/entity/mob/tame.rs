@@ -362,6 +362,7 @@ fn maybe_teleport_to(cx: &mut MobCtx<'_>, pos: BlockPos, can_fly: bool) -> bool 
         entity.base.pitch = pitch;
         // A teleport is a position sync, not a motion update.
         entity.base.sync_position = true;
+        entity.base.forget_known_position();
     }
     cx.world.context().entities.moved(cx.id);
     true

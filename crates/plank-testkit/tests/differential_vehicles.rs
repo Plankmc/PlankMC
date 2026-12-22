@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The settled position of the tagged vehicle (`Pos` of `@e[tag=m,...]`).
 async fn vehicle_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
@@ -53,7 +53,6 @@ async fn ride_long(
     settle: u32,
     track_y: bool,
 ) -> Result<()> {
-    let version = lab.s.version();
     let tag = format!("rt_{label}");
     let nbt = nbt.replace("[\"m\"]", &format!("[\"{tag}\"]"));
     lab.cmd("tp Alpha 0.5 -60 0.5 0 0")
@@ -117,10 +116,7 @@ async fn ride_long(
     }
     let end = vehicle_pos(lab, &tag).await?;
     let _ = from;
-    let move_vehicle_id = match version {
-        plank_data::GameVersion::V26_4 => plank_protocol::ids::play::clientbound::MOVE_VEHICLE,
-        plank_data::GameVersion::V26_3 => plank_protocol::ids_26_3::play::clientbound::MOVE_VEHICLE,
-    };
+    let move_vehicle_id = plank_protocol::ids_26_3::play::clientbound::MOVE_VEHICLE;
     let corrections = lab
         .s
         .session(ALPHA)?
@@ -139,17 +135,12 @@ async fn ride_long(
         "{label}: travelled {} blocks, not 30+ (start {start:?}, after packet 1 {first_pos:?}, end {end:?}, {corrections} corrections)",
         end[0] - start[0]
     );
-    // The lab's trace rendering follows the 26.3 packet table, so only the 26.3
-    // run compares rendered windows; the 26.4 run is carried by the explicit
-    // travel and raw correction-packet asserts above.
-    if version == plank_data::GameVersion::V26_3 {
-        lab.window(
-            &format!("a long ride on a {label}"),
-            from,
-            Style::QUIET,
-            &vehicle_line,
-        );
-    }
+    lab.window(
+        &format!("a long ride on a {label}"),
+        from,
+        Style::QUIET,
+        &vehicle_line,
+    );
     lab.cmd(&format!("kill @e[tag={tag}]"))
         .await
         .with_context(|| format!("{label}: kill"))?;
@@ -687,6 +678,37 @@ fn bravo_boat_packets(
     (syncs, paddles, any_data)
 }
 
+/// Bravo's position syncs of the boat between its next time packet and the third after it.
+async fn syncs_in_sixty_ticks(s: &mut TickScript<'_>, boat_id: i32) -> Result<usize> {
+    let session = s.session(BRAVO)?;
+    let mark = session.mark();
+    let times = |packets: &[plank_testkit::client::Captured]| {
+        packets
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.state == State::Play && p.id == cb26::SET_TIME)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    };
+    let done = session
+        .pump_until(Duration::from_secs(20), &mut |trace| {
+            times(trace.packets.get(mark..).unwrap_or_default()).len() >= 4
+        })
+        .await?;
+    anyhow::ensure!(done, "Bravo received no four time packets");
+    let window = session.trace().packets.get(mark..).unwrap_or_default();
+    let at = times(window);
+    let between = window.get(at[0]..at[3]).unwrap_or_default();
+    Ok(between
+        .iter()
+        .filter(|p| p.state == State::Play && p.id == cb26::ENTITY_POSITION_SYNC)
+        .filter(|p| {
+            decode_exact::<EntityPositionSync>(&p.body)
+                .is_ok_and(|sync| sync.entity_id.0 == boat_id)
+        })
+        .count())
+}
+
 async fn boat_player_driven(server: &TickServer) -> Result<Report> {
     let mut report = Report::default();
     let mut s = TickScript::start(server, &[ALPHA, BRAVO]).await?;
@@ -746,9 +768,6 @@ async fn boat_player_driven(server: &TickServer) -> Result<Report> {
         })
         .await?;
     s.steps("forward held", 15).await?;
-    // Capture the syncs before the position query below: the count has to span
-    // exactly the stepped ticks, not however many free-run ticks the query's
-    // round trip takes on each server.
     let (syncs, _, _) = bravo_boat_packets(&s, bravo_mark, boat_id);
     let held = boat_pos(&mut s).await?;
     anyhow::ensure!(
@@ -763,9 +782,13 @@ async fn boat_player_driven(server: &TickServer) -> Result<Report> {
             && (pos[2] - mounted[2]).abs() < 1.0e-6),
         "Bravo saw the boat at another place while forward was held: {syncs:?} (mounted {mounted:?})"
     );
+    // A ridden boat ticks in a frozen game too (`isEntityFrozen` is false with a player
+    // passenger), at the server's own rate, so how many syncs a run of steps sends depends
+    // on how long they took. The time packet comes every 20 ticks: between four of them
+    // the server ran exactly 60.
     report.put(
-        "boat syncs to the watcher while forward held",
-        syncs.len().to_string(),
+        "boat syncs to the watcher in 60 server ticks",
+        syncs_in_sixty_ticks(&mut s, boat_id).await?.to_string(),
     );
     // The rider's paddle report reaches the watcher as synched data.
     let paddle_mark = s.players()[1].session.mark();

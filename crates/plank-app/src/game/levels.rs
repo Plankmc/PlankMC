@@ -26,8 +26,10 @@
 //! everyone.
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use bytes::Bytes;
+use plank_game::entity::{Entity, EntityRef};
 use plank_ports::{ConnectionId, LevelId};
 use plank_protocol::{Encode, Packet, encode_packet};
 use rustc_hash::FxHashMap;
@@ -39,6 +41,21 @@ use super::block_world::BlockChanges;
 use super::entities::Entities;
 use super::player::Player;
 use super::world::World;
+
+/// Runs `f` on a player taken out of the map `players` of `owner`, then puts them back. A
+/// panic in `f` goes on only once they are back, so the recovery or the shutdown that follows
+/// still finds them and saves them.
+pub(in crate::game) fn holding_player<S, R>(
+    owner: &mut S,
+    players: impl for<'a> FnOnce(&'a mut S) -> &'a mut FxHashMap<ConnectionId, Player>,
+    connection: ConnectionId,
+    mut player: Player,
+    f: impl FnOnce(&mut S, &mut Player) -> R,
+) -> R {
+    let result = catch_unwind(AssertUnwindSafe(|| f(owner, &mut player)));
+    players(owner).insert(connection, player);
+    result.unwrap_or_else(|payload| resume_unwind(payload))
+}
 
 /// A loaded level the game is not working on.
 pub(crate) struct ParkedLevel {
@@ -104,6 +121,33 @@ impl ServerState {
         } else {
             LevelId::OVERWORLD
         }
+    }
+
+    /// Whether an entity reference names a placed player or a stored record, in any level.
+    pub(crate) fn is_loaded_anywhere(&self, entity: EntityRef) -> bool {
+        match entity {
+            EntityRef::Player(id) => self.connection_in_any_level(id).is_some(),
+            EntityRef::Stored(id) => self.stored_in_any_level(id).is_some(),
+        }
+    }
+
+    /// The connection of the player with entity id `id`, in any level.
+    pub(crate) fn connection_in_any_level(&self, id: i32) -> Option<ConnectionId> {
+        self.players
+            .iter()
+            .chain(self.levels.away.iter())
+            .find(|(_, player)| player.entity_id() == id)
+            .map(|(connection, _)| *connection)
+    }
+
+    /// The stored record `id` of whichever loaded level has it.
+    pub(crate) fn stored_in_any_level(&self, id: i32) -> Option<&Entity> {
+        self.block_changes.context.entities.get(id).or_else(|| {
+            self.levels
+                .parked
+                .values()
+                .find_map(|parked| parked.changes.context.entities.get(id))
+        })
     }
 
     /// Whether `level` is loaded.
@@ -270,6 +314,15 @@ impl ServerState {
         if !self.levels.away.is_empty() {
             self.players.extend(self.levels.away.drain());
         }
+    }
+
+    /// After a caught panic: brings every parked player back and returns to the overworld,
+    /// the level worked on between messages and between the levels' ticks. The panic unwound
+    /// past [`Self::in_level`] (or a command's level switch) before either happened, and the
+    /// saves, the kicks and the next tick must see everyone.
+    pub(crate) fn restore_levels_after_panic(&mut self) {
+        self.unpark_players();
+        self.enter_level(LevelId::OVERWORLD);
     }
 
     /// Whether a player of the other levels is set aside right now.

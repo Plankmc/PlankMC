@@ -227,7 +227,7 @@ fn face_value(face: Direction) -> DataValue {
 fn set_synched(cx: &mut MobCtx<'_>, name: &str, value: DataValue) {
     let type_id = cx.base().type_id;
     if let Some(slot) = index(type_id, name) {
-        cx.base_mut().data.set(slot, value);
+        cx.base_mut().data.set_typed(type_id, slot, value);
     }
 }
 

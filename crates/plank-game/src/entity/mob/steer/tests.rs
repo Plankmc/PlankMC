@@ -278,36 +278,9 @@ fn m11d_rd_steer_use_on_a_stick_needs_the_matching_item() {
 }
 
 #[test]
-fn m11d_rd_steer_strider_cold_speed_and_gate() {
+fn m11d_rd_steer_strider_gate() {
     let fungus = item("minecraft:warped_fungus_on_a_stick");
-    let (mut world, strider) = ridden_world("minecraft:strider", fungus);
-    let speed = mob_of(&world, strider)
-        .living
-        .attributes
-        .value("minecraft:movement_speed");
-    #[allow(clippy::cast_possible_truncation, reason = "the hook returns f32")]
-    {
-        assert!(
-            (crate::entity::mob::kinds::ridden_speed(mob_of(&world, strider), false)
-                - (speed * 0.55) as f32)
-                .abs()
-                < 1.0e-6
-        );
-    }
-    if let crate::entity::mob::species::Species::Strider(data) =
-        &mut mob_mut_of(&mut world, strider).species
-    {
-        data.suffocating = true;
-    }
-    #[allow(clippy::cast_possible_truncation, reason = "the hook returns f32")]
-    {
-        assert!(
-            (crate::entity::mob::kinds::ridden_speed(mob_of(&world, strider), false)
-                - (speed * 0.35) as f32)
-                .abs()
-                < 1.0e-6
-        );
-    }
+    let (world, strider) = ridden_world("minecraft:strider", fungus);
     // The gate needs the saddle and the warped fungus on a stick.
     assert!(player_controls(
         mob_of(&world, strider),

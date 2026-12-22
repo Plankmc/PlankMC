@@ -78,8 +78,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here.
 
 - Survival gaps a player notices: a trial spawner's display entity constructor draws are not
-  made and an explicitly given default stays in its saved data;
-  projectiles do not handle sleeping owners. Sleeping and the night skip
+  made and an explicitly given default stays in its saved data.
+  Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name
   tags on living entities, armor stand poses and equipment attributes through
   `/data merge`, equipment changes and `/attribute`, item frame maps (the marker goes with the
@@ -106,7 +106,9 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   predicate reads the saved starts and references of the loaded chunks and the
   effect source is tracked, so those advancements complete. Statistics now include the
   movement and riding distances, `sneak_time`, the container open and inspect counters, note
-  block play and tune, flower pot, jukebox, bell, villager and item use counters, and every
+  block play and tune, flower pot, jukebox, bell, villager and item use counters (ground
+  jumps, the fallback of a carrot or warped fungus on a stick, 26.4 fluid placements, fluid
+  spawn eggs, end crystals, sulfur cube ignition and knowledge books included), and every
   award or reset mirrors the scoreboard objectives that watch it; a Docker comparison of the
   statistics file and the `award_stats` packet with Paper passes in both game versions;
   the `interact_with_*` statistics are awarded by their block uses.   effect source is tracked, so those advancements complete. Scoreboards, teams and boss bars exist with team rules

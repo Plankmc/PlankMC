@@ -1561,7 +1561,9 @@ fn set_dancing(cx: &mut MobCtx<'_>, dancing: bool) {
         data.dancing = dancing;
     }
     if let Some(slot) = index(type_id, "DATA_IS_DANCING") {
-        cx.base_mut().data.set(slot, DataValue::Boolean(dancing));
+        cx.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(dancing));
     }
 }
 
@@ -1639,9 +1641,12 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
     false
 }
 
-/// The species part of `tick` after the living tick.
+/// The species part of `tick` after the living tick: the using-item flags a spear charge
+/// set.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The species part of `actuallyHurt` after a hurt.

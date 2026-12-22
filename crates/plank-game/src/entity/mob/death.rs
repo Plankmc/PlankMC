@@ -142,6 +142,8 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     match decision {
         Decision::Cancel => {
             revive(world, id);
+            // Paper empties the dropped slots only once the event has passed.
+            put_back(world, id, &emptied);
             return;
         }
         Decision::Modify(change) => {
@@ -184,6 +186,13 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
             });
         }
     }
+    // `if (this.isSleeping()) this.stopSleeping()`: Paper runs it only for a death the hook
+    // did not cancel, before the drops are queued where the body then stands.
+    cx.stop_sleeping();
+    // `stopUsingItem`, after the death event and before the killing blow: a dying mob draws,
+    // drinks and charges nothing (a mob's spear would stab on through the death animation).
+    cx.mob_mut().living.use_state.stop();
+    super::kinds::skeleton::sync_living_flags(&mut cx);
     // The species' own killing blow (the ender dragon keeps one health and starts dying).
     if !super::kinds::handle_killing_blow(&mut cx) {
         cx.mob_mut().living.dead = true;
@@ -294,6 +303,15 @@ fn worn(
         .iter()
         .map(|&slot| (slot, mob.mob.equipment.get(slot).clone()))
         .collect()
+}
+
+/// Puts the `worn` stacks of the mob `id` back into their slots.
+fn put_back(world: &mut dyn BlockWorld, id: i32, worn: &[(EquipmentSlot, ItemStack)]) {
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+        for (slot, stack) in worn {
+            mob.mob.equipment.set(*slot, stack.clone());
+        }
+    }
 }
 
 /// The `entity_die` game event of the mob `id` dying at `pos`.

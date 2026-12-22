@@ -626,8 +626,10 @@ impl Player {
             target.z - last_good.z,
         );
         let server_on_ground = self.movement.travel_on_ground.unwrap_or(self.on_ground);
-        // `jumpFromGround` when leaving the ground upwards.
-        if server_on_ground && !on_ground && delta.y > 0.0 {
+        // `jumpFromGround` when leaving the ground upwards. Its statistic and exhaustion
+        // (`ServerPlayer.jumpFromGround`) are applied with the move's record.
+        let jumped = server_on_ground && !on_ground && delta.y > 0.0;
+        if jumped {
             self.jump_from_ground(chunks);
         }
         let stands_on_something = self.movement.vertical_collision_below;
@@ -637,7 +639,6 @@ impl Player {
         if !version_26_4 && on_ground && !stands_on_something {
             self.force_send_player_support_blocks(chunks, start);
         }
-        let was_on_ground = self.on_ground;
         let world = ChunkBlocks::new(chunks, None);
         let old_box = self.pose_box(start);
         let context = self.collision_context(start);
@@ -719,13 +720,10 @@ impl Player {
             // `internalTeleport` back to the start, then `doCheckFallDamage` of no movement;
             // the move's contact record is dropped (`removeLatestMovementRecording`).
             self.teleport_to(start, target_yaw, target_pitch);
-            self.movement.vitals.fall_moves.push((
-                start,
-                self.pos,
-                was_on_ground,
-                on_ground,
-                false,
-            ));
+            self.movement
+                .vitals
+                .fall_moves
+                .push((start, self.pos, jumped, on_ground, false));
             return;
         }
 
@@ -751,7 +749,7 @@ impl Player {
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
         self.movement
             .vitals
-            .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
+            .record_move(start, self.pos, jumped, on_ground, delta.y > 0.0);
         // `handlePlayerKnownMovement(clientDeltaMovement)` after the accepted move: a real
         // displacement resets the idle clock.
         self.reset_action_for_movement(Vec3::new(
@@ -1773,6 +1771,8 @@ impl Player {
         let crouching = self.crouching();
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
+            known_movement: self.movement.vitals.known_movement,
+            input: self.ride_input(),
             knockback_resistance: self
                 .living
                 .attributes
@@ -1845,6 +1845,15 @@ impl Player {
         self.reset_position();
     }
 
+    /// The rider's own tick (`LivingEntity.rideTick` and `Player.tick`'s ground flag): no
+    /// motion, no fall distance and not on the ground.
+    pub(crate) fn ride_tick(&mut self) {
+        self.movement.vitals.body.motion = Vec3::ZERO;
+        self.movement.travel_on_ground = None;
+        self.on_ground = false;
+        self.living.fall_distance = 0.0;
+    }
+
     // -----------------------------------------------------------------------------------------
     // Movement: helpers
     // -----------------------------------------------------------------------------------------
@@ -1854,7 +1863,7 @@ impl Player {
     }
 
     /// `absSnapTo(x, y, z)`: x and z clamped to ±3.0E7 again, y as given.
-    fn set_pos(&mut self, pos: Vec3) {
+    pub(super) fn set_pos(&mut self, pos: Vec3) {
         self.pos = clamp_horizontal(pos);
     }
 
@@ -1936,7 +1945,9 @@ impl Player {
         let old_box = entity.base.bounding_box();
         // `vehicleRestsOnSomething`: the vehicle's vertical collision flag before the move.
         let vehicle_rests = entity.base.vertical_collision_below;
-        let controls = entity.base.passenger_ids.first() == Some(&player_id);
+        // `vehicle.getControllingPassenger() == this.player`.
+        let controls = plank_game::entity::riding::controlling_player_in(world.as_dyn(), root)
+            == Some(player_id);
         let target = clamp_horizontal(Vec3::new(
             packet.x,
             packet.y.clamp(-MOVE_Y, MOVE_Y),
@@ -2005,6 +2016,12 @@ impl Player {
                 target.y - last_good.y,
                 target.z - last_good.z,
             );
+            // A living vehicle on a climbable block starts its fall again.
+            if plank_game::entity::riding::on_climbable(world.as_dyn(), root)
+                && let Some(entity) = world.context().entities.get_mut(root)
+            {
+                entity.base.fall_distance = 0.0;
+            }
             let _outcome = plank_game::entity::physics::movement::move_entity(
                 world,
                 root,
@@ -2092,8 +2109,7 @@ impl Player {
             // (26.4), one path for both versions (the move never runs the fall of a
             // player-controlled vehicle).
             let client_movement = Vec3::new(target.x - old.x, target.y - old.y, target.z - old.z);
-            // `handlePlayerKnownMovement(clientDeltaMovement)` after the vehicle move.
-            self.reset_action_for_movement(client_movement);
+            self.handle_vehicle_known_movement(client_movement);
             // The fall step applies the cart's and every rider's causeFallDamage itself.
             let _ = plank_game::entity::physics::inside::client_vehicle_fall(
                 world,
@@ -2111,6 +2127,16 @@ impl Player {
             self.send_vehicle_correction(root, world);
             self.movement.vehicle.reset_at = tick;
         }
+    }
+
+    /// `handlePlayerKnownMovement` of a vehicle move: the rider's known movement is the
+    /// vehicle's, and a real move ends its idle time.
+    fn handle_vehicle_known_movement(&mut self, movement: Vec3) {
+        if movement.distance_squared(Vec3::ZERO) > f64::from(1.0e-5_f32) {
+            self.reset_last_action(crate::game::now_ms());
+        }
+        self.movement.vitals.known_movement = movement;
+        self.movement.received_movement_this_tick = true;
     }
 
     /// Sends the client the vehicle's real position (`ClientboundMoveVehiclePacket`).
@@ -2180,9 +2206,21 @@ impl ServerState {
             let own = player.pose_box(moved_to);
             // The pusher's own collision rule: a `never` team pushes no mob.
             let pusher_team = self.block_changes.context.teams.member_id(player.name());
+            // `isPassengerOfSameVehicle`: nothing of one vehicle stack pushes itself.
+            let vehicle = player.vehicle();
+            let store = &self.block_changes.context.entities;
+            let root_of = |vehicle: Option<i32>| {
+                let mut root = vehicle?;
+                while let Some(below) = store.get(root).and_then(|e| e.base.vehicle) {
+                    root = below;
+                }
+                Some(root)
+            };
+            let own_root = root_of(vehicle);
             let others: Vec<(i32, Aabb)> = facts
                 .iter()
                 .filter(|f| f.entity_id != id && !f.spectator)
+                .filter(|f| own_root.is_none() || root_of(f.vehicle) != own_root)
                 .map(|f| (f.entity_id, f.bounding_box))
                 .collect();
             let pushes = plank_game::living::tick::push_entities(moved_to, &own, &others);
@@ -2197,6 +2235,7 @@ impl ServerState {
                 moved_to,
                 &own,
                 pusher_team,
+                vehicle,
             );
         }
         if pushed_mobs {
@@ -2262,6 +2301,14 @@ impl ServerState {
             let Some(target) = self.connection_of(target) else {
                 continue;
             };
+            // `LivingEntity.push(Entity)` does nothing on a sleeping body: neither moves.
+            if self
+                .players
+                .get(&target)
+                .is_some_and(|player| player.sleeping().is_some())
+            {
+                continue;
+            }
             for (who, sign) in [(target, 1.0), (connection, -1.0)] {
                 if let Some(player) = self.players.get_mut(&who) {
                     let body = &mut player.movement.vitals.body;

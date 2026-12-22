@@ -1044,7 +1044,7 @@ impl ServerState {
             });
             return;
         }
-        self.move_entity_cross(from, id, &arrival, change, false);
+        self.move_entity_cross(from, id, &arrival, change);
     }
 
     /// The cross-level half of [`Self::move_entity`]: the entity and, before it, every
@@ -1053,9 +1053,8 @@ impl ServerState {
     /// passenger's own passengers ride along the same way) are removed from `from` as
     /// changed dimension and a copy (its saved form read back, as `restoreFrom`) is
     /// placed in the arrival level at the absolute placement; a static record snaps to
-    /// the arrival block and its stored keys follow. With `command_tail` the copy also
-    /// gets `performTeleport`'s tail (no vertical motion, on the ground, unless a living
-    /// entity is fall-flying). Returns the copy's id in the arrival level.
+    /// the arrival block and its stored keys follow. Returns the copy's id in the arrival
+    /// level.
     #[allow(
         clippy::too_many_lines,
         reason = "one vanilla cross-dimension teleport, kept in its order"
@@ -1066,7 +1065,6 @@ impl ServerState {
         id: i32,
         arrival: &Arrival,
         change: Placement,
-        command_tail: bool,
     ) -> Option<i32> {
         // Capture the passengers before the removal below dismounts them.
         let captured = self
@@ -1156,20 +1154,6 @@ impl ServerState {
             let new_id = view.context().entity_ids.next();
             copy.base.id = new_id;
             add_fresh_entity(&mut view, *copy);
-            if command_tail
-                && let Some(entity) = state.block_changes.context.entities.get_mut(new_id)
-            {
-                let plank_game::entity::Entity { base, kind } = entity;
-                let fall_flying = matches!(kind, EntityKind::Mob(mob) if mob.living.fall_flying);
-                if !fall_flying {
-                    base.motion.y = 0.0;
-                    base.on_ground = true;
-                }
-                if let EntityKind::Static(stored) = kind {
-                    let block = stored.block_pos();
-                    stored.write_base(base, block);
-                }
-            }
             if let Some(chunk) = arrival.after.ticket(arrival.pos) {
                 state.world.chunks.add_portal_ticket(chunk);
             }
@@ -1235,8 +1219,7 @@ impl ServerState {
                         yaw: pass.yaw,
                         pitch: pass.pitch,
                     };
-                    let Some(new_passenger) =
-                        self.move_entity_cross(from, pid, &pass, pass_change, false)
+                    let Some(new_passenger) = self.move_entity_cross(from, pid, &pass, pass_change)
                     else {
                         continue;
                     };
@@ -1301,9 +1284,10 @@ impl ServerState {
     /// A command teleport of the stored entity `id` of level `from` into `level`
     /// (`TeleportCommand.performTeleport` with `Entity.teleportCrossDimension`): the
     /// absolute placement from `pos` and the angles (each an offset from the entity's own
-    /// when its flag is in `relatives`), the portal copy of [`Self::move_entity_cross`],
-    /// and `performTeleport`'s tail. Returns the copy's id in `level`, `None` when the
-    /// entity or the level is missing.
+    /// when its flag is in `relatives`) and the portal copy of [`Self::move_entity_cross`].
+    /// `performTeleport`'s tail (motion, on the ground) is not applied to the copy: official
+    /// 26.3 and 26.4 run it on the removed original. Returns the copy's id in `level`,
+    /// `None` when the entity or the level is missing.
     #[allow(
         clippy::too_many_arguments,
         reason = "the command transition's fixed fields"
@@ -1333,7 +1317,7 @@ impl ServerState {
             yaw,
             pitch,
         };
-        self.move_entity_cross(from, id, &arrival, change, true)
+        self.move_entity_cross(from, id, &arrival, change)
     }
 
     /// `ThrownEnderpearl.teleport`'s `placePortalTicket` on the block the pearl `id` of the
@@ -1379,6 +1363,7 @@ impl ServerState {
 fn place_base(base: &mut plank_game::entity::EntityBase, placed: Placement) {
     base.pos = placed.pos;
     base.old_pos = placed.pos;
+    base.forget_known_position();
     if placed.yaw.is_finite() {
         base.yaw = placed.yaw;
     }

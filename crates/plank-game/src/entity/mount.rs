@@ -42,8 +42,8 @@
 
 use plank_types::{BlockPos, Vec3};
 
+use super::events::EntityEvent;
 use super::players::{PlayerChange, PlayerLiving, PlayerPort};
-use super::static_entity::StaticKind;
 use super::{Entity, EntityKind, EntityRef};
 use crate::hooks::{EntityDismount, EntityMount, VehicleEnter, VehicleExit};
 use crate::world::BlockWorld;
@@ -255,6 +255,10 @@ fn mount_player_impl(
         && previous != vehicle
     {
         drop_passenger(world, previous, player);
+        if let Some(old) = world.context_ref().entities.get(previous) {
+            let (after, effects) = (old.base.passenger_ids.clone(), vehicle_effects(old));
+            players.left_vehicle(world, player, previous, &after, &effects);
+        }
         // `startRiding` leaves the old vehicle through `removePassenger` too
         // (60, then Paper's player reset to 0, as in `unlink_player`).
         players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
@@ -265,6 +269,11 @@ fn mount_player_impl(
     // goes to the rider's own client.
     position_player_rider(world, players, vehicle, player);
     players.teleport_rider(player);
+    // `sendActiveEffects` of a living vehicle, after the teleport.
+    if let Some(EntityKind::Mob(mob)) = world.context_ref().entities.get(vehicle).map(|e| &e.kind) {
+        let wires = mob.living.effects.resend_wires();
+        players.ride_effects(player, vehicle, &wires);
+    }
     let passengers = world
         .context_ref()
         .entities
@@ -294,7 +303,7 @@ pub fn dismount_player(
     players: &mut dyn PlayerPort,
     player: i32,
 ) -> bool {
-    dismount_player_with(world, players, player, true)
+    dismount_player_with(world, players, player, Some(true), None)
 }
 
 /// [`dismount_player`] with Paper's forced dismount (a teleport): the exit events still fire
@@ -304,25 +313,40 @@ pub fn force_dismount_player(
     players: &mut dyn PlayerPort,
     player: i32,
 ) -> bool {
-    dismount_player_with(world, players, player, false)
+    dismount_player_with(world, players, player, Some(false), None)
 }
 
+/// `ask` is `None` when the exit events already ran, else whether a cancel counts.
+/// `release` answers for a vehicle that is no longer stored.
 fn dismount_player_with(
     world: &mut dyn BlockWorld,
     players: &mut dyn PlayerPort,
     player: i32,
-    cancellable: bool,
+    ask: Option<bool>,
+    release: Option<&RiderRelease>,
 ) -> bool {
     let Some(vehicle) = players.vehicle(player) else {
         return false;
     };
-    if !dismount_allowed(world.as_dyn(), player, vehicle, cancellable) {
+    if let Some(cancellable) = ask
+        && !dismount_allowed(world.as_dyn(), player, vehicle, cancellable)
+    {
         return false;
     }
     if !unlink_player(world, players, vehicle, player) {
         return false;
     }
-    place_after_dismount(world, players, player, vehicle);
+    let (after, effects) = world.context_ref().entities.get(vehicle).map_or_else(
+        || {
+            release.map_or_else(Default::default, |release| {
+                (release.remaining.clone(), release.effects.clone())
+            })
+        },
+        |entity| (entity.base.passenger_ids.clone(), vehicle_effects(entity)),
+    );
+    // `ServerPlayer.removeVehicle`'s packets come before the dismount's teleport.
+    players.left_vehicle(world, player, vehicle, &after, &effects);
+    place_after_dismount(world, players, player, vehicle, release);
     true
 }
 
@@ -392,11 +416,20 @@ fn place_after_dismount(
     players: &mut dyn PlayerPort,
     player: i32,
     vehicle: i32,
+    release: Option<&RiderRelease>,
 ) {
     let Some(living) = players.living(player) else {
         return;
     };
-    let target = dismount_location(world.as_dyn(), vehicle, &living);
+    let target = match release {
+        Some(release) if world.context_ref().entities.get(vehicle).is_none() => {
+            match release.place {
+                ReleasePlace::At(pos) => pos,
+                ReleasePlace::Removed(pos) => fallback_dismount(world.as_dyn(), &living, pos),
+            }
+        }
+        _ => dismount_location(world.as_dyn(), vehicle, &living),
+    };
     players.apply(
         world,
         player,
@@ -413,7 +446,7 @@ fn place_after_dismount(
 /// `getDismountLocationForPassenger` of the stored `vehicle` for the player `passenger`: an
 /// ageable animal's safe offsets in vanilla's order (its facing, the poses standing then
 /// crouching then swimming), else the base rule (the vehicle's position at the top of its
-/// box). A removed vehicle keeps the player where it is.
+/// box). A vehicle that is not stored, with no [`RiderRelease`], keeps the player where it is.
 fn dismount_location(world: &dyn BlockWorld, vehicle: i32, passenger: &PlayerLiving) -> Vec3 {
     let Some(entity) = world.context_ref().entities.get(vehicle) else {
         return passenger.feet;
@@ -667,14 +700,6 @@ fn unlink_player(
     // stored rider keeps the 60; see `dismount_with`).
     players.set_boarding_cooldown(player, BOARDING_COOLDOWN);
     players.set_boarding_cooldown(player, 0);
-    // `ServerPlayer.removeVehicle`: the vehicle's passenger list (now without the rider)
-    // goes to the rider's own client.
-    let passengers = world
-        .context_ref()
-        .entities
-        .get(vehicle)
-        .map_or_else(Vec::new, |ridden| ridden.base.passenger_ids.clone());
-    players.send_passengers(player, vehicle, &passengers);
     true
 }
 
@@ -757,6 +782,8 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
     };
     rider.base.pos = target;
     rider.base.sync_position = true;
+    // `dismountTo` is a teleport.
+    rider.base.forget_known_position();
     position_riders_of(world, passenger);
     // `level.gameEvent(this, ENTITY_DISMOUNT, oldVehicle.position)`, unless the rider is being
     // removed for good.
@@ -813,16 +840,6 @@ pub fn root_vehicle(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -
     }
 }
 
-/// Whether the static entity `id` is a seat with someone on it (a cushion): the tick places
-/// and checks its passengers as a vehicle's.
-pub fn is_seat(world: &dyn BlockWorld, id: i32) -> bool {
-    world.context_ref().entities.get(id).is_some_and(|entity| {
-        !entity.base.passenger_ids.is_empty()
-            && matches!(&entity.kind, EntityKind::Static(stored)
-                if stored.kind() == Some(StaticKind::Cushion))
-    })
-}
-
 /// Positions and ticks the passengers of `vehicle` with Paper's activation (`active`: the
 /// vehicle's own tick ran in full).
 pub fn tick_passengers(
@@ -859,7 +876,8 @@ fn tick_passenger(
             // `Player.rideTick`: a sneaking rider stops riding (the dismount places it).
             dismount_player(world, players, rider);
         } else if carries(world.as_dyn(), vehicle, rider) {
-            // `rideTick`'s `positionRider` for a player (no packet: the client predicts it).
+            // `rideTick`: the reset, then `positionRider` (no packet: the client predicts it).
+            players.ride_tick(rider);
             position_player_rider(world, players, vehicle, rider);
         }
         return;
@@ -883,6 +901,9 @@ fn tick_passenger(
     if let Some(entity) = world.context().entities.get_mut(rider) {
         super::common_tick(&mut entity.base);
         entity.base.motion = Vec3::default();
+        if active {
+            entity.base.compute_speed();
+        }
     }
     let is_mob = matches!(
         world.context_ref().entities.get(rider).map(|e| &e.kind),
@@ -1159,13 +1180,145 @@ pub fn controlling_passenger(world: &dyn BlockWorld, vehicle: i32) -> Option<i32
     entity.base.passenger_ids.first().copied()
 }
 
+/// A player passenger whose vehicle leaves the level, ejects it or splits
+/// (`Entity.setRemoved`, `ejectPassengers`, `SPLIT_ON_DEATH.convert`). The game cannot
+/// reach the player port from those places, so the release goes into the entity outbox
+/// ([`super::events::EntityEvent::RiderRelease`]), ahead of the vehicle's removal, and
+/// the application runs [`release_player`] when it gets there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RiderRelease {
+    /// The player's entity id.
+    pub rider: i32,
+    /// The vehicle it rode.
+    pub vehicle: i32,
+    /// The vehicle's passenger ids after this one left (sent to the rider when the
+    /// vehicle is no longer stored).
+    pub remaining: Vec<i32>,
+    /// The vehicle's active effects (taken from the rider's client with it).
+    pub effects: Vec<u32>,
+    /// Where the rider goes when the vehicle is no longer stored.
+    pub place: ReleasePlace,
+    /// The exit events already let the passenger go (a minecart's ejection).
+    pub allowed: bool,
+}
+
+/// `LivingEntity.dismountVehicle`'s two cases for a vehicle the release cannot look up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReleasePlace {
+    /// The vehicle was still in the level: its dismount location.
+    At(Vec3),
+    /// The vehicle was removed (or in a portal) at this position: the search around
+    /// the rider.
+    Removed(Vec3),
+}
+
+/// The effects `vehicle` carries, if it is living.
+fn vehicle_effects(entity: &Entity) -> Vec<u32> {
+    match &entity.kind {
+        EntityKind::Mob(mob) => mob.living.effects.ordered_ids(),
+        _ => Vec::new(),
+    }
+}
+
+/// Queues the release of the player passenger `rider` of the stored `vehicle`; `after`
+/// is the passenger list once it left.
+pub(crate) fn queue_release(
+    world: &mut dyn BlockWorld,
+    vehicle: i32,
+    rider: i32,
+    after: Vec<i32>,
+    place: ReleasePlace,
+    allowed: bool,
+) {
+    let effects = world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map_or_else(Vec::new, vehicle_effects);
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::RiderRelease(Box::new(RiderRelease {
+            rider,
+            vehicle,
+            remaining: after,
+            effects,
+            place,
+            allowed,
+        })));
+}
+
+/// Releases the player of a [`RiderRelease`] that still rides its vehicle. Paper keeps
+/// the link to a removed vehicle when a hook cancels and asks again every tick; Plank
+/// forces that release, so no player stays linked to an entity that is gone.
+pub fn release_player(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    release: &RiderRelease,
+) {
+    if players.vehicle(release.rider) != Some(release.vehicle) {
+        return;
+    }
+    let ask = (!release.allowed).then_some(true);
+    let released = dismount_player_with(world, players, release.rider, ask, Some(release));
+    if !released && world.context_ref().entities.get(release.vehicle).is_none() {
+        dismount_player_with(world, players, release.rider, Some(false), Some(release));
+    }
+}
+
+/// A minecart's ejection of the player passenger `rider`: the exit events run now, and a
+/// cancel keeps it in the list (Paper's `removePassenger` returns false).
+pub(crate) fn eject_player_rider(world: &mut dyn BlockWorld, vehicle: i32, rider: i32) {
+    if !dismount_allowed(world.as_dyn(), rider, vehicle, true) {
+        return;
+    }
+    let Some(entity) = world.context().entities.get_mut(vehicle) else {
+        return;
+    };
+    entity.base.passenger_ids.retain(|id| *id != rider);
+    entity.base.passengers.clear();
+    let after = entity.base.passenger_ids.clone();
+    let place = ReleasePlace::Removed(entity.base.pos);
+    queue_release(world, vehicle, rider, after, place, true);
+}
+
+/// `SPLIT_ON_DEATH.convert`'s detach of a player first rider: the parent is still in
+/// the level, so the rider goes to its dismount location (a slime's is the top of its
+/// box). The parent's passenger list loses it here.
+pub(crate) fn detach_player_rider(world: &mut dyn BlockWorld, vehicle: i32, rider: i32) {
+    let Some(entity) = world.context_ref().entities.get(vehicle) else {
+        return;
+    };
+    let pos = entity.base.pos;
+    let top = entity.base.bounding_box()[4];
+    let after: Vec<i32> = entity
+        .base
+        .passenger_ids
+        .iter()
+        .copied()
+        .filter(|id| *id != rider)
+        .collect();
+    let portal =
+        crate::blocks::families::state::in_tag(world.state(block_of(pos)), "minecraft:portals");
+    let place = if portal {
+        ReleasePlace::Removed(pos)
+    } else {
+        ReleasePlace::At(Vec3::new(pos.x, top, pos.z))
+    };
+    queue_release(world, vehicle, rider, after, place, false);
+    drop_passenger(world, vehicle, rider);
+}
+
 /// `Entity.setRemoved`'s riding part for the stored `id` about to leave the level: a
-/// destroyed entity (`destroy`) stops riding, and every passenger stops riding it.
+/// destroyed entity (`destroy`) stops riding, and every passenger stops riding it, in
+/// list order (a player rider through [`RiderRelease`]).
 pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
     let vehicle = entity.base.vehicle;
+    let pos = entity.base.pos;
     let riders = entity.base.passenger_ids.clone();
     if destroy && let Some(vehicle) = vehicle {
         if let Some(v) = world.context().entities.get_mut(vehicle) {
@@ -1173,6 +1326,12 @@ pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
         }
         if let Some(e) = world.context().entities.get_mut(id) {
             e.base.vehicle = None;
+        }
+    }
+    for (index, rider) in riders.iter().enumerate() {
+        if world.context_ref().entities.get(*rider).is_none() {
+            let after = riders[index + 1..].to_vec();
+            queue_release(world, id, *rider, after, ReleasePlace::Removed(pos), false);
         }
     }
     for rider in riders {
@@ -1199,8 +1358,15 @@ pub fn on_removing_with_players(
         .get(id)
         .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
     for rider in riders {
-        if players.living(rider).is_some() {
-            unlink_player(world, players, id, rider);
+        if players.living(rider).is_some() && unlink_player(world, players, id, rider) {
+            // `ServerPlayer.removeVehicle`: the vehicle's passenger list, now without the
+            // rider, goes to the rider's own client.
+            let passengers = world
+                .context_ref()
+                .entities
+                .get(id)
+                .map_or_else(Vec::new, |ridden| ridden.base.passenger_ids.clone());
+            players.send_passengers(rider, id, &passengers);
         }
     }
     on_removing(world, id, destroy);

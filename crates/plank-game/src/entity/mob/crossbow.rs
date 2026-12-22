@@ -81,7 +81,9 @@ pub fn charge_duration(stack: &ItemStack) -> i32 {
 pub fn set_charging(cx: &mut MobCtx<'_>, charging: bool) {
     let type_id = cx.type_id();
     if let Some(slot) = charging_slot(type_id) {
-        cx.base_mut().data.set(slot, DataValue::Boolean(charging));
+        cx.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(charging));
     }
 }
 

@@ -366,6 +366,8 @@ fn run(
     super::living::with_living(world, id, |state, ctx| {
         crate::inventory::use_state::updating_using_item(state, ctx);
     });
+    // `KineticWeapon.damageEntities`, the use tick of a charging mob.
+    super::stab::kinetic_charge(world, players, id);
     decay_stuck(world, id);
     // `detectEquipmentUpdates`: the item attribute modifiers of changed slots (ZS), and
     // `LivingEntity.onAttributeUpdated` refreshes the dimensions of a scale change at once.
@@ -393,6 +395,16 @@ fn run(
     }
     if mob_of(world.as_dyn(), id).is_none() {
         return;
+    }
+    // `LivingEntity.tick`: a body that cannot interact with the level, or whose bed is gone,
+    // gets up.
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut *players,
+        id,
+    };
+    if cx.is_sleeping() && (!cx.is_alive() || !cx.bed_exists()) {
+        cx.stop_sleeping();
     }
     ai_step(world, players, id, ai.as_deref_mut(), fluids);
     let game_time = world.game_time();
@@ -440,6 +452,19 @@ fn run(
 /// The living base tick of the stored mob `id` (see the module documentation). Returns the
 /// fluids it is in, `None` once the mob left the store.
 pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
+    // `LivingEntity.baseTick` on the first tick: a sleeper goes back onto its bed, or gets
+    // up when there is none.
+    if mob_of(world.as_dyn(), id).is_some_and(|(base, _)| base.tick_count <= 1) {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        if cx.is_sleeping() && !cx.set_pos_to_bed() {
+            cx.stop_sleeping();
+        }
+    }
     // `LivingEntity.baseTick`: the equipment enchantments' `tick` effects first.
     enchant_tick_effects(world, id);
     let pre_tick_air = mob_of(world.as_dyn(), id)?.0.air;
@@ -479,8 +504,11 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
             id,
         }
         .eye_pos();
-        let width = mob_of(world.as_dyn(), id).map_or(0.0, |(base, _)| base.width);
-        if is_in_wall(world.as_dyn(), eyes, width) {
+        // `LivingEntity.isInWall` is false for a sleeping body.
+        let (width, asleep) = mob_of(world.as_dyn(), id).map_or((0.0, false), |(base, mob)| {
+            (base.width, mob.mob.sleeping_pos.is_some())
+        });
+        if !asleep && is_in_wall(world.as_dyn(), eyes, width) {
             hurt_self(world, id, "minecraft:in_wall", 1.0);
         }
         tick_air(world, id, eyes);
@@ -978,6 +1006,8 @@ fn ai_step(
             id,
         });
     }
+    let steered =
+        crate::entity::riding::controlling_player(world.as_dyn(), &*players, id).is_some();
     let Some((base, mob)) = mob_mut(world, id) else {
         return;
     };
@@ -993,6 +1023,16 @@ fn ai_step(
     if body.no_jump_delay > 0 {
         body.no_jump_delay -= 1;
     }
+    // Official: a mob a player steers is simulated by that player's client
+    // (`canSimulateMovement` and `isEffectiveAi` are false on the server).
+    if steered {
+        let drag = f64::from(0.98_f32);
+        base.motion = Vec3::new(
+            base.motion.x * drag,
+            base.motion.y * drag,
+            base.motion.z * drag,
+        );
+    }
     base.motion = travel::zero_small_motion(base.motion);
     travel::apply_input_decay(body);
     let no_ai = mob.mob.no_ai;
@@ -1004,7 +1044,7 @@ fn ai_step(
     let mut can_float = false;
     let mut ai = ai;
     if let Some(ai) = ai.as_deref_mut() {
-        if !dying && !no_ai {
+        if !dying && !no_ai && !steered {
             server_ai_step(world, players, id, ai);
         }
         can_float = ai.navigation.can_float();
@@ -1013,7 +1053,10 @@ fn ai_step(
         return;
     }
     jump(world, id, fluids, can_float, ai.as_deref_mut());
-    if !no_ai {
+    // A steered mob's `travelRidden` asks for no AI flag.
+    if steered {
+        travel_ridden(world, players, id);
+    } else if !no_ai {
         let _ = travel_mob(world, &mut *players, id, fluids, can_float);
         // CU: the sulfur cube's buoyancy (`travelInFluid`).
         super::kinds::sulfur_cube::buoyancy(world, id, fluids);
@@ -1270,14 +1313,41 @@ fn fluid_jump_threshold(world: &dyn BlockWorld, id: i32) -> f64 {
     }
 }
 
-/// A riding hook's `f64` input component as the `f32` drive field (the value is 0 or ±1).
-#[allow(clippy::cast_possible_truncation, reason = "the ride input is 0 or ±1")]
-fn narrow(value: f64) -> f32 {
-    value as f32
+/// `LivingEntity.travelRidden` as the server runs it for the mob a player steers: slow
+/// falling or levitation reset the fall distance; while the mob lives, the kind's
+/// `tickRidden` and no motion. The server does not travel it: the rider's vehicle moves
+/// place it.
+fn travel_ridden(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    let Some(rider) = crate::entity::riding::controlling_player(world.as_dyn(), &*players, id)
+    else {
+        return;
+    };
+    let Some((base, mob)) = mob_mut(world, id) else {
+        return;
+    };
+    if has_effect(&mob.living, "minecraft:slow_falling")
+        || has_effect(&mob.living, "minecraft:levitation")
+    {
+        base.fall_distance = 0.0;
+    }
+    if mob.living.is_dead_or_dying() {
+        return;
+    }
+    super::kinds::tick_ridden(
+        &mut MobCtx {
+            world: &mut *world,
+            players,
+            id,
+        },
+        rider,
+    );
+    if let Some((base, _)) = mob_mut(world, id) {
+        base.motion = Vec3::default();
+    }
 }
 
 /// The travel of `aiStep` for a mob with AI: slow falling or levitation reset the fall
-/// distance, then TR's travel with the mob's drive (from a player controller's input through
+/// distance, then TR's travel with the mob's drive
 /// the riding hooks when one controls it); returns the landing with a fall of the 26.3 move
 /// (26.4 runs it from the block effects pass).
 #[allow(
@@ -1301,36 +1371,6 @@ fn travel_mob(
     if refuse && let Some((base, _)) = mob_mut(world, id) {
         base.motion = Vec3::new(0.0, base.motion.y, 0.0);
     }
-    // M11d SK-R: a player-controlled mob travels from its rider's input through the kind
-    // hooks (`LivingEntity.travelRidden`: the kind's tick-ridden, then its speed and input).
-    let ridden = crate::entity::riding::ridden_drive(world.as_dyn(), &*players, id);
-    let ridden = if let Some(mut ridden) = ridden {
-        {
-            let mut cx = MobCtx {
-                world: &mut *world,
-                players: &mut *players,
-                id,
-            };
-            super::kinds::tick_ridden(&mut cx, ridden.rider, ridden.input);
-        }
-        // `travelRidden` computes the speed after `tickRidden` (the boost has ticked).
-        if let Some(speed) = crate::entity::riding::ridden_speed_of(world.as_dyn(), &*players, id) {
-            ridden.speed = speed;
-        }
-        // `setSpeed(getRiddenSpeed(controller))`: the mob keeps the ridden speed after the
-        // tick (the oracle records it).
-        if let Some(EntityKind::Mob(mob)) = world
-            .context()
-            .entities
-            .get_mut(id)
-            .map(|entity| &mut entity.kind)
-        {
-            mob.mob.body.speed = ridden.speed;
-        }
-        Some(ridden)
-    } else {
-        None
-    };
     let entity = world.context_ref().entities.get(id)?;
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
@@ -1341,31 +1381,16 @@ fn travel_mob(
         || has_effect(&mob.living, "minecraft:levitation");
     // The 26.4 climb rule's extra facts are read only in 26.4.
     let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
-    let drive = match ridden {
-        Some(ridden) => Drive {
-            xxa: narrow(ridden.input.x),
-            yya: narrow(ridden.input.y),
-            zza: narrow(ridden.input.z),
-            speed: ridden.speed,
-            jumping: ridden.jumping,
-            can_float,
-            player_ridden: true,
-            swimming: in_26_4 && super::kinds::drowned::swims(world.as_dyn(), id),
-            mob_ridden: in_26_4
-                && crate::entity::mount::controlling_passenger(world.as_dyn(), id).is_some(),
-        },
-        None => Drive {
-            xxa: if refuse { 0.0 } else { body.xxa },
-            yya: body.yya,
-            zza: if refuse { 0.0 } else { body.zza },
-            speed: body.speed,
-            jumping: body.jumping,
-            can_float,
-            player_ridden: false,
-            swimming: in_26_4 && super::kinds::drowned::swims(world.as_dyn(), id),
-            mob_ridden: in_26_4
-                && crate::entity::mount::controlling_passenger(world.as_dyn(), id).is_some(),
-        },
+    let drive = Drive {
+        xxa: if refuse { 0.0 } else { body.xxa },
+        yya: body.yya,
+        zza: if refuse { 0.0 } else { body.zza },
+        speed: body.speed,
+        jumping: body.jumping,
+        can_float,
+        swimming: in_26_4 && super::kinds::drowned::swims(world.as_dyn(), id),
+        mob_ridden: in_26_4
+            && crate::entity::mount::controlling_passenger(world.as_dyn(), id).is_some(),
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);
     input.fluid_jump_threshold = threshold;

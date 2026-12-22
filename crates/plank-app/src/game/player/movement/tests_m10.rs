@@ -47,8 +47,8 @@ struct Rig {
     state: ServerState,
     client: Recorder,
     spawn: Vec3,
-    _storage: std::sync::Arc<MemoryStorage>,
-    _channel: Channel,
+    storage: std::sync::Arc<MemoryStorage>,
+    channel: Channel,
 }
 
 impl Rig {
@@ -90,8 +90,8 @@ impl Rig {
             state,
             client,
             spawn,
-            _storage: storage,
-            _channel: channel,
+            storage,
+            channel,
         };
         for cx in -3..=3 {
             for cz in -3..=3 {
@@ -596,6 +596,34 @@ fn travel_rests_falls_and_jumps() {
     assert!((player.movement.vitals.body.motion.y - expected).abs() < 1e-9);
 }
 
+/// `ServerPlayer.jumpFromGround` awards `minecraft:jump` on a jump off the ground, and only
+/// on one: a walk on the ground and an upward move without leaving the ground count nothing.
+#[test]
+fn a_ground_jump_awards_the_jump_statistic() {
+    let mut rig = Rig::new();
+    rig.player().movement.vitals.body.motion = Vec3::ZERO;
+    rig.ticks(3);
+    rig.state.players_server_travel();
+    rig.state.players_server_travel();
+    let key = plank_game::stat::StatKey::custom(plank_game::stat::custom::JUMP);
+    // A walk on the ground: not a jump.
+    rig.move_to(rig.offset(0.1, 0.0, 0.0), play::move_flags::ON_GROUND);
+    rig.state.flush_awards();
+    assert_eq!(rig.state.players[&1].stats().get(&key), 0, "a walk");
+    // Leaving the ground upwards: one jump.
+    rig.tick();
+    rig.state.players_server_travel();
+    rig.move_to(rig.offset(0.1, 0.42, 0.0), 0);
+    rig.state.flush_awards();
+    assert_eq!(rig.state.players[&1].stats().get(&key), 1, "one jump");
+    // A move that stays on the ground adds nothing.
+    rig.tick();
+    rig.state.players_server_travel();
+    rig.move_to(rig.offset(0.2, 0.0, 0.0), play::move_flags::ON_GROUND);
+    rig.state.flush_awards();
+    assert_eq!(rig.state.players[&1].stats().get(&key), 1, "still one");
+}
+
 /// A sprinting jump adds the forward boost at most once per 250 ms of real time: an immediate
 /// second sprinting jump gets the rise but no boost.
 #[test]
@@ -669,6 +697,38 @@ fn players_push_each_other() {
     rig.state
         .apply_player_pushes(1, &[(id, Vec3::new(0.05, 0.0, 0.0))]);
     assert_eq!(rig.state.players[&1].movement.vitals.body.motion, before);
+}
+
+/// `LivingEntity.push` does nothing on a sleeping body: another player walking into a
+/// sleeper moves neither.
+#[test]
+fn a_sleeping_player_takes_no_push() {
+    let mut rig = Rig::new();
+    rig.state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 2,
+            profile: GameProfile::offline("Steve"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut rig.state, &rig.storage, &rig.channel);
+    rig.state.tick(Instant::now());
+    let sleeper = rig.state.players[&2].entity_id();
+    rig.state.players.get_mut(&2).unwrap().set_sleeping(Some(
+        plank_game::entity::players::SleepInfo {
+            pos: BlockPos::new(0, FLOOR_Y + 1, 0),
+            timer: 0,
+        },
+    ));
+    let motions = |rig: &Rig| [1, 2].map(|c| rig.state.players[&c].movement.vitals.body.motion);
+    let before = motions(&rig);
+    rig.state
+        .apply_player_pushes(1, &[(sleeper, Vec3::new(0.05, 0.0, 0.0))]);
+    assert_eq!(motions(&rig), before);
 }
 
 #[test]

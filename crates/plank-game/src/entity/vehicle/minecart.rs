@@ -447,20 +447,17 @@ fn activate_rideable(world: &mut dyn BlockWorld, id: i32, powered: bool) {
     }
 }
 
-/// `Entity.ejectPassengers`: every rider leaves the cart (the links are cleared; a rider that
-/// is a stored entity is dismounted through [`crate::entity::mount::dismount`]).
+/// `Entity.ejectPassengers`: every rider leaves the cart, the last first. A stored rider
+/// is dismounted through [`crate::entity::mount::dismount`]; a player's release is queued
+/// for the application ([`crate::entity::mount::RiderRelease`]), unless a hook cancels
+/// the exit: it then stays aboard and the rail asks again on its next powered tick.
 fn eject_passengers(world: &mut dyn BlockWorld, id: i32) {
     let riders = passengers(world, id);
-    foreach_rider(world, id, &riders);
-}
-
-fn foreach_rider(world: &mut dyn BlockWorld, vehicle: i32, riders: &[i32]) {
-    for rider in riders {
+    for rider in riders.iter().rev() {
         if world.context_ref().entities.get(*rider).is_some() {
             crate::entity::mount::dismount(world, *rider);
-        } else if let Some(entity) = world.context().entities.get_mut(vehicle) {
-            entity.base.passenger_ids.retain(|id| id != rider);
-            entity.base.passengers.clear();
+        } else {
+            crate::entity::mount::eject_player_rider(world, id, *rider);
         }
     }
 }

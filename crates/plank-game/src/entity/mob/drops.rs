@@ -166,8 +166,7 @@ fn source_facts(
 
 /// The drops of the dying stored mob `id` killed by `source`: the loot table's, then the
 /// equipment's (their draws happen here; nothing is spawned). The dropped equipment slots are
-/// cleared at once (a cancelled death hook leaves them cleared: a known difference); use
-/// [`capture`] to clear them later.
+/// cleared at once; use [`capture`] to clear them later.
 pub fn capture_death_drops(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -239,6 +238,14 @@ pub fn capture(
     let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
     for slot in EQUIPMENT_ORDER {
         let stack = dying.equipment.get(slot);
+        // Paper's `guaranteedToDropUndamaged`: a fox's mouth item drops as it is, no draw.
+        if slot == EquipmentSlot::Mainhand && dying.name == "minecraft:fox" {
+            if !stack.is_empty() {
+                out.items.push(stack.clone());
+                out.cleared.push(slot);
+            }
+            continue;
+        }
         let base_chance = dying.chances.get(slot);
         if base_chance == 0.0 {
             continue;

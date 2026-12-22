@@ -253,7 +253,7 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     }
     // A mount menu's saddle and armour are its own copies: write them back before the
     // equipment update.
-    containers::sync_mount_equipment(state, connection);
+    containers::sync_mount_equipment(state, connection, click.input);
     deliver_now(state, connection, out);
     state.detect_equipment_updates(connection);
     // M11e ME: a take from a merchant's result slot waits for the trade event and the
@@ -286,7 +286,7 @@ fn container_close(state: &mut ServerState, connection: ConnectionId) {
     };
     let player_state = player_state(player);
     let mut out = MenuOutput::default();
-    containers::sync_mount_equipment(state, connection);
+    containers::sync_mount_equipment(state, connection, ClickInput::Pickup);
     containers::with_menus(state, connection, |menus, items, external, _| {
         menus.close(items, external, &player_state, &mut out);
     });

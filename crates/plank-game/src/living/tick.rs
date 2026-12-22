@@ -694,6 +694,8 @@ fn contact_body(
     let has = |name: &str| effect_id(name).is_some_and(|effect| state.effects.has(effect));
     contact.pos = input.feet;
     contact.old_pos = input.feet;
+    // A player is client-authoritative: its `getKnownMovement`, not its position change.
+    contact.known_movement = Some(ctx.known_movement());
     contact.motion = body.motion;
     contact.fall_distance = state.fall_distance;
     contact.touched_water = state.touched_water;

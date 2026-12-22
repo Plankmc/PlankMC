@@ -117,34 +117,38 @@ pub fn update_shape(
     effect_blocks: &mut Vec<BlockPos>,
 ) -> bool {
     effect_blocks.clear();
-    for ox in -1..=1 {
-        for oy in -1..=1 {
-            for oz in -1..=1 {
-                let test = BlockPos::new(pos.x + ox, pos.y + oy, pos.z + oz);
-                if !state::is_water(world.state(test)) {
-                    return false;
-                }
-            }
-        }
+    // Without the water around the conduit the frame is not read at all.
+    let submerged = cube_offsets(1).all(|(x, y, z)| {
+        state::is_water(world.state(BlockPos::new(pos.x + x, pos.y + y, pos.z + z)))
+    });
+    if !submerged {
+        return false;
     }
-    for ox in -2_i32..=2 {
-        for oy in -2_i32..=2 {
-            for oz in -2_i32..=2 {
-                let (ax, ay, az) = (ox.abs(), oy.abs(), oz.abs());
-                let ring = (ax > 1 || ay > 1 || az > 1)
-                    && (ox == 0 && (ay == 2 || az == 2)
-                        || oy == 0 && (ax == 2 || az == 2)
-                        || oz == 0 && (ax == 2 || ay == 2));
-                if ring {
-                    let test = BlockPos::new(pos.x + ox, pos.y + oy, pos.z + oz);
-                    if state::in_static_tag(world.state(test), "minecraft:conduit_effect_block") {
-                        effect_blocks.push(test);
-                    }
-                }
-            }
-        }
-    }
+    // The recorded frame blocks keep the walk's x, y, z order.
+    effect_blocks.extend(
+        cube_offsets(2)
+            .filter(|&(x, y, z)| on_frame_ring(x, y, z))
+            .map(|(x, y, z)| BlockPos::new(pos.x + x, pos.y + y, pos.z + z))
+            .filter(|&cell| {
+                state::in_static_tag(world.state(cell), "minecraft:conduit_effect_block")
+            }),
+    );
     effect_blocks.len() >= MIN_ACTIVE_SIZE
+}
+
+/// The offsets of the cube reaching `radius` blocks from its centre, x outermost, z innermost.
+fn cube_offsets(radius: i32) -> impl Iterator<Item = (i32, i32, i32)> {
+    let span = move || -radius..=radius;
+    span().flat_map(move |x| span().flat_map(move |y| span().map(move |z| (x, y, z))))
+}
+
+/// Whether an offset from the conduit lies on one of the three square frame rings.
+fn on_frame_ring(x: i32, y: i32, z: i32) -> bool {
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    (ax > 1 || ay > 1 || az > 1)
+        && (x == 0 && (ay == 2 || az == 2)
+            || y == 0 && (ax == 2 || az == 2)
+            || z == 0 && (ax == 2 || ay == 2))
 }
 
 /// `ConduitBlockEntity.applyEffects`: Conduit Power to the players in range and in water or

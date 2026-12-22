@@ -412,6 +412,7 @@ fn check_position_and_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64, floo
     if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
         entity.base.pos = plank_types::Vec3::new(x, y, z);
         entity.base.sync_position = true;
+        entity.base.forget_known_position();
     }
     cx.world.context().entities.moved(cx.id);
     true
@@ -677,7 +678,9 @@ fn set_pose(cx: &mut MobCtx<'_>, pose: i32) {
     let Some(slot) = index(type_id, "DATA_POSE") else {
         return;
     };
-    cx.base_mut().data.set(slot, DataValue::Int(pose));
+    cx.base_mut()
+        .data
+        .set_typed(type_id, slot, DataValue::Int(pose));
 }
 
 /// `setSprinting(sprinting)`: bit 3 of the shared flags, the other bits kept.
