@@ -37,12 +37,11 @@ pub enum MemoryCodec {
     /// `GlobalPos.CODEC` (M11c1: `home`, the job sites, the meeting point): a compound of the
     /// `dimension` key and the `pos` int array.
     GlobalPos,
-    /// A list of `GlobalPos` (M11d CG: the copper golem's visited and unreachable transport
-    /// positions, a set in vanilla).
+    /// A list of `GlobalPos`: the sniffer's explored positions (newest first) and the copper
+    /// golem's visited and unreachable transport positions (a set in vanilla).
     GlobalPositions,
-    /// A codec whose values Plank does not keep (position lists): read without failing and
-    /// dropped, never written. No brain Plank simulates registers one.
-    Other,
+    /// `BlockPos.CODEC` (`breeze_jump_target`): an int array of three.
+    BlockPos,
 }
 
 macro_rules! memory_ids {
@@ -185,7 +184,7 @@ memory_ids! {
     LikedNoteblockPosition = "liked_noteblock", GlobalPos;
     LikedNoteblockCooldownTicks = "liked_noteblock_cooldown_ticks", Int;
     ItemPickupCooldownTicks = "item_pickup_cooldown_ticks", Int;
-    SnifferExploredPositions = "sniffer_explored_positions", Other;
+    SnifferExploredPositions = "sniffer_explored_positions", GlobalPositions;
     SnifferSniffingTarget = "sniffer_sniffing_target", Transient;
     SnifferDigging = "sniffer_digging", Transient;
     SnifferHappy = "sniffer_happy", Transient;
@@ -195,7 +194,7 @@ memory_ids! {
     BreezeShootRecovering = "breeze_shoot_recover", Unit;
     BreezeShootCooldown = "breeze_shoot_cooldown", Unit;
     BreezeJumpInhaling = "breeze_jump_inhaling", Unit;
-    BreezeJumpTarget = "breeze_jump_target", Other;
+    BreezeJumpTarget = "breeze_jump_target", BlockPos;
     BreezeLeavingWater = "breeze_leaving_water", Unit;
 }
 
@@ -296,8 +295,7 @@ pub enum MemoryValue {
     /// Positions in dimensions (M11e BJ: `secondary_job_site`, vanilla's
     /// `List<GlobalPos>`), each as its dimension key and block.
     GlobalPosList(Vec<(String, BlockPos)>),
-    /// Positions in a dimension, newest first (M11d SN: the sniffer's explored positions;
-    /// the codec is a list of global positions and is not saved).
+    /// Positions in a dimension, newest first (the sniffer's explored positions).
     GlobalPositions(Vec<(String, BlockPos)>),
 }
 
