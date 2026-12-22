@@ -10,6 +10,9 @@
 use std::sync::OnceLock;
 
 use plank_data::entities::{DataDefault, ENTITY_TYPES, synched_default, synched_layout};
+use plank_nbt::Tag;
+
+use super::EntityBase;
 
 /// One value of the synched data, by serializer kind (`EntityDataSerializers`).
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +53,28 @@ impl DataSlot {
             (DataValue::Boolean(v), DataDefault::Bool(d)) => *v == d,
             _ => false,
         }
+    }
+
+    /// The wire bytes of this slot's default, for the serializers whose values are kept
+    /// encoded; `None` for the others and for defaults without a simple form.
+    pub fn default_encoded(&self) -> Option<Vec<u8>> {
+        Some(match (self.default, self.serializer_name()) {
+            // The `long` serializer is a `VarLong`.
+            (DataDefault::Long(v), _) => var_long(v),
+            (DataDefault::Vec3(v), "vector3" | "rotations") => float_bytes(&v),
+            (DataDefault::Quaternion(v), "quaternion") => float_bytes(&v),
+            // A block state id is a `VarInt`, the same bytes for a non-negative value.
+            (DataDefault::State(v), "block_state") => var_long(i64::from(v)),
+            // The empty stack is its count, 0.
+            (DataDefault::Item(_, 0), "item_stack")
+            | (DataDefault::Absent, "optional_component") => {
+                vec![0]
+            }
+            (DataDefault::Text(text), "component") => {
+                plank_nbt::to_network_bytes(&Tag::String(text.to_owned())).ok()?
+            }
+            _ => return None,
+        })
     }
 
     /// The serializer's name (`byte`, `item_stack`, ...).
@@ -113,8 +138,35 @@ pub struct SynchedData {
     dirty: u64,
 }
 
+/// The wire form of a vector or a quaternion: its floats, big-endian.
+pub(crate) fn float_bytes(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_be_bytes()).collect()
+}
+
+/// The synced air supply and custom name of `base`, which loading a record does not set.
+pub(crate) fn sync_air_and_name(base: &mut EntityBase) {
+    let type_id = base.type_id;
+    if let Some(slot) = index(type_id, "DATA_AIR_SUPPLY_ID") {
+        base.data.set_typed(type_id, slot, DataValue::Int(base.air));
+    }
+    if let Some(slot) = index(type_id, "DATA_CUSTOM_NAME") {
+        let name = base
+            .custom_name
+            .as_ref()
+            .and_then(|name| plank_nbt::to_network_bytes(name).ok());
+        match name {
+            Some(mut bytes) => {
+                // A present optional.
+                bytes.insert(0, 1);
+                base.data.set(slot, DataValue::Encoded(bytes));
+            }
+            None => base.data.reset(slot),
+        }
+    }
+}
+
 /// The `VarLong` encoding of `value`.
-fn var_long(value: i64) -> Vec<u8> {
+pub(crate) fn var_long(value: i64) -> Vec<u8> {
     let mut rest = value.cast_unsigned();
     let mut out = Vec::new();
     loop {
@@ -161,6 +213,36 @@ impl SynchedData {
         }
     }
 
+    /// [`set_typed`](Self::set_typed) for a float, telling values apart by their bits, so
+    /// that `-0.0` and `0.0` differ and a value that is not a number equals itself.
+    pub fn set_float(&mut self, type_id: i32, index: u8, value: f32) {
+        if let Some(DataValue::Float(old)) = self.get(index) {
+            if old.to_bits() == value.to_bits() {
+                return;
+            }
+            // `set` would take the two zeros for the same value.
+            if *old == 0.0 && value == 0.0 {
+                self.reset(index);
+            }
+        }
+        self.set_typed(type_id, index, DataValue::Float(value));
+    }
+
+    /// [`set_typed`](Self::set_typed) for a value kept as its wire bytes.
+    pub fn set_encoded(&mut self, type_id: i32, index: u8, bytes: Vec<u8>) {
+        let default = slot(type_id, index).and_then(|slot| slot.default_encoded());
+        if default.as_ref() == Some(&bytes) {
+            self.reset(index);
+        } else {
+            self.set(index, DataValue::Encoded(bytes));
+        }
+    }
+
+    /// Marks `index` dirty whether or not its value changed.
+    pub const fn mark_dirty(&mut self, index: u8) {
+        self.dirty |= 1 << (index & 63);
+    }
+
     /// Clears the value at `index` (back to the class's default), marking it dirty when it
     /// was set.
     pub fn reset(&mut self, index: u8) {
@@ -193,7 +275,7 @@ impl SynchedData {
     /// `packDirty` for the type `type_id`: [`pack_dirty`](Self::pack_dirty) plus, for every
     /// dirty slot that was [reset](Self::reset) to its default, the slot's default value, so a
     /// cleared value (a horse leaving its rear, say) is resent to the clients instead of
-    /// staying stale. Defaults without a simple form (optionals, vectors, other names) are left out.
+    /// staying stale. Defaults without a simple form (most optionals, other names) are left out.
     pub fn pack_dirty_typed(&mut self, type_id: i32) -> Vec<(u8, DataValue)> {
         let dirty = self.dirty;
         let mut packed = self.pack_dirty();
@@ -206,13 +288,11 @@ impl SynchedData {
                 DataDefault::Int(v) => Some(DataValue::Int(v)),
                 DataDefault::Float(v) => Some(DataValue::Float(v)),
                 DataDefault::Bool(v) => Some(DataValue::Boolean(v)),
-                // The `long` serializer is a `VarLong`.
-                DataDefault::Long(v) => Some(DataValue::Encoded(var_long(v))),
                 // The `pose` serializer is the pose's id: standing is 0.
                 DataDefault::Name("standing") if slot.serializer_name() == "pose" => {
                     Some(DataValue::Int(0))
                 }
-                _ => None,
+                _ => slot.default_encoded().map(DataValue::Encoded),
             });
             if let Some(value) = default {
                 packed.push((index, value));
