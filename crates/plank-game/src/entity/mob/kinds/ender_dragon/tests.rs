@@ -1905,3 +1905,84 @@ fn mv_b2_dragon_vertical_push_drops_non_finite_in_both_versions() {
     super::movement::apply_vertical_push(&mut y, f64::INFINITY);
     assert_eq!(y, 1.0, "26.3 drops the infinite push");
 }
+
+/// A strafe that has finished its path draws the flip once, steps one node along the
+/// ring (six more on a flip) and then draws the flight height; a strafe still flying its
+/// path draws the height only. With crystals the ring is the outer twelve nodes, without
+/// them the middle eight.
+#[test]
+fn strafe_next_node_follows_the_flip_draw_and_the_ring() {
+    for (crystals, clockwise, flip) in [
+        (0, false, false),
+        (0, true, true),
+        (2, false, true),
+        (2, true, false),
+    ] {
+        let seed = (0_i64..10_000)
+            .find(|&seed| (JavaRandom::new(seed).next_int(8) == 0) == flip)
+            .expect("a seed for this flip");
+        let mut h = PhaseHarness::new(Vec3::new(30.5, 90.0, 0.5));
+        h.world.context().entity_random.set_seed(seed);
+        let mut phase = phases::combat::StrafePhase {
+            target: Some(Vec3::new(1000.0, 90.0, 0.5)),
+            clockwise,
+            ..Default::default()
+        };
+        h.world.add_player(crate::world::PlayerFacts::standing(
+            0,
+            Vec3::new(500.5, 64.0, 0.5),
+        ));
+        let fight = Some(phases::DragonFightLink {
+            alive_crystals: crystals,
+            previously_killed: false,
+        });
+        let mut cx = phases::PhaseCx {
+            world: &mut h.world,
+            id: 0,
+            body: &mut h.body,
+            history: &h.history,
+            nodes: &mut h.nodes,
+            fight,
+            fight_origin: (0, 0, 0),
+        };
+        phase.tick(&mut cx, Some(EntityRef::Player(0)));
+
+        let mut sim = JavaRandom::new(seed);
+        let flipped = sim.next_int(8) == 0;
+        let turned = clockwise != flipped;
+        let start = cx.find_closest_node();
+        let mut index = i32::try_from(start).unwrap() + if turned { 1 } else { -1 };
+        if flipped {
+            index += 6;
+        }
+        let goal = if crystals > 0 {
+            index.rem_euclid(12)
+        } else {
+            (index - 12).rem_euclid(8) + 12
+        };
+        let mut expected = cx
+            .find_path(start, usize::try_from(goal).unwrap(), None)
+            .expect("a ring path");
+        expected.advance();
+        let node = expected.next_node_pos();
+        expected.advance();
+        assert_eq!(phase.clockwise, turned);
+        assert_eq!(phase.path.as_ref(), Some(&expected));
+        sim.next_float();
+        let flown_to = phase.target.expect("a flight target");
+        assert_eq!(
+            (flown_to.x, flown_to.z),
+            (f64::from(node.0), f64::from(node.2))
+        );
+        assert_eq!(cx.random().next_int(1000), sim.next_int(1000));
+
+        // The path is still being flown: no flip draw, only the height of the next node.
+        if !expected.is_done() {
+            phase.target = Some(Vec3::new(1000.0, 90.0, 0.5));
+            phase.tick(&mut cx, Some(EntityRef::Player(0)));
+            sim.next_float();
+            assert_eq!(phase.clockwise, turned);
+            assert_eq!(cx.random().next_int(1000), sim.next_int(1000));
+        }
+    }
+}

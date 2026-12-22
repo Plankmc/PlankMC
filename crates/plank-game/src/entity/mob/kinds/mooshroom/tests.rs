@@ -240,6 +240,88 @@ fn m11d_dm_mooshroom_shear_makes_a_cow_and_five_mushrooms() {
     }
 }
 
+/// The stored cow's id (after a mooshroom conversion).
+fn cow_id(h: &Harness) -> i32 {
+    h.world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| {
+            matches!(&entity.kind, crate::entity::EntityKind::Mob(mob)
+                if matches!(mob.species, Species::Cow(_)))
+        })
+        .map(|entity| entity.base.id)
+        .expect("a cow")
+}
+
+/// `ConversionType.SINGLE`: a leashed mooshroom sheared into a cow leaves a leashed cow
+/// (the leash holder transfers).
+#[test]
+fn m11d_dm_leashed_mooshroom_shear_leaves_a_leashed_cow() {
+    let mut h = harness();
+    give(&mut h, "minecraft:shears");
+    assert!(crate::entity::mob::leash::set_leashed_to(
+        &mut h.world,
+        h.id,
+        crate::entity::EntityRef::Player(PLAYER)
+    ));
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let cow = cow_id(&h);
+    let player_uuid = h
+        .world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == PLAYER)
+        .expect("the player")
+        .uuid;
+    let crate::entity::EntityKind::Mob(cow_mob) =
+        &h.world.context_ref().entities.get(cow).unwrap().kind
+    else {
+        panic!("not a mob")
+    };
+    assert_eq!(
+        cow_mob
+            .mob
+            .leash
+            .as_ref()
+            .and_then(crate::entity::leash::LeashData::holder)
+            .and_then(crate::entity::leash::Holder::entity),
+        Some(player_uuid),
+        "the cow keeps the leash holder"
+    );
+}
+
+/// `ConversionType.SINGLE`: the first rider moves to the replacement (a chicken riding a
+/// sheared mooshroom rides the cow, with no boarding cooldown left).
+#[test]
+fn m11d_dm_mooshroom_shear_keeps_its_rider_on_the_cow() {
+    let mut h = harness();
+    let chicken = h
+        .world
+        .add_mob("minecraft:chicken", Vec3::new(0.5, 64.0, 0.5));
+    assert!(
+        crate::entity::mount::mount(&mut h.world, chicken, h.id),
+        "the chicken rides"
+    );
+    give(&mut h, "minecraft:shears");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Success(SwingSource::Client)
+    );
+    let cow = cow_id(&h);
+    let entities = &h.world.context_ref().entities;
+    assert_eq!(
+        entities.get(chicken).unwrap().base.vehicle,
+        Some(cow),
+        "the chicken rides the cow"
+    );
+    assert_eq!(entities.get(cow).unwrap().base.passenger_ids, vec![chicken]);
+    assert_eq!(entities.get(chicken).unwrap().base.boarding_cooldown, 0);
+}
+
 #[test]
 fn m11d_dm_mooshroom_brown_flower_stores_its_effect() {
     let mut h = harness();

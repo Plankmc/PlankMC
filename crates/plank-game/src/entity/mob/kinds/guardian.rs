@@ -139,8 +139,9 @@ fn set_synched(world: &mut dyn BlockWorld, id: i32, name: &str, value: DataValue
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
-    if let Some(slot) = index(entity.base.type_id, name) {
-        entity.base.data.set(slot, value);
+    let type_id = entity.base.type_id;
+    if let Some(slot) = index(type_id, name) {
+        entity.base.data.set_typed(type_id, slot, value);
     }
 }
 

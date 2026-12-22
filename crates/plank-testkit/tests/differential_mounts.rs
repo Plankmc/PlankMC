@@ -14,6 +14,10 @@
 //!   world, reattaches the pig and logs out; Paper reads Plank's save and reattaches again. No
 //!   vehicle is duplicated in the world. The `RootVehicle` compound's `Attach` is the UUID of
 //!   the directly ridden entity and no player is under `Passengers`.
+//! * [`frozen_ridden_cart`], [`frozen_ridden_mobs`]: under `/tick freeze` a ridden cart rolls,
+//!   and a ridden pig and a pig beside Alpha in a boat tick; the ones without a rider do not.
+//! * [`steered_horse_stays`]: a horse its rider steers is not moved by the server: lifted by a
+//!   vehicle move and left alone for ten game ticks, it stays in the air.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -31,12 +35,17 @@ use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_anvil::player::RootVehicle;
 use plank_nbt::Compound;
 use plank_protocol::packets::play::block::InteractionHand;
-use plank_protocol::packets::play::{UseItem, input_flags, player_command_action};
+use plank_protocol::packets::play::{
+    ClientTickEnd, MovePlayerPos, UseItem, input_flags, move_flags, player_command_action,
+};
 use plank_protocol::types::VarInt;
 use plank_testkit::tick_cases::{Kind, TickScript, TickServer};
 use plank_types::{ChunkPos, offline_uuid};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask, setup};
+use crate::differential_mobs::{
+    ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
+    is_pickup, mask, setup,
+};
 
 /// A line of a riding trace: sounds lose their drawn pitch, spawns their drawn position, and
 /// synched values their value (the drawn boost power, jump strength and pose timers).
@@ -519,6 +528,10 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
         "difficulty normal",
     ])
     .await?;
+    // Players heal in wall time while the game is frozen, which would add heal lines.
+    lab.s
+        .rule_off("minecraft:overworld", "natural_health_regeneration")
+        .await?;
     let horse_nbt = format!(
         "{{Tags:[\"m\"],PersistenceRequired:1b,Tame:1b,Owner:{},Variant:257,\
          equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}",
@@ -792,4 +805,598 @@ fn stored_pigs(world: &std::path::Path) -> usize {
         }
     }
     count
+}
+
+// =============================================================================================
+// The vehicle leaves under a player rider (`Entity.setRemoved` ejects every passenger)
+// =============================================================================================
+
+/// Alpha sends a plain move to `at` (one client tick).
+async fn move_alpha(lab: &mut Lab<'_>, at: [f64; 3]) -> Result<()> {
+    let session = lab.s.session(ALPHA)?;
+    session
+        .send(&MovePlayerPos {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            flags: move_flags::ON_GROUND,
+        })
+        .await?;
+    session.send(&ClientTickEnd).await?;
+    Ok(())
+}
+
+/// Alpha's position answer, rounded to a tenth (the servers' float spellings differ).
+async fn alpha_pos_rounded(lab: &mut Lab<'_>) -> Result<String> {
+    let answer = lab.cmd("data get entity Alpha Pos").await?;
+    let nums: Vec<f64> = answer
+        .split(|c: char| !c.is_ascii_digit() && c != '-' && c != '.')
+        .filter_map(|part| part.parse::<f64>().ok())
+        .collect();
+    anyhow::ensure!(nums.len() >= 3, "no position in {answer:?}");
+    Ok(format!(
+        "alpha pos [{:.1}, {:.1}, {:.1}]",
+        nums[nums.len() - 3],
+        nums[nums.len() - 2],
+        nums[nums.len() - 1]
+    ))
+}
+
+/// What each of the two players received after `from`: the sorted window, then the
+/// dismount's own packets in the order they arrived, repeats included (the passengers
+/// of `vehicle`, the effects, the player's position and the vehicle's removal).
+fn rider_packets(lab: &mut Lab<'_>, title: &str, vehicle: &str, from: usize) {
+    for name in [ALPHA, BRAVO] {
+        lab.window_of(
+            name,
+            &format!("{title}, {name}"),
+            from,
+            Style::QUIET,
+            &mount_line,
+        );
+        let vehicle = crate::differential_mobs::norm_labels(vehicle, "<none>");
+        let ordered: Vec<String> = (from..lab.s.records().len())
+            .flat_map(|index| lab.record_lines_of(name, index, Style::QUIET))
+            .filter_map(|line| mount_line(&line))
+            .filter(|line| {
+                line.starts_with("player_position ")
+                    || (line.contains(&vehicle)
+                        && ["passengers ", "remove ", "effect ", "remove_effect "]
+                            .iter()
+                            .any(|kind| line.starts_with(kind)))
+            })
+            .collect();
+        lab.out.push(format!("## {title}, {name}, in order"));
+        lab.out
+            .extend(ordered.into_iter().map(|line| format!("  {line}")));
+    }
+}
+
+/// A saddled pig ridden by Alpha is killed: Alpha (the rider) and Bravo (the observer)
+/// each see the same eject and removal packets as on Paper, and Alpha's next move must
+/// land. The pig is `NoAI`: an entity carrying a player is not frozen in the source
+/// (`TickRateManager.isEntityFrozen`), so an AI pig would stroll in real time.
+async fn rider_pig_killed_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 5.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let pig = lab
+        .summon(
+            "pig",
+            "pig",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &pig).await?;
+    lab.steps("mounted", 2).await?;
+    let from = lab.s.records().len();
+    lab.cmd("kill @e[type=minecraft:pig]").await?;
+    lab.steps("killed", 30).await?;
+    rider_packets(lab, "the pig killed under its rider", &pig, from);
+    move_alpha(lab, [3.5, -60.0, 0.5]).await?;
+    lab.steps("moved", 3).await?;
+    let pos = alpha_pos_rounded(lab).await?;
+    lab.out.push(pos);
+    Ok(())
+}
+
+/// A minecart ridden by Alpha is destroyed: same eject, removal and move checks.
+async fn rider_minecart_killed_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 5.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let cart = lab
+        .summon(
+            "cart",
+            "minecart",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &cart).await?;
+    lab.steps("mounted", 2).await?;
+    let from = lab.s.records().len();
+    lab.cmd("kill @e[type=minecraft:minecart]").await?;
+    lab.steps("destroyed", 5).await?;
+    rider_packets(lab, "the minecart destroyed under its rider", &cart, from);
+    move_alpha(lab, [3.5, -60.0, 0.5]).await?;
+    lab.steps("moved", 3).await?;
+    let pos = alpha_pos_rounded(lab).await?;
+    lab.out.push(pos);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_pig_killed() {
+    differential_two_players("mounts_rider_pig_killed", |lab| {
+        Box::pin(rider_pig_killed_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_minecart_killed() {
+    differential_two_players("mounts_rider_minecart_killed", |lab| {
+        Box::pin(rider_minecart_killed_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_pig_killed_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("the Paper 26.4 reference container");
+    differential_with_players(
+        &plank_testkit::tick_cases::TickSetup {
+            version: plank_data::GameVersion::V26_4,
+            ..setup()
+        },
+        "mounts_rider_pig_killed_26_4",
+        |lab| Box::pin(rider_pig_killed_body(lab)),
+        &["Alpha", "Bravo"],
+    );
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_minecart_killed_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("the Paper 26.4 reference container");
+    differential_with_players(
+        &plank_testkit::tick_cases::TickSetup {
+            version: plank_data::GameVersion::V26_4,
+            ..setup()
+        },
+        "mounts_rider_minecart_killed_26_4",
+        |lab| Box::pin(rider_minecart_killed_body(lab)),
+        &["Alpha", "Bravo"],
+    );
+}
+
+// =============================================================================================
+// A frozen game and entities that carry a player (`TickRateManager.isEntityFrozen`)
+// =============================================================================================
+
+/// The script's game is frozen and no scene below steps it, so only what carries a player
+/// ticks, in real time: long enough for every ridden entity to reach its resting state.
+const FROZEN_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The numbers at the end of a `data get` answer, `count` of them.
+async fn data_numbers(
+    lab: &mut Lab<'_>,
+    target: &str,
+    path: &str,
+    count: usize,
+) -> Result<Vec<f64>> {
+    let answer = lab.cmd(&format!("data get entity {target} {path}")).await?;
+    let (_, data) = answer
+        .split_once(": ")
+        .with_context(|| format!("no data in {answer:?}"))?;
+    let nums: Vec<f64> = data
+        .split(|c: char| !c.is_ascii_digit() && c != '-' && c != '.')
+        .filter_map(|part| part.parse::<f64>().ok())
+        .collect();
+    anyhow::ensure!(nums.len() == count, "not {count} numbers in {answer:?}");
+    Ok(nums)
+}
+
+async fn position(lab: &mut Lab<'_>, target: &str) -> Result<String> {
+    let at = data_numbers(lab, target, "Pos", 3).await?;
+    Ok(format!(
+        "{target} at [{:.4}, {:.4}, {:.4}]",
+        at[0], at[1], at[2]
+    ))
+}
+
+/// Two carts with the same motion on two equal tracks that end in unpowered powered rails;
+/// Alpha boards one. It rolls to its stop, the other never moves.
+async fn frozen_cart_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 2.5 -60 2.5 0 0",
+        "fill 2 -60 0 7 -60 0 minecraft:rail[shape=east_west]",
+        "fill 8 -60 0 14 -60 0 minecraft:powered_rail[shape=east_west]",
+        "fill 2 -60 5 7 -60 5 minecraft:rail[shape=east_west]",
+        "fill 8 -60 5 14 -60 5 minecraft:powered_rail[shape=east_west]",
+    ])
+    .await?;
+    let cart = lab
+        .summon(
+            "cart",
+            "minecart",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"ridden\"],Motion:[0.3d,0.0d,0.0d]}",
+        )
+        .await?;
+    lab.summon(
+        "free",
+        "minecart",
+        [2.5, -60.0, 5.5],
+        "{Tags:[\"free\"],Motion:[0.3d,0.0d,0.0d]}",
+    )
+    .await?;
+    lab.interact("mount", &cart).await?;
+    tokio::time::sleep(FROZEN_WAIT).await;
+    for target in ["@e[tag=ridden,limit=1]", "@e[tag=free,limit=1]", "Alpha"] {
+        let line = position(lab, target).await?;
+        lab.out.push(line);
+    }
+    let ridden = data_numbers(lab, "@e[tag=ridden,limit=1]", "Pos", 3).await?;
+    let free = data_numbers(lab, "@e[tag=free,limit=1]", "Pos", 3).await?;
+    anyhow::ensure!(ridden[0] > 8.0, "the ridden cart did not roll: {ridden:?}");
+    anyhow::ensure!(
+        (free[0] - 2.5).abs() < 1e-9,
+        "the free cart moved: {free:?}"
+    );
+    Ok(())
+}
+
+/// A damaged mob's `HurtTime` counts down only when it ticks: a saddled pig under Alpha and
+/// a pig beside Alpha in a boat do, a pig without a rider does not. All are `NoAI`, so
+/// nothing is left to chance.
+async fn frozen_mobs_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+        .await?;
+    let pig = lab
+        .summon(
+            "pig",
+            "pig",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"ridden\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.summon(
+        "free",
+        "pig",
+        [2.5, -60.0, 4.5],
+        "{Tags:[\"free\"],NoAI:1b,PersistenceRequired:1b,Silent:1b}",
+    )
+    .await?;
+    lab.interact("mount", &pig).await?;
+    let targets = ["@e[tag=ridden,limit=1]", "@e[tag=free,limit=1]"];
+    for target in targets {
+        lab.cmd(&format!("damage {target} 1")).await?;
+    }
+    tokio::time::sleep(FROZEN_WAIT).await;
+    let mut hurt = Vec::new();
+    for target in targets {
+        hurt.push(data_numbers(lab, target, "HurtTime", 1).await?[0]);
+    }
+    lab.out
+        .push(format!("ridden pig, free pig HurtTime {hurt:?}"));
+    anyhow::ensure!(hurt == [0.0, 10.0], "ridden and free pig: {hurt:?}");
+
+    // Off the pig and into a boat, where a second pig sits beside Alpha.
+    lab.cmds(&["ride Alpha dismount", "tp Alpha 0.5 -60 -3.5 0 0"])
+        .await?;
+    let boat = lab
+        .summon("boat", "oak_boat", [2.5, -60.0, -3.5], "{}")
+        .await?;
+    lab.interact("board", &boat).await?;
+    lab.summon(
+        "beside",
+        "pig",
+        [2.5, -60.0, -3.5],
+        "{Tags:[\"beside\"],NoAI:1b,PersistenceRequired:1b,Silent:1b}",
+    )
+    .await?;
+    lab.cmd("ride @e[tag=beside,limit=1] mount @e[type=minecraft:oak_boat,limit=1]")
+        .await?;
+    lab.cmd("damage @e[tag=beside,limit=1] 1").await?;
+    tokio::time::sleep(FROZEN_WAIT).await;
+    let beside = data_numbers(lab, "@e[tag=beside,limit=1]", "HurtTime", 1).await?[0];
+    lab.out.push(format!("pig beside Alpha HurtTime {beside}"));
+    anyhow::ensure!(beside == 0.0, "the pig beside Alpha: {beside}");
+    Ok(())
+}
+
+fn differential_26_4(test: &str, body: crate::differential_mobs::Body) {
+    differential_26_4_with(test, body, &[ALPHA]);
+}
+
+fn differential_26_4_with(test: &str, body: crate::differential_mobs::Body, names: &[&str]) {
+    plank_testkit::harness::ensure_paper_26_4().expect("the Paper 26.4 reference container");
+    differential_with_players(
+        &plank_testkit::tick_cases::TickSetup {
+            version: plank_data::GameVersion::V26_4,
+            ..setup()
+        },
+        test,
+        body,
+        names,
+    );
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_cart() {
+    differential("mounts_frozen_cart", |lab| Box::pin(frozen_cart_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_mobs() {
+    differential("mounts_frozen_mobs", |lab| Box::pin(frozen_mobs_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_cart_26_4() {
+    differential_26_4("mounts_frozen_cart_26_4", |lab| {
+        Box::pin(frozen_cart_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_mobs_26_4() {
+    differential_26_4("mounts_frozen_mobs_26_4", |lab| {
+        Box::pin(frozen_mobs_body(lab))
+    });
+}
+
+// =============================================================================================
+// A steered mob is moved by its rider's client alone
+// =============================================================================================
+
+/// Alpha lifts its saddled horse with one vehicle move and sends no other: in the running
+/// game's ticks the server neither drops nor turns it (`LivingEntity.travelRidden`,
+/// `canSimulateMovement`, `isEffectiveAi`).
+async fn steered_horse_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+        .await?;
+    let horse = lab
+        .summon(
+            "horse",
+            "horse",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"ridden\"],PersistenceRequired:1b,Tame:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &horse).await?;
+    lab.steps("mounted", 2).await?;
+    move_vehicle(lab, "lift", [2.5, -55.0, 0.5], false).await?;
+    lab.steps("left alone", 10).await?;
+    let target = "@e[tag=ridden,limit=1]";
+    for (path, count) in [("Pos", 3), ("Motion", 3)] {
+        let values = data_numbers(lab, target, path, count).await?;
+        lab.out.push(format!("steered horse {path} {values:?}"));
+        let want = if path == "Pos" {
+            [2.5, -55.0, 0.5]
+        } else {
+            [0.0; 3]
+        };
+        anyhow::ensure!(values == want, "{path}: {values:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn steered_horse_stays() {
+    differential("mounts_steered_horse", |lab| {
+        Box::pin(steered_horse_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn steered_horse_stays_26_4() {
+    differential_26_4("mounts_steered_horse_26_4", |lab| {
+        Box::pin(steered_horse_body(lab))
+    });
+}
+
+// =============================================================================================
+// A sitting camel under a rider
+// =============================================================================================
+
+/// Whether the server holds Alpha's last player input to have the forward key down.
+async fn forward_input(lab: &mut Lab<'_>) -> Result<String> {
+    let answer = lab
+        .cmd(
+            "execute as Alpha if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:type_specific/player\":{input:{forward:true}}}}",
+        )
+        .await?;
+    lab.out.push(format!("forward input {}", answer.trim()));
+    Ok(answer)
+}
+
+/// Alpha mounts a sitting camel and holds forward: what the server makes of its pose.
+async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let camel = lab
+        .summon(
+            "camel",
+            "camel",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:-1L,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    // A `LastPoseTick` of -1 sat down at the world's first tick: past the 40-tick sit-down on
+    // either server, however young its world.
+    lab.steps("settle", 50).await?;
+    let from = lab.s.records().len();
+    lab.interact("mount", &camel).await?;
+    lab.steps("mounted", 2).await?;
+    // Alpha rides: the passenger list names it, on each server.
+    let carries_alpha = |l: &str| l.starts_with("passengers ") && l.contains("@Alpha");
+    lab.require_lines(from, "Alpha mounted the camel", carries_alpha)?;
+    lab.window("the mount", from, Style::QUIET, &|l| {
+        mount_line(l).filter(|l| carries_alpha(l))
+    });
+    let up = forward_input(lab).await?;
+    anyhow::ensure!(!up.contains("passed"), "no key is down yet: {up}");
+    lab.input(input_flags::FORWARD).await?;
+    lab.steps("forward held", 8).await?;
+    let down = forward_input(lab).await?;
+    anyhow::ensure!(down.contains("passed"), "no forward input: {down}");
+    // Alpha sits where the camel carries it, not where it stood.
+    let alpha = alpha_pos_rounded(lab).await?;
+    lab.out.push(alpha);
+    for what in ["Pos", "Rotation[0]"] {
+        let answer = lab
+            .cmd(&format!(
+                "data get entity @e[type=camel,tag=m,limit=1] {what}"
+            ))
+            .await?;
+        lab.out.push(answer);
+    }
+    let answer = lab.cmd("data get entity Alpha Pos[0]").await?;
+    let x = answer_number(&answer).context("Alpha has no x")?;
+    anyhow::ensure!((x - 2.5).abs() < 1.0, "Alpha is not on the camel: {answer}");
+    let pose = lab
+        .cmd("data get entity @e[type=camel,tag=m,limit=1] LastPoseTick")
+        .await?;
+    let sitting = pose
+        .rsplit(' ')
+        .next()
+        .is_some_and(|tick| tick.starts_with('-'));
+    lab.out.push(format!("camel still sitting: {sitting}"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sitting_camel_forward() {
+    differential("mounts_sitting_camel", |lab| {
+        Box::pin(sitting_camel_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sitting_camel_forward_26_4() {
+    differential_26_4("mounts_sitting_camel_26_4", |lab| {
+        Box::pin(sitting_camel_body(lab))
+    });
+}
+
+// =============================================================================================
+// A ridden horse is heard by a second player
+// =============================================================================================
+
+fn horse_move_sound(line: &str) -> Option<String> {
+    let line = mount_line_raw(line)?;
+    let sound = line.starts_with("sound ")
+        && (line.contains("entity.horse.step") || line.contains("entity.horse.gallop"));
+    sound.then_some(line)
+}
+
+/// Alpha walks its saddled horse over flat ground in vehicle moves, with and without the
+/// forward key; Bravo hears its steps and gallop.
+async fn horse_sounds_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "gamemode creative Bravo",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 10.5 -60 4.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let horse = lab
+        .summon(
+            "horse",
+            "horse",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Tame:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &horse).await?;
+    lab.steps("mounted", 2).await?;
+    let mut x = 2.5;
+    // Out with the forward key, back without it.
+    for (title, keys, stride) in [
+        ("forward held", input_flags::FORWARD, 0.5),
+        ("no key", 0, -0.5),
+    ] {
+        lab.input(keys).await?;
+        lab.steps("keys", 2).await?;
+        let from = lab.s.records().len();
+        for _ in 0..30 {
+            x += stride;
+            move_vehicle(lab, "walk", [x, -60.0, 0.5], true).await?;
+        }
+        lab.steps("heard", 2).await?;
+        let mut counts = std::collections::BTreeMap::new();
+        for index in from..lab.s.records().len() {
+            for line in lab.record_lines_of(BRAVO, index, Style::QUIET) {
+                if let Some(line) = horse_move_sound(&line) {
+                    *counts.entry(line).or_insert(0) += 1;
+                }
+            }
+        }
+        anyhow::ensure!(!counts.is_empty(), "{title}: Bravo heard nothing");
+        lab.out.push(format!("## {title}"));
+        for (line, count) in counts {
+            lab.out.push(format!("  {count} x {line}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, two players"]
+fn ridden_horse_sounds() {
+    differential_two_players("mounts_ridden_horse_sounds", |lab| {
+        Box::pin(horse_sounds_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, two players"]
+fn ridden_horse_sounds_26_4() {
+    differential_26_4_with(
+        "mounts_ridden_horse_sounds_26_4",
+        |lab| Box::pin(horse_sounds_body(lab)),
+        &[ALPHA, BRAVO],
+    );
 }

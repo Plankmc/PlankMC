@@ -38,7 +38,7 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
         "tp Alpha 10.5 -60 6.5 0 0",
         "time set 18000",
         "difficulty peaceful",
-        "gamerule doMobSpawning false",
+        "gamerule spawn_mobs false",
     ])
     .await
 }
@@ -243,12 +243,12 @@ fn painting_variant_fixed() {
             for (label, give, at) in [
                 (
                     "kebab 1x1",
-                    "give Alpha minecraft:painting[painting_variant=minecraft:kebab] 1",
+                    "give Alpha minecraft:painting[painting/variant=kebab] 1",
                     BlockPos::new(4, -60, 4),
                 ),
                 (
                     "aztec 3x3",
-                    "give Alpha minecraft:painting[painting_variant=minecraft:aztec] 1",
+                    "give Alpha minecraft:painting[painting/variant=aztec] 1",
                     BlockPos::new(13, -59, 4),
                 ),
             ] {

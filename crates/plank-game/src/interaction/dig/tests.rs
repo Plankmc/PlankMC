@@ -1199,3 +1199,62 @@ fn debug_stick_selects_instead_of_breaking() {
     assert_eq!(args, ["half", "bottom"]);
     assert_eq!(s.block(), state("minecraft:oak_stairs"));
 }
+
+/// A pending delayed destroy takes the tick even while another block is being dug.
+#[test]
+fn a_delayed_destroy_goes_before_the_block_being_dug() {
+    let hand = ItemStack::EMPTY;
+    let d = digger(GameMode::Survival, &hand);
+    let mut s = Session::new("minecraft:stone");
+    let other = BlockPos::new(1, 64, 2);
+    s.world.put(other, state("minecraft:stone"));
+    s.act(&d, DigAction::Start);
+    s.tick(&d, START + 60);
+    s.act(&d, DigAction::Stop);
+    s.dig
+        .handle(&mut s.world, &mut s.random, &d, DigAction::Start, other, 1);
+    assert!(s.dig.has_delayed_destroy() && s.dig.is_destroying());
+    events(&mut s.world);
+    s.tick(&d, START + 61);
+    assert!(level_events(&events(&mut s.world)).is_empty());
+    // The delayed block vanishes: that tick only drops the delayed destroy.
+    s.world.put(POS, 0);
+    s.tick(&d, START + 62);
+    assert!(!s.dig.has_delayed_destroy());
+    assert!(events(&mut s.world).is_empty());
+    s.tick(&d, START + 63);
+    assert_eq!(level_events(&events(&mut s.world)).len(), 1);
+}
+
+#[test]
+fn digging_a_vanished_block_clears_the_overlay() {
+    let hand = ItemStack::EMPTY;
+    let d = digger(GameMode::Survival, &hand);
+    let mut s = Session::new("minecraft:stone");
+    s.act(&d, DigAction::Start);
+    events(&mut s.world);
+    s.world.put(POS, 0);
+    s.tick(&d, START + 1);
+    assert!(!s.dig.is_destroying());
+    let seen = events(&mut s.world);
+    assert_eq!(destructions(&seen), [-1]);
+    assert!(level_events(&seen).is_empty());
+}
+
+#[test]
+fn a_new_crack_stage_goes_before_the_tick_particles() {
+    let hand = ItemStack::EMPTY;
+    let d = digger(GameMode::Survival, &hand);
+    let mut s = Session::new("minecraft:stone");
+    s.act(&d, DigAction::Start);
+    events(&mut s.world);
+    s.tick(&d, START + 14);
+    let seen = events(&mut s.world);
+    assert!(matches!(
+        seen[..],
+        [
+            WorldEvent::BlockDestruction { progress: 1, .. },
+            WorldEvent::LevelEvent { .. }
+        ]
+    ));
+}

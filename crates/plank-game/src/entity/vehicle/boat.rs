@@ -1081,7 +1081,29 @@ fn stored_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> bo
     }
 }
 
-/// `Entity.push` of the stored `target` by the boat `id`: both move apart.
+/// `Entity.isVehicle`: something rides the stored entity `id`.
+fn is_vehicle(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| !entity.base.passenger_ids.is_empty())
+}
+
+/// The boat's side of `Entity.push`: it moves by `-share` unless it carries someone.
+fn push_self(world: &mut dyn BlockWorld, id: i32, share: Vec3) {
+    if is_vehicle(world.as_dyn(), id) {
+        return;
+    }
+    if let Some(boat) = world.context().entities.get_mut(id) {
+        boat.base.motion.x -= share.x;
+        boat.base.motion.z -= share.z;
+        boat.base.needs_sync = true;
+    }
+}
+
+/// `Entity.push` of the stored `target` by the boat `id`: both move apart, a vehicle with a
+/// passenger on neither side.
 fn push_stored(world: &mut dyn BlockWorld, id: i32, target: i32) {
     let Some(boat_pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
         return;
@@ -1092,12 +1114,10 @@ fn push_stored(world: &mut dyn BlockWorld, id: i32, target: i32) {
     let Some(share) = crate::living::tick::push_share(boat_pos, target_pos) else {
         return;
     };
-    if let Some(boat) = world.context().entities.get_mut(id) {
-        boat.base.motion.x -= share.x;
-        boat.base.motion.z -= share.z;
-        boat.base.needs_sync = true;
-    }
-    if let Some(target) = world.context().entities.get_mut(target) {
+    push_self(world, id, share);
+    if !is_vehicle(world.as_dyn(), target)
+        && let Some(target) = world.context().entities.get_mut(target)
+    {
         target.base.motion.x += share.x;
         target.base.motion.z += share.z;
         target.base.needs_sync = true;
@@ -1116,11 +1136,7 @@ fn push_player(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
     let Some(share) = crate::living::tick::push_share(boat_pos, player.feet) else {
         return;
     };
-    if let Some(boat) = world.context().entities.get_mut(id) {
-        boat.base.motion.x -= share.x;
-        boat.base.motion.z -= share.z;
-        boat.base.needs_sync = true;
-    }
+    push_self(world, id, share);
     players.apply(
         world,
         target,

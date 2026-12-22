@@ -55,16 +55,20 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 /// [`CHECK_PERIOD`]) when the column cannot survive, the change came from below, or it came
 /// from above and the new block there is not a column but could hold one. The state is kept.
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
-    let state = update.state;
+    // The water tick is scheduled whatever happens, and before the re-check.
     schedule_water_tick(world, update.pos);
     let neighbour = update.neighbor_state;
-    if !can_survive(world.as_dyn(), state, update.pos)
-        || update.direction == Direction::Down
-        || (update.direction == Direction::Up && !is_column(neighbour) && can_occupy(neighbour))
-    {
-        ticks::schedule_block_tick(world, update.pos, state, CHECK_PERIOD);
+    // A column without its base needs the re-check whichever side changed.
+    let unsettled = !can_survive(world.as_dyn(), update.state, update.pos)
+        || match update.direction {
+            Direction::Down => true,
+            Direction::Up => !is_column(neighbour) && can_occupy(neighbour),
+            _ => false,
+        };
+    if unsettled {
+        ticks::schedule_block_tick(world, update.pos, update.state, CHECK_PERIOD);
     }
-    state
+    update.state
 }
 
 /// `BubbleColumnBlock.canSurvive`: a bubble column, magma or soul sand below.

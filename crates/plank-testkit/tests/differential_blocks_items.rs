@@ -265,12 +265,7 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     s.end("release range", &marks).await?;
 
     // The server sends no brush dust particles (the client draws its own).
-    let particles_id = match s.server().version {
-        plank_data::GameVersion::V26_4 => plank_protocol::ids::play::clientbound::LEVEL_PARTICLES,
-        plank_data::GameVersion::V26_3 => {
-            plank_protocol::ids_26_3::play::clientbound::LEVEL_PARTICLES
-        }
-    };
+    let particles_id = plank_protocol::ids_26_3::play::clientbound::LEVEL_PARTICLES;
     let sent = s
         .session(ALPHA)?
         .trace()

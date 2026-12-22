@@ -568,7 +568,7 @@ impl ServerState {
     }
 
     /// [`damage::hurt`] on the player behind `victim` with its packets, returning the outcome.
-    pub(super) fn hurt_with_outcome(
+    pub(in crate::game) fn hurt_with_outcome(
         &mut self,
         victim: ConnectionId,
         source: &DamageSource,
@@ -1026,6 +1026,7 @@ impl ServerState {
             food_level: attacker.living().food.food_level,
             saturation: attacker.living().food.saturation,
             experience_level: 0,
+            input: plank_game::entity::riding::RideInput::default(),
         });
         attacker_facts.fall_flying = self.is_fall_flying(connection);
         let attacker_pos = attacker_facts.pos;

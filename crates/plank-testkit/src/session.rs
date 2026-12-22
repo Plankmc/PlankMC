@@ -202,6 +202,7 @@ impl PlaySession {
             state: State::Play,
             id,
             body: body.clone(),
+            version: self.client.version(),
         });
         match id {
             cb::KEEP_ALIVE => {
@@ -318,12 +319,14 @@ mod tests {
             state: State::Play,
             id: 0,
             body,
+            version: plank_data::GameVersion::V26_3,
         };
         assert_eq!(chunk_pos(&packet), Some((-3, 20)));
         let short = Captured {
             state: State::Play,
             id: 0,
             body: vec![0; 7],
+            version: plank_data::GameVersion::V26_3,
         };
         assert_eq!(chunk_pos(&short), None);
     }

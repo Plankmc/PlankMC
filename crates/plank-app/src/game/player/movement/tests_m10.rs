@@ -47,8 +47,8 @@ struct Rig {
     state: ServerState,
     client: Recorder,
     spawn: Vec3,
-    _storage: std::sync::Arc<MemoryStorage>,
-    _channel: Channel,
+    storage: std::sync::Arc<MemoryStorage>,
+    channel: Channel,
 }
 
 impl Rig {
@@ -90,8 +90,8 @@ impl Rig {
             state,
             client,
             spawn,
-            _storage: storage,
-            _channel: channel,
+            storage,
+            channel,
         };
         for cx in -3..=3 {
             for cz in -3..=3 {
@@ -596,6 +596,34 @@ fn travel_rests_falls_and_jumps() {
     assert!((player.movement.vitals.body.motion.y - expected).abs() < 1e-9);
 }
 
+/// `ServerPlayer.jumpFromGround` awards `minecraft:jump` on a jump off the ground, and only
+/// on one: a walk on the ground and an upward move without leaving the ground count nothing.
+#[test]
+fn a_ground_jump_awards_the_jump_statistic() {
+    let mut rig = Rig::new();
+    rig.player().movement.vitals.body.motion = Vec3::ZERO;
+    rig.ticks(3);
+    rig.state.players_server_travel();
+    rig.state.players_server_travel();
+    let key = plank_game::stat::StatKey::custom(plank_game::stat::custom::JUMP);
+    // A walk on the ground: not a jump.
+    rig.move_to(rig.offset(0.1, 0.0, 0.0), play::move_flags::ON_GROUND);
+    rig.state.flush_awards();
+    assert_eq!(rig.state.players[&1].stats().get(&key), 0, "a walk");
+    // Leaving the ground upwards: one jump.
+    rig.tick();
+    rig.state.players_server_travel();
+    rig.move_to(rig.offset(0.1, 0.42, 0.0), 0);
+    rig.state.flush_awards();
+    assert_eq!(rig.state.players[&1].stats().get(&key), 1, "one jump");
+    // A move that stays on the ground adds nothing.
+    rig.tick();
+    rig.state.players_server_travel();
+    rig.move_to(rig.offset(0.2, 0.0, 0.0), play::move_flags::ON_GROUND);
+    rig.state.flush_awards();
+    assert_eq!(rig.state.players[&1].stats().get(&key), 1, "still one");
+}
+
 /// A sprinting jump adds the forward boost at most once per 250 ms of real time: an immediate
 /// second sprinting jump gets the rise but no boost.
 #[test]
@@ -669,6 +697,38 @@ fn players_push_each_other() {
     rig.state
         .apply_player_pushes(1, &[(id, Vec3::new(0.05, 0.0, 0.0))]);
     assert_eq!(rig.state.players[&1].movement.vitals.body.motion, before);
+}
+
+/// `LivingEntity.push` does nothing on a sleeping body: another player walking into a
+/// sleeper moves neither.
+#[test]
+fn a_sleeping_player_takes_no_push() {
+    let mut rig = Rig::new();
+    rig.state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 2,
+            profile: GameProfile::offline("Steve"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut rig.state, &rig.storage, &rig.channel);
+    rig.state.tick(Instant::now());
+    let sleeper = rig.state.players[&2].entity_id();
+    rig.state.players.get_mut(&2).unwrap().set_sleeping(Some(
+        plank_game::entity::players::SleepInfo {
+            pos: BlockPos::new(0, FLOOR_Y + 1, 0),
+            timer: 0,
+        },
+    ));
+    let motions = |rig: &Rig| [1, 2].map(|c| rig.state.players[&c].movement.vitals.body.motion);
+    let before = motions(&rig);
+    rig.state
+        .apply_player_pushes(1, &[(sleeper, Vec3::new(0.05, 0.0, 0.0))]);
+    assert_eq!(motions(&rig), before);
 }
 
 #[test]
@@ -1928,5 +1988,117 @@ fn sprinting_on_a_climbable_charges_no_exhaustion() {
         rig.player().living().food.exhaustion,
         0.0,
         "no sprint exhaustion on a climbable"
+    );
+}
+
+/// The sound type of `name`'s default state.
+fn block_sound(name: &str) -> &'static plank_data::sound::SoundType {
+    plank_data::sound::of_state(plank_data::blocks::default_state(name).unwrap()).unwrap()
+}
+
+/// A carpet over stone is a combination surface (`Player.playStepSound`): the carpet's step
+/// at 15% of its volume, then the stone under it muffled to 5% volume and 80% pitch.
+#[test]
+fn combination_surfaces_layer_the_muffled_step() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    #[allow(clippy::cast_possible_truncation, reason = "small block coordinates")]
+    let (x, z) = (start.x.floor() as i32, start.z.floor() as i32);
+    rig.set_block(BlockPos::new(x, FLOOR_Y + 1, z), "minecraft:white_carpet");
+    rig.player().movement.next_step = 0.0;
+    let state = &mut rig.state;
+    let world = ChunkBlocks::new(&state.world.chunks, None);
+    state.players.get_mut(&1).unwrap().movement_emission(
+        &world,
+        start,
+        Vec3::new(0.3, 0.0, 0.0),
+        true,
+        None,
+    );
+    let sounds = state.players.get_mut(&1).unwrap().take_step_sounds();
+    let carpet = block_sound("minecraft:white_carpet");
+    let stone = block_sound("minecraft:stone");
+    assert_eq!(sounds.len(), 2, "{sounds:?}");
+    assert_eq!(sounds[0].sound, carpet.step_event().unwrap());
+    assert!((sounds[0].volume - carpet.volume * 0.15).abs() < 1e-6);
+    assert!((sounds[0].pitch - carpet.pitch).abs() < 1e-6);
+    assert_eq!(sounds[1].sound, stone.step_event().unwrap());
+    assert!((sounds[1].volume - stone.volume * 0.05).abs() < 1e-6);
+    assert!((sounds[1].pitch - stone.pitch * 0.8).abs() < 1e-6);
+}
+
+/// In water a successful ground step plays the swim sound and the muffled step
+/// (`Player.playStepSound`), not the ordinary 15% step alone.
+#[test]
+fn submerged_steps_play_the_swim_and_muffled_step() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    rig.player().movement.vitals.body.was_touching_water = true;
+    rig.player().movement.next_step = 0.0;
+    let state = &mut rig.state;
+    let world = ChunkBlocks::new(&state.world.chunks, None);
+    state.players.get_mut(&1).unwrap().movement_emission(
+        &world,
+        start,
+        Vec3::new(0.3, 0.0, 0.0),
+        true,
+        None,
+    );
+    let sounds = state.players.get_mut(&1).unwrap().take_step_sounds();
+    let stone = block_sound("minecraft:stone");
+    let swim = plank_game::blocks::sign::sound_id("minecraft:entity.player.swim").unwrap();
+    assert_eq!(sounds.len(), 2, "{sounds:?}");
+    assert!(sounds.iter().any(|step| step.sound == swim));
+    let muffled = sounds
+        .iter()
+        .find(|step| step.sound == stone.step_event().unwrap())
+        .expect("the muffled stone step");
+    assert!((muffled.volume - stone.volume * 0.05).abs() < 1e-6);
+    assert!((muffled.pitch - stone.pitch * 0.8).abs() < 1e-6);
+}
+
+/// Amethyst steps chime: at most every 20 ticks, with an intensity that decays since the
+/// last chime and rises by 0.07 (volume `0.1 + 1.2 × intensity`).
+#[test]
+fn amethyst_steps_chime_with_rising_intensity() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    #[allow(clippy::cast_possible_truncation, reason = "small block coordinates")]
+    let (x, z) = (start.x.floor() as i32, start.z.floor() as i32);
+    rig.set_block(BlockPos::new(x, FLOOR_Y, z), "minecraft:amethyst_block");
+    let chime = plank_game::blocks::sign::sound_id("minecraft:block.amethyst_block.chime").unwrap();
+    let run = |rig: &mut Rig, tick: i32| {
+        rig.player().movement.vitals.body.tick_count = tick;
+        rig.player().movement.next_step = 0.0;
+        let start = rig.pos();
+        let state = &mut rig.state;
+        let world = ChunkBlocks::new(&state.world.chunks, None);
+        state.players.get_mut(&1).unwrap().movement_emission(
+            &world,
+            start,
+            Vec3::new(0.3, 0.0, 0.0),
+            true,
+            None,
+        );
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .take_step_sounds()
+            .into_iter()
+            .find(|step| step.sound == chime)
+    };
+    let first = run(&mut rig, 20).expect("the first chime");
+    assert!(
+        (first.volume - (0.1 + 0.07 * 1.2)).abs() < 1e-5,
+        "{first:?}"
+    );
+    assert!((0.5..0.6).contains(&first.pitch), "{first:?}");
+    assert!(run(&mut rig, 21).is_none(), "20 ticks between chimes");
+    let second = run(&mut rig, 40).expect("the second chime");
+    let intensity = 0.07 * 0.997_f32.powi(20) + 0.07;
+    assert!(
+        (second.volume - (0.1 + intensity * 1.2)).abs() < 1e-5,
+        "{second:?}"
     );
 }

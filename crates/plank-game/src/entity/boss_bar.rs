@@ -286,9 +286,13 @@ impl ServerBossEvent {
     /// Queues `operation` for every viewer, when the bar is visible (`ServerBossEvent
     /// .broadcast`).
     fn broadcast(&mut self, operation: &BossBarOperation) {
-        if !self.visible {
-            return;
+        if self.visible {
+            self.send_to_viewers(operation);
         }
+    }
+
+    /// Queues `operation` for every viewer in join order, whether or not the bar is shown.
+    fn send_to_viewers(&mut self, operation: &BossBarOperation) {
         let id = self.id;
         self.updates
             .extend(self.players.iter().map(|&player| BossBarUpdate {
@@ -384,15 +388,12 @@ impl ServerBossEvent {
             return;
         }
         self.visible = visible;
-        let players = self.players.clone();
-        for player in players {
-            if visible {
-                let operation = self.add_operation();
-                self.send(player, operation);
-            } else {
-                self.send(player, BossBarOperation::Remove);
-            }
-        }
+        let operation = if visible {
+            self.add_operation()
+        } else {
+            BossBarOperation::Remove
+        };
+        self.send_to_viewers(&operation);
     }
 
     /// `ServerBossEvent.addPlayer`: tracks the player and sends it the bar when visible; a
@@ -711,6 +712,21 @@ mod tests {
         event.remove_player(2);
         assert!(event.drain().is_empty(), "a hidden bar sends no remove");
         assert!(event.players().is_empty());
+    }
+
+    #[test]
+    fn visibility_changes_notify_the_viewers_in_join_order() {
+        let mut event = event();
+        event.add_player(3);
+        event.add_player(1);
+        event.add_player(2);
+        event.drain();
+        event.set_visible(false);
+        let hidden: Vec<PlayerId> = event.drain().iter().map(|u| u.player).collect();
+        assert_eq!(hidden, [3, 1, 2]);
+        event.set_visible(true);
+        let shown: Vec<PlayerId> = event.drain().iter().map(|u| u.player).collect();
+        assert_eq!(shown, [3, 1, 2]);
     }
 
     #[test]

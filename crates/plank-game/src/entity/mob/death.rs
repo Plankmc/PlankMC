@@ -110,8 +110,11 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     }
     let mut experience = super::drops::experience(world, id);
     // (3) The death sound's pitch, drawn whether it plays or not.
-    let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
-        * super::living::pitch_factor(facts.type_id);
+    let pitch = super::living::voice_pitch_of(
+        &mut world.context().entity_random,
+        facts.type_id,
+        facts.baby,
+    );
     // Paper's death event reads the maximum health through `getAttribute`, which creates the
     // instance when the mob has none yet: new, it goes out with the next tracker pass.
     if let Some(entity) = world.context().entities.get_mut(id)
@@ -183,6 +186,13 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
             });
         }
     }
+    // `if (this.isSleeping()) this.stopSleeping()`: Paper runs it only for a death the hook
+    // did not cancel, before the drops are queued where the body then stands.
+    cx.stop_sleeping();
+    // `stopUsingItem`, after the death event and before the killing blow: a dying mob draws,
+    // drinks and charges nothing (a mob's spear would stab on through the death animation).
+    cx.mob_mut().living.use_state.stop();
+    super::kinds::skeleton::sync_living_flags(&mut cx);
     // The species' own killing blow (the ender dragon keeps one health and starts dying).
     if !super::kinds::handle_killing_blow(&mut cx) {
         cx.mob_mut().living.dead = true;

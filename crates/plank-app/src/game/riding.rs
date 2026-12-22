@@ -15,6 +15,7 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, input_flags};
+use plank_types::Vec3;
 
 use super::ServerState;
 use super::player::Player;
@@ -30,7 +31,6 @@ pub(crate) fn ride_input(flags: u8) -> RideInput {
         sneak: flags & input_flags::SHIFT != 0,
         sprint: flags & input_flags::SPRINT != 0,
         // The pitch is a look value the level fills from the rider before steering.
-        rider_pitch: 0.0,
     }
 }
 
@@ -79,6 +79,46 @@ pub(crate) fn on_open_inventory(state: &mut ServerState, connection: ConnectionI
             });
         }
         _ => {}
+    }
+}
+
+impl ServerState {
+    /// `ServerPlayer.getKnownMovement` of `connection`'s player
+    /// ([`plank_game::entity::riding::player_known_movement`]).
+    pub(in crate::game) fn known_movement_of(&mut self, connection: ConnectionId) -> Vec3 {
+        let Some(player) = self.players.get(&connection) else {
+            return Vec3::ZERO;
+        };
+        let (id, vehicle, own) = (
+            player.entity_id(),
+            player.vehicle(),
+            player.vitals().known_movement,
+        );
+        if vehicle.is_none() {
+            return own;
+        }
+        let facts = self.player_facts();
+        let world = self.level_blocks().with_players(facts);
+        plank_game::entity::riding::player_known_movement(&world, id, vehicle, own)
+    }
+
+    /// `ServerPlayer.getKnownSpeed` of `connection`'s player
+    /// ([`plank_game::entity::riding::player_known_speed`]).
+    pub(in crate::game) fn known_speed_of(&mut self, connection: ConnectionId) -> Vec3 {
+        let Some(player) = self.players.get(&connection) else {
+            return Vec3::ZERO;
+        };
+        let (id, vehicle, own) = (
+            player.entity_id(),
+            player.vehicle(),
+            player.vitals().known_movement,
+        );
+        if vehicle.is_none() {
+            return own;
+        }
+        let facts = self.player_facts();
+        let world = self.level_blocks().with_players(facts);
+        plank_game::entity::riding::player_known_speed(&world, id, vehicle, own)
     }
 }
 

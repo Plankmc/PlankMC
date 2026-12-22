@@ -108,7 +108,7 @@ fn a_camel_announces_its_pose_changes() {
 #[test]
 fn a_dashing_camel_announces_the_dash() {
     let (mut world, id) = level("minecraft:camel", "minecraft:air");
-    with_mob(&mut world, id, |cx| camel::handle_start_jump(cx, 1.0));
+    with_mob(&mut world, id, camel::handle_start_jump);
     assert_eq!(posted(&mut world, id), [GameEvent::ENTITY_ACTION]);
 }
 
@@ -173,9 +173,7 @@ fn nautilus_armor_put_on_by_hand_is_an_equip() {
 #[test]
 fn a_dashing_nautilus_announces_the_dash() {
     let (mut world, id) = level("minecraft:nautilus", "minecraft:air");
-    with_mob(&mut world, id, |cx| {
-        abstract_nautilus::handle_start_jump(cx, 1.0);
-    });
+    with_mob(&mut world, id, abstract_nautilus::handle_start_jump);
     assert_eq!(posted(&mut world, id), [GameEvent::ENTITY_ACTION]);
 }
 

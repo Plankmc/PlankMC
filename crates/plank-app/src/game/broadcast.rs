@@ -269,6 +269,18 @@ fn particle_options(particle: &Particle) -> ParticleOptions {
         }),
         Particle::Simple(id) => ParticleOptions::Simple(i32::try_from(id).unwrap_or(0)),
         Particle::Block(state) => ParticleOptions::Block(VarInt(i32::from(state))),
+        Particle::Item(item) => ParticleOptions::Item(item_template(item)),
+    }
+}
+
+/// The wire template of one `item` with default components, in the running version.
+fn item_template(item: plank_items::ItemId) -> plank_protocol::types::EncodedStackTemplate {
+    use plank_items::wire::{Wire as _, Writer};
+    let template = plank_items::ItemStackTemplate::of(item);
+    let mut out = Vec::new();
+    match template.write(&mut Writer::new(&mut out)) {
+        Ok(()) => plank_protocol::types::EncodedStackTemplate::from_wire(out),
+        Err(_) => plank_protocol::types::EncodedStackTemplate::bare(i32::from(item.raw()), 1),
     }
 }
 
@@ -480,8 +492,8 @@ fn broadcast_paper_relative_level_event(
     }
 }
 
-/// `playSeededSound`: `sound` to the players within its range (`SoundEvent.getRange`: 16
-/// blocks, more for louder sounds; Plank models no fixed-range event) but `except`.
+/// `playSeededSound`: `sound` to the players within its range (`SoundEvent.getRange`: the
+/// event's fixed range, else 16 blocks, more for louder sounds) but `except`.
 #[allow(clippy::too_many_arguments)] // the packet's fields
 fn send_sound(
     players: &mut FxHashMap<ConnectionId, Player>,
@@ -493,6 +505,7 @@ fn send_sound(
     except: Option<i32>,
     seed: i64,
 ) {
+    let range = sound_range(&sound, volume);
     let Some(packet) = encode(&Sound {
         sound,
         source: VarInt(source as i32),
@@ -505,7 +518,6 @@ fn send_sound(
     }) else {
         return;
     };
-    let range = 16.0 * f64::from(volume.max(1.0));
     broadcast_near(players, except, pos, range, &packet);
 }
 
@@ -567,6 +579,18 @@ fn send_level_event(
     }
 }
 
+/// `SoundEvent.getRange(volume)`: a direct event's fixed range, else `16 × max(volume, 1)`
+/// blocks.
+pub(crate) fn sound_range(sound: &SoundEventRef, volume: f32) -> f64 {
+    match sound {
+        SoundEventRef::Direct {
+            fixed_range: Some(range),
+            ..
+        } => f64::from(*range),
+        _ => 16.0 * f64::from(volume.max(1.0)),
+    }
+}
+
 /// Sends the outbox's packet side effects, in push order (see the module documentation), and
 /// returns the item events (`DropResources`, `SpawnItem`) and experience awards
 /// (`AwardExperience`) in push order; with `defer_late_sounds`, the sounds pushed after an
@@ -611,7 +635,7 @@ pub(crate) fn dispatch_events(
                 except,
             } => send_sound_event(players, changes, sound, source, pos, volume, pitch, except),
             WorldEvent::DirectSound {
-                location,
+                sound,
                 source,
                 pos,
                 volume,
@@ -619,8 +643,8 @@ pub(crate) fn dispatch_events(
                 except,
             } => {
                 let sound = SoundEventRef::Direct {
-                    location,
-                    fixed_range: None,
+                    location: sound.location.clone(),
+                    fixed_range: sound.fixed_range,
                 };
                 let seed = changes.next_seed();
                 send_sound(players, sound, source, pos, volume, pitch, except, seed);

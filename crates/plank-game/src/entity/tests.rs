@@ -1082,3 +1082,38 @@ fn pack_dirty_typed_resends_pose_and_long_defaults() {
         ]
     );
 }
+
+/// `computeSpeed`: the position change between two base ticks, zero after a teleport
+/// (`reapplyPosition`) and after a change of the box or the pose (`refreshDimensions`).
+#[test]
+fn the_known_speed_is_the_position_change_between_base_ticks() {
+    let mut base = pig_with_health(10.0).base;
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    base.motion = Vec3::new(5.0, 0.0, 0.0);
+    base.compute_speed();
+    assert_eq!(base.last_known_speed(), zero);
+    base.pos.x += 0.25;
+    base.compute_speed();
+    assert_eq!(base.last_known_speed(), Vec3::new(0.25, 0.0, 0.0));
+    base.compute_speed();
+    assert_eq!(base.last_known_speed(), zero);
+
+    base.pos.x += 8.0;
+    base.forget_known_position();
+    base.compute_speed();
+    assert_eq!(base.last_known_speed(), zero, "a teleport");
+
+    base.pos.z += 0.5;
+    base.height *= 0.5;
+    base.compute_speed();
+    assert_eq!(base.last_known_speed(), zero, "a new box");
+
+    base.pos.z += 0.5;
+    let pose = data::index(base.type_id, "DATA_POSE").unwrap();
+    base.data.set(pose, data::DataValue::Int(5));
+    base.compute_speed();
+    assert_eq!(base.last_known_speed(), zero, "a new pose");
+    base.pos.z += 0.5;
+    base.compute_speed();
+    assert_eq!(base.last_known_speed(), Vec3::new(0.0, 0.0, 0.5));
+}

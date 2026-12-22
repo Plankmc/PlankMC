@@ -346,6 +346,15 @@ pub fn hurt(
     {
         return refused;
     }
+    ctx.stop_sleeping();
+    // Paper does not filter a zero-damage hit in `Player.hurtServer`: it gets this far and
+    // wakes a sleeper, then `LivingEntity.hurtServer` refuses it for a player.
+    if ctx.is_player()
+        && amount == 0.0
+        && plank_data::game_data::current() == plank_data::GameVersion::V26_3
+    {
+        return refused;
+    }
     let mut amount = amount.max(0.0);
     // M10b (B40): Paper's dry run of `applyItemBlocking` on the raw amount decides the
     // outcome; the item in use is read now (`itemInUse`, the block sound's item).
@@ -1232,15 +1241,21 @@ fn player_stage(
     if state.is_dead_or_dying() {
         return None;
     }
+    let paper = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
     let amount = if scales_with_difficulty(kind, entities.causing.as_ref()) {
-        scale_for_difficulty(amount, ctx.world().context_ref().environment.difficulty)
+        let difficulty = ctx.world().context_ref().environment.difficulty;
+        // Paper returns here on peaceful, before anything wakes a sleeper.
+        if paper && difficulty == 0 {
+            return None;
+        }
+        scale_for_difficulty(amount, difficulty)
     } else {
         amount
     };
     // `Player.hurtServer`: a zero-damage hit is refused unless the weapon is in
     // `#knocks_back_players_even_with_zero_damage` (26.4; a snowball still knocks back).
-    // 26.3 refuses every zero-damage hit.
-    if amount == 0.0 {
+    // Paper 26.3 lets it through to the wake ([`hurt`]) and refuses it there.
+    if amount == 0.0 && !paper {
         let knocks_back = plank_data::game_data::current() == plank_data::GameVersion::V26_4
             && entities.direct.as_ref().is_some_and(|direct| {
                 item_tagged(
@@ -1785,7 +1800,7 @@ pub fn heal(state: &mut LivingState, ctx: &mut dyn LivingCtx, amount: f32) {
 
 /// The hurt sound: the damage type's `effects` sound for players (the player itself does not
 /// hear it), `entity.generic.hurt` otherwise; volume 1, pitch `1 + (r1 − r2) × 0.2` from the
-/// entity random (`getVoicePitch`).
+/// entity random (`getVoicePitch`, which a player fixes at 1 without drawing).
 fn play_hurt_sound(ctx: &mut dyn LivingCtx, kind: &DamageType) {
     let player = ctx.is_player();
     let name = if player {
@@ -1796,8 +1811,12 @@ fn play_hurt_sound(ctx: &mut dyn LivingCtx, kind: &DamageType) {
     let Some(sound) = sound_id(name) else {
         return;
     };
-    let random = &mut ctx.world().context().entity_random;
-    let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
+    let pitch = if player {
+        1.0
+    } else {
+        let random = &mut ctx.world().context().entity_random;
+        (random.next_float() - random.next_float()) * 0.2 + 1.0
+    };
     ctx.events().push(LivingEvent::Sound {
         sound,
         volume: 1.0,
@@ -2228,13 +2247,14 @@ mod tests {
     }
 
     /// `LivingEntity.hurtServer` runs every effect's `onMobHurt` after a successful hurt:
-    /// an infested victim lets silverfish out on about one hurt in ten. The pipeline draws
-    /// some randoms before the roll, so the seed is searched.
+    /// an infested victim lets silverfish out on about one hurt in ten. The draws before the
+    /// roll depend on the pipeline (a player's hurt sound draws none), so the seed is
+    /// searched over a wide window.
     #[test]
     fn an_infested_victim_spawns_silverfish_through_the_pipeline() {
         let silverfish = crate::entity::types::type_id("minecraft:silverfish").unwrap();
         let mut spawned = false;
-        for seed in 0..2_000_i64 {
+        for seed in 0..20_000_i64 {
             let mut ctx = TestCtx::new();
             ctx.world.context().entity_random.set_seed(seed);
             let mut state = LivingState::new_player();
@@ -3011,7 +3031,8 @@ mod tests {
             };
             assert_eq!(id, sound(name), "{kind}");
             assert_eq!(volume, 1.0);
-            assert!((0.8..=1.2).contains(&pitch));
+            // `Player.getVoicePitch` is fixed at one (no draw), unlike another living.
+            assert_eq!(pitch, 1.0, "{kind}");
             assert!(exclude_self);
         }
         let mut ctx = TestCtx::new();

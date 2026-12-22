@@ -550,11 +550,13 @@ fn m11d_ct_cat_pose_and_sprint_follow_the_move_speed() {
     assert!(!sprinting(&mut h));
     h.moves.set_wanted_position(0.0, 0.0, 0.0, 1.33);
     h.run(custom_server_ai_step);
-    assert_eq!(pose(&mut h), Some(DataValue::Int(POSE_STANDING)));
+    // Standing is the default: the slot holds nothing.
+    assert_eq!(pose(&mut h), None);
     assert!(sprinting(&mut h));
     h.moves.set_wanted_position(0.0, 0.0, 0.0, 1.0);
     h.run(custom_server_ai_step);
-    assert_eq!(pose(&mut h), Some(DataValue::Int(POSE_STANDING)));
+    // Standing is the default: the slot holds nothing.
+    assert_eq!(pose(&mut h), None);
     assert!(!sprinting(&mut h));
 }
 
@@ -566,7 +568,8 @@ fn m11d_ct_cat_without_a_wanted_position_stands_and_stops_sprinting() {
     assert!(sprinting(&mut h), "the sprint case first");
     h.moves.set_wait();
     h.run(custom_server_ai_step);
-    assert_eq!(pose(&mut h), Some(DataValue::Int(POSE_STANDING)));
+    // Standing is the default: the slot holds nothing.
+    assert_eq!(pose(&mut h), None);
     assert!(
         !sprinting(&mut h),
         "no wanted position: the standing default"

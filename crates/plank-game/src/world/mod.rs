@@ -179,6 +179,9 @@ pub struct WorldContext {
     pub entities: EntityStore,
     /// Mob IDs whose last player attacker still needs its persistent UUID.
     pub pending_hurt_by_player: std::collections::BTreeSet<i32>,
+    /// Team moves queued by conversions for the application's board (see
+    /// [`crate::scoreboard::TeamTransfer`]).
+    pub pending_team_transfers: Vec<crate::scoreboard::TeamTransfer>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -414,6 +417,7 @@ impl WorldContext {
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
+            pending_team_transfers: Vec::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),
@@ -808,6 +812,8 @@ pub struct PlayerFacts {
     /// The entity id of the vehicle the player rides (M11d SK-R: the player side of a rider
     /// link; 26.4's explosion rules read it as `isPassenger`), `None` when it rides nothing.
     pub vehicle: Option<i32>,
+    /// `getLastClientInput`: the keys of the last player-input packet.
+    pub input: crate::entity::riding::RideInput,
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
@@ -847,6 +853,10 @@ pub struct PlayerFacts {
     pub explosion_knockback_resistance: f64,
     /// `minecraft:block_interaction_range` (the brush's view ray reads it).
     pub block_interaction_range: f64,
+    /// The movement the player's client last reported (`lastKnownClientMovement`): of the
+    /// player, or of the vehicle it steers ([`crate::entity::riding::player_known_movement`]
+    /// for `getKnownMovement`).
+    pub known_movement: Vec3,
 }
 
 impl PlayerFacts {
@@ -875,6 +885,7 @@ impl PlayerFacts {
             on_ground: true,
             in_powder_snow: false,
             vehicle: None,
+            input: crate::entity::riding::RideInput::default(),
             sprinting: false,
             swimming: false,
             invisible: false,
@@ -891,6 +902,7 @@ impl PlayerFacts {
             knockback_resistance: 0.0,
             explosion_knockback_resistance: 0.0,
             block_interaction_range: 4.5,
+            known_movement: Vec3::ZERO,
         }
     }
 }

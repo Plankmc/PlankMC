@@ -228,15 +228,22 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
         let EntityKind::Mob(mob) = &entity.kind else {
             unreachable!();
         };
-        let (width, height, _) = super::mob::scaled_dimensions(
-            type_id,
-            &mob.species,
-            mob.is_baby(),
-            super::mob::scale_of(mob),
-        );
+        let (width, height) = super::mob::box_dimensions(mob, type_id);
         entity.base.width = width;
         entity.base.height = height;
         entity.base.needs_sync = true;
+        // After the first tick `readAdditionalSaveData` checks the bed itself.
+        if entity.base.tick_count > 0 {
+            let mut players = super::players::NoPlayers;
+            let mut cx = super::mob::MobCtx {
+                world: &mut *world,
+                players: &mut players,
+                id,
+            };
+            if cx.is_sleeping() && !cx.set_pos_to_bed() {
+                cx.stop_sleeping();
+            }
+        }
     }
     let resized = super::mob::kinds::slime::size_in(entity) != cube_size;
     world.context().entities.moved(id);
@@ -266,6 +273,8 @@ impl EntityBase {
         self.height = loaded.height;
         self.pos = loaded.pos;
         self.old_pos = loaded.old_pos;
+        // `Entity.load` ends in `reapplyPosition`.
+        self.forget_known_position();
         self.motion = loaded.motion;
         self.yaw = loaded.yaw;
         self.pitch = loaded.pitch;
@@ -1347,5 +1356,28 @@ mod tests {
             assert!(back.base.passengers.is_empty(), "{id}");
             assert!(back.base.passenger_ids.is_empty(), "{id}");
         }
+    }
+
+    /// A loaded position forgets the known one (`Entity.load` ends in `reapplyPosition`): the
+    /// next base tick's speed is zero.
+    #[test]
+    fn a_loaded_position_has_no_speed() {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+        world
+            .context()
+            .entities
+            .get_mut(cow)
+            .unwrap()
+            .base
+            .compute_speed();
+        let merge = plank_nbt::Compound::new().with(
+            "Pos",
+            plank_nbt::Tag::List([10.5, 64.0, 0.5].map(plank_nbt::Tag::Double).to_vec()),
+        );
+        load_into(&mut world, cow, &merge);
+        let base = &mut world.context().entities.get_mut(cow).unwrap().base;
+        base.compute_speed();
+        assert_eq!(base.last_known_speed(), Vec3::ZERO);
     }
 }

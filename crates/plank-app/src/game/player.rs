@@ -56,7 +56,7 @@ mod sleep;
 mod using;
 
 use movement::Movement;
-pub(in crate::game) use sleep::wake_up_player;
+pub(in crate::game) use sleep::{StandUp, finish_wake, stand_up};
 
 pub(in crate::game) use dimension::QueuedLevelWork;
 #[allow(
@@ -272,9 +272,17 @@ impl Player {
             plank_game::blocks::sculk::warden::WardenTracker::default,
             plank_game::blocks::sculk::warden::WardenTracker::load,
         );
-        // `Player.readAdditionalSaveData`: SleepingX/Y/Z put the player back in its bed (the
-        // pose follows); the sleep counter itself is not saved and starts at 0.
-        let sleeping = sleep_info(spawn.raw.as_deref());
+        // `LivingEntity.readAdditionalSaveData`: the saved bed, believed near the saved
+        // position only (Paper). The join wakes the player at once
+        // ([`ServerState::wake_loaded_player`]).
+        let sleeping = sleep_info(spawn.raw.as_deref()).filter(|sleep| {
+            let (x, y, z) = (
+                spawn.pos.x - f64::from(sleep.pos.x),
+                spawn.pos.y - f64::from(sleep.pos.y),
+                spawn.pos.z - f64::from(sleep.pos.z),
+            );
+            x * x + y * y + z * z < plank_game::entity::mob::nbt::MAX_SLEEPING_DISTANCE_SQR
+        });
         // A player from disk went through `Entity.load`: `needsSync` is set and the stored
         // motion becomes the body's (a fresh one is not loaded).
         let loaded = spawn.raw.is_some();
@@ -370,10 +378,6 @@ impl Player {
             recent_packets: super::join_guard::PacketRing::default(),
             book_tick: tick,
         };
-        if player.sleeping.is_some() {
-            // The pose the restored sleep has (`setSleepingPos` also sets the pose data).
-            player.set_sleeping_pose();
-        }
         if loaded {
             player.movement.vitals.body.needs_sync = true;
             player.movement.vitals.body.motion =
@@ -600,18 +604,18 @@ impl Player {
         self.sleep_counter = counter;
     }
 
-    /// Writes `SleepingX/Y/Z` into a saved document (`Player.addAdditionalSaveData`): the
-    /// bed while sleeping, nothing otherwise (a stale key from an earlier save goes; the
-    /// sleep counter itself is never saved).
+    /// Writes `sleeping_pos` into a saved document (`LivingEntity.addAdditionalSaveData`):
+    /// the bed while sleeping, nothing otherwise (a stale key from an earlier save goes;
+    /// the sleep counter itself is never saved).
     pub(crate) fn write_sleeping(&self, doc: &mut Compound) {
+        for legacy in ["SleepingX", "SleepingY", "SleepingZ"] {
+            doc.remove(legacy);
+        }
         if let Some(sleep) = self.sleeping {
-            doc.insert("SleepingX", sleep.pos.x);
-            doc.insert("SleepingY", sleep.pos.y);
-            doc.insert("SleepingZ", sleep.pos.z);
+            let pos = vec![sleep.pos.x, sleep.pos.y, sleep.pos.z];
+            doc.insert("sleeping_pos", plank_nbt::Tag::IntArray(pos));
         } else {
-            doc.remove("SleepingX");
-            doc.remove("SleepingY");
-            doc.remove("SleepingZ");
+            doc.remove("sleeping_pos");
         }
     }
 
@@ -1596,15 +1600,18 @@ fn id(text: &str) -> Identifier {
 }
 
 /// The shoulder entities of a stored player document (M11d PR).
-/// The sleep a stored document restores: `SleepingX/Y/Z` (all three, as `Player`'s save codec
-/// reads them), with a zero timer. `None` when any is absent.
+/// The sleep a stored document restores: `sleeping_pos`, or the three `SleepingX/Y/Z` keys
+/// of an older save (the official data fix turns them into it), with a zero timer.
 fn sleep_info(raw: Option<&Compound>) -> Option<plank_game::entity::players::SleepInfo> {
     let raw = raw?;
-    let pos = BlockPos::new(
-        raw.int("SleepingX")?,
-        raw.int("SleepingY")?,
-        raw.int("SleepingZ")?,
-    );
+    let pos = match raw.int_array("sleeping_pos") {
+        Some([x, y, z]) => BlockPos::new(*x, *y, *z),
+        _ => BlockPos::new(
+            raw.int("SleepingX")?,
+            raw.int("SleepingY")?,
+            raw.int("SleepingZ")?,
+        ),
+    };
     Some(plank_game::entity::players::SleepInfo { pos, timer: 0 })
 }
 

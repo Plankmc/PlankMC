@@ -528,7 +528,7 @@ async fn owner_wolf_body(lab: &mut Lab<'_>) -> Result<()> {
         "tp Alpha 0.5 -60 0.5 0 0",
         "time set 18000",
         "difficulty normal",
-        "gamerule doMobSpawning false",
+        "gamerule spawn_mobs false",
     ])
     .await?;
     let wolf_nbt = format!(

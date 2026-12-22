@@ -14,7 +14,6 @@
 //! the swamp hut's witch and cat spawns (`crate::structure::spawn`), which are stored in the
 //! chunk as entity NBT.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
@@ -863,52 +862,42 @@ fn desert_pyramid_after_place(
     start_pieces: &[Box<dyn Piece>],
 ) {
     let visible_box = post.chunk_box;
-    // Cells are held as (y, z, x) tuples so the set orders them height first, then
-    // south, then west. Each pyramid contributes its cellar cells and has its roof
-    // cell placed, in piece order.
-    let mut collected_cells = BTreeSet::new();
-    for pyramid_piece in start_pieces
+    let mut cellar_sand: Vec<BlockPos> = Vec::new();
+    for pyramid in start_pieces
         .iter()
         .filter_map(|piece| piece.downcast_ref::<DesertPyramidPiece>())
     {
-        collected_cells.extend(
-            pyramid_piece
-                .potential_suspicious_sand
-                .iter()
-                .map(|cell| (cell.y, cell.z, cell.x)),
-        );
-        place_suspicious_sand(
-            post.level,
-            &visible_box,
-            pyramid_piece.random_collapsed_roof_pos,
-        );
+        place_suspicious_sand(post.level, &visible_box, pyramid.random_collapsed_roof_pos);
+        cellar_sand.extend_from_slice(&pyramid.potential_suspicious_sand);
     }
-    let mut permuted_cells: Vec<BlockPos> = collected_cells
-        .into_iter()
-        .map(|(height, south, west)| BlockPos::new(west, height, south))
-        .collect();
     let Some(start_box) = crate::structure::types::pieces_bbox(start_pieces) else {
         return;
     };
-    let start_centre = start_box.center();
-    let mut positional_draws = Random::legacy(post.level.seed()).fork_positional().at(
-        start_centre.x,
-        start_centre.y,
-        start_centre.z,
-    );
-    crate::structure::shuffle(&mut permuted_cells, &mut positional_draws);
-    let candidate_total = i32::try_from(permuted_cells.len()).unwrap_or(i32::MAX);
-    let mut suspicious_allowance =
-        candidate_total.min(positional_draws.next_int_origin_bound(5, 8));
-    let plain_sand = palette().sand;
-    for cell in permuted_cells {
-        if suspicious_allowance > 0 {
-            suspicious_allowance -= 1;
-            place_suspicious_sand(post.level, &visible_box, cell);
-        } else if visible_box.is_inside(cell) {
-            post.level.set_block(cell, plain_sand, UPDATE_CLIENTS);
+    let suspicious = burial_order(&mut cellar_sand, post.level.seed(), start_box.center());
+    let (buried, filler) = cellar_sand.split_at(suspicious);
+    for &pos in buried {
+        place_suspicious_sand(post.level, &visible_box, pos);
+    }
+    for &pos in filler {
+        if visible_box.is_inside(pos) {
+            post.level.set_block(pos, palette().sand, UPDATE_CLIENTS);
         }
     }
+}
+
+/// Puts the cellar positions in the order this start buries them and returns how many of the
+/// first ones turn suspicious; the draws depend only on the world seed and the start's centre.
+fn burial_order(cellar: &mut Vec<BlockPos>, seed: i64, centre: BlockPos) -> usize {
+    // The shuffle starts from a fixed order, each position once: by height, then z, then x.
+    cellar.sort_unstable_by_key(|pos| (pos.y, pos.z, pos.x));
+    cellar.dedup();
+    let mut random = Random::legacy(seed)
+        .fork_positional()
+        .at(centre.x, centre.y, centre.z);
+    crate::structure::shuffle(cellar, &mut random);
+    // The count is drawn after the shuffle, from the same random.
+    let wanted = usize::try_from(random.next_int_origin_bound(5, 8)).unwrap_or(0);
+    wanted.min(cellar.len())
 }
 
 /// `placeSuspiciousSand`: suspicious sand with the pyramid's archaeology loot table, seeded by

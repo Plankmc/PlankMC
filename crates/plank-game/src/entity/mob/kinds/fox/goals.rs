@@ -13,8 +13,8 @@
 //! gaps, each marked at its goal: the target direction check of the pounce (the living facts
 //! carry no motion or rotation), the shared fox group data, the initial sleep countdown
 //! (drawn lazily), the alertable selector (an approximation: sleeping and discrete flags are
-//! not in the facts), the fox melee's bite sound and the pounce hurt timing, and the
-//! trusted-target subselector for stored mobs (no `lastHurtMob` in the mob state).
+//! not in the facts), the pounce hurt timing, and the trusted-target subselector for
+//! stored mobs (no `lastHurtMob` in the mob state).
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
@@ -342,9 +342,9 @@ impl PounceGoal {
 
     /// Watch the prey, follow the motion with the nose, then settle the contact.
     /// A faceplanted fox ends the tick before its pitch is rewritten; otherwise the
-    /// pitch lands on the body before the bite or the faceplant can overwrite it.
-    /// Contact is a match: a bite within reach, else a nose-down landing in snow
-    /// faceplants, else nothing.
+    /// pitch lands on the body before the hurt or the faceplant can overwrite it.
+    /// Contact is a match: a hurt within reach, else a nose-down landing in snow
+    /// faceplants, else nothing. The official plays no sound here.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         let target = cx.mob.target();
         let prey = target.and_then(|target| cx.mob.living(target));
@@ -1159,7 +1159,7 @@ impl FoxMeleeAttackGoal {
     /// `new FoxMeleeAttackGoal(speed, trackTarget)`.
     pub fn new(speed: f64, track: bool) -> Self {
         Self {
-            inner: MeleeAttackGoal::new(MeleeKind::Plain, speed, track),
+            inner: MeleeAttackGoal::new(MeleeKind::Fox, speed, track),
         }
     }
 

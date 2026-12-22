@@ -1608,3 +1608,17 @@ fn gates_lighting_tnt_plays_the_flint_sound_in_26_4() {
     });
     assert_eq!(heard, [0, 1], "flint sounds (26.3, 26.4)");
 }
+
+/// Portal blocks met before the obstruction of a row stay counted, though the row does not count
+/// towards the height.
+#[test]
+fn portal_count_keeps_the_cells_scanned_before_an_obstruction() {
+    let origin = p(0, 64, 0);
+    let mut world = fire_world();
+    frame(&mut world, origin, Axis::X, 2, 4);
+    // The top row is walked westward: the portal block is met before the stone.
+    world.put(p(1, 67, 0), portal_default());
+    world.put(p(0, 67, 0), s("stone"));
+    let shape = portal::find_any_shape(&world, origin, Axis::X);
+    assert_eq!((shape.width, shape.height, shape.portal_blocks), (2, 0, 1));
+}

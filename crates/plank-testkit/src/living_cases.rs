@@ -44,8 +44,8 @@ use plank_items::ItemStack;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
-    self, AcceptTeleportation, AddEntity, Animate, BlockUpdate, ChangeDifficulty, ChatCommand,
-    ChunkBatchReceived, ClickType, ClientCommand, ClientCommandAction, ContainerClick,
+    self, AcceptTeleportation, AddEntity, AddEntityMotion, Animate, BlockUpdate, ChangeDifficulty,
+    ChatCommand, ChunkBatchReceived, ClickType, ClientCommand, ClientCommandAction, ContainerClick,
     ContainerClose, Cooldown, DamageEvent, EntityDataValue, EntityEvent, GameEvent, HurtAnimation,
     InteractionHand, LevelEvent, PlayerAbilities, PlayerAction, PlayerActionKind, PlayerCombatEnd,
     PlayerCombatKill, PlayerInput, PlayerLoaded, PlayerPosition, RemoveEntities, RemoveMobEffect,
@@ -57,7 +57,9 @@ use plank_protocol::types::{BlockHitResult, BoundedString, VarInt};
 use plank_protocol::{Decode, Encode, Packet, State, decode_exact};
 use plank_types::BlockPos;
 
-use crate::client::{Captured, JoinTrace, KnownPacks, SystemMessage, TestClient, teleported};
+use crate::client::{
+    ADD_ENTITY_MOTION, Captured, JoinTrace, KnownPacks, SystemMessage, TestClient, teleported,
+};
 use crate::inventory_cases::encoded_text;
 use crate::rcon::Rcon;
 use crate::stacks::{self, MenuView};
@@ -135,6 +137,7 @@ pub fn is_living_packet(id: i32) -> bool {
             | cb::SET_DEFAULT_SPAWN_POSITION
             | cb::GAME_EVENT
             | cb::SET_ENTITY_MOTION
+            | ADD_ENTITY_MOTION
             | cb::REMOVE_ENTITIES
             | cb::ADD_ENTITY
             | cb::SET_EQUIPMENT
@@ -553,6 +556,7 @@ impl LivingPlayer {
             state: State::Play,
             id,
             body,
+            version: self.client.version(),
         });
         self.arrivals
             .resize(self.trace.packets.len(), Instant::now());
@@ -1622,6 +1626,7 @@ fn without_clock(packet: &Captured, clock: i32) -> Result<Rest> {
                 state: packet.state,
                 id: packet.id,
                 body,
+                version: packet.version,
             }))
         }
         _ => Ok(Rest::Whole),
@@ -1870,7 +1875,7 @@ fn try_render(
             format!("player_combat_end {}", e.duration.0)
         }
         cb::RESPAWN => {
-            let r: Respawn = decoded(packet)?;
+            let r: Respawn = packet.decode_spawn_form()?;
             let death = r
                 .spawn
                 .last_death_location
@@ -2040,6 +2045,16 @@ fn try_render(
                 m.velocity.0.z
             )
         }
+        ADD_ENTITY_MOTION => {
+            let m: AddEntityMotion = decoded(packet)?;
+            format!(
+                "add_entity_motion {} ({:.4}, {:.4}, {:.4})",
+                w(m.entity_id.0),
+                m.impulse.0.x,
+                m.impulse.0.y,
+                m.impulse.0.z
+            )
+        }
         cb::TAKE_ITEM_ENTITY => {
             let t: TakeItemEntity = decoded(packet)?;
             format!(
@@ -2193,6 +2208,7 @@ mod tests {
             state: State::Play,
             id,
             body: input.to_vec(),
+            version: plank_data::GameVersion::V26_3,
         }
     }
 

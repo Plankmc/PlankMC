@@ -53,11 +53,12 @@ pub const fn ambient_interval(mob: &Mob) -> i32 {
 }
 
 /// `getVoicePitch` (drawn for silent mobs too, design D8): two `nextFloat` of the entity
-/// random, `(a − b) × 0.2 + 1`, a baby `+ 1.5`.
+/// random, `(a − b) × 0.2 + 1`, a baby `+ 1.5`; the species' overrides (the happy ghast, a
+/// baby zombie villager) and factor (the bat's) apply.
 pub fn voice_pitch(cx: &mut MobCtx<'_>) -> f32 {
     let baby = cx.mob().is_baby();
-    let factor = super::living::pitch_factor(cx.base().type_id);
-    super::living::voice_pitch(cx.e(), baby) * factor
+    let type_id = cx.base().type_id;
+    super::living::voice_pitch_of(cx.e(), type_id, baby)
 }
 
 /// The mob's sound of `kind` ([`super::living::species_sound`]).

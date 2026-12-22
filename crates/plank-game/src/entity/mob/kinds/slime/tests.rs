@@ -442,6 +442,114 @@ fn a_dying_slime_splits_into_halves() {
     assert!(slimes(&world).is_empty());
 }
 
+/// `ConversionType.SPLIT_ON_DEATH`: the first rider is detached and the lead drops; no
+/// child keeps the rider or the leash.
+#[test]
+fn split_detaches_the_first_rider_and_drops_the_lead() {
+    let mut world = MemoryWorld::new();
+    let parent = add_slime(&mut world, 4, AT);
+    let rider = world.add_mob("minecraft:chicken", AT);
+    assert!(
+        crate::entity::mount::mount(&mut world, rider, parent),
+        "the rider rides"
+    );
+    let holder = world.add_mob("minecraft:chicken", Vec3::new(9.5, 64.0, 9.5));
+    assert!(
+        crate::entity::mob::leash::set_leashed_to(
+            &mut world,
+            parent,
+            crate::entity::EntityRef::Stored(holder)
+        ),
+        "the parent is leashed"
+    );
+    mob_mut(&mut world, parent).living.health = 0.0;
+    super::super::super::remove_mob(&mut world, parent, RemovalReason::Killed);
+    let rider_entity = world
+        .context_ref()
+        .entities
+        .get(rider)
+        .expect("the rider stays");
+    assert_eq!(rider_entity.base.vehicle, None, "the rider was detached");
+    assert!(
+        world.context_ref().entities.iter().any(|entity| {
+            matches!(&entity.kind, crate::entity::EntityKind::Item(item)
+                if item.stack().item().name() == "minecraft:lead")
+        }),
+        "the lead dropped"
+    );
+    for child in slimes(&world) {
+        let entity = world.context_ref().entities.get(child).unwrap();
+        assert!(
+            entity.base.passenger_ids.is_empty(),
+            "no child carries the rider"
+        );
+        let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+            panic!("not a mob")
+        };
+        assert_eq!(mob.mob.leash, None, "no child keeps the leash");
+    }
+}
+
+/// `ConversionType.convertCommon` on a split: every child joins the parent's team and
+/// the parent's UUID leaves it.
+#[test]
+fn split_children_keep_the_parents_team() {
+    let mut world = MemoryWorld::new();
+    let parent = add_slime(&mut world, 4, AT);
+    let holder =
+        crate::lockstep::java_uuid(world.context_ref().entities.get(parent).unwrap().base.uuid);
+    let mut board = crate::scoreboard::Scoreboard::new();
+    board.add_team(crate::scoreboard::Team::new("red"));
+    board.join_team(&holder, "red");
+    world.context().teams = crate::scoreboard::TeamRules::from_scoreboard(&board);
+    let team_id = world
+        .context_ref()
+        .teams
+        .member_id(&holder)
+        .expect("the parent is on red");
+    mob_mut(&mut world, parent).living.health = 0.0;
+    super::super::super::remove_mob(&mut world, parent, RemovalReason::Killed);
+    assert_eq!(
+        world.context_ref().teams.member_id(&holder),
+        None,
+        "the parent left the team"
+    );
+    let children = slimes(&world);
+    assert!(!children.is_empty(), "the slime split");
+    let mut child_holders = Vec::new();
+    for child in children {
+        let child_holder =
+            crate::lockstep::java_uuid(world.context_ref().entities.get(child).unwrap().base.uuid);
+        assert_eq!(
+            world.context_ref().teams.member_id(&child_holder),
+            Some(team_id),
+            "child {child} is on red"
+        );
+        child_holders.push(child_holder);
+    }
+    let pending = &world.context_ref().pending_team_transfers;
+    assert_eq!(
+        pending.len(),
+        child_holders.len(),
+        "one queued move per child"
+    );
+    let mut queued: Vec<&str> = pending
+        .iter()
+        .map(|transfer| transfer.to.as_str())
+        .collect();
+    queued.sort_unstable();
+    child_holders.sort();
+    assert_eq!(
+        queued,
+        child_holders.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    assert!(
+        pending
+            .iter()
+            .all(|transfer| transfer.from == holder && transfer.team == "red")
+    );
+}
+
 #[test]
 fn split_hooks_cancel_or_change_the_whole_family() {
     for (hook, answer, expected) in [

@@ -52,6 +52,10 @@ impl PlayerPort for Recording {
         self.inner.living(player)
     }
 
+    fn sleeping(&self, player: i32) -> Option<crate::entity::players::SleepInfo> {
+        self.inner.sleeping(player)
+    }
+
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
         let queued = world.context_ref().events.entities.events().len();
         self.log.push((Call::Hurt(player, hit.clone()), queued));
@@ -550,6 +554,26 @@ fn pearl_damage_5_sound_order_s6() {
     assert_eq!(*source, crate::world::events::SoundSource::Players);
     assert_eq!((*pos, *volume, *pitch, *except), (start, 1.0, 1.0, None));
     assert!(matches!(events[1], EntityEvent::Removed { id: i, .. } if i == id));
+}
+
+/// Paper's `ServerPlayer.teleport` refuses a sleeping player: its pearl just goes.
+#[test]
+fn pearl_of_a_sleeping_owner_does_nothing() {
+    let (mut world, id) = pearl_scene();
+    let mut port = recording(&world);
+    port.inner.set_sleeping(
+        5,
+        Some(crate::entity::players::SleepInfo {
+            pos: BlockPos::new(-3, 64, -3),
+            timer: 0,
+        }),
+    );
+    let (events, _) = run_until_gone(&mut world, &mut port, id, 40);
+    assert!(port.log.is_empty(), "{:?}", port.log);
+    assert!(
+        matches!(events.as_slice(), [EntityEvent::Removed { .. }]),
+        "{events:?}"
+    );
 }
 
 /// B21: a pearl whose owner is a dead player vanishes with `ender_pearls_vanish_on_death`;

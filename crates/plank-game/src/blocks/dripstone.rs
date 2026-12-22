@@ -133,9 +133,20 @@ pub fn random_tick(
     if name(state) == POINTED_DRIPSTONE {
         maybe_transfer_fluid(world, state, pos, random.next_float());
     }
-    if random.next_float() < GROWTH_CHANCE && is_stalactite_start(world.as_dyn(), state, pos) {
+    if rolls_growth(world.as_dyn(), state, pos, random) {
         grow_if_possible(world, state, pos, random);
     }
+}
+
+/// The growth gate both speleothems share: the roll, always drawn, then whether `pos` starts
+/// a stalactite.
+fn rolls_growth(
+    world: &dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    random: &mut SimpleRandom,
+) -> bool {
+    random.next_float() < GROWTH_CHANCE && is_stalactite_start(world, state, pos)
 }
 
 /// `PointedDripstoneBlock.maybeTransferFluid` with the drawn float `value` (see the module
@@ -193,19 +204,24 @@ fn icicle_random_tick(
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
+    // The start of a column never melts away.
     if !is_icicle_start(world.as_dyn(), state, pos) && would_melt(world.as_dyn(), pos) {
-        if !is_stalagmite(state)
-            && (!is_tip(state, true) || is_air(world.state(relative(pos, Direction::Down))))
-        {
-            crate::blocks::falling::spawn_falling_stalactite(world, state, pos);
-        } else {
-            destroy_block(world, pos, true, None, UPDATE_LIMIT);
-        }
-        return;
-    }
-    // `SpeleothemBlock.randomTick`.
-    if random.next_float() < GROWTH_CHANCE && is_stalactite_start(world.as_dyn(), state, pos) {
+        shed_melted_icicle(world, state, pos);
+    } else if rolls_growth(world.as_dyn(), state, pos, random) {
+        // `SpeleothemBlock.randomTick`.
         icicle_grow_if_possible(world, state, pos, random);
+    }
+}
+
+/// A melting piece leaves its column: a stalagmite, or a tip with something right below it,
+/// breaks in place; every other piece falls.
+fn shed_melted_icicle(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    if is_stalagmite(state)
+        || (is_tip(state, true) && !is_air(world.state(relative(pos, Direction::Down))))
+    {
+        destroy_block(world, pos, true, None, UPDATE_LIMIT);
+    } else {
+        crate::blocks::falling::spawn_falling_stalactite(world, state, pos);
     }
 }
 
@@ -1252,6 +1268,51 @@ mod tests {
                         WorldEvent::DropResources { pos, .. } if *pos == p(69)
                     ))
             );
+        });
+    }
+
+    /// Whether a random tick at `pos` dropped the block's loot there.
+    fn dropped_at(world: &MemoryWorld, pos: BlockPos) -> bool {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .any(|event| matches!(event, WorldEvent::DropResources { pos: at, .. } if *at == pos))
+    }
+
+    #[test]
+    fn a_melting_icicle_falls_unless_it_stands_or_rests() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            // A tip over air and a middle piece fall, without loot.
+            for y in [69, 70] {
+                let (mut world, _) = icicle_cave(3);
+                world.set_block_light(p(y), 5);
+                random_tick_at(&mut world, p(y), &mut SimpleRandom::new(1));
+                assert!(is_air(world.state(p(y))));
+                assert!(!dropped_at(&world, p(y)));
+                assert!(world.context_ref().entities.iter().next().is_some());
+            }
+            // A stalagmite breaks with its loot and nothing falls.
+            let (mut world, _) = icicle_cave(1);
+            world.put(p(61), piece("icicle", "up", "frustum"));
+            world.put(p(62), piece("icicle", "up", TIP));
+            world.set_block_light(p(62), 5);
+            random_tick_at(&mut world, p(62), &mut SimpleRandom::new(1));
+            assert!(dropped_at(&world, p(62)));
+            assert!(world.context_ref().entities.iter().next().is_none());
+        });
+    }
+
+    #[test]
+    fn a_solid_icicle_piece_spends_one_growth_draw() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, _) = icicle_cave(3);
+            let mut random = SimpleRandom::new(1);
+            let mut expected = random.clone();
+            expected.next_float();
+            random_tick_at(&mut world, p(70), &mut random);
+            assert_eq!(random, expected, "not a column start: the roll only");
         });
     }
 }

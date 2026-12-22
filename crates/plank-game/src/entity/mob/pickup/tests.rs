@@ -488,3 +488,25 @@ fn a_screen_saddle_sounds_and_posts_twice() {
         .collect();
     assert_eq!(sounds, [horse_saddle, horse_saddle]);
 }
+
+/// `AbstractSkeleton.wantsToPickUp` refuses a spear for every skeleton kind; a zombie takes
+/// one.
+#[test]
+fn no_skeleton_takes_a_spear() {
+    let spear = crate::loot::tests::tool("minecraft:iron_spear", &[]);
+    let takes = |kind: &str| {
+        let type_id = crate::entity::types::type_id(kind).expect("a type");
+        super::wants_to_pick_up(type_id, &spear)
+    };
+    for kind in [
+        "skeleton",
+        "stray",
+        "bogged",
+        "parched",
+        "wither_skeleton",
+        "drowned",
+    ] {
+        assert!(!takes(&format!("minecraft:{kind}")), "{kind}");
+    }
+    assert!(takes("minecraft:zombie"));
+}

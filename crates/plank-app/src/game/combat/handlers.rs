@@ -442,15 +442,25 @@ impl ServerState {
         let sprinting = self.tracking.is_sprinting(connection);
         let on_climbable = self.on_climbable(connection);
         let fall_flying = self.is_fall_flying(connection);
+        let riding = self
+            .players
+            .get(&connection)?
+            .vehicle()
+            .map(|_| self.known_movement_of(connection));
         let player = self.players.get_mut(&connection)?;
         let vitals = player.vitals_mut();
         let in_water = vitals.body.was_touching_water;
         // `knownMovement`: the last accepted move's delta (none since the last living tick
         // counts as standing still).
-        let known_lateral_speed_sqr = vitals.movements.last().map_or(0.0, |(from, to)| {
-            let (dx, dz) = (to.x - from.x, to.z - from.z);
-            dx * dx + dz * dz
-        });
+        let known_lateral_speed_sqr = riding.map_or_else(
+            || {
+                vitals.movements.last().map_or(0.0, |(from, to)| {
+                    let (dx, dz) = (to.x - from.x, to.z - from.z);
+                    dx * dx + dz * dz
+                })
+            },
+            |movement| movement.x * movement.x + movement.z * movement.z,
+        );
         let living = player.living();
         let attributes = &living.attributes;
         Some(AttackerSnapshot {
@@ -466,7 +476,7 @@ impl ServerState {
             on_climbable,
             in_water,
             blind: living.effects.has(effect_id("minecraft:blindness")),
-            passenger: false,
+            passenger: player.vehicle().is_some(),
             sprinting,
             known_lateral_speed_sqr,
             movement_speed: attributes.value(names::MOVEMENT_SPEED),

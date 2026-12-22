@@ -1313,9 +1313,8 @@ fn dragon_fight_start_26_4() {
 }
 
 /// [`dragon_body`] on 26.4, stepping one tick at a time after the dimension change: the
-/// `ticking_step` delimiter must arrive in the end too (the lookup matches it by name in the
-/// trace's version table; with the 26.3 wire id no 26.4 step ever saw it). The fight itself
-/// then runs in bulk ticks.
+/// `ticking_step` delimiter must arrive in the end too. The fight itself then runs in bulk
+/// ticks.
 async fn dragon_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
@@ -1429,6 +1428,10 @@ fn dragon_contact_health_line(l: &str) -> Option<String> {
 /// motion packets on a zombie under the wing.
 async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
+    // Players heal in wall time while the game is frozen, which would add heal lines.
+    lab.s
+        .rule_off("minecraft:the_end", "natural_health_regeneration")
+        .await?;
     lab.cmds(&[
         "execute in minecraft:the_end run gamerule spawn_monsters false",
         "execute in minecraft:the_end run gamerule spawn_mobs false",
@@ -1452,8 +1455,8 @@ async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 3).await?;
     lab.cmd("execute in minecraft:the_end run tp Alpha 100.5 78 5.5 0 0")
         .await?;
-    // The window is the contact tick only (the teleport's own record, with any health
-    // regeneration it carries, is not part of the contact).
+    // The window is the contact tick only (the teleport's own record is not part of the
+    // contact).
     let from = lab.s.records().len();
     lab.steps("head", 1).await?;
     lab.require_lines(from, "the head hurt Alpha", |l| {

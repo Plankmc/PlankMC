@@ -563,6 +563,20 @@ impl Team {
     }
 }
 
+/// A queued team move of a conversion (`ConversionType.convertCommon`): the new mob's
+/// UUID string joins `team` on the application's board and the old mob's leaves it. The
+/// game queues these because the board lives with the application (the snapshot in
+/// [`TeamRules`] moves at once); the application drains them after the tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamTransfer {
+    /// The old mob's UUID string.
+    pub from: String,
+    /// The new mob's UUID string.
+    pub to: String,
+    /// The team name captured from the old mob.
+    pub team: String,
+}
+
 /// The team rules a running level consults: a snapshot of the scoreboard's teams, by member
 /// name, so the game layer answers the questions combat, targeting and collision ask without
 /// reaching into the application's board.
@@ -642,6 +656,41 @@ impl TeamRules {
     /// The team id of a member name (what `PlayerFacts` carries), `None` when teamless.
     pub fn member_id(&self, name: &str) -> Option<u16> {
         self.member_ids.get(name).copied()
+    }
+
+    /// The team name of a member (`Scoreboard.getPlayersTeam`), `None` when teamless.
+    pub fn member_team(&self, name: &str) -> Option<&str> {
+        self.of(name).map(|member| member.team.as_str())
+    }
+
+    /// `Scoreboard.addPlayerToTeam(to, team)` then the removal of `from` from the same
+    /// team (`ConversionType.convertCommon`): `to` joins `team` with its rules and
+    /// settings, and `from` leaves it when it was a member. Nothing when no member
+    /// carries the team in this snapshot (an empty team has no settings to copy; the
+    /// board stays authoritative and the next snapshot rebuild carries the member).
+    pub fn transfer_member(&mut self, from: &str, to: &str, team: &str) {
+        let mut template = None;
+        let mut team_id = None;
+        for (name, member) in &self.members {
+            if member.team == team {
+                template = Some(member.clone());
+                team_id = self.member_ids.get(name).copied();
+                break;
+            }
+        }
+        let (Some(template), Some(team_id)) = (template, team_id) else {
+            return;
+        };
+        self.members.insert(to.to_owned(), template);
+        self.member_ids.insert(to.to_owned(), team_id);
+        if self
+            .members
+            .get(from)
+            .is_some_and(|member| member.team == team)
+        {
+            self.members.remove(from);
+            self.member_ids.remove(from);
+        }
     }
 
     /// The settings of team id `id`.

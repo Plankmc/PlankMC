@@ -699,9 +699,67 @@ fn targets(input: &str) -> Vec<String> {
         .collect()
 }
 
+/// A mixed selector scans a level in its entity lookup order (entity id), players among
+/// the entities: on a distance tie the lower id comes first, for the default sort and for
+/// `sort=nearest`, whichever kind it is.
+#[test]
+fn mixed_selectors_scan_in_entity_id_order() {
+    let cow = |id: i32| EntityTargetView {
+        id,
+        uuid: Uuid::from_u128(100),
+        type_id: plank_types::Identifier::parse("minecraft:cow").unwrap(),
+        name: "Cow".to_owned(),
+        display_name: TextComponent::text("Cow"),
+        pos: Vec3::new(5.0, 64.0, 0.0),
+        rot: (0.0, 0.0),
+        width: 0.9,
+        height: 1.4,
+        level: LevelId::OVERWORLD,
+        tags: vec!["test".to_owned()],
+        alive: true,
+        team_name: String::new(),
+        scores: std::collections::BTreeMap::new(),
+        nbt: None,
+        eye_height: 1.3,
+    };
+    let player = |id: i32| {
+        let mut player = PlayerView::new(1, Uuid::from_u128(1), "Alice", Vec3::new(5.0, 64.0, 0.0));
+        player.entity_id = id;
+        player.tags = vec!["test".to_owned()];
+        player
+    };
+    let source = CommandSource::console(LevelId::OVERWORLD, Vec3::new(5.0, 64.0, 0.0));
+    let find = |world: &TestWorld, entities: &[EntityTargetView], input: &str| -> Vec<String> {
+        selector(input)
+            .find_targets(&source, world, entities)
+            .unwrap_or_else(|e| panic!("{input}: {}", e.message()))
+            .into_iter()
+            .map(|target| match target {
+                SelectorTarget::Player(player) => player.name,
+                SelectorTarget::Entity(entity) => entity.name,
+            })
+            .collect()
+    };
+    // The cow spawned before the player joined.
+    let world = TestWorld::with_players(vec![player(20)]);
+    assert_eq!(find(&world, &[cow(10)], "@e[tag=test,limit=1]"), ["Cow"]);
+    assert_eq!(
+        find(&world, &[cow(10)], "@e[tag=test,sort=nearest,limit=1]"),
+        ["Cow"]
+    );
+    // The player joined before the cow spawned.
+    let world = TestWorld::with_players(vec![player(10)]);
+    assert_eq!(find(&world, &[cow(20)], "@e[tag=test,limit=1]"), ["Alice"]);
+    assert_eq!(
+        find(&world, &[cow(20)], "@e[tag=test,sort=nearest,limit=1]"),
+        ["Alice"]
+    );
+}
+
 #[test]
 fn selector_type_distance_limit_sort() {
-    // `@e` scans the players (join order, this level), then the entities by id.
+    // `@e` scans the level's entity lookup order: players and entities interleaved by
+    // entity id (the players here have id 0, the entities 10 to 13).
     assert_eq!(
         targets("@e"),
         [

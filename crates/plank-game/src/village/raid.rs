@@ -1135,26 +1135,36 @@ impl Raid<'_> {
     /// `updatePlayers`: tracks every alive player whose nearest active raid is this one and
     /// sends the bar's ADD/REMOVE packets.
     fn update_players(&mut self, tick: &mut RaidTick<'_>) {
-        let mut in_raid = Vec::new();
-        for player in tick.world.players() {
-            if player.alive
-                && tick
-                    .world
-                    .nearest_active_raid(player.pos, VALID_RAID_RADIUS_SQR)
-                    == Some(self.data.id)
-            {
-                in_raid.push(player.player.uuid);
-            }
-        }
+        let id = self.data.id;
+        let members: Vec<u128> = tick
+            .world
+            .players()
+            .iter()
+            .filter(|player| {
+                player.alive
+                    && tick
+                        .world
+                        .nearest_active_raid(player.pos, VALID_RAID_RADIUS_SQR)
+                        == Some(id)
+            })
+            .map(|player| player.player.uuid)
+            .collect();
+        // Who has to leave does not depend on the additions: only non-members are listed.
+        let departed: Vec<u128> = self
+            .runtime
+            .boss_bar
+            .players()
+            .iter()
+            .copied()
+            .filter(|viewer| !members.contains(viewer))
+            .collect();
+        // Every add packet goes out before the first remove packet.
         let mut packets = Vec::new();
-        for uuid in &in_raid {
-            self.runtime.boss_bar.add_player(*uuid, &mut packets);
+        for &newcomer in &members {
+            self.runtime.boss_bar.add_player(newcomer, &mut packets);
         }
-        let tracked: Vec<u128> = self.runtime.boss_bar.players().to_vec();
-        for uuid in tracked {
-            if !in_raid.contains(&uuid) {
-                self.runtime.boss_bar.remove_player(uuid, &mut packets);
-            }
+        for viewer in departed {
+            self.runtime.boss_bar.remove_player(viewer, &mut packets);
         }
         self.send(tick, packets);
     }
