@@ -2166,6 +2166,14 @@ impl ServerState {
             let Some(target) = self.connection_of(target) else {
                 continue;
             };
+            // `LivingEntity.push(Entity)` does nothing on a sleeping body: neither moves.
+            if self
+                .players
+                .get(&target)
+                .is_some_and(|player| player.sleeping().is_some())
+            {
+                continue;
+            }
             for (who, sign) in [(target, 1.0), (connection, -1.0)] {
                 if let Some(player) = self.players.get_mut(&who) {
                     let body = &mut player.movement.vitals.body;
