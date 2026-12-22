@@ -2595,8 +2595,11 @@ impl<'a> TickScript<'a> {
     /// Runs one game tick (`tick step 1`) and records what every player received after its
     /// `ticking_step` until quiet.
     pub async fn step(&mut self, label: &str) -> Result<&StepRecord> {
-        let start_time = self.game_time_pumped().await?;
+        // The marks come before the game-time query: the query reads the players while it
+        // waits, and what the server had already sent (a frozen tick's block updates, for
+        // example) belongs to this step.
         let marks = self.begin();
+        let start_time = self.game_time_pumped().await?;
         let answer = self.rcon_command("tick step 1").await?;
         if answer.to_ascii_lowercase().contains("unable") {
             bail!("tick step 1 answered {answer:?}");
@@ -4053,6 +4056,40 @@ mod tests {
         assert!(labels.contains(&"more 2/2 @Alpha"), "{labels:?}");
         let place = report.get("place @Bravo").unwrap();
         assert!(place.contains("block_update (3, -60, 3) stone"), "{place}");
+    }
+
+    /// What the server sent before a step began is in that step's record, not lost to the
+    /// read the step does while it asks for the game time (a jigsaw's "Generate" lands in a
+    /// frozen tick, between the packet and the next step).
+    #[test]
+    fn step_records_what_was_already_waiting() {
+        let setup = TickSetup::default().with_distances(2, 2);
+        let server = TickServer::start(Kind::Plank, &setup).unwrap();
+        runtime()
+            .block_on(async {
+                let mut script = TickScript::start(&server, &["Alpha"])
+                    .await?
+                    .with_quiet(Duration::from_millis(200));
+                // Nothing reads the players here: the block update of a frozen tick waits on
+                // the socket when the step begins.
+                script.query("setblock 3 -60 3 minecraft:stone")?;
+                std::thread::sleep(Duration::from_millis(500));
+                let record = script.step("after").await?;
+                let player = &record.players[0];
+                anyhow::ensure!(
+                    player
+                        .early
+                        .iter()
+                        .chain(&player.lines)
+                        .any(|line| line == "block_update (3, -60, 3) stone"),
+                    "not recorded: early {:?}, lines {:?}",
+                    player.early,
+                    player.lines
+                );
+                script.finish().await
+            })
+            .unwrap();
+        server.stop().unwrap();
     }
 
     #[test]
