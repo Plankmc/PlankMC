@@ -659,7 +659,7 @@ mod tests {
         assert_unlock_rejected(
             "two reward recipes",
             &mutated(&|e| {
-                e["rewards"]["recipes"] = json!(["minecraft:test_gadget", "minecraft:paper"])
+                e["rewards"]["recipes"] = json!(["minecraft:test_gadget", "minecraft:paper"]);
             }),
             "not exactly one reward recipe",
         );
