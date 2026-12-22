@@ -875,8 +875,6 @@ mod tests {
     /// start reading the cache must give the same table.
     #[test]
     fn template_table_and_cache_are_pinned_for_both_versions() {
-        // The template selection reads the worldgen tables, which come from the jar.
-        crate::testing::install_worldgen().expect("official server jar");
         // (version id, table hash, cache file hash)
         const PINNED: [(&str, &str, &str); 2] = [
             (
@@ -890,6 +888,8 @@ mod tests {
                 "e5aa501a30924f037c26d0ee1ce7647ece977305",
             ),
         ];
+        // The template selection reads the worldgen tables, which come from the jar.
+        crate::testing::install_worldgen().expect("official server jar");
         for (id, pinned_table, pinned_cache) in PINNED {
             let release = crate::version::game_version(id).expect("a listed release");
             let version = plank_data::game_version::ALL
