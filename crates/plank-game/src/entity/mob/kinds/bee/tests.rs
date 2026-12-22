@@ -1841,3 +1841,64 @@ fn m11d_be_random_step_reach_and_height_shift() {
         );
     }
 }
+
+/// A sting that landed leaves one stinger in a player or a mob, the mob's count synched.
+#[test]
+fn a_sting_leaves_a_stinger_in_the_victim() {
+    use crate::entity::EntityRef;
+    use crate::world::PlayerFacts;
+
+    let mut h = harness();
+    h.world
+        .add_player(PlayerFacts::standing(5, Vec3::new(1.5, 64.0, 0.5)));
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(2.5, 64.0, 0.5));
+    let mut players = h.world.memory_players().clone();
+    let mut cx = crate::entity::mob::MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id: h.id,
+    };
+    after_hurt_target(&mut cx, EntityRef::Player(5));
+    after_hurt_target(&mut cx, EntityRef::Stored(cow));
+    assert_eq!(players.get(5).unwrap().state.stinger_count, 1);
+    let entity = h.world.context_ref().entities.get(cow).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(mob.living.stinger_count, 1);
+    let slot = index(entity.base.type_id, "DATA_STINGER_COUNT_ID").unwrap();
+    assert_eq!(slot, 13);
+    assert_eq!(entity.base.data.get(slot), Some(&DataValue::Int(1)));
+}
+
+/// A mob's stuck arrows and stingers fall out as it lives, the synched counts following.
+#[test]
+fn a_mob_loses_its_stingers_and_arrows_over_time() {
+    let mut h = harness();
+    // A player nearby keeps the cow inside its activation range.
+    h.world.add_player(crate::world::PlayerFacts::standing(
+        5,
+        Vec3::new(4.5, 64.0, 0.5),
+    ));
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(2.5, 64.0, 0.5));
+    {
+        let entity = h.world.context().entities.get_mut(cow).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        mob.living.stinger_count = 1;
+        mob.living.remove_stinger_time = 2;
+        mob.living.arrow_count = 1;
+        mob.living.remove_arrow_time = 2;
+    }
+    h.world.step(2);
+    let entity = h.world.context_ref().entities.get(cow).unwrap();
+    for name in ["DATA_ARROW_COUNT_ID", "DATA_STINGER_COUNT_ID"] {
+        let slot = index(entity.base.type_id, name).unwrap();
+        assert_eq!(
+            entity.base.data.get(slot),
+            Some(&DataValue::Int(0)),
+            "{name}"
+        );
+    }
+}

@@ -121,6 +121,8 @@ pub enum PlayerChange {
     },
     /// `setArrowCount(count + 1)` (a non-piercing arrow that hurt the player, B16).
     AddArrow,
+    /// `setStingerCount(count + 1)` (a bee's sting that hurt the player).
+    AddStinger,
     /// `addEffect(effect, source)` (tipped and spectral arrows, splash potions, clouds).
     AddEffect {
         /// The effect.

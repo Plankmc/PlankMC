@@ -629,6 +629,7 @@ impl Player {
         let effects = self.living.effects.data();
         LivingData {
             arrow_count: self.living.arrow_count,
+            stinger_count: self.living.stinger_count,
             health: self.living.health,
             absorption: self.living.absorption,
             air: self.living.air,

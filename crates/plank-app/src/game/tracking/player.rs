@@ -23,6 +23,8 @@ use plank_protocol::packets::play::SetPassengers;
 pub(in crate::game) struct LivingData {
     /// Arrows stuck in the player (index 12, M10b B16).
     pub arrow_count: i32,
+    /// Bee stingers in the player (index 13).
+    pub stinger_count: i32,
     /// Health.
     pub health: f32,
     /// Absorption.
@@ -45,6 +47,8 @@ pub(in crate::game) struct LivingData {
 const TICKS_FROZEN: u8 = 7;
 /// `LivingEntity.DATA_ARROW_COUNT_ID` (int, M10b B16).
 const ARROW_COUNT: u8 = 12;
+/// `LivingEntity.DATA_STINGER_COUNT_ID` (int).
+const STINGER_COUNT: u8 = 13;
 /// Shared flags bit of burning (`Entity.FLAG_ONFIRE` = 0).
 const FLAG_ON_FIRE: u8 = 1;
 /// Shared flags bit of invisibility (`Entity.FLAG_INVISIBLE` = 5).
@@ -74,6 +78,8 @@ pub(super) struct AvatarData {
     pub(super) health: f32,
     /// Index 12: stuck arrows (M10b B16).
     pub(super) arrow_count: i32,
+    /// Index 13: bee stingers.
+    pub(super) stinger_count: i32,
     /// Index 14: the bed the player sleeps in.
     pub(super) sleeping_pos: Option<BlockPos>,
     /// Index 15: main hand (0 left, 1 right).
@@ -99,6 +105,7 @@ impl AvatarData {
         ticks_frozen: 0,
         health: 1.0,
         arrow_count: 0,
+        stinger_count: 0,
         sleeping_pos: None,
         main_hand: 1,
         skin_parts: 0,
@@ -109,13 +116,14 @@ impl AvatarData {
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 13] = [
+    pub(super) const INDICES: [u8; 14] = [
         player_data::SHARED_FLAGS,
         player_data::AIR_SUPPLY,
         player_data::POSE,
         TICKS_FROZEN,
         player_data::HEALTH,
         ARROW_COUNT,
+        STINGER_COUNT,
         player_data::SLEEPING_POS,
         player_data::MAIN_HAND,
         player_data::SKIN_PARTS,
@@ -133,6 +141,7 @@ impl AvatarData {
             TICKS_FROZEN => EntityDataValue::Int(self.ticks_frozen),
             player_data::HEALTH => EntityDataValue::Float(self.health),
             ARROW_COUNT => EntityDataValue::Int(self.arrow_count),
+            STINGER_COUNT => EntityDataValue::Int(self.stinger_count),
             player_data::SLEEPING_POS => EntityDataValue::OptionalBlockPos(self.sleeping_pos),
             player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
             player_data::ABSORPTION => EntityDataValue::Float(self.absorption),
@@ -184,6 +193,7 @@ impl SynchedData {
             ticks_frozen: living.ticks_frozen,
             health: living.health,
             arrow_count: living.arrow_count,
+            stinger_count: living.stinger_count,
             absorption: living.absorption,
             score: living.score,
             // A player restored while sleeping starts with its pose and bed position set,
@@ -999,6 +1009,9 @@ impl Tracking {
             .set(ARROW_COUNT, |v| v.arrow_count = data.arrow_count);
         tracked
             .data
+            .set(STINGER_COUNT, |v| v.stinger_count = data.stinger_count);
+        tracked
+            .data
             .set(player_data::SCORE, |v| v.score = data.score);
         tracked.data.set_flag(FLAG_ON_FIRE, data.on_fire);
         tracked.data.set_flag(FLAG_INVISIBLE, data.invisible);
@@ -1042,6 +1055,14 @@ impl Tracking {
     pub(in crate::game) fn sync_arrow_count(&mut self, connection: ConnectionId, count: i32) {
         if let Some(tracked) = self.tracked.get_mut(&connection) {
             tracked.data.set(ARROW_COUNT, |v| v.arrow_count = count);
+        }
+    }
+
+    /// The synched stinger count (index 13) when a bee stings the player
+    /// (`setStingerCount`): it goes out with the hurt's health in the next data sync.
+    pub(in crate::game) fn sync_stinger_count(&mut self, connection: ConnectionId, count: i32) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set(STINGER_COUNT, |v| v.stinger_count = count);
         }
     }
 

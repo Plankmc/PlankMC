@@ -123,6 +123,10 @@ pub struct LivingState {
     pub arrow_count: i32,
     /// `removeArrowTime`: the stuck arrows' decay timer (M10b B16, [`super::arrows`]).
     pub remove_arrow_time: i32,
+    /// Bee stingers left in the body (living data index 13; not saved).
+    pub stinger_count: i32,
+    /// Ticks until the next stinger falls out.
+    pub remove_stinger_time: i32,
     /// The impulse context (M10b B29; saved, [`super::impulse`]).
     pub impulse: ImpulseContext,
     /// `autoSpinAttackTicks`: the Riptide spin left (M10b B36; living flag bit 4, pose 4).
@@ -198,6 +202,8 @@ impl LivingState {
             respawn: RespawnData::default(),
             arrow_count: 0,
             remove_arrow_time: 0,
+            stinger_count: 0,
+            remove_stinger_time: 0,
             impulse: ImpulseContext::default(),
             spin_attack_ticks: 0,
             weapons: crate::combat::attack::WeaponMemory::default(),
