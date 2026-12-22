@@ -877,12 +877,13 @@ mod tests {
     /// The three cells where the 26.3 world lab (seed 1234567890, 289 chunks) differed from
     /// Paper: the quantized targets are the official jar's (measured with the
     /// `BiomeCells` probe), and the nearest leaves are an exact tie at the first cell, a
-    /// sulfur_caves win by 1496 at the second and a bamboo_jungle win by 1 at the third.
+    /// `sulfur_caves` win by 1496 at the second and a `bamboo_jungle` win by 1 at the third.
     /// Paper's `nextDouble` runs in float arithmetic where the official jar's runs in
     /// double, which shifts its perlin offsets by about 1e-7 and lands one quantization
     /// unit away at each cell (see "Biome climate sampling" in the known-differences doc).
     #[test]
     fn the_three_lab_cells_keep_the_official_jar_targets() {
+        type Case = ((i32, i32, i32), [i64; 6], i64, &'static [&'static str]);
         plank_mojang::testing::install_templates().expect("official server jar");
         let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
         let compiled = DensityCompiler::new(1_234_567_890)
@@ -891,7 +892,7 @@ mod tests {
         let router = compiled.router();
         let values = source.parameters().values();
         let id = |name: &str| crate::biome_id(name).expect("biome registered");
-        let cases: [((i32, i32, i32), [i64; 6], i64, &[&str]); 4] = [
+        let cases: [Case; 4] = [
             (
                 (-17, 0, -10),
                 [2531, 2526, -115, 970, 5526, -4962],
