@@ -4194,7 +4194,7 @@ fn rich_26_3_world(dest: &Path) {
     });
     // Stop the random ticks first: from here only scheduled ticks (the placed fluids and the
     // repeater) may change blocks.
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     // Let the world come to rest before it becomes the input of two runs: fluids that still
     // flow break blocks and push entities, and the two runs would then differ by their tick
     // counts. Two saves in a row with the same block states are the witness, not a fixed wait.
@@ -4281,7 +4281,7 @@ fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
     // Stop the clock and the random ticks: the runs then differ by as little as possible.
     let _ = server.rcon("tick freeze");
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
         .expect("join the 26.4 oracle");
@@ -5696,7 +5696,7 @@ fn proof_26_3_world(dest: &Path) {
         }
     }
     let _ = server.rcon("forceload remove all");
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     wait_for_block_states_to_rest(&server);
     let _ = server.rcon("tick freeze");
     runtime.block_on(session.disconnect()).unwrap();
@@ -5824,7 +5824,7 @@ fn official_26_4_run(
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the official 26.4");
     let reply = freeze_until_confirmed(|command| server.rcon(command));
     println!("official 26.4 frozen: {reply}");
-    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let _ = server.rcon("gamerule random_tick_speed 0");
     let chunks = join_26_4_for(server.addr(), Duration::from_secs(2));
     println!("official 26.4 (view {view}): {chunks} chunks arrived");
     for &pos in wait_chunks {

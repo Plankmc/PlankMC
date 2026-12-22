@@ -31,9 +31,6 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use plank_protocol::State;
-use plank_protocol::decode_exact;
-use plank_protocol::packets::play::LevelEvent;
 use plank_testkit::fixtures::copy_tree;
 use plank_testkit::harness::TempWorld;
 use plank_testkit::inventory_cases::{Report, side_by_side};
@@ -541,11 +538,6 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
     let mut shattered = false;
     let mut entities = Vec::new();
     let mut lines = Vec::new();
-    // The shatter event packet, read straight from the traces: in 26.4 its wire id
-    // differs from 26.3's, so the rendered lines alone can lose it.
-    let level_event_id =
-        plank_protocol::version_ids::table(s.version().name(), "play", "clientbound")
-            .and_then(|table| table.id_of("minecraft:level_event"));
     for _ in 0..8 {
         entities = s.saved_entity_list(&chunks).await?;
         dropped = entities.iter().any(|entity| {
@@ -555,20 +547,6 @@ async fn throw_script(server: &TickServer) -> Result<Report> {
         });
         lines = all_lines(&s);
         shattered = lines.iter().any(|line| line.contains("level_event 2003"));
-        if !shattered && let Some(id) = level_event_id {
-            'players: for name in [ALPHA, BRAVO] {
-                for packet in &s.session(name)?.trace().packets {
-                    if packet.state == State::Play
-                        && packet.id == id
-                        && let Ok(event) = decode_exact::<LevelEvent>(&packet.body)
-                        && event.event == 2003
-                    {
-                        shattered = true;
-                        break 'players;
-                    }
-                }
-            }
-        }
         if dropped ^ shattered {
             break;
         }

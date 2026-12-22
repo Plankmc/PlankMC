@@ -159,6 +159,28 @@ fn m11d_ax_axolotl_sounds_and_food() {
     assert_eq!(set.hurt, sound_id("minecraft:entity.axolotl.hurt"));
     assert_eq!(set.death, sound_id("minecraft:entity.axolotl.death"));
 
+    // `getAmbientSound`: the water idle in water.
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .physics
+        .in_water = true;
+    spawn::play_ambient_sound(&mut world, id);
+    let played = world
+        .context()
+        .events
+        .entities
+        .take()
+        .iter()
+        .find_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound { sound, .. } => Some(*sound),
+            _ => None,
+        });
+    assert_eq!(played, sound_id("minecraft:entity.axolotl.idle_water"));
+
     assert!(is_food(item("minecraft:tropical_fish_bucket")));
     assert!(!is_food(item("minecraft:cod_bucket")));
 }

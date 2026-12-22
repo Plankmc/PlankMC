@@ -959,10 +959,23 @@ fn mob_interact_swallows_shears_and_ignites() {
     let mut world2 = MemoryWorld::new();
     world2.context().rules.tnt_explodes = true;
     player_holding(&mut world2, "minecraft:flint_and_steel");
+    let awards = crate::award::RecordingAwards::default();
+    world2.context().award = Box::new(awards.clone());
     let lit = sulfur_holding(&mut world2, "minecraft:tnt");
     let result = run(&mut world2, lit, |cx| interact(cx, 7, Hand::Main));
     assert_eq!(result, InteractionResult::Success(SwingSource::Server));
     assert_eq!(sulfur(&world2, lit).fuse, 120);
+    // `SulfurCube.mobInteract` counts the igniter's use.
+    assert_eq!(
+        awards
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.as_str() == "award:7:Used:minecraft:flint_and_steel:1")
+            .count(),
+        1
+    );
     let result = run(&mut world2, lit, |cx| interact(cx, 7, Hand::Main));
     assert_eq!(result, InteractionResult::Pass, "primed");
     // Shears.
@@ -1283,4 +1296,40 @@ fn swallowing_priming_and_shearing_post_game_events() {
             (GameEvent::SHEAR, Some(EntityRef::Player(7))),
         ]
     );
+}
+
+/// `playerPush`: the speed is the player's known speed, not its server motion; a rider pushes
+/// from its root vehicle's position, at 0.16 instead of 0.3, with the vehicle's known speed
+/// when it does not steer it.
+#[test]
+fn a_sulfur_cube_is_pushed_by_the_known_speed_of_a_player_or_its_vehicle() {
+    for ridden in [false, true] {
+        let mut world = MemoryWorld::new();
+        let cube = sulfur_holding(&mut world, "minecraft:oak_planks");
+        let mut facts = PlayerFacts::standing(7, Vec3::new(AT.x - 0.5, AT.y, AT.z));
+        if ridden {
+            let horse = world.add_mob("minecraft:horse", Vec3::new(AT.x - 1.0, AT.y, AT.z));
+            let base = &mut world.context().entities.get_mut(horse).unwrap().base;
+            base.compute_speed();
+            base.pos.x += 0.2;
+            base.compute_speed();
+            facts.vehicle = Some(horse);
+        } else {
+            facts.known_movement = Vec3::new(0.2, 0.0, 0.0);
+        }
+        world.add_player(facts);
+        // The archetype's knockback resistance scales the push (it may be negative).
+        let resistance = run(&mut world, cube, |cx| {
+            cx.attribute(crate::attribute::definitions::names::KNOCKBACK_RESISTANCE)
+        });
+        run(&mut world, cube, ai_step);
+        let pushed = world.context_ref().entities.get(cube).unwrap().base.motion;
+        let scale = f64::from(if ridden { 0.16_f32 } else { 0.3_f32 });
+        let expected = 0.2 * 2.0 * scale * (1.0 - resistance).max(0.0);
+        assert!(expected > 0.0, "{resistance}");
+        assert!(
+            (pushed.x - expected).abs() < 1e-7,
+            "{ridden} {pushed:?} {expected}"
+        );
+    }
 }

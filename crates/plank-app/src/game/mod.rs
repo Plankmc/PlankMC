@@ -1642,6 +1642,7 @@ impl ServerState {
             self.tick_count,
             self.settings.chat_spam_threshold_seconds,
         );
+        self.wake_loaded_player(&mut player);
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
@@ -2451,6 +2452,7 @@ impl ServerState {
             panic_text(payload)
         );
         let recovered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.restore_levels_after_panic();
             if let Some(connection) = suspect {
                 if let Some(player) = self.players.get_mut(&connection) {
                     warn!("Disconnecting {} after the panic", player.name());
@@ -2470,6 +2472,8 @@ impl ServerState {
             }
         }));
         if recovered.is_err() {
+            // The recovery itself may have panicked inside a level (the quit path).
+            self.restore_levels_after_panic();
             error!(
                 "The recovery after the panic failed as well; the shutdown sequence will save \
                  what it can"
@@ -2485,7 +2489,10 @@ impl ServerState {
             "The game thread panicked during a tick: {}; saving the world and stopping",
             panic_text(payload)
         );
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.shutdown()));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.restore_levels_after_panic();
+            self.shutdown();
+        }));
         if stopped.is_err() {
             error!("The shutdown after the panic failed as well; storage reports what was lost");
         }

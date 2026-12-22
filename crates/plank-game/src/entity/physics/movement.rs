@@ -129,6 +129,9 @@ pub struct MovementEmissionFacts {
     pub spectator: bool,
     /// `isSteppingCarefully()` (sneaking).
     pub stepping_carefully: bool,
+    /// The `onFlap` sound of a flapping entity (the parrot's `entity.parrot.fly`, played at
+    /// 0.15 volume and pitch 1); a chicken's flap plays none.
+    pub flap_sound: Option<u32>,
 }
 
 impl MovementEmissionFacts {
@@ -145,6 +148,7 @@ impl MovementEmissionFacts {
         on_ground: false,
         spectator: false,
         stepping_carefully: false,
+        flap_sound: None,
     };
 
     /// The facts of a living entity: `MovementEmission.ALL` unless a species overrides it
@@ -163,6 +167,10 @@ impl MovementEmissionFacts {
             flap_speed: flap_speed(&mob.species),
             tick_count: entity.base.tick_count,
             on_ground: entity.base.on_ground,
+            // `Parrot.onFlap`: the fly sound (a chicken's flap is silent).
+            flap_sound: matches!(type_name, Some("minecraft:parrot"))
+                .then(|| crate::entity::mob::sounds::sound_id("minecraft:entity.parrot.fly"))
+                .flatten(),
             ..Self::default()
         }
     }
@@ -690,12 +698,21 @@ pub fn move_with(
         }
     }
 
+    // A player-controlled entity is client-authoritative (`isLocalInstanceAuthoritative` is
+    // false); a living one also steps a full block up (`LivingEntity.maxUpStep`).
+    let client_authoritative =
+        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
+    let max_up_step = if client_authoritative && facts.living {
+        facts.max_up_step.max(1.0)
+    } else {
+        facts.max_up_step
+    };
     let movement = collide_entity(
         world.as_dyn(),
         &aabb,
         delta,
         &context,
-        facts.max_up_step,
+        max_up_step,
         start.on_ground,
     );
     outcome.movement = movement;
@@ -726,25 +743,35 @@ pub fn move_with(
     let z_collision = !mth_equal(delta.z, movement.z);
     let horizontal = x_collision || z_collision;
     let moved_vertically = delta.y.abs() > 0.0;
-    // The server is authoritative for its entities: the vertical flags always follow.
+    // `Entity.move`: the vertical flags, the ground flag and the supporting block of an
+    // entity its player's client moves follow only a move with a vertical part.
+    let follows_vertical = moved_vertically || !client_authoritative;
     #[allow(clippy::float_cmp, reason = "vanilla compares exactly")]
     let vertical = delta.y != movement.y;
     let below = vertical && delta.y < 0.0;
-    let on_ground = below;
-    let landing_box = moved_box(start.width, start.height, pos);
-    support::check_supporting_block(
-        world.as_dyn(),
-        &context,
-        &mut state.support,
-        &landing_box,
-        pos,
-        on_ground,
-        Some(movement),
-    );
+    let on_ground = if follows_vertical {
+        below
+    } else {
+        start.on_ground
+    };
+    if follows_vertical {
+        let landing_box = moved_box(start.width, start.height, pos);
+        support::check_supporting_block(
+            world.as_dyn(),
+            &context,
+            &mut state.support,
+            &landing_box,
+            pos,
+            on_ground,
+            Some(movement),
+        );
+    }
     if let Some(base) = base_mut(world, id) {
         base.horizontal_collision = horizontal;
-        base.vertical_collision = vertical;
-        base.vertical_collision_below = below;
+        if follows_vertical {
+            base.vertical_collision = vertical;
+            base.vertical_collision_below = below;
+        }
         base.on_ground = on_ground;
         base.minor_horizontal_collision = false;
         // 26.4 leaves the fall distance alone here: the block effects pass runs it.
@@ -763,11 +790,8 @@ pub fn move_with(
     let effect_state = world.state(effect_pos);
     // 26.3 runs the fall step here, inside `move`; 26.4 runs it from the block effects pass
     // (`inside::apply_effects_to_body`) after the block effects, and `move` leaves the fall
-    // distance alone. A player-controlled entity is client-authoritative
-    // (`isLocalInstanceAuthoritative` is false), so neither version runs it here: the
+    // distance alone. For a client-authoritative entity neither version runs it here: the
     // move-vehicle packet does.
-    let client_authoritative =
-        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
     if plank_data::game_data::current() != plank_data::GameVersion::V26_4 && !client_authoritative {
         if facts.living && !state.in_water {
             // 26.3 `LivingEntity.checkFallDamage` updates the fluids first when not in
@@ -808,7 +832,8 @@ pub fn move_with(
             return outcome;
         }
 
-        if (moved_vertically && vertical) || horizontal {
+        // `canSimulateMovement`: the bounce of a client-moved entity is its client's.
+        if !client_authoritative && ((moved_vertically && vertical) || horizontal) {
             let current = base.motion;
             let (after, bounced) = restitute(
                 facts,
@@ -1174,11 +1199,49 @@ fn apply_movement_emission(
     } else if plank_data::blocks::is_air(supporting_state) {
         flap = true;
         if emission.events && is_flapping(emission, state, on_ground) {
+            // `onFlap`: the species' flap sound (the parrot's fly), before the game event.
+            if let Some(sound) = emission.flap_sound {
+                play_entity_sound(world, id, sound, pos, 0.15, 1.0);
+            }
             let context = emission_context(emission, EntityRef::Stored(id), None);
             world.post_game_event(GameEvent::FLAP, pos, &context);
         }
     }
     flap
+}
+
+/// `Entity.playSound(sound, volume, pitch)` at the stored entity `id`: in its category,
+/// unless it is silent.
+fn play_entity_sound(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    sound: u32,
+    pos: Vec3,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if entity.base.silent {
+        return;
+    }
+    let crate::entity::EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let source = mob.sound_source();
+    world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
+            source,
+            pos,
+            volume,
+            pitch,
+            except: None,
+        });
 }
 
 /// `Entity.nextStep()`: `(int) moveDist + 1`.
@@ -2679,6 +2742,44 @@ mod tests {
             Vec3::new(0.5, 0.0, 0.0),
         );
         assert!(outcome.flap);
+        assert_eq!(events(&world), [GameEvent::FLAP]);
+    }
+
+    /// `Parrot.onFlap` plays `entity.parrot.fly` at 0.15 volume and pitch 1 when its
+    /// distance flap fires (a chicken's flap is silent).
+    #[test]
+    fn a_flapping_parrot_plays_its_fly_sound() {
+        let mut world = MemoryWorld::new();
+        listen(&mut world);
+        let id = world.add_mob("minecraft:parrot", Vec3::new(0.5, 5.0, 0.5));
+        let facts = {
+            let entity = world.context_ref().entities.get(id).unwrap();
+            MoveFacts::of(entity)
+        };
+        assert_eq!(facts.emission.flap, FlapRule::ByDistance);
+        let mut state = MoveState {
+            fly_dist: 2.0,
+            ..MoveState::default()
+        };
+        let outcome = move_with(
+            &mut world,
+            id,
+            &mut state,
+            &facts,
+            MoverType::SelfMove,
+            Vec3::new(0.5, 0.0, 0.0),
+        );
+        assert!(outcome.flap);
+        let fly = crate::entity::mob::sounds::sound_id("minecraft:entity.parrot.fly").unwrap();
+        let sounds = world.context().events.entities.take();
+        assert!(
+            sounds.iter().any(|event| matches!(
+                event,
+                crate::entity::events::EntityEvent::Sound { sound, volume, pitch, .. }
+                    if *sound == fly && *volume == 0.15 && *pitch == 1.0
+            )),
+            "{sounds:?}"
+        );
         assert_eq!(events(&world), [GameEvent::FLAP]);
     }
 

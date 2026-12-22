@@ -114,6 +114,22 @@ pub enum EntityEvent {
         /// Entity id of the player the sound is not sent to.
         except: Option<i32>,
     },
+    /// A sound sent inline (`playSeededSound` with a direct holder): its location and
+    /// optional fixed range, heard within the event's range.
+    DirectSound {
+        /// The inline event.
+        sound: crate::world::events::DirectSound,
+        /// Category.
+        source: SoundSource,
+        /// Position.
+        pos: Vec3,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+        /// Entity id of the player the sound is not sent to.
+        except: Option<i32>,
+    },
     /// `level_event` to players within 64 blocks (anvil landing 1031, breaking 1029, ...).
     LevelEvent {
         /// Event id.
@@ -337,6 +353,19 @@ pub enum EntityEvent {
         target: i32,
         /// The effect instance.
         effect: crate::living::effects::MobEffectInstance,
+    },
+    /// A player passenger leaves its vehicle
+    /// ([`crate::entity::mount::release_player`]); queued ahead of a vehicle's
+    /// [`EntityEvent::Removed`], so the rider's packets come before the removal.
+    RiderRelease(Box<crate::entity::mount::RiderRelease>),
+    /// A living vehicle's effect changed (`sendEffectToPassengers`, `onEffectsRemoved`).
+    RiderEffect {
+        /// The vehicle.
+        vehicle: i32,
+        /// Its player passengers.
+        riders: Vec<i32>,
+        /// The effect added or updated, or the id of the one removed.
+        change: Result<crate::living::effects::EffectWire, u32>,
     },
     /// A witnessed kill changed a trading witness's reputation (`onReputationEventFrom`'s
     /// tail in the death handling): the application recomputes the merchant's special

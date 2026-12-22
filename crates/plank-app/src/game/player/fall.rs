@@ -55,13 +55,13 @@ impl ServerState {
             );
         }
         self.flush_player_game_events(connection);
-        for (from, to, was_on_ground, on_ground, moved_upwards) in moves {
+        for (from, to, jumped, on_ground, moved_upwards) in moves {
             // 26.4 `ServerPlayer.fallDamageResettingHack`: a descending client move resets
             // the fall distance on a portal or a clipping `#fall_damage_resetting` block.
             if plank_data::game_data::current() == plank_data::GameVersion::V26_4 && to.y < from.y {
                 self.reset_fall_path(connection, from, to);
             }
-            self.move_exhaustion(connection, from, to, was_on_ground, on_ground);
+            self.move_exhaustion(connection, from, to, jumped, on_ground);
             // 26.4: a fluid touched while moving (water) zeroes the fall of this move.
             let fall_multiplier =
                 if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
@@ -191,14 +191,14 @@ impl ServerState {
     }
 
     /// `checkMovementStatistics` and the jump (`jumpFromGround`) of one accepted move: the
-    /// movement statistic, and food exhaustion through `causeFoodExhaustion` (none with the
-    /// abilities' invulnerability).
+    /// movement statistic, the jump statistic, and food exhaustion through
+    /// `causeFoodExhaustion` (none with the abilities' invulnerability).
     fn move_exhaustion(
         &mut self,
         connection: ConnectionId,
         from: Vec3,
         to: Vec3,
-        was_on_ground: bool,
+        jumped: bool,
         on_ground: bool,
     ) {
         let sprinting = self.tracking.is_sprinting(connection);
@@ -249,8 +249,14 @@ impl ServerState {
             self.award_stat(connection, plank_game::stat::StatKey::custom(stat), amount);
         }
         let mut exhaustion = tick::movement_exhaustion(delta, kind);
-        // `handleMovePlayer`: leaving the ground upwards is a jump.
-        if was_on_ground && !on_ground && delta.y > 0.0 {
+        // `ServerPlayer.jumpFromGround`: the jump statistic and its exhaustion (the
+        // invulnerability only skips the exhaustion, not the statistic).
+        if jumped {
+            self.award_stat(
+                connection,
+                plank_game::stat::StatKey::custom(plank_game::stat::custom::JUMP),
+                1,
+            );
             exhaustion += tick::jump_exhaustion(sprinting);
         }
         if exhaustion > 0.0

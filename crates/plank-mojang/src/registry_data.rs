@@ -8,14 +8,19 @@
 //! with the biome entries reduced to the fields the network codec sends. The dimension
 //! types' kept fields are read from the same files. The same pass reads the context
 //! number providers, the enchantment providers and the predicates the context providers
-//! name by id. It also reads the tag files under `data/minecraft/tags/` and resolves them
+//! name by id. The same pass reads the villager trades and trade sets, whose pools name
+//! trades by the resolved `minecraft:villager_trade` tags. It also reads the tag files under
+//! `data/minecraft/tags/` and resolves them
 //! here, because resolution needs the entry lists collected in this pass: nested tags are
 //! expanded in file order, entries are de-duplicated, an unknown entry or tag that is not
 //! required is skipped, a required one fails, and a tag cycle fails. The resolved tags of
 //! the synchronized and built-in registries become the network tags (entry names turned
 //! into network ids), the structure tags become indices into the structure table, and the
-//! remaining registries keep their resolved entry names. Everything else (recipes, loot,
-//! world generation, ...) is another loader's concern.
+//! remaining registries keep their resolved entry names. The same pass reads the
+//! thirteen worldgen registries the noise generation consumes (values unchanged) and
+//! derives the biome generation settings from the biome files: the carvers, written as
+//! one string by the nether biomes, become a list, and the features are kept as they
+//! stand. Everything else (recipes, loot, ...) is another loader's concern.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts
@@ -76,6 +81,22 @@ pub struct LoadedRegistries {
     /// The resolved tags of the release: network tags, structure tags and the remaining
     /// registries' resolved tags by entry name.
     pub tags: plank_data::tags::TagsData,
+    /// The villager trades and trade sets of the release, each `(id, minified JSON)`
+    /// sorted by id.
+    pub trades: LoadedTrades,
+    /// The worldgen registries of the release and the derived biome generation
+    /// settings, each `(id, minified JSON)` sorted by id.
+    pub worldgen: plank_data::worldgen::WorldgenData,
+}
+
+/// The villager trade registries read from one release's server jar in the same pass as
+/// the registry data.
+#[derive(Debug)]
+pub struct LoadedTrades {
+    /// `minecraft:villager_trade` entries.
+    pub trades: Vec<(String, String)>,
+    /// `minecraft:trade_set` entries.
+    pub trade_sets: Vec<(String, String)>,
 }
 
 /// The provider registries read from one release's server jar in the same pass as the
@@ -116,11 +137,7 @@ impl Assets {
             .with_context(|| format!("reading {}", self.server_jar().display()))?;
 
         let mut dynamic: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut synced: HashMap<String, Vec<(String, String)>> = HashMap::new();
-        let mut dimension_types: Vec<plank_data::dimension::DimensionTypeData> = Vec::new();
-        let mut int_values: Vec<(String, Value)> = Vec::new();
-        let mut float_values: Vec<(String, Value)> = Vec::new();
-        let mut enchantment_providers: Vec<(String, String)> = Vec::new();
+        let mut collections = CollectedEntries::default();
         let mut all_predicates: Vec<(String, String)> = Vec::new();
         let mut tag_files: Vec<(String, Value)> = Vec::new();
 
@@ -148,42 +165,35 @@ impl Assets {
                 .entry(registry.clone())
                 .or_default()
                 .push(id.clone());
-            let provider_row = match registry.as_str() {
-                "minecraft:context_int_provider" => Some(ProviderRow::Int),
-                "minecraft:context_float_provider" => Some(ProviderRow::Float),
-                "minecraft:enchantment_provider" => Some(ProviderRow::Enchantment),
-                _ => None,
-            };
-            if !synced_set.contains(registry.as_str()) && provider_row.is_none() {
-                continue;
-            }
-            let mut value = read_value(&mut entry, &name)?;
-            drop(entry);
-            if let Some(row) = provider_row {
-                match row {
-                    ProviderRow::Int => int_values.push((id, value)),
-                    ProviderRow::Float => float_values.push((id, value)),
-                    ProviderRow::Enchantment => {
-                        enchantment_providers.push((id, minified(&value, &name)?));
-                    }
-                }
-                continue;
-            }
-            if registry == "minecraft:worldgen/biome" {
-                retain_biome_fields(&mut value);
-            }
-            if registry == "minecraft:dimension_type" {
-                dimension_types.push(dimension_fields(&id, &value)?);
-            }
-            let json = minified(&value, &name)?;
-            synced.entry(registry).or_default().push((id, json));
+            read_registry_entry(
+                &mut entry,
+                &name,
+                &registry,
+                id,
+                &synced_set,
+                &mut collections,
+            )?;
         }
+        let CollectedEntries {
+            mut synced,
+            mut dimension_types,
+            int_values,
+            float_values,
+            enchantment_providers,
+            trades: raw_trades,
+            trade_sets,
+            mut worldgen,
+            generation_settings,
+        } = collections;
         let providers = finish_providers(
             int_values,
             float_values,
             enchantment_providers,
             all_predicates,
         )?;
+        let trades = finish_trades(raw_trades, trade_sets, &dynamic)?;
+        worldgen.biome_generation_settings = generation_settings;
+        let worldgen = finish_worldgen(worldgen, &dynamic)?;
 
         for entries in dynamic.values_mut() {
             entries.sort_by(|a, b| vanilla_order(&format!("{a}.json"), &format!("{b}.json")));
@@ -199,8 +209,96 @@ impl Assets {
             dimension_types,
             providers,
             tags,
+            trades,
+            worldgen,
         })
     }
+}
+
+/// Everything one pass over the jar collects besides the registry listing, the tag
+/// files and the predicates: the entries to keep whole or synchronized, the provider
+/// values still to be minified, the dimension types and the derived biome generation
+/// settings.
+#[derive(Default)]
+struct CollectedEntries {
+    synced: HashMap<String, Vec<(String, String)>>,
+    dimension_types: Vec<plank_data::dimension::DimensionTypeData>,
+    int_values: Vec<(String, Value)>,
+    float_values: Vec<(String, Value)>,
+    enchantment_providers: Vec<(String, String)>,
+    trades: Vec<(String, String)>,
+    trade_sets: Vec<(String, String)>,
+    worldgen: plank_data::worldgen::WorldgenData,
+    generation_settings: Vec<(String, String)>,
+}
+
+/// Reads one registry entry into the collections: the villager trades and the
+/// worldgen registries keep their whole JSON (the experimental packs never reach
+/// this function: `classify` skips them); a provider entry keeps its parsed value;
+/// a synchronized entry keeps its minified JSON, the biome entries reduced to their
+/// network fields after their generation settings are derived from the full entry.
+/// An entry of no kept registry is not read at all.
+fn read_registry_entry(
+    entry: &mut impl Read,
+    name: &str,
+    registry: &str,
+    id: String,
+    synced_set: &HashSet<&'static str>,
+    collections: &mut CollectedEntries,
+) -> Result<()> {
+    let provider_row = match registry {
+        "minecraft:context_int_provider" => Some(ProviderRow::Int),
+        "minecraft:context_float_provider" => Some(ProviderRow::Float),
+        "minecraft:enchantment_provider" => Some(ProviderRow::Enchantment),
+        _ => None,
+    };
+    if let Some(values) = trade_values_for(
+        registry,
+        &mut collections.trades,
+        &mut collections.trade_sets,
+    ) {
+        read_entry_json(entry, name, id, values)?;
+        return Ok(());
+    }
+    if let Some(values) = worldgen_values_for(registry, &mut collections.worldgen) {
+        read_entry_json(entry, name, id, values)?;
+        return Ok(());
+    }
+    if !synced_set.contains(registry) && provider_row.is_none() {
+        return Ok(());
+    }
+    let mut value = read_value(entry, name)?;
+    if let Some(row) = provider_row {
+        match row {
+            ProviderRow::Int => collections.int_values.push((id, value)),
+            ProviderRow::Float => collections.float_values.push((id, value)),
+            ProviderRow::Enchantment => {
+                collections
+                    .enchantment_providers
+                    .push((id, minified(&value, name)?));
+            }
+        }
+        return Ok(());
+    }
+    if registry == "minecraft:worldgen/biome" {
+        let settings = biome_generation_settings(&id, &value)?;
+        collections
+            .generation_settings
+            .push((id.clone(), minified(&settings, name)?));
+        retain_biome_fields(&mut value);
+    }
+    if registry == "minecraft:dimension_type" {
+        collections
+            .dimension_types
+            .push(dimension_fields(&id, &value)?);
+    }
+    let json = minified(&value, name)?;
+    collections
+        .synced
+        .entry(registry.to_owned())
+        .or_default()
+        .push((id, json));
+    Ok(())
 }
 
 /// The registry and entry identifier of one jar entry of the built-in data pack, or `None`
@@ -220,6 +318,147 @@ fn classify(entry_name: &str) -> Option<(String, String)> {
     };
     let id_path = path.strip_suffix(".json")?;
     Some((registry, format!("minecraft:{id_path}")))
+}
+
+/// The collected entries of one villager trade registry, when `registry` is one.
+fn trade_values_for<'a>(
+    registry: &str,
+    trades: &'a mut Vec<(String, String)>,
+    trade_sets: &'a mut Vec<(String, String)>,
+) -> Option<&'a mut Vec<(String, String)>> {
+    match registry {
+        "minecraft:villager_trade" => Some(trades),
+        "minecraft:trade_set" => Some(trade_sets),
+        _ => None,
+    }
+}
+
+/// The thirteen worldgen registries whose entries the jar pass keeps whole, in the
+/// order the tables expose them. The biome registry is not among them: its entries
+/// are synchronized, and its generation settings are derived from them instead. The
+/// remaining worldgen registries (the block state providers that are synchronized,
+/// the flat level generator presets and the world presets) keep their listing only.
+const WORLDGEN_REGISTRIES: &[&str] = &[
+    "minecraft:worldgen/noise_settings",
+    "minecraft:worldgen/density_function",
+    "minecraft:worldgen/noise",
+    "minecraft:worldgen/multi_noise_biome_source_parameter_list",
+    "minecraft:worldgen/material_rule",
+    "minecraft:worldgen/material_condition",
+    "minecraft:worldgen/carver",
+    "minecraft:worldgen/feature",
+    "minecraft:worldgen/placed_feature",
+    "minecraft:worldgen/processor_list",
+    "minecraft:worldgen/structure",
+    "minecraft:worldgen/structure_set",
+    "minecraft:worldgen/template_pool",
+];
+
+/// The collected entries of one worldgen registry, when `registry` is one of the
+/// thirteen the noise generation consumes.
+fn worldgen_values_for<'a>(
+    registry: &str,
+    worldgen: &'a mut plank_data::worldgen::WorldgenData,
+) -> Option<&'a mut Vec<(String, String)>> {
+    match registry {
+        "minecraft:worldgen/noise_settings" => Some(&mut worldgen.noise_settings),
+        "minecraft:worldgen/density_function" => Some(&mut worldgen.density_functions),
+        "minecraft:worldgen/noise" => Some(&mut worldgen.noises),
+        "minecraft:worldgen/multi_noise_biome_source_parameter_list" => {
+            Some(&mut worldgen.multi_noise_biome_source_parameter_lists)
+        }
+        "minecraft:worldgen/material_rule" => Some(&mut worldgen.material_rules),
+        "minecraft:worldgen/material_condition" => Some(&mut worldgen.material_conditions),
+        "minecraft:worldgen/carver" => Some(&mut worldgen.carvers),
+        "minecraft:worldgen/feature" => Some(&mut worldgen.features),
+        "minecraft:worldgen/placed_feature" => Some(&mut worldgen.placed_features),
+        "minecraft:worldgen/processor_list" => Some(&mut worldgen.processor_lists),
+        "minecraft:worldgen/structure" => Some(&mut worldgen.structures),
+        "minecraft:worldgen/structure_set" => Some(&mut worldgen.structure_sets),
+        "minecraft:worldgen/template_pool" => Some(&mut worldgen.template_pools),
+        _ => None,
+    }
+}
+
+/// Sorts the worldgen tables by id and fails loudly when a registry is empty or its
+/// read entries differ from the registry listing collected in the same pass: an empty
+/// table must never look like the jar's data. The biome generation settings are
+/// checked against the biome listing the same way. Sorting is by id in byte order,
+/// the order the generated tables used and the lookups binary-search.
+fn finish_worldgen(
+    mut worldgen: plank_data::worldgen::WorldgenData,
+    dynamic: &BTreeMap<String, Vec<String>>,
+) -> Result<plank_data::worldgen::WorldgenData> {
+    for registry in WORLDGEN_REGISTRIES {
+        let values = worldgen_values_for(registry, &mut worldgen)
+            .with_context(|| format!("{registry} is not a kept worldgen registry"))?;
+        ensure!(
+            !values.is_empty(),
+            "{registry}: no entries in the server jar"
+        );
+        ensure!(
+            dynamic
+                .get(*registry)
+                .is_some_and(|ids| ids.len() == values.len()),
+            "{registry}: the worldgen entries differ from the registry listing"
+        );
+        values.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let settings = &mut worldgen.biome_generation_settings;
+    ensure!(
+        !settings.is_empty(),
+        "worldgen/biome: no biome generation settings in the server jar"
+    );
+    ensure!(
+        dynamic
+            .get("minecraft:worldgen/biome")
+            .is_some_and(|ids| ids.len() == settings.len()),
+        "worldgen/biome: the biome generation settings differ from the registry listing"
+    );
+    settings.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(worldgen)
+}
+
+/// The bootstrap-only generation settings of one biome, derived from its jar entry:
+/// the carvers (a single carver may be written as a plain string, as the nether
+/// biomes write it; it becomes a one-element list) and the ordered feature steps.
+/// A biome without carvers or features, or with malformed ones, fails loudly.
+fn biome_generation_settings(id: &str, value: &Value) -> Result<Value> {
+    let biome = value
+        .as_object()
+        .with_context(|| format!("biome {id} must be an object"))?;
+    let carvers = match biome.get("carvers") {
+        Some(Value::String(carver)) => Value::Array(vec![Value::String(carver.clone())]),
+        Some(list) => list.clone(),
+        None => bail!("biome {id} has no carvers"),
+    };
+    ensure!(carvers.is_array(), "biome {id} carvers must be an array");
+    let features = biome
+        .get("features")
+        .with_context(|| format!("biome {id} has no features"))?;
+    ensure!(
+        features
+            .as_array()
+            .is_some_and(|steps| steps.iter().all(Value::is_array)),
+        "biome {id} features must be an array of arrays"
+    );
+    Ok(serde_json::json!({
+        "carvers": carvers,
+        "features": features,
+    }))
+}
+
+/// Reads one entry whose whole JSON is kept (a villager trade or a worldgen entry)
+/// and keeps its minified JSON.
+fn read_entry_json(
+    entry: &mut impl Read,
+    name: &str,
+    id: String,
+    values: &mut Vec<(String, String)>,
+) -> Result<()> {
+    let value = read_value(entry, name)?;
+    values.push((id, minified(&value, name)?));
+    Ok(())
 }
 
 /// Vanilla's identifier order: path first, then namespace.
@@ -429,18 +668,16 @@ fn tag_id_maps(
 }
 
 /// The structure table's entry ids: positions in the table's registry order (vanilla
-/// identifier order, `.json` suffix included).
-fn structure_id_map(version: plank_data::GameVersion) -> HashMap<String, u32> {
-    let mut names: Vec<&str> = plank_data::worldgen::tables(version)
-        .structures
-        .iter()
-        .map(|(id, _)| *id)
-        .collect();
-    names.sort_by(|a, b| vanilla_order(&format!("{a}.json"), &format!("{b}.json")));
-    names
+/// identifier order, `.json` suffix included). The listing collected in this pass is
+/// already in that order, so the structure tags are numbered from it directly and
+/// never from tables that are installed only after this pass returns.
+fn structure_id_map(dynamic: &BTreeMap<String, Vec<String>>) -> HashMap<String, u32> {
+    dynamic
+        .get("minecraft:worldgen/structure")
         .into_iter()
+        .flatten()
         .enumerate()
-        .filter_map(|(index, entry)| Some((entry.to_owned(), u32::try_from(index).ok()?)))
+        .filter_map(|(index, entry)| Some((entry.clone(), u32::try_from(index).ok()?)))
         .collect()
 }
 
@@ -457,7 +694,7 @@ fn finish_tags(
     let raw = tag_files_by_registry(&entries, tag_files);
     let resolved = resolve_all_tags(&raw, &entries)?;
     let ids = tag_id_maps(version, synced);
-    let structures = structure_id_map(version);
+    let structures = structure_id_map(dynamic);
     let mut tags = plank_data::tags::TagsData {
         network: Vec::new(),
         structure: Vec::new(),
@@ -612,6 +849,40 @@ fn finish_providers(
         predicates,
         enchantment_providers,
     })
+}
+
+/// Sorts the villager trades and trade sets by id and fails loudly when a registry is
+/// empty or its read entries differ from the registry listing collected in the same
+/// pass: an empty table must never look like the jar's data. The entries keep the order
+/// of their own JSON (a trade set's pool order is offer order); the listing order of the
+/// files themselves is not visible to the game, which looks trades up by id.
+fn finish_trades(
+    mut trades: Vec<(String, String)>,
+    mut trade_sets: Vec<(String, String)>,
+    dynamic: &BTreeMap<String, Vec<String>>,
+) -> Result<LoadedTrades> {
+    ensure!(
+        !trades.is_empty(),
+        "villager_trade: no entries in the server jar"
+    );
+    ensure!(
+        !trade_sets.is_empty(),
+        "trade_set: no entries in the server jar"
+    );
+    for (name, entries) in [
+        ("minecraft:villager_trade", &trades),
+        ("minecraft:trade_set", &trade_sets),
+    ] {
+        ensure!(
+            dynamic
+                .get(name)
+                .is_some_and(|ids| ids.len() == entries.len()),
+            "{name}: the trade entries differ from the registry listing"
+        );
+    }
+    trades.sort_by(|a, b| a.0.cmp(&b.0));
+    trade_sets.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(LoadedTrades { trades, trade_sets })
 }
 
 /// Collects the predicate ids one context provider names in its conditions. A string
@@ -823,6 +1094,145 @@ mod tests {
                 "temperature_modifier": "frozen",
                 "attributes": {},
             })
+        );
+    }
+
+    #[test]
+    fn biome_generation_settings_normalize_a_single_carver_to_a_list() {
+        // The nether biomes write one carver as a plain string.
+        let value = serde_json::json!({
+            "carvers": "minecraft:nether_cave",
+            "features": [[], ["minecraft:ore_gravel"]],
+            "temperature": 2.0,
+        });
+        assert_eq!(
+            biome_generation_settings("minecraft:nether_wastes", &value).unwrap(),
+            serde_json::json!({
+                "carvers": ["minecraft:nether_cave"],
+                "features": [[], ["minecraft:ore_gravel"]],
+            })
+        );
+        // A carver list passes through unchanged, and nothing else is kept.
+        let value = serde_json::json!({
+            "carvers": ["minecraft:cave", "minecraft:canyon"],
+            "features": [["minecraft:trees_plains"]],
+            "spawners": {},
+        });
+        assert_eq!(
+            biome_generation_settings("minecraft:plains", &value).unwrap(),
+            serde_json::json!({
+                "carvers": ["minecraft:cave", "minecraft:canyon"],
+                "features": [["minecraft:trees_plains"]],
+            })
+        );
+        // Missing or malformed carvers and features fail loudly.
+        for bad in [
+            serde_json::json!({"features": []}),
+            serde_json::json!({"carvers": 7, "features": []}),
+            serde_json::json!({"carvers": []}),
+            serde_json::json!({"carvers": [], "features": ["minecraft:oak"]}),
+            serde_json::json!(["minecraft:plains"]),
+        ] {
+            assert!(
+                biome_generation_settings("minecraft:bad", &bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn worldgen_registries_route_to_their_tables() {
+        let mut data = plank_data::worldgen::WorldgenData::default();
+        for registry in WORLDGEN_REGISTRIES {
+            let values = worldgen_values_for(registry, &mut data).unwrap();
+            values.push(((*registry).to_owned(), "{}".to_owned()));
+        }
+        for table in [
+            &data.noise_settings,
+            &data.density_functions,
+            &data.noises,
+            &data.multi_noise_biome_source_parameter_lists,
+            &data.material_rules,
+            &data.material_conditions,
+            &data.carvers,
+            &data.features,
+            &data.placed_features,
+            &data.processor_lists,
+            &data.structures,
+            &data.structure_sets,
+            &data.template_pools,
+        ] {
+            assert_eq!(table.len(), 1);
+        }
+        assert_eq!(data.carvers[0].0, "minecraft:worldgen/carver");
+        assert_eq!(data.structures[0].0, "minecraft:worldgen/structure");
+        // The synchronized biome and block state provider registries and the
+        // presets are not kept whole here.
+        for registry in [
+            "minecraft:worldgen/biome",
+            "minecraft:worldgen/block_state_provider",
+            "minecraft:worldgen/world_preset",
+            "minecraft:worldgen/flat_level_generator_preset",
+            "minecraft:damage_type",
+        ] {
+            assert!(
+                worldgen_values_for(registry, &mut data).is_none(),
+                "{registry}"
+            );
+        }
+    }
+
+    #[test]
+    fn finishing_worldgen_sorts_by_id_and_fails_on_a_listing_mismatch() {
+        let listing = || -> BTreeMap<String, Vec<String>> {
+            let mut dynamic: BTreeMap<String, Vec<String>> = WORLDGEN_REGISTRIES
+                .iter()
+                .map(|registry| ((*registry).to_owned(), vec!["minecraft:a".to_owned()]))
+                .collect();
+            dynamic.insert(
+                "minecraft:worldgen/biome".to_owned(),
+                vec!["minecraft:a".to_owned()],
+            );
+            dynamic
+        };
+        let one_each = |data: &mut plank_data::worldgen::WorldgenData| {
+            for registry in WORLDGEN_REGISTRIES {
+                worldgen_values_for(registry, data)
+                    .unwrap()
+                    .push(("minecraft:a".to_owned(), "{}".to_owned()));
+            }
+            data.biome_generation_settings
+                .push(("minecraft:a".to_owned(), "{}".to_owned()));
+        };
+        // An empty read fails instead of looking like an empty registry.
+        assert!(
+            finish_worldgen(plank_data::worldgen::WorldgenData::default(), &listing()).is_err()
+        );
+        // Entries beyond the listing fail.
+        let mut data = plank_data::worldgen::WorldgenData::default();
+        one_each(&mut data);
+        data.noises
+            .push(("minecraft:b".to_owned(), "{}".to_owned()));
+        assert!(finish_worldgen(data, &listing()).is_err());
+        // A matching read is sorted by id.
+        let mut data = plank_data::worldgen::WorldgenData::default();
+        one_each(&mut data);
+        data.carvers[0].0 = "minecraft:z".to_owned();
+        data.carvers
+            .push(("minecraft:a".to_owned(), "{}".to_owned()));
+        let mut listing = listing();
+        listing.insert(
+            "minecraft:worldgen/carver".to_owned(),
+            vec!["minecraft:a".to_owned(), "minecraft:z".to_owned()],
+        );
+        let finished = finish_worldgen(data, &listing).unwrap();
+        assert_eq!(
+            finished
+                .carvers
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["minecraft:a", "minecraft:z"]
         );
     }
 
@@ -1156,6 +1566,276 @@ mod tests {
         }
     }
 
+    /// The loader reads both releases' villager trades and trade sets from their jars:
+    /// the counts, the ids against the registry listing of the same pass, spot values
+    /// (the farmer's cake, the weaponsmith's iron sword, one trade set whole, and the
+    /// 26.4-only icicle), and the installed slots hold the same tables.
+    #[test]
+    fn the_loader_reads_the_trades_from_the_jar() {
+        crate::testing::install_registries().expect("official server jars");
+        for version in plank_data::game_version::ALL {
+            let release = crate::version::game_version(version.name()).unwrap();
+            let loaded = crate::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            let trades = &loaded.trades;
+            let expected = match version {
+                plank_data::GameVersion::V26_3 => 391,
+                plank_data::GameVersion::V26_4 => 393,
+            };
+            assert_eq!(trades.trades.len(), expected, "{version} trades");
+            assert_eq!(trades.trade_sets.len(), 68, "{version} trade sets");
+            for (registry, table) in [
+                ("minecraft:villager_trade", &trades.trades),
+                ("minecraft:trade_set", &trades.trade_sets),
+            ] {
+                let mut listed: Vec<String> = loaded
+                    .dynamic
+                    .iter()
+                    .find(|(name, _)| name == registry)
+                    .map(|(_, ids)| ids.clone())
+                    .unwrap();
+                listed.sort();
+                let read: Vec<String> = table.iter().map(|(id, _)| id.clone()).collect();
+                assert_eq!(read, listed, "{version} {registry} ids");
+                assert!(
+                    table.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} {registry} sorted by id"
+                );
+            }
+            let cake = provider_entry(&trades.trades, "minecraft:farmer/4/emerald_cake").unwrap();
+            let sword = provider_entry(
+                &trades.trades,
+                "minecraft:weaponsmith/1/emerald_enchanted_iron_sword",
+            )
+            .unwrap();
+            match version {
+                plank_data::GameVersion::V26_3 => {
+                    assert!(cake.contains(r#""count":3"#), "{cake}");
+                    assert!(sword.contains(r#""max_uses":12"#), "{sword}");
+                    assert!(
+                        provider_entry(&trades.trades, "minecraft:wandering_trader/emerald_icicle")
+                            .is_none()
+                    );
+                }
+                plank_data::GameVersion::V26_4 => {
+                    assert!(!cake.contains(r#""count":3"#), "{cake}");
+                    assert!(sword.contains(r#""max_uses":3"#), "{sword}");
+                    assert_eq!(
+                        provider_entry(&trades.trades, "minecraft:wandering_trader/emerald_icicle"),
+                        Some(
+                            r#"{"gives":{"count":2,"id":"minecraft:icicle"},"max_uses":5,"reputation_discount":0.05,"wants":{"id":"minecraft:emerald"}}"#
+                        )
+                    );
+                }
+            }
+            assert_eq!(
+                provider_entry(&trades.trade_sets, "minecraft:farmer/level_4"),
+                Some(
+                    r##"{"amount":2,"random_sequence":"minecraft:trade_set/farmer/level_4","trades":"#minecraft:farmer/level_4"}"##
+                )
+            );
+            let installed = plank_data::trades::tables(version);
+            assert_eq!(owned(installed.trades), trades.trades, "{version} trades");
+            assert_eq!(
+                owned(installed.trade_sets),
+                trades.trade_sets,
+                "{version} trade sets"
+            );
+        }
+    }
+
+    /// The loader reads both releases' worldgen tables from their jars: the counts
+    /// per registry, the id order, spot values (one noise setting, one biome's
+    /// generation settings with its single written carver normalized, one template
+    /// pool), the installed tables holding the read entries, and the template
+    /// collection over the installed tables yielding 1,505 templates.
+    #[test]
+    fn the_loader_reads_the_worldgen_from_the_jar() {
+        crate::testing::install_registries().expect("official server jars");
+        for version in plank_data::game_version::ALL {
+            let release = crate::version::game_version(version.name()).unwrap();
+            let assets = crate::testing::assets_for(release).expect("official server jar");
+            let loaded = assets.registry_data().expect("registry data");
+            let installed =
+                plank_data::worldgen::installed_worldgen(version).expect("worldgen installed");
+            assert_worldgen_counts(version, &loaded.worldgen);
+            assert_worldgen_spot_values(version, &loaded.worldgen);
+            for name in WORLDGEN_TABLE_NAMES {
+                let read = loaded_worldgen_table(&loaded.worldgen, name);
+                assert!(
+                    read.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} {name} sorted by id"
+                );
+                assert_eq!(
+                    tables_worldgen_table(installed, name),
+                    read,
+                    "{version} {name} installed"
+                );
+            }
+            let templates = assets
+                .templates(&crate::templates::TemplateSelection {
+                    features: installed.features,
+                    template_pools: installed.template_pools,
+                    structures: installed.structures,
+                })
+                .expect("structure templates");
+            assert_eq!(templates.len(), 1505, "{version} templates");
+        }
+    }
+
+    fn assert_worldgen_counts(
+        version: plank_data::GameVersion,
+        worldgen: &plank_data::worldgen::WorldgenData,
+    ) {
+        let expected: [usize; 14] = match version {
+            plank_data::GameVersion::V26_3 => {
+                [7, 55, 64, 2, 42, 8, 4, 240, 273, 40, 52, 21, 245, 67]
+            }
+            plank_data::GameVersion::V26_4 => {
+                [7, 55, 65, 2, 44, 8, 4, 261, 299, 40, 52, 21, 245, 68]
+            }
+        };
+        for (name, count) in WORLDGEN_TABLE_NAMES.iter().zip(expected) {
+            assert_eq!(
+                loaded_worldgen_table(worldgen, name).len(),
+                count,
+                "{version} {name}"
+            );
+        }
+    }
+
+    fn assert_worldgen_spot_values(
+        version: plank_data::GameVersion,
+        worldgen: &plank_data::worldgen::WorldgenData,
+    ) {
+        let overworld = provider_entry(&worldgen.noise_settings, "minecraft:overworld").unwrap();
+        assert!(
+            overworld.contains(r#""sea_level":63"#),
+            "{version} noise settings"
+        );
+        assert!(overworld.contains(r#""height":384"#) && overworld.contains(r#""min_y":-64"#));
+        // 26.4 no longer writes the default block (stone by the codec's default).
+        if version == plank_data::GameVersion::V26_3 {
+            assert!(overworld.contains(r#""default_block":"minecraft:stone""#));
+        }
+        // The nether biomes write their one carver as a plain string; the derived
+        // settings hold it as a one-element list.
+        let nether_wastes: Value = serde_json::from_str(
+            provider_entry(
+                &worldgen.biome_generation_settings,
+                "minecraft:nether_wastes",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            nether_wastes["carvers"],
+            serde_json::json!(["minecraft:nether_cave"]),
+            "{version}"
+        );
+        assert!(
+            nether_wastes["features"]
+                .as_array()
+                .is_some_and(|steps| steps.len() > 1 && steps.iter().all(Value::is_array)),
+            "{version}"
+        );
+        let plains: Value = serde_json::from_str(
+            provider_entry(&worldgen.biome_generation_settings, "minecraft:plains").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            plains["carvers"],
+            serde_json::json!([
+                "minecraft:cave",
+                "minecraft:cave_extra_underground",
+                "minecraft:canyon"
+            ]),
+            "{version}"
+        );
+        let empty: Value = serde_json::from_str(
+            provider_entry(&worldgen.template_pools, "minecraft:empty").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            empty,
+            serde_json::json!({"elements": [], "fallback": "minecraft:empty"}),
+            "{version}"
+        );
+    }
+
+    /// The fourteen worldgen tables by their file stem: the thirteen registries in
+    /// table order and the derived biome generation settings last.
+    const WORLDGEN_TABLE_NAMES: [&str; 14] = [
+        "noise_settings",
+        "density_function",
+        "noise",
+        "multi_noise_biome_source_parameter_list",
+        "material_rule",
+        "material_condition",
+        "carver",
+        "feature",
+        "placed_feature",
+        "processor_list",
+        "structure",
+        "structure_set",
+        "template_pool",
+        "biome_generation_settings",
+    ];
+
+    /// The table `name` of a read worldgen data set, as owned entries.
+    fn loaded_worldgen_table(
+        data: &plank_data::worldgen::WorldgenData,
+        name: &str,
+    ) -> Vec<(String, String)> {
+        match name {
+            "noise_settings" => data.noise_settings.clone(),
+            "density_function" => data.density_functions.clone(),
+            "noise" => data.noises.clone(),
+            "multi_noise_biome_source_parameter_list" => {
+                data.multi_noise_biome_source_parameter_lists.clone()
+            }
+            "material_rule" => data.material_rules.clone(),
+            "material_condition" => data.material_conditions.clone(),
+            "carver" => data.carvers.clone(),
+            "feature" => data.features.clone(),
+            "placed_feature" => data.placed_features.clone(),
+            "processor_list" => data.processor_lists.clone(),
+            "structure" => data.structures.clone(),
+            "structure_set" => data.structure_sets.clone(),
+            "template_pool" => data.template_pools.clone(),
+            "biome_generation_settings" => data.biome_generation_settings.clone(),
+            other => panic!("no worldgen table {other}"),
+        }
+    }
+
+    /// The table `name` of installed worldgen tables, as owned entries.
+    fn tables_worldgen_table(
+        tables: &plank_data::worldgen::Tables,
+        name: &str,
+    ) -> Vec<(String, String)> {
+        match name {
+            "noise_settings" => owned(tables.noise_settings),
+            "density_function" => owned(tables.density_functions),
+            "noise" => owned(tables.noises),
+            "multi_noise_biome_source_parameter_list" => {
+                owned(tables.multi_noise_biome_source_parameter_lists)
+            }
+            "material_rule" => owned(tables.material_rules),
+            "material_condition" => owned(tables.material_conditions),
+            "carver" => owned(tables.carvers),
+            "feature" => owned(tables.features),
+            "placed_feature" => owned(tables.placed_features),
+            "processor_list" => owned(tables.processor_lists),
+            "structure" => owned(tables.structures),
+            "structure_set" => owned(tables.structure_sets),
+            "template_pool" => owned(tables.template_pools),
+            "biome_generation_settings" => owned(tables.biome_generation_settings),
+            other => panic!("no worldgen table {other}"),
+        }
+    }
+
     fn provider_entry<'a>(table: &'a [(String, String)], id: &str) -> Option<&'a str> {
         table
             .iter()
@@ -1367,6 +2047,38 @@ mod tests {
     /// SHA-1 and jar path, never with empty tag tables.
     #[test]
     fn installing_tags_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    /// The trades are read through the same cached jar as the registry data, in the
+    /// same pass: without a verified jar installing from an empty cache fails with the
+    /// expected SHA-1 and jar path, never with empty trade tables.
+    #[test]
+    fn installing_trades_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    /// The worldgen tables are read through the same cached jar as the registry data,
+    /// in the same pass: without a verified jar installing from an empty cache fails
+    /// with the expected SHA-1 and jar path, never with empty worldgen tables.
+    #[test]
+    fn installing_worldgen_from_an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
         let version = crate::version::game_version("26.3").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();

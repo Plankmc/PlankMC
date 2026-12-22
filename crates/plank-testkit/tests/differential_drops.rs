@@ -68,7 +68,7 @@ fn captain_body<'l, 'a>(lab: &'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Res
 
 async fn captain_body_impl(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
-    lab.cmd("gamerule doMobSpawning false").await?;
+    lab.cmd("gamerule spawn_mobs false").await?;
 
     // The captain: a patrol leader wearing the ominous banner on its head.
     let captain = format!(
@@ -103,7 +103,7 @@ fn hoglin_body<'l, 'a>(lab: &'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Resu
 
 async fn hoglin_body_impl(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
-    lab.cmd("gamerule doMobSpawning false").await?;
+    lab.cmd("gamerule spawn_mobs false").await?;
 
     // A baby hoglin (an Animal in a monster category) drops no loot.
     let baby =
@@ -162,7 +162,7 @@ fn captain_bottle_differential_26_4() {
     let (_paper, mut paper) = start_paper_26_4(4);
     let (_plank, mut plank) = start_plank_26_4(4);
     for rcon in [&mut paper, &mut plank] {
-        rcon.command("gamerule doMobSpawning false").unwrap();
+        rcon.command("gamerule spawn_mobs false").unwrap();
         rcon.command("time set 18000").unwrap();
         // No player keeps the summon chunk loaded: force it so the mob and its drops
         // are in the world the selectors search.

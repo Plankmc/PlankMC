@@ -1353,17 +1353,20 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
             mob.is_baby(),
         )
     });
+    // `Axolotl.getAmbientSound` (the water idle in water).
+    let axolotl = matches!(mob.species, super::species::Species::Axolotl(_))
+        .then(|| super::kinds::axolotl::ambient_override(entity.base.physics.in_water));
     let species_sound = if wolf.is_none() && fox.is_none() {
         let base = super::living::species_sound(mob, type_id, SoundKind::Ambient);
-        match turtle {
-            Some(land) => land.or(base),
-            None => base,
-        }
+        turtle.flatten().or(axolotl.flatten()).or(base)
     } else {
         None
     };
     let volume = super::living::mob_sound_volume(mob, type_id);
     let baby = mob.is_baby();
+    // `Parrot.getAmbient` (one draw in 1,000 picks an imitation, not in peaceful).
+    let parrot = matches!(mob.species, super::species::Species::Parrot(_));
+    let peaceful = world.context_ref().environment.difficulty == 0;
     let random = &mut world.context().entity_random;
     let sound = if let Some(wolf) = wolf {
         super::kinds::wolf::ambient_sound(wolf, random)
@@ -1373,12 +1376,16 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
         if resting_bat && random.next_int(4) != 0 {
             return;
         }
-        species_sound
+        if parrot {
+            super::kinds::parrot::ambient_sound(random, peaceful)
+        } else {
+            species_sound
+        }
     };
     let Some(sound) = sound else {
         return;
     };
-    let pitch = super::living::voice_pitch(random, baby) * super::living::pitch_factor(type_id);
+    let pitch = super::living::voice_pitch_of(random, type_id, baby);
     let mut players = NoPlayers;
     let mut cx = MobCtx {
         world,

@@ -1,11 +1,12 @@
 //! Worldgen data (M12, layer 1): the data-driven world generation registries.
 //!
-//! `cargo xtask extract-data` copies every entry of these registries out of the vanilla data
-//! pack (`data/minecraft/worldgen/**`) into `data/<version>/worldgen/*.json`; the tables here
-//! hold each entry as minified JSON, as the data pack writes it. They are data, not behaviour:
-//! the noise primitives, density functions, biome source, surface rules, carvers, features and
-//! structures of the later M12 layers decode and interpret them. This module only stores and
-//! looks them up.
+//! The entries of these registries are read from the official server jar at startup
+//! (`plank_mojang`) and installed with [`install_worldgen`]; the tables here hold each
+//! entry as minified JSON, as the data pack writes it, and the biome generation
+//! settings are derived from the biome files in the same pass. They are data, not
+//! behaviour: the noise primitives, density functions, biome source, surface rules,
+//! carvers, features and structures of the later M12 layers decode and interpret them.
+//! This module only stores and looks them up.
 //!
 //! Every table exists once per supported version (ADR 0030 amendment A1, stage D1) and is
 //! selected by [`crate::GameVersion`]: [`tables`] returns one version's set, and the free
@@ -37,14 +38,8 @@
 //!   space, meaning "no block"), `block_entities`, `entities`; NBT keeps its types through
 //!   `{"@b": ..}` style wrappers. An id the jar lacks is `{"missing":true}`. See
 //!   `plank-mojang`'s `templates` module for the exact format.
-//! * [`biome_generation_settings`]: bootstrap-only ordered carver and placed-feature lists.
-
-#[rustfmt::skip]
-#[path = "generated/worldgen_26_3.rs"]
-mod v26_3;
-#[rustfmt::skip]
-#[path = "generated/worldgen_26_4.rs"]
-mod v26_4;
+//! * [`biome_generation_settings`]: bootstrap-only ordered carver and placed-feature
+//!   lists, derived from the biome files (see the module-level note above).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -84,62 +79,113 @@ pub struct Tables {
     pub biome_generation_settings: &'static [(&'static str, &'static str)],
 }
 
-impl Tables {
-    fn new(version: GameVersion) -> Self {
-        match version {
-            GameVersion::V26_3 => Self {
-                noise_settings: v26_3::NOISE_SETTINGS,
-                density_functions: v26_3::DENSITY_FUNCTIONS,
-                noises: v26_3::NOISES,
-                multi_noise_biome_source_parameter_lists:
-                    v26_3::MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS,
-                material_rules: v26_3::MATERIAL_RULES,
-                material_conditions: v26_3::MATERIAL_CONDITIONS,
-                carvers: v26_3::CARVERS,
-                features: v26_3::FEATURES,
-                placed_features: v26_3::PLACED_FEATURES,
-                processor_lists: v26_3::PROCESSOR_LISTS,
-                structures: v26_3::STRUCTURES,
-                structure_sets: v26_3::STRUCTURE_SETS,
-                template_pools: v26_3::TEMPLATE_POOLS,
-                biome_generation_settings: v26_3::BIOME_GENERATION_SETTINGS,
-            },
-            GameVersion::V26_4 => Self {
-                noise_settings: v26_4::NOISE_SETTINGS,
-                density_functions: v26_4::DENSITY_FUNCTIONS,
-                noises: v26_4::NOISES,
-                multi_noise_biome_source_parameter_lists:
-                    v26_4::MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS,
-                material_rules: v26_4::MATERIAL_RULES,
-                material_conditions: v26_4::MATERIAL_CONDITIONS,
-                carvers: v26_4::CARVERS,
-                features: v26_4::FEATURES,
-                placed_features: v26_4::PLACED_FEATURES,
-                processor_lists: v26_4::PROCESSOR_LISTS,
-                structures: v26_4::STRUCTURES,
-                structure_sets: v26_4::STRUCTURE_SETS,
-                template_pools: v26_4::TEMPLATE_POOLS,
-                biome_generation_settings: v26_4::BIOME_GENERATION_SETTINGS,
-            },
-        }
-    }
-}
-
-static TABLES_26_3: OnceLock<Tables> = OnceLock::new();
-static TABLES_26_4: OnceLock<Tables> = OnceLock::new();
-
-/// The worldgen tables of `version`.
+/// The worldgen tables of `version`, read from the official server jar and installed
+/// at startup.
+///
+/// # Panics
+/// Panics when `version`'s worldgen data has not been installed yet.
 pub fn tables(version: GameVersion) -> &'static Tables {
-    match version {
-        GameVersion::V26_3 => TABLES_26_3.get_or_init(|| Tables::new(GameVersion::V26_3)),
-        GameVersion::V26_4 => TABLES_26_4.get_or_init(|| Tables::new(GameVersion::V26_4)),
-    }
+    installed_worldgen(version).unwrap_or_else(|| {
+        crate::registry::panic_not_installed(&format!("the worldgen tables of {}", version.name()))
+    })
 }
 
 /// The worldgen tables of the version this server runs.
 pub fn current_tables() -> &'static Tables {
     tables(crate::game_data::current())
 }
+
+/// One release's worldgen tables as read from its official server jar, before
+/// installation: each registry's `(id, minified JSON)` entries, sorted by id (byte
+/// order). The biome generation settings are the derived carver and placed-feature
+/// lists of the biomes, in the same shape.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WorldgenData {
+    /// `minecraft:worldgen/noise_settings` entries.
+    pub noise_settings: Vec<(String, String)>,
+    /// `minecraft:worldgen/density_function` entries.
+    pub density_functions: Vec<(String, String)>,
+    /// `minecraft:worldgen/noise` entries.
+    pub noises: Vec<(String, String)>,
+    /// `minecraft:worldgen/multi_noise_biome_source_parameter_list` entries.
+    pub multi_noise_biome_source_parameter_lists: Vec<(String, String)>,
+    /// `minecraft:worldgen/material_rule` entries.
+    pub material_rules: Vec<(String, String)>,
+    /// `minecraft:worldgen/material_condition` entries.
+    pub material_conditions: Vec<(String, String)>,
+    /// `minecraft:worldgen/carver` entries.
+    pub carvers: Vec<(String, String)>,
+    /// `minecraft:worldgen/feature` entries.
+    pub features: Vec<(String, String)>,
+    /// `minecraft:worldgen/placed_feature` entries.
+    pub placed_features: Vec<(String, String)>,
+    /// `minecraft:worldgen/processor_list` entries.
+    pub processor_lists: Vec<(String, String)>,
+    /// `minecraft:worldgen/structure` entries.
+    pub structures: Vec<(String, String)>,
+    /// `minecraft:worldgen/structure_set` entries.
+    pub structure_sets: Vec<(String, String)>,
+    /// `minecraft:worldgen/template_pool` entries.
+    pub template_pools: Vec<(String, String)>,
+    /// Bootstrap biome generation settings.
+    pub biome_generation_settings: Vec<(String, String)>,
+}
+
+/// The worldgen tables read from the official server jar, one slot per version.
+static INSTALLED: [OnceLock<Tables>; 2] = [OnceLock::new(), OnceLock::new()];
+
+fn installed_slot(version: GameVersion) -> &'static OnceLock<Tables> {
+    match version {
+        GameVersion::V26_3 => &INSTALLED[0],
+        GameVersion::V26_4 => &INSTALLED[1],
+    }
+}
+
+fn leak_entries(entries: Vec<(String, String)>) -> &'static [(&'static str, &'static str)] {
+    let mut entries: Vec<(&'static str, &'static str)> = entries
+        .into_iter()
+        .map(|(id, json)| {
+            (
+                Box::leak(id.into_boxed_str()) as &'static str,
+                Box::leak(json.into_boxed_str()) as &'static str,
+            )
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    Box::leak(entries.into_boxed_slice())
+}
+
+/// Installs the worldgen tables of `version` read from its official server jar: the
+/// thirteen worldgen registries and the biome generation settings, each `(id, JSON)`
+/// sorted by id. Idempotent: the first install wins. Returns whether this call
+/// installed them.
+pub fn install_worldgen(version: GameVersion, data: WorldgenData) -> bool {
+    let tables = Tables {
+        noise_settings: leak_entries(data.noise_settings),
+        density_functions: leak_entries(data.density_functions),
+        noises: leak_entries(data.noises),
+        multi_noise_biome_source_parameter_lists: leak_entries(
+            data.multi_noise_biome_source_parameter_lists,
+        ),
+        material_rules: leak_entries(data.material_rules),
+        material_conditions: leak_entries(data.material_conditions),
+        carvers: leak_entries(data.carvers),
+        features: leak_entries(data.features),
+        placed_features: leak_entries(data.placed_features),
+        processor_lists: leak_entries(data.processor_lists),
+        structures: leak_entries(data.structures),
+        structure_sets: leak_entries(data.structure_sets),
+        template_pools: leak_entries(data.template_pools),
+        biome_generation_settings: leak_entries(data.biome_generation_settings),
+    };
+    installed_slot(version).set(tables).is_ok()
+}
+
+/// The worldgen tables installed for `version`, if the jar data has been installed.
+pub fn installed_worldgen(version: GameVersion) -> Option<&'static Tables> {
+    installed_slot(version).get()
+}
+
 /// Finds the minified JSON of `id` in a `(id, json)` table sorted by id (byte order).
 pub fn find(table: &'static [(&'static str, &'static str)], id: &str) -> Option<&'static str> {
     table
@@ -302,6 +348,41 @@ pub fn structure_templates_installed_for(version: GameVersion) -> bool {
 mod tests {
     use super::*;
 
+    /// Installs both releases' worldgen tables read from the official server jars into
+    /// this copy of the crate (in this crate's tests the copy plank-mojang installs into
+    /// is a different one, as in the provider tests). The read tables are of the other
+    /// copy's type; take them field by field.
+    fn install() {
+        for version in crate::game_version::ALL {
+            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let loaded = plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            let read = loaded.worldgen;
+            install_worldgen(
+                version,
+                WorldgenData {
+                    noise_settings: read.noise_settings,
+                    density_functions: read.density_functions,
+                    noises: read.noises,
+                    multi_noise_biome_source_parameter_lists: read
+                        .multi_noise_biome_source_parameter_lists,
+                    material_rules: read.material_rules,
+                    material_conditions: read.material_conditions,
+                    carvers: read.carvers,
+                    features: read.features,
+                    placed_features: read.placed_features,
+                    processor_lists: read.processor_lists,
+                    structures: read.structures,
+                    structure_sets: read.structure_sets,
+                    template_pools: read.template_pools,
+                    biome_generation_settings: read.biome_generation_settings,
+                },
+            );
+        }
+    }
+
     /// Every table of `version`, with the number of entries the vanilla data pack holds.
     fn tables_of(
         version: GameVersion,
@@ -329,6 +410,7 @@ mod tests {
 
     #[test]
     fn tables_are_sorted_and_complete() {
+        install();
         for version in crate::game_version::ALL {
             for (table, name) in tables_of(version) {
                 assert!(!table.is_empty(), "{version}: {name}");
@@ -347,6 +429,7 @@ mod tests {
 
     #[test]
     fn structure_templates_are_complete() {
+        install();
         // See `lang::tests::install`: this copy of the crate is not the one plank-mojang
         // depends on, so install locally.
         let assets = plank_mojang::testing::assets().expect("official server jar");
@@ -375,6 +458,7 @@ mod tests {
 
     #[test]
     fn noise_settings_spot_values() {
+        install();
         let overworld = noise_settings("minecraft:overworld").unwrap();
         assert!(overworld.contains(r#""sea_level":63"#));
         assert!(overworld.contains(r#""default_block":"minecraft:stone""#));
@@ -386,6 +470,7 @@ mod tests {
 
     #[test]
     fn density_function_spot_values() {
+        install();
         let factor = density_function("minecraft:overworld/factor").unwrap();
         assert!(factor.contains(r#""type":"minecraft:cache""#));
         assert!(factor.contains(r#""coordinate":"minecraft:overworld/continents""#));
@@ -399,6 +484,7 @@ mod tests {
 
     #[test]
     fn noise_spot_values() {
+        install();
         let temperature = noise("minecraft:temperature").unwrap();
         assert!(temperature.contains(r#""octave_count":6"#));
         assert!(temperature.contains(r#""base_amplitude":1.2453007926713473"#));
@@ -407,6 +493,7 @@ mod tests {
 
     #[test]
     fn biome_source_spot_values() {
+        install();
         assert_eq!(
             multi_noise_biome_source_parameter_list("minecraft:overworld"),
             Some(r#"{"preset":"minecraft:overworld"}"#)
@@ -419,6 +506,7 @@ mod tests {
 
     #[test]
     fn surface_rules_spot_values() {
+        install();
         let overworld = material_rule("minecraft:overworld").unwrap();
         assert!(overworld.contains(r#""type":"minecraft:sequence""#));
         assert!(overworld.contains("minecraft:bedrock_floor"));
@@ -430,6 +518,7 @@ mod tests {
 
     #[test]
     fn carver_and_feature_spot_values() {
+        install();
         let cave = carver("minecraft:cave").unwrap();
         assert!(
             cave.contains(r#""type":"minecraft:cave""#) && cave.contains(r#""probability":0.15"#)
@@ -445,6 +534,7 @@ mod tests {
 
     #[test]
     fn structure_spot_values() {
+        install();
         let city = structure("minecraft:ancient_city").unwrap();
         assert!(city.contains(r#""type":"minecraft:jigsaw""#));
         assert!(city.contains(r#""start_pool":"minecraft:ancient_city/city_center""#));
@@ -460,6 +550,7 @@ mod tests {
 
     #[test]
     fn biome_generation_settings_are_sorted_and_complete() {
+        install();
         let settings_table = current_tables().biome_generation_settings;
         assert_eq!(settings_table.len(), 67);
         assert!(
@@ -491,6 +582,7 @@ mod tests {
     /// Every 26.3 table with the number of entries the vanilla 26.3 data pack holds.
     #[test]
     fn the_26_3_tables_have_their_vanilla_sizes() {
+        install();
         let tables = tables(GameVersion::V26_3);
         for (table, len) in [
             (tables.noise_settings, 7),
@@ -596,6 +688,7 @@ mod tests {
 
     #[test]
     fn overworld_biome_feature_order_matches_26_3() {
+        install();
         crate::game_data::with_version(GameVersion::V26_3, || {
             for &(biome, vegetation) in BIOME_VEGETATION {
                 let settings: serde_json::Value =

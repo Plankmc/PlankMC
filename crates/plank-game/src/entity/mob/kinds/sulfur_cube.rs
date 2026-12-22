@@ -60,6 +60,7 @@ use plank_nbt::Compound;
 use plank_types::{BlockPos, Vec3};
 
 use self::archetype::{ContactDamage, ExplosionData, SoundSettings};
+use super::super::push;
 use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::spawn::{Finalize, SpawnGroupData};
 use super::super::species::{SlimeData, Species};
@@ -77,6 +78,7 @@ use crate::entity::ai::{AiCx, LivingFacts, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
+use crate::entity::riding;
 use crate::entity::{Entity, EntityKind, RemovalReason};
 use crate::hooks::{BucketEntity, Decision, ExplosionPrime, ItemRef, ShearEntity, SpawnReason};
 use crate::interaction::place_context::Hand;
@@ -1016,19 +1018,33 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         return;
     }
     let own = cx.base().bounding_box();
+    let store = &cx.world.context_ref().entities;
     let touching: Vec<crate::world::PlayerFacts> = cx
         .world
         .players()
         .iter()
         .filter(|player| player.alive && !player.spectator)
         .filter(|player| {
-            let b = player.bounding_box;
+            // `Player.aiStep`'s touch area: the box grown by (1, 0.5, 1), or for a rider
+            // the box joined with its vehicle's, grown sideways only.
+            let ridden = player
+                .vehicle
+                .and_then(|vehicle| store.get(vehicle))
+                .map(Entity::bounding_box);
+            let mut b = player.bounding_box;
+            if let Some(vehicle) = ridden {
+                for axis in 0..3 {
+                    b[axis] = b[axis].min(vehicle[axis]);
+                    b[axis + 3] = b[axis + 3].max(vehicle[axis + 3]);
+                }
+            }
+            let up = if ridden.is_some() { 0.0 } else { 0.5 };
             let area = [
                 b[0] - 1.0,
-                b[1] - 0.5,
+                b[1] - up,
                 b[2] - 1.0,
                 b[3] + 1.0,
-                b[4] + 0.5,
+                b[4] + up,
                 b[5] + 1.0,
             ];
             own[0] < area[3]
@@ -1057,14 +1073,16 @@ fn player_push(cx: &mut MobCtx<'_>, player: &crate::world::PlayerFacts) {
     let cooldown = sulfur.push_sound_cooldown;
     let own = cx.base().pos;
     let height = f64::from(cx.base().height);
-    let to_pusher = Vec3::new(
-        own.x - player.feet.x,
-        own.y - player.feet.y,
-        own.z - player.feet.z,
-    );
-    let pusher_top = player.bounding_box[4];
+    // A rider pushes with its root vehicle's position and box.
+    let ridden = player.vehicle.and_then(|vehicle| {
+        let root = push::root_vehicle(cx.world.as_dyn(), vehicle);
+        let entity = cx.world.context_ref().entities.get(root)?;
+        Some((entity.base.pos, entity.bounding_box()[4]))
+    });
+    let (feet, pusher_top) = ridden.unwrap_or((player.feet, player.bounding_box[4]));
+    let to_pusher = Vec3::new(own.x - feet.x, own.y - feet.y, own.z - feet.z);
     let horizontal = (to_pusher.x * to_pusher.x + to_pusher.z * to_pusher.z).sqrt();
-    if !(horizontal < PUSH_DISTANCE && player.feet.y <= own.y + height && pusher_top > own.y) {
+    if !(horizontal < PUSH_DISTANCE && feet.y <= own.y + height && pusher_top > own.y) {
         return;
     }
     let resistance = cx.attribute(names::KNOCKBACK_RESISTANCE);
@@ -1078,13 +1096,18 @@ fn player_push(cx: &mut MobCtx<'_>, player: &crate::world::PlayerFacts) {
             to_pusher.z / horizontal * knockback,
         )
     };
-    // The player's speed: its server-side motion (`getKnownSpeed`).
-    let speed = cx
-        .players
-        .living(player.entity_id)
-        .map_or(Vec3::ZERO, |living| living.motion);
+    let speed = riding::player_known_speed(
+        cx.world.as_dyn(),
+        player.entity_id,
+        player.vehicle,
+        player.known_movement,
+    );
     let speed = (speed.x * speed.x + speed.y * speed.y + speed.z * speed.z).sqrt();
-    let scale = f64::from(0.3_f32);
+    let scale = f64::from(if player.vehicle.is_some() {
+        0.16_f32
+    } else {
+        0.3_f32
+    });
     let player_speed = (speed * 2.0 * scale).clamp(0.0, MAX_PLAYER_PUSH_SPEED);
     let on_ground = cx.base().on_ground;
     let vertical = if on_ground {
@@ -1596,6 +1619,11 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         return InteractionResult::Pass;
     }
     prime_time(cx, false);
+    // `player.awardStat(Stats.ITEM_USED.get(heldItem.getItem()))` after priming.
+    cx.world
+        .context()
+        .award
+        .award(player, crate::stat::StatKind::Used, name, 1);
     InteractionResult::Success(SwingSource::Server)
 }
 

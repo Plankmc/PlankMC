@@ -171,10 +171,13 @@ const FLOWERS: [&str; 27] = [
 #[derive(Debug, Default, Clone)]
 struct Summary {
     groups: BTreeMap<String, u64>,
+    /// Counts of the flower blocks by name (part of `plant.flowers`), for the detail lines.
+    flowers: BTreeMap<String, u64>,
 }
 
 fn summarize(chunk: &NormalizedChunk, cache: &mut HashMap<String, String>) -> Summary {
     let mut groups: BTreeMap<String, u64> = BTreeMap::new();
+    let mut flowers: BTreeMap<String, u64> = BTreeMap::new();
     for section in &chunk.sections {
         let blocks = &section.blocks;
         let mut counts = vec![0u64; blocks.palette.len()];
@@ -198,6 +201,11 @@ fn summarize(chunk: &NormalizedChunk, cache: &mut HashMap<String, String>) -> Su
                 .or_insert_with(|| group_of(entry))
                 .clone();
             *groups.entry(group).or_default() += count;
+            let name = entry.split('[').next().unwrap_or(entry);
+            let name = name.strip_prefix("minecraft:").unwrap_or(name);
+            if FLOWERS.contains(&name) {
+                *flowers.entry(name.to_owned()).or_default() += count;
+            }
         }
     }
     for entity in &chunk.block_entities {
@@ -207,7 +215,7 @@ fn summarize(chunk: &NormalizedChunk, cache: &mut HashMap<String, String>) -> Su
             .unwrap_or(&entity.kind);
         *groups.entry(format!("be.{kind}")).or_default() += 1;
     }
-    Summary { groups }
+    Summary { groups, flowers }
 }
 
 /// One group's row.
@@ -270,6 +278,9 @@ pub struct StatsReport {
     pub groups: Vec<GroupRow>,
     /// The three client heightmaps.
     pub heightmaps: Vec<HeightRow>,
+    /// Flower blocks (left, right) by name, the blocks behind `plant.flowers`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flowers: BTreeMap<String, (u64, u64)>,
     /// What was not judged and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -339,48 +350,43 @@ impl StatsReport {
             heights.join(", ")
         )
     }
+
+    /// The detail lines for the terminal: `plant.flowers` and every group over a ratio of
+    /// 1.0 with both totals and both ratios, then the flower blocks by name.
+    pub fn detail_lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|g| g.group == "plant.flowers" || g.total_ratio > 1.0 || g.chunk_ratio > 1.0)
+            .map(|g| {
+                format!(
+                    "{}: paper {}, plank {}, area ratio {:.2}, per-chunk ratio {:.2}{}",
+                    g.group,
+                    g.left,
+                    g.right,
+                    g.total_ratio,
+                    g.chunk_ratio,
+                    if g.judged { "" } else { " (not judged)" }
+                )
+            })
+            .collect();
+        for (name, (left, right)) in &self.flowers {
+            lines.push(format!("flower {name}: paper {left}, plank {right}"));
+        }
+        lines
+    }
 }
 
-/// Compares the chunks FULL on both sides of `left` and `right` statistically.
-pub fn compare_stats(
-    left: &NormalizedWorld,
-    right: &NormalizedWorld,
-    tolerance: Tolerance,
-    title: &str,
-) -> StatsReport {
-    let common: Vec<ChunkCoord> = left
-        .chunks
-        .keys()
-        .filter(|pos| right.chunks.contains_key(pos))
-        .copied()
-        .collect();
-    let mut cache = HashMap::new();
-    let mut totals_left: BTreeMap<String, u64> = BTreeMap::new();
-    let mut totals_right: BTreeMap<String, u64> = BTreeMap::new();
-    let mut mad_sum: BTreeMap<String, u64> = BTreeMap::new();
-    for pos in &common {
-        let l = summarize(&left.chunks[pos], &mut cache);
-        let r = summarize(&right.chunks[pos], &mut cache);
-        for (group, &count) in &l.groups {
-            *totals_left.entry(group.clone()).or_default() += count;
-            let other = r.groups.get(group).copied().unwrap_or(0);
-            *mad_sum.entry(group.clone()).or_default() += count.abs_diff(other);
-        }
-        for (group, &count) in &r.groups {
-            *totals_right.entry(group.clone()).or_default() += count;
-            if !l.groups.contains_key(group) {
-                *mad_sum.entry(group.clone()).or_default() += count;
-            }
-        }
-    }
-    let chunks = common.len();
-    let pending = |world: &NormalizedWorld| -> u64 {
-        common
-            .iter()
-            .map(|pos| u64::from(world.chunks[pos].pending_post_processing))
-            .sum()
-    };
-    let (pending_left, pending_right) = (pending(left), pending(right));
+/// One row per group seen on either side, worst first: judged groups first, then failing
+/// ones, then by their larger ratio.
+fn group_rows(
+    totals_left: &BTreeMap<String, u64>,
+    totals_right: &BTreeMap<String, u64>,
+    mad_sum: &BTreeMap<String, u64>,
+    chunks: usize,
+    tolerance: &Tolerance,
+    pending: (u64, u64),
+) -> Vec<GroupRow> {
     let n = chunks.max(1) as f64;
     let mut names: Vec<&String> = totals_left.keys().chain(totals_right.keys()).collect();
     names.sort();
@@ -405,7 +411,7 @@ pub fn compare_stats(
                 chunk_mad,
                 chunk_ratio: ratio(chunk_mad, chunk_allowed),
                 judged: mean >= tolerance.min_total
-                    && !(pending_left + pending_right > 0 && depends_on_post_processing(group)),
+                    && !(pending.0 + pending.1 > 0 && depends_on_post_processing(group)),
             }
         })
         .collect();
@@ -421,11 +427,85 @@ pub fn compare_stats(
             )
             .then(a.group.cmp(&b.group))
     });
+    groups
+}
+
+/// Compares the chunks FULL on both sides of `left` and `right` statistically.
+pub fn compare_stats(
+    left: &NormalizedWorld,
+    right: &NormalizedWorld,
+    tolerance: Tolerance,
+    title: &str,
+) -> StatsReport {
+    let common: Vec<ChunkCoord> = left
+        .chunks
+        .keys()
+        .filter(|pos| right.chunks.contains_key(pos))
+        .copied()
+        .collect();
+    let mut cache = HashMap::new();
+    let mut totals_left: BTreeMap<String, u64> = BTreeMap::new();
+    let mut totals_right: BTreeMap<String, u64> = BTreeMap::new();
+    let mut mad_sum: BTreeMap<String, u64> = BTreeMap::new();
+    let mut flowers_left: BTreeMap<String, u64> = BTreeMap::new();
+    let mut flowers_right: BTreeMap<String, u64> = BTreeMap::new();
+    for pos in &common {
+        let l = summarize(&left.chunks[pos], &mut cache);
+        let r = summarize(&right.chunks[pos], &mut cache);
+        for (name, &count) in &l.flowers {
+            *flowers_left.entry(name.clone()).or_default() += count;
+        }
+        for (name, &count) in &r.flowers {
+            *flowers_right.entry(name.clone()).or_default() += count;
+        }
+        for (group, &count) in &l.groups {
+            *totals_left.entry(group.clone()).or_default() += count;
+            let other = r.groups.get(group).copied().unwrap_or(0);
+            *mad_sum.entry(group.clone()).or_default() += count.abs_diff(other);
+        }
+        for (group, &count) in &r.groups {
+            *totals_right.entry(group.clone()).or_default() += count;
+            if !l.groups.contains_key(group) {
+                *mad_sum.entry(group.clone()).or_default() += count;
+            }
+        }
+    }
+    let chunks = common.len();
+    let pending = |world: &NormalizedWorld| -> u64 {
+        common
+            .iter()
+            .map(|pos| u64::from(world.chunks[pos].pending_post_processing))
+            .sum()
+    };
+    let (pending_left, pending_right) = (pending(left), pending(right));
+    let groups = group_rows(
+        &totals_left,
+        &totals_right,
+        &mad_sum,
+        chunks,
+        &tolerance,
+        (pending_left, pending_right),
+    );
     let heightmaps = HeightmapType::CLIENT
         .iter()
         .filter_map(|&kind| height_row(left, right, &common, kind, &tolerance))
         .collect();
     let notes = pending_note(left, right, pending_left, pending_right);
+    let mut flower_names: Vec<&String> = flowers_left.keys().chain(flowers_right.keys()).collect();
+    flower_names.sort();
+    flower_names.dedup();
+    let flowers = flower_names
+        .into_iter()
+        .map(|name| {
+            (
+                name.clone(),
+                (
+                    flowers_left.get(name).copied().unwrap_or(0),
+                    flowers_right.get(name).copied().unwrap_or(0),
+                ),
+            )
+        })
+        .collect();
     StatsReport {
         title: title.to_owned(),
         left_label: left.source.label.clone(),
@@ -434,6 +514,7 @@ pub fn compare_stats(
         tolerance,
         groups,
         heightmaps,
+        flowers,
         notes,
     }
 }
@@ -597,6 +678,8 @@ mod tests {
                 y: -4,
                 blocks: Paletted::from_values(values),
                 biomes: Paletted::single("minecraft:plains"),
+                biome_grid: crate::model::BiomeGrid::Cells,
+                noise_biomes: None,
                 non_air: None,
                 fluids: None,
             };
@@ -686,8 +769,49 @@ mod tests {
         assert_eq!(report.verdict(), Verdict::Different);
         let failing: Vec<&str> = report.failing().map(|g| g.group.as_str()).collect();
         assert_eq!(failing, ["ore.iron"]);
-        // The failing groups come first.
+        // The failing groups come first, and the terminal details name them.
         assert_eq!(report.groups[0].group, "ore.iron");
+        assert!(
+            report
+                .detail_lines()
+                .iter()
+                .any(|l| l.starts_with("ore.iron: paper 400, plank 0,"))
+        );
+    }
+
+    #[test]
+    fn flower_details_name_the_totals_and_the_blocks() {
+        let chunks: Vec<_> = (0..4)
+            .map(|x| {
+                (
+                    ChunkCoord::new(x, 0),
+                    &[
+                        (STONE, 3000),
+                        ("minecraft:poppy", 30),
+                        ("minecraft:dandelion", 20),
+                    ][..],
+                    70,
+                )
+            })
+            .collect();
+        let a = world("paper", &chunks);
+        let b = world("plank", &chunks);
+        let report = compare_stats(&a, &b, Tolerance::default(), "t");
+        assert_eq!(
+            report.flowers,
+            BTreeMap::from([
+                ("dandelion".to_owned(), (80, 80)),
+                ("poppy".to_owned(), (120, 120)),
+            ])
+        );
+        let lines = report.detail_lines();
+        assert!(
+            lines.contains(
+                &"plant.flowers: paper 200, plank 200, area ratio 0.00, per-chunk ratio 0.00"
+                    .to_owned()
+            )
+        );
+        assert!(lines.contains(&"flower poppy: paper 120, plank 120".to_owned()));
     }
 
     #[test]

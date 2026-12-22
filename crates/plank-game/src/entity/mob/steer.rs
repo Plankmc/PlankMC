@@ -285,6 +285,4 @@ fn fishing_rod_from(old: &ItemStack) -> ItemStack {
 }
 
 #[cfg(test)]
-mod ride_tests;
-#[cfg(test)]
 mod tests;

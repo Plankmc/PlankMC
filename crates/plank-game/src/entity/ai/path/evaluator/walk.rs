@@ -15,7 +15,7 @@ use plank_types::BlockPos;
 use super::{EvalFlags, NodeEvaluator};
 use crate::entity::EntityRef;
 use crate::entity::ai::path::context::{PathMob, PathfindingContext};
-use crate::entity::ai::path::node::{NodeArena, NodeId, Target};
+use crate::entity::ai::path::node::{Node, NodeArena, NodeId, Target};
 use crate::entity::ai::path::types::{PathMode, PathType, is_pathfindable};
 use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
@@ -568,7 +568,6 @@ impl WalkNodeEvaluator {
     /// `tryJumpOn`: the node one block up; a mob thinner than a block also needs head room
     /// over the column it comes from.
     #[allow(clippy::too_many_arguments, reason = "vanilla's parameter list")]
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor to int")]
     fn try_jump_on(
         &mut self,
         cx: &mut PathfindingContext<'_>,
@@ -581,49 +580,57 @@ impl WalkNodeEvaluator {
         current: PathType,
     ) -> Option<NodeId> {
         let (x, y, z) = at;
-        let above = self.find_accepted_node(
-            cx,
-            mob,
-            arena,
-            (x, y + 1, z),
-            jump - 1,
-            node_height,
-            step,
-            current,
-        )?;
-        if mob.width >= 1.0 {
-            return Some(above);
+        let raised = (x, y + 1, z);
+        let landing =
+            self.find_accepted_node(cx, mob, arena, raised, jump - 1, node_height, step, current)?;
+        let node = *arena.node(landing);
+        if mob.width >= 1.0 || !matches!(node.ty, PathType::Open | PathType::Walkable) {
+            return Some(landing);
         }
-        let a = *arena.node(above);
-        if a.ty != PathType::Open && a.ty != PathType::Walkable {
-            return Some(above);
+        let takeoff = (x - step.0, y + 1, z - step.1);
+        let sweep = self.jump_box(cx, mob, arena, takeoff, &node);
+        if self.has_collisions(cx, mob, &sweep) {
+            None
+        } else {
+            Some(landing)
         }
-        let centre_x = f64::from(x - step.0) + 0.5;
-        let centre_z = f64::from(z - step.1) + 0.5;
+    }
+
+    /// The box a jumping mob needs free: its width over the `takeoff` column, from just above
+    /// that floor to its height above the floor of the `landing` node.
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor to int")]
+    fn jump_box(
+        &self,
+        cx: &mut PathfindingContext<'_>,
+        mob: &PathMob,
+        arena: &mut NodeArena,
+        takeoff: (i32, i32, i32),
+        landing: &Node,
+    ) -> Aabb {
+        let (x, y, z) = takeoff;
+        let centre_x = f64::from(x) + 0.5;
+        let centre_z = f64::from(z) + 0.5;
         let half = f64::from(mob.width) / 2.0;
-        let floor = self.floor_level_of(
+        // The takeoff floor is read before the landing floor.
+        let low = self.floor_level_of(
             cx,
             mob,
             arena,
             centre_x.floor() as i32,
-            y + 1,
+            y,
             centre_z.floor() as i32,
         );
-        let top =
-            f64::from(mob.height) + self.floor_level_of(cx, mob, arena, a.x, a.y, a.z) - 0.002;
-        let grow = [
+        let high = f64::from(mob.height)
+            + self.floor_level_of(cx, mob, arena, landing.x, landing.y, landing.z)
+            - 0.002;
+        [
             centre_x - half,
-            floor + 0.001,
+            low + 0.001,
             centre_z - half,
             centre_x + half,
-            top,
+            high,
             centre_z + half,
-        ];
-        if self.has_collisions(cx, mob, &grow) {
-            None
-        } else {
-            Some(above)
-        }
+        ]
     }
 
     /// `tryFindFirstNonWaterBelow`: down through water, each water node at the max cost; the
@@ -637,19 +644,18 @@ impl WalkNodeEvaluator {
         x: i32,
         y: i32,
         z: i32,
-        mut best: Option<NodeId>,
+        best: Option<NodeId>,
     ) -> Option<NodeId> {
-        let min_y = cx.min_y();
-        let mut y = y - 1;
-        while y > min_y {
-            let t = self.cached_type(cx, mob, x, y, z);
-            if t != PathType::Water {
-                return best;
-            }
-            best = Some(update_cost_to_max(arena, x, y, z, t, mob.malus(t)));
-            y -= 1;
-        }
-        best
+        // Top down, never the lowest layer of the world.
+        (cx.min_y() + 1..y)
+            .rev()
+            .map_while(|under| {
+                let found = self.cached_type(cx, mob, x, under, z);
+                (found == PathType::Water)
+                    .then(|| update_cost_to_max(arena, x, under, z, found, mob.malus(found)))
+            })
+            .last()
+            .or(best)
     }
 
     /// `tryFindFirstGroundNodeBelow`: the first cell below that is not open (blocked when
@@ -1032,6 +1038,44 @@ mod tests {
                 assert!(found.contains(&(1, 65, 0)), "{found:?}");
                 assert!(found.contains(&(-1, 62, 0)), "{found:?}");
                 assert!(found.contains(&(0, 64, -1)), "{found:?}");
+            }),
+        );
+    }
+
+    #[test]
+    fn water_is_descended_to_the_last_water_node() {
+        let mut world = world_with(&[
+            ((1, 60, 0), "stone"),
+            ((1, 61, 0), "water"),
+            ((1, 62, 0), "water"),
+            ((1, 63, 0), "water"),
+        ]);
+        let min_y = BlockWorld::min_y(&world);
+        for y in min_y..min_y + 3 {
+            world.put(BlockPos::new(3, y, 0), fixture::state("water"));
+        }
+        run(
+            &world,
+            "zombie",
+            Box::new(move |eval, cx, mob, arena| {
+                let other = arena.get(5, 70, 5);
+                let kept = eval.first_non_water_below(cx, mob, arena, 5, 64, 0, Some(other));
+                assert_eq!(kept, Some(other));
+                let last = eval
+                    .first_non_water_below(cx, mob, arena, 1, 64, 0, None)
+                    .unwrap();
+                assert_eq!(arena.node(last).y, 61);
+                let ids = [63, 62, 61].map(|y| arena.get(1, y, 0));
+                assert!(ids[0] < ids[1] && ids[1] < ids[2], "{ids:?}");
+                for id in ids {
+                    assert_eq!(arena.node(id).ty, PathType::Water);
+                    assert_eq!(arena.node(id).cost_malus, mob.malus(PathType::Water));
+                }
+                // The lowest layer of the world is never read.
+                let bottom = eval
+                    .first_non_water_below(cx, mob, arena, 3, min_y + 3, 0, None)
+                    .unwrap();
+                assert_eq!(arena.node(bottom).y, min_y + 1);
             }),
         );
     }

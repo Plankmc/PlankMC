@@ -16,7 +16,9 @@ use plank_types::{BlockPos, ChunkPos, TextComponent, Vec3};
 use crate::game::ServerState;
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{Coordinates, EntityArgument, EntitySelector, Vec2Argument};
-use crate::game::commands::level_change::{change_level, target_level, with_level};
+use crate::game::commands::level_change::{
+    change_entity_level, change_level, target_level, with_level,
+};
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
@@ -440,11 +442,24 @@ fn teleport_target(exec: &mut Exec<'_>, target: &SelectorTarget, level: LevelId,
             );
         }
         SelectorTarget::Entity(entity) => {
-            let id = entity.id;
             let angles = (entity.rot.1, entity.rot.0);
-            with_level(exec, target_level(target), |exec| {
-                exec.state().teleport_store_entity(id, dest, 0, angles);
-            });
+            if target_level(target) == level {
+                // Official `Entity.teleport` picks `teleportSameDimension`: no copy.
+                with_level(exec, level, |exec| {
+                    exec.state()
+                        .teleport_store_entity(entity.id, dest, 0, angles);
+                });
+            } else {
+                let _ = change_entity_level(
+                    exec,
+                    target_level(target),
+                    entity.id,
+                    level,
+                    dest,
+                    angles,
+                    0,
+                );
+            }
         }
     }
 }
@@ -506,6 +521,46 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// A target in the source level is a same-level teleport (official `Entity.teleport`
+    /// picks `teleportSameDimension`): the entity keeps its id and its leash.
+    #[test]
+    fn same_level_keeps_the_entity_and_its_leash() {
+        use plank_game::entity::EntityKind;
+        use plank_game::entity::leash::LeashData;
+
+        let mut server = server();
+        floor(&mut server);
+        // A loaded holder, so a dimension change would drop the lead.
+        server.run("summon minecraft:armor_stand 2 -60 2 {UUID:[I;1,2,3,4]}");
+        server.run("summon minecraft:cow 0 -60 0 {leash:{UUID:[I;1,2,3,4]}}");
+        server.chats();
+        let cow = |server: &mut super::super::setblock::test_support::Server| {
+            server
+                .state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .find(|e| {
+                    plank_game::entity::types::type_name(e.base.type_id) == Some("minecraft:cow")
+                })
+                .map(|e| {
+                    let leash = match &e.kind {
+                        EntityKind::Mob(mob) => mob.mob.leash.as_ref().and_then(LeashData::holder),
+                        _ => None,
+                    };
+                    (e.id(), leash)
+                })
+                .unwrap()
+        };
+        let (id, leash) = cow(&mut server);
+        assert!(leash.is_some(), "the cow starts leashed");
+        server.run("spreadplayers 0 0 1 10 false @e[type=minecraft:cow]");
+        let (new_id, new_leash) = cow(&mut server);
+        assert_eq!(new_id, id, "the same entity moved");
+        assert_eq!(new_leash, leash, "the leash stays");
     }
 
     /// Teams move together: one position per team.

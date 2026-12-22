@@ -1615,9 +1615,7 @@ async fn jukebox_playlist_script(server: &TickServer) -> Result<Report> {
         ],
     )
     .await?;
-    // The playlist ticker starts disc 13 on the first tick; the comparator follows. (Bulk
-    // tick runs and name-based trace searches: the harness's per-step packet waits compare
-    // against the 26.3 packet ids, which a 26.4 session's trace does not carry.)
+    // The playlist ticker starts disc 13 on the first tick; the comparator follows.
     let mark = s.session("Alpha")?.mark();
     s.run_ticks("playlist: starts and settles", 3).await?;
     let events = level_events_at(&mut s, mark, PLAYLIST_JUKEBOX)?;

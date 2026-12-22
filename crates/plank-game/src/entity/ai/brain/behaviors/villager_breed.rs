@@ -154,8 +154,7 @@ pub fn love_start(
         return;
     };
     lock_gaze_and_walk_to_each_other(cx, memories, partner);
-    broadcast(cx, partner, IN_LOVE_HEARTS);
-    broadcast_self(cx, IN_LOVE_HEARTS);
+    broadcast_couple(cx, partner, IN_LOVE_HEARTS);
     let delay = BIRTH_DELAY_MIN + cx.mob.e().next_int(BIRTH_DELAY_BOUND);
     state.birth_timestamp = time + i64::from(delay);
 }
@@ -193,8 +192,7 @@ pub fn love_tick(
         eat_and_digest_partner(cx, partner);
         try_to_give_birth(cx, partner);
     } else if cx.mob.e().next_int(35) == 0 {
-        broadcast(cx, partner, LOVE_HEARTS);
-        broadcast_self(cx, LOVE_HEARTS);
+        broadcast_couple(cx, partner, LOVE_HEARTS);
     }
 }
 
@@ -302,15 +300,13 @@ fn eat_and_digest_partner(cx: &mut AiCx<'_, '_>, partner: EntityRef) {
 /// `VillagerMakeLove.tryToGiveBirth`: claims a bed for the child; without one the pair is
 /// angry, otherwise the child is bred and takes the bed (or the bed is released again).
 fn try_to_give_birth(cx: &mut AiCx<'_, '_>, partner: EntityRef) {
-    let Some(bed) = take_vacant_bed(cx) else {
-        broadcast(cx, partner, VILLAGER_ANGRY);
-        broadcast_self(cx, VILLAGER_ANGRY);
-        return;
-    };
-    if let Some(child) = breed(cx, partner) {
-        give_bed_to_child(cx, child, bed);
-    } else {
-        release_bed(cx, bed);
+    match take_vacant_bed(cx) {
+        // The bed is claimed before the child exists, and given back when none does.
+        Some(bed) => match breed(cx, partner) {
+            Some(child) => give_bed_to_child(cx, child, bed),
+            None => release_bed(cx, bed),
+        },
+        None => broadcast_couple(cx, partner, VILLAGER_ANGRY),
     }
 }
 
@@ -438,6 +434,12 @@ fn broadcast(cx: &mut AiCx<'_, '_>, entity: EntityRef, event: i8) {
 /// `level.broadcastEntityEvent(body, event)`.
 fn broadcast_self(cx: &mut AiCx<'_, '_>, event: i8) {
     cx.mob.entity_event(event);
+}
+
+/// Shows the same entity event on the partner, then on this villager.
+fn broadcast_couple(cx: &mut AiCx<'_, '_>, partner: EntityRef, event: i8) {
+    broadcast(cx, partner, event);
+    broadcast_self(cx, event);
 }
 
 #[cfg(test)]

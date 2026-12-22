@@ -48,7 +48,10 @@ pub fn set_pose(cx: &mut AiCx<'_, '_>, pose: i32) {
     let Some(slot) = index(type_id, "DATA_POSE") else {
         return;
     };
-    cx.mob.base_mut().data.set(slot, DataValue::Int(pose));
+    cx.mob
+        .base_mut()
+        .data
+        .set_typed(type_id, slot, DataValue::Int(pose));
 }
 
 /// `Entity.onGround()` (a [`MobPredicate`] for `BehaviorBuilder.triggerIf`).

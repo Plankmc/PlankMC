@@ -43,6 +43,7 @@ fn options(tag: &str, radius: u32) -> RunOptions {
         diff: DiffOptions::default(),
         skip_disk: false,
         plank_anvil: false,
+        paper_twice: false,
         write_trusted: false,
         skip_net: false,
         positions: Vec::new(),

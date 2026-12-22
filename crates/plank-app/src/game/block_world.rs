@@ -1050,6 +1050,8 @@ fn player_snapshot(
                 let equipment = super::inventory::equipment::current_equipment_items(player);
                 let effects = &player.living().effects.active;
                 PlayerFacts {
+                    known_movement: player.vitals().known_movement,
+                    input: player.ride_input(),
                     knockback_resistance: player
                         .living()
                         .attributes
@@ -1139,6 +1141,8 @@ pub(crate) fn player_snapshot_full(
             let effects = &player.living().effects.active;
             let omen = |name: &str| effects.get(&plank_game::living::effects::effect_id(name));
             PlayerFacts {
+                known_movement: player.vitals().known_movement,
+                input: player.ride_input(),
                 knockback_resistance: player
                     .living()
                     .attributes

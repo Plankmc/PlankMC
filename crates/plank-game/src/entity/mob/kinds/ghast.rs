@@ -112,8 +112,12 @@ fn set_charging(world: &mut dyn BlockWorld, id: i32, charging: bool) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
-    if let Some(slot) = index(entity.base.type_id, "DATA_IS_CHARGING") {
-        entity.base.data.set(slot, DataValue::Boolean(charging));
+    let type_id = entity.base.type_id;
+    if let Some(slot) = index(type_id, "DATA_IS_CHARGING") {
+        entity
+            .base
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(charging));
     }
 }
 

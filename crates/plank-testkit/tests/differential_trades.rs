@@ -14,6 +14,11 @@
 //!   the menu open (the restock reaches the client), then idles across a day and the
 //!   catch-up drops the demand back.
 //! * [`sleeping_trade`]: a sleeping villager opens nothing; after waking it trades.
+//! * [`fresh_offers_26_4`]: fresh villagers (a level-4 farmer, a level-1 weaponsmith, a
+//!   level-1 librarian and a wandering trader) generate their offers from the shipped trade
+//!   data on open; the offers packets are compared. The farmer's cake cost, the
+//!   weaponsmith's enchanted iron sword uses and the wandering trader's common pool differ
+//!   between the releases, so a server serving the other release's trades disagrees.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -27,6 +32,7 @@
 #![allow(clippy::too_many_lines)]
 
 use anyhow::Result;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{MerchantOffers as OffersPacket, OpenScreen, SelectTrade};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, decode_exact};
@@ -148,30 +154,13 @@ fn record_packets<T: Decode>(lab: &mut Lab<'_>, index: usize, id: i32) -> Vec<T>
         .collect()
 }
 
-/// The wire ids of `name` in both versions (26.4 inserted a packet ahead of the
-/// merchant packets, shifting their ids by one): a Lab trace carries one version's ids,
-/// and decoding the other version's packet at the same id simply fails.
-fn packet_ids(name: &str) -> [i32; 2] {
-    let id_26_4 = plank_protocol::version_ids::table("26.4", "play", "clientbound")
-        .and_then(|table| table.id_of(name))
-        .unwrap_or(-1);
-    [
-        plank_protocol::version_ids::table("26.3", "play", "clientbound")
-            .and_then(|table| table.id_of(name))
-            .unwrap_or(-1),
-        id_26_4,
-    ]
-}
-
 /// The offers packets of records `from..`, as [`offers_line`]s.
 fn offers_since(lab: &mut Lab<'_>, from: usize) -> Vec<String> {
     let end = lab.s.records().len();
     let mut out = Vec::new();
     for index in from..end {
-        for id in packet_ids("minecraft:merchant_offers") {
-            for offers in record_packets::<OffersPacket>(lab, index, id) {
-                out.push(offers_line(&offers));
-            }
+        for offers in record_packets::<OffersPacket>(lab, index, cb::MERCHANT_OFFERS) {
+            out.push(offers_line(&offers));
         }
     }
     out
@@ -182,10 +171,8 @@ fn last_open_id(lab: &mut Lab<'_>, from: usize) -> Option<i32> {
     let end = lab.s.records().len();
     let mut last = None;
     for index in from..end {
-        for id in packet_ids("minecraft:open_screen") {
-            for open in record_packets::<OpenScreen>(lab, index, id) {
-                last = Some(open.container_id.0);
-            }
+        for open in record_packets::<OpenScreen>(lab, index, cb::OPEN_SCREEN) {
+            last = Some(open.container_id.0);
         }
     }
     last
@@ -794,5 +781,92 @@ async fn witnessed_kill_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lines.sort();
     push(lab, "saved witness", lines);
+    Ok(())
+}
+
+// =============================================================================================
+// Fresh offers against the 26.4 trade data
+// =============================================================================================
+
+/// A fresh villager (no offers yet) of `profession` at `level`, plains type.
+fn fresh_villager(profession: &str, level: i32) -> String {
+    format!(
+        "{{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,\
+         VillagerData:{{type:\"minecraft:plains\",profession:\"minecraft:{profession}\",level:{level}}},\
+         VillagerDataFinalized:1b,Xp:0}}"
+    )
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn fresh_offers_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, "trades_fresh_offers_26_4", |lab| {
+        Box::pin(fresh_offers_26_4_body(lab))
+    });
+}
+
+/// Opens each fresh merchant once and compares the offers its menu generated: the level-4
+/// farmer always offers both level-4 trades (the cake at one emerald in 26.4, three in
+/// 26.3), the level-1 weaponsmith offers two of its three level-1 trades (the enchanted
+/// iron sword at three uses in 26.4, twelve in 26.3), the level-1 librarian is a control
+/// whose trades did not change, and the wandering trader draws five from the common pool
+/// that gained the icicle and ice crystal trades in 26.4.
+async fn fresh_offers_26_4_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("time set 1000").await?;
+    let cases: [(&str, &str, String, f64); 4] = [
+        ("farmer4", "villager", fresh_villager("farmer", 4), 3.5),
+        (
+            "weaponsmith1",
+            "villager",
+            fresh_villager("weaponsmith", 1),
+            7.5,
+        ),
+        (
+            "librarian1",
+            "villager",
+            fresh_villager("librarian", 1),
+            11.5,
+        ),
+        (
+            "trader",
+            "wandering_trader",
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b}".to_owned(),
+            15.5,
+        ),
+    ];
+    let mut merchants = Vec::new();
+    for (label, entity, nbt, x) in &cases {
+        let merchant = lab.summon(label, entity, [*x, -60.0, 2.5], nbt).await?;
+        merchants.push((label, merchant, *x));
+    }
+    lab.steps("settle", 3).await?;
+    for (label, merchant, x) in &merchants {
+        // Stand Alpha beside this merchant: the interact packet is answered only in reach.
+        lab.cmd(&format!("tp Alpha {} -60 0.5 0 0", x - 2.0))
+            .await?;
+        let from = lab.s.records().len();
+        lab.interact(&format!("open {label}"), merchant).await?;
+        lab.steps(&format!("{label} menu"), 2).await?;
+        let mut lines = offers_since(lab, from);
+        anyhow::ensure!(
+            !lines.is_empty(),
+            "no offers packet arrived for the fresh {label}"
+        );
+        lines.sort();
+        let lines: Vec<String> = lines
+            .into_iter()
+            .map(|line| format!("{label}: {line}"))
+            .collect();
+        push(lab, &format!("fresh {label} offers"), lines);
+        if let Some(id) = last_open_id(lab, from) {
+            lab.s
+                .close_menu(&format!("close {label}"), ALPHA, id)
+                .await?;
+        }
+    }
     Ok(())
 }

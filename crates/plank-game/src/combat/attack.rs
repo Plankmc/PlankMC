@@ -314,6 +314,8 @@ pub struct StabHit {
     /// The extra knockback strength (`getKnockback`) after the 0.4, when the stab deals
     /// knockback.
     pub knockback: Option<f64>,
+    /// Whether a passenger target is taken off its vehicle (`dismounts`).
+    pub dismount: bool,
     /// The knockback direction (`sin(yaw)`, `−cos(yaw)`).
     pub direction: (f64, f64),
     /// A positive magic boost (`animate` 2).

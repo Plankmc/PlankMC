@@ -3352,6 +3352,8 @@ trigger setblock 4 -56 7 minecraft:redstone_block
                     y: -4,
                     blocks: Paletted::from_values(values),
                     biomes: Paletted::single("minecraft:plains"),
+                    biome_grid: crate::model::BiomeGrid::Cells,
+                    noise_biomes: None,
                     non_air: None,
                     fluids: None,
                 }],

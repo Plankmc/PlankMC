@@ -3,16 +3,12 @@
 //! Output (all files start with an `@generated` header and are skipped by rustfmt):
 //! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static registries
 //!   and the version translation of the built-in registries. The synchronized registry
-//!   data, the dimension types, their translations and the resolved tags are read from
-//!   the server jar at startup instead.
+//!   data, the dimension types, their translations, the resolved tags and the world
+//!   generation registries are read from the server jar at startup instead.
 //! * `crates/plank-data/src/generated/{block_physics,shapes,light,items,sound_types}.rs`: the
 //!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
 //! * `crates/plank-data/src/generated/{attributes,entity_types,entity_data,mob_data,mob_effects,potions}.rs`:
 //!   the data probe's entity tables (M10 D12, D44).
-//! * `crates/plank-data/src/generated/worldgen.rs`: the data-driven worldgen registries (noise
-//!   settings, density functions, noises, biome source parameters, surface rules and conditions,
-//!   carvers, features, placed features, structures, structure sets, template pools), one
-//!   minified JSON string per entry (M12, layer 1).
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
 //! * Structured game data as minified JSON next to the crate that decodes it with its own codecs
 //!   (`plank-items`: item component defaults; `plank-game`: recipes, recipe unlocks and block
@@ -129,16 +125,10 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
     let items_out = root.join("crates/plank-items/src/generated");
     let game_out = root.join("crates/plank-game/src/generated");
     let registries = read(&data, "registries.json")?;
-    let mut files = vec![
-        (
-            data_out.join(format!("registries_{tag}.rs")),
-            gen_static_registries(&registries, version)?,
-        ),
-        (
-            data_out.join(format!("worldgen_{tag}.rs")),
-            gen_worldgen(&data, version)?,
-        ),
-    ];
+    let mut files = vec![(
+        data_out.join(format!("registries_{tag}.rs")),
+        gen_static_registries(&registries, version)?,
+    )];
     for (out, name) in [
         (&items_out, "item_components.json"),
         (&game_out, "recipes.json"),
@@ -160,49 +150,6 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
 /// A data file as minified JSON with a trailing newline (decoded at startup by the crate).
 fn minified(value: &Value) -> Result<String> {
     Ok(serde_json::to_string(value)? + "\n")
-}
-
-/// The worldgen registries (M12, layer 1): each entry's id with its data-pack JSON, minified,
-/// in a `(id, json)` table sorted by id. The tables expose the data, not interpret it.
-fn gen_worldgen(data: &Path, version: &str) -> Result<String> {
-    let mut out = format!("{HEADER}{version}/worldgen/. Do not edit by hand.\n\n");
-    for (registry, file, name) in crate::extract::WORLDGEN_REGISTRIES {
-        let entries = read(&data.join("worldgen"), &format!("{file}.json"))?;
-        let entries = entries
-            .as_object()
-            .with_context(|| format!("worldgen/{file}.json must be an object"))?;
-        let mut pairs: Vec<_> = entries.iter().collect();
-        pairs.sort_by_key(|(id, _)| id.as_str());
-        let _ = writeln!(
-            out,
-            "/// `{registry}` entries: `(id, minified JSON)`, sorted by id (byte order)."
-        );
-        let _ = writeln!(out, "pub static {name}: &[(&str, &str)] = &[");
-        for (id, value) in pairs {
-            let json = serde_json::to_string(value)?;
-            let _ = writeln!(out, "    ({}, {}),", lit(id), lit(&json));
-        }
-        out.push_str("];\n");
-        out.push('\n');
-    }
-    let (file, name) = crate::extract::BIOME_GENERATION_SETTINGS;
-    let entries = read(&data.join("worldgen"), &format!("{file}.json"))?;
-    let entries = entries
-        .as_object()
-        .with_context(|| format!("worldgen/{file}.json must be an object"))?;
-    let mut pairs: Vec<_> = entries.iter().collect();
-    pairs.sort_by_key(|(id, _)| id.as_str());
-    out.push_str(
-        "/// Bootstrap biome generation settings: `(biome id, minified JSON)`, sorted by id \
-         (byte order).\n",
-    );
-    let _ = writeln!(out, "pub static {name}: &[(&str, &str)] = &[");
-    for (id, value) in pairs {
-        let json = serde_json::to_string(value)?;
-        let _ = writeln!(out, "    ({}, {}),", lit(id), lit(&json));
-    }
-    out.push_str("];\n");
-    Ok(out)
 }
 
 fn read(dir: &Path, name: &str) -> Result<Value> {

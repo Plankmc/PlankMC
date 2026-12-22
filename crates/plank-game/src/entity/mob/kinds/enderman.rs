@@ -542,6 +542,7 @@ pub fn teleport_to(
         let base = cx.base_mut();
         base.pos = to;
         base.old_pos = to;
+        base.forget_known_position();
         base.old_yaw = base.yaw;
         base.old_pitch = base.pitch;
     }

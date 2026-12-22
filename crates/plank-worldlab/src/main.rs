@@ -596,6 +596,10 @@ struct RunArgs {
     /// Skip paper-gen, plank-gen and compare-disk.
     #[arg(long)]
     skip_disk: bool,
+    /// Pregenerate Paper a second time and print every judged group against the spread of the
+    /// two Paper worlds.
+    #[arg(long, conflicts_with = "skip_disk")]
+    paper_twice: bool,
     /// Compare Paper's world with the Anvil world the real Plank server writes instead of
     /// Plank's in-process generator.
     #[arg(long)]
@@ -1017,6 +1021,7 @@ fn run_all(args: RunArgs) -> Result<ExitCode> {
         pregen: args.pregen,
         diff: args.diff.options(),
         skip_disk: args.skip_disk,
+        paper_twice: args.paper_twice,
         plank_anvil: args.plank_anvil,
         write_trusted: !args.no_write_trusted,
         skip_net: args.skip_net,
@@ -1444,7 +1449,11 @@ mod tests {
         let Command::Run(default) = parse(&["run", "--plank-anvil"]) else {
             panic!("not run");
         };
-        assert!(!default.no_write_trusted);
+        assert!(!default.no_write_trusted && !default.paper_twice);
+        let Command::Run(twice) = parse(&["run", "--paper-twice"]) else {
+            panic!("not run");
+        };
+        assert!(twice.paper_twice);
         let Command::RelightDisk(relight) = parse(&[
             "relight-disk",
             "--paper",

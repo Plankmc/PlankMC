@@ -1328,3 +1328,33 @@ fn a_rider_shoots_down_through_the_own_mount() {
     });
     assert_eq!(hurt, [false, true], "the cow is hit (own mount, other)");
 }
+
+/// Falling out of a block scales the motion by three draws of the entity random, x first,
+/// then y, then z.
+#[test]
+fn start_falling_scales_motion_by_x_y_z_draws() {
+    let mut world = world();
+    let id = spawn(
+        &mut world,
+        "minecraft:arrow",
+        v(0.5, -50.0, 0.5),
+        v(1.0, 2.0, -3.0),
+        |_, projectile| projectile.kind.arrow_mut().unwrap().in_ground = true,
+    );
+    let motion = base(&world, id).motion;
+    world.context().entity_random.set_seed(5);
+    start_falling(&mut world, id);
+    let mut sim = JavaRandom::new(5);
+    let x = f64::from(sim.next_float() * 0.2);
+    let y = f64::from(sim.next_float() * 0.2);
+    let z = f64::from(sim.next_float() * 0.2);
+    assert_eq!(
+        base(&world, id).motion,
+        v(motion.x * x, motion.y * y, motion.z * z)
+    );
+    assert!(!arrow(&world, id).in_ground);
+    assert_eq!(
+        world.context().entity_random.next_int(1000),
+        sim.next_int(1000)
+    );
+}

@@ -341,6 +341,12 @@ fn mid_fall_relogin_takes_the_saved_fall() {
         let server = TickServer::start(kind, &base.clone().with_world(world.path())).unwrap();
         let health = rt.block_on(async {
             let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
+            // Players heal in wall time while the game is frozen, which would change the
+            // health read after the landing.
+            script
+                .rule_off("minecraft:overworld", "natural_health_regeneration")
+                .await
+                .unwrap();
             for i in 1..=10 {
                 fall_step(&mut script, ALPHA, 0.5, -49.0 - f64::from(i), -9.5, false)
                     .await
@@ -351,12 +357,7 @@ fn mid_fall_relogin_takes_the_saved_fall() {
                 .unwrap();
             script.run_ticks("landed", 5).await.unwrap();
             let mut last = None;
-            // The trace carries the session version's own packet ids.
-            let set_health = if version == plank_data::GameVersion::V26_4 {
-                plank_protocol::ids::play::clientbound::SET_HEALTH
-            } else {
-                plank_protocol::ids_26_3::play::clientbound::SET_HEALTH
-            };
+            let set_health = plank_protocol::ids_26_3::play::clientbound::SET_HEALTH;
             for packet in &script.session(ALPHA).unwrap().trace().packets {
                 if packet.state == plank_protocol::State::Play
                     && packet.id == set_health
@@ -369,12 +370,12 @@ fn mid_fall_relogin_takes_the_saved_fall() {
             last
         });
         let _world = server.stop().unwrap();
-        // The whole 20-block fall: 17 raw damage, taken as a little less on Paper's
-        // timeline (measured 5.83 health left) and 3 on Plank's; a reset fall distance
-        // would leave about 13 either way.
-        assert!(
-            health.is_some_and(|h| (2.0..=6.5).contains(&h)),
-            "{label}: landing after the rejoin takes the whole fall's damage, health {health:?}"
+        // The whole 20-block fall: 17 damage, so 3 health on every server and version (measured
+        // with natural regeneration off); a reset fall distance would leave about 13.
+        assert_eq!(
+            health,
+            Some(3.0),
+            "{label}: landing after the rejoin takes the whole fall's damage"
         );
         println!("{label}: mid-fall relogin landed at {health:?} health");
     }
