@@ -81,12 +81,6 @@ use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
 use plank_game::block_entity::spawner::EggOnSpawner;
 
-/// Half the width of a player's bounding box.
-const PLAYER_HALF_WIDTH: f64 = 0.3;
-/// Height of a standing player's bounding box.
-const STANDING_HEIGHT: f64 = 1.8;
-/// Height of a crouching player's bounding box.
-const CROUCHING_HEIGHT: f64 = 1.5;
 /// `ServerGamePacketListenerImpl`'s hit-location tolerance around the clicked block's centre.
 const MAX_HIT_DISTANCE_FROM_CENTER: f64 = 1.000_000_1;
 /// Duration of the default arm swing.
@@ -291,7 +285,8 @@ impl ServerState {
         }
     }
 
-    /// Bounding boxes of the players that block building (not spectators), then of the
+    /// Bounding boxes, in their pose and scale, of the players that block building (not
+    /// spectators, nor a dead body already removed), then of the
     /// entities with `blocksBuilding` (alive): mobs (M11a), boats and minecarts, armor stands,
     /// end crystals, primed TNT and falling blocks (v1.0). Items, experience orbs, projectiles,
     /// frames, paintings and clouds do not block.
@@ -301,23 +296,8 @@ impl ServerState {
         let mut boxes: Vec<Aabb> = self
             .players
             .values()
-            .filter(|p| !p.is_spectator())
-            .map(|p| {
-                let pos = p.pos();
-                let height = if self.tracking.is_crouching(p.connection_id()) {
-                    CROUCHING_HEIGHT
-                } else {
-                    STANDING_HEIGHT
-                };
-                [
-                    pos.x - PLAYER_HALF_WIDTH,
-                    pos.y,
-                    pos.z - PLAYER_HALF_WIDTH,
-                    pos.x + PLAYER_HALF_WIDTH,
-                    pos.y + height,
-                    pos.z + PLAYER_HALF_WIDTH,
-                ]
-            })
+            .filter(|p| !p.is_spectator() && !p.body_removed())
+            .map(|p| p.pose_box(p.pos()))
             .collect();
         boxes.extend(mobs);
         boxes
