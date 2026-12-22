@@ -39,6 +39,16 @@ pub(super) fn build_lock(version: plank_data::GameVersion) -> &'static Mutex<()>
     }
 }
 
+/// Why the build of `version` failed, once it has: the block is gone then, and every later
+/// caller is told the first cause.
+fn build_failure(version: plank_data::GameVersion) -> &'static OnceLock<String> {
+    static FAILURES: [OnceLock<String>; 2] = [OnceLock::new(), OnceLock::new()];
+    match version {
+        plank_data::GameVersion::V26_3 => &FAILURES[0],
+        plank_data::GameVersion::V26_4 => &FAILURES[1],
+    }
+}
+
 /// The message of a manager asked for before its advancements were handed over.
 fn not_installed(version: plank_data::GameVersion) -> String {
     format!(
@@ -73,8 +83,8 @@ impl AdvancementManager {
     /// Builds the manager of `version` under its build lock and publishes it before
     /// the lock is released (and the block dropped), so every waiting thread finds it
     /// cached. The build runs under `version`'s selection: the names the conditions
-    /// mention (items) resolve in the release they were written for. A failure is
-    /// returned as it is; the block is not put back.
+    /// mention (items) resolve in the release they were written for. A failure is kept
+    /// and returned to this and every later caller; the block is not put back.
     fn build_installed(
         version: plank_data::GameVersion,
         slot: &'static OnceLock<Self>,
@@ -85,11 +95,15 @@ impl AdvancementManager {
         if let Some(manager) = slot.get() {
             return Ok(manager);
         }
+        if let Some(error) = build_failure(version).get() {
+            return Err(error.clone());
+        }
         #[cfg(test)]
         plank_mojang::testing::install_advancements_of(version).expect("official server jar");
         let block = plank_data::advancements::take_advancements(version)
             .ok_or_else(|| not_installed(version))?;
-        let built = plank_data::game_data::with_version(version, || Self::from_block(&block))?;
+        let built = plank_data::game_data::with_version(version, || Self::from_block(&block))
+            .map_err(|error| build_failure(version).get_or_init(|| error).clone())?;
         Ok(slot.get_or_init(|| built))
     }
 
@@ -121,6 +135,9 @@ impl AdvancementManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if manager_slot(version).get().is_some() {
             return Ok(());
+        }
+        if let Some(error) = build_failure(version).get() {
+            return Err(error.clone());
         }
         #[cfg(test)]
         plank_mojang::testing::install_advancements_of(version).expect("official server jar");

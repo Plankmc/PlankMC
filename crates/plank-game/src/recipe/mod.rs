@@ -126,6 +126,16 @@ fn manager_slot(version: plank_data::GameVersion) -> &'static OnceLock<RecipeMan
     }
 }
 
+/// Why the build of `version` failed, once it has: the block is gone then, and every later
+/// caller is told the first cause.
+fn build_failure(version: plank_data::GameVersion) -> &'static OnceLock<String> {
+    static FAILURES: [OnceLock<String>; 2] = [OnceLock::new(), OnceLock::new()];
+    match version {
+        plank_data::GameVersion::V26_3 => &FAILURES[0],
+        plank_data::GameVersion::V26_4 => &FAILURES[1],
+    }
+}
+
 /// The message of a manager asked for before its recipes were handed over.
 fn not_installed(version: plank_data::GameVersion) -> String {
     format!(
@@ -154,7 +164,7 @@ fn build_lock(version: plank_data::GameVersion) -> &'static Mutex<()> {
 /// thread finds it cached. The decode runs under `version`'s selection: names
 /// the recipes mention (items, potions) resolve in the release they were written
 /// for, which may know entries the running release does not. A decode failure is
-/// returned as it is; the block is not put back.
+/// kept and returned to this and every later caller; the block is not put back.
 fn build_manager(
     version: plank_data::GameVersion,
     slot: &'static OnceLock<RecipeManager>,
@@ -165,12 +175,16 @@ fn build_manager(
     if let Some(manager) = slot.get() {
         return Ok(manager);
     }
+    if let Some(error) = build_failure(version).get() {
+        return Err(error.clone());
+    }
     #[cfg(test)]
     plank_mojang::testing::install_recipes().expect("official server jar");
     let block = plank_data::recipes::take_recipes(version).ok_or_else(|| not_installed(version))?;
     let built = plank_data::game_data::with_version(version, || {
         RecipeManager::from_entries(plank_data::packed::unpack_entries(&block))
-    })?;
+    })
+    .map_err(|error| build_failure(version).get_or_init(|| error).clone())?;
     Ok(slot.get_or_init(|| built))
 }
 
@@ -189,6 +203,9 @@ pub fn validate_recipes(version: plank_data::GameVersion) -> Result<(), String> 
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if manager_slot(version).get().is_some() {
         return Ok(());
+    }
+    if let Some(error) = build_failure(version).get() {
+        return Err(error.clone());
     }
     #[cfg(test)]
     plank_mojang::testing::install_recipes().expect("official server jar");
