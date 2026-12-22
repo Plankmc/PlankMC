@@ -1734,7 +1734,7 @@ fn record_damage(
         .or_else(|| {
             state
                 .last_hurt_by_mob
-                .filter(|(_, stamp)| game_time - stamp <= KILL_CREDIT_TICKS)
+                .filter(|(_, stamp)| game_time - stamp <= crate::living::state::KILL_CREDIT_TICKS)
                 .and_then(|(entity, _)| ctx.source_entity(entity))
         })
         .map(|killer| killer.name);
