@@ -162,3 +162,11 @@ fn a_dashing_nautilus_announces_the_dash() {
     });
     assert_eq!(posted(&mut world, id), [GameEvent::ENTITY_ACTION]);
 }
+
+#[test]
+fn horse_armor_put_on_by_hand_is_an_equip() {
+    let (mut world, id) = level("minecraft:horse", "minecraft:iron_horse_armor");
+    ticked(&mut world, id);
+    interact(&mut world, id);
+    assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);
+}
