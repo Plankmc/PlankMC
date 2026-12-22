@@ -39,7 +39,7 @@ use plank_testkit::tick_cases::{Kind, TickScript, TickServer};
 use plank_types::{ChunkPos, offline_uuid};
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, differential, differential_two_players, differential_with_players,
+    ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
     is_pickup, mask, setup,
 };
 
@@ -834,8 +834,39 @@ async fn alpha_pos_rounded(lab: &mut Lab<'_>) -> Result<String> {
     ))
 }
 
+/// What each of the two players received after `from`: the sorted window, then the
+/// dismount's own packets in the order they arrived, repeats included (the passengers
+/// of `vehicle`, the effects, the player's position and the vehicle's removal).
+fn rider_packets(lab: &mut Lab<'_>, title: &str, vehicle: &str, from: usize) {
+    for name in [ALPHA, BRAVO] {
+        lab.window_of(
+            name,
+            &format!("{title}, {name}"),
+            from,
+            Style::QUIET,
+            &mount_line,
+        );
+        let vehicle = crate::differential_mobs::norm_labels(vehicle, "<none>");
+        let ordered: Vec<String> = (from..lab.s.records().len())
+            .flat_map(|index| lab.record_lines_of(name, index, Style::QUIET))
+            .filter_map(|line| mount_line(&line))
+            .filter(|line| {
+                line.starts_with("player_position ")
+                    || (line.contains(&vehicle)
+                        && ["passengers ", "remove ", "effect ", "remove_effect "]
+                            .iter()
+                            .any(|kind| line.starts_with(kind)))
+            })
+            .collect();
+        lab.out.push(format!("## {title}, {name}, in order"));
+        lab.out
+            .extend(ordered.into_iter().map(|line| format!("  {line}")));
+    }
+}
+
 /// A saddled pig ridden by Alpha is killed: Alpha (the rider) and Bravo (the observer)
-/// must see the same eject and removal packets, and Alpha's next move must land.
+/// each see the same eject and removal packets as on Paper, and Alpha's next move must
+/// land.
 async fn rider_pig_killed_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
     lab.cmds(&[
@@ -860,21 +891,7 @@ async fn rider_pig_killed_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.cmd("kill @e[type=minecraft:pig]").await?;
     lab.steps("killed", 30).await?;
-    let version_26_4 = lab.s.version() == plank_data::GameVersion::V26_4;
-    lab.window(
-        "the pig killed under its rider",
-        from,
-        Style::QUIET,
-        &|line: &str| {
-            // The 26.4 trace rendering cannot decode a few packets here (their
-            // bytes carry per-connection randomness); 26.3 decodes them all.
-            if version_26_4 && line.contains("<undecodable") {
-                None
-            } else {
-                mount_line(line)
-            }
-        },
-    );
+    rider_packets(lab, "the pig killed under its rider", &pig, from);
     move_alpha(lab, [3.5, -60.0, 0.5]).await?;
     lab.steps("moved", 3).await?;
     let pos = alpha_pos_rounded(lab).await?;
@@ -907,19 +924,7 @@ async fn rider_minecart_killed_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.cmd("kill @e[type=minecraft:minecart]").await?;
     lab.steps("destroyed", 5).await?;
-    let version_26_4 = lab.s.version() == plank_data::GameVersion::V26_4;
-    lab.window(
-        "the minecart destroyed under its rider",
-        from,
-        Style::QUIET,
-        &|line: &str| {
-            if version_26_4 && line.contains("<undecodable") {
-                None
-            } else {
-                mount_line(line)
-            }
-        },
-    );
+    rider_packets(lab, "the minecart destroyed under its rider", &cart, from);
     move_alpha(lab, [3.5, -60.0, 0.5]).await?;
     lab.steps("moved", 3).await?;
     let pos = alpha_pos_rounded(lab).await?;

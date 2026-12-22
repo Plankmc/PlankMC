@@ -476,11 +476,16 @@ impl<'a> Lab<'a> {
 
     /// The lines of record `index` for Alpha in `style`.
     pub(crate) fn record_lines(&self, index: usize, style: Style) -> Vec<String> {
+        self.record_lines_of(ALPHA, index, style)
+    }
+
+    /// [`Self::record_lines`] for the joined player `name`.
+    pub(crate) fn record_lines_of(&self, name: &str, index: usize, style: Style) -> Vec<String> {
         let record = &self.s.records()[index];
-        let Some(step) = record.players.iter().find(|p| p.name == ALPHA) else {
+        let Some(step) = record.players.iter().find(|p| p.name == name) else {
             return Vec::new();
         };
-        let Some(player) = self.s.players().iter().find(|p| p.name == ALPHA) else {
+        let Some(player) = self.s.players().iter().find(|p| p.name == name) else {
             return Vec::new();
         };
         let mut labels = self.s.labels().clone();
@@ -530,8 +535,20 @@ impl<'a> Lab<'a> {
         style: Style,
         map: &dyn Fn(&str) -> Option<String>,
     ) {
+        self.window_of(ALPHA, title, from, style, map);
+    }
+
+    /// [`Self::window`] over the lines of the joined player `name`.
+    pub(crate) fn window_of(
+        &mut self,
+        name: &str,
+        title: &str,
+        from: usize,
+        style: Style,
+        map: &dyn Fn(&str) -> Option<String>,
+    ) {
         let mut lines: Vec<String> = (from..self.s.records().len())
-            .flat_map(|index| self.record_lines(index, style))
+            .flat_map(|index| self.record_lines_of(name, index, style))
             .filter(|l| l != "~tick~" && l != "bundle")
             .filter_map(|l| map(&l))
             .collect();
@@ -545,17 +562,8 @@ impl<'a> Lab<'a> {
 pub(crate) type Body =
     for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
 
-/// Starts a server of `kind` from `setup`, joins `names`, runs `body` and returns its lines.
-pub(crate) fn run_with(
-    setup: &TickSetup,
-    kind: Kind,
-    body: Body,
-    started: Option<&dyn Fn()>,
-) -> Vec<String> {
-    run_with_names(setup, kind, body, started, &[ALPHA])
-}
-
-/// [`run_with`] for a script with several joined players (Alpha is `names[0]`).
+/// Starts a server of `kind` from `setup`, joins `names` (Alpha is `names[0]`), runs
+/// `body` and returns its lines.
 pub(crate) fn run_with_names(
     setup: &TickSetup,
     kind: Kind,
