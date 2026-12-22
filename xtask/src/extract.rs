@@ -23,7 +23,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
-use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use crate::util::{self, workspace_root};
@@ -101,14 +100,10 @@ pub fn transform(version: &str) -> Result<()> {
 
     let pack = generated.join("data").join("minecraft");
     // The data-driven registries of the generated pack, in memory only: their entry lists
-    // and synchronized entry data are read from the server jar at startup now, but the
-    // world generation files below are still derived from this listing while they stay
-    // committed. The tags are resolved from the server jar at startup too; the game-data
-    // step below only needs to know which item tags exist.
+    // and synchronized entry data are read from the server jar at startup now, as are
+    // the world generation files. The tags are resolved from the server jar at startup
+    // too; the game-data step below only needs to know which item tags exist.
     let dynamic = dynamic_registries(&pack)?;
-
-    // The data-driven worldgen registries the noise world generation layers consume (M12).
-    worldgen(&dynamic, &out)?;
 
     let mut registry_entries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (name, registry) in &static_registries {
@@ -369,8 +364,6 @@ fn compact_blocks(raw: &Value) -> Result<Value> {
 struct DynamicRegistry {
     /// Entry ids in vanilla registry order.
     entries: Vec<String>,
-    /// Source file of each entry.
-    files: IndexMap<String, PathBuf>,
 }
 
 /// Lists every data-driven registry in the vanilla data pack with its entries.
@@ -406,10 +399,7 @@ fn read_registry_dir(dir: &Path) -> Result<DynamicRegistry> {
         vanilla_identifier_order(&format!("{a}.json"), &format!("{b}.json"))
     });
     let entries = files.iter().map(|(id, _)| id.clone()).collect();
-    Ok(DynamicRegistry {
-        entries,
-        files: files.into_iter().collect(),
-    })
+    Ok(DynamicRegistry { entries })
 }
 
 pub(crate) fn collect_json_files(
@@ -436,140 +426,6 @@ pub(crate) fn vanilla_identifier_order(a: &str, b: &str) -> Ordering {
     let (ns_a, path_a) = a.split_once(':').unwrap_or(("minecraft", a));
     let (ns_b, path_b) = b.split_once(':').unwrap_or(("minecraft", b));
     path_a.cmp(path_b).then_with(|| ns_a.cmp(ns_b))
-}
-
-// ---------------------------------------------------------------------------------------------
-// Worldgen data (M12, layer 1)
-// ---------------------------------------------------------------------------------------------
-
-/// The data-driven worldgen registries the noise world generation layers consume, as
-/// `(registry name, file stem, generated table name)`. The brief's list: noise settings,
-/// density functions, noises, multi-noise biome parameters, surface rules (and their
-/// conditions), carvers, configured/placed features, structures, structure sets and template
-/// pools. Each registry is written to `data/<version>/worldgen/<stem>.json` as an ordered map
-/// `{id: entry}` with entries in vanilla registry order and values unchanged.
-pub const WORLDGEN_REGISTRIES: &[(&str, &str, &str)] = &[
-    (
-        "minecraft:worldgen/noise_settings",
-        "noise_settings",
-        "NOISE_SETTINGS",
-    ),
-    (
-        "minecraft:worldgen/density_function",
-        "density_function",
-        "DENSITY_FUNCTIONS",
-    ),
-    ("minecraft:worldgen/noise", "noise", "NOISES"),
-    (
-        "minecraft:worldgen/multi_noise_biome_source_parameter_list",
-        "multi_noise_biome_source_parameter_list",
-        "MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS",
-    ),
-    (
-        "minecraft:worldgen/material_rule",
-        "material_rule",
-        "MATERIAL_RULES",
-    ),
-    (
-        "minecraft:worldgen/material_condition",
-        "material_condition",
-        "MATERIAL_CONDITIONS",
-    ),
-    ("minecraft:worldgen/carver", "carver", "CARVERS"),
-    ("minecraft:worldgen/feature", "feature", "FEATURES"),
-    (
-        "minecraft:worldgen/placed_feature",
-        "placed_feature",
-        "PLACED_FEATURES",
-    ),
-    (
-        "minecraft:worldgen/processor_list",
-        "processor_list",
-        "PROCESSOR_LISTS",
-    ),
-    ("minecraft:worldgen/structure", "structure", "STRUCTURES"),
-    (
-        "minecraft:worldgen/structure_set",
-        "structure_set",
-        "STRUCTURE_SETS",
-    ),
-    (
-        "minecraft:worldgen/template_pool",
-        "template_pool",
-        "TEMPLATE_POOLS",
-    ),
-];
-
-/// Bootstrap-only biome generation settings derived from the full biome registry entries.
-pub const BIOME_GENERATION_SETTINGS: (&str, &str) =
-    ("biome_generation_settings", "BIOME_GENERATION_SETTINGS");
-
-/// Writes every worldgen registry in [`WORLDGEN_REGISTRIES`] and the bootstrap-only biome
-/// generation settings into `data/<version>/worldgen/`.
-///
-/// The entries come from `dynamic` (the generator output's listing of the data pack), in
-/// vanilla registry order; each value is the data pack's JSON, unchanged. The
-/// files are committed facts only, never interpreted here (that is the later layers' job).
-fn worldgen(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<()> {
-    let worldgen_dir = out.join("worldgen");
-    fs::create_dir_all(&worldgen_dir)?;
-    for (registry, file, _) in WORLDGEN_REGISTRIES {
-        let registry = dynamic
-            .get(*registry)
-            .with_context(|| format!("worldgen registry {registry} missing from generated data"))?;
-        let mut entries = IndexMap::new();
-        for (id, path) in &registry.files {
-            entries.insert(id.clone(), read_json(path)?);
-        }
-        write_json(
-            &worldgen_dir.join(format!("{file}.json")),
-            &serde_json::to_value(entries)?,
-        )?;
-        eprintln!("worldgen: {file} ({} entries)", registry.entries.len());
-    }
-    let biomes = dynamic
-        .get("minecraft:worldgen/biome")
-        .context("worldgen biome registry missing from generated data")?;
-    let mut generation_settings = IndexMap::new();
-    for (id, path) in &biomes.files {
-        let biome = read_json(path)?;
-        let biome = biome
-            .as_object()
-            .with_context(|| format!("biome {id} must be an object"))?;
-        // A single carver may be written as a plain string (the nether biomes do).
-        let carvers = match biome.get("carvers") {
-            Some(Value::String(carver)) => Value::Array(vec![Value::String(carver.clone())]),
-            Some(list) => list.clone(),
-            None => bail!("biome {id} has no carvers"),
-        };
-        ensure!(carvers.is_array(), "biome {id} carvers must be an array");
-        let features = biome
-            .get("features")
-            .with_context(|| format!("biome {id} has no features"))?;
-        ensure!(
-            features
-                .as_array()
-                .is_some_and(|steps| steps.iter().all(Value::is_array)),
-            "biome {id} features must be an array of arrays"
-        );
-        generation_settings.insert(
-            id.clone(),
-            serde_json::json!({
-                "carvers": carvers,
-                "features": features,
-            }),
-        );
-    }
-    write_json(
-        &worldgen_dir.join(format!("{}.json", BIOME_GENERATION_SETTINGS.0)),
-        &serde_json::to_value(&generation_settings)?,
-    )?;
-    eprintln!(
-        "worldgen: {} ({} entries)",
-        BIOME_GENERATION_SETTINGS.0,
-        generation_settings.len()
-    );
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------

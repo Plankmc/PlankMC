@@ -9,26 +9,23 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use crate::util::{self, workspace_root};
+use crate::util;
 
 /// Writes the templates of `version` into the target cache.
 pub fn dump(version: &str) -> Result<()> {
     let game = plank_mojang::game_version(version)
         .with_context(|| format!("Minecraft {version} is not supported by plank-mojang"))?;
-    let worldgen = workspace_root().join("data").join(version).join("worldgen");
-    let features = read_map(&worldgen.join("feature.json"))?;
-    let pools = read_map(&worldgen.join("template_pool.json"))?;
-    let structures = read_map(&worldgen.join("structure.json"))?;
-    let feature_refs = refs(&features);
-    let pool_refs = refs(&pools);
-    let structure_refs = refs(&structures);
-
     let assets = plank_mojang::Assets::ensure(game, &util::cache_dir("mojang")?)?;
+    // The selection is read from the same jar pass as the templates themselves: the
+    // worldgen tables it names are no longer committed files.
+    let loaded = assets.registry_data()?;
+    let feature_refs = refs(&loaded.worldgen.features);
+    let pool_refs = refs(&loaded.worldgen.template_pools);
+    let structure_refs = refs(&loaded.worldgen.structures);
     let templates = assets.templates(&plank_mojang::TemplateSelection {
         features: &feature_refs,
         template_pools: &pool_refs,
@@ -74,21 +71,6 @@ pub fn dump(version: &str) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// One registry file `{id: entry}` as `(id, minified JSON)` pairs, sorted by id.
-fn read_map(path: &Path) -> Result<Vec<(String, String)>> {
-    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let value: Value = serde_json::from_str(&text)?;
-    let object = value
-        .as_object()
-        .with_context(|| format!("{} must be an object", path.display()))?;
-    let mut entries: Vec<(String, String)> = object
-        .iter()
-        .map(|(id, entry)| Ok((id.clone(), serde_json::to_string(entry)?)))
-        .collect::<Result<_>>()?;
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(entries)
 }
 
 /// Borrows `(id, JSON)` pairs as `(&str, &str)` slices for the template selection.

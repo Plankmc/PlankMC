@@ -101,13 +101,29 @@ impl IntoIterator for &EnchantmentProviders {
     }
 }
 
+/// The version's worldgen tables, read from the official server jar at startup.
+/// Resolved on read like [`RegistryData`]; dereferences to the installed tables.
+#[derive(Debug, Clone, Copy)]
+pub struct Worldgen {
+    version: GameVersion,
+}
+
+impl std::ops::Deref for Worldgen {
+    type Target = worldgen::Tables;
+
+    fn deref(&self) -> &Self::Target {
+        worldgen::tables(self.version)
+    }
+}
+
 /// Every version-selected data set of one [`GameVersion`].
 #[derive(Debug)]
 pub struct GameData {
     /// The version this data belongs to.
     pub version: GameVersion,
-    /// The version's worldgen registries.
-    pub worldgen: &'static worldgen::Tables,
+    /// The version's worldgen registries. Resolved on read; panics when read before
+    /// the worldgen data was installed.
+    pub worldgen: Worldgen,
     /// The version's synchronized registry entries, in network id order. Resolved on
     /// read; panics when read before the registry data was installed.
     pub registry_data: RegistryData,
@@ -123,11 +139,10 @@ static DATA_26_3: OnceLock<GameData> = OnceLock::new();
 static DATA_26_4: OnceLock<GameData> = OnceLock::new();
 
 impl GameData {
-    /// The data of `version`, built on first use. The fields that do not depend on the
-    /// data read from the official server jar are ready at once; the
-    /// [`registry_data`](GameData::registry_data), [`context_providers`] and
-    /// [`enchantment_providers`] parts are resolved on read and panic when read before
-    /// `version`'s jar data was installed.
+    /// The data of `version`, built on first use. Every part is resolved on read and
+    /// panics when read before `version`'s jar data was installed: the
+    /// [`worldgen`], [`registry_data`](GameData::registry_data), [`context_providers`]
+    /// and [`enchantment_providers`] parts all come from the official server jar.
     pub fn get(version: GameVersion) -> &'static GameData {
         let slot = match version {
             GameVersion::V26_3 => &DATA_26_3,
@@ -139,7 +154,7 @@ impl GameData {
     fn build(version: GameVersion) -> Self {
         Self {
             version,
-            worldgen: worldgen::tables(version),
+            worldgen: Worldgen { version },
             registry_data: RegistryData { version },
             context_providers: ContextProviders { version },
             enchantment_providers: EnchantmentProviders { version },
@@ -253,8 +268,43 @@ pub fn with_version<R>(version: GameVersion, f: impl FnOnce() -> R) -> R {
 mod tests {
     use super::*;
 
+    /// Installs both releases' worldgen tables read from the official server jars into
+    /// this copy of the crate (see the worldgen tests for why the install is local and
+    /// field by field).
+    fn install() {
+        for version in crate::game_version::ALL {
+            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let loaded = plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            let read = loaded.worldgen;
+            worldgen::install_worldgen(
+                version,
+                worldgen::WorldgenData {
+                    noise_settings: read.noise_settings,
+                    density_functions: read.density_functions,
+                    noises: read.noises,
+                    multi_noise_biome_source_parameter_lists: read
+                        .multi_noise_biome_source_parameter_lists,
+                    material_rules: read.material_rules,
+                    material_conditions: read.material_conditions,
+                    carvers: read.carvers,
+                    features: read.features,
+                    placed_features: read.placed_features,
+                    processor_lists: read.processor_lists,
+                    structures: read.structures,
+                    structure_sets: read.structure_sets,
+                    template_pools: read.template_pools,
+                    biome_generation_settings: read.biome_generation_settings,
+                },
+            );
+        }
+    }
+
     #[test]
     fn every_version_has_its_own_data() {
+        install();
         for version in crate::game_version::ALL {
             let data = GameData::get(version);
             assert_eq!(data.version, version);
@@ -281,6 +331,7 @@ mod tests {
 
     #[test]
     fn selection_changes_the_worldgen_tables() {
+        install();
         let plains = "minecraft:plains";
         let settings_26_3 = with_version(GameVersion::V26_3, || {
             worldgen::biome_generation_settings(plains)
