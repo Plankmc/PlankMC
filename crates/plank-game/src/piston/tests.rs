@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use plank_data::blocks::block_of_state;
 use plank_nbt::{Compound, Tag};
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 use plank_world::BlockEntity;
 
 use super::moving::{self, MovingPiston};
@@ -18,6 +18,7 @@ use crate::util::java_hash::BlockPosMap;
 use crate::world::block_events::{BlockEventRecord, BlockEvents};
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, block_center};
 use crate::world::memory::MemoryWorld;
 use crate::world::{BlockWorld, Direction, block_id};
 
@@ -1019,4 +1020,134 @@ fn placement_faces_away() {
     let state = base::state_for_placement(&world, s("piston"), &context).unwrap();
     assert_eq!(super::facing(state), Direction::South);
     assert!(!get_bool(state, "extended"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Game events
+// ---------------------------------------------------------------------------------------------
+
+/// A listener out of the pistons' reach.
+fn listen(scene: &mut Scene) {
+    scene.world.listen(at(0, 6), 16);
+}
+
+/// The posts of one tick as `(event, position of the origin, affected state)`; none has a
+/// source.
+fn posted(scene: &mut Scene) -> Vec<(GameEvent, Vec3, Option<u16>)> {
+    scene.world.take_game_events();
+    scene.step();
+    scene
+        .world
+        .take_game_events()
+        .into_iter()
+        .map(|post| {
+            assert_eq!(post.context.source, None);
+            (post.event, post.origin, post.context.affected_state)
+        })
+        .collect()
+}
+
+#[test]
+fn extension_posts_destroyed_blocks_then_block_activate() {
+    // Slime with a stone on top, each about to pop a plant.
+    let mut scene = Scene::new();
+    let piston = at(0, 0);
+    let above = |x: i32| BlockPos::new(x, Y + 1, 0);
+    scene.world.put(piston, piston_east(true));
+    scene.world.put(at(1, 0), s("slime_block"));
+    scene.world.put(above(1), s("stone"));
+    scene.world.put(at(2, 0), s("short_grass"));
+    scene.world.put(above(2), s("torch"));
+    listen(&mut scene);
+    scene.command(at(-1, 0), s("redstone_block"));
+    let structure = resolver::resolve(&scene.world, piston, Direction::East, true).unwrap();
+    assert_eq!(structure.to_destroy.len(), 2);
+    let mut expected: Vec<(GameEvent, Vec3, Option<u16>)> = structure
+        .to_destroy
+        .iter()
+        .rev()
+        .map(|&pos| {
+            (
+                GameEvent::BLOCK_DESTROY,
+                block_center(pos),
+                Some(scene.world.state(pos)),
+            )
+        })
+        .collect();
+    expected.push((
+        GameEvent::BLOCK_ACTIVATE,
+        block_center(piston),
+        Some(sw(
+            "sticky_piston",
+            &[("facing", "east"), ("extended", "true")],
+        )),
+    ));
+    assert_eq!(posted(&mut scene), expected);
+}
+
+#[test]
+fn a_blocked_extension_posts_nothing() {
+    let mut scene = Scene::new();
+    scene.world.put(at(0, 0), piston_east(false));
+    listen(&mut scene);
+    scene.command(at(-1, 0), s("redstone_block"));
+    scene.world.put(at(1, 0), s("obsidian"));
+    assert_eq!(posted(&mut scene), []);
+}
+
+#[test]
+fn retraction_posts_block_deactivate_with_the_moving_piston() {
+    for sticky in [false, true] {
+        let mut scene = Scene::new();
+        let piston = at(0, 0);
+        scene.world.put(piston, piston_east(sticky));
+        listen(&mut scene);
+        scene.command(at(-1, 0), s("redstone_block"));
+        for _ in 0..3 {
+            scene.step();
+        }
+        scene.command(at(-1, 0), 0);
+        assert_eq!(
+            posted(&mut scene),
+            [(
+                GameEvent::BLOCK_DEACTIVATE,
+                block_center(piston),
+                Some(super::moving_state(Direction::East, sticky)),
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_pull_posts_its_destroyed_block_before_block_deactivate() {
+    let mut scene = Scene::new();
+    let piston = at(0, 0);
+    let above = |x: i32| BlockPos::new(x, Y + 1, 0);
+    scene.world.put(piston, piston_east(true));
+    scene.world.put(at(1, 0), s("slime_block"));
+    scene.world.put(above(1), s("stone"));
+    listen(&mut scene);
+    scene.command(at(-1, 0), s("redstone_block"));
+    for _ in 0..3 {
+        scene.step();
+    }
+    assert_eq!(scene.world.state(above(2)), s("stone"));
+    // A plant where the stone on the slime is pulled to.
+    scene.world.put(above(1), s("torch"));
+    scene.command(at(-1, 0), 0);
+    assert_eq!(
+        posted(&mut scene),
+        [
+            (
+                GameEvent::BLOCK_DESTROY,
+                block_center(above(1)),
+                Some(s("torch")),
+            ),
+            (
+                GameEvent::BLOCK_DEACTIVATE,
+                block_center(piston),
+                Some(super::moving_state(Direction::East, true)),
+            ),
+        ]
+    );
 }

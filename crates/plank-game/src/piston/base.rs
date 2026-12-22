@@ -31,6 +31,11 @@
 //! Every event that gets this far returns `true`: the `block_event` packet goes out after the
 //! sound.
 //!
+//! Game events: an extension that moved posts `block_activate` after its sound (the extended
+//! base), a retraction `block_deactivate` after its sound (the moving piston the base became),
+//! and every block a move destroys posts `block_destroy` as soon as it is air, before anything
+//! is pushed.
+//!
 //! # The move ([`move_blocks`])
 //!
 //! Vanilla's sequence with Paper's change; see the function.
@@ -54,6 +59,7 @@ use crate::util::java_hash::BlockPosMap;
 use crate::world::block_events::block_event;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, block_id, relative, remove_block, updater};
 
 /// The air state.
@@ -247,6 +253,7 @@ pub fn trigger_event(
             pitch,
             None,
         );
+        post_block(world, GameEvent::BLOCK_ACTIVATE, pos, extended);
     } else if b0 == 1 || b0 == 2 {
         retract(world, state, pos, b0, queued_as);
         let pitch = world.context().random.next_float() * 0.15 + 0.6;
@@ -259,8 +266,16 @@ pub fn trigger_event(
             pitch,
             None,
         );
+        // The state the base holds while the arm comes back.
+        let moving = moving_state(facing, sticky);
+        post_block(world, GameEvent::BLOCK_DEACTIVATE, pos, moving);
     }
     true
+}
+
+/// A piston's game event at the centre of `pos`, with `state` as the affected block.
+fn post_block(world: &mut dyn BlockWorld, event: GameEvent, pos: BlockPos, state: u16) {
+    world.post_game_event(event, block_center(pos), &GameEventContext::of_state(state));
 }
 
 /// The body of events 1 and 2 before the sound; see the module documentation.
@@ -373,6 +388,7 @@ pub fn move_blocks(
             breaker: None,
         });
         world.set_block_default(destroyed, AIR, DESTROYED);
+        post_block(world, GameEvent::BLOCK_DESTROY, destroyed, state);
         sources.push(state);
     }
 
