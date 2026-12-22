@@ -123,6 +123,7 @@ fn pins(version: GameVersion) -> [(usize, &'static str); 4] {
 #[test]
 fn jar_loot_matches_the_pinned_digests() {
     plank_mojang::testing::install_registries().expect("official server jar");
+    let mut interaction_digests = Vec::new();
     for version in plank_data::game_version::ALL {
         let blocks = BLOCK_TABLES.take(version).expect("installed");
         let others = OTHER_TABLES.take(version).expect("installed");
@@ -136,27 +137,42 @@ fn jar_loot_matches_the_pinned_digests() {
             })
             .collect();
         assert!(values(&others.predicates).is_empty(), "{version}");
+        // The interaction tables had no committed copy to compare with when they were first
+        // read, so they have a digest of their own and the group pins stay as they were.
+        let mut tables = values(&others.tables);
+        let interaction: BTreeMap<String, Value> = INTERACTION_TABLES
+            .iter()
+            .filter_map(|path| tables.remove_entry(&format!("minecraft:{path}")))
+            .collect();
+        interaction_digests.push(json_digest(&interaction));
         let got = [
             json_digest(&values(&blocks.tables)),
             json_digest(&values(&blocks.predicates)),
-            json_digest(&{
-                // The pins predate the interaction tables, which had no committed copy to
-                // compare with: the pinned group is the same as before they were read.
-                let mut tables = values(&others.tables);
-                let all = tables.len();
-                tables.retain(|id, _| {
-                    let path = id.trim_start_matches("minecraft:");
-                    !INTERACTION_TABLES.contains(&path)
-                });
-                assert_eq!(all - tables.len(), INTERACTION_TABLES.len(), "{version}");
-                tables
-            }),
+            json_digest(&tables),
             digest(configs.iter().map(|(id, bytes)| (id, bytes.clone()))),
         ];
         let got: Vec<(usize, &str)> = got.iter().map(|(n, hex)| (*n, hex.as_str())).collect();
         assert_eq!(got, pins(version), "{version}");
     }
+    let interaction_digests: Vec<(usize, &str)> = interaction_digests
+        .iter()
+        .map(|(count, hex)| (*count, hex.as_str()))
+        .collect();
+    assert_eq!(interaction_digests, INTERACTION_PINS);
 }
+
+/// The digest of [`INTERACTION_TABLES`], per version in [`plank_data::game_version::ALL`]'s
+/// order.
+const INTERACTION_PINS: [(usize, &str); 2] = [
+    (
+        33,
+        "f2b170bbce2990e4d30af6764434826da95a4a13321de409a4ed32bdc2ddbe13",
+    ),
+    (
+        33,
+        "f2b170bbce2990e4d30af6764434826da95a4a13321de409a4ed32bdc2ddbe13",
+    ),
+];
 
 /// Both releases build their maps from the packed blocks: the ids are unique, every
 /// table decodes, and a few values are where they belong.
