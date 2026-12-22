@@ -46,9 +46,11 @@
 //! `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
 //! cancel, as Paper does).
 
+use std::collections::HashSet;
+use std::hash::BuildHasher;
+
 use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
-use rustc_hash::FxHashSet;
 
 use crate::entity::ai::goal::MOVE;
 use crate::entity::ai::{MobAi, Navigator};
@@ -379,7 +381,7 @@ fn cut_holder_gone(world: &mut dyn BlockWorld, id: i32) {
 /// respawn or see the end credits, mobs that unload or change dimension. Every loaded entity
 /// of `entities` whose live holder is one of them cuts its leash at its next leash tick. A
 /// saved, not yet resolved leash is left to relink or time out.
-pub fn holders_gone(entities: &mut EntityStore, uuids: &FxHashSet<u128>) {
+pub fn holders_gone<S: BuildHasher>(entities: &mut EntityStore, uuids: &HashSet<u128, S>) {
     for_each_held(
         entities,
         |holder| uuids.contains(&holder),
@@ -1745,6 +1747,7 @@ mod digest;
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::default_state;
+    use rustc_hash::FxHashSet;
 
     use super::*;
     use crate::entity::{EntityBase, EntityKind};
