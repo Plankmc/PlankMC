@@ -167,13 +167,8 @@ pub trait PieceExt: Piece {
         y1: i32,
         z1: i32,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    self.place_block(level, 0, x, y, z, chunk_box);
-                }
-            }
-        }
+        // Clearing is a box fill whose shell and core are both air, overwriting everything.
+        self.generate_box(level, chunk_box, (x0, y0, z0), (x1, y1, z1), 0, 0, false);
     }
 
     /// `generateBox` with an edge and a fill state; `skip_air` leaves air untouched.
@@ -182,22 +177,18 @@ pub trait PieceExt: Piece {
         &self,
         level: &mut FeatureLevel<'_>,
         chunk_box: &BoundingBox,
-        (x0, y0, z0): (i32, i32, i32),
-        (x1, y1, z1): (i32, i32, i32),
+        low: (i32, i32, i32),
+        high: (i32, i32, i32),
         edge: u16,
         fill: u16,
         skip_air: bool,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    if skip_air && is_air(self.get_block(level, x, y, z, chunk_box)) {
-                        continue;
-                    }
-                    let inner = y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1;
-                    self.place_block(level, if inner { fill } else { edge }, x, y, z, chunk_box);
-                }
+        for (x, y, z) in box_cells(low, high) {
+            if spares_air(self, level, (x, y, z), chunk_box, skip_air) {
+                continue;
             }
+            let state = shell_or_core((x, y, z), low, high, edge, fill);
+            self.place_block(level, state, x, y, z, chunk_box);
         }
     }
 
@@ -235,26 +226,26 @@ pub trait PieceExt: Piece {
         chunk_box: &BoundingBox,
         random: &mut Random,
         probability: f32,
-        (x0, y0, z0): (i32, i32, i32),
-        (x1, y1, z1): (i32, i32, i32),
+        low: (i32, i32, i32),
+        high: (i32, i32, i32),
         edge: u16,
         fill: u16,
         skip_air: bool,
         has_to_be_inside: bool,
     ) {
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for z in z0..=z1 {
-                    if random.next_float() > probability
-                        || (skip_air && is_air(self.get_block(level, x, y, z, chunk_box)))
-                        || (has_to_be_inside && !self.is_interior(level, x, y, z, chunk_box))
-                    {
-                        continue;
-                    }
-                    let inner = y != y0 && y != y1 && x != x0 && x != x1 && z != z0 && z != z1;
-                    self.place_block(level, if inner { fill } else { edge }, x, y, z, chunk_box);
-                }
+        for (x, y, z) in box_cells(low, high) {
+            // Every cell spends its draw before anything else is asked about it.
+            if random.next_float() > probability {
+                continue;
             }
+            if spares_air(self, level, (x, y, z), chunk_box, skip_air) {
+                continue;
+            }
+            if has_to_be_inside && !self.is_interior(level, x, y, z, chunk_box) {
+                continue;
+            }
+            let state = shell_or_core((x, y, z), low, high, edge, fill);
+            self.place_block(level, state, x, y, z, chunk_box);
         }
     }
 
@@ -482,6 +473,42 @@ pub fn is_replaceable_by_structures(state: u16) -> bool {
         || block == known.glow_lichen
         || block == known.seagrass
         || block == known.tall_seagrass
+}
+
+/// The cells of the box from `low` to `high`, both included: y outermost, then x, then z.
+fn box_cells(
+    (low_x, low_y, low_z): (i32, i32, i32),
+    (high_x, high_y, high_z): (i32, i32, i32),
+) -> impl Iterator<Item = (i32, i32, i32)> {
+    (low_y..=high_y).flat_map(move |y| {
+        (low_x..=high_x).flat_map(move |x| (low_z..=high_z).map(move |z| (x, y, z)))
+    })
+}
+
+/// What a two-state box puts at a cell: `edge` on any of its six faces, `fill` within.
+fn shell_or_core(
+    (x, y, z): (i32, i32, i32),
+    (low_x, low_y, low_z): (i32, i32, i32),
+    (high_x, high_y, high_z): (i32, i32, i32),
+    edge: u16,
+    fill: u16,
+) -> u16 {
+    if x == low_x || x == high_x || y == low_y || y == high_y || z == low_z || z == high_z {
+        edge
+    } else {
+        fill
+    }
+}
+
+/// Whether a fill that skips air leaves this cell of `piece` alone; reads only when it skips.
+fn spares_air<P: PieceExt + ?Sized>(
+    piece: &P,
+    level: &FeatureLevel<'_>,
+    (x, y, z): (i32, i32, i32),
+    chunk_box: &BoundingBox,
+    skip_air: bool,
+) -> bool {
+    skip_air && is_air(piece.get_block(level, x, y, z, chunk_box))
 }
 
 fn is_air(state: u16) -> bool {
@@ -899,5 +926,75 @@ mod tests {
             make_bounding_box(0, 0, 0, Direction::East, 3, 2, 5).to_array(),
             [0, 0, 0, 4, 1, 2]
         );
+    }
+
+    #[test]
+    fn box_fill_classifies_every_face_and_reaches_both_corners() {
+        with_level(|level, piece| {
+            let (dirt, sand) = (state("minecraft:dirt"), state("minecraft:sand"));
+            piece.generate_box(
+                level,
+                &chunk_box(),
+                (8, 8, 8),
+                (12, 11, 10),
+                dirt,
+                sand,
+                false,
+            );
+            for x in 7..=13 {
+                for y in 7..=12 {
+                    for z in 7..=11 {
+                        let inside_box =
+                            (8..=12).contains(&x) && (8..=11).contains(&y) && (8..=10).contains(&z);
+                        let inner =
+                            (9..=11).contains(&x) && (9..=10).contains(&y) && (9..=9).contains(&z);
+                        let want = match (inside_box, inner) {
+                            (false, _) => 0,
+                            (true, true) => sand,
+                            (true, false) => dirt,
+                        };
+                        assert_eq!(level.block(BlockPos::new(x, y, z)), want, "{x} {y} {z}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// Both filters of the maybe box: air is left alone, and only cells with the ocean
+    /// floor more than one block above them count as inside.
+    #[test]
+    fn maybe_box_filters_air_and_exposed_cells() {
+        with_level(|level, piece| {
+            let (stone, dirt) = (state("minecraft:stone"), state("minecraft:dirt"));
+            fill_cube(level, stone, 8, 10);
+            level.set_block(BlockPos::new(9, 8, 9), 0, UPDATE_CLIENTS);
+            let mut random = Random::worldgen(3);
+            piece.generate_maybe_box(
+                level,
+                &chunk_box(),
+                &mut random,
+                1.0,
+                (8, 8, 8),
+                (10, 10, 10),
+                dirt,
+                dirt,
+                true,
+                true,
+            );
+            for x in 8..=10 {
+                for y in 8..=10 {
+                    for z in 8..=10 {
+                        let want = if (x, y, z) == (9, 8, 9) {
+                            0
+                        } else if y == 10 {
+                            stone
+                        } else {
+                            dirt
+                        };
+                        assert_eq!(level.block(BlockPos::new(x, y, z)), want, "{x} {y} {z}");
+                    }
+                }
+            }
+        });
     }
 }
