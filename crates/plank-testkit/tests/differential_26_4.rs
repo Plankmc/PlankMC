@@ -1561,7 +1561,7 @@ impl AllowedDifferences {
         level: &[],
         saved_data_skips: &[],
         records: true,
-        fluids_may_flow: true,
+        fluids_may_flow: false,
         strip_component_sounds: false,
         normalize_tick_delays: false,
         normalize_light: false,
@@ -1604,6 +1604,8 @@ const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
 /// A world opened and saved again by the same server version: only what ticking changes.
 const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
     chunk: RUNTIME_CHUNK_DIFFERENCES,
+    // Both sides of an open-and-save are written by a server that ticks, so fluids flow.
+    fluids_may_flow: true,
     normalize_tick_delays: true,
     normalize_light: true,
     normalize_counters: true,
@@ -1669,6 +1671,8 @@ const EXACT_ALLOWED: AllowedDifferences = AllowedDifferences {
 const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
     allow_missing: true,
     chunk: RUNTIME_CHUNK_DIFFERENCES,
+    // Both sides are saved by servers that ticked before the oracle froze the level.
+    fluids_may_flow: true,
     normalize_tick_delays: true,
     normalize_light: true,
     light_must_match: true,
@@ -2117,6 +2121,23 @@ fn normalized_tag(tag: &plank_nbt::Tag, allowed: &AllowedDifferences) -> plank_n
         }
     }
     tag
+}
+
+/// Fluids may only differ where a server ticked between the two states compared: an offline
+/// upgrade (by the official data fixer or by Plank) must keep every fluid as it is.
+#[test]
+fn fluids_may_differ_only_where_a_server_ticks() {
+    for (name, allowed) in [("content", CONTENT_ALLOWED), ("exact", EXACT_ALLOWED)] {
+        assert!(!allowed.fluids_may_flow, "{name}: no server runs");
+    }
+    for (name, allowed) in [
+        ("open", OPEN_ALLOWED),
+        ("open proof", OPEN_PROOF_ALLOWED),
+        ("upgrade", UPGRADE_ALLOWED),
+        ("proof upgrade", PROOF_UPGRADE_ALLOWED),
+    ] {
+        assert!(allowed.fluids_may_flow, "{name}: servers tick");
+    }
 }
 
 /// Whether a block state is a fluid, whose spread differs between two ticking runs.
