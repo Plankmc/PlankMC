@@ -182,6 +182,10 @@ pub struct WorldContext {
     /// Team moves queued by conversions for the application's board (see
     /// [`crate::scoreboard::TeamTransfer`]).
     pub pending_team_transfers: Vec<crate::scoreboard::TeamTransfer>,
+    /// Passengers ejected by removals and minecart ejections, queued for the
+    /// application to release any still-linked player riders (see
+    /// [`crate::entity::mount::RiderRelease`]).
+    pub pending_rider_releases: Vec<crate::entity::mount::RiderRelease>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -418,6 +422,7 @@ impl WorldContext {
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
             pending_team_transfers: Vec::new(),
+            pending_rider_releases: Vec::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),

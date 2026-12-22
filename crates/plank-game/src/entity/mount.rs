@@ -1121,8 +1121,21 @@ pub fn controlling_passenger(world: &dyn BlockWorld, vehicle: i32) -> Option<i32
     entity.base.passenger_ids.first().copied()
 }
 
+/// A passenger ejected by a removal or a minecart ejection (`Entity.setRemoved` /
+/// `ejectPassengers`), queued for the application: the game cannot reach the player
+/// port, so the application releases any player still linked to `vehicle` at its
+/// next drain. Stored riders are dismounted by the game at once and never match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RiderRelease {
+    /// The ejected passenger's entity id (a player rider's id while linked).
+    pub rider: i32,
+    /// The vehicle it rode.
+    pub vehicle: i32,
+}
+
 /// `Entity.setRemoved`'s riding part for the stored `id` about to leave the level: a
-/// destroyed entity (`destroy`) stops riding, and every passenger stops riding it.
+/// destroyed entity (`destroy`) stops riding, and every passenger stops riding it
+/// (each queued as a [`RiderRelease`] for the application's player riders).
 pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
@@ -1136,6 +1149,12 @@ pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
         if let Some(e) = world.context().entities.get_mut(id) {
             e.base.vehicle = None;
         }
+    }
+    for rider in &riders {
+        world.context().pending_rider_releases.push(RiderRelease {
+            rider: *rider,
+            vehicle: id,
+        });
     }
     for rider in riders {
         dismount_with(world, rider, true);

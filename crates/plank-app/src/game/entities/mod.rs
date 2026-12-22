@@ -1120,6 +1120,38 @@ impl ServerState {
         });
     }
 
+    /// Releases player riders whose vehicle left the level or ejected them
+    /// (`Entity.setRemoved` / `ejectPassengers` eject every passenger): the game
+    /// queues each ejected passenger at removal, and a player still linked to that
+    /// vehicle dismounts here, before the removal is tracked, through the ordinary
+    /// dismount (exit events, Paper's boarding reset, placement). Stored riders
+    /// were already dismounted by the game and never match.
+    pub(in crate::game) fn release_rider_links(&mut self) {
+        use plank_game::entity::players::PlayerPort as _;
+
+        let releases = std::mem::take(&mut self.block_changes.context.pending_rider_releases);
+        if releases.is_empty() {
+            return;
+        }
+        let mut matched = false;
+        {
+            let (mut world, mut players) = self.entity_phase_parts();
+            for release in &releases {
+                if players.vehicle(release.rider) == Some(release.vehicle) {
+                    matched = true;
+                    plank_game::entity::mount::dismount_player(
+                        &mut world,
+                        &mut players,
+                        release.rider,
+                    );
+                }
+            }
+        }
+        if matched {
+            self.refresh_store_records();
+        }
+    }
+
     /// Applies the conversions' queued team moves to the board (`convertCommon`): the
     /// new mob's UUID joins the captured team and the old mob's leaves it. The level's
     /// rules snapshot already moved during the tick and rebuilds from the board at the
@@ -1495,6 +1527,9 @@ impl ServerState {
         self.fill_last_hurt_by_player();
         // Conversions since the last drain move their team membership to the new UUIDs.
         self.drain_team_transfers();
+        // Riders ejected by removals since the last drain release before the removals
+        // themselves are tracked below.
+        self.release_rider_links();
         for event in self.block_changes.context.events.entities.take() {
             match event {
                 EntityEvent::PlayerHurt {

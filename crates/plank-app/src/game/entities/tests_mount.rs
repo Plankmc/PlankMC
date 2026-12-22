@@ -677,23 +677,77 @@ fn lethal_hit(state: &mut ServerState, id: i32, attacker: i32) {
     plank_game::entity::mob::living::hurt_stored(&mut state.level_blocks(), id, &source, 100.0);
 }
 
+/// Confirms the latest teleport the dismount sent, so the next move counts.
+fn confirm_teleports(state: &mut ServerState, recorder: &Recorder) {
+    use plank_protocol::packets::play::PlayerPosition;
+
+    let latest = packets(recorder)
+        .into_iter()
+        .filter(|(id, _)| *id == cb::PLAYER_POSITION)
+        .filter_map(|(_, body)| plank_protocol::decode_exact::<PlayerPosition>(&body).ok())
+        .max_by_key(|packet| packet.teleport_id.0);
+    if let Some(packet) = latest {
+        state.handle(
+            crate::game::Inbound::Packet {
+                connection: 1,
+                packet: plank_protocol::packets::play::Serverbound::AcceptTeleportation(
+                    plank_protocol::packets::play::AcceptTeleportation {
+                        teleport_id: packet.teleport_id,
+                        x: packet.x,
+                        y: packet.y,
+                        z: packet.z,
+                        yaw: packet.yaw,
+                        pitch: packet.pitch,
+                    },
+                ),
+            },
+            Instant::now(),
+        );
+        state.tick(Instant::now());
+    }
+}
+
+/// [`assert_released_and_moves`] with a step-down-and-back move (the rider was left
+/// standing on the cart beside the redstone block, so the plain +1 step is inside it).
+fn assert_released_and_moves_down(state: &mut ServerState, recorder: &Recorder) {
+    assert_released_and_moves_inner(state, recorder, -1.0, -1.0, -1.0);
+}
+
 /// Asserts the link released and a following move packet changes the server position.
-fn assert_released_and_moves(state: &mut ServerState) {
-    state.tick(Instant::now());
-    state.tick(Instant::now());
+fn assert_released_and_moves(state: &mut ServerState, recorder: &Recorder) {
+    assert_released_and_moves_inner(state, recorder, 1.0, 0.0, 1.0);
+}
+
+fn assert_released_and_moves_inner(
+    state: &mut ServerState,
+    recorder: &Recorder,
+    dx: f64,
+    dy: f64,
+    want_sign: f64,
+) {
+    // A dying mob leaves the store only after its death time, so tick until the
+    // release (bounded well past twenty ticks).
+    for _ in 0..40 {
+        if state.players[&1].vehicle().is_none() {
+            break;
+        }
+        state.tick(Instant::now());
+    }
     assert_eq!(
         state.players[&1].vehicle(),
         None,
         "the vehicle link released"
     );
+    confirm_teleports(state, recorder);
+
     let before = state.players[&1].pos();
     state.handle(
         crate::game::Inbound::Packet {
             connection: 1,
             packet: plank_protocol::packets::play::Serverbound::MovePlayerPos(
                 plank_protocol::packets::play::MovePlayerPos {
-                    x: before.x + 1.0,
-                    y: before.y,
+                    x: before.x + dx,
+                    y: before.y + dy,
                     z: before.z,
                     flags: plank_protocol::packets::play::move_flags::ON_GROUND,
                 },
@@ -705,29 +759,29 @@ fn assert_released_and_moves(state: &mut ServerState) {
     state.tick(Instant::now());
     let after = state.players[&1].pos();
     assert!(
-        after.x > before.x + 0.5,
+        (after.x - before.x) * want_sign > 0.5,
         "the next move landed: {before:?} -> {after:?}"
     );
 }
 
 #[test]
 fn a_player_whose_horse_dies_is_dismounted_and_can_move() {
-    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = state.players[&1].pos();
     let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
     let player_id = rider_on(&mut state, horse);
     lethal_hit(&mut state, horse, player_id);
-    assert_released_and_moves(&mut state);
+    assert_released_and_moves(&mut state, &recorder);
 }
 
 #[test]
 fn a_player_whose_minecart_another_player_destroys_is_dismounted_and_can_move() {
-    let (mut state, storage, channel, _recorder) = ready(|_| {});
+    let (mut state, storage, channel, recorder) = ready(|_| {});
     let _bravo = super::projectile_view::tests::second_player(&mut state, &storage, &channel);
     let bravo_id = state
         .players
         .values()
-        .map(|player| player.entity_id())
+        .map(super::super::player::Player::entity_id)
         .find(|id| *id != state.players[&1].entity_id())
         .expect("the second player");
     let at = state.players[&1].pos();
@@ -743,17 +797,17 @@ fn a_player_whose_minecart_another_player_destroys_is_dismounted_and_can_move() 
         5.0,
         false,
     ));
-    assert_released_and_moves(&mut state);
+    assert_released_and_moves(&mut state, &recorder);
 }
 
 #[test]
 fn a_player_whose_boat_another_player_destroys_is_dismounted_and_can_move() {
-    let (mut state, storage, channel, _recorder) = ready(|_| {});
+    let (mut state, storage, channel, recorder) = ready(|_| {});
     let _bravo = super::projectile_view::tests::second_player(&mut state, &storage, &channel);
     let bravo_id = state
         .players
         .values()
-        .map(|player| player.entity_id())
+        .map(super::super::player::Player::entity_id)
         .find(|id| *id != state.players[&1].entity_id())
         .expect("the second player");
     let at = state.players[&1].pos();
@@ -769,12 +823,12 @@ fn a_player_whose_boat_another_player_destroys_is_dismounted_and_can_move() {
         5.0,
         false,
     ));
-    assert_released_and_moves(&mut state);
+    assert_released_and_moves(&mut state, &recorder);
 }
 
 #[test]
 fn a_player_whose_pig_is_killed_by_command_is_dismounted_and_can_move() {
-    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = state.players[&1].pos();
     let tagged = plank_nbt::Compound::new().with(
         "Tags",
@@ -784,25 +838,22 @@ fn a_player_whose_pig_is_killed_by_command_is_dismounted_and_can_move() {
         .summon_entity("minecraft:pig", at, Some(&tagged))
         .unwrap();
     rider_on(&mut state, pig);
+    // `/kill` from the console (the joined test player is no operator).
+    let (reply, _answer) = flume::bounded(1);
     state.handle(
-        crate::game::Inbound::Packet {
-            connection: 1,
-            packet: plank_protocol::packets::play::Serverbound::ChatCommand(
-                plank_protocol::packets::play::command::ChatCommand {
-                    command: plank_protocol::types::BoundedString(
-                        "kill @e[tag=ridden-pig]".to_owned(),
-                    ),
-                },
-            ),
+        crate::game::Inbound::Rcon {
+            id: 1,
+            command: "kill @e[type=minecraft:pig]".to_owned(),
+            reply,
         },
         Instant::now(),
     );
-    assert_released_and_moves(&mut state);
+    assert_released_and_moves(&mut state, &recorder);
 }
 
 #[test]
 fn a_player_on_a_splitting_slime_is_dismounted_and_can_move() {
-    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = state.players[&1].pos();
     let big = plank_nbt::Compound::new().with("Size", 3);
     let slime = state
@@ -810,7 +861,7 @@ fn a_player_on_a_splitting_slime_is_dismounted_and_can_move() {
         .unwrap();
     let player_id = rider_on(&mut state, slime);
     lethal_hit(&mut state, slime, player_id);
-    assert_released_and_moves(&mut state);
+    assert_released_and_moves(&mut state, &recorder);
     let children = state
         .block_changes
         .context
@@ -824,14 +875,25 @@ fn a_player_on_a_splitting_slime_is_dismounted_and_can_move() {
 }
 
 #[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "fixture coordinates near spawn"
+)]
 fn a_player_in_a_minecart_on_a_powered_activator_rail_is_dismounted_and_can_move() {
-    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = state.players[&1].pos();
     let spot = Vec3::new(at.x + 3.0, at.y, at.z);
     let rail_pos = BlockPos::new(
         spot.x.floor() as i32,
-        spot.y.floor() as i32 - 1,
+        spot.y.floor() as i32,
         spot.z.floor() as i32,
+    );
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let below = BlockPos::new(rail_pos.x, rail_pos.y - 1, rail_pos.z);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(below, stone, UpdateFlags::CLIENTS)
     );
     let powered = plank_data::blocks::block("minecraft:activator_rail")
         .unwrap()
@@ -842,6 +904,19 @@ fn a_player_in_a_minecart_on_a_powered_activator_rail_is_dismounted_and_can_move
             .level_blocks()
             .set_block_default(rail_pos, powered, UpdateFlags::CLIENTS)
     );
+    // Placement conformance clears `powered`; a redstone block beside the rail
+    // powers it again.
+    let redstone = plank_data::blocks::default_state("minecraft:redstone_block").unwrap();
+    assert!(state.level_blocks().set_block_default(
+        BlockPos::new(rail_pos.x + 1, rail_pos.y, rail_pos.z),
+        redstone,
+        UpdateFlags::ALL,
+    ));
+    assert_eq!(
+        plank_data::blocks::property_of(state.level_blocks().state(rail_pos), "powered"),
+        Some("true"),
+        "the rail is powered"
+    );
     let cart_at = Vec3::new(
         f64::from(rail_pos.x) + 0.5,
         f64::from(rail_pos.y) + 1.0,
@@ -850,8 +925,19 @@ fn a_player_in_a_minecart_on_a_powered_activator_rail_is_dismounted_and_can_move
     let cart = state
         .summon_entity("minecraft:minecart", cart_at, None)
         .unwrap();
-    rider_on(&mut state, cart);
-    assert_released_and_moves(&mut state);
+    // No settle tick: the first cart tick on the powered rail already ejects.
+    let player_id = state.players[&1].entity_id();
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            cart
+        ));
+    }
+    assert_eq!(state.players[&1].vehicle(), Some(cart), "the player rides");
+    assert_released_and_moves_down(&mut state, &recorder);
 }
 
 /// The unload exception: a vehicle leaving for a chunk unload keeps its links for
@@ -877,13 +963,13 @@ fn a_player_whose_mount_unloads_keeps_the_link() {
 
 #[test]
 fn a_player_whose_mount_peaceful_removes_is_dismounted_and_can_move() {
-    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let at = state.players[&1].pos();
     let adult = plank_nbt::Compound::new().with("IsBaby", false);
     let zombie = state
         .summon_entity("minecraft:zombie", at, Some(&adult))
         .unwrap();
     rider_on(&mut state, zombie);
-    state.block_changes.context.environment.difficulty = 0;
-    assert_released_and_moves(&mut state);
+    assert!(state.set_difficulty(plank_types::Difficulty::Peaceful, true));
+    assert_released_and_moves(&mut state, &recorder);
 }
