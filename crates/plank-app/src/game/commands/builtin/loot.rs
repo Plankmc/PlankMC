@@ -1227,6 +1227,50 @@ mod tests {
         }
     }
 
+    /// An inline table takes the component predicates the game can evaluate, as the official
+    /// codec does, here the colour of the sheep that runs the command.
+    #[test]
+    fn an_inline_table_reads_a_component_predicate() {
+        let table = |components: &str| {
+            format!(
+                "{{pools:[{{rolls:1,entries:[{{type:\"minecraft:item\",name:\"minecraft:stone\",condition:{{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{{\"minecraft:components\":{{{components}}}}}}}}}]}}]}}"
+            )
+        };
+        let mut server = server();
+        server.run("summon minecraft:sheep 0.5 -60 0.5 {Color:14b}");
+        server.chats();
+        let as_sheep = "execute as @e[type=minecraft:sheep,limit=1] run loot give @a loot";
+        let stones = |server: &super::super::setblock::test_support::Server| {
+            let items = &server.state.players[&1].inventory().items;
+            (0..36)
+                .filter_map(|slot| items.stack(slot))
+                .map(|stack| stack.count())
+                .sum::<i32>()
+        };
+        server.run(&format!(
+            "{as_sheep} {}",
+            table("\"minecraft:sheep/color\":\"blue\"")
+        ));
+        server.chats();
+        assert_eq!(stones(&server), 0, "the sheep is not blue");
+        server.run(&format!("{as_sheep} {}", table("\"sheep/color\":\"red\"")));
+        server.chats();
+        assert_eq!(stones(&server), 1);
+        // What the game cannot evaluate still fails the parse.
+        for refused in [
+            "\"minecraft:custom_name\":\"x\"",
+            "\"minecraft:sheep/color\":\"purpleish\"",
+            "\"minecraft:frog/variant\":\"minecraft:nope\"",
+        ] {
+            server.run(&format!("loot give @s loot {}", table(refused)));
+            assert_eq!(
+                server.only_key(),
+                "argument.resource_or_id.failed_to_parse",
+                "{refused}"
+            );
+        }
+    }
+
     /// 26.4: a function that reads a parameter the source lacks fails the check; a composite's
     /// functions are not checked when its condition cannot pass.
     #[test]

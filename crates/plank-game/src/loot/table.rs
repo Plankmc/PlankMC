@@ -1841,8 +1841,9 @@ fn entity_predicate(value: &Value) -> Result<EntityPredicate> {
     entity_predicate_with(value, false)
 }
 
-/// [`entity_predicate`]; with `lenient`, a sub-predicate of a species or component the game
-/// does not simulate makes the predicate never match.
+/// [`entity_predicate`]; with `lenient`, a sub-predicate or component the game does not
+/// simulate makes the predicate never match, without it the decode fails. A key that the
+/// official codec of a sub-predicate does not read is ignored.
 fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate> {
     let object = obj(value, "entity predicate")?;
     let mut predicate = EntityPredicate::default();
@@ -1875,15 +1876,9 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                     Some(Value::Bool(sheared)) => predicate.sheep_sheared = Some(*sheared),
                     Some(_) => return Err("sheep predicate: sheared".to_owned()),
                 }
-                if object.keys().any(|key| key != "sheared") {
-                    predicate.unsupported = true;
-                }
             }
             "type_specific/cube_mob" => {
                 let object = obj(part, "cube mob predicate")?;
-                if object.keys().any(|key| key != "size") {
-                    predicate.unsupported = true;
-                }
                 if let Some(size) = object.get("size") {
                     let bound = |key: &str| {
                         size.get(key)
@@ -1899,9 +1894,6 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
             }
             "type_specific/fishing_hook" => {
                 let object = obj(part, "fishing hook predicate")?;
-                if object.keys().any(|key| key != "in_open_water") {
-                    predicate.unsupported = true;
-                }
                 if let Some(open) = object.get("in_open_water") {
                     predicate.fishing_in_open_water = Some(
                         open.as_bool()
@@ -1910,24 +1902,34 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                 }
             }
             "type_specific/raider" => {
-                let (flags, unsupported) = raider_flags(part)?;
-                predicate.raider = Some(flags);
-                predicate.unsupported |= unsupported;
+                predicate.raider = Some(raider_flags(part)?);
             }
-            "components" if lenient => component_predicates(part, &mut predicate)?,
+            "components" => component_predicates(part, &mut predicate)?,
             _ if lenient => predicate.unsupported = true,
             other => return Err(format!("unsupported entity sub-predicate {other}")),
         }
+    }
+    if predicate.unsupported && !lenient {
+        return Err("entity predicate the game cannot evaluate".to_owned());
     }
     Ok(predicate)
 }
 
 /// `minecraft:components` of an entity predicate: the variant and colour components the
-/// game has facts for.
+/// game has facts for. Another component, or a value its codec does not know, leaves the
+/// predicate unsupported.
 fn component_predicates(part: &Value, predicate: &mut EntityPredicate) -> Result<()> {
+    // An identifier without a namespace is a `minecraft:` one.
+    let full = |id: &str| {
+        if id.contains(':') {
+            id.to_owned()
+        } else {
+            format!("minecraft:{id}")
+        }
+    };
     for (component, value) in obj(part, "components")? {
         let name = value.as_str().unwrap_or("");
-        match component.as_str() {
+        match full(component).as_str() {
             "minecraft:sheep/color" => {
                 let color = plank_items::components::scalar::DyeColor::ALL
                     .iter()
@@ -1938,24 +1940,30 @@ fn component_predicates(part: &Value, predicate: &mut EntityPredicate) -> Result
                     None => predicate.unsupported = true,
                 }
             }
-            "minecraft:frog/variant" => predicate.frog_variant = Some(name.to_owned()),
-            "minecraft:mooshroom/variant" => {
+            // The mooshroom's variant is an enum name, the two others registry ids.
+            "minecraft:mooshroom/variant" if matches!(name, "red" | "brown") => {
                 predicate.mooshroom_variant = Some(name.to_owned());
             }
-            "minecraft:chicken/variant" => predicate.chicken_variant = Some(name.to_owned()),
+            "minecraft:frog/variant" if is_climate_variant(&full(name)) => {
+                predicate.frog_variant = Some(full(name));
+            }
+            "minecraft:chicken/variant" if is_climate_variant(&full(name)) => {
+                predicate.chicken_variant = Some(full(name));
+            }
             _ => predicate.unsupported = true,
         }
     }
     Ok(())
 }
 
-/// `minecraft:type_specific/raider`: `(has_raid, is_captain)` with their false defaults,
-/// and whether an unknown key made the predicate unsupported.
-fn raider_flags(part: &Value) -> Result<((bool, bool), bool)> {
+/// The entries of the built-in frog and chicken variant registries.
+fn is_climate_variant(id: &str) -> bool {
+    crate::entity::mob::species::CHICKEN_VARIANTS.contains(&id)
+}
+
+/// `minecraft:type_specific/raider`: `(has_raid, is_captain)` with their false defaults.
+fn raider_flags(part: &Value) -> Result<(bool, bool)> {
     let object = obj(part, "raider predicate")?;
-    let unsupported = object
-        .keys()
-        .any(|key| key != "has_raid" && key != "is_captain");
     let flag = |key: &str| -> Result<bool> {
         match object.get(key) {
             None => Ok(false),
@@ -1963,7 +1971,7 @@ fn raider_flags(part: &Value) -> Result<((bool, bool), bool)> {
             Some(_) => Err(format!("raider predicate: {key}")),
         }
     };
-    Ok(((flag("has_raid")?, flag("is_captain")?), unsupported))
+    Ok((flag("has_raid")?, flag("is_captain")?))
 }
 
 fn damage_tag_matcher(entry: &Value) -> Result<DamageTagMatcher> {
