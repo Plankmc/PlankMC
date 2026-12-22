@@ -405,4 +405,43 @@ mod tests {
         assert!(inventory.stack(0).unwrap().is_empty());
         assert_eq!(inventory.stack(9).unwrap(), stack("minecraft:stone", 5));
     }
+
+    /// A player's item goes into the chest when it fits (the clicked stack is returned); with a
+    /// full chest it swaps between main inventory and hotbar instead (EMPTY is returned).
+    #[test]
+    fn a_player_stack_prefers_the_chest_and_falls_back_to_the_player_swap() {
+        let mut inventory = PlayerInventory::default();
+        inventory.set_stack(9, stack("minecraft:dirt", 7));
+        let mut chest = vec![ItemSlot::Empty; 15];
+        let mut out = MenuOutput::default();
+        let mut menu = new_menu(5, 5);
+        let main = SLOT_INVENTORY_START + 15;
+        let shift = |menu: &mut Menu,
+                     inventory: &mut PlayerInventory,
+                     chest: &mut Vec<ItemSlot>,
+                     out: &mut MenuOutput| {
+            let Menu { core, local, logic } = menu;
+            let mut access = Access {
+                inventory,
+                local,
+                external: Some(chest),
+                local_changed: false,
+                local_notifications: 0,
+                take_craft: crate::menu::TakeCraft::Removed,
+                random: None,
+            };
+            logic.quick_move_stack(core, &mut access, &player(), main, out)
+        };
+        let clicked = shift(&mut menu, &mut inventory, &mut chest, &mut out);
+        assert_eq!(clicked, stack("minecraft:dirt", 7));
+        assert_eq!(chest[0].stack(), Some(&stack("minecraft:dirt", 7)));
+        assert!(inventory.stack(9).unwrap().is_empty());
+
+        chest.fill(ItemSlot::from_stack(stack("minecraft:stone", 64)));
+        inventory.set_stack(9, stack("minecraft:dirt", 7));
+        let clicked = shift(&mut menu, &mut inventory, &mut chest, &mut out);
+        assert!(clicked.is_empty());
+        assert!(inventory.stack(9).unwrap().is_empty());
+        assert_eq!(inventory.stack(0).unwrap(), stack("minecraft:dirt", 7));
+    }
 }

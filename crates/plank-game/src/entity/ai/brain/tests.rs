@@ -770,3 +770,19 @@ fn brain_nbt_read_failures_leave_the_brain_unchanged() {
     assert_eq!(brain.memories.ttl(TemptationCooldownTicks), None);
     assert_eq!(brain.memories.int(GazeCooldownTicks), Some(7), "untouched");
 }
+
+/// The schedule is sampled only once more than twenty ticks have passed since the last sample,
+/// and a sample that keeps the activity still restarts the wait.
+#[test]
+fn schedule_update_waits_more_than_twenty_ticks() {
+    const TIMELINE: &[(i32, Activity)] = &[(0, Activity::Idle)];
+    let mut brain = Brain::default();
+    brain.set_schedule(TIMELINE);
+    brain.update_activity_from_schedule(100, 0);
+    assert_eq!(brain.last_schedule_update, 100);
+    brain.update_activity_from_schedule(120, 0);
+    assert_eq!(brain.last_schedule_update, 100);
+    brain.update_activity_from_schedule(121, 0);
+    assert_eq!(brain.last_schedule_update, 121);
+    assert!(brain.is_active(Activity::Idle));
+}

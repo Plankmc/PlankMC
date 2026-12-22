@@ -1206,3 +1206,33 @@ fn m11e_rs_tick_keeps_unknown_saved_keys() {
         Some("kept")
     );
 }
+
+/// A player update adds the newcomers before it removes the players who left, and a dead player
+/// is not a newcomer.
+#[test]
+fn player_update_sends_adds_before_removes() {
+    let mut harness = Harness::new(new_raid(1));
+    let first = BlockPos::new(0, 64, 0);
+    let second = BlockPos::new(30, 64, 0);
+    harness.world.players = vec![raid_player(10, first), raid_player(11, second)];
+    harness.world.nearest = vec![(first, 1), (second, 2)];
+    harness.tick();
+    harness.host.packets.clear();
+    let mut dead = raid_player(12, second);
+    dead.alive = false;
+    harness.world.players.push(dead);
+    harness.world.nearest = vec![(second, 1)];
+    harness.store.get_mut(1).unwrap().cooldown_ticks = 280;
+    harness.tick();
+    let viewers: Vec<(bool, u128)> = harness
+        .host
+        .packets
+        .iter()
+        .filter_map(|(_, packet)| match packet {
+            BossBarPacket::Add { player, .. } => Some((true, *player)),
+            BossBarPacket::Remove { player, .. } => Some((false, *player)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(viewers, [(true, 11), (false, 10)]);
+}

@@ -714,6 +714,21 @@ mod tests {
     }
 
     #[test]
+    fn visibility_changes_notify_the_viewers_in_join_order() {
+        let mut event = event();
+        event.add_player(3);
+        event.add_player(1);
+        event.add_player(2);
+        event.drain();
+        event.set_visible(false);
+        let hidden: Vec<PlayerId> = event.drain().iter().map(|u| u.player).collect();
+        assert_eq!(hidden, [3, 1, 2]);
+        event.set_visible(true);
+        let shown: Vec<PlayerId> = event.drain().iter().map(|u| u.player).collect();
+        assert_eq!(shown, [3, 1, 2]);
+    }
+
+    #[test]
     fn hiding_sends_removes_and_showing_sends_the_state_again() {
         let mut event = event();
         event.add_player(1);

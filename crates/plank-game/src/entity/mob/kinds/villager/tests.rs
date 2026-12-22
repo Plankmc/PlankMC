@@ -1645,3 +1645,28 @@ fn villager_data_change_is_sent_by_the_tick() {
         );
     }
 }
+
+/// Without offers the off hand consumes the interaction but does not make the villager unhappy.
+#[test]
+fn an_off_hand_click_without_offers_consumes_silently() {
+    use crate::interaction::place_context::Hand;
+    use crate::interaction::use_on::InteractionResult;
+    use crate::world::PlayerFacts;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let mut facts = PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 1.5));
+    facts.hands[1] = ItemId::from_name("minecraft:emerald").unwrap();
+    world.add_player(facts);
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    assert_eq!(
+        super::interact(&mut cx, 7, Hand::Off),
+        InteractionResult::Consume
+    );
+    assert_eq!(state_of(cx.world, id).unhappy_counter, 0);
+}

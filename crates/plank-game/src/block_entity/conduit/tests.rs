@@ -233,3 +233,59 @@ fn a_player_overlapping_water_with_the_side_of_their_body_gets_the_power() {
         .collect();
     assert_eq!(targets, [1]);
 }
+
+/// The frame blocks are recorded in x, y, z order, and a dry inner cube empties the list.
+#[test]
+fn frame_blocks_are_recorded_in_x_y_z_order() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    let water = state::default_of("minecraft:water").unwrap();
+    let prismarine = state::default_of("minecraft:prismarine").unwrap();
+    for x in -2_i32..=2 {
+        for y in -2_i32..=2 {
+            for z in -2_i32..=2 {
+                let at = BlockPos::new(pos.x + x, pos.y + y, pos.z + z);
+                let inner = x.abs() <= 1 && y.abs() <= 1 && z.abs() <= 1;
+                world.put(at, if inner { water } else { prismarine });
+            }
+        }
+    }
+    let mut effect_blocks = vec![pos];
+    assert!(update_shape(world.as_dyn(), pos, &mut effect_blocks));
+    assert_eq!(effect_blocks.len(), 42);
+    let keys: Vec<(i32, i32, i32)> = effect_blocks.iter().map(|b| (b.x, b.y, b.z)).collect();
+    assert!(keys.is_sorted_by(|a, b| a < b), "{keys:?}");
+
+    world.put(BlockPos::new(pos.x + 1, pos.y + 1, pos.z + 1), prismarine);
+    assert!(!update_shape(world.as_dyn(), pos, &mut effect_blocks));
+    assert!(effect_blocks.is_empty());
+}
+
+/// An inactive eye drops its target without looking at it; a stored target stays only while it
+/// is alive and strictly inside the kill range, and is not replaced in the same call.
+#[test]
+fn the_destroy_target_is_kept_only_while_hunting_alive_and_close() {
+    use plank_types::Vec3;
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    let drowned = world.add_mob("minecraft:drowned", Vec3::new(15.5, 64.0, 8.5));
+    let uuid = world.context().entities.get_mut(drowned).unwrap().base.uuid;
+
+    assert_eq!(
+        update_destroy_target(&mut world, pos, Some(uuid), true),
+        Some(uuid)
+    );
+    assert_eq!(
+        update_destroy_target(&mut world, pos, Some(uuid), false),
+        None
+    );
+    assert_eq!(
+        update_destroy_target(&mut world, pos, Some(uuid.wrapping_add(1)), true),
+        None
+    );
+    // Seven blocks on one axis is inside; eight is not.
+    assert_eq!(
+        update_destroy_target(&mut world, BlockPos::new(7, 64, 8), Some(uuid), true),
+        None
+    );
+}
