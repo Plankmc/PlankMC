@@ -199,7 +199,7 @@ fn invulnerable_to(entity: &Entity, source: &DamageSource, creative: bool) -> bo
 /// Whether the vehicle `id` carries a stack Plank cannot decode.
 fn holds_locked_stack(world: &dyn BlockWorld, id: i32) -> bool {
     match world.context_ref().entities.get(id).map(|e| &e.kind) {
-        Some(EntityKind::Vehicle(vehicle)) => vehicle.data.container().is_some_and(|container| {
+        Some(EntityKind::Vehicle(vehicle)) => vehicle.container().is_some_and(|container| {
             container
                 .slots(27)
                 .iter()
