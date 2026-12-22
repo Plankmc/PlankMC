@@ -1225,6 +1225,17 @@ fn steered_horse_stays_26_4() {
 // A sitting camel under a rider
 // =============================================================================================
 
+/// Whether the server holds Alpha's last player input to have the forward key down.
+async fn forward_input(lab: &mut Lab<'_>) -> Result<String> {
+    let answer = lab
+        .cmd(
+            "execute as Alpha if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:type_specific/player\":{input:{forward:true}}}}",
+        )
+        .await?;
+    lab.out.push(format!("forward input {}", answer.trim()));
+    Ok(answer)
+}
+
 /// Alpha mounts a sitting camel and holds forward: what the server makes of its pose.
 async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
@@ -1243,11 +1254,38 @@ async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
             "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:-1L,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
         )
         .await?;
-    lab.steps("settle", 2).await?;
+    // A `LastPoseTick` of -1 sat down at the world's first tick: past the 40-tick sit-down on
+    // either server, however young its world.
+    lab.steps("settle", 50).await?;
+    let from = lab.s.records().len();
     lab.interact("mount", &camel).await?;
     lab.steps("mounted", 2).await?;
+    // Alpha rides: the passenger list names it, on each server.
+    let carries_alpha = |l: &str| l.starts_with("passengers ") && l.contains("@Alpha");
+    lab.require_lines(from, "Alpha mounted the camel", carries_alpha)?;
+    lab.window("the mount", from, Style::QUIET, &|l| {
+        mount_line(l).filter(|l| carries_alpha(l))
+    });
+    let up = forward_input(lab).await?;
+    anyhow::ensure!(!up.contains("passed"), "no key is down yet: {up}");
     lab.input(input_flags::FORWARD).await?;
     lab.steps("forward held", 8).await?;
+    let down = forward_input(lab).await?;
+    anyhow::ensure!(down.contains("passed"), "no forward input: {down}");
+    // Alpha sits where the camel carries it, not where it stood.
+    let alpha = alpha_pos_rounded(lab).await?;
+    lab.out.push(alpha);
+    for what in ["Pos", "Rotation[0]"] {
+        let answer = lab
+            .cmd(&format!(
+                "data get entity @e[type=camel,tag=m,limit=1] {what}"
+            ))
+            .await?;
+        lab.out.push(answer);
+    }
+    let answer = lab.cmd("data get entity Alpha Pos[0]").await?;
+    let x = answer_number(&answer).context("Alpha has no x")?;
+    anyhow::ensure!((x - 2.5).abs() < 1.0, "Alpha is not on the camel: {answer}");
     let pose = lab
         .cmd("data get entity @e[type=camel,tag=m,limit=1] LastPoseTick")
         .await?;
@@ -1256,10 +1294,6 @@ async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
         .next()
         .is_some_and(|tick| tick.starts_with('-'));
     lab.out.push(format!("camel still sitting: {sitting}"));
-    let seated = lab
-        .cmd("data get entity @e[type=camel,tag=m,limit=1] Passengers[0].id")
-        .await?;
-    lab.out.push(seated);
     Ok(())
 }
 

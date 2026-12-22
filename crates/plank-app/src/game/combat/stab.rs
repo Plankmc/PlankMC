@@ -25,9 +25,11 @@ use plank_game::attribute::definitions::names;
 use plank_game::combat::attack::{COMBAT_EXHAUSTION, StabHit, mid_height, sound_id, sounds};
 use plank_game::combat::spear::{self, KineticAttacker, STAB_KNOCKBACK, StabAttacker};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, StrengthEvent};
+use plank_game::entity::mob::push;
 use plank_game::entity::projectile::deflect::{Deflector, deflect_by_attack};
 use plank_game::entity::{EntityKind, EntityRef, riding};
 use plank_game::interaction::clip::view_vector;
+use plank_game::world::BlockWorld;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::EntityEvent;
@@ -73,6 +75,7 @@ impl ServerState {
     fn stab_attacker(&mut self, connection: ConnectionId, strength: f32) -> Option<StabAttacker> {
         let attacker = self.attacker_snapshot(connection, strength)?;
         let known_movement = self.known_movement_of(connection);
+        let known_speed = self.known_speed_of(connection);
         let player = self.players.get(&connection)?;
         let eyes = self.eye_position(connection, player);
         let living = player.living();
@@ -82,6 +85,7 @@ impl ServerState {
             eyes,
             look: view_vector(player.pitch(), player.yaw()),
             known_movement,
+            known_speed,
             creative: player.game_mode() == GameMode::Creative,
             pitch: player.pitch(),
             interaction_range: living.attributes.value(names::ENTITY_INTERACTION_RANGE),
@@ -130,9 +134,15 @@ impl ServerState {
                     .iter()
                     .find(|(entity, _, _)| *entity == id)
                     .map_or(Vec3::ZERO, |&(_, vehicle, own)| {
-                        riding::player_known_movement(&world, id, vehicle, own)
+                        riding::player_known_speed(&world, id, vehicle, own)
                     }),
-                EntityRef::Stored(id) => riding::known_movement(&world, id),
+                // `KineticWeapon.getMotion`: a passenger that is no player has its root
+                // vehicle's speed; a dragon part stands for its parent.
+                EntityRef::Stored(id) => {
+                    let part = world.context_ref().entities.part(id);
+                    let id = part.map_or(id, |part| part.parent);
+                    riding::known_speed(&world, push::root_vehicle(&world, id))
+                }
             };
             spear::kinetic_hits(&world, &attacker, &mut memory, ticks_used, now, &speed)
         };

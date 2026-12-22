@@ -602,3 +602,224 @@ fn a_sitting_camel_stays_down_under_a_held_forward_key() {
     let camel = plank_game::entity::mob::kinds::camel::state(mob(&scene.state, id)).unwrap();
     assert!(camel.sitting(), "{camel:?}");
 }
+
+/// Sends a vehicle move by `delta` from where the vehicle `id` stands, as a client's first
+/// move of a tick.
+fn drive(ridden: &mut Scene, id: i32, delta: Vec3) {
+    run(&mut ridden.state, 2);
+    confirm_teleports(&mut ridden.state, &ridden.recorder);
+    packet(
+        &mut ridden.state,
+        play::Serverbound::ClientTickEnd(play::ClientTickEnd),
+    );
+    let from = base(&ridden.state, id).pos;
+    vehicle_move(
+        &mut ridden.state,
+        Vec3::new(from.x + delta.x, from.y + delta.y, from.z + delta.z),
+        true,
+    );
+}
+
+/// A cow without AI at `offset` from the player.
+fn cow_beside(state: &mut ServerState, offset: Vec3) -> i32 {
+    let at = state.players[&1].pos();
+    let at = Vec3::new(at.x + offset.x, at.y + offset.y, at.z + offset.z);
+    let nbt = Compound::new().with("NoAI", true);
+    state
+        .summon_entity("minecraft:cow", at, Some(&nbt))
+        .unwrap()
+}
+
+/// `Player.canCriticalAttack` refuses a passenger, `LivingEntity.rideTick` resets its fall
+/// distance and `Player.tick` takes it off the ground.
+#[test]
+fn a_rider_lands_no_critical_hit_and_falls_from_nothing() {
+    let (mut ridden, id) = scene("minecraft:horse", &saddled(), None, 0.0, false);
+    floor(&mut ridden.state, id);
+    run(&mut ridden.state, 70);
+    confirm_teleports(&mut ridden.state, &ridden.recorder);
+    let cow = cow_beside(&mut ridden.state, Vec3::new(0.0, -1.0, 1.5));
+    let fall = |state: &mut ServerState| {
+        state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .living_mut()
+            .fall_distance = 5.0;
+    };
+    let before = health(&ridden.state, cow);
+    fall(&mut ridden.state);
+    packet(
+        &mut ridden.state,
+        play::Serverbound::Attack(play::Attack {
+            entity_id: VarInt(cow),
+        }),
+    );
+    assert_eq!(before - health(&ridden.state, cow), 1.0);
+    fall(&mut ridden.state);
+    run(&mut ridden.state, 1);
+    let player = &ridden.state.players[&1];
+    assert_eq!(player.living().fall_distance, 0.0);
+    assert!(!player.on_ground());
+}
+
+#[test]
+fn a_rider_pushes_nothing_of_its_own_vehicle() {
+    let nbt = Compound::new().with("NoAI", true);
+    let (mut ridden, id) = scene("minecraft:horse", &nbt, None, 0.0, false);
+    run(&mut ridden.state, 2);
+    let before = base(&ridden.state, id).motion;
+    ridden.state.players_server_travel();
+    assert_eq!(base(&ridden.state, id).motion, before);
+}
+
+#[test]
+fn a_throw_from_a_mount_carries_the_mounts_movement() {
+    let item = Some("minecraft:snowball");
+    let (mut ridden, id) = scene("minecraft:horse", &saddled(), item, 0.0, false);
+    drive(&mut ridden, id, Vec3::new(0.25, 0.0, 0.0));
+    packet(
+        &mut ridden.state,
+        play::Serverbound::UseItem(play::UseItem {
+            hand: plank_protocol::packets::play::InteractionHand::MainHand,
+            sequence: VarInt(1),
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+    );
+    let thrown = ridden
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .find(|e| matches!(e.kind, EntityKind::Projectile(_)))
+        .unwrap();
+    assert!(thrown.base.motion.x > 0.2, "{:?}", thrown.base.motion);
+}
+
+#[test]
+fn a_spear_charge_from_a_mount_has_the_mounts_speed() {
+    let item = Some("minecraft:iron_spear");
+    let (mut ridden, id) = scene("minecraft:horse", &saddled(), item, 0.0, false);
+    run(&mut ridden.state, 70);
+    let cow = cow_beside(&mut ridden.state, Vec3::new(0.0, 0.9, 3.0));
+    drive(&mut ridden, id, Vec3::new(0.0, 0.0, 0.5));
+    let player = ridden.state.players.get_mut(&1).unwrap();
+    let spear = player.main_hand_stack();
+    let living = player.living_mut();
+    living.use_state.start(
+        plank_game::interaction::place_context::Hand::Main,
+        spear,
+        72_000,
+    );
+    living.weapons.kinetic_due = Some(20);
+    let before = health(&ridden.state, cow);
+    ridden.state.kinetic_charge(1);
+    assert!(health(&ridden.state, cow) < before);
+}
+
+#[test]
+fn a_rider_in_a_berry_bush_is_hurt_while_its_mount_moves() {
+    let (mut ridden, id) = scene("minecraft:horse", &saddled(), None, 0.0, false);
+    floor(&mut ridden.state, id);
+    run(&mut ridden.state, 70);
+    console(&mut ridden.state, "gamemode survival @a");
+    let feet = ridden.state.players[&1].pos();
+    let (x, y, z) = (feet.x.floor(), feet.y.floor(), feet.z.floor());
+    console(
+        &mut ridden.state,
+        &format!("setblock {x} {} {z} minecraft:dirt", y - 1.0),
+    );
+    console(
+        &mut ridden.state,
+        &format!("setblock {x} {y} {z} minecraft:sweet_berry_bush[age=3]"),
+    );
+    drive(&mut ridden, id, Vec3::new(0.02, 0.0, 0.0));
+    let before = ridden.state.players[&1].living().health;
+    run(&mut ridden.state, 1);
+    assert!(ridden.state.players[&1].living().health < before);
+}
+
+/// A saddled horse 0.3 above a slime floor, moved by its client onto it.
+fn landed_on_slime() -> (Scene, i32) {
+    let (mut ridden, id) = scene("minecraft:horse", &saddled(), None, 0.0, false);
+    floor(&mut ridden.state, id);
+    drive(&mut ridden, id, Vec3::new(0.0, 0.3, 0.0));
+    let at = base(&ridden.state, id).pos;
+    console(
+        &mut ridden.state,
+        &format!(
+            "fill {} {y} {} {} {y} {} minecraft:slime_block",
+            at.x.floor() - 2.0,
+            at.z.floor() - 2.0,
+            at.x.floor() + 3.0,
+            at.z.floor() + 3.0,
+            y = (at.y - 0.3).floor() - 1.0,
+        ),
+    );
+    vehicle_move(&mut ridden.state, Vec3::new(at.x, at.y - 0.6, at.z), true);
+    assert!(base(&ridden.state, id).vertical_collision_below);
+    (ridden, id)
+}
+
+/// `Entity.move`: the bounce of a client-moved entity is its client's (`canSimulateMovement`).
+#[test]
+fn a_vehicle_move_onto_slime_does_not_bounce() {
+    let (ridden, id) = landed_on_slime();
+    assert_eq!(base(&ridden.state, id).motion, Vec3::ZERO);
+}
+
+/// `Entity.move`: a client's move with no vertical part keeps the supporting block.
+#[test]
+fn a_flat_vehicle_move_keeps_its_supporting_block() {
+    let (mut ridden, id) = landed_on_slime();
+    let landed = base(&ridden.state, id);
+    let (at, support) = (landed.pos, landed.physics.support.block);
+    assert!(support.is_some());
+    vehicle_move(&mut ridden.state, Vec3::new(at.x + 0.25, at.y, at.z), true);
+    assert_eq!(base(&ridden.state, id).physics.support.block, support);
+}
+
+/// `execute if predicate` reads the command source's player: here the forward key of its
+/// last input packet.
+#[test]
+fn a_command_predicate_reads_the_players_input() {
+    let (mut ridden, _) = scene("minecraft:camel", &saddled(), None, 0.0, false);
+    let asked = |state: &mut ServerState| {
+        let (reply, answer) = flume::bounded(1);
+        state.handle(
+            crate::game::Inbound::Rcon {
+                id: 1,
+                command: "execute as @a if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:type_specific/player\":{input:{forward:true}}}}"
+                    .to_owned(),
+                reply,
+            },
+            Instant::now(),
+        );
+        run(state, 1);
+        format!("{:?}", answer.try_recv())
+    };
+    let before = asked(&mut ridden.state);
+    assert!(!before.contains("passed"), "{before}");
+    packet(
+        &mut ridden.state,
+        play::Serverbound::PlayerInput(play::PlayerInput {
+            flags: input_flags::FORWARD,
+        }),
+    );
+    let after = asked(&mut ridden.state);
+    assert!(after.contains("passed"), "{before} then {after}");
+}
+
+/// `Entity.saveWithoutId`: `data get` gives a passenger its vehicle's x and z.
+#[test]
+fn a_riders_data_position_is_the_vehicles_x_and_z() {
+    let (mut ridden, id) = scene("minecraft:camel", &saddled(), None, 0.0, false);
+    run(&mut ridden.state, 2);
+    let vehicle = base(&ridden.state, id).pos;
+    let own = ridden.state.players[&1].pos();
+    assert!((own.z - vehicle.z).abs() > 0.1, "the driver sits forward");
+    let data = crate::game::commands::builtin::data::player_data(&mut ridden.state, 1);
+    assert_eq!(data.numbers("Pos").unwrap(), [vehicle.x, own.y, vehicle.z]);
+}

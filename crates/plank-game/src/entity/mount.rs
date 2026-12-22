@@ -782,6 +782,8 @@ fn dismount_with(world: &mut dyn BlockWorld, passenger: i32, vehicle_removed: bo
     };
     rider.base.pos = target;
     rider.base.sync_position = true;
+    // `dismountTo` is a teleport.
+    rider.base.forget_known_position();
     position_riders_of(world, passenger);
     // `level.gameEvent(this, ENTITY_DISMOUNT, oldVehicle.position)`, unless the rider is being
     // removed for good.
@@ -874,7 +876,8 @@ fn tick_passenger(
             // `Player.rideTick`: a sneaking rider stops riding (the dismount places it).
             dismount_player(world, players, rider);
         } else if carries(world.as_dyn(), vehicle, rider) {
-            // `rideTick`'s `positionRider` for a player (no packet: the client predicts it).
+            // `rideTick`: the reset, then `positionRider` (no packet: the client predicts it).
+            players.ride_tick(rider);
             position_player_rider(world, players, vehicle, rider);
         }
         return;
@@ -898,6 +901,9 @@ fn tick_passenger(
     if let Some(entity) = world.context().entities.get_mut(rider) {
         super::common_tick(&mut entity.base);
         entity.base.motion = Vec3::default();
+        if active {
+            entity.base.compute_speed();
+        }
     }
     let is_mob = matches!(
         world.context_ref().entities.get(rider).map(|e| &e.kind),

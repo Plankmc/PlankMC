@@ -651,6 +651,7 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                 food_level: 20,
                 saturation: 5.0,
                 experience_level: 0,
+                input: player.input,
             });
             if let Some(vehicle) = player.vehicle {
                 facts.vehicle = facts_from_world(world, EntityRef::Stored(vehicle)).map(Box::new);

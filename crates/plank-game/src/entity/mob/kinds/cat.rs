@@ -412,6 +412,7 @@ fn check_position_and_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64, floo
     if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
         entity.base.pos = plank_types::Vec3::new(x, y, z);
         entity.base.sync_position = true;
+        entity.base.forget_known_position();
     }
     cx.world.context().entities.moved(cx.id);
     true

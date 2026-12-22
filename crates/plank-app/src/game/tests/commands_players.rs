@@ -572,6 +572,7 @@ fn switching_to_spectator_stops_location_based_effects() {
         food_level: 20,
         saturation: 5.0,
         experience_level: 0,
+        input: plank_game::entity::riding::RideInput::default(),
     });
     let mut equipment: [ItemStack; 8] = std::array::from_fn(|_| ItemStack::EMPTY);
     let feet = EQUIPMENT_ORDER

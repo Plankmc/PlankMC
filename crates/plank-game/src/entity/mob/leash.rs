@@ -1696,6 +1696,19 @@ mod tests {
             .count()
     }
 
+    /// A leash holder on a vehicle it does not steer moves as the vehicle does.
+    #[test]
+    fn a_riding_holder_pulls_with_the_vehicles_movement() {
+        let mut world = flat();
+        let horse = spawn(&mut world, "minecraft:horse", 2.0, 0.5);
+        let moved = Vec3::new(0.3, 0.0, 0.0);
+        world.context().entities.get_mut(horse).unwrap().base.motion = moved;
+        let mut facts = PlayerFacts::standing(7, Vec3::new(2.0, 65.0, 0.5));
+        facts.vehicle = Some(horse);
+        world.add_player(facts);
+        assert_eq!(player_view(&world, &facts).motion, moved);
+    }
+
     #[test]
     fn knot_binds_the_players_mobs_and_frees_them() {
         let mut world = flat();

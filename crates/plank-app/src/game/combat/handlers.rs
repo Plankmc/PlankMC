@@ -474,7 +474,7 @@ impl ServerState {
             on_climbable,
             in_water,
             blind: living.effects.has(effect_id("minecraft:blindness")),
-            passenger: false,
+            passenger: player.vehicle().is_some(),
             sprinting,
             known_lateral_speed_sqr,
             movement_speed: attributes.value(names::MOVEMENT_SPEED),

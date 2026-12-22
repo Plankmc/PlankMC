@@ -32,6 +32,8 @@ pub struct PlayerFactsPart {
     pub saturation: f32,
     /// The experience level.
     pub experience_level: i32,
+    /// The keys of the last player-input packet.
+    pub input: crate::entity::riding::RideInput,
 }
 
 /// What entity predicates read of an entity.
@@ -502,7 +504,22 @@ fn movement_matches(movement: &MovementPredicate, entity: &EntityFacts) -> bool 
 }
 
 fn player_matches(predicate: &PlayerPredicate, player: &PlayerFactsPart) -> bool {
-    predicate.level.matches(player.experience_level)
+    let input = player.input;
+    let keys = [
+        input.forward,
+        input.backward,
+        input.left,
+        input.right,
+        input.jump,
+        input.sneak,
+        input.sprint,
+    ];
+    predicate
+        .input
+        .iter()
+        .zip(keys)
+        .all(|(wanted, held)| wanted.is_none_or(|wanted| wanted == held))
+        && predicate.level.matches(player.experience_level)
         && predicate.food_level.matches(player.food_level)
         && predicate
             .food_saturation

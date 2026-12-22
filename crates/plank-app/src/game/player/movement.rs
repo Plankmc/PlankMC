@@ -1678,6 +1678,7 @@ impl Player {
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
             known_movement: self.movement.vitals.known_movement,
+            input: self.ride_input(),
             knockback_resistance: self
                 .living
                 .attributes
@@ -1748,6 +1749,15 @@ impl Player {
     pub(crate) fn set_rider_pos(&mut self, pos: Vec3) {
         self.set_pos(pos);
         self.reset_position();
+    }
+
+    /// The rider's own tick (`LivingEntity.rideTick` and `Player.tick`'s ground flag): no
+    /// motion, no fall distance and not on the ground.
+    pub(crate) fn ride_tick(&mut self) {
+        self.movement.vitals.body.motion = Vec3::ZERO;
+        self.movement.travel_on_ground = None;
+        self.on_ground = false;
+        self.living.fall_distance = 0.0;
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2006,8 +2016,6 @@ impl Player {
             // player-controlled vehicle).
             let client_movement = Vec3::new(target.x - old.x, target.y - old.y, target.z - old.z);
             self.handle_vehicle_known_movement(client_movement);
-            // `handlePlayerKnownMovement(clientDeltaMovement)` after the vehicle move.
-            self.reset_action_for_movement(client_movement);
             // The fall step applies the cart's and every rider's causeFallDamage itself.
             let _ = plank_game::entity::physics::inside::client_vehicle_fall(
                 world,
@@ -2104,12 +2112,21 @@ impl ServerState {
             let own = player.pose_box(moved_to);
             // The pusher's own collision rule: a `never` team pushes no mob.
             let pusher_team = self.block_changes.context.teams.member_id(player.name());
-            // `isPassengerOfSameVehicle`: a rider pushes nothing of its own vehicle.
+            // `isPassengerOfSameVehicle`: nothing of one vehicle stack pushes itself.
             let vehicle = player.vehicle();
+            let store = &self.block_changes.context.entities;
+            let root_of = |vehicle: Option<i32>| {
+                let mut root = vehicle?;
+                while let Some(below) = store.get(root).and_then(|e| e.base.vehicle) {
+                    root = below;
+                }
+                Some(root)
+            };
+            let own_root = root_of(vehicle);
             let others: Vec<(i32, Aabb)> = facts
                 .iter()
                 .filter(|f| f.entity_id != id && !f.spectator)
-                .filter(|f| vehicle.is_none() || f.vehicle != vehicle)
+                .filter(|f| own_root.is_none() || root_of(f.vehicle) != own_root)
                 .map(|f| (f.entity_id, f.bounding_box))
                 .collect();
             let pushes = plank_game::living::tick::push_entities(moved_to, &own, &others);

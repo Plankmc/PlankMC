@@ -96,6 +96,25 @@ impl ServerState {
         let world = self.level_blocks().with_players(facts);
         plank_game::entity::riding::player_known_movement(&world, id, vehicle, own)
     }
+
+    /// `ServerPlayer.getKnownSpeed` of `connection`'s player
+    /// ([`plank_game::entity::riding::player_known_speed`]).
+    pub(in crate::game) fn known_speed_of(&mut self, connection: ConnectionId) -> Vec3 {
+        let Some(player) = self.players.get(&connection) else {
+            return Vec3::ZERO;
+        };
+        let (id, vehicle, own) = (
+            player.entity_id(),
+            player.vehicle(),
+            player.vitals().known_movement,
+        );
+        if vehicle.is_none() {
+            return own;
+        }
+        let facts = self.player_facts();
+        let world = self.level_blocks().with_players(facts);
+        plank_game::entity::riding::player_known_speed(&world, id, vehicle, own)
+    }
 }
 
 /// `handleMoveVehicle`: the client moved the vehicle it controls (Paper's correction rules

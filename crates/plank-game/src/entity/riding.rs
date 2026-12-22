@@ -161,6 +161,38 @@ pub fn player_known_movement(
     }
 }
 
+/// `Entity.getKnownSpeed` of the stored entity `id`: the movement the client of the player
+/// that steers it reported, else its `lastKnownSpeed` (no minecart clamp: that one belongs
+/// to the known movement).
+pub fn known_speed(world: &dyn BlockWorld, id: i32) -> Vec3 {
+    let rider = controlling_player_in(world, id)
+        .and_then(|player| super::mob::steer::player_facts(world, player));
+    match rider {
+        Some(facts) => facts.known_movement,
+        None => world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or(Vec3::ZERO, |entity| entity.base.last_known_speed()),
+    }
+}
+
+/// `ServerPlayer.getKnownSpeed` of `player`, riding `vehicle`, whose own client movement is
+/// `own`: a passenger that does not steer its vehicle has the vehicle's known speed.
+pub fn player_known_speed(
+    world: &dyn BlockWorld,
+    player: i32,
+    vehicle: Option<i32>,
+    own: Vec3,
+) -> Vec3 {
+    match vehicle {
+        Some(vehicle) if controlling_player_in(world, vehicle) != Some(player) => {
+            known_speed(world, vehicle)
+        }
+        _ => own,
+    }
+}
+
 /// The class part of `getControllingPassenger` once `first` is known to be a player: a boat
 /// answers its first player passenger, a mob only through its kind gate (a saddle, an
 /// on-a-stick item, a harness), and every other entity never. The `NoAI` gate is `Mob`'s own

@@ -685,6 +685,7 @@ pub fn teleport_somewhere(cx: &mut MobCtx<'_>) -> bool {
             f64::from(target.y),
             f64::from(target.z) + 0.5,
         );
+        cx.base_mut().forget_known_position();
         cx.world.context().entities.moved(id);
         let new = cx.base().block_pos();
         let pack = |d: i32| (d + MAX_TELEPORT_DISTANCE) & 0xFF;

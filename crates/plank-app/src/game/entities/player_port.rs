@@ -243,6 +243,16 @@ impl PlayerPort for GamePlayers<'_> {
         }
     }
 
+    fn ride_tick(&mut self, player: i32) {
+        if let Some(p) = self
+            .players
+            .values_mut()
+            .find(|p| p.entity_id() == player && !p.is_disconnected())
+        {
+            p.ride_tick();
+        }
+    }
+
     fn move_rider(&mut self, player: i32, pos: Vec3) {
         if let Some(p) = self
             .players

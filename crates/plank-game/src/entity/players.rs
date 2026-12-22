@@ -291,6 +291,11 @@ pub trait PlayerPort {
     fn set_jump_power(&mut self, player: i32, power: f32) {
         let _ = (player, power);
     }
+    /// `LivingEntity.rideTick` of the player rider `player`, with `Player.tick`'s ground
+    /// flag: no motion, no fall distance and not on the ground. Does nothing by default.
+    fn ride_tick(&mut self, player: i32) {
+        let _ = player;
+    }
     /// `Entity.setPos` of a player rider (M11d SK-R): follows the vehicle's attachment
     /// point with no packet (the client predicts it). Does nothing by default.
     fn move_rider(&mut self, player: i32, pos: Vec3) {

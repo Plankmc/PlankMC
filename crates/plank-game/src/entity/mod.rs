@@ -256,6 +256,8 @@ pub struct EntityBase {
     pub swing_ticks: i32,
     /// `portalProcess` (not saved; M12 Q2).
     pub portal: Option<crate::fire::portal::process::PortalProcess>,
+    /// `lastKnownSpeed` and `lastKnownPosition` (not saved; [`Self::compute_speed`]).
+    pub known_speed: KnownSpeed,
     /// `tickCount` (not saved).
     pub tick_count: i32,
     /// Set once the entity left the level.
@@ -301,7 +303,77 @@ pub struct EntityBase {
     pub last_attributes: Option<crate::attribute::map::AttributeMap>,
 }
 
+/// The synched data index of `Entity.DATA_POSE`, the same for every entity type.
+const DATA_POSE_INDEX: u8 = 6;
+
+/// `Entity.lastKnownSpeed` with what `computeSpeed` needs for it (56 bytes per entity).
+#[derive(Debug, Clone, Copy)]
+pub struct KnownSpeed {
+    /// `lastKnownPosition`; a NaN x stands for none.
+    position: Vec3,
+    /// `lastKnownSpeed`: the position change between the last two base ticks.
+    speed: Vec3,
+    /// The box and pose seen at the last base tick: a change of either stands for a
+    /// `refreshDimensions` call, which forgets the position.
+    shape: u64,
+}
+
+impl Default for KnownSpeed {
+    fn default() -> Self {
+        Self {
+            position: Vec3::new(f64::NAN, 0.0, 0.0),
+            speed: Vec3::default(),
+            shape: 0,
+        }
+    }
+}
+
+/// Runtime state only: equality of entity records does not read it.
+impl PartialEq for KnownSpeed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl EntityBase {
+    /// `Entity.computeSpeed`, the first step of `baseTick`: an entity that does not run its
+    /// base tick (inactive, static, falling block, primed TNT) keeps what it had.
+    pub fn compute_speed(&mut self) {
+        let pose = match self.data.get(DATA_POSE_INDEX) {
+            Some(data::DataValue::Int(pose)) => pose.cast_unsigned(),
+            _ => 0,
+        };
+        let shape = (u64::from(self.width.to_bits()) << 32 | u64::from(self.height.to_bits()))
+            .wrapping_add(u64::from(pose).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let known = &mut self.known_speed;
+        if shape != known.shape {
+            known.shape = shape;
+            known.position.x = f64::NAN;
+        }
+        let last = if known.position.x.is_nan() {
+            self.pos
+        } else {
+            known.position
+        };
+        known.speed = Vec3::new(
+            self.pos.x - last.x,
+            self.pos.y - last.y,
+            self.pos.z - last.z,
+        );
+        known.position = self.pos;
+    }
+
+    /// `lastKnownSpeed`, in blocks per tick.
+    pub const fn last_known_speed(&self) -> Vec3 {
+        self.known_speed.speed
+    }
+
+    /// `lastKnownPosition = null` of `reapplyPosition`, which every server teleport runs: the
+    /// next base tick's speed is zero. The current speed stays.
+    pub const fn forget_known_position(&mut self) {
+        self.known_speed.position.x = f64::NAN;
+    }
+
     /// A fresh entity of type `type_id` at `pos` with a `width` × `height` box: vanilla's
     /// field defaults (300 air, 0 fire ticks: `-getFireImmuneTicks()` is 0 for every entity but
     /// a player).
@@ -346,6 +418,7 @@ impl EntityBase {
             swing_current: None,
             swing_ticks: 0,
             portal: None,
+            known_speed: KnownSpeed::default(),
             tick_count: 0,
             removal: None,
             needs_sync: false,
@@ -667,6 +740,13 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         | Kind::OminousItemSpawner
         | Kind::Vehicle => activation::is_active(world, id),
     };
+    // `baseTick`'s first step, which falling blocks and primed TNT never run.
+    if active
+        && !matches!(kind, Kind::Falling | Kind::Tnt)
+        && let Some(entity) = world.context().entities.get_mut(id)
+    {
+        entity.base.compute_speed();
+    }
     match kind {
         // Never throttled (D7, S4).
         Kind::Falling => falling_block::tick(world, id),

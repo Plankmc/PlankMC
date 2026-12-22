@@ -812,6 +812,8 @@ pub struct PlayerFacts {
     /// The entity id of the vehicle the player rides (M11d SK-R: the player side of a rider
     /// link; 26.4's explosion rules read it as `isPassenger`), `None` when it rides nothing.
     pub vehicle: Option<i32>,
+    /// `getLastClientInput`: the keys of the last player-input packet.
+    pub input: crate::entity::riding::RideInput,
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
@@ -883,6 +885,7 @@ impl PlayerFacts {
             on_ground: true,
             in_powder_snow: false,
             vehicle: None,
+            input: crate::entity::riding::RideInput::default(),
             sprinting: false,
             swimming: false,
             invisible: false,

@@ -44,6 +44,7 @@ fn jabber(weapon: ItemStack) -> StabAttacker {
         eyes: Vec3::new(0.5, Y + 1.62, 0.5),
         look: view_vector(0.0, -90.0),
         known_movement: Vec3::ZERO,
+        known_speed: Vec3::ZERO,
         creative: false,
         pitch: 0.0,
         interaction_range: 3.0,
@@ -437,7 +438,7 @@ fn stab_always_carries_knockback() {
 /// The kinetic attacker after 20 ticks of use, moving `per_tick` blocks east each tick.
 fn charger(per_tick: f64) -> KineticAttacker {
     let mut stab = jabber(iron_spear());
-    stab.known_movement = Vec3::new(per_tick, 0.0, 0.0);
+    stab.known_speed = Vec3::new(per_tick, 0.0, 0.0);
     stab.using_main_hand = true;
     KineticAttacker {
         stab,

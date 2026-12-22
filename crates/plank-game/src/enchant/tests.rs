@@ -718,6 +718,7 @@ fn walker(on_ground: bool, pos: Vec3) -> EntityFacts {
         food_level: 20,
         saturation: 5.0,
         experience_level: 0,
+        input: crate::entity::riding::RideInput::default(),
     });
     facts
 }

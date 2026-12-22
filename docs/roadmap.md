@@ -77,6 +77,8 @@ reusing warm Paper containers between tests.
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here.
 
+- A mob that charges with a spear (a zombified piglin, a piglin) hits nothing: only a player's
+  charge deals kinetic damage.
 - Survival gaps a player notices: a trial spawner's display entity constructor draws are not
   made and an explicitly given default stays in its saved data;
   projectiles do not handle sleeping owners. Sleeping and the night skip
