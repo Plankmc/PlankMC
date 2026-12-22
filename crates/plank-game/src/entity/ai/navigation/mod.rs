@@ -42,7 +42,7 @@ use super::path::evaluator::swim::SwimNodeEvaluator;
 use super::path::evaluator::walk::{WalkNodeEvaluator, static_floor_level};
 use super::path::evaluator::{EvalFlags, Evaluator, NodeEvaluator};
 use super::path::finder::PathFinder;
-use super::path::path::Path;
+use super::path::path::{Path, PathNode};
 use super::path::types::{EvalKind, Malus, PathType};
 use crate::attribute::map::AttributeMap;
 use crate::entity::EntityKind;
@@ -953,29 +953,22 @@ impl PathNavigation {
         }
     }
 
-    /// `followThePath`.
+    /// `followThePath`: passes the next node when reached or cut, then watches for being stuck.
     fn follow_the_path(&mut self, mob: &MobCtx<'_>) {
         let mob_pos = self.temp_mob_pos(mob);
-        let base = mob.base();
-        let width = base.width;
-        let pos = base.pos;
+        let width = mob.base().width;
         self.max_distance_to_waypoint = if width > 0.75 {
             width / 2.0
         } else {
             0.75 - width / 2.0
         };
-        let Some(path) = &self.path else {
+        let Some(next) = self.path.as_ref().and_then(Path::next_node).copied() else {
             return;
         };
-        let Some(next) = path.next_node().copied() else {
-            return;
-        };
-        let max = f64::from(self.max_distance_to_waypoint);
-        let close = (pos.x - (f64::from(next.x) + 0.5)).abs() < max
-            && (pos.z - (f64::from(next.z) + 0.5)).abs() < max
-            && (pos.y - f64::from(next.y)).abs()
-                < f64::from(self.max_vertical_distance_to_waypoint());
-        if close || (Self::can_cut_corner(next.ty) && self.should_target_next_node(mob, mob_pos)) {
+        // The corner cut is only asked about a node the mob has not reached.
+        if self.has_reached(mob, &next)
+            || (Self::can_cut_corner(next.ty) && self.should_target_next_node(mob, mob_pos))
+        {
             if let Some(path) = &mut self.path {
                 path.advance();
             }
@@ -985,6 +978,17 @@ impl PathNavigation {
             }
         }
         self.do_stuck_detection(mob, mob_pos);
+    }
+
+    /// Whether the mob's own position is within the waypoint tolerance of `node`: its column's
+    /// centre in x and z, its floor in y.
+    fn has_reached(&self, mob: &MobCtx<'_>, node: &PathNode) -> bool {
+        let pos = mob.base().pos;
+        let sideways = f64::from(self.max_distance_to_waypoint);
+        (pos.x - (f64::from(node.x) + 0.5)).abs() < sideways
+            && (pos.z - (f64::from(node.z) + 0.5)).abs() < sideways
+            && (pos.y - f64::from(node.y)).abs()
+                < f64::from(self.max_vertical_distance_to_waypoint())
     }
 
     /// `shouldTargetNextNodeInDirection(mobPos)`.
