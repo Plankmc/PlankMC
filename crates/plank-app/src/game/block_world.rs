@@ -93,6 +93,9 @@ pub(crate) struct BlockChanges {
     /// (`level_tick::TickProbe`).
     #[cfg(test)]
     pub probe: super::level_tick::TickProbe,
+    /// The game events a test's listener received.
+    #[cfg(test)]
+    pub(in crate::game) captured_events: super::game_events::GameEventCapture,
 }
 
 impl Default for BlockChanges {
@@ -115,6 +118,8 @@ impl BlockChanges {
             debug_audience: super::debug::NeighborUpdateAudience::default(),
             #[cfg(test)]
             probe: super::level_tick::TickProbe::default(),
+            #[cfg(test)]
+            captured_events: super::game_events::GameEventCapture::default(),
         }
     }
 
@@ -682,6 +687,21 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn players(&self) -> &[PlayerFacts] {
         &self.players
+    }
+
+    /// The trait's routing, after the tests' capture saw the delivery.
+    #[cfg(test)]
+    fn handle_game_event(
+        &mut self,
+        delivery: plank_game::world::game_event::Delivery,
+        event: plank_game::world::game_event::GameEvent,
+        context: &plank_game::world::game_event::GameEventContext,
+        origin: plank_types::Vec3,
+    ) -> bool {
+        self.changes
+            .captured_events
+            .record(delivery.key, event, context, origin);
+        plank_game::world::game_event::route_delivery(self, delivery, event, context, origin)
     }
 }
 

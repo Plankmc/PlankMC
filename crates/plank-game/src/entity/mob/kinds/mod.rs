@@ -131,6 +131,10 @@ mod m11d_seam_tests;
 // The animal-class fix: each missing Animal kind's feeding and love behaviour.
 #[cfg(test)]
 mod animal_love_tests;
+#[cfg(test)]
+mod game_event_animal_tests;
+#[cfg(test)]
+mod game_event_golem_tests;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;

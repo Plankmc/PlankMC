@@ -28,6 +28,7 @@ mod debug;
 mod end;
 mod entities;
 mod environment;
+mod game_events;
 mod interaction;
 mod inventory;
 mod jigsaw_blocks;

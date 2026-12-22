@@ -1425,3 +1425,45 @@ fn mv_b2_mob_constructor_yaw_is_degrees_in_26_4() {
         assert_eq!(spawn::spawn_yaw(0.25), 90.0);
     });
 }
+
+/// `Entity.gameEvent`: the mob's position, with itself or the given entity as the source; a
+/// player source brings its sneaking and spectator facts.
+#[test]
+fn mob_game_events_post_at_the_mob() {
+    use crate::entity::players::NoPlayers;
+    use crate::world::PlayerFacts;
+    use crate::world::game_event::GameEvent;
+
+    let mut world = MemoryWorld::new();
+    let pos = Vec3::new(8.5, 64.0, 8.5);
+    let id = world.add_mob("minecraft:sheep", pos);
+    let mut player = PlayerFacts::standing(900, Vec3::new(9.5, 64.0, 8.5));
+    player.sneaking = true;
+    world.add_player(player);
+    world.listen(BlockPos::new(8, 64, 8), 16);
+    world.take_game_events();
+
+    let mut players = NoPlayers;
+    let mut cx = super::MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    cx.game_event(GameEvent::ENTITY_ACTION);
+    cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(900));
+
+    let posts = world.take_game_events();
+    assert_eq!(
+        posts
+            .iter()
+            .map(|post| (post.event, post.origin, post.context.source))
+            .collect::<Vec<_>>(),
+        [
+            (GameEvent::ENTITY_ACTION, pos, Some(EntityRef::Stored(id))),
+            (GameEvent::SHEAR, pos, Some(EntityRef::Player(900))),
+        ]
+    );
+    assert!(!posts[0].context.source_flags.stepping_carefully);
+    assert!(posts[1].context.source_flags.stepping_carefully);
+    assert!(!posts[1].context.source_flags.spectator);
+}

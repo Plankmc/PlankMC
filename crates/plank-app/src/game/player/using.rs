@@ -30,7 +30,6 @@ use plank_game::interaction::consume::{self, ConsumeStart};
 use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::Hand;
 use plank_game::inventory::use_state::{self, AfterUse};
-use plank_game::world::BlockWorld;
 use plank_game::world::events::{SoundSource, WorldEvent};
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -203,30 +202,12 @@ impl ServerState {
     /// Posts a player's recorded use-boundary vibrations (`causeUseVibration`) at their
     /// feet, with the player as the source.
     pub(in crate::game) fn flush_player_use_vibrations(&mut self, connection: ConnectionId) {
-        let Some(player) = self.players.get(&connection) else {
+        let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        let entity_id = player.entity_id();
-        let pos = player.pos();
-        let spectator = player.game_mode() == GameMode::Spectator;
-        let sneaking = player.shift_key_down();
-        let events = self
-            .players
-            .get_mut(&connection)
-            .map_or_default(|player| player.living.use_state.take_pending_vibrations());
-        if events.is_empty() {
-            return;
-        }
-        let source = plank_game::entity::EntityRef::Player(entity_id);
-        let flags = plank_game::world::game_event::SourceFlags {
-            spectator,
-            stepping_carefully: sneaking,
-            dampens_vibrations: false,
-        };
-        let context = plank_game::world::game_event::GameEventContext::of(source).with_flags(flags);
-        let mut world = self.level_blocks();
-        for event in events {
-            world.post_game_event(event, pos, &context);
+        let feet = player.pos();
+        for event in player.living.use_state.take_pending_vibrations() {
+            self.post_player_game_event(connection, event, feet, None);
         }
     }
 

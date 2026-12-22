@@ -73,6 +73,7 @@ use crate::util::java_random::JavaRandom;
 use crate::world::difficulty::DifficultyInstance;
 use crate::world::events::SoundSource;
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext};
 use crate::world::{BlockWorld, Environment, PlayerFacts, Rules};
 use species::Species;
 use state::MobState;
@@ -683,6 +684,29 @@ impl MobCtx<'_> {
             entity.base.is_alive()
                 && matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.health > 0.0)
         })
+    }
+
+    /// `Entity.gameEvent(event)`: posts `event` at the mob's position with the mob as its
+    /// source. Nothing once the mob left the store.
+    pub fn game_event(&mut self, event: GameEvent) {
+        self.game_event_by(event, EntityRef::Stored(self.id));
+    }
+
+    /// `Entity.gameEvent(event, source)`: posts `event` at the mob's position, caused by
+    /// `source` (the player who shears it). A player source carries its spectator and
+    /// sneaking facts.
+    pub fn game_event_by(&mut self, event: GameEvent, source: EntityRef) {
+        let Some(position) = self.entity().map(|entity| entity.base.pos) else {
+            return;
+        };
+        let mut context = GameEventContext::of(source);
+        if let EntityRef::Player(id) = source
+            && let Some(player) = self.world.players().iter().find(|p| p.entity_id == id)
+        {
+            context.source_flags.spectator = player.spectator;
+            context.source_flags.stepping_carefully = player.sneaking;
+        }
+        self.world.post_game_event(event, position, &context);
     }
 
     /// `LivingEntity.isSleeping`: a sleeping position is set (M11e BA).

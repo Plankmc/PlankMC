@@ -473,6 +473,11 @@ pub fn is_rail(state: u16) -> bool {
 }
 
 #[cfg(test)]
+mod game_event_block_tests;
+#[cfg(test)]
+mod game_event_hive_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use plank_data::blocks::default_state;

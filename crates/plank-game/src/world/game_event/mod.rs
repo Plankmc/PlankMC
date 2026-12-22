@@ -29,6 +29,7 @@
 //! [`crate::world::WorldContext::shriek_warden`].
 
 pub mod dispatch;
+pub mod equip;
 pub mod events;
 pub mod listener;
 pub mod registry;
@@ -43,6 +44,7 @@ use crate::world::BlockWorld;
 pub use dispatch::{
     Delivery, collect_deliveries, post_entity_game_event, post_game_event, route_delivery,
 };
+pub use equip::post_equip_event;
 pub use events::{GameEvent, GameEventContext, SourceFlags, VibrationTag, block_center};
 pub use listener::{DeliveryMode, GameEventListener, ListenerKey, ListenerOwner};
 pub use registry::{GameEventListenerRegistry, ListenerEntry};
