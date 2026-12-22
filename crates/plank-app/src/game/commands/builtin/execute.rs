@@ -706,12 +706,31 @@ fn id_of_uuid(state: &crate::game::ServerState, uuid: u128) -> Option<i32> {
         })
 }
 
+/// The entity id of the player with UUID `uuid` while it is in the level worked on.
+fn player_in_level(state: &crate::game::ServerState, uuid: u128) -> Option<i32> {
+    state
+        .players
+        .values()
+        .find(|player| {
+            player.uuid().as_u128() == uuid
+                && player.level() == state.world.level
+                && !player.is_disconnected()
+                && !player.body_removed()
+        })
+        .map(crate::game::player::Player::entity_id)
+}
+
 /// The entity ids related to `id` by `relation`, in vanilla's order (empty when the source
 /// entity has no such relation, or the related entity is gone). A player source has a
 /// vehicle, passengers and a last attacker (from its last damage source); the other
 /// relations read the stored entity: `owner` only for the ownable kinds, `origin` only for
 /// projectiles and evoker fangs, `attacker` the last mob (or player) that hurt it
-/// (`getLastAttacker` is `getLastHurtByMob`), `target` and `leasher` for mobs.
+/// (`getLastAttacker` is `getLastHurtByMob`), `target` and `leasher` for mobs. An
+/// interaction's `attacker` and `target` are the players of its last attack and last use.
+#[allow(
+    clippy::too_many_lines,
+    reason = "a player's relations, then one arm per relation of a stored entity"
+)]
 fn related_entity_ids(
     state: &mut crate::game::ServerState,
     id: i32,
@@ -761,6 +780,8 @@ fn related_entity_ids(
             _ => Vec::new(),
         };
     }
+    // The player of an interaction's click, which counts while it is in this level.
+    let mut clicker = None;
     let (mut ids, uuid) = {
         let world = state.level_blocks();
         let world_ref: &dyn plank_game::world::BlockWorld = world.as_dyn();
@@ -776,6 +797,10 @@ fn related_entity_ids(
                 .collect(),
             Relation::Target => match &entity.kind {
                 EntityKind::Mob(mob) => mob.mob.target.map(EntityRef::id).into_iter().collect(),
+                EntityKind::Interaction(interaction) => {
+                    clicker = interaction.interaction.map(|click| click.player);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             },
             Relation::Attacker => match &entity.kind {
@@ -786,6 +811,10 @@ fn related_entity_ids(
                     .map(|(target, _)| target.id())
                     .into_iter()
                     .collect(),
+                EntityKind::Interaction(interaction) => {
+                    clicker = interaction.attack.map(|click| click.player);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             },
             Relation::Leasher => {
@@ -815,6 +844,7 @@ fn related_entity_ids(
         };
         (ids, uuid)
     };
+    ids.extend(clicker.and_then(|uuid| player_in_level(state, uuid)));
     if let Some(uuid) = uuid
         && let Some(owner) = id_of_uuid(state, uuid)
     {

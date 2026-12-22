@@ -85,12 +85,14 @@ use plank_game::world::events::SoundSource;
 use plank_game::world::level;
 use plank_game::world::{BlockWorld, Direction, block_id, relative};
 use plank_items::ItemStack;
+use plank_items::components::text::decode_component;
+use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
 use plank_ports::LevelId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
-    EntityDataItem, EntityDataValue, LevelEvent, SetEntityLink, Sound, SoundEventRef,
-    SwingAnimation, TakeItemEntity,
+    EntityDataItem, EntityDataValue, LevelEvent, SetEntityLink, SetPassengers, Sound,
+    SoundEventRef, SwingAnimation, TakeItemEntity,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode, Packet, encode_packet};
@@ -105,7 +107,8 @@ pub(crate) use summon::{SummonError, spawn_egg_type};
 
 use super::ServerState;
 use super::advancements::TriggerEvent;
-use super::commands::arguments::PlayerView;
+use super::commands::arguments::{ParsedComponent, PlayerView};
+use super::commands::world_impl::StateWorld;
 use super::commands::{Anchor, CommandSource, PermissionSet, Sender, render_english};
 use super::player::Player;
 use super::tracking::{EntityExtras, EntityView, Pairing};
@@ -659,6 +662,34 @@ fn wire_values(type_id: i32, values: &[(u8, DataValue)]) -> Vec<EntityDataItem> 
 /// The generic tracker view of a record whose kind has no view of its own.
 fn generic_view(entity: &Entity, range: i32) -> EntityView {
     let base = &entity.base;
+    plain_view(entity, range, wire_values(base.type_id, base.data.values()))
+}
+
+/// The view of a display or an interaction: no head yaw, its passengers and vehicle, and its
+/// synced values only when `values` asks for them (a new pairing, or a change to send).
+fn inert_view(entity: &Entity, range: i32, values: bool) -> EntityView {
+    let base = &entity.base;
+    let data = if values {
+        wire_values(base.type_id, base.data.values())
+    } else {
+        Vec::new()
+    };
+    let mut view = plain_view(entity, range, data);
+    view.pairing.head_yaw = Some(0.0);
+    view.pairing.vehicle = base.vehicle;
+    if !base.passenger_ids.is_empty() {
+        view.pairing.passengers.clone_from(&base.passenger_ids);
+        view.pairing.packets.extend(encode(&SetPassengers {
+            vehicle: VarInt(base.id),
+            passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
+        }));
+    }
+    view
+}
+
+/// A record's view from its common fields, with `data` as its synced values.
+fn plain_view(entity: &Entity, range: i32, data: Vec<EntityDataItem>) -> EntityView {
+    let base = &entity.base;
     EntityView {
         id: base.id,
         uuid: Uuid::from_u128(base.uuid),
@@ -671,7 +702,7 @@ fn generic_view(entity: &Entity, range: i32) -> EntityView {
         vertical_collision: base.vertical_collision,
         horizontal_collision: base.horizontal_collision,
         needs_sync: base.needs_sync,
-        data: wire_values(base.type_id, base.data.values()),
+        data,
         data_dirty: base.data.is_dirty(),
         range,
         is_item: false,
@@ -694,6 +725,12 @@ fn leash_knot_id(store: &plank_game::entity::store::EntityStore, pos: BlockPos) 
 /// The tracker view and extras of a record (D8, D12), `None` for a type that is never
 /// tracked. The extras carry no dirty data: the tracker pass packs it.
 fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
+    tracked_with(entity, false)
+}
+
+/// [`tracked`] for the tracker pass, where `known` says the tracker has the record: a display
+/// or an interaction with nothing to send then builds no values.
+fn tracked_with(entity: &Entity, known: bool) -> Option<(EntityView, EntityExtras)> {
     let info = type_info(entity.base.type_id)?;
     let range = tracking_range(info.tracking)?;
     let kind_view = match &entity.kind {
@@ -713,12 +750,16 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => projectile_view::view(entity),
         // M11a: TK's mob view; the generic view until it lands.
         EntityKind::Mob(mob) => mob_view::view(entity, mob, range),
-        // M11c1: the bolt and the fangs take the generic view until LT and IS.
+        EntityKind::Display(_) | EntityKind::Interaction(_) => Some(inert_view(
+            entity,
+            range,
+            !known || entity.base.data.is_dirty(),
+        )),
+        // M11c1: the bolt and the fangs take the generic view until LT and IS. A marker's
+        // tracking range is 0: it never gets here.
         EntityKind::Lightning(_)
         | EntityKind::Fangs(_)
         | EntityKind::OminousItemSpawner(_)
-        | EntityKind::Display(_)
-        | EntityKind::Interaction(_)
         | EntityKind::Marker => None,
     };
     let view = kind_view.unwrap_or_else(|| generic_view(entity, range));
@@ -734,6 +775,11 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         dirty_attributes: None,
     };
     Some((view, extras))
+}
+
+/// Whether the record is a text display with a loaded text not resolved yet.
+fn has_pending_text(entity: &Entity) -> bool {
+    matches!(&entity.kind, EntityKind::Display(display) if display.pending_text().is_some())
 }
 
 /// `Entity.getName` as plain text: the custom name, an item's stack name, or the type's
@@ -933,10 +979,21 @@ impl ServerState {
             }
             // Tracking review 3: the visibility range reaches over the passengers.
             let range = effective_range(id, &self.block_changes.context.entities, &self.players);
+            let known = self.entities.store_tracked.contains(&id);
+            // A text loaded by a path that paired nothing is resolved before it is shown.
+            if self
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .is_some_and(has_pending_text)
+            {
+                self.resolve_display_text(id);
+            }
             let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
                 continue;
             };
-            let Some((mut view, mut extras)) = tracked(entity) else {
+            let Some((mut view, mut extras)) = tracked_with(entity, known) else {
                 continue;
             };
             if let Some(vehicle) = view.pairing.vehicle
@@ -1542,8 +1599,49 @@ impl ServerState {
         id
     }
 
+    /// Resolves the loaded text of the text display `id`, if one is waiting: selectors, scores
+    /// and NBT values are read where it was loaded, as the display, at permission level 2. A text that fails
+    /// to resolve leaves the one shown before.
+    pub(crate) fn resolve_display_text(&mut self, id: i32) {
+        let Some(entity) = self.block_changes.context.entities.get(id) else {
+            return;
+        };
+        let EntityKind::Display(display) = &entity.kind else {
+            return;
+        };
+        let Some((pending, pos, rot)) = display.pending_text() else {
+            return;
+        };
+        let resolved = match ParsedComponent::decode(pending) {
+            Ok(component) if component.is_dynamic() => {
+                let source = CommandSource {
+                    sender: Sender::Null,
+                    rot,
+                    permissions: PermissionSet::level_based(2),
+                    store_entity: Some(id),
+                    silent: true,
+                    ..CommandSource::console(self.world.level, pos)
+                };
+                let holder = Uuid::from_u128(entity.base.uuid).to_string();
+                component
+                    .resolve_for(&source, &StateWorld::new(self), Some(&holder))
+                    .ok()
+            }
+            // Nothing to resolve: the text is shown as written.
+            _ => decode_component(&NbtOps, pending, 0).ok(),
+        };
+        let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+            return;
+        };
+        if let EntityKind::Display(display) = &mut entity.kind {
+            display.resolve_text(|_| resolved);
+            display.sync(&mut entity.base);
+        }
+    }
+
     /// Pairs the store's entity `id` with its viewers at once (a spawn, D8).
     pub(crate) fn pair_store_entity(&mut self, id: i32) {
+        self.resolve_display_text(id);
         let store = &self.block_changes.context.entities;
         if !store.visibility(id).is_some_and(Visibility::is_loaded) {
             return;
@@ -2308,6 +2406,11 @@ impl ServerState {
                     Some(team) => crate::game::scoreboard::apply_team_format(&shown, inner, team),
                     None => shown,
                 };
+                // An interaction's box is its own, not its type's.
+                let (width, height) = match entity.kind {
+                    EntityKind::Interaction(_) => (entity.base.width, entity.base.height),
+                    _ => (info.width, info.height),
+                };
                 let mut nbt = plank_game::entity::nbt::encode(entity);
                 if let Some(data) = &mut nbt {
                     data.remove("id");
@@ -2320,8 +2423,8 @@ impl ServerState {
                     name,
                     pos: entity.base.pos,
                     rot: (entity.base.pitch, entity.base.yaw),
-                    width: f64::from(info.width),
-                    height: f64::from(info.height),
+                    width: f64::from(width),
+                    height: f64::from(height),
                     level,
                     tags: entity.base.tags.clone(),
                     alive: entity.base.is_alive(),

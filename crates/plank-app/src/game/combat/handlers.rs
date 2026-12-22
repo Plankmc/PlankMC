@@ -63,9 +63,9 @@ use plank_data::entities::entity_type_id;
 use plank_data::shapes::Aabb;
 use plank_game::attribute::definitions::names;
 use plank_game::blocks::families::state as block_state;
-use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot};
+use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot, sounds};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
-use plank_game::entity::mob::{MobCtx, kinds};
+use plank_game::entity::mob::{MobCtx, kinds, tame};
 use plank_game::entity::static_entity::{self, StaticKind, cushion};
 use plank_game::entity::store::Visibility;
 use plank_game::entity::vehicle::Use;
@@ -153,6 +153,10 @@ enum TargetKind {
     FallingBlock,
     /// Any other static entity or primed TNT: attackable, nothing happens (D38).
     Inert,
+    /// A display or a marker: nothing picks it, and an attack sent for it is harmless.
+    Unpickable,
+    /// An interaction: a click is recorded, and only its response makes an attack go on.
+    Interaction,
     /// M11a: a mob, a living target like a player.
     Mob,
     /// M11d SK-V: a boat or minecart (attackable: the vehicle damage rules).
@@ -167,9 +171,9 @@ enum TargetKind {
 }
 
 impl TargetKind {
-    /// `isPickable` for the spectator camera: items and orbs are not.
+    /// `isPickable` for the spectator camera: items, orbs, displays and markers are not.
     const fn pickable(self) -> bool {
-        !matches!(self, Self::Invalid)
+        !matches!(self, Self::Invalid | Self::Unpickable)
     }
 }
 
@@ -295,6 +299,10 @@ impl ServerState {
     }
 
     /// `Player.attack(target)` after the handler's checks.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per target kind, each in the attack's order"
+    )]
     fn perform_attack(
         &mut self,
         connection: ConnectionId,
@@ -381,6 +389,9 @@ impl ServerState {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
             }
+            TargetKind::Unpickable | TargetKind::Interaction => {
+                self.attack_harmless(connection, target, strength);
+            }
             // M11c2 DF: `EndCrystal.hurtServer`: the crystal explodes; an invulnerable one
             // refuses and nothing happens.
             TargetKind::EndCrystal => {
@@ -412,6 +423,111 @@ impl ServerState {
             }
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
+    }
+
+    /// `Player.attack` of an entity whose hurt always fails: the cooldown restarts, then the
+    /// sprint knockback sound of a charged sprinter and the sound of a harmless hit. An
+    /// interaction without a response stops the attack before any of it
+    /// (`skipAttackInteraction`).
+    fn attack_harmless(&mut self, connection: ConnectionId, target: &Target, strength: f32) {
+        if target.kind == TargetKind::Interaction
+            && !self.record_interaction_attack(connection, target.entity.id())
+        {
+            return;
+        }
+        let Some(attacker) = self.attacker_snapshot(connection, strength) else {
+            return;
+        };
+        self.tracking
+            .strength_event(connection, StrengthEvent::Attack);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's (float) attack damage"
+        )]
+        let base = attacker.attack_damage as f32;
+        let enchanted = plank_game::enchant::modify_damage(
+            &attacker.weapon,
+            Some(target.entity),
+            &attack::damage_source(&attacker),
+            base,
+            &mut self.block_changes.context.entity_random,
+        );
+        let scaled = base * (0.2 + strength * strength * 0.8);
+        if scaled <= 0.0 && (enchanted - base) * strength <= 0.0 {
+            return;
+        }
+        let knockback =
+            (attacker.sprinting && strength > STRONG_ATTACK).then_some(sounds::KNOCKBACK);
+        for name in knockback.into_iter().chain([sounds::NODAMAGE]) {
+            if let Some(sound) = sound_id(name) {
+                self.attack_sound(connection, sound);
+            }
+        }
+    }
+
+    /// `Interaction.skipAttackInteraction`: records the attack and fires
+    /// `player_hurt_entity`; whether the interaction answers it.
+    fn record_interaction_attack(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return false;
+        };
+        let uuid = player.uuid().as_u128();
+        let now = self.game_time();
+        let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+            return false;
+        };
+        let EntityKind::Interaction(interaction) = &mut entity.kind else {
+            return false;
+        };
+        interaction.record_attack(uuid, now);
+        let response = interaction.response;
+        let victim = tame::fact_of(entity);
+        self.refresh_store_records();
+        // One point of generic damage with no entity behind it.
+        let damage = plank_game::award::DamageFact {
+            damage_type: "minecraft:generic".to_owned(),
+            direct: None,
+            source: None,
+            is_direct: true,
+            dealt: 1.0,
+            taken: 1.0,
+            blocked: false,
+        };
+        self.trigger_now(
+            connection,
+            super::super::advancements::TriggerEvent::Facts {
+                trigger: plank_game::award::trigger::PLAYER_HURT_ENTITY,
+                facts: Box::new(plank_game::award::TriggerFacts {
+                    entity: Some(victim),
+                    damage: Some(damage),
+                    ..plank_game::award::TriggerFacts::default()
+                }),
+            },
+        );
+        response
+    }
+
+    /// `Interaction.interact`: records the use and fires `player_interacted_with_entity` with
+    /// the used stack. The server swings nothing and changes no item.
+    fn use_interaction(&mut self, connection: ConnectionId, id: i32, hand: i32, stack: ItemStack) {
+        if self.entity_use_cancelled(connection, id, hand) {
+            return;
+        }
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let uuid = player.uuid().as_u128();
+        let now = self.game_time();
+        let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Interaction(interaction) = &mut entity.kind else {
+            return;
+        };
+        interaction.record_interaction(uuid, now);
+        let fact = tame::fact_of(entity);
+        self.refresh_store_records();
+        self.trigger_interacted_with(connection, stack, Some(fact));
     }
 
     /// Hurts the static entity `id` with `player_attack` caused by the player of `connection`
@@ -614,6 +730,10 @@ impl ServerState {
         }
         if target.kind == TargetKind::Cushion {
             self.interact_cushion(connection, target.entity.id(), hand, sneaking);
+            return;
+        }
+        if target.kind == TargetKind::Interaction {
+            self.use_interaction(connection, target.entity.id(), hand, stack);
             return;
         }
         // v1.0: an item frame turns or takes the item, an armor stand swaps the clicked slot.
@@ -1530,10 +1650,9 @@ impl ServerState {
             | EntityKind::AreaEffectCloud(_)
             | EntityKind::Lightning(_)
             | EntityKind::Fangs(_)
-            | EntityKind::OminousItemSpawner(_)
-            | EntityKind::Display(_)
-            | EntityKind::Interaction(_)
-            | EntityKind::Marker => TargetKind::Inert,
+            | EntityKind::OminousItemSpawner(_) => TargetKind::Inert,
+            EntityKind::Display(_) | EntityKind::Marker => TargetKind::Unpickable,
+            EntityKind::Interaction(_) => TargetKind::Interaction,
             // M11a: a mob is a living target.
             EntityKind::Mob(_) => TargetKind::Mob,
             // M11d SK-V: a boat or minecart takes the vehicle damage rules.

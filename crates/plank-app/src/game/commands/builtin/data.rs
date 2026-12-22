@@ -867,7 +867,10 @@ fn set_entity_data(
         entity_nbt::AppliedLoad::Invalid => {
             Err(command_error_key("commands.data.entity.invalid", vec![]))
         }
-        entity_nbt::AppliedLoad::Kept | entity_nbt::AppliedLoad::Discarded => Ok(()),
+        entity_nbt::AppliedLoad::Kept | entity_nbt::AppliedLoad::Discarded => {
+            state.resolve_display_text(id);
+            Ok(())
+        }
     }
 }
 
