@@ -33,7 +33,7 @@ use plank_world::{Chunk, HeightmapKind, Section};
 
 use crate::biome::BiomeSource;
 use crate::feature::decorate::{Decorator, StructurePlacer, biome_lists, biome_name};
-use crate::feature::level::{FeatureLevel, ProtoChunk, Trace, UPDATE_CLIENTS};
+use crate::feature::level::{ChunkWindow, FeatureLevel, ProtoChunk, Trace, UPDATE_CLIENTS};
 use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::pipeline::{ChunkStructures, Decorations, structures_tag, writable_area};
@@ -442,9 +442,9 @@ impl FlatWorld {
         }
     }
 
-    /// Decorates `target` inside `window` (its 5×5): structures and features step by step,
-    /// then the fill layers.
-    fn decorate(
+    /// Decorates `target` inside `window` (its 5×5 map): structures and features step by
+    /// step, then the fill layers. The map path of [`FlatWorld::decorate_around`].
+    fn decorate_map(
         &self,
         window: &mut FxHashMap<ChunkPos, ProtoChunk>,
         target: ChunkPos,
@@ -461,6 +461,29 @@ impl FlatWorld {
         if let Some(trace) = trace {
             level = level.with_trace(trace);
         }
+        self.decorate_level(&mut level, target, label, filter);
+    }
+
+    /// Decorates `target` inside its fixed 5×5 `window` (the finished-chunk path).
+    fn decorate_window(&self, window: &mut ChunkWindow, target: ChunkPos) {
+        let biome = self.biome;
+        let fallback = move |_: i32, _: i32, _: i32| biome;
+        let mut level =
+            FeatureLevel::in_window(window, target, self.options.seed, FLAT_SEA_LEVEL, &fallback)
+                .in_dimension(self.dimension.name)
+                .with_facts(self.facts.get());
+        self.decorate_level(&mut level, target, "", None);
+    }
+
+    /// The decoration of `target` in `level`: structures and features step by step, then
+    /// the fill layers.
+    fn decorate_level(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        target: ChunkPos,
+        label: &str,
+        filter: Option<&dyn Fn(&str) -> bool>,
+    ) {
         let mut placer = self.structures_enabled().then(|| ChunkStructures {
             registry: &self.registry,
             starts: &self.starts,
@@ -470,7 +493,7 @@ impl FlatWorld {
             chunk_box: writable_area(target, self.dimension.min_y, self.dimension.height),
         });
         self.decorator.decorate_with_structures(
-            &mut level,
+            level,
             target,
             self.heights(),
             label,
@@ -502,7 +525,7 @@ impl FlatWorld {
             pos,
             dimension,
             &|at| self.terrain_chunk(at, dimension),
-            &|window, target| self.decorate(window, target, None, "", None),
+            &|window, target| self.decorate_window(window, target),
             &|chunk| {
                 if self.structures_enabled() {
                     chunk.set_structures(self.structures_tag(chunk.pos()));
@@ -533,7 +556,7 @@ impl FlatWorld {
             for dx in -1..=1 {
                 let pos = ChunkPos::new(center.x + dx, center.z + dz);
                 let label = format!("{case} {} {}", pos.x, pos.z);
-                self.decorate(&mut chunks, pos, trace.as_deref_mut(), &label, filter);
+                self.decorate_map(&mut chunks, pos, trace.as_deref_mut(), &label, filter);
                 if let Some(proto) = chunks.get_mut(&pos) {
                     proto.decorated = true;
                 }

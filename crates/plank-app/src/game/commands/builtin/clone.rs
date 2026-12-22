@@ -92,28 +92,26 @@ impl Dimension {
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let plain = begin_end(registry, Dimension::Source, Dimension::Source);
-    let from = begin_end(
+    let own_level_run = begin_end(registry, Dimension::Source, Dimension::Source);
+    let source_level_run = begin_end(
         registry,
         Dimension::Named("sourceDimension"),
         Dimension::Source,
     );
-    let from_to = begin_end(
+    let cross_level_run = begin_end(
         registry,
         Dimension::Named("sourceDimension"),
         Dimension::Named("targetDimension"),
     );
-    let node = literal("clone")
+    let source_argument = argument("sourceDimension", DimensionArgument)
+        .then(source_level_run)
+        .then(cross_level_run);
+    let from_branch = literal("from").then(source_argument);
+    let clone_command = literal("clone")
         .requires(Requirement::Level(LEVEL))
-        .then(plain)
-        .then(
-            literal("from").then(
-                argument("sourceDimension", DimensionArgument)
-                    .then(from)
-                    .then(from_to),
-            ),
-        );
-    registry.register(node);
+        .then(own_level_run)
+        .then(from_branch);
+    registry.register(clone_command);
 }
 
 /// `<begin> <end> <destination> [modes]`, and the `to <dimension>` alternative.

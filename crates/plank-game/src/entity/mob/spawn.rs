@@ -1488,6 +1488,13 @@ pub fn spawn_from_egg(
     moved_up: bool,
     reason: SpawnReason,
 ) -> Option<i32> {
+    // `EntityType.create`'s `canSpawn`: `isAllowedInPeaceful() || difficulty != PEACEFUL`, so
+    // a monster is not made in peaceful and a dispenser keeps its egg.
+    if world.context_ref().environment.difficulty == 0
+        && Species::for_type(type_id).despawns_in_peaceful()
+    {
+        return None;
+    }
     let center = Vec3::new(
         f64::from(spawn_pos.x) + 0.5,
         f64::from(spawn_pos.y),

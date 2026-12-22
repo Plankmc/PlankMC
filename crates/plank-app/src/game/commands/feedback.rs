@@ -85,7 +85,7 @@ fn to_sender(sender: Sender, message: TextComponent) -> Option<Delivery> {
         Sender::Console => Some(Delivery::Console(message)),
         Sender::Rcon(_) => Some(Delivery::Rcon(message)),
         Sender::Null => None,
-        // Paper's source drops the message unless the output is tracked.
+        // The block source drops the message unless the output is tracked.
         Sender::CommandBlock {
             target,
             track_output,
@@ -106,7 +106,7 @@ fn accepts_success(sender: Sender, rules: FeedbackRules) -> bool {
 fn accepts_failure(sender: Sender) -> bool {
     match sender {
         Sender::Null => false,
-        // Paper accepts failures only while the output is tracked.
+        // A block source accepts failures only while the output is tracked.
         Sender::CommandBlock { track_output, .. } => track_output,
         _ => true,
     }
@@ -118,7 +118,10 @@ fn informs_admins(sender: Sender, rules: FeedbackRules) -> bool {
         Sender::Player(_) => true,
         Sender::Console => rules.broadcast_console_to_ops,
         Sender::Rcon(_) => rules.broadcast_rcon_to_ops,
-        Sender::CommandBlock { .. } => rules.command_block_output,
+        // Untracked output hands the command a null feedback source (`createSource`
+        // returns null), which informs no admins; tracked, the block source does while
+        // `command_block_output` is on.
+        Sender::CommandBlock { track_output, .. } => track_output && rules.command_block_output,
         Sender::Null => false,
     }
 }
@@ -532,15 +535,11 @@ mod tests {
                 Delivery::Console(admin("Server", "done")),
             ]
         );
-        // Untracked: nothing is captured, but Paper still informs the admins.
+        // Untracked: the official server hands the command a null feedback source
+        // (`createSource` is null while tracking is off), so a broadcast success reaches
+        // neither the block nor the admins nor the log.
         let plan = plan_feedback(&command_block(false), success("done", true), rules, &[2]);
-        assert_eq!(
-            plan,
-            vec![
-                Delivery::Player(2, admin("Server", "done")),
-                Delivery::Console(admin("Server", "done")),
-            ]
-        );
+        assert!(plan.is_empty(), "untracked broadcast: {plan:?}");
         // `command_block_output` off: captured, but the admins hear nothing.
         let quiet = FeedbackRules {
             command_block_output: false,

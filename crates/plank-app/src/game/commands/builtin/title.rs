@@ -95,7 +95,10 @@ fn show_title<P: Packet + Encode>(
     let component = context.argument::<ParsedComponent>("title")?.clone();
     for target in &targets {
         let source = exec.source().clone();
-        let resolved = component.resolve(&source, &StateWorld::new(exec.state()))?;
+        // `ComponentUtils.resolve` with the recipient as the default scoreboard entity:
+        // a wildcard score shows each target's own value.
+        let resolved =
+            component.resolve_for(&source, &StateWorld::new(exec.state()), Some(&target.name))?;
         if let Some(player) = exec.state().players.get_mut(&target.connection) {
             player.send(&packet(resolved));
         }

@@ -357,8 +357,9 @@ fn displays_markers_still_unsent() {
     }
 }
 
-/// D41, D9: a static record is written back byte for byte (odd key order, mixed numeric
-/// types, keys Plank does not own); a teleport rewrites only the moved keys, in place.
+/// D41, D9: a static record is saved with the live common keys (`Entity.save`) over its
+/// stored kind keys, which stay as stored (odd key order, mixed numeric types, keys Plank does
+/// not own); a teleport rewrites only the moved keys, in place.
 #[test]
 fn static_saved_byte_for_byte() {
     let stand = Compound::new()
@@ -381,8 +382,21 @@ fn static_saved_byte_for_byte() {
     };
     assert!(matches!(entity.kind, EntityKind::Static(_)));
     assert_eq!(entity.base.uuid, 0x0000_0005_0000_0006_0000_0007_0000_0008);
-    let bytes = |c: &Compound| plank_nbt::to_network_bytes(&Tag::Compound(c.clone())).unwrap();
-    assert_eq!(bytes(&encode_entity(&entity).unwrap()), bytes(&stand));
+    let saved = encode_entity(&entity).unwrap();
+    // The stand's own keys and the keys Plank does not own are the stored ones, untouched.
+    for key in ["Health", "Invisible", "Paper.SpawnReason"] {
+        assert_eq!(saved.get(key), stand.get(key), "{key}");
+    }
+    // The common keys are the live entity's, in the official form (doubles for Pos, floats
+    // for Rotation).
+    assert_eq!(saved.string("id"), Some("minecraft:armor_stand"));
+    assert_eq!(saved.numbers("Pos"), Some(vec![1.5, 65.0, 0.5]));
+    assert_eq!(saved.numbers("Rotation"), Some(vec![45.0, 0.0]));
+    assert_eq!(
+        saved.int_array("UUID"),
+        Some(&[5, 6, 7, 8][..]),
+        "the live UUID"
+    );
 
     // A teleported frame: the block follows the destination, the offset in the block stays,
     // and only the moved keys change (in place, new ones appended).
@@ -428,6 +442,75 @@ fn static_saved_byte_for_byte() {
         crystal.teleport_target(Vec3::new(0.5, -60.0, 0.5), Vec3::new(3.25, -59.0, 1.0)),
         (Vec3::new(3.25, -59.0, 1.0), None)
     );
+}
+
+/// A stand's save is written from the live record (`ArmorStand.addAdditionalSaveData` reads
+/// the live pose, flags, equipment and disabled slots; `Entity.save` the common keys), so a
+/// change after the load survives the round trip.
+#[test]
+fn armor_stand_round_trip_keeps_pose_flags_equipment_disabled_slots() {
+    let stand = stored("minecraft:armor_stand")
+        .with(
+            "Pose",
+            Compound::new().with("Head", floats([10.0, 20.0, 30.0])),
+        )
+        .with("Small", true)
+        .with("ShowArms", true)
+        .with("NoBasePlate", true)
+        .with("Marker", true)
+        .with("DisabledSlots", 0x0001_0002_i32)
+        .with(
+            "equipment",
+            Compound::new().with("head", item("minecraft:diamond_helmet", 1)),
+        );
+    let Decoded::Record(mut entity) = decode_entity(&stand) else {
+        panic!("a stand record");
+    };
+    // Changes after the load, in the live fields the entity owns.
+    entity.base.pos = Vec3::new(1.5, -59.0, 2.5);
+    entity.base.motion = Vec3::new(0.0, -0.0784, 0.0);
+    entity.base.yaw = 90.0;
+    entity.base.pitch = 10.0;
+    entity.base.tags = vec!["live".to_owned()];
+    entity.base.custom_name = Some(Tag::String("Stan".into()));
+    entity.base.glowing = true;
+    entity.base.remaining_fire_ticks = 40;
+    // A save and a load again.
+    let saved = encode_entity(&entity).unwrap();
+    let Decoded::Record(back) = decode_entity(&saved) else {
+        panic!("the saved stand loads");
+    };
+    let EntityKind::Static(stored) = &back.kind else {
+        panic!("a static record");
+    };
+    // Pose, flags, equipment and disabled slots are kept.
+    assert_eq!(
+        stored
+            .raw
+            .compound("Pose")
+            .and_then(|pose| pose.numbers("Head")),
+        Some(vec![10.0, 20.0, 30.0])
+    );
+    assert_eq!(stored.raw.boolean("Small"), Some(true));
+    assert_eq!(stored.raw.boolean("ShowArms"), Some(true));
+    assert_eq!(stored.raw.boolean("NoBasePlate"), Some(true));
+    assert_eq!(stored.raw.boolean("Marker"), Some(true));
+    assert_eq!(stored.raw.int("DisabledSlots"), Some(0x0001_0002));
+    assert_eq!(
+        stored
+            .equipment()
+            .first()
+            .map(|(slot, stack)| (*slot, stack.item().name())),
+        Some((EquipmentSlot::Head, "minecraft:diamond_helmet"))
+    );
+    // And the live common fields are the ones written, not the load's.
+    assert_eq!(back.base.pos, Vec3::new(1.5, -59.0, 2.5));
+    assert_eq!(back.base.motion, Vec3::new(0.0, -0.0784, 0.0));
+    assert_eq!((back.base.yaw, back.base.pitch), (90.0, 10.0));
+    assert_eq!(back.base.tags, ["live"]);
+    assert_eq!(back.base.custom_name, Some(Tag::String("Stan".into())));
+    assert!(back.base.glowing);
+    assert_eq!(back.base.remaining_fire_ticks, 40);
 }
 
 #[test]

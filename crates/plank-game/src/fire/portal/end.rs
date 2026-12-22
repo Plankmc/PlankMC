@@ -223,26 +223,44 @@ pub fn find_valid_spawn_in_chunk(world: &dyn BlockWorld, pos: ChunkPos) -> Optio
 )]
 pub fn place_end_island(world: &mut dyn BlockWorld, origin: BlockPos) {
     let end_stone = block("minecraft:end_stone");
+    // The island's own random is seeded from the packed origin before the first draw.
     let mut random = LegacyRandom::new(origin.pack());
     #[allow(clippy::cast_precision_loss, reason = "small integers")]
-    let mut size = random.next_int_bounded(3) as f32 + 4.0;
-    let mut y = 0;
-    while size > 0.5 {
-        let (low, high) = ((-size).floor() as i32, size.ceil() as i32);
-        for x in low..=high {
-            for z in low..=high {
-                #[allow(clippy::cast_precision_loss, reason = "small integers")]
-                let square = (x * x + z * z) as f32;
-                if square <= (size + 1.0) * (size + 1.0) {
-                    let pos = BlockPos::new(origin.x + x, origin.y + y, origin.z + z);
-                    world.set_block_default(pos, end_stone, UpdateFlags::ALL);
-                }
-            }
-        }
+    let mut disc_size = random.next_int_bounded(3) as f32 + 4.0;
+    let mut depth = 0;
+    while disc_size > 0.5 {
+        fill_island_disc(world, origin, depth, disc_size, end_stone);
+        // Placement order matters: the shrink draw follows each finished disc.
         #[allow(clippy::cast_precision_loss, reason = "small integers")]
         let shrink = random.next_int_bounded(2) as f32 + 0.5;
-        size -= shrink;
-        y -= 1;
+        disc_size -= shrink;
+        depth -= 1;
+    }
+}
+
+/// One end stone disc of the island: the floored and ceiled bounds of the current
+/// size, filled x-outer, z-inner, wherever the squared distance fits the size.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "Mth.floor and Mth.ceil of small sizes"
+)]
+fn fill_island_disc(
+    world: &mut dyn BlockWorld,
+    origin: BlockPos,
+    depth: i32,
+    disc_size: f32,
+    end_stone: u16,
+) {
+    let (low, high) = ((-disc_size).floor() as i32, disc_size.ceil() as i32);
+    for x in low..=high {
+        for z in low..=high {
+            let dist_sqr = (x * x + z * z) as f32;
+            if dist_sqr <= (disc_size + 1.0) * (disc_size + 1.0) {
+                let pos = BlockPos::new(origin.x + x, origin.y + depth, origin.z + z);
+                world.set_block_default(pos, end_stone, UpdateFlags::ALL);
+            }
+        }
     }
 }
 
@@ -330,5 +348,31 @@ mod tests {
         assert_eq!(world.state(origin), end_stone);
         assert_eq!(world.state(BlockPos::new(8, -39, 8)), 0);
         assert_eq!(world.state(BlockPos::new(12, -40, 8)), end_stone);
+    }
+
+    /// The seeded draws fix every layer: sizes 5, 4.5, 3, 2.5 and 1 going down, each
+    /// disc cut by the squared distance against (size + 1) squared within its bounds.
+    #[test]
+    fn end_island_layer_sizes_follow_the_seed() {
+        let mut world = MemoryWorld::new();
+        let origin = BlockPos::new(8, -40, 8);
+        place_end_island(&mut world, origin);
+        let end_stone = block("minecraft:end_stone");
+        let at = |dx: i32, dy: i32, dz: i32| world.state(BlockPos::new(8 + dx, -40 + dy, 8 + dz));
+        // Top disc (size 5, limit 36): (5, 3) is in, (5, 4) is out.
+        assert_eq!(at(5, 0, 3), end_stone);
+        assert_eq!(at(5, 0, 4), 0);
+        // Next disc (size 4.5, limit 30.25): (5, 2) is in, (5, 3) is out.
+        assert_eq!(at(5, -1, 2), end_stone);
+        assert_eq!(at(5, -1, 3), 0);
+        // Then size 3 (limit 16) and size 2.5 (limit 12.25) discs.
+        assert_eq!(at(3, -2, 2), end_stone);
+        assert_eq!(at(3, -2, 3), 0);
+        assert_eq!(at(3, -3, 1), end_stone);
+        assert_eq!(at(3, -3, 2), 0);
+        // The last disc (size 1) still fills its corners, and nothing lands below it.
+        assert_eq!(at(-1, -4, -1), end_stone);
+        assert_eq!(at(-2, -4, 0), 0);
+        assert_eq!(at(0, -5, 0), 0);
     }
 }

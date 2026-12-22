@@ -271,6 +271,92 @@ fn a_player_rider_sends_set_passengers() {
     );
 }
 
+/// `ServerPlayer.startRiding` and `removeVehicle`: the rider's own client gets the
+/// vehicle's passenger list at once, before the tracker's pass.
+#[test]
+fn a_player_rider_gets_the_direct_set_passengers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let chicken = state.summon_entity("minecraft:chicken", at, None).unwrap();
+    let player_id = state.players[&1].entity_id();
+    clear(&recorder);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::mount_player(
+            &mut world,
+            &mut players,
+            player_id,
+            chicken
+        ));
+    }
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.iter().map(|v| v.0).eq([player_id])),
+        "startRiding: {sent:?}"
+    );
+    clear(&recorder);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        assert!(mount::dismount_player(&mut world, &mut players, player_id));
+    }
+    let sent = set_passengers(&recorder);
+    assert!(
+        sent.iter()
+            .any(|p| p.vehicle.0 == chicken && p.passengers.is_empty()),
+        "removeVehicle: {sent:?}"
+    );
+}
+
+/// `AbstractBoat.getDismountLocationForPassenger` on flat ground: a full block under the
+/// beside spot is a valid floor (`getBlockFloorHeight`: an empty block above a full one is
+/// floor 0), so the rider steps off beside the boat, not onto its top.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's floor to int for block positions"
+)]
+fn a_cow_dismounts_beside_a_boat_on_flat_ground() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let boat = state.summon_entity("minecraft:oak_boat", at, None).unwrap();
+    let cow = state.summon_entity("minecraft:cow", at, None).unwrap();
+    assert!(mount::mount(&mut state.level_blocks(), cow, boat));
+    let (boat_pos, boat_top) = {
+        let entity = state
+            .block_changes
+            .context
+            .entities
+            .get(boat)
+            .expect("the boat");
+        (entity.base.pos, entity.base.bounding_box()[4])
+    };
+    let spot = BlockPos::new(
+        boat_pos.x.floor() as i32,
+        boat_top.floor() as i32,
+        boat_pos.z.floor() as i32 + 1,
+    );
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    assert!(state.level_blocks().set_block_default(
+        BlockPos::new(spot.x, spot.y - 1, spot.z),
+        stone,
+        UpdateFlags::CLIENTS,
+    ));
+    assert!(mount::dismount(&mut state.level_blocks(), cow));
+    let cow_pos = state
+        .block_changes
+        .context
+        .entities
+        .get(cow)
+        .unwrap()
+        .base
+        .pos;
+    assert!(
+        (cow_pos.y - f64::from(spot.y)).abs() < 1e-9,
+        "on the ground beside the boat: cow at {cow_pos:?}, spot {spot:?}"
+    );
+}
+
 /// A sneaking interact packet writes the shared shift flag (`handleInteract`'s
 /// `setShiftKeyDown`), and the riding player's next tick reads it as the
 /// dismount key: the rider climbs off without any `player_input` packet.
@@ -377,6 +463,174 @@ fn a_jockey_saves_in_its_vehicle_and_reloads_linked() {
     assert_eq!(rider.base.vehicle, Some(vehicle.base.id));
     assert!(vehicle.base.passengers.is_empty());
     let _ = ChunkPos::new(0, 0);
+}
+
+/// A stored compound for an imported record at `pos` (`uuid` written as the four-int tag).
+fn stored_entity(id: &str, uuid: u128, pos: Vec3) -> plank_nbt::Compound {
+    plank_nbt::Compound::new()
+        .with("id", id)
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(pos.x),
+                plank_nbt::Tag::Double(pos.y),
+                plank_nbt::Tag::Double(pos.z),
+            ]),
+        )
+        .with("UUID", plank_game::entity::item::uuid_tag(uuid))
+}
+
+/// Adopts `compound` as a chunk record arrival and ticks once, so the import joins the level.
+fn import(state: &mut ServerState, compound: &plank_nbt::Compound) {
+    let Decoded::Record(record) = nbt::decode(compound) else {
+        panic!("the imported compound decodes");
+    };
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.tick(Instant::now());
+}
+
+fn ids_of_type(state: &ServerState, name: &str) -> Vec<(i32, u128)> {
+    let type_id = i32::from(plank_data::entities::entity_type_id(name).unwrap());
+    state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|e| e.base.type_id == type_id)
+        .map(|e| (e.base.id, e.base.uuid))
+        .collect()
+}
+
+/// An imported record whose UUID a live record already has: a nearby same-type duplicate is
+/// discarded, while a far one and a different-type one are admitted with a fresh UUID. The
+/// live record keeps its UUID either way, so UUID references stay unambiguous.
+#[test]
+fn an_imported_duplicate_uuid_is_discarded_near_and_regenerated_far() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let spot = Vec3::new(at.x + 3.0, at.y, at.z);
+    let live = state
+        .summon_entity("minecraft:chicken", spot, None)
+        .unwrap();
+    let live_uuid = state
+        .block_changes
+        .context
+        .entities
+        .get(live)
+        .unwrap()
+        .base
+        .uuid;
+    assert_ne!(live_uuid, 0);
+
+    // Nearby, same type: discarded, the live chicken stays the only one with that UUID.
+    import(
+        &mut state,
+        &stored_entity(
+            "minecraft:chicken",
+            live_uuid,
+            Vec3::new(spot.x + 1.0, spot.y, spot.z),
+        ),
+    );
+    let chickens = ids_of_type(&state, "minecraft:chicken");
+    assert_eq!(chickens, [(live, live_uuid)], "the duplicate was discarded");
+
+    // Far away: admitted with a fresh UUID.
+    import(
+        &mut state,
+        &stored_entity(
+            "minecraft:chicken",
+            live_uuid,
+            Vec3::new(spot.x + 100.0, spot.y, spot.z),
+        ),
+    );
+    let chickens = ids_of_type(&state, "minecraft:chicken");
+    assert_eq!(chickens.len(), 2, "both chickens live");
+    let far = chickens.iter().find(|(id, _)| *id != live).unwrap();
+    assert_ne!(far.1, live_uuid, "the far import was regenerated");
+    assert_ne!(far.1, 0);
+    assert_eq!(
+        state.block_changes.context.entities.id_of_uuid(live_uuid),
+        Some(live)
+    );
+    assert_eq!(
+        state.block_changes.context.entities.id_of_uuid(far.1),
+        Some(far.0)
+    );
+
+    // Nearby but a different type: admitted with a fresh UUID.
+    import(
+        &mut state,
+        &stored_entity(
+            "minecraft:pig",
+            live_uuid,
+            Vec3::new(spot.x + 1.0, spot.y, spot.z),
+        ),
+    );
+    let pigs = ids_of_type(&state, "minecraft:pig");
+    assert_eq!(pigs.len(), 1, "the pig was admitted");
+    assert_ne!(pigs[0].1, live_uuid, "the pig was regenerated");
+}
+
+/// An imported passenger whose UUID a live record already has (nearby, same type) is
+/// discarded without losing its vehicle, and imported records without a UUID each receive
+/// a fresh one instead of sharing the empty identity.
+#[test]
+fn an_imported_passenger_duplicate_is_discarded_and_a_missing_uuid_is_assigned() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let spot = Vec3::new(at.x + 3.0, at.y, at.z);
+    let zombie = state.summon_entity("minecraft:zombie", spot, None).unwrap();
+    let zombie_uuid = state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap()
+        .base
+        .uuid;
+
+    let rider = stored_entity("minecraft:zombie", zombie_uuid, spot);
+    let vehicle = stored_entity("minecraft:chicken", 0x1234_5678_9abc_def0, spot).with(
+        "Passengers",
+        plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(rider)]),
+    );
+    import(&mut state, &vehicle);
+    let chickens = ids_of_type(&state, "minecraft:chicken");
+    assert_eq!(chickens.len(), 1, "the vehicle was admitted");
+    let vehicle_record = state
+        .block_changes
+        .context
+        .entities
+        .get(chickens[0].0)
+        .unwrap();
+    assert!(
+        vehicle_record.base.passenger_ids.is_empty(),
+        "the duplicate rider was discarded"
+    );
+    assert_eq!(
+        ids_of_type(&state, "minecraft:zombie"),
+        [(zombie, zombie_uuid)]
+    );
+
+    // Two imports with no UUID at all: both admitted, each with its own fresh UUID. (Boats:
+    // a mob's constructor already draws a UUID when its compound has none.)
+    for dx in [5.0, 6.0] {
+        let bare = plank_nbt::Compound::new()
+            .with("id", "minecraft:oak_boat")
+            .with(
+                "Pos",
+                plank_nbt::Tag::List(vec![
+                    plank_nbt::Tag::Double(spot.x + dx),
+                    plank_nbt::Tag::Double(spot.y),
+                    plank_nbt::Tag::Double(spot.z),
+                ]),
+            );
+        import(&mut state, &bare);
+    }
+    let boats = ids_of_type(&state, "minecraft:oak_boat");
+    assert_eq!(boats.len(), 2, "both bare imports were admitted");
+    assert!(boats.iter().all(|(_, uuid)| *uuid != 0), "{boats:?}");
+    assert_ne!(boats[0].1, boats[1].1, "each import has its own UUID");
 }
 
 #[test]

@@ -491,28 +491,36 @@ impl Encode for LpVec3 {
         clippy::cast_precision_loss
     )]
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        let x = Self::sanitize(self.0.x);
-        let y = Self::sanitize(self.0.y);
-        let z = Self::sanitize(self.0.z);
-        let max = x.abs().max(y.abs()).max(z.abs());
-        if max < Self::ABS_MIN_VALUE {
+        let clean_x = Self::sanitize(self.0.x);
+        let clean_y = Self::sanitize(self.0.y);
+        let clean_z = Self::sanitize(self.0.z);
+        let largest_component = clean_x.abs().max(clean_y.abs()).max(clean_z.abs());
+        if largest_component < Self::ABS_MIN_VALUE {
             out.push(0);
             return Ok(());
         }
-        // `Mth.ceilLong`; `max` is at most ABS_MAX_VALUE, so it fits.
-        let scale = max.ceil() as u64;
-        let partial = scale & 3 != scale;
-        let markers = if partial { scale & 3 | 4 } else { scale };
-        let scale_f = scale as f64;
-        let buffer = markers
-            | Self::pack(x / scale_f) << 3
-            | Self::pack(y / scale_f) << 18
-            | Self::pack(z / scale_f) << 33;
-        out.push(buffer as u8);
-        out.push((buffer >> 8) as u8);
-        out.extend_from_slice(&((buffer >> 16) as u32).to_be_bytes());
-        if partial {
-            VarInt((scale >> 2) as i32).encode(out)?;
+        // The scale is the ceiling of the largest component; it is at most
+        // ABS_MAX_VALUE, so the conversion cannot overflow.
+        let whole_scale = largest_component.ceil() as u64;
+        let split_scale = whole_scale & 3 != whole_scale;
+        let low_bits = if split_scale {
+            whole_scale & 3 | 4
+        } else {
+            whole_scale
+        };
+        let scale_factor = whole_scale as f64;
+        let packed = low_bits
+            | Self::pack(clean_x / scale_factor) << 3
+            | Self::pack(clean_y / scale_factor) << 18
+            | Self::pack(clean_z / scale_factor) << 33;
+        // Wire order: the low byte, the second byte, then the remaining
+        // bytes from most to least significant.
+        let wire_bytes = packed.to_be_bytes();
+        out.push(wire_bytes[7]);
+        out.push(wire_bytes[6]);
+        out.extend_from_slice(&wire_bytes[2..6]);
+        if split_scale {
+            VarInt((whole_scale >> 2) as i32).encode(out)?;
         }
         Ok(())
     }
@@ -520,24 +528,26 @@ impl Encode for LpVec3 {
 
 impl Decode for LpVec3 {
     #[allow(clippy::cast_precision_loss)]
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        let lowest = u8::decode(input)?;
-        if lowest == 0 {
+    fn decode(bytes: &mut &[u8]) -> Result<Self, DecodeError> {
+        // Wire order: the low byte, the next byte, then the upper word.
+        let first_byte = u8::decode(bytes)?;
+        if first_byte == 0 {
             return Ok(Self::ZERO);
         }
-        let middle = u8::decode(input)?;
-        let highest = u32::decode(input)?;
-        let buffer = u64::from(highest) << 16 | u64::from(middle) << 8 | u64::from(lowest);
-        let mut scale = u64::from(lowest & 3);
-        if lowest & 4 != 0 {
-            scale |= u64::from(VarInt::decode(input)?.0.cast_unsigned()) << 2;
-        }
-        let scale = scale as f64;
-        Ok(Self(Vec3::new(
-            Self::unpack(buffer >> 3) * scale,
-            Self::unpack(buffer >> 18) * scale,
-            Self::unpack(buffer >> 33) * scale,
-        )))
+        let second_byte = u8::decode(bytes)?;
+        let upper_word = u32::decode(bytes)?;
+        let packed_components =
+            u64::from(upper_word) << 16 | u64::from(second_byte) << 8 | u64::from(first_byte);
+        let extra_scale_bits = if first_byte & 4 != 0 {
+            u64::from(VarInt::decode(bytes)?.0.cast_unsigned()) << 2
+        } else {
+            0
+        };
+        let whole_scale = (u64::from(first_byte & 3) | extra_scale_bits) as f64;
+        let scaled_x = Self::unpack(packed_components >> 3) * whole_scale;
+        let scaled_y = Self::unpack(packed_components >> 18) * whole_scale;
+        let scaled_z = Self::unpack(packed_components >> 33) * whole_scale;
+        Ok(Self(Vec3::new(scaled_x, scaled_y, scaled_z)))
     }
 }
 
@@ -734,17 +744,22 @@ impl Encode for BlockHitResult {
 }
 
 impl Decode for BlockHitResult {
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+    fn decode(bytes: &mut &[u8]) -> Result<Self, DecodeError> {
+        // Wire order: block, face value, the three hit-point components, then the flags.
+        let hit_block = BlockPos::decode(bytes)?;
+        let struck_face = direction::from_3d_data_value(VarInt::decode(bytes)?.0);
+        let mut cursor = [0.0f32; 3];
+        for component in &mut cursor {
+            *component = f32::decode(bytes)?;
+        }
+        let eye_inside_block = bool::decode(bytes)?;
+        let stopped_at_border = bool::decode(bytes)?;
         Ok(Self {
-            pos: BlockPos::decode(input)?,
-            face: direction::from_3d_data_value(VarInt::decode(input)?.0),
-            cursor: [
-                f32::decode(input)?,
-                f32::decode(input)?,
-                f32::decode(input)?,
-            ],
-            inside: bool::decode(input)?,
-            world_border_hit: bool::decode(input)?,
+            pos: hit_block,
+            face: struck_face,
+            cursor,
+            inside: eye_inside_block,
+            world_border_hit: stopped_at_border,
         })
     }
 }
@@ -1578,6 +1593,13 @@ mod tests {
         assert_eq!(direction::from_3d_data_value(6), direction::DOWN);
         assert_eq!(direction::from_3d_data_value(-1), direction::UP);
         assert_eq!(direction::from_3d_data_value(i32::MIN), direction::NORTH);
+    }
+
+    #[test]
+    fn lp_vec3_zero_byte_consumes_one_byte() {
+        let mut input: &[u8] = &[0, 9, 9];
+        assert_eq!(LpVec3::decode(&mut input).unwrap(), LpVec3::ZERO);
+        assert_eq!(input, [9, 9]);
     }
 
     #[test]

@@ -31,6 +31,7 @@ fn params(center: Vec3, radius: f32, interaction: BlockInteraction) -> Explosion
         damage: crate::world::explosion::ExplosionDamage::DEFAULT,
         particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
         sets_impulse: false,
+        indirect_source: None,
     }
 }
 
@@ -775,6 +776,36 @@ fn wind_immune_blocks_tag() {
     assert_eq!(outcome.visuals, ExplosionVisuals::WIND);
 }
 
+/// `PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`: Nether portal blocks are crossed without
+/// resistance and never listed, every other block keeping the plain rules.
+#[test]
+fn used_portal_calculator_leaves_nether_portals() {
+    let portal = s("nether_portal");
+    assert_eq!(
+        ExplosionDamage::DEFAULT.resistance(portal),
+        block_resistance(portal)
+    );
+    assert!(ExplosionDamage::DEFAULT.should_block_explode(portal));
+    assert_eq!(ExplosionDamage::USED_PORTAL.resistance(portal), None);
+    assert!(!ExplosionDamage::USED_PORTAL.should_block_explode(portal));
+    let stone = s("stone");
+    assert_eq!(
+        ExplosionDamage::USED_PORTAL.resistance(stone),
+        block_resistance(stone)
+    );
+    assert!(ExplosionDamage::USED_PORTAL.should_block_explode(stone));
+    // A portal at the centre is listed by a plain blast and left by the used-portal one.
+    let centre_block = BlockPos::new(8, 64, 8);
+    let mut world = seeded(2);
+    world.put(centre_block, portal);
+    let mut plain = params(C, 4.0, BlockInteraction::Destroy);
+    assert!(calculate_positions(&mut world, &plain).contains(&centre_block));
+    let mut world = seeded(2);
+    world.put(centre_block, portal);
+    plain.damage = ExplosionDamage::USED_PORTAL;
+    assert!(!calculate_positions(&mut world, &plain).contains(&centre_block));
+}
+
 /// M10's callers are unchanged (TNT and respawn anchors): the plain calculator, the TNT-like
 /// visuals, no impulse; the plain calculator's terms are the identity (resistances, the
 /// multiplier, flying players pushed).
@@ -944,6 +975,34 @@ fn projectiles_and_clouds_are_victims() {
         ExplosionParams::wind_charge(C, Some(EntityRef::Stored(source))),
     );
     assert_eq!(projectile(&world, other).common.owner, Some(42));
+}
+
+/// `ShulkerBullet.hurtServer` through `ServerExplosion.hurtEntities`: a damaging blast
+/// destroys the bullet with its hurt sound instead of only marking its velocity for a sync.
+#[test]
+fn blast_destroys_shulker_bullet() {
+    let at = Vec3::new(C.x + 1.5, C.y, C.z);
+    let mut world = seeded(3);
+    let bullet = record(&mut world, "minecraft:shulker_bullet", at, 6);
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert!(
+        world.context_ref().entities.get(bullet).is_none(),
+        "the bullet is destroyed"
+    );
+    let events = world.context().events.entities.take();
+    let heard: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            EntityEvent::Sound { sound, .. } => {
+                Some(crate::redstone::interact::testing::sound_name(*sound))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        heard.contains(&"minecraft:entity.shulker_bullet.hurt".to_owned()),
+        "{heard:?}"
+    );
 }
 
 /// Paper's ray walk lists each non-air block once, in discovery order (ray by ray from the

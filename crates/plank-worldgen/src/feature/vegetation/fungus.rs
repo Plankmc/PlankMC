@@ -271,14 +271,14 @@ fn place_vines(level: &mut FeatureLevel<'_>, random: &mut Random, hat: BlockPos)
     if !is_air(level.block(pos)) {
         return;
     }
-    let mut goal = random.next_int_between(1, 5);
+    let mut goal = random.next_int_in_range(1, 5);
     if random.next_int_bounded(7) == 0 {
         goal *= 2;
     }
     for height in 0..=goal {
         if is_air(level.block(pos)) {
             if height == goal || !is_air(level.block(offset(pos, 0, -1, 0))) {
-                let age = random.next_int_between(23, 25).to_string();
+                let age = random.next_int_in_range(23, 25).to_string();
                 let head = with_property(default_state("minecraft:weeping_vines"), "age", &age);
                 level.set_block(pos, head, UPDATE_CLIENTS);
                 break;
@@ -304,7 +304,7 @@ impl Placer for HugeFungus {
         if name(level.block(offset(origin, 0, -1, 0))) != name(self.base) {
             return false;
         }
-        let mut height = random.next_int_between(4, 13);
+        let mut height = random.next_int_in_range(4, 13);
         if random.next_int_bounded(12) == 0 {
             height *= 2;
         }

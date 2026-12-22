@@ -141,6 +141,11 @@ pub(in crate::game) struct Pairing {
     /// M11b (design D11): the entity's passengers: a change sends `set_passengers` to the
     /// viewers at the start of the next tracker pass.
     pub passengers: Vec<i32>,
+    /// The full passenger list of [`Pairing::vehicle`] at pairing time
+    /// (`ServerEntity.sendPairingData` builds the packet from the vehicle, so a rider's
+    /// bundle names every passenger of his vehicle, not only himself). Empty when the
+    /// list is unknown; the pairing then names only the rider.
+    pub vehicle_passengers: Vec<i32>,
     /// The leash holder of a leashed entity (tracking review 1): every pairing ends with
     /// `set_entity_link` to the holder, resolved to its entity id at pairing time.
     pub leash_holder: Option<plank_game::entity::leash::Holder>,
@@ -392,6 +397,25 @@ impl EntityTracker {
             }));
         }
         packets.extend(view.pairing.packets.iter().cloned());
+        // `sendPairingData`: the vehicle's own passenger list (`ClientboundSetPassengersPacket`
+        // of the vehicle), after this entity's passengers and before the leash link.
+        if let Some(vehicle) = view.pairing.vehicle
+            && let Some(bytes) = encode(&SetPassengers {
+                vehicle: VarInt(vehicle),
+                passengers: if view.pairing.vehicle_passengers.is_empty() {
+                    vec![VarInt(view.id)]
+                } else {
+                    view.pairing
+                        .vehicle_passengers
+                        .iter()
+                        .copied()
+                        .map(VarInt)
+                        .collect()
+                },
+            })
+        {
+            packets.push(bytes);
+        }
         // `sendPairingData`'s last packet: the leash link of a leashed entity.
         if let Some(dest) = leash_dest
             && let Some(bytes) = encode(&SetEntityLink {

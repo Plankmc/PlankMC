@@ -150,27 +150,37 @@ pub fn wire_power(state: u16) -> i32 {
 /// further in the same direction gets one. Run by `set_block` and `/setblock` for a new state
 /// with an analog output, once per `setChanged` of a container (D15), and by the removal of
 /// containers and other analog blocks ([`super::analog::affect_neighbors_after_removal`]).
-pub fn update_neighbour_for_output_signal(world: &mut dyn BlockWorld, pos: BlockPos, block: u32) {
-    for direction in PLANE_HORIZONTAL {
-        let mut target = relative(pos, direction);
-        if !world.is_loaded(target) {
+pub fn update_neighbour_for_output_signal(
+    world: &mut dyn BlockWorld,
+    source_cell: BlockPos,
+    source_block: u32,
+) {
+    for side in PLANE_HORIZONTAL {
+        let mut read_cell = relative(source_cell, side);
+        if !world.is_loaded(read_cell) {
             continue;
         }
-        let mut state = world.state(target);
-        if !is_comparator(state) {
+        let mut neighbour_state = world.state(read_cell);
+        if !is_comparator(neighbour_state) {
             if !world
                 .behaviour()
-                .is_conductor(world.as_dyn(), state, target)
+                .is_conductor(world.as_dyn(), neighbour_state, read_cell)
             {
                 continue;
             }
-            target = relative(target, direction);
-            state = world.state(target);
-            if !is_comparator(state) {
+            read_cell = relative(read_cell, side);
+            neighbour_state = world.state(read_cell);
+            if !is_comparator(neighbour_state) {
                 continue;
             }
         }
-        updater::neighbor_changed_with_state(world, state, target, block, false);
+        updater::neighbor_changed_with_state(
+            world,
+            neighbour_state,
+            read_cell,
+            source_block,
+            false,
+        );
     }
 }
 

@@ -735,3 +735,70 @@ pub fn check_restriction(cx: &mut MobCtx<'_>) {
         cx.mob_mut().mob.home = Some((pos, radius));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::EntityKind;
+    use crate::entity::events::EntityEvent;
+    use crate::entity::mob::species::Species;
+    use crate::world::memory::{MemoryPlayers, MemoryWorld};
+
+    /// The dash timers: a dash still near its full cooldown keeps running and
+    /// ticks down; below the clear threshold the dash ends before the
+    /// countdown, which never drops below zero and sounds ready only when a
+    /// step lands exactly on zero.
+    #[test]
+    fn tick_dash_counts_down_and_clears_below_threshold() {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let at = Vec3::new(8.5, 64.0, 8.5);
+        for (dashing, cooldown, want_dash, want_cooldown, want_ready) in [
+            (true, 36, true, 35, false),
+            (true, 35, true, 34, false),
+            (true, 1, false, 0, true),
+            (true, 0, false, 0, false),
+            (false, 5, false, 4, false),
+            (false, 1, false, 0, true),
+        ] {
+            let mut world = MemoryWorld::new();
+            let id = world.add_mob("minecraft:nautilus", at);
+            if let Some(entity) = world.context().entities.get_mut(id)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+                && let Species::Nautilus(data) = &mut mob.species
+            {
+                data.base.dash = dashing;
+                data.base.dash_cooldown = cooldown;
+            }
+            let _ = world.context().events.entities.take();
+            let mut players = MemoryPlayers::new();
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            };
+            tick_dash(&mut cx);
+            let ready = cx
+                .world
+                .context_ref()
+                .events
+                .entities
+                .events()
+                .iter()
+                .filter(|event| matches!(event, EntityEvent::Sound { .. }))
+                .count();
+            let base = nautilus_base(cx.mob()).expect("a nautilus");
+            assert_eq!(
+                (base.dash, base.dash_cooldown),
+                (want_dash, want_cooldown),
+                "dash={dashing} cooldown={cooldown}"
+            );
+            assert_eq!(
+                ready,
+                usize::from(want_ready),
+                "dash={dashing} cooldown={cooldown}"
+            );
+        }
+    }
+}

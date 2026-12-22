@@ -3,7 +3,7 @@
 
 #![allow(clippy::float_cmp)] // packet values are copied or exactly representable
 
-use plank_ports::{DifficultySetting, GameRuleSetting};
+use plank_ports::{DifficultySetting, GameRuleSetting, LevelId};
 use plank_protocol::Packet;
 use plank_protocol::packets::play::{
     ChangeDifficulty, EntityEvent, GameEvent, SetDefaultSpawnPosition, SetTime, TickingState,
@@ -34,7 +34,9 @@ fn sent<P: Packet + Decode>(client: &Recorder) -> Vec<P> {
 }
 
 fn overworld_ticks(state: &ServerState) -> i64 {
-    state.clock_total_ticks("minecraft:overworld").unwrap()
+    state
+        .clock_total_ticks(LevelId::OVERWORLD, "minecraft:overworld")
+        .unwrap()
 }
 
 #[test]
@@ -83,7 +85,7 @@ fn freezing_stops_game_time_clocks_and_weather_and_steps_run_them() {
     state.tick(Instant::now());
     let (time, clock) = (state.current_game_time(), overworld_ticks(&state));
     state.tick_freeze(true);
-    state.set_weather_rain(Some(1000));
+    state.set_weather_rain(LevelId::OVERWORLD, Some(1000));
     // The freeze takes effect when the next tick starts.
     for _ in 0..5 {
         state.tick(Instant::now());
@@ -106,6 +108,44 @@ fn freezing_stops_game_time_clocks_and_weather_and_steps_run_them() {
     assert_eq!(state.current_game_time(), time + 4);
     assert!(state.world.ticking.runs_normally);
     assert!(!state.tick_step(1), "not frozen");
+}
+
+/// Vanilla ticks the world border only while the game runs normally
+/// (`ServerLevel.tick` gates `getWorldBorder().tick()` on it): under `/tick freeze` a
+/// moving border stands still, and stepped ticks move it by exactly the stepped count.
+#[test]
+fn a_moving_border_stops_under_tick_freeze() {
+    let (mut state, _storage, _rx) = state(2);
+    let game_time = state.current_game_time();
+    let border = &mut state.world.chunks.world_border;
+    border.set_size(2_000.0);
+    border.lerp_size_between(2_000.0, 1_000.0, 1_000, game_time);
+    assert_eq!(border.size(), 2_000.0);
+    assert_eq!(border.lerp_time(), 1_000);
+
+    state.tick_freeze(true);
+    for _ in 0..10 {
+        state.tick(Instant::now());
+    }
+    let border = &state.world.chunks.world_border;
+    assert_eq!(border.size(), 2_000.0, "frozen: the border does not move");
+    assert_eq!(border.lerp_time(), 1_000);
+
+    assert!(state.tick_step(5));
+    for _ in 0..10 {
+        state.tick(Instant::now());
+    }
+    let border = &state.world.chunks.world_border;
+    assert_eq!(border.lerp_time(), 995, "five stepped ticks ran the border");
+    assert_eq!(border.size(), 1_995.0);
+
+    // The step is spent: frozen again, the border stands where the steps left it.
+    for _ in 0..5 {
+        state.tick(Instant::now());
+    }
+    let border = &state.world.chunks.world_border;
+    assert_eq!(border.size(), 1_995.0);
+    assert_eq!(border.lerp_time(), 995);
 }
 
 #[test]
@@ -286,7 +326,10 @@ fn the_join_reflects_rules_and_weather() {
 fn weather_commands_reach_players_through_the_cycle() {
     let (mut state, storage, rx) = state(2);
     let client = join(&mut state, &storage, &rx, 1, "Alex");
-    assert_eq!(state.set_weather_thunder(Some(6000)), 6000);
+    assert_eq!(
+        state.set_weather_thunder(LevelId::OVERWORLD, Some(6000)),
+        6000
+    );
     for _ in 0..30 {
         state.tick(Instant::now());
     }
@@ -310,6 +353,196 @@ fn weather_commands_reach_players_through_the_cycle() {
     assert_eq!(weather.rain_time, 6000 - 30);
 }
 
+/// Paper's `/weather` acts on the source's level (`WeatherCommand` passes
+/// `source.getLevel()`): thunder commanded in the nether leaves the overworld's weather
+/// clear and is kept in the nether's own weather state.
+#[test]
+fn weather_commanded_in_the_nether_leaves_the_overworld_alone() {
+    use super::levels::{state_with_levels, three_levels};
+    use plank_ports::LevelId;
+
+    let (mut state, _storage, _rx) =
+        state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+    state.console_command("weather clear 100000");
+    state.console_command("execute in minecraft:the_nether run weather thunder 6000");
+    let overworld = state
+        .level_world(LevelId::OVERWORLD)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert!(
+        !overworld.raining && !overworld.thundering,
+        "overworld weather after a nether thunder command: {overworld:?}"
+    );
+    let nether = state
+        .level_world(LevelId::NETHER)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert!(
+        nether.raining && nether.thundering && nether.rain_time == 6000,
+        "nether weather after its thunder command: {nether:?}"
+    );
+    // The nether's weather does not advance (its dimension can have no weather, as in
+    // Paper's `advanceWeatherCycle`), while the overworld's forced clear counts down.
+    for _ in 0..10 {
+        state.tick(Instant::now());
+    }
+    let nether = state
+        .level_world(LevelId::NETHER)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert_eq!(
+        nether.rain_time, 6000,
+        "the nether weather timers do not advance"
+    );
+    let overworld = state
+        .level_world(LevelId::OVERWORLD)
+        .unwrap()
+        .level_state
+        .weather()
+        .snapshot();
+    assert_eq!(overworld.clear_weather_time, 100_000 - 10);
+}
+
+/// Paper's named clocks live in the source level's clock manager (`time` defaults to
+/// `affects-all-worlds: false`): setting `minecraft:overworld` from the nether moves the
+/// nether manager's clock only, its `set_time` update reaches the nether's players only,
+/// and the default form from the end uses the end manager's `the_end` clock.
+#[test]
+fn named_clocks_are_per_level_and_time_acts_on_the_source_level() {
+    use super::levels::{state_with_levels, three_levels};
+    use crate::game::player::{LevelChange, LevelTransition};
+    use plank_ports::LevelId;
+
+    let (mut state, storage, rx) =
+        state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    let nether = LevelTransition::new(
+        LevelId::NETHER,
+        plank_types::Vec3::new(8.5, 70.0, 8.5),
+        0.0,
+        0.0,
+    );
+    assert_eq!(state.change_level(2, nether), LevelChange::Moved);
+    let clock_in = |state: &ServerState, level: LevelId, id: &str| {
+        state
+            .level_world(level)
+            .unwrap()
+            .level_state
+            .clock(id)
+            .map(|clock| clock.total_ticks)
+    };
+
+    let alex_marks = sent::<SetTime>(&alex).len();
+    state.console_command(
+        "execute in minecraft:the_nether run time of minecraft:overworld set 6000",
+    );
+    assert_eq!(
+        clock_in(&state, LevelId::NETHER, "minecraft:overworld"),
+        Some(6000),
+        "the nether manager's overworld clock"
+    );
+    assert_ne!(
+        clock_in(&state, LevelId::OVERWORLD, "minecraft:overworld"),
+        Some(6000),
+        "the overworld manager's clock is not set from the nether"
+    );
+    // Bea (in the nether) got the update; Alex (in the overworld) got no new set_time.
+    assert!(
+        sent::<SetTime>(&bea)
+            .iter()
+            .any(|p| p.clocks.iter().any(|c| c.total_ticks.0 == 6000)),
+        "the nether player sees the nether clock change"
+    );
+    assert_eq!(
+        sent::<SetTime>(&alex).len(),
+        alex_marks,
+        "the overworld player sees no set_time for another level's clock"
+    );
+
+    // The other way round: the console (overworld) sets its own manager only.
+    state.console_command("time of minecraft:overworld set 1000");
+    assert_eq!(
+        clock_in(&state, LevelId::OVERWORLD, "minecraft:overworld"),
+        Some(1000)
+    );
+    assert_eq!(
+        clock_in(&state, LevelId::NETHER, "minecraft:overworld"),
+        Some(6000)
+    );
+
+    // The default form from the end is the end level's default clock in the end manager.
+    state.console_command("execute in minecraft:the_end run time set 50");
+    assert_eq!(
+        clock_in(&state, LevelId::END, "minecraft:the_end"),
+        Some(50)
+    );
+    assert_ne!(
+        clock_in(&state, LevelId::OVERWORLD, "minecraft:the_end"),
+        Some(50),
+        "the overworld manager's the_end clock is not set from the end"
+    );
+}
+
+/// Paper ticks every level's own game time (`createLevel` passes `tickTime` for all
+/// levels, and `tickTime` increments the level's own saved counter): a nether stored at
+/// game time 5000 past the overworld keeps that distance while both tick, and each level
+/// saves its own counter.
+#[test]
+fn each_level_keeps_its_own_game_time() {
+    use super::levels::{state_with_levels, three_levels};
+
+    let (mut state, storage, _rx) =
+        state_with_levels(three_levels(), &[LevelId::NETHER, LevelId::END]);
+    let times = |state: &ServerState| {
+        (
+            state
+                .level_world(LevelId::OVERWORLD)
+                .unwrap()
+                .level_state
+                .game_time(),
+            state
+                .level_world(LevelId::NETHER)
+                .unwrap()
+                .level_state
+                .game_time(),
+            state
+                .level_world(LevelId::END)
+                .unwrap()
+                .level_state
+                .game_time(),
+        )
+    };
+    let (ow, ne, en) = times(&state);
+    assert_eq!(ne - ow, 5_000, "the nether starts at its stored game time");
+    assert_eq!(en - ow, 9_000, "the end starts at its stored game time");
+    for _ in 0..7 {
+        state.tick(Instant::now());
+    }
+    let (ow2, ne2, en2) = times(&state);
+    assert_eq!((ow2 - ow, ne2 - ne, en2 - en), (7, 7, 7));
+    assert_eq!(ne2 - ow2, 5_000);
+
+    storage.clear_requests();
+    state.save_level();
+    storage.complete_all();
+    let saved: Vec<i64> = storage
+        .requests()
+        .iter()
+        .filter_map(|request| match request {
+            plank_ports::testing::Request::SaveLevel(game_time) => Some(*game_time),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, [ow2, ne2, en2], "each level saves its own game time");
+}
+
 #[test]
 fn time_operations_follow_the_clock_manager() {
     let (mut state, storage, rx) = state(2);
@@ -319,45 +552,49 @@ fn time_operations_follow_the_clock_manager() {
         Some("minecraft:overworld")
     );
     assert_eq!(
-        state.clock_ids(),
+        state.clock_ids(LevelId::OVERWORLD),
         ["minecraft:overworld", "minecraft:the_end"]
     );
     let before = sent::<SetTime>(&client).len();
+    let ow = LevelId::OVERWORLD;
 
-    assert!(state.set_clock_total_ticks("overworld", 1000));
+    assert!(state.set_clock_total_ticks(ow, "overworld", 1000));
     assert_eq!(overworld_ticks(&state), 1000);
-    assert_eq!(state.add_clock_ticks("minecraft:overworld", -5000), Some(0));
     assert_eq!(
-        state.add_clock_ticks("minecraft:overworld", 7000),
+        state.add_clock_ticks(ow, "minecraft:overworld", -5000),
+        Some(0)
+    );
+    assert_eq!(
+        state.add_clock_ticks(ow, "minecraft:overworld", 7000),
         Some(7000)
     );
     assert_eq!(
-        state.move_clock_to_time_marker("minecraft:overworld", "minecraft:noon"),
+        state.move_clock_to_time_marker(ow, "minecraft:overworld", "minecraft:noon"),
         Some(MoveResult::Moved)
     );
     assert_eq!(overworld_ticks(&state), 30_000, "the next noon");
     assert_eq!(
-        state.move_clock_to_time_marker("minecraft:overworld", "noon"),
+        state.move_clock_to_time_marker(ow, "minecraft:overworld", "noon"),
         Some(MoveResult::NotMoved)
     );
     assert_eq!(
-        state.move_clock_to_time_marker("minecraft:overworld", "teatime"),
+        state.move_clock_to_time_marker(ow, "minecraft:overworld", "teatime"),
         Some(MoveResult::NoTimeMarkerFound)
     );
     assert_eq!(
-        state.move_clock_to_time_marker("example:moon", "noon"),
+        state.move_clock_to_time_marker(ow, "example:moon", "noon"),
         None
     );
-    assert!(state.set_clock_paused("minecraft:overworld", true));
-    assert!(state.set_clock_rate("minecraft:overworld", 2.5));
+    assert!(state.set_clock_paused(ow, "minecraft:overworld", true));
+    assert!(state.set_clock_rate(ow, "minecraft:overworld", 2.5));
     assert_eq!(
-        state.clock_rate_and_paused("minecraft:overworld"),
+        state.clock_rate_and_paused(ow, "minecraft:overworld"),
         Some((2.5, true))
     );
-    assert!(!state.set_clock_total_ticks("example:moon", 1));
-    assert_eq!(state.timeline_ticks("minecraft:day"), Some(6000));
-    assert_eq!(state.timeline_repetitions("minecraft:day"), Some(1));
-    assert_eq!(state.timeline_ticks("minecraft:nope"), None);
+    assert!(!state.set_clock_total_ticks(ow, "example:moon", 1));
+    assert_eq!(state.timeline_ticks(ow, "minecraft:day"), Some(6000));
+    assert_eq!(state.timeline_repetitions(ow, "minecraft:day"), Some(1));
+    assert_eq!(state.timeline_ticks(ow, "minecraft:nope"), None);
     assert_eq!(
         state.command_time_markers("overworld"),
         [
@@ -442,7 +679,10 @@ fn the_game_time_is_sent_every_20_server_ticks() {
             run(state, &storage, &rx, 1);
         }
         assert_eq!(synced_times(&alex), expected);
-        assert_eq!(synced_times(&bea), expected);
+        // Bea is in the nether, whose stored game time is the overworld's plus 5000
+        // (`three_levels`); both counters tick together, so hers keep the distance.
+        let bea_expected: Vec<i64> = expected.iter().map(|time| time + 5_000).collect();
+        assert_eq!(synced_times(&bea), bea_expected);
         expected.clone()
     };
 

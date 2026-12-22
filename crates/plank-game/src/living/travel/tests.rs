@@ -342,6 +342,58 @@ fn gates_only_a_jumping_mob_climbs_out_of_water_in_26_4() {
     );
 }
 
+/// The official `floatInLiquidWhileRidden`: a mount carrying a passenger, of a type in
+/// `minecraft:can_float_while_ridden`, gains exactly 0.04 up when the `entity_floatable`
+/// (water) is deeper than its fluid jump threshold.
+#[test]
+fn a_ridden_floatable_mount_gains_the_upward_push() {
+    let travel_y = |kind: &str, rider: bool, water: f64| {
+        let type_id = i32::from(plank_data::entities::entity_type_id(kind).unwrap());
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in 64..=70 {
+            for z in 64..=70 {
+                world.put(BlockPos::new(x, 63, z), stone);
+            }
+        }
+        let mut entity =
+            crate::entity::mob::spawn::create(&mut world, type_id, Vec3::new(67.5, 64.0, 67.5));
+        entity.base.yaw = 0.0;
+        if rider {
+            entity.base.passenger_ids.push(999);
+        }
+        let id = entity.base.id;
+        world.context().entities.add(entity);
+        let fluids = FluidHeights {
+            in_water: true,
+            water,
+            ..FluidHeights::default()
+        };
+        let entity = world.context_ref().entities.get(id).unwrap();
+        let input = TravelInput::for_mob(entity, fluids, Drive::default());
+        travel_stored(&mut world, id, &input)
+            .unwrap()
+            .state
+            .motion
+            .y
+    };
+    // Deep enough: the rider adds exactly the 0.04 push to the same water travel.
+    assert_eq!(
+        travel_y("minecraft:horse", true, 0.5) - travel_y("minecraft:horse", false, 0.5),
+        f64::from(0.04_f32)
+    );
+    // At the threshold (not deeper): no push.
+    assert_eq!(
+        travel_y("minecraft:horse", true, 0.4),
+        travel_y("minecraft:horse", false, 0.4)
+    );
+    // A ridden type outside the tag gets none either.
+    assert_eq!(
+        travel_y("minecraft:zombie", true, 0.5),
+        travel_y("minecraft:zombie", false, 0.5)
+    );
+}
+
 /// The production source of `Drive::mob_ridden`: a controlling mob passenger, and none for a
 /// `NoAI` mount.
 #[test]
@@ -404,4 +456,73 @@ fn only_a_drowned_swims() {
     }
     assert!(crate::entity::mob::kinds::drowned::swims(&world, drowned));
     assert!(!crate::entity::mob::kinds::drowned::swims(&world, zombie));
+}
+
+/// `PowderSnowBlock.canEntityWalkOnPowderSnow`: a mob of `#powder_snow_walkable_mobs` (a
+/// fox) or one in leather boots stands on powder snow; an untagged, bare-footed mob sinks
+/// into it.
+#[test]
+fn powder_snow_holds_tagged_mobs_and_leather_boots() {
+    use plank_items::components::equippable::EquipmentSlot;
+
+    fn over_powder_snow(mob: &str) -> (MemoryWorld, i32) {
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let snow = plank_data::blocks::default_state("minecraft:powder_snow").unwrap();
+        for x in 64..=70 {
+            for z in 64..=70 {
+                world.put(BlockPos::new(x, 63, z), stone);
+                world.put(BlockPos::new(x, 64, z), snow);
+            }
+        }
+        let type_id = i32::from(plank_data::entities::entity_type_id(mob).unwrap());
+        let mut entity =
+            crate::entity::mob::spawn::create(&mut world, type_id, Vec3::new(67.5, 65.5, 67.5));
+        entity.base.motion = Vec3::ZERO;
+        let id = entity.base.id;
+        world.context().entities.add(entity);
+        (world, id)
+    }
+
+    fn settle(world: &mut MemoryWorld, id: i32) {
+        for _ in 0..40 {
+            let _ = tick(world, id);
+            if world.context_ref().entities.get(id).unwrap().base.on_ground {
+                break;
+            }
+        }
+    }
+
+    // A fox walks on top of the powder snow.
+    let (mut world, fox) = over_powder_snow("minecraft:fox");
+    settle(&mut world, fox);
+    assert_eq!(
+        world.context_ref().entities.get(fox).unwrap().base.pos.y,
+        65.0
+    );
+
+    // A zombie sinks in...
+    let (mut world, zombie) = over_powder_snow("minecraft:zombie");
+    settle(&mut world, zombie);
+    assert_eq!(
+        world.context_ref().entities.get(zombie).unwrap().base.pos.y,
+        64.0
+    );
+    // ... unless it wears leather boots.
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (mut world, zombie) = over_powder_snow("minecraft:zombie");
+    let boots = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:leather_boots").unwrap(),
+        1,
+    );
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(zombie).unwrap().kind
+    {
+        mob.mob.equipment.set(EquipmentSlot::Feet, boots);
+    }
+    settle(&mut world, zombie);
+    assert_eq!(
+        world.context_ref().entities.get(zombie).unwrap().base.pos.y,
+        65.0
+    );
 }

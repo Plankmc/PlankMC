@@ -345,9 +345,9 @@ impl Decorator {
                 let (by0, by1) = (min_y - height, min_y + height);
                 let (bz0, bz1) = (min_z - radius, max_z + radius);
                 for _ in 0..*tries {
-                    let x = bx0 + random.next_int_bounded(bx1 - bx0 + 1);
-                    let y = by0 + random.next_int_bounded(by1 - by0 + 1);
-                    let z = bz0 + random.next_int_bounded(bz1 - bz0 + 1);
+                    let x = random.next_int_between_inclusive(bx0, bx1);
+                    let y = random.next_int_between_inclusive(by0, by1);
+                    let z = random.next_int_between_inclusive(bz0, bz1);
                     let pos = BlockPos::new(x, y, z);
                     let above = off(pos, 0, 1, 0);
                     let level = &mut *context.level;

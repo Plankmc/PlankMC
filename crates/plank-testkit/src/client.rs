@@ -1510,6 +1510,10 @@ struct Responder {
     player_loaded: bool,
     /// Where the client stands: the last teleport received or the last move sent.
     position: Option<[f64; 3]>,
+    /// Where the client looks: the yaw and pitch of the last teleport received, with its
+    /// relative rotation flags applied (moves sent by a test bypass this, as before).
+    yaw: f32,
+    pitch: f32,
 }
 
 impl Responder {
@@ -1532,16 +1536,30 @@ impl Responder {
             }
             Some("minecraft:player_position") => {
                 let p: play::PlayerPosition = decode_exact(&body)?;
-                self.position = Some(teleported(self.position, &p));
+                // A real client applies the packet's relative flags to where it stands and
+                // confirms that absolute position and view; echoing the packet's fields
+                // verbatim would confirm the offsets instead.
+                let at = teleported(self.position, &p);
+                self.position = Some(at);
+                self.yaw = if p.relative & play::relative::Y_ROT != 0 {
+                    wrap_degrees(self.yaw + p.yaw)
+                } else {
+                    wrap_degrees(p.yaw)
+                };
+                self.pitch = if p.relative & play::relative::X_ROT != 0 {
+                    (self.pitch + p.pitch).clamp(-90.0, 90.0)
+                } else {
+                    p.pitch.clamp(-90.0, 90.0)
+                };
                 tokio::time::sleep(TELEPORT_CONFIRM_DELAY).await;
                 client
                     .send(&AcceptTeleportation {
                         teleport_id: p.teleport_id,
-                        x: p.x,
-                        y: p.y,
-                        z: p.z,
-                        yaw: p.yaw,
-                        pitch: p.pitch,
+                        x: at[0],
+                        y: at[1],
+                        z: at[2],
+                        yaw: self.yaw,
+                        pitch: self.pitch,
                     })
                     .await?;
                 self.confirmed_teleport = true;
@@ -1558,6 +1576,12 @@ impl Responder {
                 if dead {
                     client.send_named("minecraft:client_command", &[0]).await?;
                 }
+            }
+            Some("minecraft:respawn") => {
+                // A new level (or a respawn): loaded again once it has started, as the
+                // real client answers with `player_loaded` again.
+                self.player_loaded = false;
+                self.load_start_seen = false;
             }
             Some("minecraft:chunk_batch_finished") => {
                 client
@@ -1833,6 +1857,18 @@ pub fn teleported(current: Option<[f64; 3]>, packet: &play::PlayerPosition) -> [
     ]
 }
 
+/// `Mth.wrapDegrees` for `f32`: into [-180, 180).
+fn wrap_degrees(value: f32) -> f32 {
+    let wrapped = value % 360.0;
+    if wrapped >= 180.0 {
+        wrapped - 360.0
+    } else if wrapped < -180.0 {
+        wrapped + 360.0
+    } else {
+        wrapped
+    }
+}
+
 /// How long [`Session::disconnect`] waits for the server to close the connection.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1861,6 +1897,10 @@ pub struct Session {
 
 /// How long [`Session::run_command`] waits for the server to go quiet after a command.
 pub const COMMAND_QUIET: Duration = Duration::from_millis(500);
+
+/// The longest [`Session::drain_available`] spends answering packets already waiting
+/// before a command goes out.
+const COMMAND_DRAIN_MAX: Duration = Duration::from_secs(10);
 
 /// The longest [`Session::run_command`] reads after a command, even if packets keep coming.
 const COMMAND_MAX_WAIT: Duration = Duration::from_secs(10);
@@ -2131,8 +2171,38 @@ impl Session {
         self.trace.packets.len()
     }
 
+    /// Reads and answers every packet that is already waiting, until none arrives at once
+    /// (bounded by [`COMMAND_DRAIN_MAX`]): a real client's network thread answers a queued
+    /// teleport confirmation before any later command goes out, while a pumped session can
+    /// leave it behind a backlog of chunk and entity packets until after the next command
+    /// was sent. Only packets already in flight are read; nothing waits for future ones.
+    async fn drain_available(&mut self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + COMMAND_DRAIN_MAX;
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(());
+            }
+            let read = tokio::time::timeout(Duration::from_millis(1), self.client.read()).await;
+            let (id, body) = match read {
+                Err(_) => return Ok(()),
+                Ok(Err(error)) if is_read_timeout(&error) => return Ok(()),
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(packet)) => packet,
+            };
+            let answered = self
+                .responder
+                .answer(&mut self.client, &mut self.trace, id, body)
+                .await;
+            self.stamp();
+            answered?;
+        }
+    }
+
     /// Sends `chat_command` (unsigned). A leading `/` is removed, as the vanilla client does.
+    /// Packets already waiting are answered first ([`Session::drain_available`]), as a real
+    /// client would have answered them before the command was typed.
     pub async fn send_command(&mut self, command: &str) -> Result<()> {
+        self.drain_available().await?;
         let command = command.strip_prefix('/').unwrap_or(command);
         self.client
             .send(&ChatCommand {
@@ -2145,6 +2215,7 @@ impl Session {
     /// empty last-seen update (what a client without a chat session would send for a command
     /// with `message` arguments). A leading `/` is removed.
     pub async fn send_signed_command(&mut self, command: &str) -> Result<()> {
+        self.drain_available().await?;
         let command = command.strip_prefix('/').unwrap_or(command);
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

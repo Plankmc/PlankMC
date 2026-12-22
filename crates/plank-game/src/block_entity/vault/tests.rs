@@ -172,6 +172,58 @@ fn state_machine_activates_with_a_nearby_player() {
     assert_eq!(VaultState::of(world.state(pos)), VaultState::Inactive);
 }
 
+/// The connected-player update: the within-range detection runs first (spectators,
+/// rewarded players and far players are excluded, in player order), the pause is the
+/// current game time plus twenty, and the resulting state follows the detection.
+#[test]
+fn connected_update_detects_pauses_and_picks_the_state() {
+    use plank_types::Vec3;
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    world.set_game_time(100);
+    let near = crate::world::PlayerFacts::standing(1, Vec3::new(8.5, 64.0, 8.5));
+    let mut spectator = crate::world::PlayerFacts::standing(2, Vec3::new(8.5, 64.0, 8.5));
+    spectator.spectator = true;
+    let rewarded = crate::world::PlayerFacts::standing(3, Vec3::new(8.5, 64.0, 8.5));
+    let far = crate::world::PlayerFacts::standing(4, Vec3::new(20.5, 64.0, 8.5));
+    world.set_players(vec![near, spectator, rewarded, far]);
+    let mut server = VaultServerData {
+        rewarded_players: vec![3],
+        ..VaultServerData::default()
+    };
+    let config = VaultConfig::default();
+    let mut shared = VaultSharedData {
+        connected_players: vec![1],
+        ..VaultSharedData::default()
+    };
+    let next = VaultState::update_for_connected_players(
+        &mut world,
+        pos,
+        &config,
+        &mut server,
+        &mut shared,
+        4.0,
+    );
+    assert_eq!(next, VaultState::Active);
+    assert_eq!(shared.connected_players, vec![1]);
+    assert!(!shared.dirty, "the detected set is unchanged");
+    assert_eq!(server.state_updating_resumes_at, 120);
+    // With nobody left in range the same update picks inactive, still pausing first.
+    world.set_players(vec![]);
+    let next = VaultState::update_for_connected_players(
+        &mut world,
+        pos,
+        &config,
+        &mut server,
+        &mut shared,
+        4.0,
+    );
+    assert_eq!(next, VaultState::Inactive);
+    assert!(shared.connected_players.is_empty());
+    assert!(shared.dirty);
+    assert_eq!(server.state_updating_resumes_at, 120);
+}
+
 #[test]
 fn key_unlocks_and_rewards_once() {
     let mut world = MemoryWorld::new();

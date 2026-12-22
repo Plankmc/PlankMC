@@ -63,20 +63,22 @@ pub fn params(environment: Environment) -> Params {
 pub fn spread_delay(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
-    old: FluidState,
-    new: FluidState,
-    delay: i32,
+    previous: FluidState,
+    incoming: FluidState,
+    base_delay: i32,
 ) -> i32 {
-    if !old.is_empty()
-        && !new.is_empty()
-        && !old.falling
-        && !new.falling
-        && new.height(world.as_dyn(), pos) > old.height(world.as_dyn(), pos)
-        && world.context().random.next_int_bounded(4) != 0
-    {
-        delay * 4
+    // Guard order is pinned: a missing or falling flow on either side keeps the plain
+    // delay, then the heights are read, and only a rising flow draws from the random.
+    if previous.is_empty() || incoming.is_empty() || previous.falling || incoming.falling {
+        return base_delay;
+    }
+    if incoming.height(world.as_dyn(), pos) <= previous.height(world.as_dyn(), pos) {
+        return base_delay;
+    }
+    if world.context().random.next_int_bounded(4) == 0 {
+        base_delay
     } else {
-        delay
+        base_delay * 4
     }
 }
 
@@ -128,42 +130,50 @@ pub fn ignite(world: &mut dyn BlockWorld, pos: BlockPos, random: &mut dyn Random
     if !can_spread_fire_around(world.as_dyn(), pos) {
         return;
     }
-    let loaded = |world: &dyn BlockWorld, at: BlockPos| world.in_bounds(at) && world.is_loaded(at);
-    let passes = random.next_int_bounded(3);
-    if passes > 0 {
-        let mut test = pos;
-        for _ in 0..passes {
-            let dx = random.next_int_bounded(3) - 1;
-            let dz = random.next_int_bounded(3) - 1;
-            test = BlockPos::new(test.x + dx, test.y + 1, test.z + dz);
-            if !loaded(world.as_dyn(), test) {
+    let reachable =
+        |world: &dyn BlockWorld, at: BlockPos| world.in_bounds(at) && world.is_loaded(at);
+    let climbing_passes = random.next_int_bounded(3);
+    if climbing_passes > 0 {
+        // The probe climbs from where the last attempt left it. Draw order is pinned: the
+        // x offset comes before the z offset in every attempt.
+        let mut climbing = pos;
+        for _ in 0..climbing_passes {
+            let x_step = random.next_int_bounded(3) - 1;
+            let z_step = random.next_int_bounded(3) - 1;
+            climbing = BlockPos::new(climbing.x + x_step, climbing.y + 1, climbing.z + z_step);
+            if !reachable(world.as_dyn(), climbing) {
                 return;
             }
-            let state = world.state(test);
-            if plank_data::blocks::is_air(state) {
-                if has_flammable_neighbours(world.as_dyn(), test) {
-                    let fire = fire::place::get_state(world.as_dyn(), test);
-                    world.set_block_default(test, fire, UpdateFlags::ALL);
-                    return;
-                }
-            } else if fire::blocks_lava_fire_spread(state) {
+            let seen = world.state(climbing);
+            if plank_data::blocks::is_air(seen)
+                && has_flammable_neighbours(world.as_dyn(), climbing)
+            {
+                let fire = fire::place::get_state(world.as_dyn(), climbing);
+                world.set_block_default(climbing, fire, UpdateFlags::ALL);
+                return;
+            }
+            if !plank_data::blocks::is_air(seen) && fire::blocks_lava_fire_spread(seen) {
                 return;
             }
         }
     } else {
+        // The flat probes restart from the lava itself each time, x drawn before z.
         for _ in 0..3 {
-            let dx = random.next_int_bounded(3) - 1;
-            let dz = random.next_int_bounded(3) - 1;
-            let test = BlockPos::new(pos.x + dx, pos.y, pos.z + dz);
-            if !loaded(world.as_dyn(), test) {
+            let x_step = random.next_int_bounded(3) - 1;
+            let z_step = random.next_int_bounded(3) - 1;
+            let probe = BlockPos::new(pos.x + x_step, pos.y, pos.z + z_step);
+            if !reachable(world.as_dyn(), probe) {
                 return;
             }
-            let above = relative(test, Direction::Up);
-            if plank_data::blocks::is_air(world.state(above)) && is_flammable(world.as_dyn(), test)
-            {
-                let fire = fire::place::get_state(world.as_dyn(), test);
-                world.set_block_default(above, fire, UpdateFlags::ALL);
+            let above_probe = relative(probe, Direction::Up);
+            if !plank_data::blocks::is_air(world.state(above_probe)) {
+                continue;
             }
+            if !is_flammable(world.as_dyn(), probe) {
+                continue;
+            }
+            let fire = fire::place::get_state(world.as_dyn(), probe);
+            world.set_block_default(above_probe, fire, UpdateFlags::ALL);
         }
     }
 }
@@ -459,5 +469,54 @@ mod tests {
         let mut script = Script::new(&[1, 1, 1]);
         ignite(&mut world, L, &mut script);
         assert!(script.done());
+    }
+
+    /// The spread delay's draw is pinned: the level random is not touched unless both flows
+    /// are present and level and the new flow is higher; then exactly one bounded draw
+    /// decides the plain or quadrupled delay.
+    #[test]
+    fn spread_delay_draws_only_for_a_rising_flow() {
+        use crate::fluids::LAVA;
+        use crate::loot::random::LegacyRandom;
+
+        let run = |old: FluidState, new: FluidState, above_lava: bool, seed: i64| {
+            let mut world = MemoryWorld::new();
+            if above_lava {
+                world.put(p(8, 65, 8), s("lava"));
+            }
+            world.context().random = LegacyRandom::new(seed);
+            let result = spread_delay(&mut world, p(8, 64, 8), old, new, 30);
+            (result, world.context_ref().random.clone())
+        };
+        let flowing = |amount: u8, falling: bool| FluidState::flowing(LAVA, amount, falling);
+        // Not rising (or not both present and level): plain delay and no draw at all.
+        for (old, new, above_lava) in [
+            (FluidState::NONE, flowing(8, false), false),
+            (flowing(2, false), FluidState::NONE, false),
+            (flowing(2, true), flowing(8, false), false),
+            (flowing(2, false), flowing(8, true), false),
+            (flowing(7, false), flowing(2, false), false),
+            (flowing(7, false), flowing(7, false), false),
+            // Lava above lifts both heights to full, so amount 8 over amount 2 is not higher.
+            (flowing(2, false), flowing(8, false), true),
+        ] {
+            let (result, random) = run(old, new, above_lava, 42);
+            assert_eq!(result, 30, "{old:?} -> {new:?} above={above_lava}");
+            assert_eq!(random, LegacyRandom::new(42), "{old:?} -> {new:?}");
+        }
+        // Rising: exactly one draw, and the delay is quadrupled exactly when it is not zero.
+        for wanted_zero in [true, false] {
+            let seed = (0..100_000)
+                .find(|seed| {
+                    LegacyRandom::new(*seed).next_int_bounded(4) == i32::from(!wanted_zero)
+                })
+                .unwrap();
+            let mut expected_random = LegacyRandom::new(seed);
+            let drawn = expected_random.next_int_bounded(4);
+            assert_eq!(drawn == 0, wanted_zero);
+            let (result, random) = run(flowing(2, false), flowing(7, false), false, seed);
+            assert_eq!(result, if drawn == 0 { 30 } else { 120 });
+            assert_eq!(random, expected_random);
+        }
     }
 }

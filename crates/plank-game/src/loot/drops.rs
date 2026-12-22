@@ -320,7 +320,10 @@ pub fn pre_remove_side_effects(
     let mut events = Vec::new();
     let name = type_name(entity.kind);
     let mut unpacked = None;
-    if entity.nbt.contains_key("LootTable") {
+    // Only a container that scatters its contents unpacks here: a shulker box keeps its
+    // contents (and its pending table) in the dropped item, so rolling its table on this
+    // discarded copy would only advance the table's random sequence.
+    if entity.nbt.contains_key("LootTable") && container_size(name).is_some() {
         let mut nbt = entity.nbt.clone();
         super::container::unpack_nbt(world, pos, name, &mut nbt, None);
         unpacked = Some(nbt);

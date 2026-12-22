@@ -110,6 +110,95 @@ fn fresh_maps_snap_to_the_area_grid() {
     assert!(!map.locked);
 }
 
+/// Storing new saved data marks it dirty (vanilla `SavedDataStorage.set`), so a fresh,
+/// scaled or locked map is written on the next save even if nothing painted it yet; a map
+/// read back from disk starts clean.
+#[test]
+fn fresh_scaled_and_locked_maps_start_dirty() {
+    assert!(flat_map().is_dirty());
+    assert!(flat_map().scaled().is_dirty());
+    assert!(flat_map().locked().is_dirty());
+    let read = MapData::from_nbt(&flat_map().to_nbt()).unwrap();
+    assert!(!read.is_dirty());
+}
+
+#[test]
+fn fresh_maps_offset_before_the_area_division() {
+    // The 64 offset lands before the division on each axis, then the centre is the
+    // area index times the span, plus half the span, minus 64.
+    let map = MapData::fresh(-65.0, 63.0, 0, true, false, id("minecraft:overworld"));
+    assert_eq!((map.center_x, map.center_z), (-128, 0));
+    let map = MapData::fresh(0.0, 0.0, 2, true, false, id("minecraft:overworld"));
+    assert_eq!((map.center_x, map.center_z), (192, 192));
+}
+
+#[test]
+fn a_clean_viewer_starts_a_new_dirty_rectangle() {
+    let mut runtime = MapRuntime::new();
+    let viewer = runtime.viewer(1);
+    viewer.mark_colors_dirty(10, 20);
+    viewer.mark_colors_dirty(5, 30);
+    assert_eq!(
+        (viewer.min_x, viewer.min_y, viewer.max_x, viewer.max_y),
+        (0, 0, 127, 127),
+        "a fresh viewer expands the whole-image rectangle"
+    );
+    // Take the full patch so the rectangle is clean, then two updates merge.
+    let mut map = flat_map();
+    runtime.next_update(&map, 0, 1).unwrap();
+    map.set_color(&mut runtime, 10, 20, 1);
+    map.set_color(&mut runtime, 5, 30, 2);
+    let viewer = runtime.viewer_mut(1).unwrap();
+    assert!(viewer.dirty_data);
+    assert_eq!(
+        (viewer.min_x, viewer.min_y, viewer.max_x, viewer.max_y),
+        (5, 20, 10, 30)
+    );
+}
+
+#[test]
+fn rotation_rounds_yaw_and_spins_in_the_nether() {
+    let overworld = flat_map();
+    let world = TestWorld::new();
+    // Yaw is pushed 8 degrees away from zero, scaled by 16/360 and truncated.
+    for (yaw, expected) in [
+        (0.0, 0),
+        (90.0, 4),
+        (180.0, 8),
+        (359.0, 16),
+        (-90.0, -4),
+        (-180.0, -8),
+    ] {
+        assert_eq!(
+            calculate_rotation(&overworld, Some(&world), yaw),
+            expected,
+            "yaw {yaw}"
+        );
+    }
+    // In the nether the rotation comes from the game time divided by ten (integer
+    // division) through the wrapping polynomial, shifted and masked to four bits.
+    let nether = MapData::fresh(0.0, 0.0, 0, true, false, id("minecraft:the_nether"));
+    let mut world = TestWorld::new();
+    for (time, expected) in [
+        (0, 0),
+        (9, 0),
+        (10, 3),
+        (19, 3),
+        (12345, 0),
+        (123_456_789, 11),
+        (-1000, 8),
+    ] {
+        world.game_time = time;
+        assert_eq!(
+            calculate_rotation(&nether, Some(&world), 0.0),
+            expected,
+            "time {time}"
+        );
+    }
+    // Without a world the nether branch does not run.
+    assert_eq!(calculate_rotation(&nether, None, 90.0), 4);
+}
+
 #[test]
 fn scale_is_clamped() {
     let map = MapData::fresh(0.0, 0.0, 9, true, false, id("minecraft:overworld"));
@@ -137,6 +226,7 @@ fn saved_data_round_trips() {
         entity_id: 7,
     };
     map.frames.insert(frame.id(), frame);
+    map.mark_saved();
     let tag = map.to_nbt();
     let read = MapData::from_nbt(&tag).unwrap();
     assert_eq!(read, map);
@@ -306,6 +396,39 @@ fn players_are_tracked_as_decorations() {
     assert!(runtime.decoration("Steve").is_none());
 }
 
+/// When a holder disconnects (no longer in the lookup) while another player keeps ticking
+/// the map, the departed player's marker decoration goes with their viewer record.
+#[test]
+fn a_disconnected_players_marker_is_removed() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let mut holders = HashMap::new();
+    holders.insert(
+        1,
+        HolderFacts {
+            name: "Steve".to_owned(),
+            carried_maps: vec![0],
+            ..holder(0.0, 0.0, 0.0)
+        },
+    );
+    holders.insert(2, holder(10.0, 10.0, 0.0));
+    // Each holder ticks the map once (as their own inventory tick would), so both are
+    // viewers with markers.
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    map.tick_carried_by(&mut runtime, 0, 2, None, None, &holders, &world);
+    assert!(runtime.decoration("Steve").is_some());
+    assert!(runtime.decoration("Alex").is_some());
+    holders.remove(&2);
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    assert!(
+        runtime.decoration("Alex").is_none(),
+        "the departed player's marker stayed"
+    );
+    assert!(runtime.decoration("Steve").is_some());
+    assert!(runtime.viewers().iter().all(|v| v.id != 2));
+}
+
 fn holder(x: f64, z: f64, yaw: f32) -> HolderFacts {
     HolderFacts {
         name: "Alex".to_owned(),
@@ -412,6 +535,27 @@ fn banners_can_be_toggled() {
 }
 
 #[test]
+fn an_out_of_range_banner_is_never_looked_up() {
+    let mut world = TestWorld::flat(state("minecraft:stone"));
+    let pos = BlockPos::new(100, 1, 0);
+    world.banners.insert(
+        pos,
+        Banner {
+            pos,
+            color: DyeColor::Blue,
+            name: None,
+        },
+    );
+    let mut map = flat_map();
+    map.mark_saved();
+    let mut runtime = MapRuntime::new();
+    assert!(!map.toggle_banner(&mut runtime, &world, pos));
+    assert!(map.banners.is_empty());
+    assert!(!map.is_dirty());
+    assert!(runtime.decorations().next().is_none());
+}
+
+#[test]
 fn static_decorations_apply_once() {
     let world = TestWorld::flat(state("minecraft:stone"));
     let mut map = flat_map();
@@ -460,6 +604,32 @@ fn updates_carry_the_dirty_patch_and_decorations() {
     assert_eq!(update.decorations.unwrap().len(), 1);
     // Nothing new: no packet.
     assert!(runtime.next_update(&map, 3, 1).is_none());
+}
+
+#[test]
+fn decorations_wait_for_the_fifth_dirty_attempt() {
+    let map = flat_map();
+    let mut runtime = MapRuntime::new();
+    runtime.viewer(1);
+    // The first attempt (tick 0) sends decorations with the full patch.
+    let first = runtime.next_update(&map, 0, 1).unwrap();
+    assert!(first.decorations.is_some() && first.patch.is_some());
+    runtime.mark_decorations_dirty();
+    // Attempts at ticks 1 to 4 advance the tick but send nothing.
+    for _ in 0..4 {
+        assert!(runtime.next_update(&map, 0, 1).is_none());
+        let viewer = runtime.viewer_mut(1).unwrap();
+        assert!(viewer.dirty_decorations, "still waiting for its tick");
+    }
+    // Tick 5 sends the decorations again, with no patch (nothing is dirty).
+    let fifth = runtime.next_update(&map, 0, 1).unwrap();
+    assert!(fifth.decorations.is_some());
+    assert!(fifth.patch.is_none());
+    assert!(!runtime.viewer_mut(1).unwrap().dirty_decorations);
+    // A clean tick does not advance: the next attempt is again tick 6, not a multiple of 5
+    // (and with nothing dirty there is no packet at all).
+    assert!(runtime.next_update(&map, 0, 1).is_none());
+    assert_eq!(runtime.viewer_mut(1).unwrap().tick, 6);
 }
 
 #[test]

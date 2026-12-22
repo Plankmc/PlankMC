@@ -1,0 +1,678 @@
+//! Eyes of ender against a throwaway Paper (26.3 and 26.4) and an in-process Plank, both
+//! frozen and driven with `/tick step`:
+//!
+//! * [`ender_eye_frame`]: an eye inserted into an empty end portal frame of an incomplete
+//!   ring (the frame fills, level event 1503, no portal), then the last empty frame of
+//!   the ring filled by hand: the interior becomes end portal blocks with the global
+//!   spawn event 1038, whose position a far watcher 100 blocks east reads at Paper's
+//!   view-distance-relative placement.
+//! * [`ender_eye_throw`]: on a normal world, a survival throw toward the located
+//!   stronghold: the eye's spawn bundle, the launch sound, the eye's saved
+//!   position and motion over 80 stepped ticks, its death on its 81st tick (counted
+//!   from its measured first tick on each server; exactly one of the drop/shatter
+//!   branches, the roll being unseeded on both servers) and the eye
+//!   count left in the hand.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
+//!     -E 'test(/^differential_ender_eye::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(clippy::too_many_lines)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use plank_protocol::State;
+use plank_protocol::decode_exact;
+use plank_protocol::packets::play::LevelEvent;
+use plank_testkit::fixtures::copy_tree;
+use plank_testkit::harness::TempWorld;
+use plank_testkit::inventory_cases::{Report, side_by_side};
+use plank_testkit::paper::{PaperProps, ThrowawayPaper};
+use plank_testkit::tick_cases::{
+    EntityRender, Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, entity_text,
+};
+use plank_types::{BlockPos, ChunkPos};
+
+const ALPHA: &str = "Alpha";
+const BRAVO: &str = "Bravo";
+/// How long a join's chunks may pause before their loading counts as done.
+const CHUNK_QUIET: Duration = Duration::from_millis(1500);
+
+/// Face ids on the wire.
+const UP: u8 = 1;
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+type Script = for<'a> fn(&'a TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 'a>>;
+
+fn run(kind: Kind, setup: &TickSetup, script: Script, started: Option<&dyn Fn()>) -> Report {
+    let server =
+        TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    if let Some(started) = started {
+        started();
+    }
+    let report = runtime().block_on(script(&server));
+    let stopped = server.stop();
+    let report = report.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    report
+}
+
+fn compare(test: &str, paper: &Report, plank: &Report) {
+    let paper_rows: BTreeMap<&str, &str> = paper
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let plank_rows: BTreeMap<&str, &str> = plank
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let mut problems: Vec<String> = Vec::new();
+    for label in paper_rows.keys().chain(plank_rows.keys()) {
+        let (a, b) = (paper_rows.get(label), plank_rows.get(label));
+        if a != b {
+            problems.push(format!(
+                "{label}:\n  Paper: {}\n  Plank: {}",
+                a.map_or("(none)", |v| *v),
+                b.map_or("(none)", |v| *v)
+            ));
+        }
+    }
+    problems.sort();
+    problems.dedup();
+    println!(
+        "{test}: Paper {} rows, Plank {} rows, {} differences",
+        paper.rows.len(),
+        plank.rows.len(),
+        problems.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "{test}: {} differences\n\n{}",
+        problems.len(),
+        problems.join("\n\n")
+    );
+}
+
+/// Runs `script` on Paper and Plank on the flat world at `version`.
+fn differential_flat(test: &str, version: plank_data::GameVersion, script: Script) {
+    let mut setup = TickSetup::default().with_operators(&[ALPHA]);
+    setup.version = version;
+    let t0 = Instant::now();
+    let (paper, plank) = side_by_side(
+        |started| run(Kind::Paper, &setup, script, Some(&|| started.now())),
+        || run(Kind::Plank, &setup, script, None),
+    );
+    println!("{test}: {:.1} s", t0.elapsed().as_secs_f64());
+    compare(test, &paper, &plank);
+}
+
+/// The normal world the throw runs in: Paper's generation at its fixed seed, structures
+/// on, so both servers locate the same stronghold from the same seed. A 26.4 world is
+/// generated by the 26.4 runtime (Plank in 26.4 mode reads only 26.4 worlds).
+fn normal_world(version: plank_data::GameVersion) -> TempWorld {
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path().join("world");
+    let mut props = PaperProps::normal(6);
+    if version == plank_data::GameVersion::V26_4 {
+        plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+        props = props.with_runtime_container(plank_testkit::harness::PAPER_26_4_CONTAINER);
+    }
+    let paper = ThrowawayPaper::start(&dir, &props).unwrap();
+    // The room the tick lab's spawn point (0, -60, 0) puts the players in: in a normal
+    // world that point is underground stone, and a suffocating thrower never throws.
+    paper.rcon("forceload add 0 0").unwrap();
+    paper.rcon("fill 0 -61 0 8 -61 8 minecraft:stone").unwrap();
+    paper.rcon("fill 0 -60 0 8 -58 8 minecraft:air").unwrap();
+    paper.rcon("setblock 4 -58 4 minecraft:glowstone").unwrap();
+    paper.rcon("forceload remove all").unwrap();
+    let out = TempWorld::empty().unwrap();
+    std::fs::remove_dir(out.path()).unwrap();
+    paper.stop_and_copy_world(out.path()).unwrap();
+    out
+}
+
+/// A private copy of `world`.
+fn copy_of(world: &Path) -> TempWorld {
+    let copy = TempWorld::empty().unwrap();
+    std::fs::remove_dir(copy.path()).unwrap();
+    copy_tree(world, copy.path()).unwrap();
+    copy
+}
+
+/// Runs `script` on Paper and Plank, each on its own copy of `base`.
+fn differential_world(test: &str, version: plank_data::GameVersion, base: &Path, script: Script) {
+    let paper_world = copy_of(base);
+    let plank_world = copy_of(base);
+    let mut paper_setup = TickSetup::default().with_operators(&[ALPHA]);
+    paper_setup.version = version;
+    let paper_setup = paper_setup.with_world(paper_world.path().to_path_buf());
+    let mut plank_setup = TickSetup::default().with_operators(&[ALPHA]);
+    plank_setup.version = version;
+    let plank_setup = plank_setup.with_world(plank_world.path().to_path_buf());
+    let t0 = Instant::now();
+    let (paper, plank) = side_by_side(
+        |started| run(Kind::Paper, &paper_setup, script, Some(&|| started.now())),
+        || run(Kind::Plank, &plank_setup, script, None),
+    );
+    println!("{test}: {:.1} s", t0.elapsed().as_secs_f64());
+    compare(test, &paper, &plank);
+}
+
+// =============================================================================================
+// Frame insertion and portal completion (flat world)
+// =============================================================================================
+
+/// Joins both players on the flat world, frozen.
+async fn start_flat(server: &TickServer) -> Result<TickScript<'_>> {
+    // A wide quiet window: under load a server can take over a second to process a
+    // use, and its packets must land in the action's record, not the next step's.
+    let mut s = TickScript::start(server, &[ALPHA, BRAVO])
+        .await?
+        .with_quiet(Duration::from_secs(2));
+    s.set_options(RenderOptions {
+        pitch: false,
+        ..RenderOptions::default()
+    });
+    s.set_extras(RenderExtras {
+        menus: true,
+        items: true,
+        ..RenderExtras::default()
+    });
+    s.settle_chunks(CHUNK_QUIET).await?;
+    s.commands(&[
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "time set 6000",
+        "difficulty peaceful",
+    ])
+    .await?;
+    Ok(s)
+}
+
+/// The setblock commands for the 5×5 ring with its centre at (2, -60, 2): the twelve
+/// edge frames filled and facing the centre, except the `empty` cells; corners are
+/// frames the pattern does not read. The interior is air.
+fn ring_commands(empty: &[&str]) -> Vec<String> {
+    let mut commands = vec!["fill 1 -60 1 3 -60 3 minecraft:air".to_owned()];
+    for x in 0..=4 {
+        for z in 0..=4 {
+            if (1..=3).contains(&x) && (1..=3).contains(&z) {
+                continue;
+            }
+            let facing = if z == 0 && (1..=3).contains(&x) {
+                "south"
+            } else if z == 4 && (1..=3).contains(&x) {
+                "north"
+            } else if x == 0 && (1..=3).contains(&z) {
+                "east"
+            } else if x == 4 && (1..=3).contains(&z) {
+                "west"
+            } else {
+                "north"
+            };
+            let key = format!("{x},{z}");
+            let eye = !empty.iter().any(|cell| *cell == key);
+            commands.push(format!(
+                "setblock {x} -60 {z} minecraft:end_portal_frame[facing={facing},eye={eye}]"
+            ));
+        }
+    }
+    commands
+}
+
+/// The 25 ring and interior states at y=-60 as one row value.
+async fn ring_row(s: &mut TickScript<'_>) -> Result<String> {
+    let mut positions = Vec::new();
+    for x in 0..=4 {
+        for z in 0..=4 {
+            positions.push(BlockPos::new(x, -60, z));
+        }
+    }
+    let states = s.saved_states(&positions).await?;
+    Ok(positions
+        .iter()
+        .map(|pos| states.get(pos).cloned().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" | "))
+}
+
+const NORTH_MID: BlockPos = BlockPos::new(2, -60, 0);
+const SOUTH_MID: BlockPos = BlockPos::new(2, -60, 4);
+
+/// An insertion into an incomplete ring, then the completing insertion.
+async fn frame_script(server: &TickServer) -> Result<Report> {
+    let mut s = start_flat(server).await?;
+    let mut report = Report::default();
+    let mut commands = vec![
+        "clear Alpha".to_owned(),
+        "give Alpha minecraft:ender_eye 3".to_owned(),
+    ];
+    commands.extend(ring_commands(&["2,0", "2,4"]));
+    s.commands(&commands.iter().map(String::as_str).collect::<Vec<_>>())
+        .await?;
+    s.commands(&[
+        "tp Alpha 2.5 -60 -1.5 180 45",
+        // Outside the ring to the east (never inside the portal cells).
+        "tp Bravo 5.5 -60 2.5 -90 45",
+    ])
+    .await?;
+    s.session(ALPHA)?.look(180.0, 45.0).await?;
+    s.session(BRAVO)?.look(-90.0, 45.0).await?;
+    s.settle_chunks(CHUNK_QUIET).await?;
+    s.steps("settle", 2).await?;
+
+    s.use_on_step("insert eye", ALPHA, NORTH_MID, UP).await?;
+    s.steps("after insert", 1).await?;
+    report.put("ring after insert".to_owned(), ring_row(&mut s).await?);
+
+    // The second insertion completes the ring and opens the portal. Bravo watches
+    // from 100 blocks east (past the 4-chunk view distance, so the completion step
+    // reaches it only through the global spawn event's relative placement).
+    s.commands(&["tp Alpha 2.5 -60 5.5 0 45", "tp Bravo 102.5 -60 2.5 -90 0"])
+        .await?;
+    s.session(ALPHA)?.look(0.0, 45.0).await?;
+    s.session(BRAVO)?.look(-90.0, 0.0).await?;
+    s.settle_chunks(CHUNK_QUIET).await?;
+    s.use_on_step("complete ring", ALPHA, SOUTH_MID, UP).await?;
+    s.steps("after complete", 1).await?;
+    report.put("ring after complete".to_owned(), ring_row(&mut s).await?);
+    s.finish().await
+}
+
+fn frame_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(frame_script(server))
+}
+
+/// Frame insertion and portal completion against Paper's tick lab.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn ender_eye_frame() {
+    differential_flat("ender_eye_frame", plank_data::GameVersion::V26_3, frame_run);
+}
+
+/// Frame insertion and portal completion against Paper's tick lab in 26.4 mode.
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn ender_eye_frame_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    differential_flat(
+        "ender_eye_frame_26_4",
+        plank_data::GameVersion::V26_4,
+        frame_run,
+    );
+}
+
+// =============================================================================================
+// The throw (normal world)
+// =============================================================================================
+
+/// The chunks covering the platform and the eye's flight around it (the eye flies
+/// toward the stronghold, whichever way that is, for at most a few dozen blocks).
+fn flight_chunks(tx: i32, tz: i32) -> Vec<ChunkPos> {
+    let mut chunks = Vec::new();
+    for cx in (tx - 48) / 16..=(tx + 48) / 16 {
+        for cz in (tz - 48) / 16..=(tz + 48) / 16 {
+            chunks.push(ChunkPos::new(cx, cz));
+        }
+    }
+    chunks
+}
+
+/// The saved `Pos` and `Motion` of the eye in `chunks`, `-` when it is gone.
+async fn eye_row(s: &mut TickScript<'_>, chunks: &[ChunkPos]) -> Result<String> {
+    let entities = s.saved_entity_list(chunks).await?;
+    Ok(
+        match entities
+            .iter()
+            .find(|e| e.string("id") == Some("minecraft:eye_of_ender"))
+        {
+            Some(entity) => entity_text(entity, &["Pos", "Motion"]),
+            None => "-".to_owned(),
+        },
+    )
+}
+
+/// Every line any player received in every record, the early (pre-step) lines included:
+/// a packet processed between stepped ticks lands there.
+fn all_lines(s: &TickScript<'_>) -> Vec<String> {
+    s.records()
+        .iter()
+        .flat_map(|record| {
+            record.players.iter().flat_map(|player| {
+                player
+                    .early
+                    .iter()
+                    .chain(player.lines.iter())
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect()
+}
+
+/// The structure coordinates `[x, ~, z]` out of a locate answer.
+fn locate_coords(answer: &str) -> Result<(i32, i32)> {
+    let open = answer.find('[').context("no '[' in the locate answer")?;
+    let close = answer.find(']').context("no ']' in the locate answer")?;
+    let parts: Vec<&str> = answer[open + 1..close].split(',').map(str::trim).collect();
+    ensure!(parts.len() == 3, "locate answer: {answer}");
+    Ok((parts[0].parse()?, parts[2].parse()?))
+}
+
+/// A survival throw toward the located stronghold, stepped to the eye's death. The
+/// thrower stands on a platform over the spawn (whose chunks the join already
+/// generated); the eye flies toward the stronghold from there. Bravo stands on the
+/// same platform 10 blocks north: it sees the spawn at once (the thrower's own bundle
+/// waits two ticks on Paper), which also pins the throw to before the first step.
+async fn throw_script(server: &TickServer) -> Result<Report> {
+    let mut s = TickScript::start(server, &[ALPHA, BRAVO])
+        .await?
+        .with_quiet(Duration::from_secs(2));
+    s.set_options(RenderOptions {
+        pitch: false,
+        ..RenderOptions::default()
+    });
+    s.set_extras(RenderExtras {
+        menus: true,
+        items: true,
+        ..RenderExtras::default()
+    });
+    s.set_entities(EntityRender::PROJECTILES_NO_MOTION);
+    s.set_movement_quiet(true);
+    s.settle_chunks(CHUNK_QUIET).await?;
+    s.commands(&[
+        "gamemode survival Alpha",
+        "gamemode survival Bravo",
+        "time set 6000",
+        "difficulty peaceful",
+        "gamerule spawn_mobs false",
+    ])
+    .await?;
+    let answer = s.command("locate structure minecraft:stronghold").await?;
+    let (ref_x, ref_z) = locate_coords(&answer)?;
+    let mut report = Report::default();
+    report.put("located stronghold".to_owned(), format!("{ref_x},{ref_z}"));
+    let (tx, tz) = (0, 0);
+    // A platform high above whatever terrain is there, in forceloaded chunks (the
+    // thrower stands on it while stepped ticks run). The chunk is loaded by stepped
+    // ticks before the fills and the teleport, so neither races the load.
+    s.commands(&[
+        &format!("forceload add {} {} {} {}", tx - 2, tz - 2, tx + 2, tz + 12),
+        "clear Alpha",
+        "give Alpha minecraft:ender_eye 2",
+    ])
+    .await?;
+    s.steps("load platform chunk", 5).await?;
+    s.commands(&[
+        &format!(
+            "fill {} 199 {} {} 199 {} minecraft:stone",
+            tx - 2,
+            tz - 2,
+            tx + 2,
+            tz + 12
+        ),
+        &format!(
+            "fill {} 200 {} {} 210 {} minecraft:air",
+            tx - 2,
+            tz - 2,
+            tx + 2,
+            tz + 12
+        ),
+        &format!("tp Alpha {tx}.5 200 {tz}.5 0 0"),
+        &format!("tp Bravo {tx}.5 200 {}.5 0 0", tz + 10),
+    ])
+    .await?;
+    s.session(ALPHA)?.look(0.0, 0.0).await?;
+    s.session(BRAVO)?.look(0.0, 0.0).await?;
+    s.settle_chunks(Duration::from_secs(3)).await?;
+    s.steps("settle", 2).await?;
+
+    let chunks = flight_chunks(tx, tz);
+    let marks = s.begin();
+    s.session(ALPHA)?
+        .use_item(
+            plank_protocol::packets::play::InteractionHand::MainHand,
+            0.0,
+            0.0,
+        )
+        .await?;
+    s.end("throw", &marks).await?;
+
+    let lines = all_lines(&s);
+    report.put(
+        "launch sound heard".to_owned(),
+        lines
+            .iter()
+            .any(|line| line.contains("ender_eye.launch"))
+            .to_string(),
+    );
+
+    // The eye's first tick, measured from its first saved motion on this server: an
+    // eye added during a stepped tick has not ticked yet (its motion is still the
+    // spawn zero), so its first tick is the next step; an eye added between ticks
+    // ticks in the step it first appears in. The checkpoints and the death step are
+    // counted in eye ticks from there, separately on each server, so the death tick
+    // stays an exact comparison however the use packet landed.
+    let mut step_idx = 0;
+    let mut first_tick = None;
+    while first_tick.is_none() {
+        s.steps("process throw", 1).await?;
+        step_idx += 1;
+        let entities = s.saved_entity_list(&chunks).await?;
+        if let Some(eye) = entities
+            .iter()
+            .find(|e| e.string("id") == Some("minecraft:eye_of_ender"))
+        {
+            let still = eye
+                .numbers("Motion")
+                .is_some_and(|motion| motion.iter().all(|v| *v == 0.0));
+            first_tick = Some(if still { step_idx + 1 } else { step_idx });
+        } else if step_idx >= 3 {
+            bail!("the eye never appeared in the saved chunks");
+        }
+    }
+    let first_tick = first_tick.expect("measured above");
+    for age in [1, 10, 40, 80] {
+        let target = first_tick + age - 1;
+        while step_idx < target {
+            s.steps("step", 1).await?;
+            step_idx += 1;
+        }
+        report.put(format!("eye at age {age}"), eye_row(&mut s, &chunks).await?);
+    }
+    // Death on the eye's 81st tick, exactly, on each server.
+    let mut death_age = None;
+    while death_age.is_none() {
+        s.steps("death watch", 1).await?;
+        step_idx += 1;
+        if eye_row(&mut s, &chunks).await? == "-" {
+            death_age = Some(step_idx - first_tick + 1);
+        } else if step_idx - first_tick > 90 {
+            bail!("the eye is still flying past its 90th tick");
+        }
+    }
+    report.put(
+        "eye ticks until death".to_owned(),
+        death_age.expect("measured above").to_string(),
+    );
+    ensure!(
+        death_age == Some(81),
+        "the eye died on tick {death_age:?}, not 81"
+    );
+    // Bravo's spawn bundle for the eye.
+    let spawn = s
+        .records()
+        .iter()
+        .filter_map(|record| {
+            record
+                .players
+                .iter()
+                .find(|player| player.name == BRAVO)
+                .map(|player| player.early.iter().chain(player.lines.iter()))
+        })
+        .flatten()
+        .find(|line| line.contains("add_entity") && line.contains("eye_of_ender"))
+        .context("Bravo never saw the eye spawn")?;
+    report.put("eye spawn bundle".to_owned(), spawn);
+    // Exactly one fate branch ran: the dropped item or the shatter event. (Which one is
+    // the unseeded survive roll, so it is not compared.) The branch's evidence is
+    // observed over a few further steps: the death tick itself is asserted exact
+    // above, but a loaded server's item save or event packet can lag a tick behind
+    // the disappearance that ended the watch.
+    let mut dropped = false;
+    let mut shattered = false;
+    let mut entities = Vec::new();
+    let mut lines = Vec::new();
+    // The shatter event packet, read straight from the traces: in 26.4 its wire id
+    // differs from 26.3's, so the rendered lines alone can lose it.
+    let level_event_id =
+        plank_protocol::version_ids::table(s.version().name(), "play", "clientbound")
+            .and_then(|table| table.id_of("minecraft:level_event"));
+    for _ in 0..8 {
+        entities = s.saved_entity_list(&chunks).await?;
+        dropped = entities.iter().any(|entity| {
+            entity.string("id") == Some("minecraft:item")
+                && entity.compound("Item").and_then(|item| item.string("id"))
+                    == Some("minecraft:ender_eye")
+        });
+        lines = all_lines(&s);
+        shattered = lines.iter().any(|line| line.contains("level_event 2003"));
+        if !shattered && let Some(id) = level_event_id {
+            'players: for name in [ALPHA, BRAVO] {
+                for packet in &s.session(name)?.trace().packets {
+                    if packet.state == State::Play
+                        && packet.id == id
+                        && let Ok(event) = decode_exact::<LevelEvent>(&packet.body)
+                        && event.event == 2003
+                    {
+                        shattered = true;
+                        break 'players;
+                    }
+                }
+            }
+        }
+        if dropped ^ shattered {
+            break;
+        }
+        s.steps("fate watch", 1).await?;
+    }
+    let items: Vec<String> = entities
+        .iter()
+        .filter(|entity| entity.string("id") == Some("minecraft:item"))
+        .map(|entity| {
+            entity
+                .compound("Item")
+                .and_then(|item| item.string("id"))
+                .unwrap_or("<no item id>")
+                .to_owned()
+        })
+        .collect();
+    let all_ids: Vec<String> = entities
+        .iter()
+        .filter_map(|entity| entity.string("id").map(str::to_owned))
+        .collect();
+    let player_lines = |name: &str| {
+        s.records()
+            .iter()
+            .filter_map(|record| {
+                record
+                    .players
+                    .iter()
+                    .find(|player| player.name == name)
+                    .map(|player| player.early.iter().chain(player.lines.iter()))
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let alpha_lines = player_lines(ALPHA);
+    let bravo_lines = player_lines(BRAVO);
+    let remove_lines: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("remove ["))
+        .collect();
+    ensure!(
+        dropped ^ shattered,
+        "fate: dropped={dropped} shattered={shattered} death_age={death_age:?} items={items:?} lines2003={} deathsound={} removes_tail={:?} alpha_lines={} bravo_lines={} alpha_tail={:?} age80={:?} entities={all_ids:?}",
+        lines.iter().filter(|line| line.contains("2003")).count(),
+        lines
+            .iter()
+            .filter(|line| line.contains("ender_eye.death"))
+            .count(),
+        &remove_lines[remove_lines.len().saturating_sub(3)..],
+        alpha_lines.len(),
+        bravo_lines.len(),
+        &alpha_lines[alpha_lines.len().saturating_sub(3)..],
+        report.rows.iter().find(|(l, _)| l == "eye at age 80"),
+    );
+    report.put("eye fate branch".to_owned(), "exactly one".to_owned());
+    let alpha_pos = s.command("data get entity Alpha Pos").await?;
+    report.put(
+        "Alpha Pos at the end".to_owned(),
+        alpha_pos.trim().to_owned(),
+    );
+    let platform_locate = s.command("locate structure minecraft:stronghold").await?;
+    report.put(
+        "locate from the platform".to_owned(),
+        platform_locate.trim().to_owned(),
+    );
+    let answer = s.command("clear Alpha minecraft:ender_eye").await?;
+    let left = answer
+        .split_whitespace()
+        .find_map(|word| {
+            word.trim_end_matches(|c: char| !c.is_ascii_digit())
+                .parse::<i32>()
+                .ok()
+        })
+        .context("no count in the clear answer")?;
+    report.put("eyes left after the throw".to_owned(), left.to_string());
+    // No per-step packet rows: movement packets ride the wall clock on Paper.
+    s.finish_with(|_| Vec::new()).await
+}
+
+fn throw_run(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(throw_script(server))
+}
+
+/// The throw against Paper's tick lab on a normal world.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn ender_eye_throw() {
+    let world = normal_world(plank_data::GameVersion::V26_3);
+    differential_world(
+        "ender_eye_throw",
+        plank_data::GameVersion::V26_3,
+        world.path(),
+        throw_run,
+    );
+}
+
+/// The throw against Paper's tick lab in 26.4 mode.
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn ender_eye_throw_26_4() {
+    let world = normal_world(plank_data::GameVersion::V26_4);
+    differential_world(
+        "ender_eye_throw_26_4",
+        plank_data::GameVersion::V26_4,
+        world.path(),
+        throw_run,
+    );
+}

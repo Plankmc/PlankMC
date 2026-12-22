@@ -34,6 +34,78 @@ fn put_portal(state: &mut ServerState, level: LevelId, corner: BlockPos) {
     });
 }
 
+/// A cow compound at the portal spot (5, −59.5, 4.5), leashed to `holder`.
+fn leashed_cow(holder: u128, own: u128) -> plank_nbt::Compound {
+    use plank_nbt::{Compound, Tag};
+
+    Compound::new()
+        .with("id", "minecraft:cow")
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(5.0), Tag::Double(-59.5), Tag::Double(4.5)]),
+        )
+        .with("UUID", plank_game::entity::item::uuid_tag(own))
+        .with(
+            "leash",
+            Compound::new().with("UUID", plank_game::entity::item::uuid_tag(holder)),
+        )
+}
+
+fn add_leashed_cow(state: &mut ServerState, compound: &plank_nbt::Compound) -> i32 {
+    use plank_game::entity::nbt::{Decoded, decode};
+
+    let Decoded::Record(record) = decode(compound) else {
+        panic!("a cow decodes");
+    };
+    let mut added = Vec::new();
+    state
+        .add_with_passengers(*record, None, &mut added)
+        .expect("the cow is added")
+}
+
+/// The leash holders of the cows of `level`, `None` for an unleashed cow.
+fn cows_with_leash(
+    state: &mut ServerState,
+    level: LevelId,
+) -> Vec<Option<plank_game::entity::leash::Holder>> {
+    use plank_game::entity::leash::LeashData;
+    use plank_game::entity::{EntityKind, types};
+
+    state
+        .in_level(level, false, |state| {
+            let cow_type = types::type_id("minecraft:cow").unwrap();
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|e| e.base.type_id == cow_type)
+                .map(|e| match &e.kind {
+                    EntityKind::Mob(mob) => mob.mob.leash.as_ref().and_then(LeashData::holder),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn items_in(state: &mut ServerState, level: LevelId) -> usize {
+    use plank_game::entity::types;
+
+    state
+        .in_level(level, false, |state| {
+            let item_type = types::type_id("minecraft:item").unwrap();
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|e| e.base.type_id == item_type)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// Alex in the overworld at (0.5, −60, 0.5) with the default nether portal delay at 0.
 fn alex_in_overworld(
     others: &[LevelId],
@@ -231,6 +303,116 @@ fn a_player_arrives_in_an_existing_portal() {
     assert_eq!(built, 0, "no portal was built");
 }
 
+/// The search-radius arithmetic itself (Paper's patch: the destination's configured
+/// radius, divided by its coordinate scale only into the nether and only with scaling).
+#[test]
+fn portal_search_radius_math() {
+    use crate::game::portal::portal_search_radius;
+    assert_eq!(portal_search_radius(128, true, true, 8.0), 16);
+    assert_eq!(portal_search_radius(128, false, true, 8.0), 128);
+    assert_eq!(portal_search_radius(128, true, false, 1.0), 128);
+    assert_eq!(portal_search_radius(100, true, true, 8.0), 12);
+    assert_eq!(portal_search_radius(0, true, true, 8.0), 0);
+}
+
+/// Paper's `environment.portal-search-radius` (128) with
+/// `portal-search-vanilla-dimension-scaling` off: an existing nether portal 20 blocks from
+/// the scaled point is found on the way in, where the divided-by-8 radius (16) would miss
+/// it and build another. With scaling on (the default) the same portal is used only inside
+/// 16 blocks.
+#[test]
+fn portal_search_radius_and_scaling_come_from_the_settings() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).portal_search_vanilla_dimension_scaling = false;
+    state.in_level(LevelId::NETHER, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+        state.world.chunks.add_portal_ticket(ChunkPos::new(1, 0));
+    });
+    run(&mut state, &storage, &rx, 4);
+    put_portal(&mut state, LevelId::NETHER, BlockPos::new(20, 40, 0));
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.x - 20.5).abs() < 1e-9 && (pos.y - 40.0).abs() < 1e-9 && (pos.z - 0.5).abs() < 1e-9,
+        "the distant existing portal is used: {pos:?}"
+    );
+}
+
+/// Paper's `environment.portal-create-radius`: with the spiral widened to 40 the built
+/// portal stands on the only floor there is, 20 blocks east of the scaled point; the
+/// default radius of 16 cannot reach it and would take the floating fallback instead.
+#[test]
+fn portal_create_radius_comes_from_the_settings() {
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).portal_create_radius = 40;
+    state.in_level(LevelId::NETHER, false, |state| {
+        for chunk in [
+            ChunkPos::new(0, 0),
+            ChunkPos::new(1, 0),
+            ChunkPos::new(2, 0),
+        ] {
+            state.world.chunks.add_portal_ticket(chunk);
+        }
+    });
+    run(&mut state, &storage, &rx, 8);
+    state.in_level(LevelId::NETHER, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 20..=36 {
+            for z in -4..=4 {
+                for y in 38..=39 {
+                    world.set_block_default(
+                        BlockPos::new(x, y, z),
+                        block("minecraft:stone"),
+                        UpdateFlags(18),
+                    );
+                }
+            }
+        }
+    });
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        let mut world = state.level_blocks();
+        for x in 0..2 {
+            world.set_block_default(
+                BlockPos::new(x, 39, 0),
+                block("minecraft:stone"),
+                UpdateFlags(18),
+            );
+        }
+    });
+    state.console_command("tp Alex 0.5 40 0.5");
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(0, 40, 0));
+    for _ in 0..80 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::NETHER) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::NETHER));
+    let pos = state.players[&1].pos();
+    assert!(
+        (pos.y - 40.0).abs() < 1e-9 && pos.x > 18.0,
+        "the portal was built on the distant floor: {pos:?}"
+    );
+}
+
 /// The `allow_entering_nether_using_portals` rule (`ServerLevel.isAllowedToEnterPortal`): off,
 /// a fired nether portal does not take the player to the nether, the traveller stays.
 #[test]
@@ -279,6 +461,121 @@ fn an_item_crosses_a_nether_portal() {
         .unwrap();
     assert_eq!(items.len(), 1, "{items:?}");
     assert!(items[0].1 > 0, "the copy keeps its cooldown");
+}
+
+/// A TNT inside a nether portal is copied into the nether with `usedPortal` set
+/// (`PrimedTnt.teleport`), which its later explosion reads; the flag is not saved.
+#[test]
+fn a_tnt_crosses_a_nether_portal_used_portal() {
+    use plank_game::entity::tnt::{PrimedTnt, tnt_block};
+    use plank_game::entity::{Entity, EntityBase, EntityKind, types};
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let type_id = types::type_id("minecraft:tnt").unwrap();
+    let info = types::info(type_id).unwrap();
+    let base = EntityBase::new(
+        0,
+        0,
+        type_id,
+        Vec3::new(5.0, -59.5, 4.5),
+        info.width,
+        info.height,
+    );
+    let id = state.add_store_entity(Entity {
+        base,
+        kind: EntityKind::PrimedTnt(PrimedTnt::new(tnt_block(), None)),
+    });
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        if state.block_changes.context.entities.get(id).is_none() {
+            break;
+        }
+    }
+    assert!(state.block_changes.context.entities.get(id).is_none());
+    run(&mut state, &storage, &rx, 1);
+    let used: Vec<bool> = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::PrimedTnt(tnt) => Some(tnt.used_portal),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(used, vec![true]);
+}
+
+/// A non-player leaving the End through its portal arrives at the world spawn column at
+/// the first free height (official 26.3 and 26.4 `EndPortalBlock.getPortalDestination` →
+/// `Entity.adjustSpawnLocation`: the highest motion-blocking block's Y plus one, which is
+/// the heightmap's first available Y): with stone top at −61 the item appears at −60, not
+/// one block higher.
+#[test]
+fn a_non_player_leaving_the_end_arrives_at_the_spawn_height() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::END]);
+    // Alex in the End keeps the portal's chunk loaded and ticking.
+    let mut stored = stored_player();
+    stored.pos = Some([110.5, 60.0, 0.5]);
+    stored.world_uuid = Some(Uuid::from_u128(super::levels::END_UUID));
+    storage.script_player(uuid_of("Alex"), loaded(stored));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 8);
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    // Load the spawn chunk first (a ticket holds it), then put the stone whose top the
+    // spawn column's heightmap reads.
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+    });
+    run(&mut state, &storage, &rx, 8);
+    state.in_level(LevelId::OVERWORLD, false, |state| {
+        state.world.chunks.add_portal_ticket(ChunkPos::new(0, 0));
+        state.level_blocks().set_block_default(
+            BlockPos::new(0, -61, 0),
+            block("minecraft:stone"),
+            UpdateFlags(18),
+        );
+    });
+    state.in_level(LevelId::END, false, |state| {
+        state.level_blocks().set_block_default(
+            BlockPos::new(100, 49, 0),
+            block("minecraft:end_portal"),
+            UpdateFlags(18),
+        );
+        let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+        let spec = plank_game::entity::item::SpawnSpec {
+            pos: [100.5, 49.5, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 40,
+            thrower: None,
+        };
+        state.spawn_item(stack, &spec).unwrap();
+    });
+    let mut arrived = None;
+    for _ in 0..60 {
+        run(&mut state, &storage, &rx, 1);
+        arrived = state
+            .in_level(LevelId::OVERWORLD, false, |state| {
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .iter()
+                    .map(|e| e.base.pos)
+                    .collect::<Vec<Vec3>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .next();
+        if arrived.is_some() {
+            break;
+        }
+    }
+    assert_eq!(arrived, Some(Vec3::new(0.5, -60.0, 0.5)));
 }
 
 /// M12 Q3: an ender pearl crosses a nether portal (keeping its owner), and its hit in the
@@ -465,6 +762,74 @@ fn the_first_end_exit_shows_the_credits() {
     assert_eq!(saved.boolean("seenCredits"), Some(true));
 }
 
+/// Paper's `misc.disable-end-credits`: the first exit from the End marks the credits seen
+/// and travels at once — no credits screen (`game_event` 4), no waiting for the client's
+/// respawn request.
+#[test]
+fn disabled_end_credits_skip_the_credits_screen() {
+    use plank_protocol::packets::play::GameEvent;
+
+    let (mut state, storage, rx, alex) = alex_recorded(&[LevelId::NETHER, LevelId::END]);
+    Arc::make_mut(&mut state.settings).disable_end_credits = true;
+    let end_portal = block("minecraft:end_portal");
+    let set = |state: &mut ServerState, level, pos, block| {
+        state.in_level(level, false, |state| {
+            state
+                .level_blocks()
+                .set_block_default(pos, block, UpdateFlags(18));
+        });
+    };
+    set(
+        &mut state,
+        LevelId::OVERWORLD,
+        BlockPos::new(0, -60, 0),
+        end_portal,
+    );
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::END) {
+            break;
+        }
+    }
+    assert_eq!(state.player_level(1), Some(LevelId::END));
+    set(&mut state, LevelId::OVERWORLD, BlockPos::new(0, -60, 0), 0);
+    assert!(!state.players[&1].seen_credits());
+    // Confirm the arrival (the portal cooldown then runs out before the exit).
+    confirm_last_teleport(&mut state, &alex);
+    run(&mut state, &storage, &rx, 12);
+    super::dimension::clear(&alex);
+    // The end portal under Alex's feet on the platform.
+    set(
+        &mut state,
+        LevelId::END,
+        BlockPos::new(100, 49, 0),
+        end_portal,
+    );
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if state.player_level(1) == Some(LevelId::OVERWORLD) {
+            break;
+        }
+    }
+    assert_eq!(
+        state.player_level(1),
+        Some(LevelId::OVERWORLD),
+        "travelled out at once"
+    );
+    let player = &state.players[&1];
+    assert!(
+        player.seen_credits(),
+        "marked seen, as Paper sets seenCredits"
+    );
+    assert!(!player.won_game(), "no credits screen");
+    assert!(
+        super::dimension::all::<GameEvent>(&alex)
+            .iter()
+            .all(|e| e.event != 4),
+        "no WIN_GAME game event"
+    );
+}
+
 /// A gateway with an exact exit sends the player there in the same level.
 #[test]
 fn an_end_gateway_with_an_exact_exit() {
@@ -553,6 +918,201 @@ fn a_pearl_crosses_a_gateway_and_brings_its_owner() {
     assert!(
         state.block_changes.context.entities.get(id).is_none(),
         "the pearl is gone after its hit"
+    );
+}
+
+/// A boat loaded with a rider crossing a nether portal: the copy itself carries no rider
+/// list (vanilla ejects the riders before copying, so the stored list of the source record
+/// must not be copied with the vehicle and materialize as an extra entity there), and the
+/// ejected rider then crosses as its own arrival and rides the new boat again (vanilla's
+/// `teleportCrossDimension`), exactly once.
+#[test]
+fn a_vehicle_crossing_a_portal_carries_no_rider_list() {
+    use plank_game::entity::nbt::{Decoded, encode_root};
+    use plank_game::fire::portal::process::PortalKind;
+    use plank_nbt::{Compound, Tag};
+
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let pig = Compound::new()
+        .with("id", "minecraft:pig")
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(5.0), Tag::Double(-59.0), Tag::Double(4.5)]),
+        )
+        .with("UUID", Tag::IntArray(vec![7, 7, 7, 7]));
+    let boat = Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with(
+            "Pos",
+            Tag::List(vec![Tag::Double(5.0), Tag::Double(-59.5), Tag::Double(4.5)]),
+        )
+        .with("UUID", Tag::IntArray(vec![1, 1, 1, 1]))
+        .with("Passengers", Tag::List(vec![Tag::Compound(pig)]));
+    let Decoded::Record(record) = plank_game::entity::nbt::decode(&boat) else {
+        panic!("a boat");
+    };
+    let mut added = Vec::new();
+    let boat_id = state
+        .add_with_passengers(*record, None, &mut added)
+        .expect("the boat is added");
+    assert_eq!(added.len(), 2, "the loaded boat and its rider");
+    state.entity_portal(boat_id, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    let boat_type = i32::from(plank_data::entities::entity_type_id("minecraft:oak_boat").unwrap());
+    let pig_type = i32::from(plank_data::entities::entity_type_id("minecraft:pig").unwrap());
+    let mut arrived = false;
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        let both = state
+            .in_level(LevelId::NETHER, false, |state| {
+                let store = &state.block_changes.context.entities;
+                store.iter().any(|e| e.base.type_id == boat_type)
+                    && store.iter().any(|e| e.base.type_id == pig_type)
+            })
+            .unwrap_or(false);
+        if both {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "the boat and its rider arrived in the nether");
+    let (count, boat_id, pig_id) = state
+        .in_level(LevelId::NETHER, false, |state| {
+            let store = &state.block_changes.context.entities;
+            let boat = store.iter().find(|e| e.base.type_id == boat_type).unwrap();
+            let pig = store.iter().find(|e| e.base.type_id == pig_type).unwrap();
+            (store.len(), boat.base.id, pig.base.id)
+        })
+        .unwrap();
+    assert_eq!(
+        count, 2,
+        "boat and rider only: no duplicate materialized from a copied rider list"
+    );
+    let (riders, pig_vehicle, saved_passengers) = state
+        .in_level(LevelId::NETHER, false, |state| {
+            let store = &state.block_changes.context.entities;
+            let boat = store.get(boat_id).unwrap();
+            (
+                boat.base.passenger_ids.clone(),
+                store.get(pig_id).unwrap().base.vehicle,
+                encode_root(boat, &|id| store.get(id))
+                    .and_then(|saved| saved.get("Passengers").cloned()),
+            )
+        })
+        .unwrap();
+    assert_eq!(pig_vehicle, Some(boat_id), "the rider rides the new boat");
+    assert_eq!(
+        riders,
+        vec![pig_id],
+        "the new boat lists the crossed rider exactly once"
+    );
+    let Some(Tag::List(saved_riders)) = saved_passengers else {
+        panic!("the saved boat names its rider: {saved_passengers:?}");
+    };
+    assert_eq!(saved_riders.len(), 1, "saved Passengers: {saved_riders:?}");
+    let Tag::Compound(saved_rider) = &saved_riders[0] else {
+        panic!("a saved rider: {saved_riders:?}");
+    };
+    assert_eq!(
+        saved_rider.get("id"),
+        Some(&Tag::String("minecraft:pig".into())),
+        "the saved rider is the crossed pig, not a copied list entry"
+    );
+}
+
+/// While a non-player traveller's journey waits for its destination chunks, the traveller
+/// does not tick in the source level: a falling item keeps its place until the copy lands,
+/// instead of falling on (and possibly landing or being picked up) meanwhile.
+#[test]
+fn a_waiting_traveller_does_not_tick_in_the_source() {
+    use plank_game::fire::portal::process::PortalKind;
+
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 3);
+    let spec = plank_game::entity::item::SpawnSpec {
+        pos: [5.0, -59.5, 4.5],
+        motion: [0.0, -0.3, 0.0],
+        pickup_delay: 40,
+        thrower: None,
+    };
+    let id = state.spawn_item(stack, &spec).unwrap();
+    state.entity_portal(id, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    let spawn_pos = Vec3::new(5.0, -59.5, 4.5);
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        match state.block_changes.context.entities.get(id) {
+            Some(entity) => seen.push(entity.base.pos),
+            None => break,
+        }
+    }
+    assert!(seen.len() >= 2, "the journey waited: {seen:?}");
+    assert!(
+        seen.iter().all(|pos| *pos == spawn_pos),
+        "the traveller held its place while waiting: {seen:?}"
+    );
+    let arrived = state
+        .in_level(LevelId::NETHER, false, |state| {
+            state.block_changes.context.entities.len()
+        })
+        .unwrap_or(0);
+    assert_eq!(arrived, 1, "the item still crossed");
+}
+
+/// A leashed cow crossing a nether portal: when its holder is loaded in the source level
+/// (Alex), the lead drops there and the cow arrives unleashed; when the holder cannot be
+/// resolved, no lead drops and the copy keeps the link.
+#[test]
+fn a_leashed_cow_drops_its_lead_at_the_source_portal() {
+    use plank_game::entity::leash::Holder;
+    use plank_game::fire::portal::process::PortalKind;
+
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::NETHER]);
+    put_portal(&mut state, LevelId::OVERWORLD, BlockPos::new(4, -60, 4));
+    // Alex is loaded in the source level holding the cow: the lead drops at the portal.
+    let cow1 = add_leashed_cow(
+        &mut state,
+        &leashed_cow(uuid_of("Alex").as_u128(), 0x1111_1111_1111_1111),
+    );
+    state.entity_portal(cow1, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if cows_with_leash(&mut state, LevelId::NETHER).len() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        cows_with_leash(&mut state, LevelId::NETHER),
+        [None],
+        "the cow arrives unleashed"
+    );
+    assert_eq!(
+        items_in(&mut state, LevelId::OVERWORLD),
+        1,
+        "the lead dropped in the source"
+    );
+    // An unresolved holder: no lead drops and the copy keeps the link. (The dropped lead
+    // itself stands in the portal and crosses behind the second cow: one lead anywhere.)
+    let stray = 0x7777_7777_7777_7777;
+    let cow2 = add_leashed_cow(&mut state, &leashed_cow(stray, 0x2222_2222_2222_2222));
+    state.entity_portal(cow2, PortalKind::Nether, BlockPos::new(5, -59, 4));
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        if cows_with_leash(&mut state, LevelId::NETHER).len() == 2 {
+            break;
+        }
+    }
+    let leashes = cows_with_leash(&mut state, LevelId::NETHER);
+    assert_eq!(leashes.len(), 2, "both cows arrived");
+    assert!(
+        leashes.contains(&Some(Holder::Entity(stray))),
+        "the unresolved link was kept: {leashes:?}"
+    );
+    assert_eq!(
+        items_in(&mut state, LevelId::OVERWORLD) + items_in(&mut state, LevelId::NETHER),
+        1,
+        "no second lead dropped"
     );
 }
 

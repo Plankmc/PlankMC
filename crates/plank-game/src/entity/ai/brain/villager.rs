@@ -20,7 +20,7 @@ use super::behaviors::interact::{
 };
 use super::behaviors::items::GoToWantedItem;
 use super::behaviors::look::LookAtTargetSink;
-use super::behaviors::memory_ops::MobPredicate;
+use super::behaviors::memory_ops::{MobPredicate, not_sleeping};
 use super::behaviors::swim::Swim;
 use super::behaviors::villager::VillagerBehavior as V;
 use super::behaviors::villager_breed::VillagerMakeLoveState;
@@ -120,7 +120,10 @@ fn core_package() -> ActivitySpec {
             (1, MoveToTargetSink::node(150, 250)),
             (2, V::PoiCompetitorScan.node()),
             (3, V::LookAndFollowTradingPlayerSink.node()),
-            (5, GoToWantedItem::node(None, SPEED, false, 4)),
+            (
+                5,
+                GoToWantedItem::node(Some(MobPredicate(not_sleeping)), SPEED, false, 4),
+            ),
             (6, V::acquire_poi(MemoryId::PotentialJobSite).node()),
             (7, V::GoToPotentialJobSite.node()),
             (8, V::YieldJobSite.node()),

@@ -801,6 +801,92 @@ fn a_mobs_small_fireball_sets_fire_only_with_mob_griefing() {
     }
 }
 
+/// Paper's `isIncendiary` is stored when a fireball is created: a rule change while it is in
+/// flight does not change its fire permission (the block interaction still reads the rule at
+/// the hit).
+#[test]
+fn an_in_flight_small_fireballs_ignition_keeps_its_launch_rule() {
+    use crate::entity::projectile::hurting;
+    for (launch, hit) in [(true, false), (false, true)] {
+        let mut h = Harness::new("minecraft:blaze", Vec3::new(0.5, 66.0, 0.5));
+        for x in -2..3 {
+            for z in -2..3 {
+                h.world.put(BlockPos::new(x, 63, z), state("stone"));
+            }
+        }
+        h.world.context().rules.mob_griefing = launch;
+        let id = h.mob(|cx| {
+            hurting::launch_from_mob(
+                cx,
+                "minecraft:small_fireball",
+                Vec3::new(0.5, 64.5, 0.5),
+                Vec3::new(0.0, -1.0, 0.0),
+                1,
+            )
+        });
+        let id = id.expect("the fireball");
+        h.world.context().rules.mob_griefing = hit;
+        let mut players = NoPlayers;
+        for _ in 0..4 {
+            hurting::tick(&mut h.world, &mut players, id);
+        }
+        let fire = h.world.state(BlockPos::new(0, 64, 0));
+        assert_eq!(
+            !plank_data::blocks::is_air(fire),
+            launch,
+            "launched with {launch}, hit with {hit}"
+        );
+    }
+}
+
+/// The same for a large fireball's fire part, kept apart from the explosion's block
+/// interaction.
+#[test]
+fn an_in_flight_large_fireballs_fire_keeps_its_launch_rule() {
+    use crate::entity::projectile::hurting;
+    let mut h = Harness::new("minecraft:ghast", Vec3::new(0.5, 66.0, 0.5));
+    for x in -4..5 {
+        for z in -4..5 {
+            h.world.put(BlockPos::new(x, 63, z), state("stone"));
+        }
+    }
+    h.world.context().rules.mob_griefing = true;
+    let id = h.mob(|cx| {
+        hurting::launch_from_mob(
+            cx,
+            "minecraft:fireball",
+            Vec3::new(0.5, 65.5, 0.5),
+            Vec3::new(0.0, -1.0, 0.0),
+            4,
+        )
+    });
+    let id = id.expect("the fireball");
+    h.world.context().rules.mob_griefing = false;
+    let mut players = NoPlayers;
+    for _ in 0..200 {
+        if h.world.context_ref().entities.get(id).is_none() {
+            break;
+        }
+        hurting::tick(&mut h.world, &mut players, id);
+    }
+    assert!(h.world.context_ref().entities.get(id).is_none());
+    let mut fire = 0;
+    for x in -4..5 {
+        for z in -4..5 {
+            for y in 64..68 {
+                if crate::blocks::families::state::name(h.world.state(BlockPos::new(x, y, z)))
+                    == "minecraft:fire"
+                {
+                    fire += 1;
+                }
+            }
+        }
+    }
+    assert!(fire > 0, "the fire part is kept");
+    // The blocks are untouched: mob_griefing is off at the hit.
+    assert_eq!(h.world.state(BlockPos::new(0, 63, 0)), state("stone"));
+}
+
 // =============================================================================================
 // The ghast
 // =============================================================================================

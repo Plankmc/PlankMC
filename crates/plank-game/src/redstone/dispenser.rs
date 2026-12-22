@@ -77,6 +77,15 @@
 //! bottle) puts it back into the dispenser (`insertItem`: the first empty slot or stack of the
 //! same item) or, when it does not fit, drops it with its own 1000 and 2000.
 //!
+//! In 26.4 a stack's `dispense_behavior` component replaces the table above when present: a
+//! registry reference resolves through the `minecraft:dispense_behavior` registry data to its
+//! list, an inline list runs as written, and the chain stops or falls through exactly as the
+//! official `DispenseBehavior.dispense` runs it (the smoke, then the behaviour's success or
+//! failure sound; a chain that runs out clicks failed before the smoke). Without the
+//! component the official chain is empty and runs out at once (the failed click, then the
+//! smoke, the stack kept); the table above is 26.3's routing, and in 26.4 it is reached
+//! only through each item's default component value.
+//!
 //! # Droppers
 //!
 //! A dropper's chosen stack goes, one item at a time, into the M9 container in front
@@ -92,7 +101,9 @@
 //! (write-through, comparator updates). A block entity decoded again in between (replaced) is
 //! left alone.
 
+use plank_items::components::dispense::{DispenseBehavior, DispenseBehaviorKind};
 use plank_items::components::equippable::{EquipmentSlot, Equippable};
+use plank_items::registry::Holder;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemSlot, ItemStack};
 use plank_types::{BlockPos, GameMode, Vec3};
 
@@ -385,6 +396,21 @@ fn dispense_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let Some(stack) = source.slots[slot].stack().cloned() else {
         return;
     };
+    if in_26_4() {
+        // 26.4 (`DispenserBlock.getDispenseMethods`): the stack's `dispense_behavior`
+        // holder names the chain (a registry reference or an inline list); without the
+        // component (removed, or an item that has none) the chain is empty and runs out
+        // at once, keeping the stack. Every item's default component supplies its chain
+        // here, so the built-in table below is 26.3's routing.
+        let list = match stack.get(ComponentType::DISPENSE_BEHAVIOR) {
+            Some(ComponentValue::DispenseBehavior(holder)) => resolve_behaviours(holder),
+            _ => Vec::new(),
+        };
+        let result = dispense_chain(world, &mut source, slot, stack, &list);
+        source.set_item(slot, result);
+        source.close(world);
+        return;
+    }
     let behaviour = behaviour_of(world.as_dyn(), &source, &stack);
     if behaviour == Behaviour::Projectile {
         // M10b (B37): the projectile behaviour plays its own level events; when it dispenses
@@ -585,13 +611,672 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
 /// `dispense_behavior` component is the equipment chain.
 fn equipment_reaches(stack: &ItemStack) -> bool {
     if in_26_4() {
-        matches!(
-            stack.get(ComponentType::DISPENSE_BEHAVIOR),
-            Some(ComponentValue::Id(id)) if id.as_str() == "minecraft:equipment"
-        )
+        match stack.get(ComponentType::DISPENSE_BEHAVIOR) {
+            Some(ComponentValue::DispenseBehavior(holder)) => match &**holder {
+                Holder::Reference(id) => id.name() == "minecraft:equipment",
+                // The inline form of the same chain: equip, then drop.
+                Holder::Direct(list) => {
+                    list.as_slice()
+                        == [
+                            DispenseBehavior::Unit(DispenseBehaviorKind::Equip),
+                            DispenseBehavior::Unit(DispenseBehaviorKind::DropItem),
+                        ]
+                }
+            },
+            _ => false,
+        }
     } else {
         crate::menu::slot::equippable(stack).is_some()
     }
+}
+
+/// The behaviours a 26.4 `dispense_behavior` holder names: an inline list as written, a
+/// registry reference through the `minecraft:dispense_behavior` registry data (an unknown
+/// reference names nothing, like the empty chain).
+fn resolve_behaviours(
+    holder: &plank_items::components::dispense::DispenseBehaviorHolder,
+) -> Vec<DispenseBehavior> {
+    match holder {
+        Holder::Direct(list) => (**list).clone(),
+        Holder::Reference(reference) => dispense_registry(reference.name()).unwrap_or_default(),
+    }
+}
+
+/// One registry entry's behaviour list, decoded once from its registry JSON.
+fn dispense_registry(name: &str) -> Option<Vec<DispenseBehavior>> {
+    use std::collections::HashMap;
+
+    use plank_data::game_data::PerVersion;
+    use plank_items::codec::Codec;
+    use plank_items::ops::JsonOps;
+
+    static TABLE: PerVersion<HashMap<&'static str, Vec<DispenseBehavior>>> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let table = TABLE.get_or_init(|| {
+        plank_data::registry::registry_data("minecraft:dispense_behavior")
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|(entry, json)| {
+                let value: serde_json::Value = serde_json::from_str(json).ok()?;
+                let list = Vec::<DispenseBehavior>::decode(&JsonOps, &value).ok()?;
+                Some((*entry, list))
+            })
+            .collect()
+    });
+    table.get(name).cloned()
+}
+
+/// How one behaviour in a 26.4 chain ended (`DispenseResult`): a non-stopping failure
+/// falls through to the next behaviour with the stack as it stands.
+enum Chain {
+    Continue(ItemStack),
+    Success(ItemStack),
+    StoppingFailure(ItemStack),
+}
+
+/// `DispenseBehavior.dispense`: run each behaviour until one stops the chain (its
+/// animation and success or failure sound play, then its remaining stack is kept); a
+/// chain that runs out plays the failed click before the smoke and keeps the stack.
+fn dispense_chain(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    mut stack: ItemStack,
+    behaviours: &[DispenseBehavior],
+) -> ItemStack {
+    for behaviour in behaviours {
+        match execute_chain(world, source, slot, stack, behaviour) {
+            Chain::Continue(remaining) => stack = remaining,
+            Chain::Success(remaining) => {
+                chain_animation(world, source, behaviour);
+                chain_success_sound(world, source, behaviour);
+                return remaining;
+            }
+            Chain::StoppingFailure(remaining) => {
+                chain_animation(world, source, behaviour);
+                chain_failure_sound(world, source, behaviour);
+                return remaining;
+            }
+        }
+    }
+    level_event(world, FAIL, source.pos, 0);
+    level_event(world, SMOKE, source.pos, source.facing as i32);
+    stack
+}
+
+/// `playAnimation`: the smoke, except the container insertion, which is silent.
+fn chain_animation(world: &mut dyn BlockWorld, source: &Source, behaviour: &DispenseBehavior) {
+    if !matches!(
+        behaviour,
+        DispenseBehavior::Unit(DispenseBehaviorKind::InsertIntoContainer)
+    ) {
+        level_event(world, SMOKE, source.pos, source.facing as i32);
+    }
+}
+
+/// `playSuccessSound`: the click by default; the bottle fill, the flint use or the
+/// configured launch sound where the behaviour has one; silent for the insertion.
+fn chain_success_sound(world: &mut dyn BlockWorld, source: &Source, behaviour: &DispenseBehavior) {
+    match behaviour {
+        DispenseBehavior::Unit(DispenseBehaviorKind::FillBottle) => {
+            play_face_sound(world, source, "minecraft:item.bottle.fill", 1.0, 1.0);
+        }
+        DispenseBehavior::Unit(DispenseBehaviorKind::Ignite) => {
+            play_flint_sound(world, source.target());
+        }
+        DispenseBehavior::Unit(DispenseBehaviorKind::InsertIntoContainer) => {}
+        DispenseBehavior::ShootProjectile { sound, .. } => {
+            super::dispense_projectile::play_shoot_sound(
+                world,
+                source.pos,
+                source.facing,
+                sound.as_ref(),
+            );
+        }
+        _ => level_event(world, CLICK, source.pos, 0),
+    }
+}
+
+/// `playFailureSound`: the failed click, except the silent insertion.
+fn chain_failure_sound(world: &mut dyn BlockWorld, source: &Source, behaviour: &DispenseBehavior) {
+    if !matches!(
+        behaviour,
+        DispenseBehavior::Unit(DispenseBehaviorKind::InsertIntoContainer)
+    ) {
+        level_event(world, FAIL, source.pos, 0);
+    }
+}
+
+/// One behaviour's `execute` in a 26.4 chain.
+fn execute_chain(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    stack: ItemStack,
+    behaviour: &DispenseBehavior,
+) -> Chain {
+    match behaviour {
+        DispenseBehavior::Unit(kind) => execute_unit(world, source, slot, stack, *kind),
+        DispenseBehavior::ShootProjectile {
+            offset,
+            scale,
+            uncertainty,
+            power,
+            ..
+        } => {
+            let mut stack = stack;
+            if super::dispense_projectile::dispense_custom(
+                world,
+                source.pos,
+                source.facing,
+                &mut stack,
+                *offset,
+                *scale,
+                *uncertainty,
+                *power,
+            ) {
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehavior::TransformBlock { transformer } => {
+            execute_transform(world, source, stack, transformer.name())
+        }
+    }
+}
+
+/// `TransformBlockDispenseBehavior.execute`: the named transformer on the block in front
+/// (the hit at the dispenser's edge, no player); a success keeps the stack as the
+/// transform left it (used up or damaged), a pass falls through.
+fn execute_transform(
+    world: &mut dyn BlockWorld,
+    source: &Source,
+    mut stack: ItemStack,
+    transformer: &str,
+) -> Chain {
+    let target = source.target();
+    let [sx, sy, sz] = step(source.facing).map(f64::from);
+    let edge = 0.500_009_999_999_747_4;
+    let hit = Hit {
+        pos: target,
+        face: source.facing.opposite(),
+        location: Vec3::new(
+            f64::from(source.pos.x) + 0.5 + edge * sx,
+            f64::from(source.pos.y) + 0.5 + edge * sy,
+            f64::from(source.pos.z) + 0.5 + edge * sz,
+        ),
+        inside: false,
+    };
+    let placer = no_player();
+    let mut random = world.context().random.clone();
+    let worked = crate::blocks::families::tier2_tools::transform_block_named(
+        world,
+        &placer,
+        &mut random,
+        Hand::Main,
+        &mut stack,
+        &ItemStack::EMPTY,
+        hit,
+        transformer,
+    );
+    world.context().random = random;
+    if worked.is_some() {
+        Chain::Success(stack)
+    } else {
+        Chain::Continue(stack)
+    }
+}
+
+/// One unit behaviour's `execute` in a 26.4 chain: the built-in behaviours' actions
+/// without their built-in fallbacks (the chain here supplies them).
+#[allow(clippy::too_many_lines, reason = "one arm per behaviour type")]
+fn execute_unit(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    mut stack: ItemStack,
+    kind: DispenseBehaviorKind,
+) -> Chain {
+    let target = source.target();
+    match kind {
+        DispenseBehaviorKind::BrushArmadillo => {
+            if brush_armadillo_in_front(world, target) {
+                hurt_and_break(&mut stack, 16, false, &mut world.context().random);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::ChargeRespawnAnchor => {
+            let anchor = world.state(target);
+            if state::name(anchor) != "minecraft:respawn_anchor" {
+                return Chain::Continue(stack);
+            }
+            let charges = get_int(anchor, "charges").unwrap_or(0);
+            if charges == 4 {
+                return Chain::StoppingFailure(stack);
+            }
+            world.set_block_default(
+                target,
+                with_int(anchor, "charges", charges + 1),
+                UpdateFlags::ALL,
+            );
+            play_block_sound(world, target, "minecraft:block.respawn_anchor.charge");
+            stack.shrink(1);
+            Chain::Success(stack)
+        }
+        DispenseBehaviorKind::ConvertToMud => match convert_mud(world, source, slot, stack) {
+            Ok(done) => Chain::Success(done),
+            Err(stack) => Chain::Continue(stack),
+        },
+        DispenseBehaviorKind::DropItem => Chain::Success(default_execute(world, source, stack)),
+        DispenseBehaviorKind::EmptyBucket => {
+            if bucket::empty_contents(world, None, &stack, target, None) {
+                let empty = item("bucket");
+                Chain::Success(consume_with_remainder(world, source, slot, stack, empty))
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::Equip => {
+            if equip_in_front(world, target, &mut stack) {
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::EquipChest => {
+            if equip_chest_in_front(world, source, &mut stack) {
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::EquipSulfurCube => {
+            if crate::entity::mob::kinds::sulfur_cube::is_swallowable(stack.item())
+                && equip_sulfur_in_front(world, target, &stack)
+            {
+                stack.shrink(1);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::FillBottle => match fill_bottle(world, source, slot, stack) {
+            Ok(done) => Chain::Success(done),
+            Err(stack) => Chain::Continue(stack),
+        },
+        DispenseBehaviorKind::FillBucket => {
+            let sound = pickup_sound(world, target);
+            match pickup(world, target) {
+                Some(filled) if !filled.is_empty() => {
+                    play_block_centre_sound(world, target, sound, 1.0, 1.0);
+                    let filled = item_of(filled.item());
+                    Chain::Success(consume_with_remainder(world, source, slot, stack, filled))
+                }
+                _ => Chain::Continue(stack),
+            }
+        }
+        DispenseBehaviorKind::GrowPlant => {
+            if bone_meal::dispense(world, target, &mut stack) {
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::Ignite => {
+            if ignite_execute(world, source) {
+                hurt_and_break(&mut stack, 1, false, &mut world.context().random);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::InsertIntoContainer => match receiver_at(world, target) {
+            None => Chain::Continue(stack),
+            Some(receiver) => {
+                let left = insert_into(
+                    world,
+                    receiver,
+                    source.facing.opposite(),
+                    stack.copy_with_count(1),
+                );
+                if left.is_empty() {
+                    stack.shrink(1);
+                    Chain::Success(stack)
+                } else {
+                    Chain::StoppingFailure(stack)
+                }
+            }
+        },
+        DispenseBehaviorKind::PlaceArmorStand => {
+            if crate::entity::static_entity::armor_stand::dispense_stand(
+                world,
+                target,
+                source.facing as i32,
+                &stack,
+            ) {
+                stack.shrink(1);
+                let pos = [
+                    f64::from(target.x) + 0.5,
+                    f64::from(target.y),
+                    f64::from(target.z) + 0.5,
+                ];
+                if let Some(sound) =
+                    crate::blocks::sign::sound_id("minecraft:entity.armor_stand.place")
+                {
+                    world.context().events.push(WorldEvent::Sound {
+                        sound,
+                        source: SoundSource::Blocks,
+                        pos,
+                        volume: 0.75,
+                        pitch: 0.8,
+                        except: None,
+                    });
+                }
+            }
+            Chain::Success(stack)
+        }
+        DispenseBehaviorKind::PlaceBlock => {
+            if place_shulker_box(world, source, &mut stack) {
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::PlaceBoat => {
+            let placeable = fluids::state::fluid_at(world.as_dyn(), target).is_water()
+                || (state::is_air(world.state(target))
+                    && fluids::state::fluid_at(world.as_dyn(), relative(target, Direction::Down))
+                        .is_water());
+            let is_boat = matches!(
+                crate::entity::vehicle::VehicleKind::of_stack(&stack),
+                Some(crate::entity::vehicle::VehicleKind::Boat { .. })
+            );
+            if placeable && is_boat && spawn_boat(world, source, &stack) {
+                stack.shrink(1);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::PlaceMinecart => {
+            let front_state = world.state(target);
+            let placeable = in_tag(front_state, "minecraft:rails")
+                || (state::is_air(front_state)
+                    && in_tag(
+                        world.state(relative(target, Direction::Down)),
+                        "minecraft:rails",
+                    ));
+            let Some(kind) = crate::entity::vehicle::VehicleKind::minecart_of_stack(&stack) else {
+                return Chain::Continue(stack);
+            };
+            if !placeable {
+                return Chain::Continue(stack);
+            }
+            let [sx, sy, sz] = step(source.facing);
+            let y_offset = if in_tag(front_state, "minecraft:rails") {
+                if crate::rail::state::shape(front_state).is_slope() {
+                    0.6
+                } else {
+                    0.1
+                }
+            } else {
+                let below = world.state(relative(target, Direction::Down));
+                if source.facing != Direction::Down && crate::rail::state::shape(below).is_slope() {
+                    -0.4
+                } else {
+                    -0.9
+                }
+            };
+            let spawn_pos = Vec3::new(
+                f64::from(source.pos.x) + 0.5 + f64::from(sx) * 1.125,
+                f64::from(source.pos.y) + f64::from(sy) + y_offset,
+                f64::from(source.pos.z) + 0.5 + f64::from(sz) * 1.125,
+            );
+            crate::entity::vehicle::minecart::spawn_from_stack(
+                world,
+                kind,
+                spawn_pos,
+                Vec3::ZERO,
+                &stack,
+            );
+            stack.shrink(1);
+            Chain::Success(stack)
+        }
+        DispenseBehaviorKind::Shear => {
+            let worked = shear_beehive(world, target) || shear_entity_in_front(world, target);
+            if worked {
+                hurt_and_break(&mut stack, 1, false, &mut world.context().random);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::SpawnGolemFromCarvedPumpkin => {
+            if state::is_air(world.state(target))
+                && crate::blocks::golem_pattern::can_spawn_golem(world.as_dyn(), target)
+            {
+                let pumpkin =
+                    plank_data::blocks::default_state("minecraft:carved_pumpkin").unwrap_or(0);
+                world.set_block_default(target, pumpkin, UpdateFlags::ALL);
+                world.post_game_event(
+                    GameEvent::BLOCK_PLACE,
+                    block_center(target),
+                    &GameEventContext::of_state(world.state(target)),
+                );
+                stack.shrink(1);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::SpawnMob => {
+            let spawned = match stack.get(ComponentType::ENTITY_DATA) {
+                Some(ComponentValue::EntityData(data)) => {
+                    i32::try_from(data.kind.id()).ok().and_then(|kind| {
+                        crate::entity::mob::spawn::spawn_from_egg(
+                            world,
+                            kind,
+                            target,
+                            source.facing != Direction::Up,
+                            false,
+                            crate::hooks::SpawnReason::DispenseEgg,
+                        )
+                    })
+                }
+                _ => None,
+            };
+            if spawned.is_some() {
+                world.post_game_event(
+                    GameEvent::ENTITY_PLACE,
+                    block_center(source.pos),
+                    &GameEventContext::default(),
+                );
+                stack.shrink(1);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::SpawnTnt => {
+            if crate::entity::tnt::prime(world, target, None).is_some() {
+                world.post_game_event(
+                    GameEvent::ENTITY_PLACE,
+                    block_center(target),
+                    &GameEventContext::default(),
+                );
+                stack.shrink(1);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+        DispenseBehaviorKind::SpawnWitherFromWitherSkeletonSkull => {
+            if state::is_air(world.state(target))
+                && crate::blocks::wither_build::can_spawn_mob(world.as_dyn(), target)
+            {
+                let segment = state::rotation_segment(state::to_y_rot(source.facing));
+                let skull = plank_data::blocks::default_state("minecraft:wither_skeleton_skull")
+                    .unwrap_or(0);
+                let skull = with_int(skull, "rotation", segment);
+                world.set_block_default(target, skull, UpdateFlags::ALL);
+                world.post_game_event(
+                    GameEvent::BLOCK_PLACE,
+                    block_center(target),
+                    &GameEventContext::of_state(world.state(target)),
+                );
+                let placed = world.state(target);
+                crate::blocks::wither_build::check_spawn(world, placed, target);
+                stack.shrink(1);
+                Chain::Success(stack)
+            } else {
+                Chain::Continue(stack)
+            }
+        }
+    }
+}
+
+/// `IgniteDispenseBehavior.execute` (26.4): prime an explosive sulfur cube in front, place
+/// fire, light a campfire/candle/candle cake, or prime TNT in front (removed). Whether it
+/// ignited anything; the caller damages the stack on success.
+fn ignite_execute(world: &mut dyn BlockWorld, source: &Source) -> bool {
+    let target = source.target();
+    if prime_sulfur_in_front(world, target) {
+        return true;
+    }
+    let target_state = world.state(target);
+    let mut random = world.context_ref().random.clone();
+    let placeable =
+        fire::place::can_be_placed_at(world.as_dyn(), target, source.facing, &mut random);
+    world.context().random = random;
+    if placeable {
+        let fire = fire::place::get_state(world.as_dyn(), target);
+        world.set_block_default(target, fire, UpdateFlags::ALL);
+        world.post_game_event(
+            GameEvent::BLOCK_PLACE,
+            block_center(target),
+            &GameEventContext::default(),
+        );
+        true
+    } else if fire::starter::can_light(target_state) {
+        world.set_block_default(
+            target,
+            with_bool(target_state, "lit", true),
+            UpdateFlags::ALL,
+        );
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(target),
+            &GameEventContext::default(),
+        );
+        true
+    } else if state::name(target_state) == "minecraft:tnt"
+        && crate::entity::tnt::prime(world, target, None).is_some()
+    {
+        crate::world::remove_block(world, target, false);
+        true
+    } else {
+        false
+    }
+}
+
+/// The first alive sulfur cube in the block at `pos` primes (`primeTime(false)`).
+fn prime_sulfur_in_front(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+    let aabb = [
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
+    ];
+    let candidates = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                entity.base.is_alive()
+                    && mob.living.health > 0.0
+                    && matches!(mob.species, Species::SulfurCube(_))
+            }
+            _ => false,
+        });
+    candidates
+        .into_iter()
+        .any(|id| crate::entity::mob::kinds::sulfur_cube::prime_time_at(world, id))
+}
+
+/// `ConvertToMudDispenseBehavior.execute`: a water bottle turns its target to mud with a
+/// glass bottle back. `Err(stack)` (unchanged) when the potion is not water or the target
+/// is no `#convertible_to_mud`; the built-in potion behaviour drops it instead.
+fn convert_mud(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    stack: ItemStack,
+) -> Result<ItemStack, ItemStack> {
+    let target = source.target();
+    if !is_water_bottle(&stack) || !in_tag(world.state(target), "minecraft:convertible_to_mud") {
+        return Err(stack);
+    }
+    // Five splash particles at random points above the dispenser: drawn, not sent.
+    let random = &mut world.context().random;
+    for _ in 0..5 {
+        let _ = (random.next_double(), random.next_double());
+    }
+    play_block_sound(world, source.pos, "minecraft:item.bottle.empty");
+    world.post_game_event(
+        GameEvent::FLUID_PLACE,
+        block_center(source.pos),
+        &GameEventContext::default(),
+    );
+    if let Some(mud) = state::default_of("minecraft:mud") {
+        world.set_block_default(target, mud, UpdateFlags::ALL);
+    }
+    Ok(consume_with_remainder(
+        world,
+        source,
+        slot,
+        stack,
+        item("glass_bottle"),
+    ))
+}
+
+/// `FillBottleDispenseBehavior.execute`: a full beehive gives a honey bottle, water a
+/// water bottle. `Err(stack)` (unchanged) when neither holds; the built-in glass bottle
+/// drops it instead.
+fn fill_bottle(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    stack: ItemStack,
+) -> Result<ItemStack, ItemStack> {
+    let target = source.target();
+    let block = world.state(target);
+    // `takeLiquid`: `FLUID_PICKUP` at the dispenser, then the remainder.
+    let take_liquid = |world: &mut dyn BlockWorld,
+                       source: &mut Source,
+                       stack: ItemStack,
+                       filled: ItemStack|
+     -> ItemStack {
+        world.post_game_event(
+            GameEvent::FLUID_PICKUP,
+            block_center(source.pos),
+            &GameEventContext::default(),
+        );
+        consume_with_remainder(world, source, slot, stack, filled)
+    };
+    if full_beehive(block) {
+        reset_honey_level(world, target, block);
+        return Ok(take_liquid(world, source, stack, item("honey_bottle")));
+    }
+    if fluids::state::fluid_at(world.as_dyn(), target).is_water() {
+        return Ok(take_liquid(world, source, stack, water_bottle()));
+    }
+    Err(stack)
 }
 
 /// `BoatDispenseItemBehavior`: a boat is placed on water in front, or on air above water;
@@ -1870,32 +2555,10 @@ fn glass_bottle(
     slot: usize,
     stack: ItemStack,
 ) -> (ItemStack, Outcome) {
-    let target = source.target();
-    let block = world.state(target);
-    // `takeLiquid`: `FLUID_PICKUP` at the dispenser, then the remainder.
-    let take_liquid = |world: &mut dyn BlockWorld,
-                       source: &mut Source,
-                       stack: ItemStack,
-                       filled: ItemStack|
-     -> (ItemStack, Outcome) {
-        world.post_game_event(
-            GameEvent::FLUID_PICKUP,
-            block_center(source.pos),
-            &GameEventContext::default(),
-        );
-        (
-            consume_with_remainder(world, source, slot, stack, filled),
-            Outcome::Success,
-        )
-    };
-    if full_beehive(block) {
-        reset_honey_level(world, target, block);
-        return take_liquid(world, source, stack, item("honey_bottle"));
+    match fill_bottle(world, source, slot, stack) {
+        Ok(done) => (done, Outcome::Success),
+        Err(stack) => (default_execute(world, source, stack), Outcome::Failure),
     }
-    if fluids::state::fluid_at(world.as_dyn(), target).is_water() {
-        return take_liquid(world, source, stack, water_bottle());
-    }
-    (default_execute(world, source, stack), Outcome::Failure)
 }
 
 /// The potion behaviour: a water bottle turns a block of `#convertible_to_mud` in front into
@@ -1907,29 +2570,16 @@ fn potion(
     slot: usize,
     stack: ItemStack,
 ) -> ItemStack {
-    let target = source.target();
-    if !is_water_bottle(&stack) || !in_tag(world.state(target), "minecraft:convertible_to_mud") {
-        return if in_26_4() {
-            default_execute(world, source, stack)
-        } else {
-            default_dispense(world, source, stack)
-        };
+    match convert_mud(world, source, slot, stack) {
+        Ok(done) => done,
+        Err(stack) => {
+            if in_26_4() {
+                default_execute(world, source, stack)
+            } else {
+                default_dispense(world, source, stack)
+            }
+        }
     }
-    // Five splash particles at random points above the dispenser: drawn, not sent.
-    let random = &mut world.context().random;
-    for _ in 0..5 {
-        let _ = (random.next_double(), random.next_double());
-    }
-    play_block_sound(world, source.pos, "minecraft:item.bottle.empty");
-    world.post_game_event(
-        GameEvent::FLUID_PLACE,
-        block_center(source.pos),
-        &GameEventContext::default(),
-    );
-    if let Some(mud) = state::default_of("minecraft:mud") {
-        world.set_block_default(target, mud, UpdateFlags::ALL);
-    }
-    consume_with_remainder(world, source, slot, stack, item("glass_bottle"))
 }
 
 /// `HoneycombItem.getWaxed`: the waxed form of a copper block (`waxed_` + its name) with the
@@ -2418,6 +3068,29 @@ mod tests {
         fire(&mut world);
         let entity = world.context_ref().entities.iter().next().unwrap();
         assert_eq!(entity.base.pos, Vec3::new(0.5, 65.0, 0.5));
+    }
+
+    #[test]
+    fn m11b_dispenser_refuses_a_monster_egg_on_peaceful() {
+        // `EntityType.create`'s `canSpawn`: a monster is not made on peaceful, so nothing
+        // spawns and the egg is kept; a cow (allowed in peaceful) still spawns.
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 0;
+        dispenser(&mut world, "north", &[(0, stack("zombie_spawn_egg", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(world.context_ref().entities.iter().count(), 0);
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "zombie_spawn_egg".to_owned(), 1)]
+        );
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 0;
+        dispenser(&mut world, "north", &[(0, stack("cow_spawn_egg", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(world.context_ref().entities.iter().count(), 1);
+        assert!(summary(&mut world, P).is_empty());
     }
 
     #[test]
@@ -4347,6 +5020,46 @@ mod tests {
         });
     }
 
+    /// The inline form of the equipment chain (equip, then drop) routes to the equipment
+    /// behaviour in 26.4 exactly like the `minecraft:equipment` reference does.
+    #[test]
+    fn dispenser_equips_with_an_inline_equipment_chain_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+        use plank_items::components::equippable::EquipmentSlot;
+        use std::sync::Arc;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut armor = stack("iron_nautilus_armor", 1);
+            armor.set(
+                ComponentType::DISPENSE_BEHAVIOR,
+                ComponentValue::DispenseBehavior(Arc::new(Holder::Direct(Box::new(vec![
+                    DispenseBehavior::Unit(DispenseBehaviorKind::Equip),
+                    DispenseBehavior::Unit(DispenseBehaviorKind::DropItem),
+                ])))),
+            );
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, armor)]);
+            let nautilus = world.add_mob("minecraft:nautilus", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(nautilus)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+                && let Some(base) = mob.species.nautilus_base_mut()
+            {
+                base.tame.tame = true;
+            }
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(nautilus).unwrap().kind
+            else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob.equipment.get(EquipmentSlot::Body).item().name(),
+                "minecraft:iron_nautilus_armor"
+            );
+        });
+    }
+
     /// B103 item 2 (26.3): a chest equips the first tamed, unchested donkey, mule or llama
     /// in front (silently here); an untamed mount, an already chested one and a horse get
     /// the chest dropped.
@@ -4884,8 +5597,9 @@ mod tests {
             assert!((0.8..1.2).contains(&heard[0].3), "{}", heard[0].3);
             assert_eq!(heard[0].4, SoundSource::Blocks);
 
-            // Flint and steel failing (TNT that cannot explode): the ignite chain runs
-            // out, so the failed click comes before the smoke.
+            // Flint and steel failing (TNT that cannot explode): `IgniteDispenseBehavior`
+            // fails without stopping, so the one-behaviour chain runs out: failed click
+            // before the smoke.
             let mut world = MemoryWorld::new();
             world.context().rules.tnt_explodes = false;
             world.put(front, sw("tnt", &[]));
@@ -4994,5 +5708,1180 @@ mod tests {
                 )]
             );
         });
+    }
+
+    // =============================================================================================
+    // 26.4 data-driven dispense behaviours: the stack's `dispense_behavior` component runs as
+    // the official chain (`DispenseBehavior.dispense`): non-stopping failures fall through,
+    // a stopping failure keeps the item after the smoke, and an exhausted chain plays the
+    // failed click before the smoke.
+    // =============================================================================================
+
+    /// A stack carrying an inline `dispense_behavior` list.
+    fn custom(mut stack: ItemStack, list: Vec<DispenseBehavior>) -> ItemStack {
+        stack.set(
+            ComponentType::DISPENSE_BEHAVIOR,
+            ComponentValue::DispenseBehavior(std::sync::Arc::new(Holder::Direct(Box::new(list)))),
+        );
+        stack
+    }
+
+    /// A stack carrying a registry-reference `dispense_behavior`.
+    fn custom_ref(mut stack: ItemStack, name: &str) -> ItemStack {
+        let reference =
+            plank_items::registry::Ref::<plank_items::registry::DispenseBehaviors>::from_name(name)
+                .unwrap();
+        stack.set(
+            ComponentType::DISPENSE_BEHAVIOR,
+            ComponentValue::DispenseBehavior(std::sync::Arc::new(Holder::Reference(reference))),
+        );
+        stack
+    }
+
+    fn unit(kind: DispenseBehaviorKind) -> DispenseBehavior {
+        DispenseBehavior::Unit(kind)
+    }
+
+    fn shoot(
+        offset: [f64; 3],
+        scale: f64,
+        uncertainty: f32,
+        power: f32,
+        sound: Option<plank_items::components::dispense::DispenseSound>,
+    ) -> DispenseBehavior {
+        DispenseBehavior::ShootProjectile {
+            offset,
+            scale,
+            uncertainty,
+            power,
+            sound,
+        }
+    }
+
+    fn has_entity(world: &MemoryWorld, name: &str) -> bool {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .any(|entity| crate::entity::types::type_name(entity.base.type_id) == Some(name))
+    }
+
+    #[test]
+    fn custom_dispense_chain_fallbacks_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            // `spawn_tnt` on a dirt stack: primed, one dirt used, smoke then click.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(stack("dirt", 2), vec![unit(DispenseBehaviorKind::SpawnTnt)]),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+            assert!(has_entity(&world, "minecraft:tnt"), "primed tnt");
+
+            // A non-stopping failure falls through: the brush finds no armadillo, so the
+            // drop behaviour drops the dirt.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::BrushArmadillo),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(spawned(&world)[0].item, "dirt");
+            assert!(summary(&mut world, P).is_empty());
+
+            // An empty inline list runs out at once: failed click before the smoke, kept.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(0, custom(stack("dirt", 2), Vec::new()))],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 2)]);
+            assert!(spawned(&world).is_empty());
+
+            // `drop_item` alone on a snowball drops it instead of shooting it.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("snowball", 2),
+                        vec![unit(DispenseBehaviorKind::DropItem)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(spawned(&world)[0].item, "snowball");
+            assert!(world.context_ref().entities.is_empty(), "no projectile");
+            assert_eq!(summary(&mut world, P), vec![(0, "snowball".into(), 1)]);
+
+            // `shoot_projectile` on a non-projectile item fails through to the drop.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![
+                            shoot([0.0, 0.0, 0.0], 1.0, 0.0, 1.0, None),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(spawned(&world)[0].item, "dirt");
+            assert!(world.context_ref().entities.is_empty(), "no projectile");
+
+            // `drop_item` on a TNT item drops it instead of priming it.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(stack("tnt", 1), vec![unit(DispenseBehaviorKind::DropItem)]),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(spawned(&world)[0].item, "tnt");
+            assert!(!has_entity(&world, "minecraft:tnt"), "no primed tnt");
+        });
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per behaviour")]
+    fn custom_dispense_unit_behaviours_26_4() {
+        use crate::entity::EntityKind;
+        use plank_data::GameVersion;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+
+            // Brush on dirt: an adult armadillo gives a scute and the dirt stays.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![unit(DispenseBehaviorKind::BrushArmadillo)],
+                    ),
+                )],
+            );
+            world.add_mob("minecraft:armadillo", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let scutes = world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| match &entity.kind {
+                    EntityKind::Item(item) => {
+                        item.stack().item().name() == "minecraft:armadillo_scute"
+                    }
+                    _ => false,
+                })
+                .count();
+            assert_eq!(scutes, 1);
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+
+            // Charging: a chargeable anchor takes one glowstone-equivalent dirt; a full
+            // anchor is a stopping failure (smoke, failed click, nothing dropped).
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("respawn_anchor", &[("charges", "0")]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 2),
+                        vec![
+                            unit(DispenseBehaviorKind::ChargeRespawnAnchor),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(get_int(world.state(front), "charges"), Some(1));
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("respawn_anchor", &[("charges", "4")]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 2),
+                        vec![
+                            unit(DispenseBehaviorKind::ChargeRespawnAnchor),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, FAIL]);
+            assert!(spawned(&world).is_empty(), "stopping failure drops nothing");
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 2)]);
+
+            // Convert to mud and back out as a glass bottle.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("dirt", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        water_bottle(),
+                        vec![unit(DispenseBehaviorKind::ConvertToMud)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(state::name(world.state(front)), "minecraft:mud");
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(summary(&mut world, P), vec![(0, "glass_bottle".into(), 1)]);
+            assert!(
+                world_sounds(&world)
+                    .iter()
+                    .any(|(name, ..)| name == "minecraft:item.bottle.empty"),
+                "{:?}",
+                world_sounds(&world)
+            );
+
+            // Fill bottle: water gives a water bottle with the fill sound and no click;
+            // stone exhausts the one-behaviour chain.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("water", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("glass_bottle", 1),
+                        vec![unit(DispenseBehaviorKind::FillBottle)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE]);
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    "minecraft:item.bottle.fill".to_owned(),
+                    [0.5, 64.5, 0.0],
+                    1.0,
+                    1.0,
+                    SoundSource::Blocks
+                )]
+            );
+            assert_eq!(summary(&mut world, P), vec![(0, "potion".into(), 1)]);
+
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("glass_bottle", 1),
+                        vec![unit(DispenseBehaviorKind::FillBottle)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "glass_bottle".into(), 1)]);
+
+            // Fill bucket: water is picked up with its sound; stone falls through to drop.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("water", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("bucket", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::FillBucket),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(summary(&mut world, P), vec![(0, "water_bucket".into(), 1)]);
+            assert!(
+                world_sounds(&world)
+                    .iter()
+                    .any(|(name, ..)| name == "minecraft:item.bucket.fill"),
+                "{:?}",
+                world_sounds(&world)
+            );
+
+            // Grow plant on dirt: the growth uses one dirt; stone exhausts.
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 63, -1), sw("farmland", &[]));
+            world.put(front, with_int(sw("wheat", &[]), "age", 0));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 2),
+                        vec![unit(DispenseBehaviorKind::GrowPlant)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert!(
+                get_int(world.state(front), "age").is_some_and(|age| (2..=5).contains(&age)),
+                "wheat grew to {:?}",
+                get_int(world.state(front), "age")
+            );
+            assert_eq!(
+                level_events(&world),
+                vec![
+                    (bone_meal::GROWTH_EVENT, front, bone_meal::GROWTH_EVENT_DATA),
+                    (SMOKE, P, NORTH),
+                    (CLICK, P, 0),
+                ]
+            );
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+
+            // Ignite on dirt: fire is placed where it survives (the flint use sound plays);
+            // a solid target exhausts the chain.
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(stack("dirt", 1), vec![unit(DispenseBehaviorKind::Ignite)]),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(state::name(world.state(front)), "minecraft:fire");
+            assert_eq!(events(&world), vec![SMOKE]);
+            assert_eq!(world_sounds(&world).len(), 1);
+            assert_eq!(
+                world_sounds(&world)[0].0,
+                "minecraft:item.flintandsteel.use"
+            );
+
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(stack("dirt", 1), vec![unit(DispenseBehaviorKind::Ignite)]),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+
+            // Shear on shears: a sheep is sheared for one damage; nothing exhausts.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(stack("shears", 1), vec![unit(DispenseBehaviorKind::Shear)]),
+                )],
+            );
+            world.add_mob("minecraft:sheep", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 1);
+
+            // Equip on a chestplate: a loot-picking zombie wears it.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("iron_chestplate", 1),
+                        vec![unit(DispenseBehaviorKind::Equip)],
+                    ),
+                )],
+            );
+            let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(zombie)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                mob.mob.can_pick_up_loot = true;
+            }
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(zombie).unwrap().kind
+            else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob.equipment.get(EquipmentSlot::Chest).item().name(),
+                "minecraft:iron_chestplate"
+            );
+
+            // Equip chest on a tamed donkey, with the 26.4 equip sound.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("chest", 1),
+                        vec![unit(DispenseBehaviorKind::EquipChest)],
+                    ),
+                )],
+            );
+            let donkey = world.add_mob("minecraft:donkey", Vec3::new(0.5, 64.0, -0.5));
+            if let Some(entity) = world.context().entities.get_mut(donkey)
+                && let EntityKind::Mob(mob) = &mut entity.kind
+            {
+                crate::entity::mob::kinds::abstract_horse::with_horse_mut(mob, |data| {
+                    data.set_tamed(true);
+                });
+            }
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert!(
+                world_sounds(&world)
+                    .iter()
+                    .any(|(name, ..)| name == "minecraft:entity.donkey.chest"),
+                "{:?}",
+                world_sounds(&world)
+            );
+            assert!(summary(&mut world, P).is_empty());
+
+            // Sulfur cube: a swallowable item is eaten; a stick is refused and dropped.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::EquipSulfurCube),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(cube).unwrap().kind else {
+                panic!("a mob");
+            };
+            assert_eq!(
+                mob.mob.equipment.get(EquipmentSlot::Body).item().name(),
+                "minecraft:dirt"
+            );
+
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("stick", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::EquipSulfurCube),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(spawned(&world)[0].item, "stick");
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(cube).unwrap().kind else {
+                panic!("a mob");
+            };
+            assert!(mob.mob.equipment.get(EquipmentSlot::Body).is_empty());
+        });
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per behaviour")]
+    fn custom_dispense_place_and_spawn_26_4() {
+        use plank_data::GameVersion;
+        use plank_items::registry::{BlockTransformers, Ref};
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+
+            // Place boat: water in front launches the boat; without it, the drop runs.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("water", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("oak_boat", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::PlaceBoat),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert!(has_entity(&world, "minecraft:oak_boat"), "the boat");
+            assert!(summary(&mut world, P).is_empty());
+
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("oak_boat", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::PlaceBoat),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(spawned(&world)[0].item, "oak_boat");
+
+            // Place minecart: a rail in front takes the cart; without, it drops.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("rail", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("minecart", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::PlaceMinecart),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            let carts = world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| matches!(entity.kind, crate::entity::EntityKind::Vehicle(_)))
+                .count();
+            assert_eq!(carts, 1);
+            assert!(summary(&mut world, P).is_empty());
+
+            // Place block: dirt places into air; a solid target exhausts.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 2),
+                        vec![unit(DispenseBehaviorKind::PlaceBlock)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(state::name(world.state(front)), "minecraft:dirt");
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("stone", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![unit(DispenseBehaviorKind::PlaceBlock)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+
+            // Place armor stand on dirt: the stand spawns and dirt is used up.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![unit(DispenseBehaviorKind::PlaceArmorStand)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert!(has_entity(&world, "minecraft:armor_stand"), "the stand");
+            assert!(summary(&mut world, P).is_empty());
+
+            // Spawn mob on dirt carrying a cow's entity data; without it, exhausted.
+            let egg = stack("cow_spawn_egg", 1);
+            let mut mob_stack = stack("dirt", 2);
+            mob_stack.set(
+                ComponentType::ENTITY_DATA,
+                egg.get(ComponentType::ENTITY_DATA).unwrap().clone(),
+            );
+            let mut world = MemoryWorld::new();
+            world.listen(P, 16);
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(mob_stack, vec![unit(DispenseBehaviorKind::SpawnMob)]),
+                )],
+            );
+            fire(&mut world);
+            assert!(has_entity(&world, "minecraft:cow"), "the cow");
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+            assert!(
+                world
+                    .take_game_events()
+                    .iter()
+                    .any(|post| post.event == GameEvent::ENTITY_PLACE),
+                "entity place"
+            );
+
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(stack("dirt", 1), vec![unit(DispenseBehaviorKind::SpawnMob)]),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+
+            // Spawn golem from a carved pumpkin behaviour on dirt completes the pattern.
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 63, -1), sw("snow_block", &[]));
+            world.put(BlockPos::new(0, 62, -1), sw("snow_block", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![unit(DispenseBehaviorKind::SpawnGolemFromCarvedPumpkin)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert!(has_entity(&world, "minecraft:snow_golem"), "the golem");
+            // The golem's pattern clearing breaks snow (level event 2001s elsewhere); at
+            // the dispenser the pair is smoke then click.
+            assert_eq!(
+                level_events(&world)
+                    .into_iter()
+                    .filter(|(_, pos, _)| *pos == P)
+                    .collect::<Vec<_>>(),
+                vec![(SMOKE, P, NORTH), (CLICK, P, 0)]
+            );
+
+            // Spawn wither from a wither skull behaviour on dirt completes the structure.
+            let mut world = MemoryWorld::new();
+            for x in [-1, 0, 1] {
+                world.put(BlockPos::new(x, 63, -1), sw("soul_sand", &[]));
+                world.put(
+                    BlockPos::new(x, 64, -1),
+                    sw("wither_skeleton_skull", &[("rotation", "0")]),
+                );
+            }
+            world.put(BlockPos::new(0, 62, -1), sw("soul_sand", &[]));
+            world.put(front, 0);
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 1),
+                        vec![unit(
+                            DispenseBehaviorKind::SpawnWitherFromWitherSkeletonSkull,
+                        )],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert!(has_entity(&world, "minecraft:wither"), "the wither");
+
+            // Transform block: the transformer named by the behaviour runs (honeycomb waxes
+            // and consumes one dirt; axe strips and consumes one dirt).
+            let honeycomb = Ref::<BlockTransformers>::from_name("minecraft:honeycomb").unwrap();
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("copper_block", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 2),
+                        vec![DispenseBehavior::TransformBlock {
+                            transformer: honeycomb,
+                        }],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(
+                state::name(world.state(front)),
+                "minecraft:waxed_copper_block"
+            );
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+
+            let axe = Ref::<BlockTransformers>::from_name("minecraft:axe").unwrap();
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("oak_log", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(
+                    0,
+                    custom(
+                        stack("dirt", 2),
+                        vec![DispenseBehavior::TransformBlock { transformer: axe }],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(
+                state::name(world.state(front)),
+                "minecraft:stripped_oak_log"
+            );
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+        });
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per behaviour")]
+    fn custom_dispense_shoot_and_insert_26_4() {
+        use crate::entity::events::EntityEvent;
+        use plank_data::GameVersion;
+        use plank_items::components::dispense::{DispenseSound, FloatProvider as ItemProvider};
+        use plank_items::registry::{Ref, SoundEvents};
+
+        fn launch_sound(world: &MemoryWorld) -> Option<(String, SoundSource, Vec3, f32, f32)> {
+            world
+                .context_ref()
+                .events
+                .entities
+                .events()
+                .iter()
+                .find_map(|event| match event {
+                    EntityEvent::Sound {
+                        sound,
+                        source,
+                        pos,
+                        volume,
+                        pitch,
+                        ..
+                    } => Some((
+                        crate::redstone::interact::testing::sound_name(*sound),
+                        *source,
+                        *pos,
+                        *volume,
+                        *pitch,
+                    )),
+                    _ => None,
+                })
+        }
+
+        fn sound(name: &str, volume: ItemProvider, pitch: ItemProvider) -> DispenseSound {
+            DispenseSound {
+                sound: Holder::Reference(Ref::<SoundEvents>::from_name(name).unwrap()),
+                volume,
+                pitch,
+            }
+        }
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            // A snowball shot east with power 2 and a configured sound: the projectile
+            // spawns a block out with no spread, the smoke plays, then the sound.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom(
+                        stack("snowball", 2),
+                        vec![shoot(
+                            [0.0, 0.0, 0.0],
+                            1.0,
+                            0.0,
+                            2.0,
+                            Some(sound(
+                                "minecraft:entity.firework_rocket.launch",
+                                ItemProvider::Constant(0.5),
+                                ItemProvider::Constant(1.0),
+                            )),
+                        )],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE]);
+            let ball = world
+                .context_ref()
+                .entities
+                .iter()
+                .find(|entity| {
+                    crate::entity::types::type_name(entity.base.type_id)
+                        == Some("minecraft:snowball")
+                })
+                .unwrap();
+            assert_eq!(ball.base.pos, Vec3::new(1.5, 64.5, 0.5));
+            assert_eq!(ball.base.motion, Vec3::new(2.0, 0.0, 0.0));
+            assert_eq!(
+                launch_sound(&world),
+                Some((
+                    "minecraft:entity.firework_rocket.launch".to_owned(),
+                    SoundSource::Blocks,
+                    Vec3::new(1.0, 64.5, 0.5),
+                    0.5,
+                    1.0,
+                ))
+            );
+            assert_eq!(summary(&mut world, P), vec![(0, "snowball".into(), 1)]);
+
+            // Providers sample from the level random (volume first): a uniform pitch is
+            // exact for a seeded random after the slot draw.
+            let mut world = MemoryWorld::new();
+            world.context().random = LegacyRandom::new(9);
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom(
+                        stack("snowball", 1),
+                        vec![shoot(
+                            [0.0, 0.0, 0.0],
+                            1.0,
+                            0.0,
+                            1.0,
+                            Some(sound(
+                                "minecraft:entity.wind_charge.throw",
+                                ItemProvider::Constant(0.5),
+                                ItemProvider::Uniform {
+                                    min_inclusive: 0.333_333_34,
+                                    max_exclusive: 0.5,
+                                },
+                            )),
+                        )],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            let mut expected_random = LegacyRandom::new(9);
+            let _ = expected_random.next_int_bounded(1);
+            let expected_pitch = expected_random.next_float_between(0.333_333_34, 0.5);
+            let heard = launch_sound(&world).unwrap();
+            assert_eq!(heard.3, 0.5);
+            assert_eq!(heard.4, expected_pitch);
+
+            // A clamped-normal volume clamps into its range whatever the draw.
+            let mut world = MemoryWorld::new();
+            world.context().random = LegacyRandom::new(7);
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom(
+                        stack("snowball", 1),
+                        vec![shoot(
+                            [0.0, 0.0, 0.0],
+                            1.0,
+                            0.0,
+                            1.0,
+                            Some(sound(
+                                "minecraft:entity.blaze.shoot",
+                                ItemProvider::ClampedNormal {
+                                    mean: 10.0,
+                                    deviation: 1.0,
+                                    min: 0.0,
+                                    max: 0.5,
+                                },
+                                ItemProvider::Trapezoid {
+                                    min: 0.8,
+                                    max: 1.2,
+                                    plateau: 0.0,
+                                },
+                            )),
+                        )],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            let heard = launch_sound(&world).unwrap();
+            assert_eq!(heard.3, 0.5, "clamped to the maximum");
+            assert!(
+                (0.8..=1.2).contains(&heard.4),
+                "trapezoid pitch {}",
+                heard.4
+            );
+
+            // Without a configured sound the default launch fires.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom(
+                        stack("arrow", 1),
+                        vec![shoot([0.0, 0.0, 0.0], 1.0, 0.0, 1.0, None)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            let heard = launch_sound(&world).unwrap();
+            assert_eq!(heard.0, "minecraft:block.dispenser.launch");
+            assert_eq!((heard.3, heard.4), (1.0, 1.2));
+
+            // Insert into a chest: silent, the item lands in the chest.
+            let front = BlockPos::new(1, 64, 0);
+            let mut world = MemoryWorld::new();
+            container(&mut world, front, sw("chest", &[]), "chest", &[]);
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom(
+                        stack("snowball", 1),
+                        vec![unit(DispenseBehaviorKind::InsertIntoContainer)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert!(level_events(&world).is_empty(), "insertion is silent");
+            assert!(summary(&mut world, P).is_empty());
+            let held: Vec<_> = slots(&mut world, front)
+                .into_iter()
+                .filter_map(|slot| slot.stack().cloned())
+                .collect();
+            assert_eq!(held.len(), 1);
+            assert_eq!(held[0].item().name(), "minecraft:snowball");
+
+            // A full chest is a stopping failure, still silent.
+            let mut world = MemoryWorld::new();
+            let full: Vec<(i8, ItemStack)> = (0..27)
+                .map(|i| (i8::try_from(i).unwrap(), stack("dirt", 64)))
+                .collect();
+            container(&mut world, front, sw("chest", &[]), "chest", &full);
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom(
+                        stack("snowball", 1),
+                        vec![unit(DispenseBehaviorKind::InsertIntoContainer)],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert!(
+                level_events(&world).is_empty(),
+                "a refused insertion is silent"
+            );
+            assert_eq!(summary(&mut world, P), vec![(0, "snowball".into(), 1)]);
+
+            // No container: the insertion fails through to the drop.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom(
+                        stack("snowball", 1),
+                        vec![
+                            unit(DispenseBehaviorKind::InsertIntoContainer),
+                            unit(DispenseBehaviorKind::DropItem),
+                        ],
+                    ),
+                )],
+            );
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(spawned(&world)[0].item, "snowball");
+        });
+    }
+
+    #[test]
+    fn custom_dispense_registry_references_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            // The `tnt` registry entry on dirt primes TNT.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(0, custom_ref(stack("dirt", 1), "minecraft:tnt"))],
+            );
+            fire(&mut world);
+            assert!(has_entity(&world, "minecraft:tnt"), "primed tnt");
+            assert!(summary(&mut world, P).is_empty());
+
+            // The `default` entry on a snowball drops it (no shooting).
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "north",
+                &[(0, custom_ref(stack("snowball", 1), "minecraft:default"))],
+            );
+            fire(&mut world);
+            assert_eq!(spawned(&world)[0].item, "snowball");
+            assert!(world.context_ref().entities.is_empty(), "no projectile");
+
+            // The `default_projectile` entry shoots an arrow from its registry position.
+            let mut world = MemoryWorld::new();
+            dispenser(
+                &mut world,
+                "east",
+                &[(
+                    0,
+                    custom_ref(stack("arrow", 1), "minecraft:default_projectile"),
+                )],
+            );
+            fire(&mut world);
+            let arrow = world
+                .context_ref()
+                .entities
+                .iter()
+                .find(|entity| {
+                    crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:arrow")
+                })
+                .unwrap();
+            assert_eq!(
+                arrow.base.pos,
+                Vec3::new(0.5 + 0.699_999_988_079_071, 64.5 + 0.1, 0.5)
+            );
+        });
+    }
+
+    /// 26.4 without the component (`!minecraft:dispense_behavior`): the official chain is
+    /// empty, so it runs out at once — the failed click before the smoke, the item kept
+    /// and nothing dropped or fed to the cube in front.
+    #[test]
+    fn dispense_without_component_runs_out_empty_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut dirt = stack("dirt", 1);
+            dirt.remove(ComponentType::DISPENSE_BEHAVIOR);
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, dirt)]);
+            let cube = world.add_mob("minecraft:sulfur_cube", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert!(spawned(&world).is_empty(), "nothing dropped");
+            assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(cube).unwrap().kind else {
+                panic!("a mob");
+            };
+            assert!(
+                mob.mob
+                    .equipment
+                    .get(plank_items::components::equippable::EquipmentSlot::Body)
+                    .is_empty(),
+                "the cube ate nothing"
+            );
+        });
+    }
+
+    /// 26.3 ignores the component entirely: a TNT item carrying an inline drop still
+    /// primes. (The stack is put in the live contents directly: through NBT a 26.4-only
+    /// component would lock the slot at decode in 26.3, which is the item codec's doing,
+    /// not the dispenser's routing.)
+    #[test]
+    fn dispense_component_is_ignored_in_26_3() {
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+        let tnt = custom(stack("tnt", 1), vec![unit(DispenseBehaviorKind::DropItem)]);
+        block_entity::with_live(&mut world, P, |_, live| {
+            if let Some(contents) = live.contents_mut() {
+                set_quietly(contents, 0, ItemSlot::from_stack(tnt));
+            }
+        });
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert!(has_entity(&world, "minecraft:tnt"), "primed tnt");
+        assert!(spawned(&world).is_empty(), "nothing dropped");
     }
 }

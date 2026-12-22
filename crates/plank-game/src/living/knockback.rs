@@ -11,6 +11,25 @@ use crate::util::java_random::JavaRandom;
 /// The smallest squared direction length vanilla accepts (a float `1e-5` widened).
 const MIN_DIRECTION_SQR: f64 = 1.0e-5_f32 as f64;
 
+/// Paper's far-source guard in `dealDefaultKnockback`: a direction component more than 200
+/// blocks from the victim is replaced by a small random difference (two draws per replaced
+/// component, x first, then z), so a far source does not push in its exact direction. A
+/// component of exactly 200 is kept. Paper's draws are `Math.random()` calls: the caller
+/// passes the level's stand-in for the JVM's static random
+/// ([`WorldContext::jvm_shuffle_random`](crate::world::WorldContext::jvm_shuffle_random)),
+/// so the guard never advances a seeded game random.
+pub(super) fn guard_far_source(x: f64, z: f64, random: &mut JavaRandom) -> (f64, f64) {
+    let mut x = x;
+    if x.abs() > 200.0 {
+        x = random.next_double() - random.next_double();
+    }
+    let mut z = z;
+    if z.abs() > 200.0 {
+        z = random.next_double() - random.next_double();
+    }
+    (x, z)
+}
+
 /// `LivingEntity.knockback(strength, x, z)`: the new motion of an entity with `motion`.
 ///
 /// The strength is scaled by `1 − knockback_resistance`; nothing changes when it is not
@@ -125,6 +144,34 @@ mod tests {
         // Half resistance halves the push.
         let half = knockback(Vec3::ZERO, false, 0.4, 1.0, 0.0, 0.5, &mut random);
         assert!((half.x + 0.2).abs() < 1e-12);
+    }
+
+    /// The far-source guard replaces each component past 200 with two draws (x first, then
+    /// z); exactly 200 and nearer components stay and draw nothing.
+    #[test]
+    fn far_components_are_replaced_in_draw_order() {
+        let mut random = JavaRandom::new(11);
+        let mut expected = JavaRandom::new(11);
+        let ex = expected.next_double() - expected.next_double();
+        let ez = expected.next_double() - expected.next_double();
+        let (x, z) = guard_far_source(500.0, -500.0, &mut random);
+        assert!((x - ex).abs() < 1e-12 && (z - ez).abs() < 1e-12, "{x} {z}");
+        assert_eq!(random.next_long(), expected.next_long());
+
+        let mut random = JavaRandom::new(12);
+        let mut before = random.clone();
+        assert_eq!(
+            guard_far_source(200.0, -199.5, &mut random),
+            (200.0, -199.5)
+        );
+        assert_eq!(random.next_long(), before.next_long());
+
+        let mut random = JavaRandom::new(13);
+        let mut expected = JavaRandom::new(13);
+        let ex = expected.next_double() - expected.next_double();
+        let (x, z) = guard_far_source(-201.0, 3.0, &mut random);
+        assert!((x - ex).abs() < 1e-12 && (z - 3.0).abs() < 1e-12, "{x} {z}");
+        assert_eq!(random.next_long(), expected.next_long());
     }
 
     /// Paper 26.3: the knockback guard is always entered, so at zero scaled strength the

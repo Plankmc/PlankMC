@@ -73,61 +73,60 @@ pub fn tick_kind(cx: &mut VehicleCtx<'_>) {
     ) {
         return;
     }
+    // Gravity first, then the rail cell under the cart decides how it travels: along
+    // the track (an activator rail there also switches the cart on) or off it.
     apply_gravity(world, id);
-    let pos = position(world, id);
-    let rail_pos = rail::current_block_pos_or_rail_below(world.as_dyn(), pos);
-    let state = world.state(rail_pos);
-    let on_rails = blocks::is_rail(state);
-    set_on_rails(world, id, on_rails);
-    if on_rails {
-        move_along_track(world, id, rail_pos, state);
-        if is_activator_rail(state) {
-            let powered = get_bool(state, "powered");
-            activate_minecart(world, id, rail_pos, powered);
+    let cart_pos = position(world, id);
+    let track_cell = rail::current_block_pos_or_rail_below(world.as_dyn(), cart_pos);
+    let rail_state = world.state(track_cell);
+    let on_track = blocks::is_rail(rail_state);
+    set_on_rails(world, id, on_track);
+    if on_track {
+        move_along_track(world, id, track_cell, rail_state);
+        if is_activator_rail(rail_state) {
+            activate_minecart(world, id, track_cell, get_bool(rail_state, "powered"));
         }
     } else {
         come_off_track(world, id);
     }
+    // Block contact at the cart, then the pitch is flattened before the facing is
+    // worked out from how far the cart travelled this tick.
     apply_effects_from_blocks(world, id);
     set_pitch(world, id, 0.0);
-    let (old_pos, pos) = (old_pos(world, id), position(world, id));
-    let x_diff = old_pos.x - pos.x;
-    let z_diff = old_pos.z - pos.z;
-    if x_diff * x_diff + z_diff * z_diff > 0.001 {
-        let mut yaw =
-            (crate::util::mth::atan2(z_diff, x_diff) * 180.0 / std::f64::consts::PI) as f32;
+    let previous_pos = old_pos(world, id);
+    let current_pos = position(world, id);
+    let backtrack_x = previous_pos.x - current_pos.x;
+    let backtrack_z = previous_pos.z - current_pos.z;
+    if backtrack_x * backtrack_x + backtrack_z * backtrack_z > 0.001 {
+        let mut heading = (crate::util::mth::atan2(backtrack_z, backtrack_x) * 180.0
+            / std::f64::consts::PI) as f32;
         if flipped(world, id) {
-            yaw += 180.0;
+            heading += 180.0;
         }
-        set_yaw(world, id, yaw);
+        set_yaw(world, id, heading);
     }
-    let rot_diff = wrap_degrees(yaw(world, id) - old_yaw(world, id));
-    if rot_diff < -170.0 || rot_diff >= 170.0 {
-        let turned = yaw(world, id) + 180.0;
-        set_yaw(world, id, turned);
-        let flipped = flipped(world, id);
-        set_flipped(world, id, !flipped);
+    // A near-half-turn in one tick flips the cart around and toggles its flipped
+    // marking. Both angles are then wrapped into a turn, pitch first.
+    let spin = wrap_degrees(yaw(world, id) - old_yaw(world, id));
+    if spin < -170.0 || spin >= 170.0 {
+        let spun_yaw = yaw(world, id) + 180.0;
+        set_yaw(world, id, spun_yaw);
+        let was_flipped = flipped(world, id);
+        set_flipped(world, id, !was_flipped);
     }
-    let pitch = pitch(world, id) % 360.0;
-    set_pitch(world, id, pitch);
-    let yaw = yaw(world, id) % 360.0;
-    set_yaw(world, id, yaw);
+    let wrapped_pitch = pitch(world, id) % 360.0;
+    set_pitch(world, id, wrapped_pitch);
+    let wrapped_yaw = yaw(world, id) % 360.0;
+    set_yaw(world, id, wrapped_yaw);
+    // Pushing and picking up come before the cart kind's own tick hook: a furnace
+    // burns its fuel, a TNT cart runs its fuse, a hopper pulls, a spawner spawns.
     push_and_pickup_entities(world, id);
-    // `MinecartFurnace.tick` after `super.tick`: the fuel burns and an empty tank clears the push.
-    if is_furnace(world, id) {
-        super::furnace_minecart::tick(world, id);
-    }
-    // `MinecartTNT.tick` after `super.tick`: the fuse and the wall impact.
-    if matches!(kind_of(world, id), Some(MinecartKind::Tnt)) {
-        super::tnt_minecart::tick(world, id);
-    }
-    // `MinecartHopper.tick` after `super.tick`: pull one item while enabled.
-    if matches!(kind_of(world, id), Some(MinecartKind::Hopper)) {
-        super::hopper_minecart::tick(world, id);
-    }
-    // `MinecartSpawner.tick` after `super.tick`: the cart's spawner ticks.
-    if matches!(kind_of(world, id), Some(MinecartKind::Spawner)) {
-        super::spawner_minecart::tick(world, id);
+    match kind_of(world, id) {
+        Some(MinecartKind::Furnace) => super::furnace_minecart::tick(world, id),
+        Some(MinecartKind::Tnt) => super::tnt_minecart::tick(world, id),
+        Some(MinecartKind::Hopper) => super::hopper_minecart::tick(world, id),
+        Some(MinecartKind::Spawner) => super::spawner_minecart::tick(world, id),
+        _ => {}
     }
 }
 
@@ -337,33 +336,52 @@ fn move_along_track(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, state: u
     }
 }
 
-/// `AbstractMinecart.comeOffTrack`.
+/// `AbstractMinecart.comeOffTrack`: clamp to the top speed, halve a rolling cart's
+/// motion, travel by what is left, then let the air slow a falling cart.
 fn come_off_track(world: &mut dyn BlockWorld, id: i32) {
-    let max_speed = max_speed(world, id);
-    let movement = motion(world, id);
+    // The clamp comes first, every later step works on the clamped motion. Each
+    // change below re-reads the motion it builds on, in x, y, z order.
+    let speed_cap = max_speed(world, id);
+    let travel_motion = motion(world, id);
     set_motion(
         world,
         id,
         Vec3::new(
-            movement.x.clamp(-max_speed, max_speed),
-            movement.y,
-            movement.z.clamp(-max_speed, max_speed),
+            travel_motion.x.clamp(-speed_cap, speed_cap),
+            travel_motion.y,
+            travel_motion.z.clamp(-speed_cap, speed_cap),
         ),
     );
     if on_ground(world, id) {
-        let m = motion(world, id);
-        set_motion(world, id, Vec3::new(m.x * 0.5, m.y * 0.5, m.z * 0.5));
-    }
-    let delta = motion(world, id);
-    move_minecart(world, id, delta);
-    if !on_ground(world, id) {
-        let m = motion(world, id);
+        let rolling_motion = motion(world, id);
         set_motion(
             world,
             id,
-            Vec3::new(m.x * air_drag(), m.y * air_drag(), m.z * air_drag()),
+            Vec3::new(
+                rolling_motion.x * 0.5,
+                rolling_motion.y * 0.5,
+                rolling_motion.z * 0.5,
+            ),
         );
     }
+    let step_motion = motion(world, id);
+    move_minecart(world, id, step_motion);
+    // Standing after the move (re-read now, the move may have changed it): done.
+    // Airborne: every component takes the air drag once.
+    if on_ground(world, id) {
+        return;
+    }
+    let drifting_motion = motion(world, id);
+    let drag = air_drag();
+    set_motion(
+        world,
+        id,
+        Vec3::new(
+            drifting_motion.x * drag,
+            drifting_motion.y * drag,
+            drifting_motion.z * drag,
+        ),
+    );
 }
 
 /// `AbstractMinecart.applyNaturalSlowdown`: the rider/empty factor on x and z, y zeroed, and
@@ -699,30 +717,37 @@ fn minecart_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
     if same_vehicle(world, id, pushed_by) {
         return;
     }
-    let (this_pos, other_pos) = (position(world, id), position(world, pushed_by));
-    let mut xa = other_pos.x - this_pos.x;
-    let mut za = other_pos.z - this_pos.z;
-    let mut dd = xa * xa + za * za;
-    if dd >= f64::from(1.0e-4_f32) {
-        dd = dd.sqrt();
-        xa /= dd;
-        za /= dd;
-        let mut pow = 1.0 / dd;
-        if pow > 1.0 {
-            pow = 1.0;
-        }
-        xa *= pow;
-        za *= pow;
-        xa *= f64::from(0.1_f32);
-        za *= f64::from(0.1_f32);
-        xa *= 0.5;
-        za *= 0.5;
-        if is_minecart(world, pushed_by) {
-            push_other_minecart(world, id, pushed_by, xa, za);
-        } else {
-            push_motion(world, id, -xa, 0.0, -za);
-            push_motion(world, pushed_by, xa / 4.0, 0.0, za / 4.0);
-        }
+    // The shove runs along the horizontal gap to the other entity. Each component is
+    // divided by the gap length, scaled by the capped reciprocal of that length, then
+    // by the two fixed factors, one multiplication at a time so the rounding of each
+    // step is the one the original arithmetic produces.
+    let cart_pos = position(world, id);
+    let other_pos = position(world, pushed_by);
+    let mut shove_x = other_pos.x - cart_pos.x;
+    let mut shove_z = other_pos.z - cart_pos.z;
+    let squared_gap = shove_x * shove_x + shove_z * shove_z;
+    // A gap below the threshold does nothing, and so does a NaN gap.
+    if squared_gap < f64::from(1.0e-4_f32) || squared_gap.is_nan() {
+        return;
+    }
+    let gap_length = squared_gap.sqrt();
+    shove_x /= gap_length;
+    shove_z /= gap_length;
+    let mut reach = 1.0 / gap_length;
+    if reach > 1.0 {
+        reach = 1.0;
+    }
+    shove_x *= reach;
+    shove_z *= reach;
+    shove_x *= f64::from(0.1_f32);
+    shove_z *= f64::from(0.1_f32);
+    shove_x *= 0.5;
+    shove_z *= 0.5;
+    if is_minecart(world, pushed_by) {
+        push_other_minecart(world, id, pushed_by, shove_x, shove_z);
+    } else {
+        push_motion(world, id, -shove_x, 0.0, -shove_z);
+        push_motion(world, pushed_by, shove_x / 4.0, 0.0, shove_z / 4.0);
     }
 }
 
@@ -732,82 +757,92 @@ fn minecart_push(world: &mut dyn BlockWorld, id: i32, pushed_by: i32) {
     clippy::manual_midpoint,
     reason = "vanilla's float angle and its exact (a + b) / 2 arithmetic"
 )]
-fn push_other_minecart(world: &mut dyn BlockWorld, id: i32, other: i32, xa: f64, za: f64) {
-    let (xo, zo) = (
-        position(world, other).x - position(world, id).x,
-        position(world, other).z - position(world, id).z,
-    );
-    let dir = normalize(Vec3::new(xo, 0.0, zo));
-    let yaw = yaw(world, id);
-    let angle = yaw * (std::f64::consts::PI / 180.0) as f32;
-    let facing = normalize(Vec3::new(
-        f64::from(crate::util::mth::cos(f64::from(angle))),
+fn push_other_minecart(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    other: i32,
+    shove_x: f64,
+    shove_z: f64,
+) {
+    // The carts only exchange motion when the other cart lies well ahead of (or
+    // behind) this cart's facing: the line between them must align with the facing.
+    // The heading narrows to a float before the sine and cosine, as stored.
+    let cart_pos = position(world, id);
+    let other_pos = position(world, other);
+    let line_between = normalize(Vec3::new(
+        other_pos.x - cart_pos.x,
         0.0,
-        f64::from(crate::util::mth::sin(f64::from(angle))),
+        other_pos.z - cart_pos.z,
     ));
-    let dot = dot(dir, facing).abs();
-    if dot < f64::from(0.8_f32) {
+    let cart_yaw = yaw(world, id);
+    let heading_angle = cart_yaw * (std::f64::consts::PI / 180.0) as f32;
+    let cart_forward = normalize(Vec3::new(
+        f64::from(crate::util::mth::cos(f64::from(heading_angle))),
+        0.0,
+        f64::from(crate::util::mth::sin(f64::from(heading_angle))),
+    ));
+    if dot(line_between, cart_forward).abs() < f64::from(0.8_f32) {
         return;
     }
-    let movement = motion(world, id);
-    let entity_movement = motion(world, other);
-    if is_furnace(world, other) && !is_furnace(world, id) {
+    // Each cart's motion is rescaled first and any shove lands on the rescaled
+    // motion. A furnace cart facing a plain cart keeps most of its motion (0.95)
+    // and is not shoved; the plain cart slows to 0.2 and takes the shove. Two
+    // carts of the same kind both slow to 0.2 and are shoved from their midpoint.
+    let this_motion = motion(world, id);
+    let other_motion = motion(world, other);
+    let this_is_furnace = is_furnace(world, id);
+    let other_is_furnace = is_furnace(world, other);
+    if other_is_furnace && !this_is_furnace {
         set_motion(
             world,
             id,
-            Vec3::new(movement.x * 0.2, movement.y, movement.z * 0.2),
+            Vec3::new(this_motion.x * 0.2, this_motion.y, this_motion.z * 0.2),
         );
         push_motion(
             world,
             id,
-            entity_movement.x - xa,
+            other_motion.x - shove_x,
             0.0,
-            entity_movement.z - za,
+            other_motion.z - shove_z,
         );
         set_motion(
             world,
             other,
-            Vec3::new(
-                entity_movement.x * 0.95,
-                entity_movement.y,
-                entity_movement.z * 0.95,
-            ),
+            Vec3::new(other_motion.x * 0.95, other_motion.y, other_motion.z * 0.95),
         );
-    } else if !is_furnace(world, other) && is_furnace(world, id) {
+    } else if this_is_furnace && !other_is_furnace {
         set_motion(
             world,
             other,
-            Vec3::new(
-                entity_movement.x * 0.2,
-                entity_movement.y,
-                entity_movement.z * 0.2,
-            ),
+            Vec3::new(other_motion.x * 0.2, other_motion.y, other_motion.z * 0.2),
         );
-        push_motion(world, other, movement.x + xa, 0.0, movement.z + za);
+        push_motion(
+            world,
+            other,
+            this_motion.x + shove_x,
+            0.0,
+            this_motion.z + shove_z,
+        );
         set_motion(
             world,
             id,
-            Vec3::new(movement.x * 0.95, movement.y, movement.z * 0.95),
+            Vec3::new(this_motion.x * 0.95, this_motion.y, this_motion.z * 0.95),
         );
     } else {
-        let xdd = (entity_movement.x + movement.x) / 2.0;
-        let zdd = (entity_movement.z + movement.z) / 2.0;
+        let shared_x = (other_motion.x + this_motion.x) / 2.0;
+        let shared_z = (other_motion.z + this_motion.z) / 2.0;
         set_motion(
             world,
             id,
-            Vec3::new(movement.x * 0.2, movement.y, movement.z * 0.2),
+            Vec3::new(this_motion.x * 0.2, this_motion.y, this_motion.z * 0.2),
         );
-        push_motion(world, id, xdd - xa, 0.0, zdd - za);
+        push_motion(world, id, shared_x - shove_x, 0.0, shared_z - shove_z);
         set_motion(
             world,
             other,
-            Vec3::new(
-                entity_movement.x * 0.2,
-                entity_movement.y,
-                entity_movement.z * 0.2,
-            ),
+            Vec3::new(other_motion.x * 0.2, other_motion.y, other_motion.z * 0.2),
         );
-        push_motion(world, other, xdd + xa, 0.0, zdd + za);
+        push_motion(world, other, shared_x + shove_x, 0.0, shared_z + shove_z);
     }
 }
 

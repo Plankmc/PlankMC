@@ -30,7 +30,7 @@ use plank_game::interaction::destroy_speed::{DigConditions, MiningAttributes};
 use plank_game::interaction::dig::{DigState, Digger, lag_compensation_tick};
 use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{
-    DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, SpawnProtection, eyes_in_water,
+    DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection, eyes_in_water,
 };
 use plank_game::inventory::durability::{Durability, hurt_and_break};
 use plank_game::loot::DropRandom;
@@ -177,6 +177,8 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            false,
+            i32::from(self.settings.view_distance) * 16,
         );
         for item in items {
             self.block_changes.context.events.push(item);
@@ -597,6 +599,10 @@ impl ServerState {
     }
 
     /// The view of a player the digging rules need, or `None` when they are gone.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla casts the double attribute value to float"
+    )]
     fn digger_of<'a>(
         &self,
         connection: ConnectionId,
@@ -604,20 +610,28 @@ impl ServerState {
     ) -> Option<Digger<'a>> {
         let player = self.players.get(&connection)?;
         let feet = player.pos();
-        // Eye height of a standing player; crouching and swimming poses are not tracked here.
-        let eyes = Vec3::new(feet.x, feet.y + STANDING_EYE_HEIGHT, feet.z);
+        // `getEyePosition`: the pose's eye height (crouching, swimming, ...).
+        let eyes = Vec3::new(feet.x, feet.y + player.eye_height(), feet.z);
         let uuid = player.uuid();
         let spawn_point = self.world.level_state.spawn();
         let spawn = spawn_point.pos;
         let any_ops = self.admin.snapshot().ops().next().is_some();
         let in_water = eyes_in_water_at(&self.world.chunks, eyes);
+        let attribute = |name: &str| player.living().attributes.value(name) as f32;
         Some(Digger {
             entity_id: player.entity_id(),
             uuid: uuid.as_u128(),
             mode: player.game_mode(),
             main_hand,
+            secondary_use: player.shift_key_down(),
             conditions: DigConditions {
-                attributes: MiningAttributes::with_tool_enchantments(main_hand),
+                attributes: MiningAttributes {
+                    // `getAttributeValue` of the live map: `/attribute` writes it, and the
+                    // equipment modifiers (the held item's Efficiency) are already in it.
+                    mining_efficiency: attribute("minecraft:mining_efficiency"),
+                    block_break_speed: attribute("minecraft:block_break_speed"),
+                    submerged_mining_speed: attribute("minecraft:submerged_mining_speed"),
+                },
                 eyes_in_water: in_water,
                 on_ground: player.facts_on_ground(),
                 effect_factors: plank_game::living::effects::behaviour::dig_speed_factors(

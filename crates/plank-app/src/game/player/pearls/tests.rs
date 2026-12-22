@@ -56,6 +56,7 @@ fn join(
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),
@@ -336,6 +337,44 @@ fn pearls_readded_on_join_same_pos_motion() {
     run(&mut state, &storage, &channel, 6);
     assert_eq!(state.world.chunks.entity_level(far), Visibility::Ticking);
     assert!(state.block_changes.context.entities.is_ticking(pearls[0].0));
+}
+
+/// Paper's keep-alive ticket for ender pearls (its default, not the legacy behaviour):
+/// every live pearl, ownerless included, holds an entity-ticking ticket on its chunk while
+/// it exists, so the pearl keeps ticking with no player near; when the pearl goes, the
+/// ticket goes with it.
+#[test]
+fn an_ownerless_pearl_keeps_its_chunk_ticking_like_paper() {
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    join(&mut state, &storage, &channel, 1, "Alpha");
+    let far = ChunkPos::new(12, -3);
+    let id = state.add_store_entity_after_players(pearl(
+        None,
+        Vec3::new(200.5, -58.0, -40.5),
+        Vec3::new(0.0, 0.0, 0.0),
+    ));
+
+    // No player is near (Alpha's square is the origin's), and no vanilla ticket exists for
+    // an ownerless pearl: Paper's ticket loads and simulates the chunk on its own.
+    run(&mut state, &storage, &channel, 12);
+    assert_eq!(state.world.chunks.entity_level(far), Visibility::Ticking);
+    assert!(state.block_changes.context.entities.is_ticking(id));
+    let fallen = state
+        .block_changes
+        .context
+        .entities
+        .get(id)
+        .map_or(f64::MIN, |e| e.base.pos.y);
+    assert!(fallen < -58.0, "the pearl ticks and falls: y = {fallen}");
+
+    // The pearl is gone: its ticket goes at once, and the chunk stops entity-ticking.
+    state
+        .block_changes
+        .context
+        .entities
+        .remove(id, RemovalReason::Discarded);
+    run(&mut state, &storage, &channel, 3);
+    assert_ne!(state.world.chunks.entity_level(far), Visibility::Ticking);
 }
 
 /// The entity outbox's ticket request applies only while the owner is online.

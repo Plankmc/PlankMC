@@ -24,6 +24,31 @@ fn type_of(name: &str) -> i32 {
     types::type_id(name).unwrap()
 }
 
+/// A pig record at the origin with `health`.
+fn pig_with_health(health: f32) -> Entity {
+    let stored = Compound::new().with("id", "minecraft:pig").with(
+        "Pos",
+        Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+    );
+    let Decoded::Record(mut record) = decode(&stored) else {
+        panic!("a pig decodes");
+    };
+    let EntityKind::Mob(mob) = &mut record.kind else {
+        panic!("a pig is a mob");
+    };
+    mob.living.health = health;
+    *record
+}
+
+/// A living record at zero health may not use a portal (`LivingEntity.isAlive` includes the
+/// health part), while a living one above zero and a non-living one may.
+#[test]
+fn a_dying_mob_cannot_use_a_portal() {
+    assert!(super::can_use_portal(&pig_with_health(10.0)));
+    assert!(!super::can_use_portal(&pig_with_health(0.0)));
+    assert!(super::can_use_portal(&tnt(1, at(0.0, 64.0, 0.0))));
+}
+
 fn tnt(id: i32, pos: Vec3) -> Entity {
     let state = default_state("minecraft:tnt").unwrap();
     Entity {
@@ -730,8 +755,9 @@ fn falling_block_and_tnt_states_are_strings() {
 
 #[test]
 fn static_record_byte_for_byte() {
-    // A painting as stored (odd order, mixed numeric types): kept opaque until ST (W4), then
-    // written back from its raw compound; either way byte for byte.
+    // A painting as stored (odd order, mixed numeric types): an opaque record is written back
+    // byte for byte; a decoded static record keeps its kind keys and the keys Plank does not
+    // own (its common keys are the live entity's, see `static_entity::tests`).
     let painting = Compound::new()
         .with("Motion", Tag::List(vec![Tag::Double(0.0); 3]))
         .with("id", "minecraft:painting")
@@ -758,11 +784,23 @@ fn static_record_byte_for_byte() {
             Decoded::Opaque(raw) => raw,
             Decoded::Record(entity) => {
                 assert!(matches!(entity.kind, EntityKind::Static(_)));
-                encode(&entity).unwrap()
+                let back = encode(&entity).unwrap();
+                for key in [
+                    "facing",
+                    "variant",
+                    "block_pos",
+                    "Paper.SpawnReason",
+                    "data",
+                ] {
+                    assert_eq!(back.get(key), stored.get(key), "{key}");
+                }
+                back
             }
         };
         let again = plank_nbt::to_network_bytes(&Tag::Compound(back)).unwrap();
-        assert_eq!(again, bytes);
+        if matches!(decode(&stored), Decoded::Opaque(_)) {
+            assert_eq!(again, bytes);
+        }
     }
 }
 

@@ -695,6 +695,68 @@ impl TextComponent {
         out
     }
 
+    /// Parses legacy `§` formatting into styles, as Paper turns the MOTD string into a
+    /// component (`LegacyComponentSerializer.legacySection()`): `§0`–`§f` colours, `§k`–`§o`
+    /// decorations and `§r` reset. Only lowercase codes count; an unknown code stays literal
+    /// text, and text without a code is one plain component.
+    ///
+    /// The serializer reads the string from the end: a colour only fills an absent one and a
+    /// code that follows a colour (or reset) is dropped until text follows it, so the result
+    /// renders like the legacy string.
+    pub fn from_legacy_section(input: &str) -> Self {
+        let chars: Vec<char> = input.chars().collect();
+        if chars.len() < 2 {
+            return Self::text(input);
+        }
+        let mut parts: Vec<Self> = Vec::new();
+        let mut current: Option<Self> = None;
+        let mut reset = false;
+        let mut pos = chars.len();
+        let mut next = last_legacy_code(&chars, chars.len() - 2);
+        while let Some(at) = next {
+            if let Some(format) = legacy_format(chars[at + 1]) {
+                let from = at + 2;
+                if from != pos {
+                    if let Some(previous) = current.take() {
+                        current = Some(if reset {
+                            parts.push(previous);
+                            reset = false;
+                            Self::default()
+                        } else {
+                            Self::default().append(previous)
+                        });
+                    } else {
+                        current = Some(Self::default());
+                    }
+                    if let Some(cur) = current.as_mut() {
+                        cur.content = Content::Text(chars[from..pos].iter().collect());
+                    }
+                } else if current.is_none() {
+                    current = Some(Self::default());
+                }
+                if !reset && let Some(cur) = current.as_mut() {
+                    reset = apply_legacy_format(cur, format);
+                }
+                pos = at;
+            }
+            next = if at == 0 {
+                None
+            } else {
+                last_legacy_code(&chars, at - 1)
+            };
+        }
+        if let Some(cur) = current {
+            parts.push(cur);
+        }
+        if parts.len() == 1 && pos == 0 {
+            return parts.remove(0);
+        }
+        parts.reverse();
+        let mut root = Self::text(chars[..pos].iter().collect::<String>());
+        root.extra = parts;
+        root
+    }
+
     fn write_plain(&self, out: &mut String) {
         self.content.write_plain(out);
         for child in &self.extra {
@@ -788,6 +850,71 @@ impl TextComponent {
             );
         }
         Value::Object(map)
+    }
+}
+
+/// One legacy formatting code.
+enum LegacyFormat {
+    /// A colour (`§0`–`§f`).
+    Color(NamedColor),
+    /// A decoration (`§k`–`§o`).
+    Decoration(LegacyDecoration),
+    /// `§r`.
+    Reset,
+}
+
+/// A legacy decoration code.
+enum LegacyDecoration {
+    Obfuscated,
+    Bold,
+    Strikethrough,
+    Italic,
+    Underlined,
+}
+
+/// The last `§` at or before `from`.
+fn last_legacy_code(chars: &[char], from: usize) -> Option<usize> {
+    (0..=from).rev().find(|&index| chars[index] == '§')
+}
+
+/// The format of a legacy code character, `None` for anything else (including uppercase).
+fn legacy_format(code: char) -> Option<LegacyFormat> {
+    match code {
+        '0'..='9' | 'a'..='f' => {
+            let index = code.to_digit(16).unwrap_or(0) as usize;
+            Some(LegacyFormat::Color(NamedColor::ALL[index]))
+        }
+        'k' => Some(LegacyFormat::Decoration(LegacyDecoration::Obfuscated)),
+        'l' => Some(LegacyFormat::Decoration(LegacyDecoration::Bold)),
+        'm' => Some(LegacyFormat::Decoration(LegacyDecoration::Strikethrough)),
+        'n' => Some(LegacyFormat::Decoration(LegacyDecoration::Italic)),
+        'o' => Some(LegacyFormat::Decoration(LegacyDecoration::Underlined)),
+        'r' => Some(LegacyFormat::Reset),
+        _ => None,
+    }
+}
+
+/// Applies `format` to `component`, returning whether the following text starts a new part
+/// (a colour or reset does, a decoration does not).
+fn apply_legacy_format(component: &mut TextComponent, format: LegacyFormat) -> bool {
+    match format {
+        LegacyFormat::Color(color) => {
+            if component.style.color.is_none() {
+                component.style.color = Some(TextColor::Named(color));
+            }
+            true
+        }
+        LegacyFormat::Decoration(decoration) => {
+            match decoration {
+                LegacyDecoration::Obfuscated => component.style.obfuscated = Some(true),
+                LegacyDecoration::Bold => component.style.bold = Some(true),
+                LegacyDecoration::Strikethrough => component.style.strikethrough = Some(true),
+                LegacyDecoration::Italic => component.style.italic = Some(true),
+                LegacyDecoration::Underlined => component.style.underlined = Some(true),
+            }
+            false
+        }
+        LegacyFormat::Reset => true,
     }
 }
 
@@ -916,6 +1043,36 @@ mod tests {
             TextComponent::text("A Minecraft Server").to_json(),
             json!("A Minecraft Server")
         );
+    }
+
+    #[test]
+    fn legacy_section_codes_become_styles() {
+        // One code: a single styled component, no wrapper.
+        let green = TextComponent::from_legacy_section("§aHello");
+        assert_eq!(green.to_plain_string(), "Hello");
+        assert_eq!(green.style.color, Some(TextColor::Named(NamedColor::Green)));
+        assert_eq!(green.to_json(), json!({"text": "Hello", "color": "green"}));
+        // A decoration after a colour is kept on the same part; the colour stays.
+        let both = TextComponent::from_legacy_section("§a§lHello");
+        assert_eq!(both.style.color, Some(TextColor::Named(NamedColor::Green)));
+        assert_eq!(both.style.bold, Some(true));
+        // Text before a code and a second code split into a wrapper with parts.
+        let split = TextComponent::from_legacy_section("A §cRed §lBold");
+        assert_eq!(split.to_plain_string(), "A Red Bold");
+        assert_eq!(split.to_json()["text"], "A ");
+        let red = &split.extra[0];
+        assert_eq!(red.style.color, Some(TextColor::Named(NamedColor::Red)));
+        assert_eq!(red.extra[0].style.bold, Some(true));
+        // §r resets; an unknown or uppercase code and a trailing § stay literal.
+        let reset = TextComponent::from_legacy_section("§aA§rB");
+        assert_eq!(reset.to_plain_string(), "AB");
+        assert_eq!(reset.extra[1].style, Style::default(), "{reset:?}");
+        for literal in ["§z", "§A", "plain §", "no codes"] {
+            assert_eq!(
+                TextComponent::from_legacy_section(literal),
+                TextComponent::text(literal)
+            );
+        }
     }
 
     #[test]

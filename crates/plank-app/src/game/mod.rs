@@ -30,6 +30,7 @@ mod entities;
 mod environment;
 mod interaction;
 mod inventory;
+mod jigsaw_blocks;
 mod join_guard;
 mod level;
 mod level_tick;
@@ -78,7 +79,7 @@ use plank_ports::{
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
-use plank_types::TextComponent;
+use plank_types::{GameProfile, TextComponent};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -122,6 +123,15 @@ const DATA_UNAVAILABLE_MESSAGE: &str =
 pub enum Inbound {
     /// A client in the configuration phase asks for its spawn to be prepared (M12 SP).
     PrepareSpawn(SpawnRequest),
+    /// A login of a profile replaces its sessions (vanilla's
+    /// `PlayerList.disconnectAllPlayersWithProfile`): the game disconnects them and answers
+    /// on `gate` once they are gone.
+    DisconnectDuplicates {
+        /// The logging-in profile.
+        profile: GameProfile,
+        /// Answered when the replaced sessions are removed.
+        gate: flume::Sender<()>,
+    },
     /// A player finished configuration.
     Join(JoinRequest),
     /// A play packet from a joined player.
@@ -281,35 +291,33 @@ impl GameLoop {
         );
         loop {
             watchdog.publish(next_tick, self.state.tick_rate.period());
-            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
-            // the tick is already due, only the messages waiting now.
+            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`).
+            // Past the deadline the messages already waiting are still handled, up to what
+            // the network may have queued: vanilla drains its packet queue before every tick
+            // (`processQueuedPackets`), so a backlog left by a long tick or command (a
+            // keep-alive answer behind a slow save) is not starved until the server catches
+            // up; the bound keeps a never-empty inbox from starving the tick. A sprinting
+            // tick takes no time budget and only handles the messages already waiting, which
+            // the deadline below (already due) produces as an immediate timeout when the
+            // inbox is empty.
+            let mut overdue = 0;
             loop {
-                // Stop at the tick deadline even when messages keep arriving: a queued
-                // message is returned at once past the deadline, so without this check a
-                // never-empty inbox would starve every tick. A sprinting tick takes no
-                // time budget and only handles the messages already waiting, which the
-                // deadline below (already due) produces as an immediate timeout when the
-                // inbox is empty. When the loop is behind by a full period (ticks keep
-                // overrunning), the waiting messages are drained without waiting:
-                // breaking before any receive would starve the inbox outright, leaving
-                // queued packets, credits and leaves unprocessed while ticks keep
-                // overrunning. A single overrun keeps the pacing above.
-                let due = !self.state.tick_rate.is_sprinting()
-                    && next_tick
-                        .checked_add(self.state.tick_rate.period())
-                        .is_some_and(|deadline| Instant::now() >= deadline);
-                let received = if due {
-                    self.inbox.try_recv()
+                let behind = !self.state.tick_rate.is_sprinting() && Instant::now() >= next_tick;
+                if behind {
+                    if overdue >= crate::inbox::NETWORK_CREDITS {
+                        break;
+                    }
+                    overdue += 1;
                 } else {
-                    self.inbox
-                        .recv_deadline(next_tick)
-                        .map_err(|error| match error {
-                            flume::RecvTimeoutError::Timeout => flume::TryRecvError::Empty,
-                            flume::RecvTimeoutError::Disconnected => {
-                                flume::TryRecvError::Disconnected
-                            }
-                        })
-                };
+                    overdue = 0;
+                }
+                let received = self
+                    .inbox
+                    .recv_deadline(next_tick)
+                    .map_err(|error| match error {
+                        flume::RecvTimeoutError::Timeout => flume::TryRecvError::Empty,
+                        flume::RecvTimeoutError::Disconnected => flume::TryRecvError::Disconnected,
+                    });
                 match received {
                     Ok(Inbound::Shutdown) | Err(flume::TryRecvError::Disconnected) => {
                         if let Some(handle) = &watchdog_handle {
@@ -564,11 +572,26 @@ pub(crate) struct ServerState {
         std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
     /// Lockstep test mode (ADR 0029): `Some` only when `ServerSettings::lockstep` is set.
     lockstep: Option<lockstep::Mode>,
-    /// The server-wide map id counter (the overworld's `maps/last_id` saved data).
+    /// The server-wide map id counter (the `maps/last_id` saved data).
     map_index: plank_game::map::MapIndex,
     /// The structure template manager's cache (`StructureTemplateManager`): templates by
     /// id, `None` for an id no source has (cached, as vanilla caches the miss).
     structure_templates: FxHashMap<String, Option<structure_blocks::TemplateData>>,
+    /// The server-wide map store (`maps/<id>` saved data, one store for every level, like
+    /// the official server's server-wide `SavedDataStorage`).
+    maps: map::Maps,
+}
+
+/// The server-wide map store of an opened world: every stored map that decodes, in id order.
+fn stored_maps(info: &plank_ports::WorldInfo) -> map::Maps {
+    let mut maps = map::Maps::new();
+    for (id, stored) in &info.maps {
+        match plank_game::map::MapData::from_nbt(stored) {
+            Ok(data) => maps.insert(*id, data),
+            Err(error) => tracing::warn!("Ignoring map {id}: {error}"),
+        }
+    }
+    maps
 }
 
 impl ServerState {
@@ -691,6 +714,7 @@ impl ServerState {
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
             structure_templates: FxHashMap::default(),
+            maps: stored_maps(&info),
         };
         state.apply_server_settings();
         state.load_saved_levels(other_levels, &info, &tuning, debug_blocks);
@@ -768,6 +792,10 @@ impl ServerState {
     fn handle(&mut self, message: Inbound, now: Instant) {
         match message {
             Inbound::PrepareSpawn(request) => self.prepare_spawn(request),
+            Inbound::DisconnectDuplicates { profile, gate } => {
+                self.disconnect_duplicates(&profile);
+                let _ = gate.send(());
+            }
             Inbound::Join(request) => self.join(request, now),
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
             Inbound::Kick { connection, reason } => {
@@ -870,13 +898,15 @@ impl ServerState {
         // configuration), the only paths packets reach this loop by, so a packet
         // handled here has already been counted there.
         // `ServerPlayer.resetLastActionTime`: the packet kinds vanilla counts as an
-        // action for the idle kick (movement, unsigned chat and keep-alives do not).
+        // action for the idle kick. Chat resets inside `chat::handle_chat`
+        // (`tryHandleChat`) and movement inside the player (`handlePlayerKnownMovement`);
+        // keep-alives and `handleClientTickEnd` never do.
         if matches!(
             packet,
             S::Attack(_)
+                | S::ChatCommand(_)
                 | S::ChatCommandSigned(_)
                 | S::ClientCommand(_)
-                | S::ClientTickEnd(_)
                 | S::ContainerButtonClick(_)
                 | S::ContainerClick(_)
                 | S::Interact(_)
@@ -984,6 +1014,12 @@ impl ServerState {
             S::BlockEntityTagQuery(query) => self.block_entity_tag_query(connection, &query),
             S::EntityTagQuery(query) => self.entity_tag_query(connection, query),
             S::SetGameRule(packet) => self.set_game_rule_packet(connection, &packet),
+            S::JigsawGenerate(packet) => {
+                jigsaw_blocks::jigsaw_generate(self, connection, &packet);
+            }
+            S::SetJigsawBlock(packet) => {
+                jigsaw_blocks::set_jigsaw_block(self, connection, &packet);
+            }
             S::SetStructureBlock(packet) => {
                 structure_blocks::set_structure_block(self, connection, &packet);
             }
@@ -1190,10 +1226,16 @@ impl ServerState {
                 entities,
                 poi,
             } => {
+                let mob_griefing = self.block_changes.context.rules.mob_griefing;
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world
-                        .chunks
-                        .on_loaded_with_records(key.pos, result, entities, poi, now_tick);
+                    world.chunks.on_loaded_with_records(
+                        key.pos,
+                        result,
+                        entities,
+                        poi,
+                        now_tick,
+                        mob_griefing,
+                    );
                 }
             }
             IoCompletion::ChunkGenerated {
@@ -1379,6 +1421,29 @@ impl ServerState {
         }
     }
 
+    /// `PlayerList.disconnectAllPlayersWithProfile`: kicks every online session of `profile`
+    /// (and, in proxy online mode, every session of the same name ignoring case, D9) and
+    /// removes it from the world at once.
+    fn disconnect_duplicates(&mut self, profile: &GameProfile) {
+        let same_name = self.settings.proxy_online_mode;
+        let mut duplicates: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, player)| {
+                player.uuid() == profile.id
+                    || (same_name && player.name().eq_ignore_ascii_case(&profile.name))
+            })
+            .map(|(connection, _)| *connection)
+            .collect();
+        duplicates.sort_unstable();
+        for connection in duplicates {
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.kick(duplicate_login());
+            }
+            self.remove(connection, "You logged in from another location");
+        }
+    }
+
     /// First half of a join (§6 data flow 3): resolve duplicates, then request the player's
     /// data. The player enters the game in [`ServerState::finish_join`].
     fn begin_join(&mut self, joiner: Joiner) {
@@ -1423,23 +1488,7 @@ impl ServerState {
         // same profile is kicked (and, in proxy online mode, also one with the same name
         // ignoring case, D9). Its quit save is submitted here, before the new load, so the
         // per-UUID FIFO makes the new session read it (G2).
-        let same_name = self.settings.proxy_online_mode;
-        let mut duplicates: Vec<ConnectionId> = self
-            .players
-            .iter()
-            .filter(|(_, player)| {
-                player.uuid() == uuid
-                    || (same_name && player.name().eq_ignore_ascii_case(&joiner.profile.name))
-            })
-            .map(|(connection, _)| *connection)
-            .collect();
-        duplicates.sort_unstable();
-        for connection in duplicates {
-            if let Some(player) = self.players.get_mut(&connection) {
-                player.kick(duplicate_login());
-            }
-            self.remove(connection, "You logged in from another location");
-        }
+        self.disconnect_duplicates(&joiner.profile);
         // A join still waiting for its data or its spawn is replaced; its load completes as
         // stale.
         if let Some(old) = self.pending.remove(&uuid) {
@@ -1584,11 +1633,14 @@ impl ServerState {
         let connection = request.connection;
         let enforces_secure_chat = self.enforces_secure_chat();
 
-        let mut player = Player::new(request, entity_id, spawn, now, self.tick_count);
-        // `chat-spam-threshold-seconds`: vanilla builds the throttler at login.
-        player
-            .chat_spam_mut()
-            .set_threshold(self.settings.chat_spam_threshold_seconds.saturating_mul(20));
+        let mut player = Player::new(
+            request,
+            entity_id,
+            spawn,
+            now,
+            self.tick_count,
+            self.settings.chat_spam_threshold_seconds,
+        );
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
@@ -1851,11 +1903,15 @@ impl ServerState {
         // Before the game time advances, as vanilla sends it before the levels tick.
         self.sync_game_time();
         self.tick_world_state();
-        // Every level's world border advances, a moving one towards its target
-        // (vanilla `ServerLevel.tick`: `getWorldBorder().tick()`).
-        for level in self.level_ids() {
-            if let Some(world) = self.level_world_mut(level) {
-                world.chunks.world_border.tick();
+        // Every level's world border advances, a moving one towards its target, but only
+        // while the game runs normally (vanilla `ServerLevel.tick` calls
+        // `getWorldBorder().tick()` inside its `runsNormally` gate, so `/tick freeze`
+        // stops a moving border where it stands).
+        if self.tick_rate.runs_normally() {
+            for level in self.level_ids() {
+                if let Some(world) = self.level_world_mut(level) {
+                    world.chunks.world_border.tick();
+                }
             }
         }
         let millis =
@@ -1965,6 +2021,33 @@ impl ServerState {
         }
     }
 
+    /// The players' tracker tick (step 6b's tracking half): team colours first, then
+    /// viewers, pairing and changes, with each vehicle's passenger list for the
+    /// pairing bundles.
+    fn tick_player_tracking(&mut self) {
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        let mob_waypoints = self.mob_waypoint_views();
+        let vehicle_passengers = self.vehicle_passenger_lists();
+        self.tracking.tick(
+            &mut self.players,
+            &self.world.chunks,
+            &mob_waypoints,
+            &vehicle_passengers,
+        );
+    }
+
+    /// Each stored vehicle's passenger list by its entity id, for a rider's pairing
+    /// bundle (`sendPairingData` builds the packet from the vehicle).
+    fn vehicle_passenger_lists(&self) -> rustc_hash::FxHashMap<i32, Vec<i32>> {
+        self.block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|entity| !entity.base.passenger_ids.is_empty())
+            .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
+            .collect()
+    }
+
     /// Steps 4b to 6d of a tick for the level worked on, with only its players in view.
     fn tick_level(&mut self, now: Instant) {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
@@ -2043,6 +2126,8 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            false,
+            i32::from(self.settings.view_distance) * 16,
         );
         // M7 W3-K: the outbox's item spawns and block drops, after its packets.
         self.spawn_from_events(item_events);
@@ -2080,14 +2165,13 @@ impl ServerState {
         // the chunk batches, so a chunk sent this tick can pair its players at once. The
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
-        self.tracking.set_team_colors(&self.scoreboard.board);
-        let mob_waypoints = self.mob_waypoint_views();
-        self.tracking
-            .tick(&mut self.players, &self.world.chunks, &mob_waypoints);
+        self.tick_player_tracking();
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
+        // 6b. The carried compasses' inventory tick (a lost lodestone clears the target).
+        inventory::tick_compasses(self);
         // 6b. Maps: the carried decorations, the colour scan of maps in hand and their update
         // packets (vanilla's inventory tick and `synchronizeSpecialItemUpdates`).
         self.tick_maps();
@@ -2106,6 +2190,8 @@ impl ServerState {
         if runs {
             let mark = self.outbox_len();
             self.tick_block_entities();
+            // `SignBlockEntity.tick`: a sign's editor right dies with its editor's presence.
+            self.tick_sign_editors();
             // The trial spawners' omen conversions of players, in the tick they saw them.
             self.drain_omen_updates();
             // A dispenser's equipment onto a player, in the tick it dispensed.
@@ -2179,27 +2265,20 @@ impl ServerState {
         // The root `stopwatches` saved data is global, like the scoreboard.
         let mut stopwatches = self.stopwatches.take_changes(monotonic_ms()).map(Box::new);
         let command_storage = self.command_storage.take_changes();
-        // Maps are their own saved-data files, per level; the id counter is the overworld's.
-        let last_map_id = self.map_index.last();
+        // Maps are their own saved-data files in one server-wide store, with the id counter.
+        self.storage.save_maps(MapsSave {
+            maps: self
+                .maps
+                .take_dirty()
+                .into_iter()
+                .map(|(id, data)| (id, data.to_nbt()))
+                .collect(),
+            last_map_id: Some(self.map_index.last()),
+        });
         for level in self.level_ids() {
-            let maps = self
-                .level_world_mut(level)
-                .map_or_else(Vec::new, |world| world.maps.take_dirty());
-            let overworld = level == LevelId::OVERWORLD;
-            if maps.is_empty() && !overworld {
+            let Some(level_state) = self.level_world(level).map(|world| &world.level_state) else {
                 continue;
-            }
-            self.storage.save_maps(MapsSave {
-                level,
-                maps: maps
-                    .into_iter()
-                    .map(|(id, data)| (id, data.to_nbt()))
-                    .collect(),
-                last_map_id: overworld.then_some(last_map_id),
-            });
-        }
-        let level_state = &self.world.level_state;
-        for level in self.level_ids() {
+            };
             let mut save = if level == LevelId::OVERWORLD {
                 level_state.save_request(self.settings.game_mode)
             } else {
@@ -2234,6 +2313,10 @@ impl ServerState {
             save.border = self
                 .level_world(level)
                 .map(|world| crate::game::world::border_settings(&world.border()));
+            // The one-time POI repair record, when it ran in this level this session.
+            save.poi_ticket_repair_done = self
+                .level_world(level)
+                .and_then(|world| world.chunks.poi_repair_done_pending().then_some(true));
             self.storage.save_level(save);
         }
     }

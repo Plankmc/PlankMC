@@ -84,8 +84,8 @@ record! {
     /// `tooltip_display`: whether the tooltip is split into lines, whether it is hidden, and
     /// which components it leaves out.
     pub struct TooltipDisplay {
-        /// Split the tooltip into one line per component (26.4; absent means true).
-        pub split_lines: bool => def "split_lines" = true,
+        /// Split the tooltip into one line per component (26.4 only; absent means true).
+        pub split_lines: bool => v264 "split_lines" = true,
         /// Hide the whole tooltip.
         pub hide_tooltip: bool => def "hide_tooltip" = false,
         /// Components whose tooltip lines are hidden (a set in insertion order).
@@ -853,18 +853,37 @@ mod tests {
 
     #[test]
     fn tooltip_display_saved_form_omits_the_default_split_lines() {
-        assert_eq!(display(true).encode(&JsonOps).unwrap(), json!({}));
-        assert_eq!(
-            display(false).encode(&JsonOps).unwrap(),
-            json!({"split_lines": false})
-        );
-        assert_eq!(
-            TooltipDisplay::decode(&JsonOps, &json!({"hide_tooltip": true})).unwrap(),
-            TooltipDisplay {
-                split_lines: true,
-                hide_tooltip: true,
-                hidden_components: Vec::new(),
-            }
-        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert_eq!(display(true).encode(&JsonOps).unwrap(), json!({}));
+            assert_eq!(
+                display(false).encode(&JsonOps).unwrap(),
+                json!({"split_lines": false})
+            );
+            assert_eq!(
+                TooltipDisplay::decode(&JsonOps, &json!({"hide_tooltip": true})).unwrap(),
+                TooltipDisplay {
+                    split_lines: true,
+                    hide_tooltip: true,
+                    hidden_components: Vec::new(),
+                }
+            );
+        });
+        // 26.3 has no split_lines field: it is never written, and a value in item data is
+        // ignored (the older codec does not know the key), not kept for the next save.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert_eq!(display(false).encode(&JsonOps).unwrap(), json!({}));
+            assert_eq!(
+                TooltipDisplay::decode(
+                    &JsonOps,
+                    &json!({"split_lines": false, "hide_tooltip": true})
+                )
+                .unwrap(),
+                TooltipDisplay {
+                    split_lines: true,
+                    hide_tooltip: true,
+                    hidden_components: Vec::new(),
+                }
+            );
+        });
     }
 }

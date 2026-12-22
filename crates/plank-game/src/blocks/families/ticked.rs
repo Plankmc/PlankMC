@@ -67,6 +67,13 @@ fn turn_to_dirt(world: &mut dyn BlockWorld, pos: BlockPos) {
         let old = world.state(pos);
         let dirt = crate::entity::push_up::push_entities_up(world, old, dirt, pos);
         world.set_block_default(pos, dirt, UpdateFlags::ALL);
+        // `turnToBaseBlock(null, ...)`: BLOCK_CHANGE with the new state, no source.
+        crate::world::game_event::post_game_event(
+            world,
+            crate::world::game_event::GameEvent::BLOCK_CHANGE,
+            crate::world::game_event::block_center(pos),
+            &crate::world::game_event::GameEventContext::of_state(dirt),
+        );
     }
 }
 

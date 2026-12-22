@@ -759,7 +759,7 @@ fn brain_nbt_read_failures_leave_the_brain_unchanged() {
                 entry(Tag::Short(9)).with("ttl", Tag::String("x".into())),
             )
             .with(
-                "minecraft:visited_block_positions",
+                "minecraft:sniffer_explored_positions",
                 entry(Tag::Compound(Compound::new())),
             ),
     );

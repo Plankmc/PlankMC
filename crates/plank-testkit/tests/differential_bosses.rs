@@ -35,6 +35,9 @@
 //! * [`tnt_crystal_hurts_dragon`]: a crystal destroyed by a TNT blast beside the dragon it
 //!   heals: the same total health loss on both servers.
 //! * [`dragon_fight_start_26_4`]: the dragon fight's start on Paper 26.4.
+//! * [`dragon_contact`]: Alpha first stands at a hovering dragon's head (the head hurt's
+//!   `mob_attack` damage and health packets), then under its wing (the push's motion packets).
+//! * [`dragon_contact_26_4`]: the same contact with a zombie victim on Paper 26.4.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -1333,5 +1336,252 @@ async fn dragon_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("arrival", 20).await?;
     lab.s.run_ticks("fight", 60).await?;
     lab.window("dragon fight start", from, Style::QUIET, &dragon_line);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dragon_contact() {
+    differential_with(&end_setup(), "bosses_dragon_contact", |lab| {
+        Box::pin(dragon_contact_body(lab))
+    });
+}
+
+/// A motion packet with its horizontal components exact and the vertical one hidden: the
+/// scripted client's fall timing between the teleport and the tick differs between the
+/// servers (measured: the y velocity after the same head knockback), while the pushes being
+/// compared here are horizontal. The entity label is hidden (the servers number their
+/// entities differently).
+fn dragon_contact_motion_line(l: &str) -> Option<String> {
+    let rest = l.strip_prefix("motion ")?;
+    let (_label, coords) = rest.split_once(' ')?;
+    let inner = coords.strip_prefix('(')?.strip_suffix(')')?;
+    let mut parts = inner.split(", ");
+    let x = parts.next()?;
+    let _y = parts.next()?;
+    let z = parts.next()?;
+    Some(format!("motion <e> ({x}, *, {z})"))
+}
+
+/// The position of the entity tagged `tag`, read with `data get` in the end (the wing push's
+/// displacement, which no packet to the watcher records).
+async fn dragon_contact_pos(lab: &mut Lab<'_>, tag: &str) -> Result<[f64; 3]> {
+    let answer = lab
+        .cmd(&format!(
+            "execute in minecraft:the_end run data get entity @{tag} Pos"
+        ))
+        .await?;
+    let list = answer
+        .split('[')
+        .nth(1)
+        .with_context(|| format!("no position list in {answer:?}"))?;
+    let mut pos = [0.0; 3];
+    for (slot, value) in pos.iter_mut().zip(list.split(", ").take(3)) {
+        *slot = value
+            .trim_end_matches(['d', ']'])
+            .parse()
+            .with_context(|| format!("no position number in {answer:?}"))?;
+    }
+    Ok(pos)
+}
+
+/// A zombie victim's contact lines: the `mob_attack` damage event (labels hidden), its exact
+/// synced health, its hurt animation shape, and its motion.
+fn dragon_contact_zombie_line(l: &str) -> Option<String> {
+    if l.starts_with("damage_event ") && l.contains(" mob_attack ") {
+        return Some("damage_event <victim> mob_attack".to_owned());
+    }
+    if l.starts_with("hurt_animation ") {
+        return Some(mask(l, "hurt_animation ", " "));
+    }
+    if let Some(line) = dragon_contact_motion_line(l) {
+        return Some(line);
+    }
+    if l.starts_with("entity_data ") {
+        for token in l.split(", ") {
+            let token = token.trim_matches(|c| c == '[' || c == ']');
+            if let Some(health) = token.strip_prefix("9=") {
+                return Some(format!("entity_data <e> [9={health}]"));
+            }
+        }
+    }
+    None
+}
+
+/// The contact lines of [`dragon_contact_body`]: the head hurt's damage event (the dragon's
+/// cause hidden), Alpha's exact health and hurt animation after it, and its motion.
+fn dragon_contact_health_line(l: &str) -> Option<String> {
+    if l.starts_with("damage_event @Alpha mob_attack") {
+        return Some("damage_event @Alpha mob_attack".to_owned());
+    }
+    if l.starts_with("set_health ") || l.starts_with("hurt_animation @Alpha") {
+        return Some(l.to_owned());
+    }
+    dragon_contact_motion_line(l)
+}
+
+/// Alpha stands at a hovering dragon's head, then under its wing. The dragon hovers at
+/// (100.5, 79, 12) facing -Z, so its head hangs at (100.5, 78, 5.5) with Alpha's platform
+/// under it, and wing1's inflated box covers (104.5, 78, 12.5). The head phase compares the
+/// head hurt's packets (the contact tick only: the end level's difficulty scaling is the
+/// same on both servers; the second tick's cooldown outcome is not part of the contact);
+/// the wing phase (the dragon sits, so no wing damage) compares the push's
+/// motion packets on a zombie under the wing.
+async fn dragon_contact_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run fill 90 77 0 110 77 18 minecraft:stone",
+        "execute in minecraft:the_end run fill 90 78 0 110 86 18 minecraft:air",
+        "execute in minecraft:the_end run tp Alpha 95.5 78 2.5 0 0",
+        "gamemode survival Alpha",
+    ])
+    .await?;
+    // The level change restarts the client-load timer (60 ticks): wait it out (or the
+    // client's own player_loaded, whichever lands first) so the head hurt is not
+    // refused as not-yet-loaded under load.
+    lab.steps("arrival", 80).await?;
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 79 12 \
+         {Tags:[\"d\"],DragonPhase:10,PersistenceRequired:1b,Rotation:[0f,0f]}",
+    )
+    .await?;
+    // Let the parts settle: the head contact reads the previous tick's head box.
+    lab.steps("settle", 3).await?;
+    lab.cmd("execute in minecraft:the_end run tp Alpha 100.5 78 5.5 0 0")
+        .await?;
+    // The window is the contact tick only (the teleport's own record, with any health
+    // regeneration it carries, is not part of the contact).
+    let from = lab.s.records().len();
+    lab.steps("head", 1).await?;
+    lab.require_lines(from, "the head hurt Alpha", |l| {
+        l.starts_with("damage_event @Alpha mob_attack")
+    })?;
+    lab.window(
+        "dragon head contact",
+        from,
+        Style::FULL,
+        &dragon_contact_health_line,
+    );
+    // The wing phase pushes a zombie under wing1: a push to the scripted Alpha sends no
+    // packet on either server (its client-reported position is authoritative and a bare
+    // push carries no velocity sync), while a mob's push shows in its tracker motion.
+    lab.cmd("gamemode spectator Alpha").await?;
+    lab.cmd("execute in minecraft:the_end run tp Alpha 95.5 78 2.5 0 0")
+        .await?;
+    let from = lab.s.records().len();
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:zombie 104.5 78 12.5 \
+         {Tags:[\"z\"],PersistenceRequired:1b}",
+    )
+    .await?;
+    lab.steps("wing", 2).await?;
+    let pos = dragon_contact_pos(lab, "e[tag=z,limit=1]").await?;
+    lab.out.push(format!(
+        "zombie east displacement over 1: {}",
+        pos[0] - 104.5 > 1.0
+    ));
+    lab.window(
+        "dragon wing push",
+        from,
+        Style::FULL,
+        &dragon_contact_zombie_line,
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn dragon_contact_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut setup = end_setup();
+    setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&setup, "bosses_dragon_contact_26_4", |lab| {
+        Box::pin(dragon_contact_body_26_4(lab))
+    });
+}
+
+/// The 26.4 lane of [`dragon_contact_body`]: bulk ticks instead of per-tick steps, whose
+/// delimiter the 26.4 client session does not surface after the dimension change.
+async fn dragon_contact_body_26_4(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "gamemode spectator Alpha",
+    ])
+    .await?;
+    lab.s
+        .commands(&[
+            "execute in minecraft:the_end run forceload add 5 0 6 1",
+            "execute in minecraft:the_end run tp Alpha 95.5 78 2.5 0 0",
+        ])
+        .await?;
+    lab.s
+        .settle_chunks(std::time::Duration::from_secs(1))
+        .await?;
+    lab.s.wait(std::time::Duration::from_secs(10)).await?;
+    lab.s.run_ticks("arrival", 80).await?;
+    // The platform fills run only once the chunks are loaded (before that a fill into an
+    // unloaded chunk places nothing, and the zombie would fall through the head's box).
+    for fill in [
+        "execute in minecraft:the_end run fill 90 77 0 110 77 18 minecraft:stone",
+        "execute in minecraft:the_end run fill 90 78 0 110 86 18 minecraft:air",
+    ] {
+        let answer = lab.cmd(fill).await?;
+        ensure!(answer.contains("filled"), "the fill failed: {answer}");
+    }
+    lab.s
+        .commands(&["execute in minecraft:the_end run tp Alpha 95.5 78 2.5 0 0"])
+        .await?;
+    lab.s.run_ticks("platform settle", 5).await?;
+    lab.s
+        .commands(&["execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 79 12 {Tags:[\"d\"],DragonPhase:10,PersistenceRequired:1b,Rotation:[0f,0f]}"])
+        .await?;
+    lab.s.run_ticks("settle", 10).await?;
+    // The head phase hurts a zombie standing at the head (the 26.4 lane's bulk ticks give
+    // the scripted client no per-tick move packets around a knockback). The window starts
+    // at the summon: the contact begins on the first tick, before any settle could run.
+    let from = lab.s.records().len();
+    lab.s.commands(&["execute in minecraft:the_end run summon minecraft:zombie 100.5 78 5.5 {Tags:[\"z\"],PersistenceRequired:1b}"])
+        .await?;
+    lab.s.run_ticks("head", 2).await?;
+    // The spectator watcher receives no entity packets in this lane, so the hurt is read
+    // back from the zombie itself: its exact health (the head's 10 at the end level's
+    // difficulty scaling) and its knockback displacement away from the dragon.
+    let health = health(lab, "z").await?;
+    lab.out
+        .push(format!("zombie health after the head contact: {health}"));
+    let pos = dragon_contact_pos(lab, "e[tag=z,limit=1]").await?;
+    lab.out.push(format!(
+        "zombie displaced from the dragon: {}",
+        pos[2] < 5.4
+    ));
+    lab.window(
+        "dragon head contact",
+        from,
+        Style::FULL,
+        &dragon_contact_zombie_line,
+    );
+    // The wing phase pushes the same zombie under wing1 (the dragon sits: push only).
+    let from = lab.s.records().len();
+    lab.s
+        .commands(&["execute in minecraft:the_end run tp @e[tag=z,limit=1] 104.5 78 12.5"])
+        .await?;
+    lab.s.run_ticks("wing", 2).await?;
+    let pos = dragon_contact_pos(lab, "e[tag=z,limit=1]").await?;
+    lab.out.push(format!(
+        "zombie east displacement over 1: {}",
+        pos[0] - 104.5 > 1.0
+    ));
+    lab.window(
+        "dragon wing push",
+        from,
+        Style::FULL,
+        &dragon_contact_zombie_line,
+    );
     Ok(())
 }

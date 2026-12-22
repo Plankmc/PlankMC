@@ -93,6 +93,26 @@ pub fn head_id(world: &dyn BlockWorld, id: i32) -> Option<i32> {
     mob.mob.parts.as_ref()?.by_name("head").map(|part| part.id)
 }
 
+/// The box of the part hanging at `anchor`, as placed by the last [`update`] (or at the
+/// origin before the first one).
+pub fn box_of(
+    world: &dyn BlockWorld,
+    id: i32,
+    anchor: PartAnchor,
+) -> Option<plank_data::shapes::Aabb> {
+    let entity = world.context_ref().entities.get(id)?;
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    mob.mob
+        .parts
+        .as_ref()?
+        .parts()
+        .iter()
+        .find(|part| part.anchor == anchor)
+        .map(|part| part.bounds)
+}
+
 /// The part boxes, for the wall check (a copy: the world is borrowed again while it runs).
 pub fn boxes(world: &dyn BlockWorld, id: i32) -> Vec<[f64; 6]> {
     let Some(entity) = world.context_ref().entities.get(id) else {

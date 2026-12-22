@@ -19,6 +19,7 @@ use crate::entity::EntityKind;
 use crate::entity::ai::brain::memory::{Memories, MemoryId, MemoryValue};
 use crate::entity::ai::test_support::Harness;
 use crate::entity::data::{DataValue, index};
+use crate::entity::events::EntityEvent;
 use crate::entity::mob::MobCtx;
 use crate::entity::mob::species::Species;
 use crate::entity::mob::state::AiNote;
@@ -603,6 +604,75 @@ fn m11d_al_pickup_matches_the_held_item() {
         allay_data(&h.world, h.id).inventory,
         Some(stack("minecraft:stone", 4))
     );
+}
+
+/// `SimpleContainer.canAddItem` / `moveItemToOccupiedSlotsWithSameType`: a partial merge into
+/// a matching, not full slot is accepted (the excess stays), and a stack with different
+/// components never merges. `Allay.wantsToPickUp` asks the inventory first.
+#[test]
+fn m11d_al_pickup_is_partial_and_component_aware() {
+    let mut h = harness();
+    h.mob(|cx| {
+        cx.mob_mut()
+            .mob
+            .equipment
+            .set(EquipmentSlot::Mainhand, stack("minecraft:stone", 1));
+    });
+    set_inventory(&mut h.world, h.id, Some(stack("minecraft:stone", 60)));
+    let spec = crate::entity::item::SpawnSpec {
+        pos: [0.5, 64.0, 0.5],
+        motion: [0.0, 0.0, 0.0],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let drop =
+        crate::entity::item::spawn(&mut h.world, stack("minecraft:stone", 8), &spec).unwrap();
+    h.mob(|cx| assert!(wants_to_pick_up(cx, &stack("minecraft:stone", 8))));
+    h.mob(|cx| pick_up_item(cx, drop));
+    assert_eq!(
+        allay_data(&h.world, h.id).inventory,
+        Some(stack("minecraft:stone", 64))
+    );
+    assert!(
+        h.world
+            .context()
+            .events
+            .entities
+            .take()
+            .into_iter()
+            .any(|event| matches!(
+                event,
+                EntityEvent::TakeItem { item, amount: 4, .. } if item == drop
+            )),
+        "the eight-item drop gave four"
+    );
+    // Same item, different custom names: not the same components, so no pickup.
+    set_inventory(&mut h.world, h.id, Some(named("minecraft:stone", 1, "A")));
+    h.mob(|cx| {
+        assert!(wants_to_pick_up(cx, &named("minecraft:stone", 1, "A")));
+        assert!(!wants_to_pick_up(cx, &named("minecraft:stone", 1, "B")));
+    });
+}
+
+fn set_inventory(world: &mut MemoryWorld, id: i32, inventory: Option<ItemStack>) {
+    let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind else {
+        panic!("not a mob")
+    };
+    let Species::Allay(data) = &mut mob.species else {
+        panic!("not an allay")
+    };
+    data.inventory = inventory;
+}
+
+fn named(name: &str, count: i32, text: &str) -> ItemStack {
+    let mut stack = stack(name, count);
+    stack.set(
+        plank_items::ComponentType::CUSTOM_NAME,
+        plank_items::ComponentValue::Text(std::sync::Arc::new(
+            plank_items::components::text::Text::literal(text),
+        )),
+    );
+    stack
 }
 
 // =============================================================================================

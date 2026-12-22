@@ -88,10 +88,12 @@ fn locate_structure(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         return Err(unknown_structure(&reference, &printable));
     };
     let origin = source_pos(exec);
+    let border = exec.state().world.border();
     let found = exec.state().world.generator().locate_structure(
         &targets,
         origin,
         MAX_STRUCTURE_SEARCH_RADIUS,
+        &|chunk| border.is_chunk_in_bounds(chunk),
     );
     let Some((pos, found_id)) = found else {
         return Err(not_found("structure", &printable));

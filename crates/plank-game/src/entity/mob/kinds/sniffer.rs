@@ -26,7 +26,7 @@ use super::super::{Mob, MobCtx};
 use crate::entity::ai::brain::memory::{Memories, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::entity::{Entity, EntityKind};
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 
@@ -172,6 +172,7 @@ impl super::d1::Hooks for Hooks {
     }
 
     fn pre_tick(&self, cx: &mut MobCtx<'_>) -> bool {
+        digging_entity_action(cx);
         drop_seed(cx);
         false
     }
@@ -476,6 +477,26 @@ pub fn on_digging_complete(cx: &mut AiCx<'_, '_>, memories: &mut Memories, succe
         base.pos.z,
     ));
     store_explored_position(cx, memories, on_pos);
+}
+
+/// `Sniffer.tick`'s digging case: every ten ticks it posts `entity_action` at the head
+/// block (`emitDiggingParticles`), which sculk sensors of frequency 4 can hear.
+fn digging_entity_action(cx: &mut MobCtx<'_>) {
+    if state(cx.mob()) != SnifferState::Digging || cx.base().tick_count % 10 != 0 {
+        return;
+    }
+    let head = {
+        let base = cx.base();
+        let head = head_position(base);
+        Vec3::new(head.x, base.pos.y + 0.2, head.z)
+    };
+    let pos = crate::entity::ai::brain::behaviors::containing(head);
+    let id = cx.id;
+    cx.world.post_game_event(
+        crate::world::game_event::events::GameEvent::ENTITY_ACTION,
+        crate::world::game_event::events::block_center(pos),
+        &crate::world::game_event::events::GameEventContext::of(EntityRef::Stored(id)),
+    );
 }
 
 /// The digging tick: at the recorded tick the gift loot table rolls and each stack drops

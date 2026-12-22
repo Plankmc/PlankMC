@@ -37,6 +37,9 @@ pub enum MemoryCodec {
     /// `GlobalPos.CODEC` (M11c1: `home`, the job sites, the meeting point): a compound of the
     /// `dimension` key and the `pos` int array.
     GlobalPos,
+    /// A list of `GlobalPos` (M11d CG: the copper golem's visited and unreachable transport
+    /// positions, a set in vanilla).
+    GlobalPositions,
     /// A codec whose values Plank does not keep (position lists): read without failing and
     /// dropped, never written. No brain Plank simulates registers one.
     Other,
@@ -131,8 +134,8 @@ memory_ids! {
     IsPregnant = "is_pregnant", Unit;
     IsPanicking = "is_panicking", Bool;
     UnreachableTongueTargets = "unreachable_tongue_targets", Transient;
-    VisitedBlockPositions = "visited_block_positions", Other;
-    UnreachableTransportBlockPositions = "unreachable_transport_block_positions", Other;
+    VisitedBlockPositions = "visited_block_positions", GlobalPositions;
+    UnreachableTransportBlockPositions = "unreachable_transport_block_positions", GlobalPositions;
     TransportItemsCooldownTicks = "transport_items_cooldown_ticks", Transient;
     ChargeCooldownTicks = "charge_cooldown_ticks", Int;
     AttackTargetCooldown = "attack_target_cooldown", Int;

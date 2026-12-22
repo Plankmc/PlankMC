@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::Read;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use plank_nbt::{Compound, Tag};
 use serde_json::{Map, Value, json};
 
@@ -102,6 +102,12 @@ impl Assets {
     ///
     /// The converted table is cached next to the verified jar (keyed by its SHA-1), so a host
     /// converts the templates once and every later process only parses the cached JSON.
+    ///
+    /// Each template is read from the jar once: pool discovery converts the templates it scans
+    /// instead of reading them again afterwards, and the remaining templates are converted
+    /// after discovery. The conversion runs on scoped threads sized to the available
+    /// processors (start-up work only); the result is ordered by id whatever the thread
+    /// count, so the table and the cache file are byte-identical to a sequential conversion.
     pub fn templates(&self, selection: &TemplateSelection<'_>) -> Result<Vec<(String, String)>> {
         let cache = self.derived_templates_path();
         if let Ok(bytes) = fs::read(&cache)
@@ -116,17 +122,10 @@ impl Assets {
         let file = fs::File::open(self.server_jar())
             .with_context(|| format!("opening {}", self.server_jar().display()))?;
         let mut archive = zip::ZipArchive::new(file)?;
-        let ids = collect(&mut archive, selection)?;
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            let entry = match read_template(&mut archive, &id)? {
-                Some(root) => serde_json::to_string(
-                    &dense_template(&root).with_context(|| format!("template {id}"))?,
-                )?,
-                None => r#"{"missing":true}"#.to_owned(),
-            };
-            out.push((id, entry));
-        }
+        let version = plank_data::game_data::current();
+        let out: Vec<(String, String)> = collect_and_convert(&mut archive, selection, version)?
+            .into_iter()
+            .collect();
         let table: BTreeMap<&String, &String> = out.iter().map(|(id, entry)| (id, entry)).collect();
         if let Ok(bytes) = serde_json::to_vec(&table) {
             // Best effort: a read-only cache still serves the templates, just slower.
@@ -249,25 +248,122 @@ pub fn dense_template(root: &Compound) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// The template `id` from the jar, or `None` when the jar does not hold it.
-fn read_template(archive: &mut zip::ZipArchive<fs::File>, id: &str) -> Result<Option<Compound>> {
+/// The jar entry holding the template `id`.
+fn entry_name(id: &str) -> String {
     let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
-    let entry = format!("data/{namespace}/structure/{path}.nbt");
+    format!("data/{namespace}/structure/{path}.nbt")
+}
+
+/// The compressed bytes of the template `id` from the jar, or `None` when the jar does not
+/// hold it.
+fn read_entry(archive: &mut zip::ZipArchive<fs::File>, id: &str) -> Result<Option<Vec<u8>>> {
+    let entry = entry_name(id);
     let mut compressed = Vec::new();
     match archive.by_name(&entry) {
         Ok(mut file) => file.read_to_end(&mut compressed)?,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("reading {entry}")),
     };
+    Ok(Some(compressed))
+}
+
+/// The decoded template of compressed `entry` bytes.
+fn decode_entry(id: &str, compressed: Option<&[u8]>) -> Result<Option<Compound>> {
+    let Some(compressed) = compressed else {
+        return Ok(None);
+    };
+    let entry = entry_name(id);
     let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(compressed.as_slice()).read_to_end(&mut bytes)?;
+    flate2::read::GzDecoder::new(compressed).read_to_end(&mut bytes)?;
     let (_, root) =
         plank_nbt::from_file_bytes(&bytes).with_context(|| format!("decoding {entry}"))?;
     Ok(Some(root))
 }
 
-/// Every template id the features, the jigsaw structures and the legacy folders name.
-fn collect(
+/// Decodes one entry and applies `process`, under the served `version` (the dense
+/// conversion reads version-selected block data).
+fn run_one<U, F>(
+    id: &str,
+    compressed: Option<&[u8]>,
+    version: plank_data::GameVersion,
+    process: &F,
+) -> Result<U>
+where
+    F: Fn(&str, Option<Compound>) -> Result<U>,
+{
+    plank_data::game_data::with_version(version, || {
+        decode_entry(id, compressed).and_then(|root| process(id, root))
+    })
+}
+
+/// Applies `process` to the decoded template of every id in `ids`, in input order.
+///
+/// The compressed entries are read first through the one archive; the decoding and the
+/// processing then run on scoped threads sized to the available processors, writing into
+/// indexed slots, so the output order (and the first error reported) does not depend on
+/// the thread count.
+fn process_batch<U, F>(
+    archive: &mut zip::ZipArchive<fs::File>,
+    ids: &[String],
+    version: plank_data::GameVersion,
+    process: F,
+) -> Result<Vec<U>>
+where
+    U: Send,
+    F: Fn(&str, Option<Compound>) -> Result<U> + Sync + Send,
+{
+    let mut compressed: Vec<Option<Vec<u8>>> = Vec::with_capacity(ids.len());
+    for id in ids {
+        compressed.push(read_entry(archive, id)?);
+    }
+    let threads = template_threads(ids.len());
+    if threads <= 1 {
+        let mut out = Vec::with_capacity(ids.len());
+        for (id, entry) in ids.iter().zip(&compressed) {
+            out.push(run_one(id, entry.as_deref(), version, &process)?);
+        }
+        return Ok(out);
+    }
+    let chunk_size = ids.len().div_ceil(threads);
+    let mut slots: Vec<Option<Result<U>>> = (0..ids.len()).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        for ((chunk_ids, chunk_entries), chunk_slots) in ids
+            .chunks(chunk_size)
+            .zip(compressed.chunks(chunk_size))
+            .zip(slots.chunks_mut(chunk_size))
+        {
+            let process = &process;
+            scope.spawn(move || {
+                for ((id, entry), slot) in chunk_ids
+                    .iter()
+                    .zip(chunk_entries)
+                    .zip(chunk_slots.iter_mut())
+                {
+                    *slot = Some(run_one(id, entry.as_deref(), version, process));
+                }
+            });
+        }
+    });
+    let mut out = Vec::with_capacity(ids.len());
+    for slot in slots {
+        out.push(slot.ok_or_else(|| anyhow!("a template worker produced no result"))??);
+    }
+    Ok(out)
+}
+
+/// How many threads convert templates: the available processors, at most 16.
+fn template_threads(count: usize) -> usize {
+    if count <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 16)
+        .min(count)
+}
+
+/// Every template id the configured features name, plus the legacy folders in the jar.
+fn feature_and_legacy_ids(
     archive: &mut zip::ZipArchive<fs::File>,
     selection: &TemplateSelection<'_>,
 ) -> Result<BTreeSet<String>> {
@@ -276,12 +372,32 @@ fn collect(
         let value: Value = serde_json::from_str(json).with_context(|| format!("feature {id}"))?;
         collect_feature_ids(&value, &mut ids)?;
     }
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(|name| name.ok().map(std::borrow::Cow::into_owned))
+        .collect();
+    for name in names {
+        let Some(path) = name
+            .strip_prefix(STRUCTURE_DIR)
+            .and_then(|rest| rest.strip_suffix(".nbt"))
+        else {
+            continue;
+        };
+        if LEGACY_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
+            ids.insert(format!("minecraft:{path}"));
+        }
+    }
+    Ok(ids)
+}
 
-    let structures = selection.structures;
-    let pools = selection.template_pools;
+/// The start pools the jigsaw structures name and their alias targets (the alias names
+/// themselves are recorded so an undefined pool that is an alias is not an error).
+fn start_pool_queue(
+    selection: &TemplateSelection<'_>,
+) -> Result<(VecDeque<String>, BTreeSet<String>)> {
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut aliases = BTreeSet::new();
-    for (id, json) in structures {
+    for (id, json) in selection.structures {
         let structure: Value =
             serde_json::from_str(json).with_context(|| format!("structure {id}"))?;
         if structure.get("type").and_then(Value::as_str) != Some("minecraft:jigsaw") {
@@ -298,9 +414,24 @@ fn collect(
             collect_alias_targets(bindings, &mut queue, &mut aliases);
         }
     }
+    Ok((queue, aliases))
+}
+
+/// Converts every template the features, the jigsaw structures and the legacy folders name,
+/// by id. The jigsaw templates are converted as pool discovery scans them (each is read
+/// once); the feature and legacy templates that discovery did not already convert follow.
+fn collect_and_convert(
+    archive: &mut zip::ZipArchive<fs::File>,
+    selection: &TemplateSelection<'_>,
+    version: plank_data::GameVersion,
+) -> Result<BTreeMap<String, String>> {
+    let others = feature_and_legacy_ids(archive, selection)?;
+    let (mut queue, aliases) = start_pool_queue(selection)?;
+    let pools = selection.template_pools;
     let mut seen_pools = BTreeSet::new();
     let mut jigsaw_ids = BTreeSet::new();
     let mut to_scan: VecDeque<String> = VecDeque::new();
+    let mut converted: BTreeMap<String, String> = BTreeMap::new();
     loop {
         while let Some(pool) = queue.pop_front() {
             if pool == "minecraft:empty" || !seen_pools.insert(pool.clone()) {
@@ -326,31 +457,43 @@ fn collect(
                 }
             }
         }
-        let Some(id) = to_scan.pop_front() else {
+        if to_scan.is_empty() {
             break;
-        };
-        if let Some(root) = read_template(archive, &id)? {
-            queue.extend(jigsaw_pools(&root));
+        }
+        let batch: Vec<String> = to_scan.drain(..).collect();
+        let results = process_batch(archive, &batch, version, |id, root| {
+            Ok(match root {
+                Some(root) => {
+                    let entry = serde_json::to_string(
+                        &dense_template(&root).with_context(|| format!("template {id}"))?,
+                    )?;
+                    (entry, jigsaw_pools(&root))
+                }
+                None => (r#"{"missing":true}"#.to_owned(), Vec::new()),
+            })
+        })?;
+        for (id, (entry, pools)) in batch.into_iter().zip(results) {
+            queue.extend(pools);
+            converted.insert(id, entry);
         }
     }
-    ids.extend(jigsaw_ids);
 
-    let names: Vec<String> = archive
-        .file_names()
-        .filter_map(|name| name.ok().map(std::borrow::Cow::into_owned))
+    let remaining: Vec<String> = others
+        .into_iter()
+        .filter(|id| !converted.contains_key(id))
         .collect();
-    for name in names {
-        let Some(path) = name
-            .strip_prefix(STRUCTURE_DIR)
-            .and_then(|rest| rest.strip_suffix(".nbt"))
-        else {
-            continue;
-        };
-        if LEGACY_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
-            ids.insert(format!("minecraft:{path}"));
-        }
+    let entries = process_batch(archive, &remaining, version, |id, root| {
+        Ok(match root {
+            Some(root) => serde_json::to_string(
+                &dense_template(&root).with_context(|| format!("template {id}"))?,
+            )?,
+            None => r#"{"missing":true}"#.to_owned(),
+        })
+    })?;
+    for (id, entry) in remaining.into_iter().zip(entries) {
+        converted.insert(id, entry);
     }
-    Ok(ids)
+    Ok(converted)
 }
 
 /// The `pool` of every jigsaw block of a template.
@@ -695,5 +838,123 @@ mod tests {
         assert_eq!(table_get(&table, "a"), Some("1"));
         assert_eq!(table_get(&table, "b"), Some("2"));
         assert_eq!(table_get(&table, "c"), None);
+    }
+
+    /// SHA-1 hex of `bytes`.
+    fn sha1_hex(bytes: &[u8]) -> String {
+        use sha1::Digest as _;
+        let mut hex = String::with_capacity(40);
+        for byte in sha1::Sha1::digest(bytes) {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// SHA-1 of a template table in entry order.
+    fn table_hash(entries: &[(String, String)]) -> String {
+        use sha1::Digest as _;
+        let mut hasher = sha1::Sha1::new();
+        for (id, entry) in entries {
+            hasher.update(id.as_bytes());
+            hasher.update([0]);
+            hasher.update(entry.as_bytes());
+            hasher.update([0]);
+        }
+        let mut hex = String::with_capacity(40);
+        for byte in hasher.finalize() {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// The converted template table and the cache file written for it are pinned per
+    /// version: the conversion may be reorganized, but the table installed for world
+    /// generation and every byte of the cache file must stay identical, and a second
+    /// start reading the cache must give the same table.
+    #[test]
+    fn template_table_and_cache_are_pinned_for_both_versions() {
+        // (version id, table hash, cache file hash)
+        const PINNED: [(&str, &str, &str); 2] = [
+            (
+                "26.3",
+                "8d1a827a81a118afc944e9421dff012e76e528b4",
+                "dde146bf01849a4a0edb69e3fabe004d1299b4cc",
+            ),
+            (
+                "26.4",
+                "d851a0387ed980d3c682e2080a4cd8b297373b6e",
+                "e5aa501a30924f037c26d0ee1ce7647ece977305",
+            ),
+        ];
+        for (id, pinned_table, pinned_cache) in PINNED {
+            let release = crate::version::game_version(id).expect("a listed release");
+            let version = plank_data::game_version::ALL
+                .iter()
+                .find(|version| version.name() == id)
+                .copied()
+                .expect("a supported version");
+            let shared = crate::testing::assets_for(release).expect("official server jar");
+            let dir = tempfile::tempdir().expect("a tempdir");
+            let cache_dir = dir.path().join("cache");
+            fs::create_dir_all(&cache_dir).expect("cache dir");
+            fs::copy(
+                shared.outer_jar(),
+                cache_dir.join(format!("mojang_{id}.jar")),
+            )
+            .expect("copy the outer jar");
+            fs::copy(
+                shared.server_jar(),
+                cache_dir.join(format!("mojang_{id}.server.jar")),
+            )
+            .expect("copy the server jar");
+            let assets = Assets::cached(release, &cache_dir).expect("cached assets");
+            let tables = plank_data::worldgen::tables(version);
+            let selection = TemplateSelection {
+                features: tables.features,
+                template_pools: tables.template_pools,
+                structures: tables.structures,
+            };
+            let first =
+                plank_data::game_data::with_version(version, || assets.templates(&selection))
+                    .expect("converted templates");
+            let cache_path = assets.derived_templates_path();
+            let cache_bytes = fs::read(&cache_path).expect("the cache file written");
+            let cache_hash = sha1_hex(&cache_bytes);
+            let first_hash = table_hash(&first);
+            assert_eq!(first_hash, pinned_table, "{id} template table");
+            assert_eq!(cache_hash, pinned_cache, "{id} template cache file");
+            assert_eq!(first.len(), EXPECTED_TEMPLATES, "{id} template count");
+            // The installed table reads back identical.
+            plank_data::worldgen::install_structure_templates_for(version, first.clone());
+            let installed: Vec<(String, String)> =
+                plank_data::game_data::with_version(version, || {
+                    let mut ids: Vec<&str> =
+                        plank_data::worldgen::structure_template_ids().collect();
+                    ids.sort_unstable();
+                    ids.iter()
+                        .map(|id| {
+                            (
+                                (*id).to_owned(),
+                                plank_data::worldgen::structure_template_for(version, id)
+                                    .expect("an installed template")
+                                    .to_owned(),
+                            )
+                        })
+                        .collect()
+                });
+            assert_eq!(table_hash(&installed), first_hash, "{id} installed table");
+            // A second start reads the cache and gives the same table.
+            let second =
+                plank_data::game_data::with_version(version, || assets.templates(&selection))
+                    .expect("templates from the cache");
+            assert_eq!(second, first, "{id} cached table");
+            assert_eq!(
+                sha1_hex(&fs::read(&cache_path).expect("the cache file")),
+                cache_hash,
+                "{id} cache file after the second start"
+            );
+        }
     }
 }

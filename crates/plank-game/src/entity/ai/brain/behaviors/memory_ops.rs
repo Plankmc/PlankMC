@@ -50,6 +50,11 @@ pub fn is_adult(cx: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
     !cx.mob.mob().is_baby()
 }
 
+/// `!isSleeping` of the body (a [`MobPredicate`]; the villager's wanted-item predicate).
+pub fn not_sleeping(cx: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
+    !cx.mob.is_sleeping()
+}
+
 // =============================================================================================
 // EraseMemoryIf
 // =============================================================================================
@@ -164,7 +169,7 @@ impl CopyMemoryWithExpiry {
             return false;
         }
         let (min, max) = self.duration;
-        let ttl = cx.mob.l().next_int_bounded(max - min + 1) + min;
+        let ttl = cx.mob.l().next_int_between_inclusive(min, max);
         memories.set_with_expiry(self.target, value, i64::from(ttl));
         true
     }

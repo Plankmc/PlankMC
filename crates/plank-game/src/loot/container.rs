@@ -114,9 +114,9 @@ pub fn shuffle_and_split(
     *result = kept;
     while available_slots > result.len() + splittable.len() && !splittable.is_empty() {
         let top = i32::try_from(splittable.len() - 1).unwrap_or(i32::MAX);
-        let index = usize::try_from(random.next_int_between(0, top)).unwrap_or(0);
+        let index = usize::try_from(random.next_int_in_range(0, top)).unwrap_or(0);
         let mut stack = splittable.remove(index);
-        let take = random.next_int_between(1, stack.count() / 2);
+        let take = random.next_int_in_range(1, stack.count() / 2);
         let copy = stack.split(take);
         if stack.count() > 1 && random.next_boolean() {
             splittable.push(stack);

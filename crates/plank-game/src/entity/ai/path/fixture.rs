@@ -480,6 +480,10 @@ pub(crate) fn path_mob(facts: &MobFacts, pos: Vec3) -> PathMob {
     );
     PathMob {
         pos,
+        walks_on_powder_snow: crate::living::travel::can_walk_on_powder_snow(
+            facts.type_id,
+            &plank_items::ItemStack::EMPTY,
+        ),
         aabb: [
             pos.x - half,
             pos.y,

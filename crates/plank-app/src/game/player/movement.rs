@@ -26,7 +26,7 @@
 //! instead of 100 (`elytra_movement_check` on), never count as floating, and its server-side
 //! travel glides (`fly_into_wall` included, [`ServerState::players_server_travel`]).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use plank_data::blocks;
 use plank_data::shapes::Aabb;
@@ -66,6 +66,9 @@ const CLIENT_LOAD_TIMEOUT_TICKS: i32 = 60;
 /// `getMaximumFlyingTicks` for the player's default gravity 0.08: `ceil(80 * max(0.08 /
 /// 0.08, 1))`.
 const MAX_FLYING_TICKS: i32 = 80;
+/// The living flags bit of a Riptide spin (`LivingEntity.isAutoSpinAttack`: synched flag
+/// bit 4): a spinning player's moves never count as floating.
+const SPIN_FLAG: u8 = plank_game::interaction::shoot::SPIN_FLAG;
 /// Spigot's `moved-wrongly-threshold` (vanilla's 0.0625): the squared lateral distance the
 /// server's own move may fall short of the client's target.
 const MOVED_WRONGLY_THRESHOLD: f64 = 0.0625;
@@ -152,6 +155,9 @@ pub(super) struct Movement {
     shift_key_down: bool,
     /// Sprinting (refreshed like `shift_key_down`).
     sprinting: bool,
+    /// When the last jump's sprint boost was granted (Paper's `lastJumpTime`): the boost is
+    /// granted at most once per 250 ms of real time.
+    last_sprint_jump: Option<Instant>,
     /// The pose (`Player.updatePlayerPose`, run by the player's entity tick:
     /// [`Player::update_pose`]); it decides the box the move checks collide.
     pose: physics::Pose,
@@ -264,6 +270,7 @@ impl Movement {
             travel_due: 0,
             shift_key_down: false,
             sprinting: false,
+            last_sprint_jump: None,
             pose: physics::Pose::Standing,
             swimming: false,
             piston_deltas: ([0.0; 3], i64::MIN),
@@ -276,6 +283,22 @@ impl Movement {
             player_movement_check: true,
             elytra_movement_check: true,
         }
+    }
+
+    /// Paper's sprint-jump interval: the stamp is set only when a jump's boost is granted,
+    /// i.e. when more than 250 ms of real time passed since the stamp (a jump inside the
+    /// interval leaves the stamp alone, sprinting or not). Returns whether this jump's
+    /// boost is granted.
+    fn take_sprint_jump_boost(&mut self, now: Instant) -> bool {
+        const MIN_INTERVAL: Duration = Duration::from_millis(250);
+        let allowed = self.last_sprint_jump.is_none_or(|stamp| {
+            now.checked_duration_since(stamp)
+                .is_none_or(|elapsed| elapsed > MIN_INTERVAL)
+        });
+        if allowed {
+            self.last_sprint_jump = Some(now);
+        }
+        allowed
     }
 
     /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed, and the player is not
@@ -440,6 +463,16 @@ impl Player {
         }
         self.movement.received_movement_this_tick = false;
         self.movement.received_position_this_tick = false;
+    }
+
+    /// `handlePlayerKnownMovement`: the idle clock (`resetLastActionTime`) resets on a client
+    /// move whose displacement is longer than 1e-5; a tick end alone never does.
+    fn reset_action_for_movement(&mut self, movement: Vec3) {
+        let length_sqr =
+            movement.x * movement.x + movement.y * movement.y + movement.z * movement.z;
+        if length_sqr > 1.0e-5 {
+            self.reset_last_action(crate::game::now_ms());
+        }
     }
 
     /// `handleAcceptPlayerLoad`.
@@ -693,8 +726,7 @@ impl Player {
         // The move is accepted.
         let dy_from_last_good = delta.y;
         self.set_pos(target);
-        self.snap_rotation(target_yaw, target_pitch);
-        // M12 SP: vanilla's block reads load (or generate) the chunk under the player, so its
+        self.snap_rotation(target_yaw, target_pitch); // M12 SP: vanilla's block reads load (or generate) the chunk under the player, so its
         // check always sees real terrain. Plank cannot load on the spot: a move into a chunk
         // that is not loaded yet (a level change or a teleport into ungenerated terrain, the
         // client still on its loading screen) is not judged floating until the client moves
@@ -707,12 +739,20 @@ impl Player {
             && !self.has_effect("minecraft:levitation")
             && !self.living.fall_flying
             && self.living.spin_attack_ticks <= 0
+            && self.living.use_state.flags & SPIN_FLAG == 0
             && chunks.get(feet_chunk(target)).is_some()
             && no_blocks_around(chunks, &self.pose_box(target));
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
         self.movement
             .vitals
             .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
+        // `handlePlayerKnownMovement(clientDeltaMovement)` after the accepted move: a real
+        // displacement resets the idle clock.
+        self.reset_action_for_movement(Vec3::new(
+            self.pos.x - start.x,
+            self.pos.y - start.y,
+            self.pos.z - start.z,
+        ));
         self.movement.received_movement_this_tick = true;
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;
@@ -784,9 +824,16 @@ impl Player {
         relatives: i32,
     ) {
         self.teleport_to_destination(change, Vec3::new(0.0, 0.0, 0.0), yaw, pitch, relatives);
-        self.movement.above_ground_ticks = 0;
+        self.reset_flying_ticks();
         self.on_ground = true;
         self.movement.travel_on_ground = None;
+    }
+
+    /// `resetFlyingTicks`: the floating counter restarts (the floating flag itself is only
+    /// recomputed by the next accepted move). `ServerPlayer.teleportTo` calls it on success;
+    /// a plain `connection.teleport` (a portal, a pearl) does not.
+    pub(super) fn reset_flying_ticks(&mut self) {
+        self.movement.above_ground_ticks = 0;
     }
 
     /// `ServerGamePacketListenerImpl.teleport(destination, relatives)` then `resetPosition`
@@ -1292,10 +1339,13 @@ impl Player {
             return;
         }
         let sprinting = self.movement.sprinting;
+        // Paper stamps a jump only when its boost is granted (more than 250 ms since the
+        // stamp); a jump inside the interval does not move the stamp.
+        let sprint_boost = self.movement.take_sprint_jump_boost(Instant::now());
         let angle = self.yaw * (std::f32::consts::PI / 180.0);
         let body = &mut self.movement.vitals.body;
         body.motion.y = f64::from(power).max(body.motion.y);
-        if sprinting {
+        if sprinting && sprint_boost {
             body.motion.x += f64::from(-angle.sin()) * 0.2;
             body.motion.z += f64::from(angle.cos()) * 0.2;
         }
@@ -1446,12 +1496,18 @@ impl Player {
         self.movement.pose
     }
 
-    /// `getEyeHeight`: the eye height of the pose of the last entity tick, scaled by
-    /// the `minecraft:scale` attribute (a sleeping player's fixed eye height never
-    /// scales).
+    /// `getEyeHeight`: the box pose's (a crouching player included) eye height at the
+    /// player's scale.
     pub(in crate::game) fn eye_height(&self) -> f64 {
         let scale = self.living.attributes.value("minecraft:scale");
-        self.pose().eye_height(scale)
+        self.box_pose().eye_height(scale)
+    }
+
+    /// Half the bounding-box height of the box pose (`Entity.getY(0.5) - getY()`): an
+    /// ender eye spawns at the player's feet plus this. The pose sizes are the unscaled
+    /// float dimensions, widened.
+    pub(in crate::game) fn half_height(&self) -> f64 {
+        f64::from(self.box_pose().size().1) * 0.5
     }
 
     /// `LivingEntity.setPose(Pose.SLEEPING)` (a sleep started).
@@ -1635,6 +1691,7 @@ impl Player {
                 .value("minecraft:block_interaction_range"),
             team: None,
             entity_id: self.entity_id(),
+            view_distance: 10,
             feet: pos,
             bounding_box: self.pose_box(pos),
             eyes: Vec3::new(pos.x, pos.y + self.box_pose().eye_height(scale), pos.z),
@@ -1649,6 +1706,7 @@ impl Player {
             vehicle: self.vehicle(),
             // M11a: TK fills the real values.
             sprinting: false,
+            swimming: self.movement.swimming,
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],
             head: plank_items::ItemId::AIR,
@@ -1938,6 +1996,8 @@ impl Player {
             // (26.4), one path for both versions (the move never runs the fall of a
             // player-controlled vehicle).
             let client_movement = Vec3::new(target.x - old.x, target.y - old.y, target.z - old.z);
+            // `handlePlayerKnownMovement(clientDeltaMovement)` after the vehicle move.
+            self.reset_action_for_movement(client_movement);
             // The fall step applies the cart's and every rider's causeFallDamage itself.
             let _ = plank_game::entity::physics::inside::client_vehicle_fall(
                 world,
@@ -2022,6 +2082,8 @@ impl ServerState {
             }
             let id = player.entity_id();
             let own = player.pose_box(moved_to);
+            // The pusher's own collision rule: a `never` team pushes no mob.
+            let pusher_team = self.block_changes.context.teams.member_id(player.name());
             let others: Vec<(i32, Aabb)> = facts
                 .iter()
                 .filter(|f| f.entity_id != id && !f.spectator)
@@ -2038,6 +2100,7 @@ impl ServerState {
                 &mut self.level_blocks(),
                 moved_to,
                 &own,
+                pusher_team,
             );
         }
         if pushed_mobs {

@@ -75,6 +75,9 @@ pub struct EntityStore {
     /// The ids in the tick list (its membership test, which the entity phase asks for every
     /// entity).
     ticking: FxHashSet<i32>,
+    /// Entities whose tick is held for one entity phase (the application sets it from the
+    /// portal journeys waiting in this level; see [`EntityStore::set_frozen`]).
+    frozen: FxHashSet<i32>,
     index: EntityIndex,
     /// The players' boxes, by entity id (their proxies' exact box test).
     player_boxes: BTreeMap<i32, Aabb>,
@@ -387,6 +390,19 @@ impl EntityStore {
     /// The tick list, in order (D7).
     pub fn tick_list(&self) -> &[i32] {
         &self.tick_list
+    }
+
+    /// Holds the tick of `ids` for the next entity phase(s) until the set is replaced: a
+    /// portal traveller waiting for its destination does not tick in the source level (it
+    /// stays in the store, tracked and saved as usual). The application sets the set from
+    /// its waiting journeys before each phase and clears it after.
+    pub fn set_frozen(&mut self, ids: impl IntoIterator<Item = i32>) {
+        self.frozen = ids.into_iter().collect();
+    }
+
+    /// Whether `id`'s tick is currently held ([`EntityStore::set_frozen`]).
+    pub fn is_frozen(&self, id: i32) -> bool {
+        self.frozen.contains(&id)
     }
 
     /// Whether the entity `id` is in the tick list.

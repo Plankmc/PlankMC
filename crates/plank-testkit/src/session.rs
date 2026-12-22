@@ -234,6 +234,12 @@ impl PlaySession {
                     })
                     .await?;
             }
+            cb::RESPAWN => {
+                // A new level (or a respawn): the real client loads it afresh and
+                // answers with `player_loaded` again once it has started.
+                self.player_loaded = false;
+                self.load_start_seen = false;
+            }
             cb::GAME_EVENT => {
                 if body.first() == Some(&play::game_event::LEVEL_CHUNKS_LOAD_START) {
                     self.load_start_seen = true;
@@ -245,7 +251,7 @@ impl PlaySession {
             _ => {}
         }
         // Like a vanilla client: "loaded" once the level started loading and the position is
-        // known, whichever of the two packets came first; only once per session.
+        // known, whichever of the two packets came first; again after each respawn packet.
         if self.load_start_seen && self.confirmed_teleport && !self.player_loaded {
             self.client.send(&PlayerLoaded).await?;
             self.player_loaded = true;

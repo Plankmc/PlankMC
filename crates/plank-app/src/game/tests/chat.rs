@@ -69,6 +69,7 @@ fn join_with(
             connection,
             profile: GameProfile::offline(name),
             client_info: info,
+            latency_ms: 0,
             address: Some(address(50_000 + u16::try_from(connection).unwrap())),
             sink: Box::new(recorder.clone()),
         }),
@@ -453,6 +454,31 @@ fn chat_is_relayed_unsigned_to_everyone_with_per_receiver_indexes() {
     assert_eq!(chats(&late)[0].chat_type.name, TextComponent::text("Alpha"));
 }
 
+/// Ordinary chat's bound sender name is Paper's default display name: the plain
+/// scoreboard name, without the team's prefix, suffix or colour
+/// (`ServerPlayer.java.patch`: `adventure$displayName = Component.text(getScoreboardName())`).
+#[test]
+fn a_team_member_chats_with_the_plain_name() {
+    use plank_game::scoreboard::{Team, TeamColor};
+
+    let (mut state, storage, rx) = state(2);
+    let _alpha = join_full(&mut state, &storage, &rx, 1, "Alpha");
+    let bravo = join_full(&mut state, &storage, &rx, 2, "Bravo");
+    {
+        let board = state.scoreboard_change();
+        board.add_team(Team::new("red"));
+        board.join_team("Alpha", "red");
+        let team = board.team_mut("red").unwrap();
+        team.prefix = TextComponent::text("[P] ");
+        team.suffix = TextComponent::text(" [S]");
+        team.color = Some(TeamColor::Red);
+    }
+    say(&mut state, 1, "hello", 0);
+    let received = chats(&bravo);
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].chat_type.name, TextComponent::text("Alpha"));
+}
+
 #[test]
 fn senders_with_reduced_chat_get_red_notices() {
     let (mut state, storage, rx) = state(2);
@@ -493,6 +519,97 @@ fn senders_with_reduced_chat_get_red_notices() {
     // An empty message is dropped with a warning.
     say(&mut state, 1, "", 0);
     assert!(chats(&alpha).is_empty());
+}
+
+#[test]
+fn configured_chat_spam_threshold_kicks() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        let (mut state, storage, rx) = state_full(
+            2,
+            |_| {},
+            info(),
+            |settings| {
+                settings.chat_spam_threshold_seconds = 2;
+                settings.game_version = version;
+            },
+            test_ports(),
+        );
+        let alpha = join_full(&mut state, &storage, &rx, 1, "Alpha");
+        say(&mut state, 1, "one", 0);
+        assert!(
+            !state.players[&1].is_disconnected(),
+            "{version:?}: one message is under the threshold"
+        );
+        say(&mut state, 1, "two", 0);
+        assert!(
+            kicked_with(
+                &alpha,
+                TextComponent::translatable("disconnect.spam", vec![])
+            ),
+            "{version:?}: the configured threshold kicks"
+        );
+    }
+}
+
+#[test]
+fn commands_only_and_empty_messages_count_toward_spam() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        let (mut state, storage, rx) = state_full(
+            2,
+            |_| {},
+            info(),
+            |settings| {
+                settings.chat_spam_threshold_seconds = 2;
+                settings.game_version = version;
+            },
+            test_ports(),
+        );
+        // Commands Only: every message is refused with chat.cannotSend, but Paper still
+        // counts the attempt toward the spam threshold.
+        let system_only = join_with(
+            &mut state,
+            &storage,
+            &rx,
+            1,
+            "Charlie",
+            Some(client_info(0x7F, 1)),
+        );
+        say(&mut state, 1, "one", 0);
+        assert!(
+            !state.players[&1].is_disconnected(),
+            "{version:?}: one commands-only message is under the threshold"
+        );
+        say(&mut state, 1, "two", 0);
+        assert!(
+            kicked_with(
+                &system_only,
+                TextComponent::translatable("disconnect.spam", vec![])
+            ),
+            "{version:?}: commands-only attempts count"
+        );
+
+        // An empty message is dropped with a warning, and counted too.
+        let alpha = join_full(&mut state, &storage, &rx, 2, "Alpha");
+        say(&mut state, 2, "", 0);
+        assert!(
+            !state.players[&2].is_disconnected(),
+            "{version:?}: one empty message is under the threshold"
+        );
+        say(&mut state, 2, "", 0);
+        assert!(
+            kicked_with(
+                &alpha,
+                TextComponent::translatable("disconnect.spam", vec![])
+            ),
+            "{version:?}: empty attempts count"
+        );
+    }
 }
 
 #[test]

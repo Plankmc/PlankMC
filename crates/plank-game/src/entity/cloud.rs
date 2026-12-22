@@ -12,13 +12,14 @@
 //! 3. The radius changes by `radius_per_tick`; below 0.5 the cloud is discarded.
 //! 4. Every 5 ticks of age: the reapplication map drops the entries whose time came; a cloud
 //!    without effects clears it; otherwise the living entities (players and mobs; no spectators, none dead)
-//!    whose box meets the cloud's box, that are not in the map, alive, that can take at least one of the effects (`canBeAffected`), and whose position is
-//!    within the radius sideways are collected first (Paper's apply event), then each one is
-//!    put in the map until `age + reapplication_delay` and gets every effect (the potion's and
+//!    whose box meets the cloud's box, that are not in the map, alive, that can take at least
+//!    one of the effects (`canBeAffected`), and whose position is within the radius sideways
+//!    are collected first (Paper's apply event), then every collected one is put in the map
+//!    until `age + reapplication_delay` and gets every effect (the potion's and
 //!    the custom ones, durations × `potion_duration_scale` floored, at least 1): instant ones
 //!    at scale 0.5 ([`instant_effect`]), the others as they are; after each one the
-//!    radius changes by `radius_on_use` (below 0.5: discarded) and a finite duration by
-//!    `duration_on_use` (0 or less: discarded).
+//!    radius changes by `radius_on_use` (below 0.5: discarded and the pass returns) and a
+//!    finite duration by `duration_on_use` (0 or less: discarded).
 //!
 //! The box follows the radius (`2 × radius` wide, 0.5 high, centred on the position). The
 //! trackers' radius, waiting flag and particle are the view's (`plank-app`), from these fields.
@@ -147,6 +148,13 @@ impl AreaEffectCloud {
     }
 }
 
+/// Whether `target` is within `radius` of `centre` sideways: vanilla's distance check
+/// (`xd² + zd² <= radius²`).
+fn within_radius(target: &PotionTarget, centre: Vec3, radius: f32) -> bool {
+    let (dx, dz) = (target.feet.x - centre.x, target.feet.z - centre.z);
+    dx * dx + dz * dz <= f64::from(radius * radius)
+}
+
 /// `setRadius` and `refreshDimensions`: the radius clamped to [0, 32], the box `2 × radius`
 /// wide.
 pub fn set_radius(base: &mut EntityBase, cloud: &mut AreaEffectCloud, radius: f32) {
@@ -202,10 +210,8 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
                 .iter()
                 .any(|effect| can_be_affected(target, effect.effect))
         })
-        .filter(|target| {
-            let (dx, dz) = (target.feet.x - centre.x, target.feet.z - centre.z);
-            dx * dx + dz * dz <= f64::from(radius * radius)
-        })
+        // Paper's apply event collects against the radius of the scan's start...
+        .filter(|target| within_radius(target, centre, radius))
         .collect();
     let owner = resolve_owner(world.as_dyn(), &*players, owner_uuid);
     for target in affected {

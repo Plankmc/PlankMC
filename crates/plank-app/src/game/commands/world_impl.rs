@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 
+use plank_game::scoreboard::NumberFormat;
 use plank_types::Identifier;
 
 use super::arguments::world::{CommandWorld, PlayerView};

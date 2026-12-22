@@ -126,6 +126,39 @@ fn spawn_item(world: &mut MemoryWorld, pos: Vec3) -> i32 {
     id
 }
 
+/// The contact body of a living record at zero health is not alive, so the portal blocks'
+/// contact gate (`canUsePortal`) does not record it; above zero health it is alive.
+#[test]
+fn a_dying_mobs_contact_body_is_not_alive() {
+    use plank_nbt::{Compound, Tag};
+
+    fn pig(world: &mut MemoryWorld, health: f32) -> i32 {
+        let stored = Compound::new().with("id", "minecraft:pig").with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+        );
+        let crate::entity::nbt::Decoded::Record(mut record) = crate::entity::nbt::decode(&stored)
+        else {
+            panic!("a pig decodes");
+        };
+        record.base.id = world.context().entity_ids.next();
+        let EntityKind::Mob(mob) = &mut record.kind else {
+            panic!("a pig is a mob");
+        };
+        mob.living.health = health;
+        world.context().entities.add(*record)
+    }
+
+    let mut world = MemoryWorld::new();
+    let dying = pig(&mut world, 0.0);
+    assert!(
+        !ContactBody::of_stored(&world, dying).unwrap().alive,
+        "zero health is not alive for the contact pass"
+    );
+    let living = pig(&mut world, 10.0);
+    assert!(ContactBody::of_stored(&world, living).unwrap().alive);
+}
+
 fn base(world: &MemoryWorld, id: i32) -> &EntityBase {
     &world.context_ref().entities.get(id).unwrap().base
 }
@@ -406,12 +439,12 @@ fn player_fire_ignition_level_random() {
     let mut expected = LegacyRandom::new(7);
     let mut fire = 160;
     // At 0: + nextInt(1, 3) then ignite to 160; afterwards each tick adds nextInt(1, 3).
-    let first = 1 + expected.next_int_bounded(2);
+    let first = expected.next_int_origin_bound(1, 3);
     tick(&mut host, &mut body);
     assert!((1..=2).contains(&first));
     assert_eq!(body.remaining_fire_ticks, fire);
     for _ in 0..5 {
-        fire += 1 + expected.next_int_bounded(2);
+        fire += expected.next_int_origin_bound(1, 3);
         tick(&mut host, &mut body);
         assert_eq!(body.remaining_fire_ticks, fire);
     }

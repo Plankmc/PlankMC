@@ -29,6 +29,14 @@ use crate::entity::physics::shapes::CollisionContext;
 use crate::entity::vehicle::record::VehicleKind;
 use crate::world::BlockWorld;
 
+/// Whether `stack` is a boat item (`BoatItem` overrides `Item.use`).
+pub fn has_use(stack: &ItemStack) -> bool {
+    matches!(
+        VehicleKind::of_name(stack.item().name()),
+        Some(VehicleKind::Boat { .. })
+    )
+}
+
 /// `BoatItem.use` of the boat in `stack` (see the module documentation), over the use
 /// `range`. `None` when the stack is not a boat.
 pub fn use_item(
@@ -37,10 +45,7 @@ pub fn use_item(
     stack: &mut ItemStack,
     range: f64,
 ) -> Option<UseOutcome> {
-    if !matches!(
-        VehicleKind::of_name(stack.item().name()),
-        Some(VehicleKind::Boat { .. })
-    ) {
+    if !has_use(stack) {
         return None;
     }
     let placer = context.placer;

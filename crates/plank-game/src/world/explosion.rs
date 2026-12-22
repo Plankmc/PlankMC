@@ -5,7 +5,8 @@
 //!    16³ grid, a unit direction and a power `radius × (0.7 + nextFloat() × 0.6)` from the level
 //!    random; from the centre, while the power is positive: stop outside the build height; a
 //!    non-air block or a fluid costs `(max(block resistance, fluid resistance) + 0.3) × 0.3`
-//!    (water and lava resist 100); the first time a position is still under power its block is
+//!    (water and lava resist 100; the Nether portal of a TNT that went through one costs
+//!    nothing and is never listed); the first time a position is still under power its block is
 //!    judged once: it is listed when Paper calls it destroyable ([`is_destroyable`]) and it is
 //!    not air (air is listed only for a fire explosion); a moving piston that is its piston's
 //!    own part also lists the base behind it (Paper's headless-piston fix); then a 0.3 step and
@@ -132,6 +133,10 @@ pub struct ExplosionParams {
     pub interaction: BlockInteraction,
     /// The exploding entity (excluded from the victims), if any.
     pub source: Option<EntityRef>,
+    /// The indirect source when the caller resolved it (a projectile's living owner):
+    /// [`indirect_source`] answers it before the source entity's own rules. `None` when the
+    /// caller knows none.
+    pub indirect_source: Option<EntityRef>,
     /// The damage source (`None`: `explosion` from the source entity, or a block explosion).
     pub damage_source: Option<DamageSource>,
     /// The damage calculator's settings (M10b B28).
@@ -159,6 +164,7 @@ impl ExplosionParams {
             damage: ExplosionDamage::WIND_CHARGE,
             particles: ExplosionVisuals::WIND,
             sets_impulse: true,
+            indirect_source: None,
         }
     }
 
@@ -176,6 +182,7 @@ impl ExplosionParams {
             damage: ExplosionDamage::WIND,
             particles: ExplosionVisuals::BREEZE,
             sets_impulse: false,
+            indirect_source: None,
         }
     }
 }
@@ -203,6 +210,12 @@ pub struct ExplosionDamage {
     /// A simple calculator: a flying player's knockback multiplier is 0 (M10's calculator:
     /// `false`, flying players are pushed).
     pub spares_flying_players: bool,
+    /// A TNT that went through a portal (`PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`): the
+    /// Nether portal block neither resists the blast nor breaks.
+    pub used_portal: bool,
+    /// A position whose resistance is fixed whatever is there (the respawn anchor's own cell
+    /// when water would flow into it: `Blocks.WATER.getExplosionResistance()`).
+    pub resistance_override: Option<(BlockPos, f32)>,
 }
 
 impl ExplosionDamage {
@@ -212,6 +225,8 @@ impl ExplosionDamage {
         knockback_multiplier: 1.0,
         immune_blocks: None,
         spares_flying_players: false,
+        used_portal: false,
+        resistance_override: None,
     };
 
     /// A thrown or summoned wind charge's calculator (`WindCharge`): no damage, knockback ×
@@ -221,6 +236,8 @@ impl ExplosionDamage {
         knockback_multiplier: 1.22,
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
+        used_portal: false,
+        resistance_override: None,
     };
 
     /// `AbstractWindCharge`'s calculator (breeze charges, the wind charged effect's burst): no
@@ -230,6 +247,15 @@ impl ExplosionDamage {
         knockback_multiplier: 1.0,
         immune_blocks: Some(WIND_IMMUNE_BLOCKS),
         spares_flying_players: true,
+        used_portal: false,
+        resistance_override: None,
+    };
+
+    /// `PrimedTnt.USED_PORTAL_DAMAGE_CALCULATOR`: the TNT went through a portal, so Nether
+    /// portal blocks are crossed without resistance and left standing.
+    pub const USED_PORTAL: Self = Self {
+        used_portal: true,
+        ..Self::DEFAULT
     };
 
     /// Wind Burst's calculator at `level` (`enchantment/wind_burst.json`): no damage, the
@@ -250,13 +276,32 @@ impl ExplosionDamage {
     }
 
     /// `getBlockExplosionResistance`: with immune blocks, 3 600 000 for a block of the tag and
-    /// `None` for anything else; otherwise [`block_resistance`].
+    /// `None` for anything else; otherwise [`block_resistance`]. The Nether portal of a
+    /// used-portal TNT is crossed for free (`Optional.empty()`).
     pub fn resistance(&self, state: u16) -> Option<f32> {
+        if self.used_portal && is_nether_portal(state) {
+            return None;
+        }
         match self.immune_blocks {
             Some(tag) => {
                 crate::blocks::families::state::in_tag(state, tag).then_some(IMMUNE_RESISTANCE)
             }
             None => block_resistance(state),
+        }
+    }
+
+    /// `shouldBlockExplode`: false only for the Nether portal of a used-portal TNT (the
+    /// block is not added to the blast's set).
+    pub fn should_block_explode(&self, state: u16) -> bool {
+        !(self.used_portal && is_nether_portal(state))
+    }
+
+    /// [`ExplosionDamage::resistance`] with the position known: a fixed resistance at the
+    /// override position wins (the respawn anchor's cell in water), whatever is there.
+    pub fn resistance_at(&self, pos: BlockPos, state: u16) -> Option<f32> {
+        match self.resistance_override {
+            Some((at, resistance)) if at == pos => Some(resistance),
+            _ => self.resistance(state),
         }
     }
 
@@ -413,13 +458,19 @@ pub const fn mob_interaction(rules: &Rules) -> BlockInteraction {
     }
 }
 
-/// `Explosion.getIndirectSourceEntity`: a TNT's owner, a player itself, otherwise nobody (no
-/// living records or projectiles in M10).
+/// `Explosion.getIndirectSourceEntity`: the caller's resolved owner (a projectile's living
+/// owner), else a TNT's owner, a living source itself (a mob's or a player's), otherwise
+/// nobody.
 pub fn indirect_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> Option<EntityRef> {
+    if let Some(source) = explosion.indirect_source {
+        return Some(source);
+    }
     match explosion.source? {
         player @ EntityRef::Player(_) => Some(player),
         EntityRef::Stored(id) => match &world.context_ref().entities.get(id)?.kind {
             EntityKind::PrimedTnt(tnt) => tnt.owner_ref,
+            // `case LivingEntity livingEntity -> livingEntity`.
+            EntityKind::Mob(_) => Some(EntityRef::Stored(id)),
             _ => None,
         },
     }
@@ -521,6 +572,11 @@ pub fn is_destroyable(state: u16) -> bool {
     )
 }
 
+/// Whether `state` is a Nether portal block (`Blocks.NETHER_PORTAL`).
+fn is_nether_portal(state: u16) -> bool {
+    crate::blocks::families::state::name(state) == "minecraft:nether_portal"
+}
+
 /// `ExplosionDamageCalculator.getBlockExplosionResistance`: `None` for air without a fluid,
 /// else the larger of the block's and the fluid's resistance.
 pub fn block_resistance(state: u16) -> Option<f32> {
@@ -584,10 +640,11 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                         break;
                     }
                     let state = world.state(pos);
-                    if let Some(resistance) = params.damage.resistance(state) {
+                    if let Some(resistance) = params.damage.resistance_at(pos, state) {
                         power -= (resistance + 0.3) * 0.3;
                     }
                     if power > 0.0
+                        && params.damage.should_block_explode(state)
                         && judged.insert(pos)
                         && is_destroyable(state)
                         && (params.fire || !plank_data::blocks::is_air(state))
@@ -630,15 +687,45 @@ fn headless_piston_base(
 // Entities
 // =============================================================================================
 
+/// What an explosion's source is, as the wind rules see it: `EntityTypes.WIND_CHARGE` or
+/// `EntityTypes.BREEZE_WIND_CHARGE` (`canTriggerBlocks` tests the breeze one,
+/// `shouldAffectBlocklikeEntities` both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindSource {
+    /// No wind charge (any other entity, or none).
+    Other,
+    /// A thrown or summoned wind charge.
+    WindCharge,
+    /// A breeze's wind charge.
+    BreezeWindCharge,
+}
+
+/// The [`WindSource`] of an explosion's source entity.
+pub fn wind_source(world: &dyn BlockWorld, source: Option<EntityRef>) -> WindSource {
+    let Some(EntityRef::Stored(id)) = source else {
+        return WindSource::Other;
+    };
+    match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Projectile(projectile)) => match &projectile.kind {
+            ProjectileKind::WindCharge(charge) if charge.breeze => WindSource::BreezeWindCharge,
+            ProjectileKind::WindCharge(_) => WindSource::WindCharge,
+            _ => WindSource::Other,
+        },
+        _ => WindSource::Other,
+    }
+}
+
 /// `ServerExplosion.shouldAffectBlocklikeEntities`: with `mob_griefing`, every explosion but a
-/// wind charge's (the TRIGGER interaction); without, only the destroying interactions.
-pub fn affects_blocklike_entities(rules: &Rules, interaction: BlockInteraction) -> bool {
-    let not_wind = interaction != BlockInteraction::TriggerBlock;
+/// wind charge's; without, only the destroying interactions. Both wind charge kinds count as
+/// wind; any other source (a living body's Wind Charged burst, TNT, a fireball) does not.
+pub fn affects_blocklike_entities(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
+    let rules = &world.context_ref().rules;
+    let not_wind = wind_source(world, params.source) == WindSource::Other;
     if rules.mob_griefing {
         not_wind
     } else {
         matches!(
-            interaction,
+            params.interaction,
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
         ) && not_wind
     }
@@ -695,7 +782,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
         f64::from(floor(c.y + reach + 1.0)),
         f64::from(floor(c.z + reach + 1.0)),
     ];
-    let blocklike = affects_blocklike_entities(&world.context_ref().rules, params.interaction);
+    let blocklike = affects_blocklike_entities(world.as_dyn(), params);
     let entities = &world.context_ref().entities;
     let source = params.source.map(EntityRef::id);
     let mut out = Vec::new();
@@ -1061,6 +1148,12 @@ pub(crate) fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSo
     // its parent with the part's rule.
     if world.context_ref().entities.is_part(id) {
         crate::entity::mob::living::hurt_stored(world, id, source, amount);
+        return;
+    }
+    // A shulker bullet's own hurtServer destroys it (with its hurt sound) whatever the source:
+    // the generic projectile branch below would only mark its velocity for a sync.
+    if crate::entity::projectile::shulker_bullet::is_bullet(world.as_dyn(), id) {
+        crate::entity::projectile::shulker_bullet::hurt_server(world, id);
         return;
     }
     let Some(entity) = world.context().entities.get_mut(id) else {

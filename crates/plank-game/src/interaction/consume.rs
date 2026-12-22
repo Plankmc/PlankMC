@@ -299,10 +299,11 @@ pub fn finish_consuming(
     result
 }
 
-/// `FoodProperties.onConsume`: the consume sound (volume 1, everyone), the eat (Paper's
-/// immediate `set_health`), the burp. 26.3 plays both sounds through the level (neutral and
-/// players, even for a silent user); 26.4 plays them through the user (its own source,
-/// nothing when silent), pitches drawn either way.
+/// `FoodProperties.onConsume`: the consume sound (volume 1), the eat (Paper's immediate
+/// `set_health`), the burp. 26.3 plays both sounds through the level (neutral and players,
+/// even for a silent user, heard by everyone); 26.4 plays them through the user (its own
+/// source, nothing when silent, and the user is the excepted entity the client of which plays
+/// them locally), pitches drawn either way.
 fn eat_food(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -321,6 +322,8 @@ fn eat_food(
                         source,
                         volume: 1.0,
                         pitch,
+                        // `Player.playSound`: the eater is the excepted entity.
+                        exclude_self: true,
                     });
                 }
             } else {
@@ -348,7 +351,8 @@ fn eat_food(
                     sound,
                     volume: 0.5,
                     pitch,
-                    exclude_self: false,
+                    // `Player.playSound`: the eater is the excepted entity.
+                    exclude_self: true,
                 });
             }
         } else {
@@ -450,9 +454,17 @@ fn apply_consume_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect
         ConsumeEffect::ClearAllEffects => {
             effects::remove_all_effects(state, ctx);
         }
-        ConsumeEffect::TeleportRandomly { diameter, .. } => {
+        ConsumeEffect::TeleportRandomly {
+            diameter,
+            directional_particles,
+        } => {
+            // 26.4 skips the teleport sound for a silent user; 26.3 plays it always.
+            let silent = plank_data::game_data::current() == plank_data::GameVersion::V26_4
+                && ctx.is_silent();
             state.use_state.after_use.push(AfterUse::Teleport {
                 diameter: *diameter,
+                directional_particles: *directional_particles,
+                silent,
             });
         }
         ConsumeEffect::PlaySound(sound) => {

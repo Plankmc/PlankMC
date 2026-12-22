@@ -15,8 +15,8 @@
 //!   the next hatch (flags 2; its `onPlace` schedules the next tick) and plays the crack sound;
 //!   at hatch 2 it hatches: the hatch sound, the block destroyed and a snifflet (a baby
 //!   sniffer, age -48000) added at the block's centre with a yaw from the level random.
-//! * **Frogspawn** (scheduled ticks): `onPlace` schedules 3600 + `next_int(8400)` of the level
-//!   random; the tick destroys an unsupported frogspawn (no drops), otherwise it hatches: the
+//! * **Frogspawn** (scheduled ticks): `onPlace` schedules its hatch delay (3600 to 12000)
+//!   of the level random; the tick destroys an unsupported frogspawn (no drops), otherwise it hatches: the
 //!   block is destroyed (level event 2001), the hatch sound plays, and 2 to 5 tadpoles are
 //!   placed inside it (each drawing its position and yaw from the level random).
 //! * **Dried ghasts** (random and scheduled ticks): a random tick of a waterlogged one or one
@@ -190,6 +190,13 @@ pub fn on_place(
             if hatch_boost(world.as_dyn(), pos) {
                 level_event(world, EGG_CRACK, pos, 0);
             }
+            // `gameEvent(BLOCK_PLACE, pos, Context.of(state))`: on every state change.
+            post_block_event(
+                world,
+                crate::world::game_event::GameEvent::BLOCK_PLACE,
+                pos,
+                state,
+            );
             schedule_sniffer_tick(world, state, pos);
         }
         FROGSPAWN => schedule_frogspawn_tick(world, state, pos),
@@ -218,6 +225,13 @@ fn turtle_egg(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mu
             CRACK_VOLUME,
             pitch,
         );
+        // `gameEvent(BLOCK_CHANGE, pos, Context.of(state))`: the old state.
+        post_block_event(
+            world,
+            crate::world::game_event::GameEvent::BLOCK_CHANGE,
+            pos,
+            state,
+        );
     } else {
         hatch_turtle_eggs(world, state, pos, random);
     }
@@ -242,6 +256,13 @@ fn hatch_turtle_eggs(
         pitch,
     );
     crate::world::remove_block(world, pos, false);
+    // `gameEvent(BLOCK_DESTROY, pos, Context.of(state))`: the old state.
+    post_block_event(
+        world,
+        crate::world::game_event::GameEvent::BLOCK_DESTROY,
+        pos,
+        state,
+    );
     let Some(type_id) = crate::entity::types::type_id("minecraft:turtle") else {
         return;
     };
@@ -330,14 +351,17 @@ fn schedule_sniffer_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) 
 
 /// `next_int(3600, 12000)` of the level random.
 fn schedule_frogspawn_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let span = FROGSPAWN_MAX_DELAY - FROGSPAWN_MIN_DELAY;
-    let delay = FROGSPAWN_MIN_DELAY + world.context().random.next_int_bounded(span);
+    let delay = world
+        .context()
+        .random
+        .next_int_origin_bound(FROGSPAWN_MIN_DELAY, FROGSPAWN_MAX_DELAY);
     schedule_block_tick(world, pos, state, delay);
 }
 
 /// `FrogspawnBlock.hatchFrogspawn`: destroy the block (level event 2001), play the hatch
-/// sound, then place `2 + nextInt(3)` tadpoles inside the block. Each tadpole draws its
-/// position (three doubles) and yaw (a float) from the level random, then is added without
+/// sound, then place the drawn count (the half-open two to six draw) of tadpoles inside
+/// the block. Each tadpole draws its position (three doubles) and its yaw (the half-open
+/// one to 361 draw) from the level random, then is added without
 /// `finalizeSpawn` (as vanilla's `addFreshEntityWithPassengers`); its age is set to the baby
 /// start explicitly. Paper's `FrogspawnHatchEvent` is not in this repo's hook table.
 fn hatch_frogspawn(world: &mut dyn BlockWorld, pos: BlockPos) {
@@ -346,16 +370,19 @@ fn hatch_frogspawn(world: &mut dyn BlockWorld, pos: BlockPos) {
     let Some(type_id) = crate::entity::types::type_id("minecraft:tadpole") else {
         return;
     };
-    let count = 2 + world.context().random.next_int_bounded(3);
+    let count = world.context().random.next_int_origin_bound(2, 6);
     for _ in 0..count {
         let (x, y, z, yaw) = {
             let random = &mut world.context().random;
-            (
-                f64::from(pos.x) + random.next_double(),
-                f64::from(pos.y) + random.next_double(),
-                f64::from(pos.z) + random.next_double(),
-                random.next_float() * 360.0,
-            )
+            let x = f64::from(pos.x) + random.next_double();
+            let y = f64::from(pos.y) + random.next_double();
+            let z = f64::from(pos.z) + random.next_double();
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "the yaw bound is far below float exactness"
+            )]
+            let yaw = random.next_int_origin_bound(1, 361) as f32;
+            (x, y, z, yaw)
         };
         let mut tadpole =
             crate::entity::mob::spawn::create(world, type_id, plank_types::Vec3::new(x, y, z));
@@ -408,6 +435,22 @@ fn level_event(world: &mut dyn BlockWorld, event: i32, pos: BlockPos, data: i32)
         global: false,
         except: None,
     });
+}
+
+/// `level.gameEvent(event, pos, Context.of(state))` at the block's centre.
+fn post_block_event(
+    world: &mut dyn BlockWorld,
+    event: crate::world::game_event::GameEvent,
+    pos: BlockPos,
+    state: u16,
+) {
+    use crate::world::game_event::{GameEventContext, block_center, post_game_event};
+    post_game_event(
+        world,
+        event,
+        block_center(pos),
+        &GameEventContext::of_state(state),
+    );
 }
 
 #[cfg(test)]
@@ -502,6 +545,52 @@ mod tests {
 
     fn hatch(world: &MemoryWorld) -> i32 {
         get_int(world.state(AT), "hatch").unwrap()
+    }
+
+    /// `TurtleEggBlock.randomTick` posts `BLOCK_CHANGE` with the old state on a crack and
+    /// `BLOCK_DESTROY` with it on the final hatch; `SnifferEggBlock.onPlace` posts `BLOCK_PLACE`
+    /// with the new state (it runs on every state change, the hatch advance included).
+    #[test]
+    fn egg_stages_post_block_vibrations() {
+        let mut world = MemoryWorld::new();
+        world.put(p(8, 63, 8), s("sand"));
+        let egg = s("turtle_egg");
+        world.put(AT, egg);
+        world.listen(AT, 16);
+        world.context().environment.turtle_egg_hatch_chance = 1.0;
+        let mut random = SimpleRandom::new(1);
+        random_tick_at(&mut world, AT, &mut random);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].event,
+            crate::world::game_event::GameEvent::BLOCK_CHANGE
+        );
+        assert_eq!(posts[0].context.affected_state, Some(egg));
+        // The final hatch: the block removed, BLOCK_DESTROY with the old state.
+        let hatched = sw("turtle_egg", &[("hatch", "2")]);
+        world.put(AT, hatched);
+        random_tick_at(&mut world, AT, &mut random);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].event,
+            crate::world::game_event::GameEvent::BLOCK_DESTROY
+        );
+        assert_eq!(posts[0].context.affected_state, Some(hatched));
+
+        // Sniffer eggs: onPlace posts BLOCK_PLACE with the state.
+        let mut world = MemoryWorld::new();
+        world.put(AT, s("sniffer_egg"));
+        world.listen(AT, 16);
+        on_place(&mut world, s("sniffer_egg"), AT, 0, false);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].event,
+            crate::world::game_event::GameEvent::BLOCK_PLACE
+        );
+        assert_eq!(posts[0].context.affected_state, Some(s("sniffer_egg")));
     }
 
     #[test]
@@ -695,16 +784,14 @@ mod tests {
         world.context().random = LegacyRandom::new(7);
         let mut expected = LegacyRandom::new(7);
         world.set_block_default(AT, s("frogspawn"), UpdateFlags::ALL);
-        // Placement schedules 3600 + nextInt(8400) of the level random.
-        let delay = i64::from(
-            FROGSPAWN_MIN_DELAY
-                + expected.next_int_bounded(FROGSPAWN_MAX_DELAY - FROGSPAWN_MIN_DELAY),
-        );
+        // Placement schedules the half-open 3600 to 12000 delay of the level random.
+        let delay =
+            i64::from(expected.next_int_origin_bound(FROGSPAWN_MIN_DELAY, FROGSPAWN_MAX_DELAY));
         assert_eq!(pending(&world, AT), Some(delay));
         assert_eq!(entities(&world, "tadpole"), 0);
 
         // The tick hatches: the block is destroyed (2001), the sound plays, and 2 to 5
-        // tadpoles are placed, each drawing three doubles and a float from the level random.
+        // tadpoles are placed, each drawing three doubles and its yaw from the level random.
         run_pending(&mut world);
         assert!(plank_data::blocks::is_air(world.state(AT)));
         let hatch = sound_id("minecraft:block.frogspawn.hatch").unwrap();
@@ -713,12 +800,12 @@ mod tests {
             level_events(&world),
             vec![(2001, i32::from(s("frogspawn")))]
         );
-        let count = 2 + expected.next_int_bounded(3);
+        let count = expected.next_int_origin_bound(2, 6);
         for _ in 0..count {
             expected.next_double();
             expected.next_double();
             expected.next_double();
-            expected.next_float();
+            expected.next_int_origin_bound(1, 361);
         }
         assert_eq!(entities(&world, "tadpole"), usize::try_from(count).unwrap());
         assert_eq!(world.context_ref().random, expected);
@@ -737,6 +824,90 @@ mod tests {
         run_pending(&mut world);
         assert!(plank_data::blocks::is_air(world.state(AT)));
         assert_eq!(entities(&world, "tadpole"), usize::try_from(count).unwrap());
+    }
+
+    /// The hatch count is the official half-open two to six draw from the
+    /// seeded level random, after the placement delay draw.
+    #[test]
+    fn frogspawn_tadpole_count_follows_the_official_draw() {
+        for seed in 0..8 {
+            let mut world = world_on("water");
+            for basin in [
+                p(7, 63, 8),
+                p(9, 63, 8),
+                p(8, 63, 7),
+                p(8, 63, 9),
+                p(8, 62, 8),
+            ] {
+                world.put(basin, s("stone"));
+            }
+            world.context().random = LegacyRandom::new(seed);
+            let mut expected = LegacyRandom::new(seed);
+            world.set_block_default(AT, s("frogspawn"), UpdateFlags::ALL);
+            let _delay = expected.next_int_origin_bound(FROGSPAWN_MIN_DELAY, FROGSPAWN_MAX_DELAY);
+            run_pending(&mut world);
+            let count = expected.next_int_origin_bound(2, 6);
+            assert_eq!(
+                entities(&world, "tadpole"),
+                usize::try_from(count).unwrap(),
+                "seed {seed}"
+            );
+        }
+    }
+
+    /// Each tadpole yaw is the official half-open one to 361 draw, taken
+    /// after its three position doubles and in the count draw order, from
+    /// the seeded level random after the placement delay draw.
+    #[test]
+    fn frogspawn_tadpole_yaw_follows_the_official_draw() {
+        for seed in 0..8 {
+            let mut world = world_on("water");
+            for basin in [
+                p(7, 63, 8),
+                p(9, 63, 8),
+                p(8, 63, 7),
+                p(8, 63, 9),
+                p(8, 62, 8),
+            ] {
+                world.put(basin, s("stone"));
+            }
+            world.context().random = LegacyRandom::new(seed);
+            let mut expected = LegacyRandom::new(seed);
+            world.set_block_default(AT, s("frogspawn"), UpdateFlags::ALL);
+            let _delay = expected.next_int_origin_bound(FROGSPAWN_MIN_DELAY, FROGSPAWN_MAX_DELAY);
+            run_pending(&mut world);
+            let count = expected.next_int_origin_bound(2, 6);
+            let mut drawn_yaws = Vec::new();
+            for _ in 0..count {
+                expected.next_double();
+                expected.next_double();
+                expected.next_double();
+                drawn_yaws.push(expected.next_int_origin_bound(1, 361));
+            }
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "the yaw bound is far below float exactness"
+            )]
+            let mut expected_yaws: Vec<f32> = drawn_yaws.iter().map(|&yaw| yaw as f32).collect();
+            expected_yaws.sort_by(f32::total_cmp);
+            let type_id = crate::entity::types::type_id("minecraft:tadpole").unwrap();
+            let mut yaws: Vec<f32> = world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| entity.base.type_id == type_id)
+                .map(|entity| entity.base.yaw)
+                .collect();
+            assert!(
+                yaws.iter().all(|yaw| {
+                    (*yaw - yaw.trunc()).abs() < f32::EPSILON && (1.0..=360.0).contains(yaw)
+                }),
+                "seed {seed}: {yaws:?}"
+            );
+            yaws.sort_by(f32::total_cmp);
+            assert_eq!(yaws, expected_yaws, "seed {seed}");
+            assert_eq!(world.context_ref().random, expected, "seed {seed}");
+        }
     }
 
     /// The number of stored mobs of type `name`.

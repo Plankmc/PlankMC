@@ -535,7 +535,7 @@ fn baby_sometimes_rides(cx: &mut AiCx<'_, '_>, _: &mut Memories) -> bool {
     let ticks = data(cx.mob.mob()).map_or(0, |d| d.ride_ticker);
     let (fired, next) = if ticks == 0 {
         let (min, max) = RIDE_START_INTERVAL;
-        (false, cx.mob.l().next_int_bounded(max - min + 1) + min - 1)
+        (false, cx.mob.l().next_int_between_inclusive(min, max) - 1)
     } else {
         (ticks - 1 == 0, ticks - 1)
     };
@@ -1278,7 +1278,7 @@ fn set_avoid_target_and_dont_hunt(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>, target
     mem.erase(cx, MemoryId::AttackTarget);
     mem.erase(cx, MemoryId::WalkTarget);
     let (min, max) = RETREAT_DURATION;
-    let ttl = cx.l().next_int_bounded(max - min + 1) + min;
+    let ttl = cx.l().next_int_between_inclusive(min, max);
     mem.set(
         cx,
         MemoryId::AvoidTarget,
@@ -1412,7 +1412,7 @@ pub(crate) fn finalize(
         }
     }
     let (min, max) = ai::TIME_BETWEEN_HUNTS;
-    let ttl = fin.l().next_int_bounded(max - min + 1) + min;
+    let ttl = fin.l().next_int_between_inclusive(min, max);
     if let Some(brain) = fin
         .mob
         .ai

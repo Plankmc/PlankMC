@@ -116,16 +116,13 @@ pub fn on_place(
     pushed_by_piston: bool,
 ) {
     let _ = pushed_by_piston;
-    // A state change of the same piston block is not a placement; only a genuinely new
-    // block, and only when nothing already lives at its position, runs the extend check
-    // (the block-entity test is reached only after the new-block test passes).
-    if block_id(previous_state) == block_id(placed_state) {
-        return;
+    // A state change of the same piston block is not a placement. Only a genuinely new
+    // block runs the extend check, and only into a position nothing already lives at:
+    // the block-entity test is reached only once the new-block test has passed.
+    let genuinely_new = block_id(previous_state) != block_id(placed_state);
+    if genuinely_new && world.block_entity(piston_pos).is_none() {
+        check_if_extend(world, placed_state, piston_pos);
     }
-    if world.block_entity(piston_pos).is_some() {
-        return;
-    }
-    check_if_extend(world, placed_state, piston_pos);
 }
 
 /// `neighborChanged` (pistons): `checkIfExtend`.
@@ -140,60 +137,74 @@ pub fn neighbor_changed(
     check_if_extend(world, state, pos);
 }
 
-/// `getNeighborSignal`: whether the piston at `pos` facing `facing` is powered, with
-/// quasi-connectivity; see the module documentation.
-pub fn neighbor_signal(world: &dyn BlockWorld, piston_pos: BlockPos, front: Direction) -> bool {
-    // One scan serves both rounds below: from a cell, every side except `excluded` is
-    // asked for a signal into that cell, in `Direction::ALL` order, stopping at the
-    // first side that answers.
-    let any_live_side = |cell: BlockPos, excluded: Direction| {
-        Direction::ALL
-            .into_iter()
-            .any(|side| side != excluded && has_signal(world, relative(cell, side), side))
+/// `getNeighborSignal`: whether the piston at `piston_pos` facing `piston_facing` is
+/// powered, with quasi-connectivity; see the module documentation.
+pub fn neighbor_signal(
+    world: &dyn BlockWorld,
+    piston_pos: BlockPos,
+    piston_facing: Direction,
+) -> bool {
+    // A scan asks, in `Direction::ALL` order, every side of a cell except the omitted
+    // one for a signal into that cell, stopping at the first side that answers. The
+    // three tests below run left to right and stop at the first that answers: the
+    // piston's own neighbours (the side it faces omitted), the piston's cell itself
+    // asked from below, then the neighbours of the cell above the piston (the side
+    // below that cell omitted). That sequence is the quasi-connectivity rule.
+    let any_live_side = |neighbour_cell: BlockPos, omit_side: Direction| {
+        Direction::ALL.into_iter().any(|side| {
+            side != omit_side && has_signal(world, relative(neighbour_cell, side), side)
+        })
     };
-    if any_live_side(piston_pos, front) {
-        return true;
-    }
-    // Between the two rounds, the piston's own cell is asked from below.
-    if has_signal(world, piston_pos, Direction::Down) {
-        return true;
-    }
-    any_live_side(relative(piston_pos, Direction::Up), Direction::Down)
+    any_live_side(piston_pos, piston_facing)
+        || has_signal(world, piston_pos, Direction::Down)
+        || any_live_side(relative(piston_pos, Direction::Up), Direction::Down)
 }
 
 /// `checkIfExtend`: queues event 0, 1 or 2; see the module documentation.
 pub fn check_if_extend(world: &mut dyn BlockWorld, base_state: u16, piston_pos: BlockPos) {
-    let front = facing(base_state);
-    let receiving_power = neighbor_signal(world.as_dyn(), piston_pos, front);
-    let arm_is_out = get_bool(base_state, "extended");
-    if receiving_power && !arm_is_out {
-        if resolver::resolve(world.as_dyn(), piston_pos, front, true).is_some() {
-            block_event(world, piston_pos, base_state, 0, data_3d(front));
-        }
-        return;
-    }
-    if !receiving_power && arm_is_out {
-        let queued_number = retract_event_number(world, piston_pos, front);
-        block_event(world, piston_pos, base_state, queued_number, data_3d(front));
+    // Power and the extended flag are read once, before either branch, so the branch
+    // taken cannot be skewed by the other branch's reads. The resolver runs only on
+    // the extend path, ahead of its event 0.
+    let outward = facing(base_state);
+    let power_arriving = neighbor_signal(world.as_dyn(), piston_pos, outward);
+    let head_is_out = get_bool(base_state, "extended");
+    if !power_arriving && head_is_out {
+        let retract_number = retract_event_number(world, piston_pos, outward);
+        block_event(
+            world,
+            piston_pos,
+            base_state,
+            retract_number,
+            data_3d(outward),
+        );
+    } else if power_arriving
+        && !head_is_out
+        && resolver::resolve(world.as_dyn(), piston_pos, outward, true).is_some()
+    {
+        block_event(world, piston_pos, base_state, 0, data_3d(outward));
     }
 }
 
 /// The event number a retracted, extended piston queues (1, or 2 while the arm two ahead is still moving out).
-fn retract_event_number(world: &mut dyn BlockWorld, piston_pos: BlockPos, front: Direction) -> i32 {
-    let two_ahead = offset(piston_pos, front, 2);
-    let state_two_ahead = world.state(two_ahead);
-    let mut queued_number = 1;
-    if is_moving(state_two_ahead)
-        && super::facing(state_two_ahead) == front
-        && let Some(moving_arm) = moving::get(world, two_ahead)
-        && moving_arm.extending
-        && (moving_arm.previous_progress < 0.5
-            || world.game_time() == moving_arm.last_ticked
+fn retract_event_number(
+    world: &mut dyn BlockWorld,
+    piston_pos: BlockPos,
+    piston_facing: Direction,
+) -> i32 {
+    let beyond_head = offset(piston_pos, piston_facing, 2);
+    let beyond_head_state = world.state(beyond_head);
+    let mut retract_number = 1;
+    if is_moving(beyond_head_state)
+        && super::facing(beyond_head_state) == piston_facing
+        && let Some(outbound_arm) = moving::get(world, beyond_head)
+        && outbound_arm.extending
+        && (outbound_arm.previous_progress < 0.5
+            || world.game_time() == outbound_arm.last_ticked
             || world.context_ref().handling_tick)
     {
-        queued_number = 2;
+        retract_number = 2;
     }
-    queued_number
+    retract_number
 }
 
 /// `triggerEvent` (pistons): runs event 0, 1 or 2; `true` sends the `block_event` packet. See

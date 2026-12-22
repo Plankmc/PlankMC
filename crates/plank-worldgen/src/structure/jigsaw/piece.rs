@@ -29,6 +29,9 @@ pub(crate) struct JigsawPiece {
     pub(crate) rotation: Rotation,
     pub(crate) junctions: Vec<JigsawJunction>,
     pub(crate) liquid: LiquidSettings,
+    /// `PoolElementStructurePiece.place`'s keep-jigsaws (a block's generate button may
+    /// ask for standing jigsaws; structure generation never does).
+    pub(crate) keep_jigsaws: bool,
 }
 
 impl JigsawPiece {
@@ -49,6 +52,7 @@ impl JigsawPiece {
             rotation,
             junctions: Vec::new(),
             liquid,
+            keep_jigsaws: false,
         }
     }
 }
@@ -73,6 +77,7 @@ impl Piece for JigsawPiece {
             context.chunk_box,
             context.random,
             self.liquid,
+            self.keep_jigsaws,
         );
     }
 

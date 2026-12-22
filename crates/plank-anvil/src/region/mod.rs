@@ -14,8 +14,12 @@
 //!   ([`SlotState::Protected`]). Vanilla drops such entries and later allocates over them.
 //! * **I/O errors are not absence.** A region file that does not exist is `Ok(None)`; any other
 //!   failure is an error, so the caller never treats an unreadable chunk as missing.
-//! * **Crash-safe external chunks.** The `.mcc` file is committed before the header, so a crash
-//!   at any step leaves a valid old or new copy (vanilla renames it after the header).
+//! * **Crash-safe external chunks.** The synced `.mcc` payload is committed before the header,
+//!   so a crash at any step leaves a valid old or new copy (vanilla renames it after the header).
+//!   A chunk that stays external keeps the compression its stub already names — the payload
+//!   and the marker cannot change codecs in one step without a stop between them pairing one
+//!   with the other — so a changed `region-file-compression` applies to it only once it next
+//!   passes through an internal slot.
 //!
 //! Reading never creates or modifies a file; a file that was only read is never padded or
 //! synced, so worlds Plank only looked at stay byte-identical.

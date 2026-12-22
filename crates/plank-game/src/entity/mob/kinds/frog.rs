@@ -208,8 +208,7 @@ fn finalize(fin: &mut Finalize<'_, '_>, group: &mut SpawnGroupData, pos: Vec3) {
     // `FrogAi.initMemories(this, level.getRandom())`.
     let cooldown = fin
         .l()
-        .next_int_bounded(ai::TIME_BETWEEN_LONG_JUMPS.1 - ai::TIME_BETWEEN_LONG_JUMPS.0 + 1)
-        + ai::TIME_BETWEEN_LONG_JUMPS.0;
+        .next_int_between_inclusive(ai::TIME_BETWEEN_LONG_JUMPS.0, ai::TIME_BETWEEN_LONG_JUMPS.1);
     if let Some(ai) = fin.mob.ai.as_deref_mut()
         && let Some(brain) = ai.brain.as_deref_mut()
     {

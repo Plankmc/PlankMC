@@ -25,6 +25,7 @@ pub mod beehive;
 pub mod bookshelf;
 pub mod brittle_ice;
 pub mod cake;
+pub mod candle;
 pub mod cauldron;
 pub mod classes;
 pub mod command_block;
@@ -41,8 +42,10 @@ pub mod flower_pot;
 pub mod golem_pattern;
 pub mod golem_statue;
 pub mod infested;
+pub mod jigsaw_block;
 pub mod lightning_rod;
 pub mod projectile_hit;
+pub mod pumpkin;
 pub mod reactor;
 pub mod respawn_anchor;
 pub mod sculk;
@@ -216,17 +219,21 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
         let _ = (world, state, pos, player);
     }
 
-    /// `playerWillDestroy`'s block part: the player with entity id `player` is about to break
-    /// `state` at `pos` (fire's level event 1009, M9b D20). Digging calls it where it handles
-    /// doors and beds, before the break particles.
+    /// `playerWillDestroy`'s block part: the player with entity id `player`, holding `tool` in
+    /// the main hand, is about to break `state` at `pos` (fire's level event 1009, M9b D20).
+    /// Digging calls it where it handles doors and beds, before the break particles. Returns
+    /// the state the rest of the break uses (vanilla's `adjustedState`: a decorated pot cracked
+    /// by a tool).
     fn player_will_destroy(
         &self,
         world: &mut dyn BlockWorld,
         state: u16,
         pos: BlockPos,
         player: i32,
-    ) {
-        let _ = (world, state, pos, player);
+        tool: &plank_items::ItemStack,
+    ) -> u16 {
+        let _ = (world, state, pos, player, tool);
+        state
     }
 
     /// `isSignalSource`.

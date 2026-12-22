@@ -105,38 +105,46 @@ pub fn can_mate(cx: &MobCtx<'_>, partner_id: i32) -> bool {
 }
 
 /// `setAge(age)` on a mob record: crossing 0 either way flips the baby flag and refreshes
-/// the box (`ageBoundaryReached`; mobs never ride in M11a).
-pub fn set_age_of(entity: &mut Entity, age: i32) {
+/// the box (`ageBoundaryReached`; mobs never ride in M11a). Returns whether the baby
+/// boundary was crossed.
+pub fn set_age_of(entity: &mut Entity, age: i32) -> bool {
     let type_id = entity.base.type_id;
     let EntityKind::Mob(mob) = &mut entity.kind else {
-        return;
+        return false;
     };
     let Some(ageable) = mob.mob.ageable.as_mut() else {
-        return;
+        return false;
     };
     let old = ageable.age;
     ageable.age = age;
-    if (old < 0) != (age < 0) {
-        let (width, height, _) = scaled_dimensions(type_id, &mob.species, age < 0, scale_of(mob));
-        entity.base.width = width;
-        entity.base.height = height;
-        // M11c1 HG: the hoglin's `ageBoundaryReached` (its attack damage).
-        super::kinds::hoglin::age_boundary_reached(mob);
-        // M11d GT: the goat's `ageBoundaryReached` (its attack damage).
-        super::kinds::goat::age_boundary_reached(mob);
-        // M11c1 CU: the sulfur cube grows to size 2 when it comes of age.
-        let grew = super::kinds::sulfur_cube::age_boundary_reached(entity, age);
-        if grew {
-            return;
-        }
+    if (old < 0) == (age < 0) {
+        return false;
+    }
+    let (width, height, _) = scaled_dimensions(type_id, &mob.species, age < 0, scale_of(mob));
+    entity.base.width = width;
+    entity.base.height = height;
+    // M11c1 HG: the hoglin's `ageBoundaryReached` (its attack damage).
+    super::kinds::hoglin::age_boundary_reached(mob);
+    // M11d GT: the goat's `ageBoundaryReached` (its attack damage).
+    super::kinds::goat::age_boundary_reached(mob);
+    // M11c1 CU: the sulfur cube grows to size 2 when it comes of age.
+    let grew = super::kinds::sulfur_cube::age_boundary_reached(entity, age);
+    if !grew {
         super::spawn::sync_data(entity);
     }
+    true
 }
 
-/// [`set_age_of`] on the stored mob `id`.
-fn set_age(world: &mut dyn BlockWorld, id: i32, age: i32) {
-    if let Some(entity) = world.context().entities.get_mut(id) {
-        set_age_of(entity, age);
+/// [`set_age_of`] on the stored mob `id`, running the gift-loot boundary drops (the
+/// turtle's scute) of a crossing.
+pub(crate) fn set_age(world: &mut dyn BlockWorld, id: i32, age: i32) {
+    let crossed = world
+        .context()
+        .entities
+        .get_mut(id)
+        .is_some_and(|entity| set_age_of(entity, age));
+    if crossed {
+        super::kinds::turtle::age_boundary_reached(world, id);
     }
 }
 
@@ -157,9 +165,7 @@ pub fn age_up(cx: &mut MobCtx<'_>, grow_seconds: i32, forced_growth: bool) {
     // the growth that fits under it is what a forced age-up remembers.
     let capped_age = (starting_age + grow_seconds * 20).min(0);
     let fitting_growth = capped_age - starting_age;
-    if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
-        set_age_of(entity, capped_age);
-    }
+    set_age(cx.world, cx.id, capped_age);
     // Only a forced growth-up is remembered, and only a stopped timer restarts.
     if forced_growth && let Some(ageable) = ageable_mut(cx.world, cx.id) {
         ageable.forced_age += fitting_growth;
@@ -171,9 +177,7 @@ pub fn age_up(cx: &mut MobCtx<'_>, grow_seconds: i32, forced_growth: bool) {
     // that the accumulation above has landed.
     if age(cx.mob()) == 0 {
         let remembered_age = cx.mob().mob.ageable.map_or(0, |ageable| ageable.forced_age);
-        if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
-            set_age_of(entity, remembered_age);
-        }
+        set_age(cx.world, cx.id, remembered_age);
     }
 }
 

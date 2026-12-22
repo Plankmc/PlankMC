@@ -879,6 +879,13 @@ impl ServerState {
             )
             .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
             .collect();
+        // Each vehicle's passenger list, for a rider's pairing bundle (the packet is
+        // built from the vehicle, so it names every passenger, not only the rider).
+        let passenger_lists: rustc_hash::FxHashMap<i32, Vec<i32>> = store
+            .iter()
+            .filter(|entity| !entity.base.passenger_ids.is_empty())
+            .map(|entity| (entity.base.id, entity.base.passenger_ids.clone()))
+            .collect();
         for id in ids {
             if self.entities.pairing_after_players.contains(&id) {
                 continue;
@@ -891,6 +898,11 @@ impl ServerState {
             let Some((mut view, mut extras)) = tracked(entity) else {
                 continue;
             };
+            if let Some(vehicle) = view.pairing.vehicle
+                && let Some(list) = passenger_lists.get(&vehicle)
+            {
+                view.pairing.vehicle_passengers.clone_from(list);
+            }
             if range > view.range {
                 view.range = range;
             }
@@ -987,12 +999,21 @@ impl ServerState {
         // (b)–(d) The domain entity phase over the store, while the game runs normally.
         let mut held = Vec::new();
         if self.tick_rate.runs_normally() {
+            // Portal journeys waiting in this level hold their traveller unticked in the
+            // source (see `portal::Journeys::held_travellers`).
+            let held_travellers = self.levels.journeys.held_travellers(self.world.level);
+            self.block_changes
+                .context
+                .entities
+                .set_frozen(held_travellers);
             // M10b (B9): the players' port beside the level's blocks.
             let (mut world, mut players) = self.entity_phase_parts();
             level::entities(&mut world, &mut players);
             // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
             // the player port is held.
             plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
+            // The frozen set is replaced at the next phase's start (a frozen game tick
+            // runs no entity phase, so a stale set is inert meanwhile).
             held = std::mem::take(&mut players.held);
         }
         // The port held the events behind a shield-blocked hurt's flush marker: the
@@ -1128,16 +1149,31 @@ impl ServerState {
             // M11b (design D11): the vehicle and its simulated passengers join together and
             // pair once linked.
             let mut added = Vec::new();
-            let id = self.add_with_passengers(record, None, &mut added);
+            let imported = self.add_with_passengers(record, None, &mut added);
             for joined in added {
                 self.pair_store_entity(joined);
             }
-            if mob {
+            if mob && let Some(id) = imported {
                 // M11a: `readAdditionalSaveData`'s part that needs the level (the skeleton's
                 // weapon goal).
                 plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), id);
                 // M11e: a raider loaded with a saved RaidId rejoins its raid.
                 self.rejoin_saved_raid(id);
+            }
+        }
+        // The chunks that became Ready since the last entity phase have their villagers
+        // in the store now: their saved POI tickets are reconciled against the living
+        // villagers' memories, freeing the tickets no villager remembers. A chunk whose
+        // POI search range is not fully loaded yet waits, so a holder in an unloaded
+        // neighbouring chunk is counted first.
+        let pending = self.world.chunks.take_ready_poi_reconcile();
+        if !pending.is_empty() {
+            let claims = {
+                let world = self.level_blocks();
+                plank_game::entity::mob::kinds::villager::poi_holders(&world)
+            };
+            for pos in pending {
+                self.world.chunks.reconcile_poi_holders(pos, &claims);
             }
         }
         self.push_chunk_levels();
@@ -1204,15 +1240,88 @@ impl ServerState {
         }
     }
 
+    /// The duplicate-UUID policy for a record imported from disk (Paper's default): at most
+    /// one live record keeps a UUID in a level. A record whose UUID a live record already
+    /// has is discarded when the live record is of the same type less than the delete range
+    /// (32 blocks) away, and otherwise receives a fresh UUID; a record with the empty UUID
+    /// receives a fresh one too. References to the UUID keep resolving to the live record
+    /// that kept it. Returns whether the record is admitted (its imported passengers are
+    /// discarded with it when it is not).
+    fn resolve_imported_uuid(&mut self, record: &mut Entity) -> bool {
+        const DELETE_RANGE: f64 = 32.0;
+        let uuid = record.base.uuid;
+        // The clash facts, read before any mutable borrow below.
+        let clash = uuid != 0
+            && self
+                .block_changes
+                .context
+                .entities
+                .id_of_uuid(uuid)
+                .and_then(|other_id| self.block_changes.context.entities.get(other_id))
+                .is_some_and(|other| {
+                    other.base.type_id == record.base.type_id
+                        && other.base.pos.distance_squared(record.base.pos)
+                            < DELETE_RANGE * DELETE_RANGE
+                });
+        let taken = uuid != 0
+            && self
+                .block_changes
+                .context
+                .entities
+                .id_of_uuid(uuid)
+                .is_some();
+        if clash {
+            return false;
+        }
+        if taken {
+            warn!(
+                "imported entity type {} (uuid {uuid:x}) duplicates a live record; assigning it a fresh uuid",
+                record.base.type_id
+            );
+        }
+        if uuid == 0 || taken {
+            let mut fresh = plank_game::util::uuid::insecure_uuid(
+                &mut self.block_changes.context.entity_random,
+            );
+            while self
+                .block_changes
+                .context
+                .entities
+                .id_of_uuid(fresh)
+                .is_some()
+            {
+                fresh = plank_game::util::uuid::insecure_uuid(
+                    &mut self.block_changes.context.entity_random,
+                );
+            }
+            record.base.uuid = fresh;
+            // A static record saves its stored compound unchanged: its UUID tag follows.
+            // (A vehicle's stored UUID is rewritten by its bridge on save.)
+            if let EntityKind::Static(stored) = &mut record.kind
+                && stored.raw.contains_key("UUID")
+            {
+                stored
+                    .raw
+                    .insert("UUID", plank_game::entity::item::uuid_tag(fresh));
+            }
+        }
+        true
+    }
+
     /// Adds `record` unpaired (riding `vehicle`, when given), then its simulated passengers
     /// (`loadEntityRecursive`: their constructor draws after the vehicle's), recursively; the
-    /// ids join `added` in that order. Returns the record's id.
+    /// ids join `added` in that order. Each record first goes through
+    /// [`Self::resolve_imported_uuid`]. Returns the record's id, or `None` when the record
+    /// was discarded as a duplicate (its passengers with it).
     pub(crate) fn add_with_passengers(
         &mut self,
         mut record: Entity,
         vehicle: Option<i32>,
         added: &mut Vec<i32>,
-    ) -> i32 {
+    ) -> Option<i32> {
+        if !self.resolve_imported_uuid(&mut record) {
+            return None;
+        }
         let riders =
             nbt::take_passenger_records(&mut record, &mut self.block_changes.context.entity_random);
         let id = self.add_store_entity_unpaired(record);
@@ -1227,10 +1336,11 @@ impl ServerState {
             }
         }
         for rider in riders {
-            let rider_id = self.add_with_passengers(rider, Some(id), added);
-            plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), rider_id);
+            if let Some(rider_id) = self.add_with_passengers(rider, Some(id), added) {
+                plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), rider_id);
+            }
         }
-        id
+        Some(id)
     }
 
     /// Pushes the level of every chunk holding an entry of the store (D7): HIDDEN with no
@@ -1388,8 +1498,13 @@ impl ServerState {
                     silent,
                 } => self.port_death(target, &source, silent),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
-                EntityEvent::CommandBlock { id, command } => {
-                    self.run_command_block(id, &command);
+                EntityEvent::CommandBlock {
+                    id,
+                    command,
+                    pos,
+                    rot,
+                } => {
+                    self.run_command_block(id, &command, pos, rot);
                 }
                 EntityEvent::CommandBlockRun { pos } => {
                     self.execute_command_block_run(pos);
@@ -1439,17 +1554,22 @@ impl ServerState {
     /// Runs a command block entity's command (M11d MH): a command block minecart queued it
     /// from its activator rail. The source is at the cart, with gamemaster permissions, its
     /// output captured into the cart's `LastOutput` while tracked and each success counted
-    /// back; the `command_blocks_work` rule gates it. The source level is the spawn level
-    /// (the tick does not carry the level id).
-    fn run_command_block(&mut self, id: i32, command: &str) {
+    /// back; the `command_blocks_work` rule gates it. The source level is the level the
+    /// game works on, the cart's own (`createCommandSourceStack` hands it the cart's
+    /// level).
+    fn run_command_block(
+        &mut self,
+        id: i32,
+        command: &str,
+        pos: plank_types::Vec3,
+        rot: (f32, f32),
+    ) {
         if !self.game_rule_bool("command_blocks_work") {
             return;
         }
         let Some(entity) = self.block_changes.context.entities.get(id) else {
             return;
         };
-        let pos = entity.base.pos;
-        let rot = (entity.base.pitch, entity.base.yaw);
         // The source name is the cart's display name (`FOR_ENTITY`): its custom name,
         // else the translatable type description.
         let type_name = type_info(entity.base.type_id).map_or("", |info| info.name);
@@ -1480,8 +1600,8 @@ impl ServerState {
             },
             pos,
             rot,
-            level: self.spawn_level(),
-            permissions: PermissionSet::level_based(2),
+            level: self.world.level,
+            permissions: PermissionSet::level_based(self.settings.command_block_permissions_level),
             display_name,
             text_name,
             entity: None,
@@ -1496,7 +1616,8 @@ impl ServerState {
                 state.bump_minecart_success(id);
             }
         });
-        self.dispatch_command(source, command, None);
+        // `performPrefixedCommand`: one optional leading slash goes.
+        self.dispatch_command(source, command.strip_prefix('/').unwrap_or(command), None);
     }
 
     /// One more success on the command cart `id` (the `performCommand` callback).
@@ -1508,6 +1629,29 @@ impl ServerState {
             id,
             count.wrapping_add(1),
         );
+    }
+
+    /// Runs every queued command-block execution now, in queue order, leaving the other
+    /// queued side effects for the phase drain. Called between scheduled block ticks so a
+    /// run lands where vanilla's inline `execute` lands: before the next scheduled tick.
+    pub(super) fn drain_command_block_runs(&mut self) {
+        loop {
+            let runs = self
+                .block_changes
+                .context
+                .events
+                .entities
+                .take_matching(|event| matches!(event, EntityEvent::CommandBlockRun { .. }));
+            if runs.is_empty() {
+                break;
+            }
+            for event in runs {
+                let EntityEvent::CommandBlockRun { pos } = event else {
+                    unreachable!("take_matching kept only command block runs");
+                };
+                self.execute_command_block_run(pos);
+            }
+        }
     }
 
     /// A command block's scheduled tick decided to execute it (`CommandBlock.execute`):
@@ -1597,8 +1741,10 @@ impl ServerState {
                     f64::from(pos.z) + 0.5,
                 ),
                 rot: (0.0, to_y_rot(facing)),
-                level: self.spawn_level(),
-                permissions: PermissionSet::level_based(2),
+                level: self.world.level,
+                permissions: PermissionSet::level_based(
+                    self.settings.command_block_permissions_level,
+                ),
                 text_name: render_english(&name),
                 display_name: name,
                 entity: None,
@@ -1613,7 +1759,9 @@ impl ServerState {
                     state.bump_command_block_success(pos);
                 }
             });
-            self.dispatch_command(source, &fields.command, None);
+            // `performPrefixedCommand`: one optional leading slash goes.
+            let stored = fields.command.strip_prefix('/').unwrap_or(&fields.command);
+            self.dispatch_command(source, stored, None);
         }
         let time = self.game_time();
         let stored = if fields.update_last_execution {

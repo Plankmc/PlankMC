@@ -75,16 +75,28 @@ pub struct Path {
 
 impl Path {
     /// `new Path(nodes, target, reached)`.
-    pub fn new(nodes: Vec<PathNode>, target: BlockPos, reached: bool) -> Self {
-        let dist_to_target = nodes.last().map_or(f32::MAX, |end| {
-            manhattan(end.x, end.y, end.z, target.x, target.y, target.z)
-        });
+    pub fn new(
+        path_nodes: Vec<PathNode>,
+        requested_target: BlockPos,
+        reached_target: bool,
+    ) -> Self {
+        let distance_from_final_node = match path_nodes.last() {
+            Some(final_node) => manhattan(
+                final_node.x,
+                final_node.y,
+                final_node.z,
+                requested_target.x,
+                requested_target.y,
+                requested_target.z,
+            ),
+            None => f32::MAX,
+        };
         Self {
-            nodes,
+            nodes: path_nodes,
             next: 0,
-            target,
-            reached,
-            dist_to_target,
+            target: requested_target,
+            reached: reached_target,
+            dist_to_target: distance_from_final_node,
         }
     }
 

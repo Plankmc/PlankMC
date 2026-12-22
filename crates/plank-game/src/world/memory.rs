@@ -101,6 +101,14 @@ pub struct MemoryWorld {
     game_event_deliveries: Vec<super::game_event::Delivery>,
     /// The game events posted to this world, for the emitters' tests (M11c2 GX).
     game_event_records: Vec<GameEventPost>,
+    /// The world border tests set with [`MemoryWorld::set_border`]; vanilla's default
+    /// (largest size, centred on the origin) otherwise.
+    border: super::border::WorldBorder,
+    /// The exploration-map seam a test installed ([`MemoryWorld::set_exploration_maps`]).
+    exploration_maps: Option<Box<dyn crate::exploration::ExplorationMaps>>,
+    /// The nearest eye-located structure a test plants for an ender-eye throw
+    /// (`find_nearest_eye_structure`); `None` by default, as a level without one.
+    eye_structure: Option<BlockPos>,
 }
 
 impl Default for MemoryWorld {
@@ -145,7 +153,27 @@ impl MemoryWorld {
             raids_dirty: false,
             game_event_deliveries: Vec::new(),
             game_event_records: Vec::new(),
+            border: super::border::WorldBorder::new(),
+            exploration_maps: None,
+            eye_structure: None,
         }
+    }
+
+    /// Sets the world border (tests of border collisions); [`WorldBorder::new`] is the
+    /// vanilla default.
+    pub fn set_border(&mut self, border: super::border::WorldBorder) {
+        self.border = border;
+    }
+
+    /// Installs the exploration-map seam (and its map-store answers) for a test.
+    pub fn set_exploration_maps(&mut self, maps: Box<dyn crate::exploration::ExplorationMaps>) {
+        self.exploration_maps = Some(maps);
+    }
+
+    /// Plants (or clears) the nearest eye-located structure `find_nearest_eye_structure`
+    /// answers with, for ender-eye throw tests.
+    pub fn set_eye_structure(&mut self, pos: Option<BlockPos>) {
+        self.eye_structure = pos;
     }
 
     /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
@@ -199,6 +227,9 @@ impl MemoryWorld {
         context.fluid_ticks.unregister_chunk(pos);
         context.tickers.unload_chunk(pos);
         context.block_entities.unload_chunk(pos);
+        context
+            .gateway_cooldowns
+            .retain(|gateway, _| gateway.chunk() != pos);
         context.game_events.unregister_block_entities_in(pos);
     }
 
@@ -803,7 +834,14 @@ impl MemoryPlayers {
             knockback,
             events: &mut player.events,
         };
-        crate::living::damage::hurt(&mut player.state, &mut ctx, source, amount)
+        let outcome = crate::living::damage::hurt(&mut player.state, &mut ctx, source, amount);
+        // The record field mirrors the pipeline memory (`setLastHurtByMob`): the domain
+        // tests read it straight off the player.
+        player.last_hurt_by = player
+            .state
+            .last_hurt_by_mob
+            .map(|(target, stamp)| (target, i32::try_from(stamp).unwrap_or(i32::MAX)));
+        outcome
     }
 }
 
@@ -1007,6 +1045,20 @@ impl PlayerPort for MemoryPlayers {
                         &mut world.context().entity_random,
                     );
                 }
+            }
+            PlayerChange::RemoveEffect { effect } => {
+                let mut ctx = MemoryLivingCtx {
+                    world,
+                    id: player,
+                    uuid: target.uuid,
+                    facts: target.facts,
+                    yaw: target.yaw,
+                    pitch: target.pitch,
+                    motion: &mut target.motion,
+                    knockback: HitKnockback::FromSource,
+                    events: &mut target.events,
+                };
+                crate::living::effects::remove_effect(&mut target.state, &mut ctx, effect);
             }
             // The memory world's players have no portal cooldown.
             PlayerChange::SetPortalCooldown => {}
@@ -1298,6 +1350,10 @@ impl BlockWorld for MemoryWorld {
         self
     }
 
+    fn world_border(&self) -> super::border::WorldBorder {
+        self.border
+    }
+
     fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
         self.poi.as_mut()
     }
@@ -1493,6 +1549,14 @@ impl BlockWorld for MemoryWorld {
 
     fn context_ref(&self) -> &WorldContext {
         &self.context
+    }
+
+    fn exploration_maps(&self) -> Option<&dyn crate::exploration::ExplorationMaps> {
+        self.exploration_maps.as_deref()
+    }
+
+    fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        self.eye_structure
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {

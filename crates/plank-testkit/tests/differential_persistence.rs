@@ -211,6 +211,7 @@ fn corrupt_dat_keeps_stats_and_advancements() {
 #[ignore = "Docker: Paper and Plank in both versions, two riders on a boat"]
 fn two_riders_boat_logout_keeps_boat() {
     let rt = runtime();
+    ensure_paper_26_4();
     for (kind, version) in combos() {
         let label = format!("{kind:?} {version:?}");
         let base = tick_setup(version);
@@ -300,6 +301,7 @@ async fn fall_step(
 #[ignore = "Docker: Paper and Plank in both versions, a mid-fall relogin"]
 fn mid_fall_relogin_takes_the_saved_fall() {
     let rt = runtime();
+    ensure_paper_26_4();
     for (kind, version) in combos() {
         let label = format!("{kind:?} {version:?}");
         let base = tick_setup(version);

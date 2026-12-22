@@ -289,6 +289,51 @@ fn shulker_box_keeps_contents() {
     assert_eq!(*at, [2.5, 64.5, 2.5]);
 }
 
+/// Removing an unopened shulker box (a blast, a piston) does not roll its pending table:
+/// the table's random sequence is where it was, so the next container filled from it rolls
+/// what it would have rolled anyway (the dropped box keeps the pending table).
+#[test]
+fn removing_an_unopened_shulker_box_does_not_roll_its_table() {
+    use crate::loot::random::RandomSource as _;
+
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(2, 64, 2);
+    let shulker = state("minecraft:red_shulker_box");
+    let mut entity = block_entity("minecraft:shulker_box", pos);
+    entity.nbt.insert(
+        "LootTable",
+        Tag::String("minecraft:chests/simple_dungeon".to_owned()),
+    );
+    entity.nbt.insert("LootTableSeed", 0_i64);
+    let mut sequence_before = world
+        .context()
+        .loot_sequences
+        .get("minecraft:chests/simple_dungeon")
+        .clone();
+    let mut random_before = world.context().random.clone();
+    let mut random = DropRandom::new(1, 1);
+    drops::pre_remove_side_effects(&mut world, &mut random.level, pos, shulker, &entity);
+    assert!(
+        world.context().events.events().is_empty(),
+        "nothing scatters"
+    );
+    let mut sequence_after = world
+        .context()
+        .loot_sequences
+        .get("minecraft:chests/simple_dungeon")
+        .clone();
+    assert_eq!(
+        sequence_before.next_long(),
+        sequence_after.next_long(),
+        "the removal did not advance the table sequence"
+    );
+    assert_eq!(
+        random_before.next_long(),
+        world.context().random.next_long(),
+        "the removal did not advance the level random"
+    );
+}
+
 #[test]
 fn chests_scatter_their_contents_on_removal() {
     let mut world = MemoryWorld::new();

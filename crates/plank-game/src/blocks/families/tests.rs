@@ -1634,6 +1634,39 @@ mod m9b {
     }
 }
 
+/// MV-B2: a wall hanging sign is checked for a support only at placement. Its shape update
+/// keeps it when the block beside it goes, because `WallHangingSignBlock` does not override
+/// `canSurvive` (always true there) and Plank used the placement rule as `canSurvive`.
+#[test]
+fn mv_b2_wall_hanging_sign_stays_when_its_support_goes() {
+    use crate::blocks::shape_update::ShapeUpdate;
+
+    let mut world = MemoryWorld::new();
+    let pos = p(0, 0, 0);
+    // Facing south, so it hangs on the east or west side.
+    let sign = sw("oak_wall_hanging_sign", &[("facing", "south")]);
+    world.put(pos, sign);
+    // Placement still needs the attachment.
+    assert!(!super::can_survive(&world, sign, pos));
+    for (direction, neighbour) in [
+        (Direction::East, p(1, 0, 0)),
+        (Direction::West, p(-1, 0, 0)),
+        (Direction::North, p(0, 0, -1)),
+    ] {
+        let kept = super::attach::update_shape(
+            &mut world,
+            &ShapeUpdate {
+                pos,
+                state: sign,
+                direction,
+                neighbor_pos: neighbour,
+                neighbor_state: 0,
+            },
+        );
+        assert_eq!(kept, sign, "{direction:?}");
+    }
+}
+
 /// MV-B2: 26.3 also reschedules a leaf next to a log when it already holds distance 1; 26.4
 /// only reschedules when the neighbour's distance differs from the stored one.
 #[test]
@@ -1715,7 +1748,7 @@ fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
 
 /// A fresh command block entity saves every `BaseCommandBlock` and `CommandBlockEntity`
 /// key with its vanilla default (`CommandBlockEntity.saveAdditional` over
-/// `BaseCommandBlock.save`): the repeating block starts automatic, the impulse and chain
+/// `BaseCommandBlock.save`): the chain block starts automatic, the impulse and repeating
 /// blocks do not; `LastOutput`, `CustomName` and `LastExecution` are absent.
 #[test]
 fn a_fresh_command_block_saves_its_vanilla_defaults() {
@@ -1726,8 +1759,8 @@ fn a_fresh_command_block_saves_its_vanilla_defaults() {
         .unwrap();
     for (block_name, auto) in [
         ("command_block", 0),
-        ("repeating_command_block", 1),
-        ("chain_command_block", 0),
+        ("repeating_command_block", 0),
+        ("chain_command_block", 1),
     ] {
         let entity =
             super::block_entity::new_for_block(kind, s(block_name), BlockPos::new(1, 64, 2))
@@ -1749,4 +1782,98 @@ fn a_fresh_command_block_saves_its_vanilla_defaults() {
             "{block_name}"
         );
     }
+}
+
+/// A lightning rod placed on the tip of another faces the clicked face
+/// (`LightningRodBlock.getStateForPlacement`); only the end rod flips to face back when
+/// placed on a rod that faces the clicked face (`EndRodBlock.getStateForPlacement`).
+#[test]
+fn mv_b2_lightning_rod_on_a_rod_keeps_the_clicked_face() {
+    let mut world = MemoryWorld::new();
+    let base = p(0, 0, 0);
+    let above = p(0, 1, 0);
+    let who = placer(0.0, 90.0);
+    world.put(base, sw("lightning_rod", &[("facing", "up")]));
+    place(&mut world, &who, "lightning_rod", top(base));
+    assert_eq!(get(world.state(above), "facing"), Some("up"));
+    let base = p(0, 0, 2);
+    let above = p(0, 1, 2);
+    world.put(base, sw("end_rod", &[("facing", "up")]));
+    place(&mut world, &who, "end_rod", top(base));
+    assert_eq!(get(world.state(above), "facing"), Some("down"));
+}
+
+/// A two-high item clears the cell above to water when it holds any water
+/// (`DoubleHighBlockItem.placeBlock`, `LevelReader.isWaterAt`), so a small dripleaf
+/// placed under flowing water has a waterlogged upper half.
+#[test]
+fn mv_b2_two_high_placement_over_flowing_water() {
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    world.put(p(0, -1, 0), s("clay"));
+    world.put(p(0, 1, 0), sw("water", &[("level", "1")]));
+    let who = placer(0.0, 0.0);
+    place(&mut world, &who, "small_dripleaf", top(p(0, -1, 0)));
+    assert_eq!(
+        super::state::name(world.state(p(0, 1, 0))),
+        "minecraft:small_dripleaf",
+        "the upper half"
+    );
+    assert!(get_bool(world.state(p(0, 1, 0)), "waterlogged"));
+}
+
+/// The clone stack of a banner keeps what its block entity collects, its patterns and its
+/// custom name (`BannerBlockEntity.getItem`, with or without the data modifier); a chest's
+/// stays the plain item.
+#[test]
+fn a_banner_clone_stack_keeps_its_block_entity_components() {
+    use plank_items::components::deep::BannerLayer;
+    use plank_items::components::scalar::DyeColor;
+    use plank_items::components::text::Text;
+    use plank_items::ops::NbtOps;
+    use plank_items::registry::{BannerPatterns, Holder, Ref};
+    use plank_items::{ComponentType, ComponentValue};
+    use plank_nbt::Tag;
+    plank_mojang::testing::install_registries().expect("official server jar");
+
+    let kind_of = |name| {
+        plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of(name))
+            .unwrap()
+    };
+    let pattern =
+        plank_items::registry::id_of("minecraft:banner_pattern", "minecraft:stripe_top").unwrap();
+    let layer = BannerLayer {
+        pattern: Holder::Reference(Ref::<BannerPatterns>::from_id(pattern).unwrap()),
+        color: DyeColor::Red,
+    };
+    let patterns = ComponentValue::BannerPatterns(std::sync::Arc::new(vec![layer]));
+    let name = ComponentValue::Text(std::sync::Arc::new(Text::literal("Striped")));
+    let mut banner =
+        super::block_entity::new_with_defaults(kind_of("minecraft:banner"), 0, 64, 0).unwrap();
+    banner.nbt.insert(
+        "patterns",
+        patterns
+            .encode(ComponentType::BANNER_PATTERNS, &NbtOps)
+            .unwrap(),
+    );
+    banner.nbt.insert(
+        "CustomName",
+        name.encode(ComponentType::CUSTOM_NAME, &NbtOps).unwrap(),
+    );
+    let banner_item = ItemStack::of(ItemId::from_name("minecraft:white_banner").unwrap(), 1);
+    let mut picked = banner_item.clone();
+    super::block_entity::apply_implicit_components(&banner, &mut picked);
+    assert_eq!(picked.get(ComponentType::BANNER_PATTERNS), Some(&patterns));
+    assert_eq!(picked.get(ComponentType::CUSTOM_NAME), Some(&name));
+
+    let mut chest =
+        super::block_entity::new_with_defaults(kind_of("minecraft:chest"), 0, 64, 0).unwrap();
+    chest
+        .nbt
+        .insert("CustomName", Tag::String("Kept".to_owned()));
+    let chest_item = ItemStack::of(ItemId::from_name("minecraft:chest").unwrap(), 1);
+    let mut picked = chest_item.clone();
+    super::block_entity::apply_implicit_components(&chest, &mut picked);
+    assert_eq!(picked, chest_item);
 }

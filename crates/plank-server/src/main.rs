@@ -55,6 +55,13 @@ fn main() -> Result<()> {
         config.plank.world.game_version = version;
     }
 
+    // The official server checks the agreement before it opens world storage: an
+    // unaccepted EULA stops the start here, before any world copy could run. The launch
+    // path checks again for library callers.
+    if !plank_server::eula::check(&args.dir) {
+        return Ok(());
+    }
+
     // Before the console reader starts (it would compete for stdin): refuse a world
     // Plank cannot run, and offer to work on a numbered copy instead.
     if let Err(e) = world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {

@@ -45,6 +45,10 @@ pub(in crate::game) fn register(registry: &mut CommandRegistry) {
             Ok(reply(exec, result))
         },
     ));
+    let levelstate = literal("levelstate").runs(registry, |_, exec| {
+        let result = exec.state().lockstep_level_state();
+        Ok(reply(exec, result))
+    });
     let force = literal("force").then(argument("x1", integer()).then(
         argument("z1", integer()).then(argument("x2", integer()).then(
             argument("z2", integer()).runs(registry, |context, exec| {
@@ -80,6 +84,7 @@ pub(in crate::game) fn register(registry: &mut CommandRegistry) {
         .then(init)
         .then(status)
         .then(seed)
+        .then(levelstate)
         .then(force)
         .then(begin);
     registry.register(node);

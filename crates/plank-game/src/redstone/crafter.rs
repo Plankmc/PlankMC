@@ -27,7 +27,8 @@
 //! shrinks. What is left is dropped 0.7 blocks out of the centre like a dispenser's item, the
 //! crafter advancement trigger fires for the players whose box intersects the 17³ box around
 //! the centre, then level events 1049 (the craft sound) and 2010 (the particles, data =
-//! front). `onCraftedBySystem` (map post-processing) is not run.
+//! front). `onCraftedBySystem` runs through the world's map seam (a crafted map's
+//! post-processing), like vanilla's, before the result goes out.
 //!
 //! # The ticker
 //!
@@ -36,7 +37,7 @@
 //! `setChanged` in vanilla: they are written through to the block entity's NBT without
 //! comparator updates ([`block_entity::write_through`]).
 
-use plank_items::{ItemSlot, ItemStack};
+use plank_items::{ComponentType, ComponentValue, ItemSlot, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
@@ -302,7 +303,19 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         },
         None => return,
     };
-    let input = CraftingInput::of_grid(3, 3, &grid);
+    let mut input = CraftingInput::of_grid(3, 3, &grid);
+    // Map extending reads the level's map data (vanilla's recipe `matches` uses the level),
+    // so the filled map in the grid contributes its scale through the map seam.
+    if let Some(seam) = world.exploration_maps()
+        && let Some(id) = grid
+            .iter()
+            .find_map(|stack| match stack.get(ComponentType::MAP_ID) {
+                Some(ComponentValue::Int(id)) => Some(*id),
+                _ => None,
+            })
+    {
+        input.map_scale = seam.map_scale(id);
+    }
     let manager = crate::recipe::manager();
     let Some(recipe) = manager
         .find_crafting(&input, None)
@@ -311,7 +324,7 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         level_event(world, CRAFT_FAIL, pos, 0);
         return;
     };
-    let result = assemble(recipe, &input);
+    let mut result = assemble(recipe, &input);
     if result.is_empty() {
         level_event(world, CRAFT_FAIL, pos, 0);
         return;
@@ -324,6 +337,10 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         with_bool(state, "crafting", true),
         UpdateFlags::CLIENTS,
     );
+    // `results.onCraftedBySystem(level)` before dispensing (map post-processing).
+    if let Some(seam) = world.exploration_maps() {
+        seam.crafted_map_post_process(&mut result);
+    }
     let recipe_id = recipe.id.clone();
     let mut award = |world: &mut dyn BlockWorld| {
         award_crafter_crafted(world, pos, &recipe_id, &grid);
@@ -906,5 +923,58 @@ mod tests {
             },
         );
         assert_eq!(block_entity::container_fill(&mut world, P), 3);
+    }
+
+    /// A filled map centred in paper scales in the crafter: the match reads the map's scale
+    /// from the level's map store, and the result is post-processed (`onCraftedBySystem`)
+    /// before it is dispensed, so it carries the new map id and no post-processing marker.
+    #[test]
+    fn crafter_scales_a_filled_map_through_the_map_seam() {
+        use plank_items::{ComponentType, ComponentValue};
+
+        #[derive(Debug)]
+        struct MapSeamStub;
+
+        impl crate::exploration::ExplorationMaps for MapSeamStub {
+            fn make_map(
+                &self,
+                _stack: &mut ItemStack,
+                _request: &crate::exploration::ExplorationMapRequest<'_>,
+            ) -> bool {
+                false
+            }
+
+            fn map_scale(&self, id: crate::map::MapId) -> Option<i8> {
+                (id == 7).then_some(0)
+            }
+
+            fn crafted_map_post_process(&self, stack: &mut ItemStack) {
+                stack.remove(ComponentType::MAP_POST_PROCESSING);
+                stack.set(ComponentType::MAP_ID, ComponentValue::Int(99));
+            }
+        }
+
+        let mut world = MemoryWorld::new();
+        world.set_exploration_maps(Box::new(MapSeamStub));
+        let state = crafter_state("north", "up");
+        let mut map = stack("filled_map", 1);
+        map.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+        let mut grid: Vec<(i8, ItemStack)> = (0..9)
+            .map(|i| (i8::try_from(i).unwrap(), stack("paper", 1)))
+            .collect();
+        grid[4] = (4, map);
+        container(&mut world, P, state, "crafter", &grid);
+        let chest = BlockPos::new(0, 64, -1);
+        container(&mut world, chest, sw("chest", &[]), "chest", &[]);
+        tick(&mut world, state, P);
+        let slots = slots(&mut world, chest);
+        let out = slots[0].stack().expect("the scaled map in the chest");
+        assert_eq!(out.item().name(), "minecraft:filled_map");
+        assert_eq!(
+            out.get(ComponentType::MAP_ID),
+            Some(&ComponentValue::Int(99))
+        );
+        assert!(!out.has(ComponentType::MAP_POST_PROCESSING));
+        assert!(summary(&mut world, P).is_empty(), "the grid was consumed");
     }
 }

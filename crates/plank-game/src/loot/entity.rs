@@ -21,7 +21,12 @@ use crate::world::BlockWorld;
 
 /// The gift tables of `gameplay/` and `brush/` that the data's entity tables do not hold (they
 /// are `minecraft:gift` tables of one pool each).
-const GIFT_TABLES: [(&str, &str); 7] = [
+const GIFT_TABLES: [(&str, &str); 8] = [
+    // M11d TT: a growing turtle's gift (one scute), dropped at the age boundary.
+    (
+        "minecraft:gameplay/turtle_grow",
+        r#""#,
+    ),
     // M11d SN: the sniffer's digging gift (torchflower seeds or a pitcher pod).
     (
         "minecraft:gameplay/sniffer_digging",

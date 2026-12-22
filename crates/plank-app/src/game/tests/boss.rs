@@ -189,6 +189,34 @@ fn players_who_change_level_or_disconnect_are_dropped() {
 }
 
 #[test]
+fn a_joining_player_gets_the_custom_bars_that_saved_its_uuid() {
+    use plank_game::entity::boss_bar::CustomBossBar;
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    storage.script_player(uuid_of("Alex"), saved_in(1));
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 2);
+    clear(&alex);
+
+    let mut bar = CustomBossBar::new(
+        BAR,
+        TextComponent::text("Custom"),
+        BossBarColor::White,
+        BossBarOverlay::Progress,
+    );
+    // The saved audience names Alex's UUID: the join pairs it with Alex's entity.
+    bar.players.insert(state.players[&1].uuid().as_u128());
+    state.custom_bossbars.insert("test:bar".to_owned(), bar);
+    state.show_custom_bossbars(1);
+    let sent = bars(&alex);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].id, Uuid::from_u128(BAR));
+    assert!(matches!(
+        sent[0].operation,
+        BossEventOperation::Add { progress, .. } if progress == 0.0
+    ));
+}
+
+#[test]
 fn a_mobs_bar_operations_travel_through_the_entity_outbox() {
     let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
     storage.script_player(uuid_of("Alex"), saved_in(1));

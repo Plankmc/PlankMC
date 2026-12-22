@@ -509,6 +509,46 @@ pub(crate) fn tick(state: &mut ServerState) {
     }
 }
 
+/// Vanilla's inventory tick of the items players carry, for the compasses
+/// (`CompassItem.inventoryTick` through `Inventory.tick`): a tracked compass whose lodestone
+/// is gone loses its target. It runs after the menu broadcast, like vanilla, so a changed slot
+/// reaches the client with the next tick's `broadcastChanges`.
+pub(crate) fn tick_compasses(state: &mut ServerState) {
+    use plank_game::inventory::player::CONTAINER_SIZE;
+    use plank_items::components::ComponentType;
+
+    let mut carried: Vec<(ConnectionId, usize, ItemStack)> = Vec::new();
+    for (&connection, player) in &state.players {
+        let items = &player.inventory().items;
+        for index in 0..CONTAINER_SIZE {
+            if let Some(stack) = items.stack(index)
+                && stack.get(ComponentType::LODESTONE_TRACKER).is_some()
+            {
+                carried.push((connection, index, stack));
+            }
+        }
+    }
+    if carried.is_empty() {
+        return;
+    }
+    let mut changed: Vec<(ConnectionId, usize, ItemStack)> = Vec::new();
+    {
+        let mut world = state.level_blocks();
+        for (connection, index, mut stack) in carried {
+            let before = stack.clone();
+            plank_game::interaction::compass::tick_tracker(&mut world, &mut stack);
+            if stack != before {
+                changed.push((connection, index, stack));
+            }
+        }
+    }
+    for (connection, index, stack) in changed {
+        if let Some(player) = state.players.get_mut(&connection) {
+            player.inventory_mut().items.set_stack(index, stack);
+        }
+    }
+}
+
 /// Paper's quit order (D21): the open container menu closes (its carried stack is dropped:
 /// the player has disconnected) and the carried stack of window 0 is dropped, before the save.
 pub(crate) fn before_quit_save(events: &mut WorldEvents, player: &mut Player) {
