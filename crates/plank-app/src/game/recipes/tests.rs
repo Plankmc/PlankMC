@@ -19,6 +19,7 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode};
 use plank_types::{BlockPos, Difficulty, GameProfile};
+use sha2::{Digest, Sha256};
 
 use super::{body, wire_entry};
 use crate::game::tests::{Channel, Recorder, pump, state_with};
@@ -203,6 +204,32 @@ fn update_recipes_matches_paper() {
     };
     assert_eq!(sets(&ours), sets(&paper));
     assert_eq!(ours.stonecutter, paper.stonecutter);
+}
+
+/// The encoded `update_recipes` packet of each release through one digest. The expected
+/// digests were taken from the packets built on the recipe tables that were committed
+/// before the recipes were read from the server jar.
+#[test]
+fn update_recipes_keeps_the_bytes_of_the_former_tables() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for (version, expected) in [
+        (
+            plank_data::GameVersion::V26_3,
+            "58a99e932e8236512c64995eb959ed883e8fdda537b12b0fa8f95dd65479c55c",
+        ),
+        (
+            plank_data::GameVersion::V26_4,
+            "bc250330b450927b95091d5e7812ca05eb46e900148ed896886d087707f87b1c",
+        ),
+    ] {
+        let packet =
+            plank_data::game_data::with_version(version, || super::update_recipes_packet().clone());
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&packet)),
+            expected,
+            "{version}"
+        );
+    }
 }
 
 #[test]

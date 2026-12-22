@@ -4,6 +4,7 @@ use plank_items::components::scalar::DyeColor;
 use plank_items::ops::JsonOps;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
+use sha2::{Digest, Sha256};
 
 use super::book::{RecipeBook, TypeSettings};
 use super::ingredient::Ingredient;
@@ -277,6 +278,43 @@ fn start_validation_waits_for_a_running_first_decode() {
         !plank_data::recipes::recipes_installed(version),
         "the validation looked for the recipes while they were being decoded"
     );
+}
+
+/// Every recipe's id and content, in manager order, through one digest per release. The
+/// expected digests were computed from the recipe tables that were committed before the
+/// recipes were read from the server jar, not from what the loader gives.
+#[test]
+fn recipes_keep_the_ids_content_and_order_of_the_former_tables() {
+    for (version, count, expected) in [
+        (
+            plank_data::GameVersion::V26_3,
+            2042,
+            "84dd0af20aa55ecef3930f579590da800789de6db2cd31b22c1056451aa621c1",
+        ),
+        (
+            plank_data::GameVersion::V26_4,
+            2107,
+            "6053348ff89bac8b8cec9eb441bffd9f8334aa45a6fd4acdbe8bc9ac37181949",
+        ),
+    ] {
+        let release = plank_mojang::game_version(version.name()).expect("a listed release");
+        let texts: std::collections::HashMap<String, String> =
+            plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data")
+                .recipes
+                .into_iter()
+                .collect();
+        let recipes = super::manager_of(version).recipes();
+        assert_eq!(recipes.len(), count, "{version}");
+        assert_eq!(texts.len(), count, "{version}");
+        let mut hash = Sha256::new();
+        for recipe in recipes {
+            hash.update(format!("{}\n{}\n", recipe.id, texts[&recipe.id]));
+        }
+        assert_eq!(format!("{:x}", hash.finalize()), expected, "{version}");
+    }
 }
 
 #[test]
