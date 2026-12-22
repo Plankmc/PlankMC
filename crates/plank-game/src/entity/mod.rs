@@ -66,7 +66,7 @@ pub mod tnt;
 pub mod types;
 pub mod vehicle;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -481,7 +481,8 @@ impl Entity {
 /// application runs first): (b) lifecycle (arrivals, unloads, visibility), (c) activation,
 /// (d) the tick list in order, each kind's tick with its block effects. Its side effects go to
 /// the entity outbox ([`events::EntityEvents`]), drained by the application afterwards (drain
-/// 2b). `/tick freeze` skips it (the application does not call it while frozen).
+/// 2b). While `/tick freeze` holds the game the application calls [`tick_ridden_entities`]
+/// instead.
 ///
 /// (b) refreshes the level's height in the index and, while the application does not push
 /// chunk levels, pulls the levels of the occupied chunks from the world (not loaded: hidden;
@@ -497,6 +498,58 @@ impl Entity {
 /// and change at once. Projectiles are never throttled ([`projectile::tick`]); clouds tick
 /// only when active ([`cloud::tick`]).
 pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
+    tick_list(world, players, |_| true);
+}
+
+/// [`tick_entities`] while the game does not run normally (`/tick freeze`):
+/// `TickRateManager.isEntityFrozen` holds every entity that is no player and carries none,
+/// directly or through its passengers. `riders` are the level's riding players with the
+/// vehicle each rides. Every entity under such a player goes through the pass as usual
+/// (`checkDespawn` included), and its vehicle chain's root ticks all its passengers, the
+/// ones that carry no player too (`tickPassenger` does not ask). Without a rider nothing
+/// happens. Returns the ids of the ticking trees.
+pub fn tick_ridden_entities(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    riders: &[(i32, i32)],
+) -> BTreeSet<i32> {
+    let mut carriers = BTreeSet::new();
+    for &(player, vehicle) in riders {
+        let (mut passenger, mut below) = (player, Some(vehicle));
+        while let Some(id) = below {
+            if !mount::carries(world.as_dyn(), id, passenger) || !carriers.insert(id) {
+                break;
+            }
+            passenger = id;
+            below = world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(|e| e.base.vehicle);
+        }
+    }
+    let store = &world.context_ref().entities;
+    let mut trees: Vec<i32> = carriers
+        .iter()
+        .copied()
+        .filter(|&id| store.get(id).is_some_and(|e| e.base.vehicle.is_none()))
+        .collect();
+    let mut ticking = BTreeSet::new();
+    while let Some(id) = trees.pop() {
+        if let Some(entity) = store.get(id)
+            && ticking.insert(id)
+        {
+            trees.extend_from_slice(&entity.base.passenger_ids);
+        }
+    }
+    if !carriers.is_empty() {
+        tick_list(world, players, |id| carriers.contains(&id));
+    }
+    ticking
+}
+
+/// The pass of [`tick_entities`] over the listed entities that `runs` allows.
+fn tick_list(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, runs: impl Fn(i32) -> bool) {
     // (b) Lifecycle.
     let (min_y, height) = (world.min_y(), world.height());
     world.context().entities.set_height(min_y, height);
@@ -519,7 +572,8 @@ pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
     let list = world.context_ref().entities.tick_list().to_vec();
     for id in list {
         // A held entity (a portal traveller waiting in this level) does not tick.
-        if world.context_ref().entities.is_ticking(id)
+        if runs(id)
+            && world.context_ref().entities.is_ticking(id)
             && !world.context_ref().entities.is_frozen(id)
         {
             tick_entity(world, players, id);

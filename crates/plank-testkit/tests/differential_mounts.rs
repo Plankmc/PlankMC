@@ -14,6 +14,8 @@
 //!   world, reattaches the pig and logs out; Paper reads Plank's save and reattaches again. No
 //!   vehicle is duplicated in the world. The `RootVehicle` compound's `Attach` is the UUID of
 //!   the directly ridden entity and no player is under `Passengers`.
+//! * [`frozen_ridden_cart`], [`frozen_ridden_mobs`]: under `/tick freeze` a ridden cart rolls,
+//!   and a ridden pig and a pig beside Alpha in a boat tick; the ones without a rider do not.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -977,4 +979,184 @@ fn rider_minecart_killed_26_4() {
         |lab| Box::pin(rider_minecart_killed_body(lab)),
         &["Alpha", "Bravo"],
     );
+}
+
+// =============================================================================================
+// A frozen game and entities that carry a player (`TickRateManager.isEntityFrozen`)
+// =============================================================================================
+
+/// The script's game is frozen and no scene below steps it, so only what carries a player
+/// ticks, in real time: long enough for every ridden entity to reach its resting state.
+const FROZEN_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The numbers at the end of a `data get` answer, `count` of them.
+async fn data_numbers(
+    lab: &mut Lab<'_>,
+    target: &str,
+    path: &str,
+    count: usize,
+) -> Result<Vec<f64>> {
+    let answer = lab.cmd(&format!("data get entity {target} {path}")).await?;
+    let (_, data) = answer
+        .split_once(": ")
+        .with_context(|| format!("no data in {answer:?}"))?;
+    let nums: Vec<f64> = data
+        .split(|c: char| !c.is_ascii_digit() && c != '-' && c != '.')
+        .filter_map(|part| part.parse::<f64>().ok())
+        .collect();
+    anyhow::ensure!(nums.len() == count, "not {count} numbers in {answer:?}");
+    Ok(nums)
+}
+
+async fn position(lab: &mut Lab<'_>, target: &str) -> Result<String> {
+    let at = data_numbers(lab, target, "Pos", 3).await?;
+    Ok(format!(
+        "{target} at [{:.4}, {:.4}, {:.4}]",
+        at[0], at[1], at[2]
+    ))
+}
+
+/// Two carts with the same motion on two equal tracks that end in unpowered powered rails;
+/// Alpha boards one. It rolls to its stop, the other never moves.
+async fn frozen_cart_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 2.5 -60 2.5 0 0",
+        "fill 2 -60 0 7 -60 0 minecraft:rail[shape=east_west]",
+        "fill 8 -60 0 14 -60 0 minecraft:powered_rail[shape=east_west]",
+        "fill 2 -60 5 7 -60 5 minecraft:rail[shape=east_west]",
+        "fill 8 -60 5 14 -60 5 minecraft:powered_rail[shape=east_west]",
+    ])
+    .await?;
+    let cart = lab
+        .summon(
+            "cart",
+            "minecart",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"ridden\"],Motion:[0.3d,0.0d,0.0d]}",
+        )
+        .await?;
+    lab.summon(
+        "free",
+        "minecart",
+        [2.5, -60.0, 5.5],
+        "{Tags:[\"free\"],Motion:[0.3d,0.0d,0.0d]}",
+    )
+    .await?;
+    lab.interact("mount", &cart).await?;
+    tokio::time::sleep(FROZEN_WAIT).await;
+    for target in ["@e[tag=ridden,limit=1]", "@e[tag=free,limit=1]", "Alpha"] {
+        let line = position(lab, target).await?;
+        lab.out.push(line);
+    }
+    let ridden = data_numbers(lab, "@e[tag=ridden,limit=1]", "Pos", 3).await?;
+    let free = data_numbers(lab, "@e[tag=free,limit=1]", "Pos", 3).await?;
+    anyhow::ensure!(ridden[0] > 8.0, "the ridden cart did not roll: {ridden:?}");
+    anyhow::ensure!(
+        (free[0] - 2.5).abs() < 1e-9,
+        "the free cart moved: {free:?}"
+    );
+    Ok(())
+}
+
+/// A damaged mob's `HurtTime` counts down only when it ticks: a saddled pig under Alpha and
+/// a pig beside Alpha in a boat do, a pig without a rider does not. All are `NoAI`, so
+/// nothing is left to chance.
+async fn frozen_mobs_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+        .await?;
+    let pig = lab
+        .summon(
+            "pig",
+            "pig",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"ridden\"],NoAI:1b,PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.summon(
+        "free",
+        "pig",
+        [2.5, -60.0, 4.5],
+        "{Tags:[\"free\"],NoAI:1b,PersistenceRequired:1b,Silent:1b}",
+    )
+    .await?;
+    lab.interact("mount", &pig).await?;
+    let targets = ["@e[tag=ridden,limit=1]", "@e[tag=free,limit=1]"];
+    for target in targets {
+        lab.cmd(&format!("damage {target} 1")).await?;
+    }
+    tokio::time::sleep(FROZEN_WAIT).await;
+    let mut hurt = Vec::new();
+    for target in targets {
+        hurt.push(data_numbers(lab, target, "HurtTime", 1).await?[0]);
+    }
+    lab.out
+        .push(format!("ridden pig, free pig HurtTime {hurt:?}"));
+    anyhow::ensure!(hurt == [0.0, 10.0], "ridden and free pig: {hurt:?}");
+
+    // Off the pig and into a boat, where a second pig sits beside Alpha.
+    lab.cmds(&["ride Alpha dismount", "tp Alpha 0.5 -60 -3.5 0 0"])
+        .await?;
+    let boat = lab
+        .summon("boat", "oak_boat", [2.5, -60.0, -3.5], "{}")
+        .await?;
+    lab.interact("board", &boat).await?;
+    lab.summon(
+        "beside",
+        "pig",
+        [2.5, -60.0, -3.5],
+        "{Tags:[\"beside\"],NoAI:1b,PersistenceRequired:1b,Silent:1b}",
+    )
+    .await?;
+    lab.cmd("ride @e[tag=beside,limit=1] mount @e[type=minecraft:oak_boat,limit=1]")
+        .await?;
+    lab.cmd("damage @e[tag=beside,limit=1] 1").await?;
+    tokio::time::sleep(FROZEN_WAIT).await;
+    let beside = data_numbers(lab, "@e[tag=beside,limit=1]", "HurtTime", 1).await?[0];
+    lab.out.push(format!("pig beside Alpha HurtTime {beside}"));
+    anyhow::ensure!(beside == 0.0, "the pig beside Alpha: {beside}");
+    Ok(())
+}
+
+fn differential_26_4(test: &str, body: crate::differential_mobs::Body) {
+    plank_testkit::harness::ensure_paper_26_4().expect("the Paper 26.4 reference container");
+    differential_with_players(
+        &plank_testkit::tick_cases::TickSetup {
+            version: plank_data::GameVersion::V26_4,
+            ..setup()
+        },
+        test,
+        body,
+        &[ALPHA],
+    );
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_cart() {
+    differential("mounts_frozen_cart", |lab| Box::pin(frozen_cart_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_mobs() {
+    differential("mounts_frozen_mobs", |lab| Box::pin(frozen_mobs_body(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_cart_26_4() {
+    differential_26_4("mounts_frozen_cart_26_4", |lab| {
+        Box::pin(frozen_cart_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frozen_ridden_mobs_26_4() {
+    differential_26_4("mounts_frozen_mobs_26_4", |lab| {
+        Box::pin(frozen_mobs_body(lab))
+    });
 }

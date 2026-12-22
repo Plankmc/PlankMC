@@ -44,6 +44,16 @@ pub fn entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
     crate::entity::tick_entities(world, players);
 }
 
+/// Step 6b while the game is frozen: the vehicles that carry players and their passengers
+/// ([`crate::entity::tick_ridden_entities`]).
+pub fn ridden_entities(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    riders: &[(i32, i32)],
+) -> std::collections::BTreeSet<i32> {
+    crate::entity::tick_ridden_entities(world, players, riders)
+}
+
 /// Step 6b′: the block-entity tickers (D9).
 pub fn block_entities(world: &mut dyn BlockWorld) {
     super::be_tickers::run(world);
