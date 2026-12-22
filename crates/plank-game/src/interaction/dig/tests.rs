@@ -1499,3 +1499,65 @@ fn breaking_a_turtle_egg_clutch_takes_one_egg() {
     assert_eq!(s.block(), 0);
     assert_eq!(egg_breaks(&events(&mut s.world)), 0);
 }
+
+/// Paper captures what a break spawns and drops none of it once `block.break` turned the
+/// drops off: the creative hive and shulker box drops too, and no `bee_nest_destroyed`.
+#[test]
+fn a_break_without_drop_items_spawns_and_triggers_nothing() {
+    use crate::hooks::recording::{Answer, RecordingHooks};
+    use crate::hooks::{BreakChange, HookId};
+    use plank_nbt::{Compound, Tag};
+
+    let no_drops = || {
+        let hooks = std::sync::Arc::new(RecordingHooks::new());
+        hooks.answer(
+            HookId::BlockBreak,
+            Answer::Break(BreakChange { drop_items: false }),
+        );
+        hooks
+    };
+    let hand = ItemStack::EMPTY;
+
+    let mut hive = hive_session(2, 3);
+    hive.world.context().hooks = no_drops();
+    assert!(
+        hive.act(&digger(GameMode::Creative, &hand), DigAction::Start)
+            .broke
+    );
+    assert!(spawned_stacks(&events(&mut hive.world)).is_empty());
+
+    let mut shulker = Session::new("minecraft:shulker_box");
+    shulker.world.put(POS, 0);
+    shulker.world.set_block_default(
+        POS,
+        state("minecraft:shulker_box"),
+        crate::world::flags::UpdateFlags::ALL,
+    );
+    crate::block_entity::ensure(&mut shulker.world, POS);
+    let stone = Compound::new()
+        .with("Slot", Tag::Byte(0))
+        .with("id", "minecraft:stone")
+        .with("count", 1_i32);
+    shulker
+        .world
+        .block_entity_mut(POS)
+        .unwrap()
+        .nbt
+        .insert("Items", Tag::List(vec![Tag::Compound(stone)]));
+    events(&mut shulker.world);
+    shulker.world.context().hooks = no_drops();
+    assert!(
+        shulker
+            .act(&digger(GameMode::Creative, &hand), DigAction::Start)
+            .broke
+    );
+    assert!(spawned_stacks(&events(&mut shulker.world)).is_empty());
+
+    let mut mined = hive_session(2, 0);
+    let awards = crate::award::RecordingAwards::default();
+    mined.world.context().award = Box::new(awards.clone());
+    mined.world.context().hooks = no_drops();
+    assert!(mine(&mut mined, &hand));
+    let facts = awards.facts.lock().unwrap().clone();
+    assert!(facts.is_empty(), "{facts:?}");
+}

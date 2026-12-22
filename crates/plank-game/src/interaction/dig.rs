@@ -526,10 +526,11 @@ pub fn destroy_block(
         out.break_cancelled = true;
         return false;
     }
-    let block_drops = digger.block_drops
-        && decision
-            .modification()
-            .is_none_or(|change: crate::hooks::BreakChange| change.drop_items);
+    // A `block.break` without drop items drops nothing the break spawns (Paper captures it).
+    let drop_items = decision
+        .modification()
+        .is_none_or(|change: crate::hooks::BreakChange| change.drop_items);
+    let block_drops = digger.block_drops && drop_items;
     if plank_data::blocks::is_air(state) {
         return false;
     }
@@ -558,7 +559,8 @@ pub fn destroy_block(
         world.block_changed(pos);
         return false;
     }
-    let adjusted = player_will_destroy(world, digger, pos, state, block_entity.as_ref());
+    let adjusted =
+        player_will_destroy(world, digger, pos, state, block_entity.as_ref(), drop_items);
     // `playerWillDestroy` may have unpacked the live block entity (a survival shulker
     // break): the drops below read the current one, as vanilla's do.
     let block_entity = world.block_entity(pos).cloned().or(block_entity);
@@ -588,6 +590,7 @@ pub fn destroy_block(
             block_entity.as_ref(),
             &tool,
             bee_count,
+            drop_items,
         );
     }
     out.broke = changed;
@@ -659,7 +662,7 @@ fn debug_stick_destroy(
 }
 
 /// `Block.playerWillDestroy`: a creative player's non-empty shulker box or filled beehive
-/// drops itself first;
+/// drops itself first (unless `drop_items` is off);
 /// a survival player's break of a shulker box unpacks its pending loot table with the
 /// player; a creative player's piston head destroys its fitting base first without drops
 /// ([`piston::head::player_will_destroy`]); a door's upper half, a two-high plant's upper half
@@ -675,8 +678,10 @@ fn player_will_destroy(
     pos: BlockPos,
     state: u16,
     block_entity: Option<&plank_world::BlockEntity>,
+    drop_items: bool,
 ) -> u16 {
     if instabuild(digger.mode)
+        && drop_items
         && let Some(entity) = block_entity
     {
         drops::creative_shulker_drop(world, pos, state, entity);
@@ -776,6 +781,7 @@ fn player_destroy(
     block_entity: Option<&plank_world::BlockEntity>,
     tool: &ItemStack,
     bee_count: Option<usize>,
+    drop_items: bool,
 ) {
     drops::drop_resources(
         world,
@@ -792,7 +798,10 @@ fn player_destroy(
     if let Some(held) = bee_count
         && let Some(hive) = block_entity
     {
-        hive_destroyed(world, digger.entity_id, pos, state, &hive.nbt, held, tool);
+        let staying = hive_destroyed(world, digger.entity_id, pos, state, &hive.nbt, held, tool);
+        if drop_items {
+            bee_nest_destroyed(world, digger.entity_id, pos, state, tool, staying);
+        }
     }
     // `TurtleEggBlock.playerDestroy`: the clutch comes back with one egg less.
     if plank_data::blocks::block_of_state(state).is_some_and(|b| b.name == "minecraft:turtle_egg") {
@@ -802,8 +811,8 @@ fn player_destroy(
 }
 
 /// `BeehiveBlock.playerDestroy` after the drops: without Silk Touch the occupants come out
-/// after the breaker and the bees around are angered; then the destroyed-hive trigger with
-/// the tool and the occupants that stayed inside.
+/// after the breaker and the bees around are angered. Returns how many occupants stayed
+/// inside.
 fn hive_destroyed(
     world: &mut dyn BlockWorld,
     player: i32,
@@ -812,8 +821,8 @@ fn hive_destroyed(
     nbt: &plank_nbt::Compound,
     held: usize,
     tool: &ItemStack,
-) {
-    let staying = if has_enchantment_in(tool, "minecraft:prevents_bee_spawns_when_mining") {
+) -> usize {
+    if has_enchantment_in(tool, "minecraft:prevents_bee_spawns_when_mining") {
         held
     } else {
         let staying =
@@ -825,7 +834,18 @@ fn hive_destroyed(
         );
         crate::blocks::beehive::anger_nearby_bees(world, pos);
         staying
-    };
+    }
+}
+
+/// The destroyed-hive trigger with the tool and the occupants that stayed inside.
+fn bee_nest_destroyed(
+    world: &mut dyn BlockWorld,
+    player: i32,
+    pos: BlockPos,
+    state: u16,
+    tool: &ItemStack,
+    staying: usize,
+) {
     world.context().award.trigger_facts(
         player,
         crate::award::trigger::BEE_NEST_DESTROYED,
