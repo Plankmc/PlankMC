@@ -886,7 +886,7 @@ fn desert_pyramid_after_place(
 }
 
 /// Puts the cellar positions in the order this start buries them and returns how many of the
-/// first ones turn suspicious; only the world seed and the start's centre decide both.
+/// first ones turn suspicious; the draws depend only on the world seed and the start's centre.
 fn burial_order(cellar: &mut Vec<BlockPos>, seed: i64, centre: BlockPos) -> usize {
     // The shuffle starts from a fixed order, each position once: by height, then z, then x.
     cellar.sort_unstable_by_key(|pos| (pos.y, pos.z, pos.x));

@@ -213,8 +213,8 @@ fn icicle_random_tick(
     }
 }
 
-/// A melting piece leaves its column: it breaks where it stands or rests on something, and
-/// falls otherwise.
+/// A melting piece leaves its column: a stalagmite, or a tip with something right below it,
+/// breaks in place; every other piece falls.
 fn shed_melted_icicle(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if is_stalagmite(state)
         || (is_tip(state, true) && !is_air(world.state(relative(pos, Direction::Down))))
