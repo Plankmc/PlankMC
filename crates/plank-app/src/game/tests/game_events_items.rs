@@ -6,6 +6,7 @@ use plank_game::world::flags::UpdateFlags;
 use plank_game::world::game_event::{GameEvent, block_center};
 use plank_game::world::memory::GameEventPost;
 use plank_items::{ItemId, ItemStack};
+use plank_ports::NameAndId;
 use plank_protocol::packets::play;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::types::BlockHitResult;
@@ -177,4 +178,47 @@ fn an_end_crystal_posts_entity_place_above_the_clicked_block() {
         player,
         None,
     );
+}
+
+#[test]
+fn commands_that_write_a_shelf_post_block_activate() {
+    let (mut state, _player) = captured();
+    assert!(state.admin.op(NameAndId::of(&GameProfile::offline("Alex"))));
+    let at = in_front(&state);
+    let copy = BlockPos::new(at.x + 2, at.y, at.z);
+    let filled = BlockPos::new(at.x - 2, at.y, at.z);
+    let BlockPos { x, y, z } = at;
+    let event = GameEvent::BLOCK_ACTIVATE;
+    let shelf = |state: &mut ServerState, pos: BlockPos| Some(state.level_blocks().state(pos));
+    let stick = "{Items:[{Slot:0b,id:\"minecraft:stick\",count:1}]}";
+
+    state.player_command(1, &format!("setblock {x} {y} {z} oak_shelf"));
+    assert!(posted(&mut state, event).is_empty(), "no data");
+
+    state.player_command(1, &format!("setblock {x} {y} {z} oak_shelf{stick}"));
+    let placed = shelf(&mut state, at);
+    assert_one(&mut state, event, block_center(at), None, placed);
+    state.player_command(1, &format!("setblock {x} {y} {z} oak_shelf{stick}"));
+    assert!(posted(&mut state, event).is_empty(), "unchanged data");
+
+    state.player_command(
+        1,
+        &format!(
+            "data merge block {x} {y} {z} {{Items:[{{Slot:1b,id:\"minecraft:stone\",count:1}}]}}"
+        ),
+    );
+    assert_one(&mut state, event, block_center(at), None, placed);
+
+    let (cx, cy, cz) = (copy.x, copy.y, copy.z);
+    state.player_command(1, &format!("clone {x} {y} {z} {x} {y} {z} {cx} {cy} {cz}"));
+    let cloned = shelf(&mut state, copy);
+    assert_one(&mut state, event, block_center(copy), None, cloned);
+
+    let (fx, fy, fz) = (filled.x, filled.y, filled.z);
+    state.player_command(
+        1,
+        &format!("fill {fx} {fy} {fz} {fx} {fy} {fz} oak_shelf{stick}"),
+    );
+    let new = shelf(&mut state, filled);
+    assert_one(&mut state, event, block_center(filled), None, new);
 }
