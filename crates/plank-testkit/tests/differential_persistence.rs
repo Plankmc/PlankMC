@@ -370,9 +370,8 @@ fn mid_fall_relogin_takes_the_saved_fall() {
             last
         });
         let _world = server.stop().unwrap();
-        // The whole 20-block fall: 17 raw damage, taken as a little less on Paper's
-        // timeline (measured 5.83 health left) and 3 on Plank's; a reset fall distance
-        // would leave about 13 either way.
+        // The whole 20-block fall: 17 damage, so 3 health on every server and version (measured
+        // with natural regeneration off); a reset fall distance would leave about 13.
         assert!(
             health.is_some_and(|h| (2.0..=6.5).contains(&h)),
             "{label}: landing after the rejoin takes the whole fall's damage, health {health:?}"
