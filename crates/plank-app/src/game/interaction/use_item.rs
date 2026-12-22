@@ -49,6 +49,7 @@ use plank_game::inventory::cooldowns;
 use plank_game::inventory::player::{CONTAINER_SIZE, PlayerInventory};
 use plank_game::menu::MenuOutput;
 use plank_game::stat::{StatKey, StatKind};
+use plank_game::world::game_event::{GameEvent, block_center};
 use plank_items::components::ComponentType;
 use plank_items::{ComponentValue, ItemStack};
 use plank_ports::ConnectionId;
@@ -369,6 +370,8 @@ impl ServerState {
             return InteractionResult::Fail;
         }
         self.consume_hand_item(connection, hand);
+        let center = block_center(hit.pos);
+        self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         InteractionResult::Success(SwingSource::Client)
     }
 
