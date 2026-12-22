@@ -960,6 +960,7 @@ impl PlayerPort for MemoryPlayers {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per player change")]
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
         let Some(target) = self.players.get_mut(&player) else {
             return;

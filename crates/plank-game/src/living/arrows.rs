@@ -58,20 +58,20 @@ mod tests {
     fn stingers_fall_out_on_their_own_timer() {
         let mut state = LivingState::new_player();
         state.arrow_count = 1;
-        tick(&mut state);
         state.stinger_count = 2;
-        let mut ticks = 0;
-        while state.stinger_count == 2 {
+        for _ in 1..20 * 28 {
             tick(&mut state);
-            ticks += 1;
         }
-        assert_eq!(ticks, 20 * 28);
-        ticks = 0;
-        while state.stinger_count == 1 {
+        assert_eq!((state.arrow_count, state.stinger_count), (1, 2));
+        tick(&mut state);
+        assert_eq!((state.arrow_count, state.stinger_count), (1, 1));
+        for _ in 0..20 {
             tick(&mut state);
-            ticks += 1;
         }
-        assert_eq!(ticks, 20 * 29);
-        assert_eq!(state.arrow_count, 1, "the arrow timer runs for 580 ticks");
+        assert_eq!((state.arrow_count, state.stinger_count), (0, 1));
+        for _ in 20..20 * 29 {
+            tick(&mut state);
+        }
+        assert_eq!(state.stinger_count, 0);
     }
 }
