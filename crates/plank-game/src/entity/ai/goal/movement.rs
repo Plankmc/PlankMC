@@ -14,6 +14,7 @@ use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts, Navigator, random_pos};
 use crate::entity::mob::MobCtx;
 use crate::entity::{EntityKind, EntityRef};
+use crate::hooks::TargetReason;
 use crate::world::BlockWorld;
 
 /// `Level.isBrightOutside()`: a dimension with a day cycle whose sky darkening is under 4.
@@ -529,6 +530,9 @@ pub enum AvoidPredicate {
     FoxWolf,
     /// The fox's polar bear test (M11d FO): not while defending.
     FoxPolarBear,
+    /// The wolf's llama test, run after the plain test has passed: an untamed wolf whose
+    /// roll of `nextInt(5)` the llama's strength reaches; the flight drops its target.
+    WolfLlama,
 }
 
 impl AvoidEntityGoal {
@@ -591,6 +595,7 @@ impl AvoidEntityGoal {
         }
         self.path = cx.nav.create_path_to_pos(cx.mob, block_of(pos), 0);
         self.path.is_some()
+            && (predicate != AvoidPredicate::WolfLlama || flees_llama(cx.mob, avoid.entity))
     }
 
     /// `canContinueToUse`: the navigation is not done.
@@ -605,8 +610,16 @@ impl AvoidEntityGoal {
 
     /// `start`: follows the path at the walk speed.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.drop_quarry(cx);
         cx.nav
             .move_to_path(cx.mob, self.path.clone(), self.walk_speed);
+    }
+
+    /// `WolfAvoidEntityGoal`: the fleeing wolf forgets its target.
+    fn drop_quarry(&self, cx: &mut AiCx<'_, '_>) {
+        if self.predicate == AvoidPredicate::WolfLlama {
+            cx.mob.set_target(None, TargetReason::Unknown);
+        }
     }
 
     /// `stop`.
@@ -616,6 +629,7 @@ impl AvoidEntityGoal {
 
     /// `tick`: sprint speed within 7 blocks of the avoided entity, else walk speed.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        self.drop_quarry(cx);
         let near = self
             .to_avoid
             .and_then(|entity| cx.mob.living(entity))
@@ -633,10 +647,32 @@ impl AvoidEntityGoal {
     }
 }
 
+/// `WolfAvoidEntityGoal.avoidLlama`: an untamed wolf rolls `nextInt(5)` against the strength
+/// of `llama`; a tamed one rolls nothing and stays.
+fn flees_llama(mob: &mut MobCtx<'_>, llama: EntityRef) -> bool {
+    use crate::entity::mob::species::Species;
+
+    if matches!(&mob.mob().species, Species::Wolf(wolf) if wolf.tame.tame) {
+        return false;
+    }
+    let EntityRef::Stored(id) = llama else {
+        return false;
+    };
+    let strength = match mob.world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Mob(record)) => match &record.species {
+            Species::Llama(data) => data.strength(),
+            Species::TraderLlama(data) => data.llama.strength(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    strength >= mob.e().next_int(5)
+}
+
 /// Whether `facts` passes the avoid goal's extra test `predicate`.
 fn avoid_predicate(mob: &MobCtx<'_>, predicate: AvoidPredicate, facts: &LivingFacts) -> bool {
     match predicate {
-        AvoidPredicate::None => true,
+        AvoidPredicate::None | AvoidPredicate::WolfLlama => true,
         AvoidPredicate::NotScaredArmadillo => match facts.entity {
             EntityRef::Stored(id) => !matches!(
                 mob.world.context_ref().entities.get(id).map(|e| &e.kind),

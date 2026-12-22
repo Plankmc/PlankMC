@@ -1681,3 +1681,61 @@ fn mate_rejected_for_a_non_wolf_or_missing_partner() {
     assert!(!mate_allowed(&cx, pig), "a pig is not a wolf");
     assert!(!mate_allowed(&cx, 999_999), "no such partner");
 }
+
+/// The registered goals: a wild wolf drops its quarry and runs from a strong llama, a tamed
+/// one stays on it.
+#[test]
+fn a_wild_wolf_flees_a_strong_llama() {
+    for tame in [false, true] {
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in -32..24 {
+            for z in -16..16 {
+                world.put(plank_types::BlockPos::new(x, 63, z), stone);
+            }
+        }
+        world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(0.5, 64.0, 12.5)));
+        let wolf = world.add_mob("minecraft:wolf", Vec3::new(0.5, 64.0, 0.5));
+        let llama = world.add_mob("minecraft:llama", Vec3::new(5.5, 64.0, 0.5));
+        let cow = world.add_mob("minecraft:cow", Vec3::new(-6.5, 64.0, 0.5));
+        for id in [llama, cow] {
+            if let Some(EntityKind::Mob(mob)) = world
+                .context()
+                .entities
+                .get_mut(id)
+                .map(|entity| &mut entity.kind)
+            {
+                mob.mob.no_ai = true;
+                if let Species::Llama(data) = &mut mob.species {
+                    data.set_strength(5);
+                }
+            }
+        }
+        edit_wolf(&mut world, wolf, |data| data.tame.tame = tame);
+        if let Some(EntityKind::Mob(mob)) = world
+            .context()
+            .entities
+            .get_mut(wolf)
+            .map(|entity| &mut entity.kind)
+        {
+            mob.mob.target = Some(crate::entity::EntityRef::Stored(cow));
+        }
+        let x = |world: &MemoryWorld| world.context_ref().entities.get(wolf).unwrap().base.pos.x;
+        let mut players = world.memory_players().clone();
+        for time in 1..=6 {
+            world.set_game_time(time);
+            crate::entity::tick_entities(&mut world, &mut players);
+        }
+        let target = mob_of(&world, wolf).mob.target;
+        if tame {
+            assert_eq!(target, Some(crate::entity::EntityRef::Stored(cow)));
+            continue;
+        }
+        assert_eq!(target, None, "the flight forgets the quarry");
+        for time in 7..=30 {
+            world.set_game_time(time);
+            crate::entity::tick_entities(&mut world, &mut players);
+        }
+        assert!(x(&world) < -1.0, "ran from the llama: {}", x(&world));
+    }
+}
