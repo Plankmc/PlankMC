@@ -1057,11 +1057,15 @@ pub fn interact(
     }
     let passengers = cx.base().passenger_ids.len();
     let baby = cx.mob().is_baby();
-    if passengers < 2
-        && !baby
-        && crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id)
-    {
-        return InteractionResult::Consume;
+    if passengers < 2 && !baby {
+        // `AbstractHorse.doPlayerRide`: the grazing ends before the player sits down.
+        if let Some(camel) = state_mut(cx.mob_mut()) {
+            camel.eating = false;
+        }
+        refresh(cx);
+        if crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id) {
+            return InteractionResult::Consume;
+        }
     }
     let golden_holding =
         super::super::steer::player_facts(cx.world.as_dyn(), player).is_some_and(|facts| {
@@ -1300,6 +1304,34 @@ mod tests {
         ));
         *world.memory_players_mut() = players;
         (world, mob)
+    }
+
+    /// Mounting a grazing camel ends the meal (`doPlayerRide`'s `setEating(false)`).
+    #[test]
+    fn mounting_a_grazing_camel_ends_the_meal() {
+        use crate::world::PlayerFacts;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        world.add_player(PlayerFacts::standing(
+            M11D_PLAYER,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let id = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        state_mut(m11d_mob_mut(&mut world, id)).unwrap().eating = true;
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+
+        interact(
+            &mut cx,
+            M11D_PLAYER,
+            crate::interaction::place_context::Hand::Main,
+        );
+
+        assert!(!state(m11d_mob(&world, id)).unwrap().eating);
     }
 
     #[test]

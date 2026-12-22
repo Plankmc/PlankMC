@@ -10,6 +10,7 @@
 //! * [`mount_horse_jump`]: a saddled horse entered, its jump bar charged and released.
 //! * [`mount_throw_down`]: a snowball thrown from a horse passes the horse.
 //! * [`mount_camel_dash`]: a saddled camel entered, its dash charged.
+//! * [`mount_camel_grazing`]: a grazing camel entered.
 //! * [`rootvehicle_round_trip`]: a player riding a pig logs out on Paper; Plank loads the same
 //!   world, reattaches the pig and logs out; Paper reads Plank's save and reattaches again. No
 //!   vehicle is duplicated in the world. The `RootVehicle` compound's `Attach` is the UUID of
@@ -44,7 +45,7 @@ use plank_types::{ChunkPos, offline_uuid};
 
 use crate::differential_mobs::{
     ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
-    is_pickup, mask, setup,
+    is_pickup, mask, no_graze_floor, setup,
 };
 
 /// A line of a riding trace: sounds lose their drawn pitch, spawns their drawn position, and
@@ -374,6 +375,9 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
         "difficulty normal",
     ])
     .await?;
+    // On grass a camel starts to graze by a draw of each server's own (1 in 300 a tick), and
+    // mounting it then resends its flags byte (index 18) on that server alone.
+    no_graze_floor(lab, "camel", [2.5, -60.0, 0.5]).await?;
     let camel = lab
         .summon(
             "camel",
@@ -392,6 +396,41 @@ async fn camel_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("dash", 10).await?;
     lab.input(0).await?;
     lab.window("a camel dash charged", from, Style::QUIET, &camel_line);
+    Ok(())
+}
+
+/// A grazing camel is mounted: the meal ends and its flags byte goes out again.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mount_camel_grazing() {
+    differential("mounts_camel_grazing", |lab| {
+        Box::pin(camel_grazing_body(lab))
+    });
+}
+
+async fn camel_grazing_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    no_graze_floor(lab, "camel", [2.5, -60.0, 0.5]).await?;
+    let camel = lab
+        .summon(
+            "camel",
+            "camel",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,EatingHaystack:1b}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact("mount", &camel).await?;
+    lab.steps("mounted", 3).await?;
+    lab.window("a grazing camel mounted", from, Style::QUIET, &camel_line);
     Ok(())
 }
 
