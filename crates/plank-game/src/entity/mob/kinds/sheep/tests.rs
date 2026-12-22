@@ -677,3 +677,28 @@ fn eating_regrows_then_ages_only_a_lamb() {
     assert!(sheep(&mut h).sheared, "a cancel changes nothing");
     assert_eq!(mob(&mut h).mob.ageable.unwrap().age, BABY_START_AGE);
 }
+
+/// `Mob.ate`: grazing is an `eat` event, with or without `mob_griefing`; a cancelled regrowth
+/// posts nothing.
+#[test]
+fn grazing_posts_eat() {
+    use crate::world::game_event::GameEvent;
+
+    let mut h = harness();
+    let hooks = hooked(&mut h);
+    h.world.context().rules.mob_griefing = false;
+    h.world
+        .put(BlockPos::new(0, 63, 0), state("minecraft:grass_block"));
+    h.world.listen(BlockPos::new(0, 64, 0), 16);
+    h.world.take_game_events();
+    hooks.answer(HookId::SheepRegrowWool, Answer::Cancel);
+    graze(&mut h);
+    assert!(h.world.take_game_events().is_empty());
+    hooks.allow(HookId::SheepRegrowWool);
+    graze(&mut h);
+    let posts = h.world.take_game_events();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].event, GameEvent::EAT);
+    assert_eq!(posts[0].origin, AT);
+    assert_eq!(posts[0].context.source, Some(EntityRef::Stored(h.id)));
+}

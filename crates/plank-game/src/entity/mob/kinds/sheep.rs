@@ -415,6 +415,7 @@ pub fn ate(cx: &mut MobCtx<'_>) {
         Decision::Cancel => return,
         Decision::Allow | Decision::Modify(()) => {}
     }
+    cx.game_event(GameEvent::EAT);
     let sheep_type_id = cx.type_id();
     let regrown = if let Species::Sheep(record) = &mut cx.mob_mut().species {
         record.sheared = false;
