@@ -44,6 +44,19 @@ impl EntityTables {
         self.by_id.get(id)
     }
 
+    /// The registered table `id`: [`Self::get`]'s, or a trial spawner reward table.
+    pub fn registered(&self, id: &str) -> Option<&LootTable> {
+        self.get(id).or_else(|| self.reward(id))
+    }
+
+    /// The ids of the reward tables, which [`Self::ids`] does not list and
+    /// [`Self::trial_chamber_ids`] does not either.
+    pub fn reward_ids(&self) -> impl Iterator<Item = &String> {
+        self.hidden
+            .keys()
+            .filter(|id| id.starts_with(REWARD_PREFIX))
+    }
+
     /// Number of decoded tables.
     pub fn len(&self) -> usize {
         self.by_id.len()

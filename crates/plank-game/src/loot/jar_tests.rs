@@ -205,7 +205,11 @@ fn jar_loot_builds_both_releases() {
             ] {
                 assert!(ids.iter().any(|i| i == id), "{version} {id}");
             }
-            assert!(!ids.iter().any(|i| i.starts_with("minecraft:spawners/")));
+            // The trial spawner reward tables are registered tables: `/loot` takes them.
+            assert!(
+                ids.iter()
+                    .any(|i| i == "minecraft:spawners/trial_chamber/key")
+            );
             let configs = registry::configs(version);
             assert_eq!(configs.len(), 28, "{version}");
         });

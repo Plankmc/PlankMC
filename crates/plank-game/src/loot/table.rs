@@ -310,6 +310,9 @@ pub enum FunctionKind {
         options: Option<Vec<u32>>,
         /// `only_compatible`.
         only_compatible: bool,
+        /// `include_additional_cost_component`: needs a parameter only trades offer, so a
+        /// loot roll never adds the cost (26.4's table check refuses it).
+        additional_cost: bool,
     },
     /// `set_ominous_bottle_amplifier`.
     SetOminousBottleAmplifier {
@@ -329,6 +332,8 @@ pub enum FunctionKind {
         name: Option<plank_items::components::text::Text>,
         /// Whether the target is `item_name` (else `custom_name`).
         item_name: bool,
+        /// `entity`: who resolves the name's selectors (26.4's table check needs it).
+        resolver: Option<EntityTarget>,
     },
     /// `set_instrument`: one of the instruments, at random.
     SetInstrument {
@@ -400,6 +405,7 @@ pub fn decode_inline_table(value: &Value) -> Result<LootTable> {
             predicates: &predicates,
             builtin: true,
             lenient: true,
+            inline: true,
         },
         None,
     )
@@ -423,16 +429,16 @@ pub fn decode_function(value: &Value) -> Result<Function> {
     let predicates = Map::new();
     Decoder {
         predicates: &predicates,
-        builtin: false,
+        builtin: true,
         lenient: true,
+        inline: false,
     }
     .function(value)
 }
 
-/// Decodes one standalone loot condition: an inline `LootItemCondition`, as the `predicate`
+/// Decodes one standalone loot condition: a `LootItemCondition`, as the `predicate`
 /// argument of `/execute if|unless` takes it. It is the table decoder's condition rule with
-/// entity sub-predicates enabled and no predicate registry, so a condition by id fails (there
-/// is no `minecraft:predicate` data to resolve it).
+/// entity sub-predicates enabled; a condition given by id is the built-in predicate.
 ///
 /// # Errors
 ///
@@ -441,8 +447,9 @@ pub fn decode_condition(value: &Value) -> Result<Condition> {
     let predicates = Map::new();
     Decoder {
         predicates: &predicates,
-        builtin: false,
+        builtin: true,
         lenient: true,
+        inline: false,
     }
     .condition(value)
 }
@@ -456,6 +463,7 @@ fn decode_table_of(
         predicates,
         builtin: false,
         lenient: expected != "minecraft:block",
+        inline: false,
     };
     decode_table_with(value, &decoder, Some(expected))
 }
@@ -494,8 +502,13 @@ struct Decoder<'a> {
     predicates: &'a Map<String, Value>,
     /// Whether an id missing from `predicates` is looked up among the built-in ones.
     builtin: bool,
-    /// Entity tables: unknown entity sub-predicates never match instead of failing.
+    /// Entity tables and the like: the conditions, functions and entries beyond the block
+    /// tables' are decoded.
     lenient: bool,
+    /// An inline table value: a table it names by id must be loaded (its registry lookup),
+    /// and an entity sub-predicate the game does not model fails the parse, as the official
+    /// codec reads or refuses it; elsewhere such a predicate never matches.
+    inline: bool,
 }
 
 impl Decoder<'_> {
@@ -548,7 +561,12 @@ impl Decoder<'_> {
             "minecraft:group" => EntryKind::Group(children("children")?),
             "minecraft:sequence" => EntryKind::Sequence(children("children")?),
             "minecraft:loot_table" if self.lenient => match object.get("value") {
-                Some(Value::String(id)) => EntryKind::Table(id.clone()),
+                Some(Value::String(id)) => {
+                    if self.inline && super::table_by_id(id).is_none() {
+                        return Err(format!("no loot table {id}"));
+                    }
+                    EntryKind::Table(id.clone())
+                }
                 Some(value) => {
                     EntryKind::InlineTable(Box::new(decode_table_with(value, self, None)?))
                 }
@@ -731,7 +749,7 @@ impl Decoder<'_> {
                     return Err("entity_properties with a non-empty predicate".to_owned());
                 } else {
                     let predicate = match object.get("predicate") {
-                        Some(p) => entity_predicate_with(p, true)?,
+                        Some(p) => entity_predicate_with(p, !self.inline)?,
                         None => EntityPredicate::default(),
                     };
                     (
@@ -766,7 +784,7 @@ impl Decoder<'_> {
             ),
             "minecraft:damage_source_properties" if self.lenient => (
                 Condition::DamageSource(Box::new(match object.get("predicate") {
-                    Some(p) => damage_source_predicate_with(p, true)?,
+                    Some(p) => damage_source_predicate_with(p, !self.inline)?,
                     None => DamageSourcePredicate::default(),
                 })),
                 &["predicate"],
@@ -925,6 +943,8 @@ impl Decoder<'_> {
                         }),
                     },
                     only_compatible: bool_of(object.get("only_compatible")).unwrap_or(true),
+                    additional_cost: bool_of(object.get("include_additional_cost_component"))
+                        .unwrap_or(false),
                 },
                 &[
                     "options",
@@ -957,6 +977,10 @@ impl Decoder<'_> {
                     FunctionKind::SetName {
                         name: object.get("name").map(text_of).transpose()?,
                         item_name,
+                        resolver: object
+                            .get("entity")
+                            .map(|value| entity_target(string(Some(value), "entity")?))
+                            .transpose()?,
                     },
                     &["name", "target", "entity"],
                 )

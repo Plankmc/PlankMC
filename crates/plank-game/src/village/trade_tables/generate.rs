@@ -165,7 +165,9 @@ pub fn create_offer(
     }
     let mut stack = trade.gives.create();
     for modifier in &trade.modifiers {
-        if functions::apply(modifier, &mut stack, random, maps, info.origin) == Outcome::Discard {
+        // A trade offer allows `additional_cost_component`.
+        let outcome = functions::apply(modifier, &mut stack, random, maps, info.origin, true);
+        if outcome == Outcome::Discard {
             return None;
         }
     }

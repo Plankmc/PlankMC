@@ -328,8 +328,7 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
     }
 }
 
-/// A parsed `loot_predicate`: an inline loot condition (there is no predicate registry data,
-/// so an id never resolves).
+/// A parsed `loot_predicate`: an inline loot condition, or a built-in predicate by id.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LootPredicateValue {
     /// The decoded condition.
@@ -355,7 +354,10 @@ impl ArgumentType<CommandSource> for LootPredicateArgument {
             return Ok(ArgumentValue::new(LootPredicateValue { condition }));
         }
         let id = read_identifier(reader)?;
-        // No `minecraft:predicate` registry data exists, so no id resolves.
+        let by_id = serde_json::Value::String(id.to_string());
+        if let Ok(condition) = plank_game::loot::table::decode_condition(&by_id) {
+            return Ok(ArgumentValue::new(LootPredicateValue { condition }));
+        }
         Err(command_error(
             "argument.resource_or_id.no_such_element",
             vec![
@@ -401,7 +403,11 @@ pub struct LootTableArgument {
 impl LootTableArgument {
     /// 26.4's `validateStandAlone`: the table reads only what the source offers.
     fn check_params(self, table: &LootTable) -> Result<(), CommandSyntaxError> {
-        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        // Tab completion parses with the lazy validator: nothing is checked, so the
+        // arguments after the table are still suggested.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+            || crate::game::commands::builtin::admin_common::suggesting()
+        {
             return Ok(());
         }
         let set = if self.key_set == "minecraft:fishing" {

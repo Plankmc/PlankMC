@@ -1033,9 +1033,16 @@ fn if_predicate_evaluates_inline_conditions() {
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(17, 64, 17)),
         stone()
     );
-    // A predicate id does not resolve without registry data.
     let answer = levels.rcon("execute if predicate minecraft:nope run say no");
     assert!(answer.contains("minecraft:predicate"), "{answer}");
+    // The built-in predicates are registered by id: without a tool `can_shear` is false.
+    levels.rcon(
+        "execute unless predicate minecraft:tool/can_shear run setblock 19 64 19 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(19, 64, 19)),
+        stone()
+    );
 }
 
 #[test]

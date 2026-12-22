@@ -89,14 +89,10 @@ impl BlockTables {
 /// The built-in `minecraft:predicate` entry `id`, from those the loot tables and the
 /// context providers name (every predicate the built-in pack has is one of them).
 fn builtin_predicate(id: &str) -> Option<Value> {
-    block_tables()
-        .predicates
-        .get(id)
-        .or_else(|| entity::entity_tables().predicates.get(id))
-        .cloned()
-        .or_else(|| {
-            plank_data::providers::predicate(id).and_then(|text| serde_json::from_str(text).ok())
-        })
+    plank_data::providers::predicate(id)
+        .and_then(|text| serde_json::from_str(text).ok())
+        .or_else(|| block_tables().predicates.get(id).cloned())
+        .or_else(|| entity::entity_tables().predicates.get(id).cloned())
 }
 
 /// The loot table `id` (`minecraft:loot_table` registry): an entity, gift, fishing or
@@ -104,7 +100,7 @@ fn builtin_predicate(id: &str) -> Option<Value> {
 /// `None` for an id Plank does not load (including `minecraft:empty`, which is no registered
 /// table: a `DeathLootTable` naming it rolls nothing through the load path instead).
 pub fn table_by_id(id: &str) -> Option<&'static LootTable> {
-    if let Some(table) = entity::entity_tables().get(id) {
+    if let Some(table) = entity::entity_tables().registered(id) {
         return Some(table);
     }
     if let Some(table) = trial_chamber::table(id) {
@@ -120,6 +116,7 @@ pub fn table_by_id(id: &str) -> Option<&'static LootTable> {
 pub fn table_ids() -> Vec<String> {
     let mut out = entity::entity_tables().ids();
     out.extend(trial_chamber::ids());
+    out.extend(entity::entity_tables().reward_ids().cloned());
     let blocks = plank_data::registry::static_registry("minecraft:block");
     for block in block_tables().blocks() {
         if let Some(name) = blocks.and_then(|registry| registry.entry(block)) {

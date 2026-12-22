@@ -104,6 +104,7 @@ handled and not listed here.
 | `/give` pickup animation | A stack that fits completely also spawns a fake item entity that plays the pickup animation and is removed | No fake item; the pickup sound, the inventory changes and the feedback are the same | Later |
 | Block NBT in `/setblock` and `/fill` | The block entity reads the SNBT with its own loader, which also resets the fields the compound leaves out | The SNBT is merged into the block entity's saved compound | Later |
 | Item sub-predicates in `item_predicate` (`/clear`) | Every `predicate~value` type | `count`, `damage` and `custom_data`; the others fail with `arguments.item.predicate.malformed` | Later |
+| Inline loot tables (`/loot` table argument) | Every entity sub-predicate is read and evaluated | A sub-predicate of something Plank does not simulate fails the command (`argument.resource_or_id.failed_to_parse`) instead of evaluating | Later (edge) |
 | Item argument errors | `arguments.item.component.malformed` carries the codec's own message | The same key with Plank's wording of the codec failure | Equivalent |
 | IP bans | IPv6 addresses compared by their first group (vanilla bug) | Full address | Intentional |
 | Ban dates | JVM default time zone | Local time zone on Linux; UTC on Windows (no tz database) | Intentional |

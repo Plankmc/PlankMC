@@ -34,7 +34,13 @@ fn table_fits(table: &LootTable, set: ParamSet, visited: &mut Vec<String>) -> bo
 }
 
 fn entry_fits(entry: &Entry, set: ParamSet, visited: &mut Vec<String>) -> bool {
-    functions_fit(&entry.modifier, set)
+    // A single entry's functions are checked whatever its condition; a composite's only
+    // when the condition can pass (`LootPoolEntryContainer.validate`).
+    let composite = matches!(
+        entry.kind,
+        EntryKind::Alternatives(_) | EntryKind::Group(_) | EntryKind::Sequence(_)
+    );
+    (composite && !can_pass(entry.condition.as_ref(), set) || functions_fit(&entry.modifier, set))
         && match &entry.kind {
             EntryKind::Alternatives(children)
             | EntryKind::Group(children)
@@ -60,8 +66,16 @@ fn entry_fits(entry: &Entry, set: ParamSet, visited: &mut Vec<String>) -> bool {
 fn functions_fit(functions: &[Function], set: ParamSet) -> bool {
     functions.iter().all(|function| {
         !can_pass(function.condition.as_ref(), set)
-            || match function.kind {
+            || match &function.kind {
                 FunctionKind::ApplyBonus { .. } => set == ParamSet::Fishing,
+                // Both sources offer `this_entity` and no other entity.
+                FunctionKind::SetName { resolver, .. } => {
+                    resolver.is_none_or(|entity| entity == EntityTarget::This)
+                }
+                FunctionKind::EnchantRandomly {
+                    additional_cost, ..
+                } => !additional_cost,
+                FunctionKind::Item(modifier) => !modifier.0.needs_additional_cost_parameter(),
                 FunctionKind::CopyState { .. }
                 | FunctionKind::CopyComponents { .. }
                 | FunctionKind::EnchantedCountIncrease { .. } => false,

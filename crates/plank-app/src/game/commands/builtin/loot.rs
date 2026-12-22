@@ -1206,4 +1206,121 @@ mod tests {
             assert_eq!(server.only_key(), "commands.drop.success.single");
         });
     }
+
+    /// The official codec parses an inline table with registry lookups and every entity
+    /// sub-predicate it has; what Plank cannot read fails to parse rather than drop nothing.
+    #[test]
+    fn an_inline_table_is_refused_when_it_cannot_be_read() {
+        let mut server = server();
+        for entry in [
+            "{type:\"minecraft:loot_table\",value:\"minecraft:nope\"}",
+            "{type:\"minecraft:item\",name:\"minecraft:stone\",condition:{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{nope:{}}}}",
+        ] {
+            server.run(&format!(
+                "loot give @s loot {{pools:[{{rolls:1,entries:[{entry}]}}]}}"
+            ));
+            assert_eq!(
+                server.only_key(),
+                "argument.resource_or_id.failed_to_parse",
+                "{entry}"
+            );
+        }
+    }
+
+    /// 26.4: a function that reads a parameter the source lacks fails the check; a composite's
+    /// functions are not checked when its condition cannot pass.
+    #[test]
+    fn the_check_follows_each_function_and_entry_on_26_4() {
+        let entry = |entry: &str| format!("{{pools:[{{rolls:1,entries:[{entry}]}}]}}");
+        let item = |modifier: &str| {
+            entry(&format!(
+                "{{type:\"minecraft:item\",name:\"minecraft:book\",modifier:[{modifier}]}}"
+            ))
+        };
+        let refused = [
+            item("{type:\"minecraft:set_name\",name:\"x\",entity:\"attacker\"}"),
+            item("{type:\"minecraft:enchant_randomly\",include_additional_cost_component:true}"),
+            item(
+                "{type:\"minecraft:enchant_with_levels\",levels:5,include_additional_cost_component:true}",
+            ),
+        ];
+        let dead = entry(
+            "{type:\"minecraft:alternatives\",condition:{type:\"minecraft:killed_by_player\"},modifier:[{type:\"minecraft:set_name\",name:\"x\",entity:\"attacker\"}],children:[{type:\"minecraft:empty\"}]}",
+        );
+        let mut server = server();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for table in &refused {
+                server.run(&format!("loot give @s loot {table}"));
+                assert_eq!(
+                    server.only_key(),
+                    "argument.resource.validation_failed",
+                    "{table}"
+                );
+            }
+            // No stack: the official feedback for any number but one.
+            server.run(&format!("loot give @s loot {dead}"));
+            assert_eq!(server.only_key(), "commands.drop.success.multiple");
+        });
+        // 26.3 has no check, and no source offers the cost's parameter.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            server.run(&format!("loot spawn 0.5 -60 0.5 loot {}", refused[2]));
+            server.chats();
+        });
+        server.state.tick(std::time::Instant::now());
+        let costs: Vec<bool> = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Item(item) => Some(
+                    item.stack()
+                        .get(plank_items::ComponentType::ADDITIONAL_TRADE_COST)
+                        .is_some(),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(costs, [false]);
+    }
+
+    /// The trial spawner reward tables are registered tables like any other.
+    #[test]
+    fn a_spawner_table_is_offered() {
+        let mut server = server();
+        server.run("loot give @s loot minecraft:spawners/trial_chamber/key");
+        assert_eq!(server.only_key(), "commands.drop.success.single");
+        assert!(
+            plank_game::loot::table_ids()
+                .contains(&"minecraft:spawners/trial_chamber/key".to_owned())
+        );
+    }
+
+    /// Tab completion parses with the lazy validator, so a table the source cannot use does
+    /// not stop the suggestions of the arguments after it.
+    #[test]
+    fn suggestions_go_on_after_a_table_that_fails_the_check() {
+        let server = server();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let source = server.state.player_source(1).unwrap();
+            let registry = std::sync::Arc::clone(&server.state.commands);
+            let answer =
+                super::super::admin_common::with_suggestion_data(&server.state, Vec::new(), || {
+                    crate::game::commands::suggest::suggest(
+                        registry.dispatcher(),
+                        source,
+                        1,
+                        "loot spawn 0 0 0 fish minecraft:blocks/coal_ore 0 0 0 ",
+                    )
+                });
+            let texts: Vec<String> = answer
+                .expect("suggestions")
+                .suggestions
+                .into_iter()
+                .map(|entry| entry.text)
+                .collect();
+            assert!(texts.contains(&"mainhand".to_owned()), "{texts:?}");
+        });
+    }
 }

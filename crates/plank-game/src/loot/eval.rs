@@ -506,6 +506,7 @@ fn apply(
         FunctionKind::EnchantRandomly {
             options,
             only_compatible,
+            ..
         } => enchant_randomly(&mut drop, options.as_deref(), *only_compatible, random),
         FunctionKind::SetOminousBottleAmplifier { amplifier } => {
             let value = int(amplifier, random);
@@ -545,7 +546,9 @@ fn apply(
                 );
             }
         }
-        FunctionKind::SetName { name, item_name } => {
+        FunctionKind::SetName {
+            name, item_name, ..
+        } => {
             if let Some(name) = name {
                 let ty = if *item_name {
                     ComponentType::ITEM_NAME
@@ -627,6 +630,8 @@ fn apply(
                 random,
                 ctx.maps.unwrap_or(&crate::exploration::NoExplorationMaps),
                 ctx.pos,
+                // A loot roll never has `additional_cost_component_allowed`.
+                false,
             );
             if outcome == Outcome::Discard {
                 drop.count = 0;
