@@ -953,6 +953,16 @@ fn digging_turtle_posts_every_fifth_tick() {
     use crate::world::events::WorldEvent;
     use crate::world::game_event::GameEvent;
 
+    fn particles(world: &MemoryWorld) -> usize {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter(|e| matches!(e, WorldEvent::LevelEvent { event: 2001, .. }))
+            .count()
+    }
+
     let mut h = harness();
     let sand = plank_data::blocks::default_state("minecraft:sand").unwrap();
     let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
@@ -984,15 +994,6 @@ fn digging_turtle_posts_every_fifth_tick() {
             .collect();
         (posts, particles(&h.world) - before)
     };
-    fn particles(world: &MemoryWorld) -> usize {
-        world
-            .context_ref()
-            .events
-            .events()
-            .iter()
-            .filter(|e| matches!(e, WorldEvent::LevelEvent { event: 2001, .. }))
-            .count()
-    }
     assert_eq!(dig(&mut h, 0), (vec![], 0));
     assert_eq!(dig(&mut h, 4), (vec![], 0));
     assert_eq!(dig(&mut h, 5), (vec![GameEvent::ENTITY_ACTION], 1));

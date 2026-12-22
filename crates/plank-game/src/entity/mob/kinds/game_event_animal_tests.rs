@@ -111,7 +111,9 @@ fn a_dashing_camel_announces_the_dash() {
 fn a_camel_announces_a_meal_that_did_something() {
     let (mut world, id) = level("minecraft:camel", "minecraft:cactus");
     interact(&mut world, id);
-    assert_eq!(posted(&mut world, id), [], "full health, grown and wild");
+    assert_eq!(posted(&mut world, id), [GameEvent::EAT], "falls in love");
+    interact(&mut world, id);
+    assert_eq!(posted(&mut world, id), [], "in love, grown, full health");
     mob_mut(&mut world, id).living.health = 1.0;
     interact(&mut world, id);
     assert_eq!(posted(&mut world, id), [GameEvent::EAT]);
@@ -166,6 +168,10 @@ fn a_dashing_nautilus_announces_the_dash() {
 #[test]
 fn horse_armor_put_on_by_hand_is_an_equip() {
     let (mut world, id) = level("minecraft:horse", "minecraft:iron_horse_armor");
+    // An untamed horse gets angry at a held item instead.
+    if let Species::Horse(data) = &mut mob_mut(&mut world, id).species {
+        data.tame.tame = true;
+    }
     ticked(&mut world, id);
     interact(&mut world, id);
     assert_eq!(posted(&mut world, id), [GameEvent::EQUIP]);

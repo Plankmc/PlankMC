@@ -358,7 +358,7 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
     if !can_pick_up_and_eat_item(cx, stack) {
         return false;
     }
-    set_hand(cx, stack.clone());
+    set_hand(cx, stack);
     cx.mob_mut()
         .mob
         .drop_chances
@@ -367,17 +367,11 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
 }
 
 /// `setItemSlot(MAINHAND, stack)`: the change is announced, and the old stack returned.
-fn set_hand(cx: &mut MobCtx<'_>, stack: ItemStack) -> ItemStack {
+fn set_hand(cx: &mut MobCtx<'_>, stack: &ItemStack) -> ItemStack {
     let equipment = &mut cx.mob_mut().mob.equipment;
     let old = equipment.set(EquipmentSlot::Mainhand, stack.clone());
     let wearer = EntityRef::Stored(cx.id);
-    post_equip_event(
-        &mut *cx.world,
-        wearer,
-        EquipmentSlot::Mainhand,
-        &old,
-        &stack,
-    );
+    post_equip_event(&mut *cx.world, wearer, EquipmentSlot::Mainhand, &old, stack);
     old
 }
 
@@ -471,7 +465,7 @@ fn settle_for_snack(
     }
     try_to_sit(cx);
     update(cx, |posture| posture.eat(true));
-    let displaced_stack = set_hand(cx, ItemStack::of(offered_item, 1));
+    let displaced_stack = set_hand(cx, &ItemStack::of(offered_item, 1));
     drop_displaced_snack(cx, player, displaced_stack);
     InteractionResult::Success(SwingSource::Server)
 }
@@ -899,7 +893,7 @@ fn attempt_meal_finish(cx: &mut MobCtx<'_>, posture: &mut PandaData, snack: &Ite
     if posture.eat_counter > 100 && item_tagged(snack.item(), "minecraft:panda_eats_from_ground") {
         // A from-ground snack is finished with: out of the hand, and the panda
         // stands up with it.
-        set_hand(cx, ItemStack::EMPTY);
+        set_hand(cx, &ItemStack::EMPTY);
         cx.game_event(GameEvent::EAT);
         posture.sit(false);
     }
