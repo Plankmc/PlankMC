@@ -111,8 +111,9 @@ pub(in crate::game) struct Vitals {
     pub health_sync: HealthSync,
     /// The moves accepted since the last living tick (`from`, `to`), for the contact pass.
     pub movements: Vec<(Vec3, Vec3)>,
-    /// The moves accepted since the last fall check: from, to, on ground before and after, and
-    /// whether the client's target was above the last good position (`movedUpwards`).
+    /// The moves accepted since the last fall check: from, to, whether the move was a jump
+    /// (leaving the ground upwards), the client's ground flag after it, and whether the
+    /// client's target was above the last good position (`movedUpwards`).
     pub(super) fall_moves: Vec<(Vec3, Vec3, bool, bool, bool)>,
     /// `getKnownMovement` (M10b B11, B46): the last accepted move's delta.
     pub known_movement: Vec3,
@@ -126,7 +127,7 @@ impl Vitals {
         &mut self,
         from: Vec3,
         to: Vec3,
-        was_on_ground: bool,
+        jumped: bool,
         on_ground: bool,
         moved_upwards: bool,
     ) {
@@ -135,7 +136,7 @@ impl Vitals {
         }
         self.movements.push((from, to));
         self.fall_moves
-            .push((from, to, was_on_ground, on_ground, moved_upwards));
+            .push((from, to, jumped, on_ground, moved_upwards));
         self.known_movement = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
     }
 }
@@ -635,8 +636,8 @@ impl ServerState {
         self.tracking
             .sync_players_before_phase(&mut self.players, &self.world.chunks);
         // `ServerPlayer.doTick`: the time statistics, applied after the loop through the
-        // award path (the players are borrowed by it). TIME_SINCE_REST stays the value the
-        // phantom spawner reads (`PlayerRest`), kept in the statistics too.
+        // award path (the players are borrowed by it). TIME_SINCE_REST is awarded one per
+        // awake tick; the phantom spawner reads the same timer (`PlayerRest`).
         let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
         for (connection, player) in &mut self.players {
             tick::common_tick(&mut player.living);
@@ -663,7 +664,7 @@ impl ServerState {
                 changes.push((
                     *connection,
                     StatKey::custom(custom::TIME_SINCE_REST),
-                    StatScoreChange::Set(player.rest.ticks()),
+                    StatScoreChange::Add(1),
                 ));
             }
             // `doTick`: `if (isDiscrete()) awardStat(CROUCH_TIME)`.
