@@ -403,7 +403,6 @@ pub fn set_variant_named(
             Tag::String("entity.minecraft.killer_bunny".to_owned()),
         );
         base.custom_name = Some(Tag::Compound(name));
-        base.custom_name_visible = true;
     }
 }
 

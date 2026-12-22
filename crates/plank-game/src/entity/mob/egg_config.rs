@@ -467,6 +467,10 @@ mod tests {
         let mut rabbit_egg = egg("rabbit");
         rabbit_egg.set(ComponentType::RABBIT_VARIANT, ComponentValue::Enum(6));
         let entity = configured("rabbit", &rabbit_egg);
+        // The killer bunny is named, but the name shows only when looked at.
+        assert!(entity.base.custom_name.is_some());
+        assert!(!entity.base.custom_name_visible);
+        assert!(slot_value(&entity, "DATA_CUSTOM_NAME_VISIBLE").is_none());
         assert!(matches!(
             species(&entity),
             Species::Rabbit(data) if data.variant == rabbit::RabbitVariant::Evil
