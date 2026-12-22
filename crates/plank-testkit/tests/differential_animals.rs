@@ -964,7 +964,9 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.cmd("setblock 4 -60 2 minecraft:redstone_block").await?;
         lab.steps(&format!("{label} fire"), 6).await?;
         collect(lab, label, &ids).await?;
-        let dispenser = lab.cmd("data get block 3 -60 2 Items").await?;
+        let dispenser = lab
+            .cmd("data get block 3 -60 2 Items[0].components")
+            .await?;
         lab.out.push(format!("{label} shears: {dispenser}"));
         lab.cmds(&[
             "setblock 4 -60 2 minecraft:air",
