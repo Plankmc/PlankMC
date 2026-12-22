@@ -224,6 +224,51 @@ fn painting_variant() {
     });
 }
 
+/// A painting with its variant fixed by the item's component (kebab on a 1x1 space,
+/// aztec on a 3x3 wall): the entity_data line carries the variant id, compared
+/// unmasked — a holder raised twice on either side shows a different id here.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn painting_variant_fixed() {
+    differential("statics_painting_variant_fixed", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "setblock 4 -60 4 minecraft:stone",
+                "fill 12 -60 4 14 -58 4 minecraft:stone",
+            ])
+            .await?;
+            lab.steps("settle", 3).await?;
+            for (label, give, at) in [
+                (
+                    "kebab 1x1",
+                    "give Alpha minecraft:painting[painting_variant=minecraft:kebab] 1",
+                    BlockPos::new(4, -60, 4),
+                ),
+                (
+                    "aztec 3x3",
+                    "give Alpha minecraft:painting[painting_variant=minecraft:aztec] 1",
+                    BlockPos::new(13, -59, 4),
+                ),
+            ] {
+                lab.cmd(give).await?;
+                lab.cmd(&format!("tp Alpha {}.5 -60 {}.5 0 0", at.x + 2, at.z + 2))
+                    .await?;
+                lab.steps("stand", 2).await?;
+                let from = lab.s.records().len();
+                use_on(lab, label, at, SOUTH).await?;
+                lab.steps("tick", 3).await?;
+                lab.section(label, from, Style::QUIET, &line);
+                lab.require_lines(from, label, |l| {
+                    l.starts_with("add_entity") && l.contains("painting")
+                })?;
+            }
+            Ok(())
+        })
+    });
+}
+
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn name_tag() {
