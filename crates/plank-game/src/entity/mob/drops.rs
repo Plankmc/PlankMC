@@ -149,12 +149,12 @@ fn source_facts(
             .context_ref()
             .away_players
             .iter()
-            .find(|p| p.facts.entity == EntityRef::Player(player)),
+            .find(|p| p.entity_id == player),
         EntityRef::Stored(_) => None,
     };
     let mut facts = match facts_from_world(world, entity) {
         Some(facts) => facts,
-        None => away?.facts.clone(),
+        None => away?.facts(),
     };
     if let EntityRef::Player(player) = entity {
         let stack = match weapon {
@@ -213,12 +213,12 @@ fn last_damage_player(world: &dyn BlockWorld, dying: &Dying) -> Option<(EntityFa
             .iter()
             .find(|p| {
                 if uuid == 0 {
-                    p.facts.entity == EntityRef::Player(id)
+                    p.entity_id == id
                 } else {
                     p.uuid == uuid
                 }
             })
-            .map(|p| (p.facts.entity, p.luck))
+            .map(|p| (EntityRef::Player(p.entity_id), p.luck))
     })?;
     let facts = source_facts(world, entity, None)?;
     Some((facts, luck))
@@ -1162,19 +1162,17 @@ mod tests {
 
     /// A player in another level: entity id `id`, at `AT`, with `main_hand`.
     fn away(id: i32, uuid: u128, luck: f32, main_hand: Option<ItemStack>) -> AwayPlayer {
-        let facts = crate::enchant::location::player_entity_facts(
-            id,
-            AT,
-            [0.0, 0.0, 0.0, 0.6, 1.8, 0.6],
-            true,
-            false,
-            false,
-            plank_types::GameMode::Survival,
-        );
         AwayPlayer {
             uuid,
+            entity_id: id,
             luck,
-            facts,
+            feet: AT,
+            half_width: 0.3,
+            height: 1.8,
+            on_ground: true,
+            sneaking: false,
+            creative_flying: false,
+            game_mode: plank_types::GameMode::Survival,
             main_hand: main_hand.unwrap_or(ItemStack::EMPTY),
         }
     }

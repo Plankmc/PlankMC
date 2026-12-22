@@ -1866,7 +1866,68 @@ fn a_level_view_knows_the_players_of_the_other_levels() {
     assert_eq!(overworld.len(), 1, "{overworld:?}");
     assert_eq!(overworld[0].uuid, bravo);
     assert_eq!(overworld[0].main_hand.item(), sword);
+    // The next view of the same tick sees an emptied hand.
+    levels.rcon("clear Bravo");
+    let cleared = away(&mut levels, LevelId::OVERWORLD);
+    assert!(cleared[0].main_hand.is_empty(), "{cleared:?}");
     let nether = away(&mut levels, LevelId::NETHER);
     assert_eq!(nether.len(), 1, "{nether:?}");
     assert_ne!(nether[0].uuid, bravo);
+}
+
+/// Kills 40 blazes of the overworld that `killer` hurt, after `change`, all in one tick with a
+/// view taken before the change, and counts the rods: they drop only for a player's kill.
+fn rods_after(killer: &str, change: impl FnOnce(&mut Levels)) -> usize {
+    use plank_game::entity::EntityKind;
+
+    let mut levels = levels();
+    for _ in 0..40 {
+        levels.rcon("summon minecraft:blaze 2 -60 2 {NoAI:1b}");
+    }
+    let uuid = GameProfile::offline(killer).id.as_u128();
+    let entities = &mut levels.state.block_changes.context.entities;
+    let blazes: Vec<i32> = entities
+        .iter()
+        .map(plank_game::entity::Entity::id)
+        .collect();
+    for id in blazes {
+        if let Some(EntityKind::Mob(mob)) = entities.get_mut(id).map(|e| &mut e.kind) {
+            mob.mob.last_hurt_by_player = Some((uuid, -1, 100));
+        }
+    }
+    drop(levels.state.level_blocks());
+    change(&mut levels);
+    levels.rcon("kill @e[type=minecraft:blaze]");
+    let rod = plank_items::ItemId::from_name("minecraft:blaze_rod").unwrap();
+    levels
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(
+            |entity| matches!(&entity.kind, EntityKind::Item(item) if item.stack().item() == rod),
+        )
+        .count()
+}
+
+#[test]
+fn a_killer_who_leaves_or_changes_level_in_the_tick_of_the_death() {
+    // In the nether all along, then gone from the server just before.
+    assert!(rods_after("Bravo", |_| {}) > 0);
+    assert_eq!(
+        rods_after("Bravo", |levels| {
+            levels
+                .state
+                .handle(Inbound::Leave { connection: 2 }, Instant::now());
+        }),
+        0
+    );
+    // In the mobs' level, then in another one.
+    assert!(
+        rods_after("Alex", |levels| {
+            levels.rcon("execute in minecraft:the_nether run tp Alex 0 70 0");
+            assert_eq!(levels.state.player_level(1), Some(LevelId::NETHER));
+        }) > 0
+    );
 }

@@ -880,52 +880,60 @@ impl ServerState {
         self.level_inputs_inner(true)
     }
 
-    /// The players of the other levels, for [`plank_game::world::WorldContext::away_players`]:
-    /// `PlayerList.getPlayer` finds a player in any level, parked ones too.
-    fn refresh_away_players(&mut self) {
+    /// Brings [`plank_game::world::WorldContext::away_players`] in step with the players of
+    /// the other levels (`PlayerList.getPlayer` finds a player in any level, parked ones too).
+    /// It runs for every level view, so no death can read an earlier state of them: the
+    /// entries are written over in place, and a main-hand stack is cloned only when it
+    /// differs from the entry's.
+    fn sync_away_players(&mut self) {
         let level = self.world.level;
         let away = &mut self.block_changes.context.away_players;
-        away.clear();
-        away.extend(
-            self.players
-                .iter()
-                .chain(self.levels.away.iter())
-                .filter(|(_, player)| player.level() != level && !player.is_disconnected())
-                .map(|(connection, player)| {
-                    let feet = player.pos();
-                    let crouching = self.tracking.is_crouching(*connection);
-                    let height = if player.in_low_pose() {
-                        LOW_HEIGHT
-                    } else if crouching {
-                        CROUCHING_HEIGHT
-                    } else {
-                        PLAYER_HEIGHT
-                    };
-                    let game_mode = player.game_mode();
-                    let facts = plank_game::enchant::location::player_entity_facts(
-                        player.entity_id(),
-                        feet,
-                        [
-                            feet.x - PLAYER_HALF_WIDTH,
-                            feet.y,
-                            feet.z - PLAYER_HALF_WIDTH,
-                            feet.x + PLAYER_HALF_WIDTH,
-                            feet.y + height,
-                            feet.z + PLAYER_HALF_WIDTH,
-                        ],
-                        player.facts_on_ground(),
-                        crouching,
-                        game_mode == plank_types::GameMode::Creative && player.is_flying(),
-                        game_mode,
-                    );
-                    plank_game::world::AwayPlayer {
-                        uuid: player.uuid().as_u128(),
-                        luck: player.living().luck(),
-                        facts,
-                        main_hand: player.main_hand_stack(),
-                    }
-                }),
-        );
+        let mut count = 0;
+        for (connection, player) in self.players.iter().chain(self.levels.away.iter()) {
+            if player.level() == level || player.is_disconnected() {
+                continue;
+            }
+            let sneaking = self.tracking.is_crouching(*connection);
+            let height = if player.in_low_pose() {
+                LOW_HEIGHT
+            } else if sneaking {
+                CROUCHING_HEIGHT
+            } else {
+                PLAYER_HEIGHT
+            };
+            let game_mode = player.game_mode();
+            let hand = player.inventory().items.main_hand().stack();
+            let same_hand = away.get(count).is_some_and(|entry| {
+                hand.map_or_else(
+                    || entry.main_hand.is_empty(),
+                    |hand| *hand == entry.main_hand,
+                )
+            });
+            let main_hand = if same_hand {
+                std::mem::take(&mut away[count].main_hand)
+            } else {
+                hand.cloned().unwrap_or_default()
+            };
+            let entry = plank_game::world::AwayPlayer {
+                uuid: player.uuid().as_u128(),
+                entity_id: player.entity_id(),
+                luck: player.living().luck(),
+                feet: player.pos(),
+                half_width: PLAYER_HALF_WIDTH,
+                height,
+                on_ground: player.facts_on_ground(),
+                sneaking,
+                creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
+                game_mode,
+                main_hand,
+            };
+            match away.get_mut(count) {
+                Some(slot) => *slot = entry,
+                None => away.push(entry),
+            }
+            count += 1;
+        }
+        away.truncate(count);
     }
 
     /// [`ServerState::level_inputs`], building the players' facts only when
@@ -938,7 +946,7 @@ impl ServerState {
         self.refresh_difficulty();
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
-        self.refresh_away_players();
+        self.sync_away_players();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
         let players = if rebuild_players {
             self.refresh_spawn_protections_cache();
