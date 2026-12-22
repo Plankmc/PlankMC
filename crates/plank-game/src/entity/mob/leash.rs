@@ -649,7 +649,6 @@ pub fn drop_leash(
         return false;
     };
     store_leash(world, id, None);
-    queue_link(world, id, None);
     if let Some(entity) = world.context().entities.get_mut(id)
         && let EntityKind::Mob(mob) = &mut entity.kind
     {
@@ -664,6 +663,8 @@ pub fn drop_leash(
     {
         entity::mob::death::spawn_at_location(world, [pos.x, pos.y, pos.z], lead_stack());
     }
+    // `dropLeash`: the lead's spawn goes out before the cut link.
+    queue_link(world, id, None);
     notify_holder_removed(world, holder, reason);
     true
 }
@@ -2014,10 +2015,25 @@ mod tests {
         assert!(leash_of(&world, mob).is_some());
 
         player_holder_gone(&mut world.context().entities, uuid);
+        world.context().events.entities.take();
         world.step(1);
 
         assert!(leash_of(&world, mob).is_none());
         assert_eq!(dropped_leads(&world), 1);
+        let events = &world.context_ref().events.entities;
+        let lead = events
+            .iter()
+            .position(|event| matches!(event, entity::events::EntityEvent::Spawned { .. }));
+        let cut = events.iter().position(|event| {
+            matches!(
+                event,
+                entity::events::EntityEvent::LeashLink { holder: 0, .. }
+            )
+        });
+        assert!(
+            lead.is_some() && lead < cut,
+            "the lead goes out first: {events:?}"
+        );
     }
 
     /// A leash read from a save has no live holder yet: it relinks by UUID.
