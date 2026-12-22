@@ -869,15 +869,22 @@ impl ServerState {
         player: Option<i32>,
         dragon_told: bool,
     ) {
+        // Losing one of the crystals a running ritual stands on ends the ritual, and then
+        // neither the count nor the dragon hears of it.
         if fight.state.respawn_stage.is_some() && fight.state.respawn_crystals.contains(&uuid) {
             self.abort_respawn(fight);
-        } else {
-            self.update_crystal_count(fight);
-            if !dragon_told && let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) {
-                let mut world = self.level_blocks();
-                ender_dragon::on_crystal_destroyed(&mut world, dragon, id, pos, player);
-            }
+            return;
         }
+        // The dragon is told only after the recount.
+        self.update_crystal_count(fight);
+        if dragon_told {
+            return;
+        }
+        let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) else {
+            return;
+        };
+        let mut world = self.level_blocks();
+        ender_dragon::on_crystal_destroyed(&mut world, dragon, id, pos, player);
     }
 
     /// `EndCrystal.hurtServer` of the crystal `id` from a player attack: the crystal explodes
