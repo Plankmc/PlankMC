@@ -345,7 +345,7 @@ fn a_push_inside_one_vehicle_keeps_the_pushers_own_do_push() {
         unreachable!();
     };
     assert!(
-        warden::brain(&mob.mob)
+        warden::brain(mob)
             .unwrap()
             .memories
             .has(MemoryId::TouchCooldown)
