@@ -1043,6 +1043,25 @@ fn if_predicate_evaluates_inline_conditions() {
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(19, 64, 19)),
         stone()
     );
+    // 26.4 validates the predicate against the command's parameters, which hold no tool or
+    // block state. A condition that reads one reports nothing there (it is only constantly
+    // false), so the built-in ids still run.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        for (x, id) in [
+            (20, "tool/can_shear"),
+            (21, "tool/can_silk_touch"),
+            (22, "block/fast_cooking"),
+        ] {
+            levels.rcon(&format!(
+                "execute unless predicate minecraft:{id} run setblock {x} 64 19 minecraft:stone"
+            ));
+            assert_eq!(
+                levels.block_in(LevelId::OVERWORLD, BlockPos::new(x, 64, 19)),
+                stone(),
+                "{id}"
+            );
+        }
+    });
 }
 
 #[test]
@@ -1825,4 +1844,29 @@ fn if_blocks_ignores_block_entity_positions() {
         levels.block_in(LevelId::OVERWORLD, BlockPos::new(27, 64, 27)),
         stone()
     );
+}
+
+/// `PlayerList.getPlayer` finds a killer in any level: each level's view holds the players of
+/// the others, with the main-hand stack their Looting is read from.
+#[test]
+fn a_level_view_knows_the_players_of_the_other_levels() {
+    let mut levels = levels();
+    levels.rcon("give Bravo minecraft:diamond_sword");
+    let bravo = GameProfile::offline("Bravo").id.as_u128();
+    let sword = plank_items::ItemId::from_name("minecraft:diamond_sword").unwrap();
+    let away = |levels: &mut Levels, level: LevelId| {
+        levels
+            .state
+            .in_level(level, false, |state| {
+                state.level_blocks().context_ref().away_players.clone()
+            })
+            .unwrap()
+    };
+    let overworld = away(&mut levels, LevelId::OVERWORLD);
+    assert_eq!(overworld.len(), 1, "{overworld:?}");
+    assert_eq!(overworld[0].uuid, bravo);
+    assert_eq!(overworld[0].main_hand.item(), sword);
+    let nether = away(&mut levels, LevelId::NETHER);
+    assert_eq!(nether.len(), 1, "{nether:?}");
+    assert_ne!(nether[0].uuid, bravo);
 }

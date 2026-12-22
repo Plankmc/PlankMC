@@ -770,12 +770,30 @@ async fn collect(lab: &mut Lab<'_>, label: &str, ids: &[&str]) -> Result<()> {
 /// stray item in it must not read as lost drops. `None` for an empty hand.
 async fn holding(lab: &mut Lab<'_>, label: &str, item: Option<&str>) -> Result<()> {
     let answer = lab.cmd("data get entity Alpha SelectedItem").await?;
-    let right = match item {
-        Some(item) => answer.contains(&format!("\"minecraft:{item}\"")),
-        None => !answer.contains("minecraft:"),
-    };
-    anyhow::ensure!(right, "{label}: expected {item:?} in hand, got: {answer}");
+    anyhow::ensure!(
+        answers_holding(&answer, item),
+        "{label}: expected {item:?} in hand, got: {answer}"
+    );
     Ok(())
+}
+
+/// Whether the answer to `data get entity Alpha SelectedItem` says that `item` is held. An
+/// empty hand has no such tag: a command that failed for another reason says nothing of it.
+fn answers_holding(answer: &str, item: Option<&str>) -> bool {
+    match item {
+        Some(item) => answer.contains(&format!("\"minecraft:{item}\"")),
+        None => answer.contains("Found no elements matching SelectedItem"),
+    }
+}
+
+#[test]
+fn a_failed_command_is_not_an_empty_hand() {
+    assert!(answers_holding(
+        "Found no elements matching SelectedItem",
+        None
+    ));
+    assert!(!answers_holding("No entity was found", None));
+    assert!(!answers_holding("", None));
 }
 
 /// Summons a still mob of `kind` tagged `tag` with the further `nbt` beside Alpha.
@@ -930,6 +948,31 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
         collect(lab, label, ids).await?;
         lab.cmd("kill @e[tag=m]").await?;
         lab.cmd("kill @e[type=minecraft:cow]").await?;
+        lab.steps(&format!("{label} clear"), 22).await?;
+        lab.cmd("kill @e[type=minecraft:item]").await?;
+    }
+    // Sheared by a dispenser: the same tables, without a player.
+    for (label, kind, ids) in [
+        ("dispensed sheep", "sheep", ["white_wool"]),
+        ("dispensed mooshroom", "mooshroom", ["red_mushroom"]),
+        ("dispensed golem", "snow_golem", ["carved_pumpkin"]),
+    ] {
+        still(lab, label, kind, "").await?;
+        lab.cmd("setblock 3 -60 2 minecraft:dispenser[facing=west]{Items:[{Slot:0b,id:\"minecraft:shears\",count:1}]}")
+            .await?;
+        lab.steps(&format!("{label} settle"), 2).await?;
+        lab.cmd("setblock 4 -60 2 minecraft:redstone_block").await?;
+        lab.steps(&format!("{label} fire"), 6).await?;
+        collect(lab, label, &ids).await?;
+        let dispenser = lab.cmd("data get block 3 -60 2 Items").await?;
+        lab.out.push(format!("{label} shears: {dispenser}"));
+        lab.cmds(&[
+            "setblock 4 -60 2 minecraft:air",
+            "setblock 3 -60 2 minecraft:air",
+            "kill @e[tag=m]",
+            "kill @e[type=minecraft:cow]",
+        ])
+        .await?;
         lab.steps(&format!("{label} clear"), 22).await?;
         lab.cmd("kill @e[type=minecraft:item]").await?;
     }
