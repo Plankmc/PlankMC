@@ -828,7 +828,12 @@ fn an_unparsable_or_unknown_game_rule_entry_changes_nothing() {
 fn a_gamemaster_asking_gets_every_game_rule_with_its_current_value() {
     let (mut state, storage, rx) = state(2);
     let client = join(&mut state, &storage, &rx, 1, "Alex");
-    state.send_game_rule_values(1);
+    let request = || {
+        play::Serverbound::ClientCommand(play::ClientCommand {
+            action: play::ClientCommandAction::RequestGameruleValues,
+        })
+    };
+    state.handle_packet(1, request());
     assert!(
         sent::<play::GameRuleValues>(&client).is_empty(),
         "not an operator"
@@ -843,7 +848,7 @@ fn a_gamemaster_asking_gets_every_game_rule_with_its_current_value() {
             entries: vec![game_rule_entry("minecraft:keep_inventory", "true")],
         }),
     );
-    state.send_game_rule_values(1);
+    state.handle_packet(1, request());
     let answers = sent::<play::GameRuleValues>(&client);
     assert_eq!(answers.len(), 1);
     let values = &answers[0].values;

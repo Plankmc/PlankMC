@@ -214,6 +214,11 @@ impl ServerState {
                     super::super::stats::send_dirty(player);
                 }
             }
+            S::ClientCommand(packet)
+                if packet.action == play::ClientCommandAction::RequestGameruleValues =>
+            {
+                self.send_game_rule_values(connection);
+            }
             S::PlayerAction(action) if action.action == play::PlayerActionKind::ReleaseUseItem => {
                 self.release_using_item(connection);
                 // Paper's `RELEASE_USE_ITEM` case detects the equipment changes at once (a
