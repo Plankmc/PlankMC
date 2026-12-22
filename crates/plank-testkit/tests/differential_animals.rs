@@ -14,6 +14,10 @@
 //! * [`frog_magma_cube_loot`]: a frog's kill of a magma cube drops the variant froglight only
 //!   with mob drops on.
 //! * [`mooshroom`]: shearing and the bowl.
+//! * [`loot_interactions`]: the items that carving, harvesting, tilling, shearing and a charged
+//!   creeper's kill give, counted in Alpha's inventory.
+//! * [`loot_sources`]: `/loot` with and without a source entity, an inline predicate, 26.4's
+//!   param set check, and the death roll with the killer's luck.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -742,4 +746,288 @@ fn hash_ids(l: &str) -> String {
 /// server); everything else is compared as it arrives.
 fn pin_animal_line(l: &str) -> String {
     hash_ids(&crate::differential_mobs::norm_labels(l, "<none>"))
+}
+
+// =============================================================================================
+// Loot
+// =============================================================================================
+
+/// Brings every loose item to Alpha, writes how many of each of `ids` Alpha then holds and
+/// empties the inventory.
+async fn collect(lab: &mut Lab<'_>, label: &str, ids: &[&str]) -> Result<()> {
+    lab.steps(&format!("{label} drops"), 3).await?;
+    lab.cmd("tp @e[type=minecraft:item] Alpha").await?;
+    lab.steps(&format!("{label} pickup"), 15).await?;
+    for id in ids {
+        let answer = lab.cmd(&format!("clear Alpha minecraft:{id} 0")).await?;
+        lab.out.push(format!("{label} {id}: {answer}"));
+    }
+    lab.cmds(&["clear Alpha", "kill @e[type=minecraft:item]"])
+        .await
+}
+
+/// Summons a still mob of `kind` tagged `tag` with the further `nbt` beside Alpha.
+async fn still(lab: &mut Lab<'_>, label: &str, kind: &str, nbt: &str) -> Result<String> {
+    lab.summon(
+        label,
+        kind,
+        [2.5, -60.0, 2.5],
+        &format!("{{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,Silent:1b{nbt}}}"),
+    )
+    .await
+}
+
+async fn loot_preamble(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+        "gamerule advance_time false",
+        "gamerule spawn_mobs false",
+    ])
+    .await
+}
+
+fn run_both_loot(test: &str, body: crate::differential_mobs::Body) {
+    plank_testkit::harness::ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let mut tick_setup = setup();
+    tick_setup.version = plank_data::GameVersion::V26_4;
+    differential_with(&tick_setup, test, body);
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn loot_interactions() {
+    differential("animals_loot_interactions", |lab| {
+        Box::pin(loot_interactions_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn loot_interactions_26_4() {
+    run_both_loot("animals_loot_interactions_26_4", |lab| {
+        Box::pin(loot_interactions_body(lab))
+    });
+}
+
+async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
+    loot_preamble(lab).await?;
+    let at = BlockPos::new(2, -60, 2);
+    // A pumpkin carved with shears.
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:pumpkin",
+        "give Alpha minecraft:shears",
+    ])
+    .await?;
+    lab.s.use_on_step("carve", ALPHA, at, 1).await?;
+    collect(lab, "carve", &["pumpkin_seeds"]).await?;
+    // Sweet berries, several times over: one or two from the table's sequence each time.
+    lab.cmd("setblock 2 -61 2 minecraft:grass_block").await?;
+    for round in 0..6 {
+        lab.cmd("setblock 2 -60 2 minecraft:sweet_berry_bush[age=3]")
+            .await?;
+        lab.s
+            .use_on_step(&format!("berries {round}"), ALPHA, at, 1)
+            .await?;
+        collect(lab, &format!("berries {round}"), &["sweet_berries"]).await?;
+    }
+    // Glow berries.
+    lab.cmds(&[
+        "setblock 2 -58 2 minecraft:stone",
+        "setblock 2 -59 2 minecraft:cave_vines[berries=true]",
+    ])
+    .await?;
+    lab.s
+        .use_on_step("glow berries", ALPHA, BlockPos::new(2, -59, 2), 2)
+        .await?;
+    collect(lab, "glow berries", &["glow_berries"]).await?;
+    lab.cmds(&[
+        "setblock 2 -59 2 minecraft:air",
+        "setblock 2 -58 2 minecraft:air",
+    ])
+    .await?;
+    // Honeycomb.
+    lab.cmds(&[
+        "setblock 2 -60 2 minecraft:beehive[honey_level=5]",
+        "give Alpha minecraft:shears",
+    ])
+    .await?;
+    lab.s.use_on_step("hive", ALPHA, at, 1).await?;
+    collect(lab, "hive", &["honeycomb"]).await?;
+    lab.cmd("kill @e[type=minecraft:bee]").await?;
+    // Hanging roots, and none with block drops off.
+    for (label, rule) in [("till", "true"), ("till without drops", "false")] {
+        lab.cmds(&[
+            &format!("gamerule block_drops {rule}"),
+            "setblock 2 -60 2 minecraft:rooted_dirt",
+            "give Alpha minecraft:iron_hoe",
+        ])
+        .await?;
+        lab.s.use_on_step(label, ALPHA, at, 1).await?;
+        collect(lab, label, &["hanging_roots"]).await?;
+    }
+    lab.cmds(&[
+        "gamerule block_drops true",
+        "setblock 2 -60 2 minecraft:air",
+    ])
+    .await?;
+    // Sheared animals, the counted ones several times over.
+    let shorn: [(&str, &str, &str, &[&str]); 9] = [
+        ("white 1", "sheep", "", &["white_wool"]),
+        ("white 2", "sheep", "", &["white_wool"]),
+        ("red", "sheep", ",Color:14b", &["red_wool"]),
+        ("black", "sheep", ",Color:15b", &["black_wool"]),
+        ("mooshroom", "mooshroom", "", &["red_mushroom"]),
+        (
+            "brown mooshroom",
+            "mooshroom",
+            ",Type:\"brown\"",
+            &["brown_mushroom"],
+        ),
+        ("snow golem", "snow_golem", "", &["carved_pumpkin"]),
+        (
+            "bogged 1",
+            "bogged",
+            "",
+            &["brown_mushroom", "red_mushroom"],
+        ),
+        (
+            "bogged 2",
+            "bogged",
+            "",
+            &["brown_mushroom", "red_mushroom"],
+        ),
+    ];
+    for (label, kind, nbt, ids) in shorn {
+        let mob = still(lab, label, kind, nbt).await?;
+        lab.cmd("give Alpha minecraft:shears").await?;
+        lab.steps(&format!("{label} settle"), 2).await?;
+        lab.interact(label, &mob).await?;
+        collect(lab, label, ids).await?;
+        lab.cmd("kill @e[tag=m]").await?;
+        lab.cmd("kill @e[type=minecraft:cow]").await?;
+        lab.steps(&format!("{label} clear"), 22).await?;
+        lab.cmd("kill @e[type=minecraft:item]").await?;
+    }
+    // A charged creeper's kill gives the head, once.
+    lab.cmd(
+        "summon minecraft:creeper 4.5 -60 4.5 {Tags:[\"c\"],powered:1b,NoAI:1b,Silent:1b,PersistenceRequired:1b}",
+    )
+    .await?;
+    for (label, victim) in [("first kill", "zombie"), ("second kill", "skeleton")] {
+        still(lab, label, victim, "").await?;
+        lab.cmd("damage @e[tag=m,limit=1] 100 minecraft:mob_attack by @e[tag=c,limit=1]")
+            .await?;
+        lab.steps(&format!("{label} death"), 22).await?;
+        collect(lab, label, &["zombie_head", "skeleton_skull"]).await?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn loot_sources() {
+    differential("animals_loot_sources", |lab| {
+        Box::pin(loot_sources_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper 26.4 beside an in-process Plank"]
+fn loot_sources_26_4() {
+    run_both_loot("animals_loot_sources_26_4", |lab| {
+        Box::pin(loot_sources_body(lab))
+    });
+}
+
+async fn loot_sources_body(lab: &mut Lab<'_>) -> Result<()> {
+    loot_preamble(lab).await?;
+    still(lab, "chicken", "chicken", "").await?;
+    lab.summon(
+        "sheep",
+        "sheep",
+        [4.5, -60.0, 2.5],
+        "{Tags:[\"s\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,Color:14b}",
+    )
+    .await?;
+    let inline = "{pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stone\",condition:\"minecraft:tool/can_shear\"}]}]}";
+    let rows: [(&str, String); 8] = [
+        (
+            "console egg",
+            "loot spawn 0.5 -60 0.5 loot minecraft:gameplay/chicken_lay".to_owned(),
+        ),
+        (
+            "chicken egg",
+            "execute as @e[tag=m,limit=1] run loot spawn 0.5 -60 0.5 loot minecraft:gameplay/chicken_lay"
+                .to_owned(),
+        ),
+        (
+            "kill wool",
+            "loot spawn 0.5 -60 0.5 kill @e[tag=s,limit=1]".to_owned(),
+        ),
+        (
+            "shearing by the sheep",
+            "execute as @e[tag=s,limit=1] run loot spawn 0.5 -60 0.5 loot minecraft:shearing/sheep"
+                .to_owned(),
+        ),
+        (
+            "predicate without shears",
+            format!("loot spawn 0.5 -60 0.5 fish {inline} 0 -60 0 minecraft:stick"),
+        ),
+        (
+            "predicate with shears",
+            format!("loot spawn 0.5 -60 0.5 fish {inline} 0 -60 0 minecraft:shears"),
+        ),
+        (
+            "block table as chest",
+            "loot spawn 0.5 -60 0.5 loot minecraft:blocks/coal_ore".to_owned(),
+        ),
+        (
+            "stone as chest",
+            "loot spawn 0.5 -60 0.5 loot minecraft:blocks/stone".to_owned(),
+        ),
+    ];
+    for (label, command) in rows {
+        let answer = lab.cmd(&command).await?;
+        lab.out.push(format!("{label}: {answer}"));
+        lab.cmd("kill @e[type=minecraft:item]").await?;
+    }
+    lab.cmd("kill @e[tag=m]").await?;
+    lab.cmd("kill @e[tag=s]").await?;
+    lab.steps("clear", 22).await?;
+    lab.cmd("kill @e[type=minecraft:item]").await?;
+    // The death roll with the killer's luck, from fixed table seeds.
+    lab.cmd("attribute Alpha minecraft:luck base set 5").await?;
+    for seed in [1_000_003_000_007_i64, 2_000_006_000_014, 77_000_000_077] {
+        for round in 0..3 {
+            let label = format!("lucky kill {seed} {round}");
+            let nbt = format!(
+                ",DeathLootTable:\"minecraft:gameplay/fishing\",DeathLootTableSeed:{}L",
+                seed + round * 7_000_000_001
+            );
+            still(lab, &label, "zombie", &nbt).await?;
+            lab.cmd("damage @e[tag=m,limit=1] 100 minecraft:player_attack by Alpha")
+                .await?;
+            lab.steps(&format!("{label} death"), 22).await?;
+            collect(
+                lab,
+                &label,
+                &[
+                    "cod",
+                    "salmon",
+                    "tropical_fish",
+                    "pufferfish",
+                    "stick",
+                    "string",
+                    "bowl",
+                    "leather_boots",
+                ],
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
