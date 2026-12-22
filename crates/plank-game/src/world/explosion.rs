@@ -831,10 +831,6 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                         }
                         base.pos
                     }
-                    // `ignoreExplosion`: displays, interactions and markers, always.
-                    EntityKind::Display(_) | EntityKind::Interaction(_) | EntityKind::Marker => {
-                        continue;
-                    }
                     EntityKind::Item(_) if !blocklike => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
                     _ => {

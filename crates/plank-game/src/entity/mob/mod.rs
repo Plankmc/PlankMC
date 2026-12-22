@@ -392,6 +392,7 @@ pub fn eye_height_of(entity: &crate::entity::Entity) -> f32 {
         {
             crate::entity::static_entity::armor_stand::eye_height(stored, entity.base.type_id)
         }
+        crate::entity::EntityKind::Interaction(interaction) => interaction.eye_height(),
         _ => crate::entity::types::info(entity.base.type_id).map_or(0.0, |info| info.eye_height),
     }
 }

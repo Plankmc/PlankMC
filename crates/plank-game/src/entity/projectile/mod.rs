@@ -572,9 +572,10 @@ pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: Ent
                 .entities
                 .get(id)
                 .is_some_and(|entity| match &entity.kind {
-                    EntityKind::PrimedTnt(_) | EntityKind::FallingBlock(_) | EntityKind::Mob(_) => {
-                        entity.base.is_alive()
-                    }
+                    EntityKind::PrimedTnt(_)
+                    | EntityKind::FallingBlock(_)
+                    | EntityKind::Mob(_)
+                    | EntityKind::Interaction(_) => entity.base.is_alive(),
                     // M11c1 GS: shulker bullets are pickable too.
                     EntityKind::Projectile(projectile) => {
                         projectile.kind.is_redirectable()
@@ -601,7 +602,10 @@ pub fn can_be_hit_by_projectile(
             store
                 .resolve(id)
                 .and_then(|record| store.get(record))
-                .is_some_and(|entity| entity.base.is_alive())
+                .is_some_and(|entity| {
+                    // A ray picks an interaction, but nothing flying hits it.
+                    entity.base.is_alive() && !matches!(entity.kind, EntityKind::Interaction(_))
+                })
         }
     };
     alive && is_pickable(world, players, entity)

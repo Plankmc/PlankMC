@@ -529,12 +529,11 @@ pub enum EntityKind {
     /// `minecraft:ominous_item_spawner` (v1.0 gaps): the item an ominous trial spawner
     /// shoots out.
     OminousItemSpawner(ominous_item_spawner::OminousItemSpawner),
-    /// A block, item or text display. No stored display becomes this record yet: it stays an
-    /// opaque compound.
+    /// A block, item or text display.
     Display(Box<display::Display>),
-    /// `minecraft:interaction`; a stored one stays opaque too.
+    /// `minecraft:interaction`.
     Interaction(interaction::Interaction),
-    /// `minecraft:marker`, which has only the common fields; a stored one stays opaque too.
+    /// `minecraft:marker`, which has only the common fields and is never sent.
     Marker,
 }
 
@@ -686,6 +685,8 @@ enum Kind {
     Falling,
     Tnt,
     Static,
+    /// A display, interaction or marker: its tick does nothing of its own.
+    Inert,
     Vehicle,
     Projectile,
     Cloud,
@@ -731,11 +732,8 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::ExperienceOrb(_) => Kind::Orb,
         EntityKind::FallingBlock(_) => Kind::Falling,
         EntityKind::PrimedTnt(_) => Kind::Tnt,
-        // Displays, interactions and markers never tick, like a static entity of no kind.
-        EntityKind::Static(_)
-        | EntityKind::Display(_)
-        | EntityKind::Interaction(_)
-        | EntityKind::Marker => Kind::Static,
+        EntityKind::Static(_) => Kind::Static,
+        EntityKind::Display(_) | EntityKind::Interaction(_) | EntityKind::Marker => Kind::Inert,
         EntityKind::Vehicle(_) => Kind::Vehicle,
         EntityKind::Projectile(_) => Kind::Projectile,
         EntityKind::AreaEffectCloud(_) => Kind::Cloud,
@@ -745,9 +743,14 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::OminousItemSpawner(_) => Kind::OminousItemSpawner,
     };
     // Paper's activation check, made once (falling blocks, TNT and projectiles are never
-    // throttled; static entities never tick).
+    // throttled; static and inert entities never tick).
     let active = match kind {
-        Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static | Kind::Lightning => true,
+        Kind::Falling
+        | Kind::Tnt
+        | Kind::Projectile
+        | Kind::Static
+        | Kind::Inert
+        | Kind::Lightning => true,
         Kind::Cloud
         | Kind::Item
         | Kind::Orb
@@ -756,9 +759,9 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         | Kind::OminousItemSpawner
         | Kind::Vehicle => activation::is_active(world, id),
     };
-    // `baseTick`'s first step, which falling blocks and primed TNT never run.
+    // `baseTick`'s first step, which falling blocks, primed TNT and inert entities never run.
     if active
-        && !matches!(kind, Kind::Falling | Kind::Tnt)
+        && !matches!(kind, Kind::Falling | Kind::Tnt | Kind::Inert)
         && let Some(entity) = world.context().entities.get_mut(id)
     {
         entity.base.compute_speed();
@@ -787,11 +790,16 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // falls and burns; the other static entities never tick.
         Kind::Static => static_entity::tick(world, id),
         // An inactive orb, cloud, vehicle or fangs does nothing (`Entity.inactiveTick`, S4).
-        Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::OminousItemSpawner | Kind::Vehicle => {}
+        Kind::Inert
+        | Kind::Orb
+        | Kind::Cloud
+        | Kind::Fangs
+        | Kind::OminousItemSpawner
+        | Kind::Vehicle => {}
     }
-    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
-    // simulated and keep their stored portal state.
-    if !matches!(kind, Kind::Static) {
+    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static and inert entities
+    // are not simulated and keep their stored portal state.
+    if !matches!(kind, Kind::Static | Kind::Inert) {
         post_tick_portal(world, id);
     }
     // M11c2 MP: a multipart mob's child hitboxes follow its final position this tick (the

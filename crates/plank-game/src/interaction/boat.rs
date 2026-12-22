@@ -88,7 +88,8 @@ pub fn use_item(
 
 /// The entities the pick ray may stop at (`EntitySelector.CAN_BE_PICKED`): a stored record
 /// that is pickable (alive, a living entity or a vehicle: `LivingEntity.isPickable` and
-/// `AbstractBoat`/`AbstractMinecart`'s `!isRemoved`), or a player that is not a spectator.
+/// `AbstractBoat`/`AbstractMinecart`'s `!isRemoved`), an interaction, or a player that is not
+/// a spectator.
 fn pickable_box(
     world: &dyn BlockWorld,
     entry: IndexEntry,
@@ -99,7 +100,9 @@ fn pickable_box(
             let pickable = record.base.is_alive()
                 && matches!(
                     record.kind,
-                    crate::entity::EntityKind::Mob(_) | crate::entity::EntityKind::Vehicle(_)
+                    crate::entity::EntityKind::Mob(_)
+                        | crate::entity::EntityKind::Vehicle(_)
+                        | crate::entity::EntityKind::Interaction(_)
                 );
             pickable.then(|| record.base.bounding_box())
         }
