@@ -41,8 +41,11 @@ use super::LiveState;
 use crate::blocks::families::state::{get_dir, get_int, has, in_tag, with_int};
 use crate::blocks::sign::play_block_sound;
 use crate::blocks::support::collision_shape;
+use crate::entity::mob::kinds::bee::BeeData;
+use crate::entity::mob::spawn;
 use crate::entity::mob::species::Species;
 use crate::entity::{EntityKind, EntityRef, nbt as entity_nbt};
+use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::Direction;
@@ -314,45 +317,12 @@ fn release_occupant(
     let Some(mut entity) = create_entity(world, pos, occupant) else {
         return false;
     };
-    if let EntityKind::Mob(mob) = &mut entity.kind
-        && let Species::Bee(bee) = &mut mob.species
-    {
-        if let Some(flower) = saved_flower_pos
-            && bee.flower_pos.is_none()
-        {
-            let draw = world.context().random.next_float();
-            if draw < 0.9 {
-                bee.flower_pos = Some(flower);
-            }
-        }
-        if status == BeeReleaseStatus::HoneyDelivered {
-            bee.has_nectar = false;
-            bee.crops_grown_since_pollination = 0;
-            if in_tag(state, "minecraft:beehives") && has(state, "honey_level") {
-                let honey = get_int(state, "honey_level").unwrap_or(0);
-                if honey < 5 {
-                    let increase = if world.context().random.next_int_bounded(100) == 0 {
-                        2
-                    } else {
-                        1
-                    };
-                    let increase = if honey + increase > 5 {
-                        increase - 1
-                    } else {
-                        increase
-                    };
-                    let grown = with_int(state, "honey_level", honey + increase);
-                    world.set_block_default(pos, grown, UpdateFlags::ALL);
-                }
-            }
-        }
+    if matches!(&entity.kind, EntityKind::Mob(mob) if matches!(mob.species, Species::Bee(_))) {
         // `snapTo`: the position at the front side, with the entity's own rotation.
-        let width = entity.base.width;
-        #[allow(clippy::cast_precision_loss, reason = "the half width")]
         let delta = if front_blocked {
             0.0
         } else {
-            0.55 + f64::from(width) / 2.0
+            0.55 + f64::from(entity.base.width) / 2.0
         };
         let (step_x, step_z) = step(facing);
         let at = Vec3::new(
@@ -363,17 +333,60 @@ fn release_occupant(
         entity.base.pos = at;
         entity.base.old_pos = at;
     }
+    // Paper adds the bee before the hive changes: a refused spawn leaves all of it as it was.
+    let Some(id) = spawn::add_mob(world, entity, SpawnReason::Beehive) else {
+        return false;
+    };
+    if let Some(flowerless) = released_bee(world, id).map(|bee| bee.flower_pos.is_none()) {
+        // The flower draw comes before the honey's.
+        let flower =
+            saved_flower_pos.filter(|_| flowerless && world.context().random.next_float() < 0.9);
+        let delivered = status == BeeReleaseStatus::HoneyDelivered;
+        if let Some(bee) = released_bee(world, id) {
+            if flower.is_some() {
+                bee.flower_pos = flower;
+            }
+            if delivered {
+                bee.has_nectar = false;
+                bee.crops_grown_since_pollination = 0;
+            }
+        }
+        if delivered && in_tag(state, "minecraft:beehives") && has(state, "honey_level") {
+            let honey = get_int(state, "honey_level").unwrap_or(0);
+            if honey < 5 {
+                let increase = if world.context().random.next_int_bounded(100) == 0 {
+                    2
+                } else {
+                    1
+                };
+                let increase = if honey + increase > 5 {
+                    increase - 1
+                } else {
+                    increase
+                };
+                let grown = with_int(state, "honey_level", honey + increase);
+                world.set_block_default(pos, grown, UpdateFlags::ALL);
+            }
+        }
+    }
     play_block_sound(world, pos, "minecraft:block.beehive.exit");
     if let Some(spawned) = spawned {
-        spawned.push(entity.base.id);
-    }
-    let id = crate::entity::add_fresh_entity(world, entity);
-    if id <= 0 {
-        return false;
+        spawned.push(id);
     }
     // The released bee is the source, so this follows its arrival in the level.
     post_occupant_change(world, pos, id);
     true
+}
+
+/// The bee record of the entity `id`, when it is one.
+fn released_bee(world: &mut dyn BlockWorld, id: i32) -> Option<&mut BeeData> {
+    match &mut world.context().entities.get_mut(id)?.kind {
+        EntityKind::Mob(mob) => match &mut mob.species {
+            Species::Bee(bee) => Some(bee),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// `block_change` of the hive at `pos`, with its state now and the bee `bee_id` as the source.

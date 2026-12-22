@@ -357,7 +357,7 @@ fn affect_entities_around(
     if let MoveHit::Block(block) = hit
         && is_tagged(contents, DOUSES_FIRE)
     {
-        douse_fires(world, block, splash.owner);
+        douse_fires(world, block, splash.owner, splash.id);
     }
     let potion = EntityRef::Stored(splash.id);
     for candidate in java_hash_order(to_hurt) {
@@ -405,30 +405,35 @@ fn affect_entities_around(
 
 /// The dousing of a water splash on a block (`douseFire` on the face block, the hit block and
 /// the face block's four side neighbours, north, east, south, west).
-fn douse_fires(world: &mut dyn BlockWorld, block: &ColliderHit, owner: Option<EntityRef>) {
+fn douse_fires(
+    world: &mut dyn BlockWorld,
+    block: &ColliderHit,
+    owner: Option<EntityRef>,
+    potion: i32,
+) {
     let face = block.hit.face;
     let effect = relative(block.hit.pos, face);
-    douse_fire(world, effect, owner);
-    douse_fire(world, relative(effect, face.opposite()), owner);
+    douse_fire(world, effect, owner, potion);
+    douse_fire(world, relative(effect, face.opposite()), owner, potion);
     for side in [
         Direction::North,
         Direction::East,
         Direction::South,
         Direction::West,
     ] {
-        douse_fire(world, relative(effect, side), owner);
+        douse_fire(world, relative(effect, side), owner, potion);
     }
 }
 
-/// `douseFire(pos)`: fire destroyed (no particles for fire), a lit candle or candle cake put
+/// `douseFire(pos)`: fire destroyed by the potion (no particles for fire), a lit candle or candle cake put
 /// out (flags 11, then `block.candle.extinguish`), a lit campfire doused (level event 1009,
 /// then unlit with flags 3). The candle's `block_change` has no source; the campfire's is
 /// blamed on `owner`, the thrower, and comes before its write.
-fn douse_fire(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<EntityRef>) {
+fn douse_fire(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<EntityRef>, potion: i32) {
     let state = world.state(pos);
     let lit = property(state, "lit") == Some("true");
     if in_tag(state, "minecraft:fire") {
-        crate::world::destroy_block(world, pos, false, None, UPDATE_LIMIT);
+        crate::world::destroy_block(world, pos, false, Some(potion), UPDATE_LIMIT);
     } else if lit && (in_tag(state, "minecraft:candles") || in_tag(state, "minecraft:candle_cakes"))
     {
         crate::blocks::candle::extinguish(world, None, state, pos);

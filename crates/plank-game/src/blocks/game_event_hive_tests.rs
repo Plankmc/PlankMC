@@ -22,6 +22,8 @@ use crate::entity::mob::kinds::villager;
 use crate::entity::mob::kinds::villager::data::profession_id;
 use crate::entity::projectile::{Projectile, ProjectileKind, get_mut};
 use crate::entity::{Entity, EntityBase, EntityKind, EntityRef, add_fresh_entity, types};
+use crate::hooks::recording::{Answer, Call, RecordingHooks};
+use crate::hooks::{HookId, SpawnReason};
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::interaction::use_on::{ContainerUse, UseContext};
 use crate::loot::random::LegacyRandom;
@@ -241,7 +243,7 @@ fn a_brushable_block_broken_by_its_fall_posts_block_destroy() {
 }
 
 /// A splash water bottle thrown down beside a lit candle and a lit campfire.
-fn throw_water(world: &mut MemoryWorld, owner: Option<u128>) {
+fn throw_water(world: &mut MemoryWorld, owner: Option<u128>) -> i32 {
     plank_mojang::testing::install_registries().expect("official server jar");
     let (min_y, height) = (world.min_y(), world.height());
     world.context().entities.set_height(min_y, height);
@@ -290,6 +292,57 @@ fn throw_water(world: &mut MemoryWorld, owner: Option<u128>) {
         world.step(1);
     }
     assert!(world.context_ref().entities.get(id).is_none());
+    id
+}
+
+/// The fire a water splash puts out is destroyed by the potion.
+#[test]
+fn a_water_splash_destroying_fire_names_the_potion() {
+    let mut world = listening();
+    world.put(p(1, 64, 1), s("fire"));
+    let potion = throw_water(&mut world, None);
+    assert_eq!(world.state(p(1, 64, 1)), s("air"));
+    assert_eq!(
+        of_event(&world.take_game_events(), GameEvent::BLOCK_DESTROY)
+            .iter()
+            .map(|(_, context)| context.source)
+            .collect::<Vec<_>>(),
+        [Some(EntityRef::Stored(potion))]
+    );
+}
+
+/// A refused release leaves the hive and its bee as they were, with nothing posted.
+#[test]
+fn a_refused_bee_release_changes_nothing() {
+    let mut world = listening();
+    let pos = p(0, 64, 0);
+    hive_with_bee(&mut world, pos, "0", true);
+    let hooks = std::sync::Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntitySpawn, Answer::Cancel);
+    world.context().hooks = hooks.clone();
+    world.context().environment.day_time = 1000;
+    let before = world.state(pos);
+    world.take_game_events();
+    ticker(&mut world, pos);
+    let reasons: Vec<SpawnReason> = hooks
+        .calls_of(HookId::EntitySpawn)
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::EntitySpawn(_, event) => Some(event.reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, [SpawnReason::Beehive]);
+    assert_eq!(world.state(pos), before);
+    assert_eq!(world.context_ref().entities.iter().count(), 0);
+    assert!(of_event(&world.take_game_events(), GameEvent::BLOCK_CHANGE).is_empty());
+    with_live(&mut world, pos, |_, live| {
+        let LiveState::Beehive(hive) = &mut live.state else {
+            panic!("not a hive");
+        };
+        assert_eq!(hive.stored.len(), 1);
+    })
+    .unwrap();
 }
 
 /// The doused campfire is blamed on the thrower, the candle on nobody.
