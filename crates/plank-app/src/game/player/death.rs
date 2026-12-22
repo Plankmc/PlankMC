@@ -23,7 +23,7 @@
 //!    (empty without `show_death_messages`), then the message as system chat to everyone
 //!    (teamless, D4) when shown;
 //! 5. the experience: `min(7 × level, 100)` points as orbs at the feet unless `keep_inventory`
-//!    or spectator (XP's [`orb::award`]);
+//!    or spectator (XP's [`orb::award`]); then, for a wither's kill credit, its wither rose;
 //! 6. fire and frozen ticks cleared, entity event 3 to the trackers and the player, the
 //!    combat tracker's death recheck (`player_combat_end`), `LastDeathLocation`, and the client
 //!    marked unloaded until the respawn (`markClientUnloadedAfterDeath`).
@@ -270,6 +270,15 @@ impl ServerState {
                 let mut world = self.level_blocks();
                 orb::award(&mut world, pos, points);
             }
+            self.drain_entity_events();
+        }
+        // `ServerPlayer.die`: a wither with the kill credit leaves its rose.
+        if killer_type.as_deref() == Some("minecraft:wither") {
+            plank_game::entity::mob::death::create_wither_rose(
+                &mut self.level_blocks(),
+                who.entity_id,
+                pos,
+            );
             self.drain_entity_events();
         }
         // 6. Fire, frozen ticks, entity event 3, the combat recheck, the death location.
@@ -543,7 +552,107 @@ fn encode<P: Packet + Encode>(packet: &P) -> Option<Bytes> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use plank_game::entity::EntityKind;
+    use plank_ports::{JoinRequest, NameAndId, SpawnPoint, WorldInfo};
+    use plank_types::{BlockPos, Difficulty, GameProfile, Vec3};
+
     use super::death_experience;
+    use crate::game::tests::{Recorder, pump, state_with};
+    use crate::game::{Inbound, ServerState};
+
+    /// The op player `Alex`, at the world spawn.
+    fn standing() -> ServerState {
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let spawn = SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+            ..Default::default()
+        };
+        let world = WorldInfo::transient("world", 5, spawn, Difficulty::Easy, false);
+        let (mut state, storage, channel) = state_with(2, |_| {}, world);
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection: 1,
+                profile: GameProfile::offline("Alex"),
+                client_info: None,
+                latency_ms: 0,
+                address: None,
+                sink: Box::new(Recorder::default()),
+            }),
+            Instant::now(),
+        );
+        for _ in 0..3 {
+            pump(&mut state, &storage, &channel);
+            state.tick(Instant::now());
+        }
+        state.handle_packet(
+            1,
+            plank_protocol::packets::play::Serverbound::PlayerLoaded(
+                plank_protocol::packets::play::PlayerLoaded,
+            ),
+        );
+        assert!(state.admin.op(NameAndId::of(&GameProfile::offline("Alex"))));
+        state
+    }
+
+    fn rose_items(state: &ServerState) -> usize {
+        state
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter(|entity| {
+                matches!(&entity.kind, EntityKind::Item(item)
+                    if item.stack().item().name() == "minecraft:wither_rose")
+            })
+            .count()
+    }
+
+    /// A player a wither killed leaves a rose where they stood, or drops it without
+    /// `mob_griefing`; another mob's kill leaves none.
+    #[test]
+    fn a_player_killed_by_a_wither_leaves_a_wither_rose() {
+        use plank_game::world::BlockWorld as _;
+
+        let rose = plank_data::blocks::default_state("minecraft:wither_rose").unwrap();
+        for (killer, griefing, grows, items) in [
+            ("minecraft:wither", true, true, 0),
+            ("minecraft:wither", false, false, 1),
+            ("minecraft:zombie", true, false, 0),
+        ] {
+            let mut state = standing();
+            state.player_command(1, &format!("gamerule mob_griefing {griefing}"));
+            state.player_command(1, "gamerule keep_inventory true");
+            let feet = state.players[&1].pos();
+            #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
+            let block = BlockPos::new(
+                feet.x.floor() as i32,
+                feet.y.floor() as i32,
+                feet.z.floor() as i32,
+            );
+            let (x, y, z) = (block.x, block.y - 1, block.z);
+            state.player_command(1, &format!("setblock {x} {y} {z} minecraft:grass_block"));
+            let beside = Vec3::new(feet.x + 6.0, feet.y, feet.z);
+            let nbt = plank_nbt::Compound::new().with("NoAI", true);
+            state
+                .summon_entity(killer, beside, Some(&nbt))
+                .expect("summoned");
+            state.player_command(
+                1,
+                &format!("damage Alex 100 minecraft:mob_attack by @e[type={killer},limit=1]"),
+            );
+            assert!(state.players[&1].is_dead(), "{killer}");
+            assert_eq!(
+                state.level_blocks().state(block) == rose,
+                grows,
+                "{killer} {griefing}"
+            );
+            assert_eq!(rose_items(&state), items, "{killer} {griefing}");
+        }
+    }
 
     #[test]
     fn death_xp_min_7l_100() {

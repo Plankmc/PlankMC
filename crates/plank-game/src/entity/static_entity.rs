@@ -16,8 +16,8 @@
 //!   0x08, `Marker` 0x10), poses (`Pose.{Head, Body, LeftArm, RightArm, LeftLeg, RightLeg}`),
 //!   health (`Health` clamped to the maximum, the maximum when missing), `Invisible` and
 //!   `FallFlying`; an end crystal's beam target (`beam_target`, or the older `BeamTarget`
-//!   compound) and bottom (`ShowBottom`, true when missing). A leash knot only has the common
-//!   keys.
+//!   compound) and bottom (`ShowBottom`, true when missing); a cushion's color (`color`). A
+//!   leash knot only has the common keys.
 //! * [`StaticEntity::equipment`]: an armor stand's equipment (`equipment.{mainhand, offhand,
 //!   feet, legs, chest, head, body, saddle}`, or the older `HandItems`/`ArmorItems` lists) in
 //!   slot order, empty slots left out (the pairing's `set_equipment`).
@@ -39,6 +39,7 @@ use plank_data::entities::{DataDefault, entity_type, entity_type_named};
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::components::scalar::DyeColor;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
@@ -188,6 +189,8 @@ pub enum StaticValue {
     Direction(i32),
     /// `painting_variant`: the variant's `minecraft:painting_variant` registry id.
     PaintingVariant(i32),
+    /// `dye_color`: the color's id (white 0 to black 15).
+    DyeColor(i32),
 }
 
 /// The armor stand's pose keys and their synched accessors, in index order.
@@ -262,6 +265,14 @@ fn painting_variant_id(name: &str) -> Option<i32> {
     i32::try_from(id).ok()
 }
 
+/// The id of the dye color named `name`.
+fn dye_color_id(name: &str) -> Option<i32> {
+    let index = DyeColor::ALL
+        .iter()
+        .position(|color| color.name() == name)?;
+    i32::try_from(index).ok()
+}
+
 /// Whether `value` equals the slot's definition value (`isSetToDefault`).
 fn is_default(value: &StaticValue, default: &DataDefault) -> bool {
     match (value, default) {
@@ -284,6 +295,7 @@ fn is_default(value: &StaticValue, default: &DataDefault) -> bool {
         (StaticValue::PaintingVariant(v), DataDefault::Name(d)) => {
             painting_variant_id(d) == Some(*v)
         }
+        (StaticValue::DyeColor(v), DataDefault::Name(d)) => dye_color_id(d) == Some(*v),
         (StaticValue::Component(Tag::String(text)), DataDefault::Text(d)) => text == d,
         _ => false,
     }
@@ -527,7 +539,11 @@ impl StaticEntity {
                     StaticValue::Boolean(raw.boolean("ShowBottom").unwrap_or(true)),
                 ));
             }
-            StaticKind::LeashKnot | StaticKind::Cushion => {}
+            StaticKind::Cushion => {
+                let id = dye_color_id(cushion::color(self).name()).unwrap_or(0);
+                out.push(("DATA_COLOR", StaticValue::DyeColor(id)));
+            }
+            StaticKind::LeashKnot => {}
         }
         out
     }
@@ -757,8 +773,9 @@ pub fn painting_variant_size(id: i32) -> (i32, i32) {
         .unwrap_or((1, 1))
 }
 
-/// The tick of a static entity: frames and paintings check their survival, armor stands burn
-/// and fall, an end crystal puts fire in its block in the end; the others never tick.
+/// The tick of a static entity: frames, paintings and cushions check their survival, armor
+/// stands burn and fall, an end crystal puts fire in its block in the end; the others never
+/// tick.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let kind = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(super::EntityKind::Static(stored)) => stored.kind(),
@@ -775,9 +792,9 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `hurtServer` of a static entity: frames, paintings and armor stands apply their rules, an
-/// end crystal its own ([`end_crystal::hurt`], which also tells the end fight), any other kind
-/// refuses.
+/// `hurtServer` of a static entity: frames, paintings, armor stands and cushions apply their
+/// rules, an end crystal its own ([`end_crystal::hurt`], which also tells the end fight), any
+/// other kind refuses.
 pub fn hurt(
     world: &mut dyn BlockWorld,
     id: i32,

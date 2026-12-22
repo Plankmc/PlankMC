@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::*;
 use crate::entity::mob::spawn;
@@ -341,5 +341,113 @@ fn a_death_creates_the_max_health_instance() {
         die(&mut world, id, &source());
         let synced = attributes(&mut world, false);
         assert_eq!(synced.contains(&"minecraft:max_health".to_owned()), !exists);
+    }
+}
+
+/// What a wither kill left: a rose in the victim's block, or rose items (their pickup delay).
+fn roses(world: &MemoryWorld, at: BlockPos) -> (bool, Vec<i32>) {
+    let rose = plank_data::blocks::default_state("minecraft:wither_rose").unwrap();
+    let items = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(item) if item.stack().item().name() == "minecraft:wither_rose" => {
+                Some(item.pickup_delay)
+            }
+            _ => None,
+        })
+        .collect();
+    (world.state(at) == rose, items)
+}
+
+/// A wither's kill grows a rose where the mob died, or drops one; a player's recent hit
+/// takes the credit away.
+#[test]
+fn a_wither_kill_leaves_a_wither_rose() {
+    let at = BlockPos::new(8, 64, 8);
+    let none = Vec::new();
+    for (ground, griefing, player_hit, by_wither, expected) in [
+        (
+            "minecraft:grass_block",
+            true,
+            false,
+            true,
+            (true, none.clone()),
+        ),
+        (
+            "minecraft:netherrack",
+            true,
+            false,
+            true,
+            (true, none.clone()),
+        ),
+        ("minecraft:stone", true, false, true, (false, vec![0])),
+        (
+            "minecraft:grass_block",
+            false,
+            false,
+            true,
+            (false, vec![0]),
+        ),
+        (
+            "minecraft:grass_block",
+            true,
+            true,
+            true,
+            (false, none.clone()),
+        ),
+        (
+            "minecraft:grass_block",
+            true,
+            false,
+            false,
+            (false, none.clone()),
+        ),
+    ] {
+        let mut world = MemoryWorld::new();
+        world.put(
+            BlockPos::new(8, 63, 8),
+            plank_data::blocks::default_state(ground).unwrap(),
+        );
+        world.context().rules.mob_griefing = griefing;
+        world.context().rules.mob_drops = false;
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            Vec3::new(10.5, 64.0, 8.5),
+        ));
+        let cow = world.add_mob("minecraft:cow", Vec3::new(8.5, 64.0, 8.5));
+        let killer = if by_wither {
+            "minecraft:wither"
+        } else {
+            "minecraft:zombie"
+        };
+        let killer = world.add_mob(killer, Vec3::new(4.5, 64.0, 4.5));
+        let by = |causing| DamageSource {
+            kind: "minecraft:mob_attack".to_owned(),
+            direct: Some(causing),
+            causing: Some(causing),
+            position: None,
+        };
+        if player_hit {
+            let source = by(crate::entity::EntityRef::Player(7));
+            crate::entity::mob::living::hurt_stored(&mut world, cow, &source, 1.0);
+            world
+                .context()
+                .entities
+                .get_mut(cow)
+                .unwrap()
+                .base
+                .invulnerable_time = 0;
+        }
+        let source = by(crate::entity::EntityRef::Stored(killer));
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, cow, &source, 100.0);
+        assert!(outcome.hurt);
+        assert!(record(&world, cow).living.dead);
+        assert_eq!(
+            roses(&world, at),
+            expected,
+            "{ground} griefing {griefing} player {player_hit} wither {by_wither}"
+        );
     }
 }
