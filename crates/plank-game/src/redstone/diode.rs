@@ -174,8 +174,9 @@ pub fn neighbor_changed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
             breaker: None,
         });
         remove_block(world, pos, false);
+        let removed = block_id(state);
         for side in Direction::ALL {
-            updater::update_neighbors_at(world, relative(pos, side), block_id(state), None);
+            updater::update_neighbors_at(world, relative(pos, side), removed, None);
         }
         return;
     }
