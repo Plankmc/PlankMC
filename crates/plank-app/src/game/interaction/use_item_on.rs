@@ -46,6 +46,7 @@
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
 use plank_game::hooks::InteractAction;
+use plank_game::interaction::consume;
 use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
@@ -73,6 +74,7 @@ use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
 use super::super::containers::{self, Containers};
 use super::super::entities::spawn_egg_type;
+use super::super::player::Player;
 use super::super::recipes::{self, is_crafting_table};
 use super::super::workstations;
 use super::dig::spawn_protection_message;
@@ -529,6 +531,8 @@ impl ServerState {
                     self.send_overlay(connection, too_high_message(*limit));
                 }
                 UseReply::StartUsing { hand } => self.start_brushing(connection, *hand),
+                // Read by the click itself ([`ServerState::eat_after_placement`]).
+                UseReply::EatHeld { .. } => {}
                 // A stack the use hands to the player (`createFilledResult`'s inventory
                 // part, a book taken out of a chiseled bookshelf): into the inventory, or
                 // dropped from the player when it does not fit; `unless_present` skips an
@@ -793,6 +797,13 @@ impl ServerState {
         {
             outcome.result = self.use_end_crystal(connection, hand, hit.pos);
         }
+        let eats = outcome
+            .replies
+            .iter()
+            .any(|reply| matches!(reply, UseReply::EatHeld { .. }));
+        if eats {
+            outcome.result = self.eat_after_placement(connection, hand, &before, hit.pos);
+        }
         // M12: a working anchor that is already the spawn answers `CONSUME`.
         self.anchor_use_result(connection, &mut outcome);
         self.send_use_replies(connection, &outcome);
@@ -814,6 +825,45 @@ impl ServerState {
 }
 
 impl ServerState {
+    /// `Item.use` of the food in `hand` after its block was not placed: `CONSUME` when the
+    /// player may eat it now, which counts the item's use and the click on the block, else
+    /// `FAIL`.
+    fn eat_after_placement(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        before: &ItemStack,
+        pos: BlockPos,
+    ) -> InteractionResult {
+        let hungry = self.players.get(&connection).is_some_and(|player| {
+            consume::can_consume(player.living(), before, player.is_invulnerable())
+        });
+        if !hungry {
+            return InteractionResult::Fail;
+        }
+        self.start_consuming(connection, hand, before);
+        self.item_used_on_block(connection, pos, before);
+        InteractionResult::Consume
+    }
+
+    /// The statistic and the `item_used_on_block` criterion of an item that consumed a click
+    /// outside the block rules.
+    fn item_used_on_block(&mut self, connection: ConnectionId, pos: BlockPos, stack: &ItemStack) {
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(plank_game::stat::StatKind::Used, stack.item().name()),
+            1,
+        );
+        let Some(id) = self.players.get(&connection).map(Player::entity_id) else {
+            return;
+        };
+        let state = self.block_state_or_void(pos);
+        self.level_blocks()
+            .context()
+            .award
+            .item_used_on_block(id, pos, state, stack);
+    }
+
     /// M11a: `SpawnEggItem.useOn` of an egg of `type_id` clicked on `pos`'s `face`: a type
     /// that may not spawn here (a monster on peaceful) fails; the mob spawns in the clicked
     /// block when its collision shape is empty, else in the block next to the clicked face

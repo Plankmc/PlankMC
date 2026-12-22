@@ -193,6 +193,12 @@ pub enum UseReply {
         /// The hand that holds the item.
         hand: Hand,
     },
+    /// A block item that is also food placed nothing: `BlockItem.useOn` starts `Item.use`.
+    /// The application starts eating when the player can, and the click is then consumed.
+    EatHeld {
+        /// The hand that holds the item.
+        hand: Hand,
+    },
 }
 
 /// What a use did.
@@ -388,6 +394,11 @@ fn item_use_on(
         tier2_tools::transform_block(world, placer, context.random, hand, stack, other_hand, hit)
     {
         return transformed;
+    }
+    // `BlockItem.useOn`: nothing placed and nothing else done, a consumable is used.
+    let mut replies = replies;
+    if super::place::block_of_item(stack).is_some() && super::consume::consumable(stack).is_some() {
+        replies.push(UseReply::EatHeld { hand });
     }
     UseOutcome { result, replies }
 }

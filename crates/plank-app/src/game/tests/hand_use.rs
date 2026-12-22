@@ -23,6 +23,7 @@ use plank_types::{BlockPos, Difficulty, GameMode, Vec3};
 use super::super::{Inbound, ServerState};
 use super::{Channel, Recorder, join, pump, state_full, test_ports};
 
+mod food;
 /// Where the user stands: on a stone floor whose top is at y = -59.
 const FEET: Vec3 = Vec3::new(0.5, -59.0, 0.5);
 /// The floor's block layer.
