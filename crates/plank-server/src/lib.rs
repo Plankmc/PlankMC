@@ -667,8 +667,8 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     install_registries(&assets, running, true)?;
     // One server runs one version mode. In the older mode the engine still runs on the
     // canonical tables, so the canonical release's jar is read as well; in the canonical
-    // mode the running jar already is that jar. Its recipes are not read: nobody
-    // decodes the canonical release's recipe manager in this mode.
+    // mode the running jar already is that jar. Its recipes and advancements are
+    // not read: nobody decodes the canonical release's managers in this mode.
     if running == plank_data::GameVersion::V26_3 {
         let canonical = plank_data::translation::canonical_version();
         let release = plank_mojang::game_version(canonical.name())
@@ -682,6 +682,11 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     // only the compact block; the manager is built at the first use.
     plank_game::recipe::validate_recipes(running)
         .map_err(|error| anyhow!("validating the recipes of {}: {error}", running.name()))?;
+    // The same for the running release's advancements: each decodes on its own, every
+    // parent exists and no parent chain loops, and nothing stays decoded until a
+    // player loads and the advancement manager is built from the compact block.
+    plank_game::advancement::AdvancementManager::validate_installed(running)
+        .map_err(|error| anyhow!("validating the advancements of {}: {error}", running.name()))?;
     Ok(assets)
 }
 
@@ -699,14 +704,15 @@ fn load_templates(assets: &plank_mojang::Assets) -> Result<()> {
 }
 
 /// Reads one release's synchronized registry data, dimension types, providers,
-/// villager trades, worldgen tables and recipes from its jar and installs them (the
-/// dimension types only for the canonical release, whose tables the engine runs on).
+/// villager trades, worldgen tables, recipes and advancements from its jar and installs
+/// them (the dimension types only for the canonical release, whose tables the engine
+/// runs on; the recipes and advancements only for the running release, `game_tables`).
 fn install_registries(
     assets: &plank_mojang::Assets,
     version: plank_data::GameVersion,
-    recipes: bool,
+    game_tables: bool,
 ) -> Result<()> {
-    let loaded = assets.registry_data_with_recipes(recipes)?;
+    let loaded = assets.registry_data_with_game_tables(game_tables)?;
     plank_data::registry::install_synced_registries(version, loaded.synced);
     plank_data::tags::install_tags(version, loaded.tags);
     plank_data::providers::install_context_providers(
@@ -721,8 +727,9 @@ fn install_registries(
     );
     plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
     plank_data::worldgen::install_worldgen(version, loaded.worldgen);
-    if recipes {
+    if game_tables {
         plank_data::recipes::install_recipes(version, loaded.recipes);
+        plank_data::advancements::install_advancements(version, loaded.advancements);
     }
     if version == plank_data::translation::canonical_version() {
         plank_data::dimension::install_dimension_types(loaded.dimension_types);

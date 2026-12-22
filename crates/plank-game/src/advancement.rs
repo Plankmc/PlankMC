@@ -16,6 +16,9 @@
 //! data, structures, light, player-specific state) make the criterion fail rather than pass,
 //! so an unsupported condition never awards an advancement by accident.
 
+mod installed;
+#[cfg(test)]
+mod jar_tests;
 pub mod listeners;
 
 use std::collections::HashMap;
@@ -206,13 +209,27 @@ impl AdvancementManager {
     /// Decodes the advancement document (`{id: advancement}`).
     pub fn from_json(json: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let object = value.as_object().ok_or("advancements: not an object")?;
-        let mut entries = Vec::with_capacity(object.len());
-        let mut by_id = HashMap::with_capacity(object.len());
-        let mut parents: Vec<Option<String>> = Vec::with_capacity(object.len());
-        for (id, raw) in object {
-            by_id.insert(id.clone(), entries.len());
-            let (advancement, parent) = decode_advancement(id, raw)?;
+        let Value::Object(object) = value else {
+            return Err("advancements: not an object".to_owned());
+        };
+        Self::from_values(object.len(), object.into_iter().map(Ok))
+    }
+
+    /// Decodes `len` advancements streamed as `(id, value)` pairs in registry order
+    /// (the code path of [`Self::from_json`] and of the build from the installed
+    /// block): the order the pairs arrive in is the order the indices are assigned
+    /// in, and each value is dropped as soon as its advancement stands decoded.
+    fn from_values(
+        len: usize,
+        values: impl Iterator<Item = Result<(String, Value), String>>,
+    ) -> Result<Self, String> {
+        let mut entries = Vec::with_capacity(len);
+        let mut by_id = HashMap::with_capacity(len);
+        let mut parents: Vec<Option<String>> = Vec::with_capacity(len);
+        for value in values {
+            let (id, raw) = value?;
+            let (advancement, parent) = decode_advancement(&id, &raw)?;
+            by_id.insert(id, entries.len());
             entries.push(advancement);
             parents.push(parent);
         }

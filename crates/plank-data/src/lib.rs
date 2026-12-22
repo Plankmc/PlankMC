@@ -13,7 +13,7 @@
 //! mob sounds ([`mob_data`]). The context number providers item
 //! components name ([`providers`]), the villager trades and trade sets ([`trades`]), and the
 //! data-driven worldgen registries for vanilla-seed noise generation ([`worldgen`]),
-//! and the recipes ([`recipes`]).
+//! the recipes ([`recipes`]) and the advancements ([`advancements`]).
 //!
 //! The tables under `src/generated/` are produced by `cargo xtask codegen` from the JSON in
 //! `data/<version>/`, which `cargo xtask extract-data` obtains by running the vanilla server's
@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod advancements;
 pub mod attributes;
 pub mod blocks;
 pub mod dimension;

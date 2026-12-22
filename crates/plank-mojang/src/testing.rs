@@ -148,6 +148,7 @@ fn install_registries_once() -> Result<()> {
         plank_data::trades::install_trades(version, loaded.trades.trades, loaded.trades.trade_sets);
         plank_data::worldgen::install_worldgen(version, loaded.worldgen);
         plank_data::recipes::install_recipes(version, loaded.recipes);
+        plank_data::advancements::install_advancements(version, loaded.advancements);
         if version == plank_data::translation::canonical_version() {
             plank_data::dimension::install_dimension_types(loaded.dimension_types);
         }
@@ -184,6 +185,39 @@ pub fn install_recipes() -> Result<()> {
         let loaded = ensure_locked(release)?.registry_data()?;
         plank_data::recipes::install_recipes(version, loaded.recipes);
     }
+    Ok(())
+}
+
+/// Installs the advancements of every supported release that awaits no decoding
+/// yet, as [`install_recipes`] does for the recipes: they are read in the same pass
+/// over the jar as the registry data, and the hand-over slot is emptied by the build
+/// of the manager that takes them out, so a test that needs the raw advancements
+/// again after that gets them reinstalled here; the server never does.
+pub fn install_advancements() -> Result<()> {
+    install_registries()?;
+    for version in plank_data::game_version::ALL {
+        reinstall_advancements(version)?;
+    }
+    Ok(())
+}
+
+/// [`install_advancements`] for one release only: a test that builds the manager of
+/// one release does not read the other release's jar again for nothing.
+pub fn install_advancements_of(version: plank_data::GameVersion) -> Result<()> {
+    install_registries()?;
+    reinstall_advancements(version)
+}
+
+/// Reads `version`'s advancements from its jar and installs them again unless a
+/// block awaits in the slot.
+fn reinstall_advancements(version: plank_data::GameVersion) -> Result<()> {
+    if plank_data::advancements::advancements_installed(version) {
+        return Ok(());
+    }
+    let release = game_version(version.name())
+        .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+    let loaded = ensure_locked(release)?.registry_data()?;
+    plank_data::advancements::install_advancements(version, loaded.advancements);
     Ok(())
 }
 

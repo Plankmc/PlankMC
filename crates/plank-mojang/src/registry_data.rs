@@ -25,8 +25,10 @@
 //! verifies it the way the extraction step used to (a known serializer carrying
 //! exactly its fields, each field of the shape its serializer reads, a well-formed
 //! shaped pattern, and items, item tags, potions, trim patterns and component types
-//! that exist), and sorts the entries in registry order. Everything else (loot, ...)
-//! is another loader's concern.
+//! that exist), and sorts the entries in registry order. The same pass reads every
+//! advancement (`data/minecraft/advancement/**`, the hidden `recipes/` tree included),
+//! verifies it (see [`advancement`]) and sorts the entries by plain identifier.
+//! Everything else (loot, ...) is another loader's concern.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts
@@ -41,6 +43,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
 use crate::cache::Assets;
+
+mod advancement;
 
 /// The folder of the built-in data pack in the inner server jar.
 const DATA_DIR: &str = "data/minecraft/";
@@ -96,6 +100,9 @@ pub struct LoadedRegistries {
     /// Every recipe of the release, `(id, minified JSON)` in registry order:
     /// identifier order of the recipe files, `.json` suffix included.
     pub recipes: Vec<(String, String)>,
+    /// Every advancement of the release, `(id, minified JSON)` sorted by plain
+    /// identifier (without the `.json` suffix: not the recipe order).
+    pub advancements: Vec<(String, String)>,
 }
 
 /// The villager trade registries read from one release's server jar in the same pass as
@@ -132,16 +139,18 @@ enum ProviderRow {
 
 impl Assets {
     /// Reads the registry data of this release from the inner server jar in one pass,
-    /// recipes included.
+    /// recipes and advancements included.
     pub fn registry_data(&self) -> Result<LoadedRegistries> {
-        self.registry_data_with_recipes(true)
+        self.registry_data_with_game_tables(true)
     }
 
     /// Reads the registry data of this release from the inner server jar in one pass.
-    /// With `recipes` false the recipe entries are not read at all and the loaded
-    /// recipes are empty: a server that runs another release reads this release's
-    /// jar only for its canonical registry lists, and nobody decodes its recipes.
-    pub fn registry_data_with_recipes(&self, recipes: bool) -> Result<LoadedRegistries> {
+    /// With `game_tables` false the recipe and advancement entries are not read at
+    /// all and the loaded recipes and advancements are empty: a server that runs
+    /// another release reads this release's jar only for its canonical registry
+    /// lists, and nobody decodes its recipes or advancements.
+    #[allow(clippy::too_many_lines)] // one pass over the jar, one branch per kind of entry
+    pub fn registry_data_with_game_tables(&self, game_tables: bool) -> Result<LoadedRegistries> {
         let version = plank_data::GameVersion::parse(self.version().id)
             .with_context(|| format!("{} is not a supported release", self.version().id))?;
         let synced_names: Vec<&'static str> =
@@ -158,6 +167,7 @@ impl Assets {
         let mut collections = CollectedEntries::default();
         let mut all_predicates: Vec<(String, String)> = Vec::new();
         let mut recipe_texts: Vec<(String, String)> = Vec::new();
+        let mut advancement_texts: Vec<(String, String)> = Vec::new();
         let mut tag_files: Vec<(String, Value)> = Vec::new();
 
         for index in 0..archive.len() {
@@ -177,7 +187,7 @@ impl Assets {
                 all_predicates.push((id, minified(&value, &name)?));
                 continue;
             }
-            if recipes && let Some(id) = recipe_id(&name) {
+            if game_tables && let Some(id) = recipe_id(&name) {
                 // Only the compact text is kept, one parsed entry at a time; the
                 // verification below parses each text again on its own. (Without
                 // recipes the entries fall through: `classify` ignores the recipe
@@ -186,6 +196,15 @@ impl Assets {
                 let text = minified(&value, &name)?;
                 drop(entry);
                 recipe_texts.push((id, text));
+                continue;
+            }
+            if game_tables && let Some(id) = advancement::advancement_id(&name) {
+                // As the recipes: only the compact text is kept, one parsed entry at
+                // a time (`classify` ignores the advancement folder unread).
+                let value = read_value(&mut entry, &name)?;
+                let text = minified(&value, &name)?;
+                drop(entry);
+                advancement_texts.push((id, text));
                 continue;
             }
             let Some((registry, id)) = classify(&name) else {
@@ -231,8 +250,19 @@ impl Assets {
         dimension_types.sort_by_key(|data| format!("{}.json", data.name));
 
         let synced_out = finish_synced(synced_names, &mut synced, &dynamic)?;
-        let recipes = if recipes {
+        let recipes = if game_tables {
             finish_recipes(recipe_texts, version, &dynamic, &tag_files)?
+        } else {
+            Vec::new()
+        };
+        let advancements = if game_tables {
+            advancement::finish_advancements(
+                advancement_texts,
+                &recipes,
+                version,
+                &dynamic,
+                &tag_files,
+            )?
         } else {
             Vec::new()
         };
@@ -247,6 +277,7 @@ impl Assets {
             trades,
             worldgen,
             recipes,
+            advancements,
         })
     }
 }
@@ -2698,6 +2729,22 @@ mod tests {
     fn installing_recipes_from_an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
         let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    /// The advancements are read through the same cached jar as the registry data, in
+    /// the same pass: without a verified jar installing from an empty cache fails with
+    /// the expected SHA-1 and jar path, never with empty advancement tables.
+    #[test]
+    fn installing_advancements_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.4").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains(version.server_sha1), "{message}");
