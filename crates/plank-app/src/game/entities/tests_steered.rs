@@ -681,6 +681,10 @@ fn a_rider_pushes_nothing_of_its_own_vehicle() {
     let nbt = Compound::new().with("NoAI", true);
     let (mut ridden, id) = scene("minecraft:horse", &nbt, None, 0.0, false);
     run(&mut ridden.state, 2);
+    // Beside the player, not exactly under it: a push needs some distance.
+    let context = &mut ridden.state.block_changes.context;
+    context.entities.get_mut(id).unwrap().base.pos.x += 0.3;
+    context.entities.moved(id);
     let before = base(&ridden.state, id).motion;
     ridden.state.players_server_travel();
     assert_eq!(base(&ridden.state, id).motion, before);
@@ -758,8 +762,10 @@ fn a_rider_in_a_berry_bush_is_hurt_while_its_mount_moves() {
 fn landed_on_slime() -> (Scene, i32) {
     let (mut ridden, id) = scene("minecraft:horse", &saddled(), None, 0.0, false);
     floor(&mut ridden.state, id);
+    let ground = base(&ridden.state, id).pos.y;
     drive(&mut ridden, id, Vec3::new(0.0, 0.3, 0.0));
     let at = base(&ridden.state, id).pos;
+    assert!(at.y > ground + 0.25, "the horse was not lifted: {at:?}");
     console(
         &mut ridden.state,
         &format!(
@@ -768,11 +774,13 @@ fn landed_on_slime() -> (Scene, i32) {
             at.z.floor() - 2.0,
             at.x.floor() + 3.0,
             at.z.floor() + 3.0,
-            y = (at.y - 0.3).floor() - 1.0,
+            y = ground.floor() - 1.0,
         ),
     );
     vehicle_move(&mut ridden.state, Vec3::new(at.x, at.y - 0.6, at.z), true);
-    assert!(base(&ridden.state, id).vertical_collision_below);
+    let landed = base(&ridden.state, id);
+    assert!(landed.vertical_collision_below);
+    assert_eq!(landed.pos.y, ground, "the horse did not land");
     (ridden, id)
 }
 
@@ -791,7 +799,9 @@ fn a_flat_vehicle_move_keeps_its_supporting_block() {
     let (at, support) = (landed.pos, landed.physics.support.block);
     assert!(support.is_some());
     vehicle_move(&mut ridden.state, Vec3::new(at.x + 0.25, at.y, at.z), true);
-    assert_eq!(base(&ridden.state, id).physics.support.block, support);
+    let after = base(&ridden.state, id);
+    assert!(after.pos.x > at.x, "the flat move was refused");
+    assert_eq!(after.physics.support.block, support);
 }
 
 /// `execute if predicate` reads the command source's player: here the forward key of its
