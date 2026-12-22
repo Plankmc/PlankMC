@@ -5867,6 +5867,10 @@ duplicate-baseline noise band (the largest deviation of a pair):
 | view r32 (26.4) | 0.986 [0.983-0.986] | 0.3 % | 16.58 to 16.35 |
 | bulk r32 w1 (26.3, control) | 1.005 [1.001-1.008] | 0.2 % | 12.76 to 12.83 |
 
+The gains of the one-worker bulk cell and of the view cell are beyond their
+noise bands. The 1.5 % of the four-worker bulk cell lies inside its own band of
+1.6 % and does not count as a measured gain.
+
 The 26.3 control, which does not run the changed code, was slower than its band
 in all three blocks. It was measured once more on its own, with a rule fixed
 beforehand: keep if the median candidate/base of the new pairs is at most

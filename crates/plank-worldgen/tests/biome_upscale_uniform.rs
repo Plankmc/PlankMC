@@ -194,8 +194,9 @@ fn layers_and_columns() {
     }
 }
 
-/// Random grids, from a few biomes to more than a section's palette of one byte could name,
-/// and from blobs large enough to leave whole sections uniform to single cells.
+/// Random grids, from one biome to 60, which reaches the linear and the hash-map palette, and
+/// from blobs large enough to leave whole sections uniform to single cells. The global palette
+/// starts at 257 biomes, more than the 216 cells of a section can hold.
 #[test]
 fn random_grids() {
     plank_mojang::testing::install_registries().unwrap();
