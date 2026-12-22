@@ -246,6 +246,39 @@ fn start_validation_names_the_recipe_that_does_not_decode() {
     assert!(error.contains("minecraft:bad_recipe"), "{error}");
 }
 
+/// The start-up validation waits for a first decode that is running for another server
+/// of the same process. In the middle of that decode the block is already taken and no
+/// manager stands yet; a validation that looked then would find neither. Here the decode
+/// is held at exactly that point, and the validation must come out with the manager the
+/// decode published, without asking for the recipes again. (Own process under nextest.)
+#[test]
+fn start_validation_waits_for_a_running_first_decode() {
+    plank_mojang::testing::install_recipes().expect("official server jar");
+    let version = plank_data::GameVersion::V26_3;
+    let decoding = super::build_lock(version).lock().unwrap();
+    let block = plank_data::recipes::take_recipes(version).expect("installed");
+    std::thread::scope(|scope| {
+        let (entering, entered) = std::sync::mpsc::channel();
+        let validation = scope.spawn(move || {
+            entering.send(()).unwrap();
+            super::validate_recipes(version)
+        });
+        entered.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let built = plank_data::game_data::with_version(version, || {
+            super::RecipeManager::from_entries(plank_data::packed::unpack_entries(&block))
+        })
+        .unwrap();
+        assert!(super::manager_slot(version).set(built).is_ok());
+        drop(decoding);
+        validation.join().unwrap().unwrap();
+    });
+    assert!(
+        !plank_data::recipes::recipes_installed(version),
+        "the validation looked for the recipes while they were being decoded"
+    );
+}
+
 #[test]
 fn display_count_1746_and_113_groups() {
     let m = manager();
