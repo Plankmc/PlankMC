@@ -91,6 +91,10 @@ fn a_hurt_and_a_teleport_wake_the_sleeper() {
 
 async fn woken_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
+    // Players heal in wall time while the game is frozen, which would add health data lines.
+    lab.s
+        .rule_off("minecraft:overworld", "natural_health_regeneration")
+        .await?;
     lab.cmds(&[
         "time set 13000",
         "gamerule players_sleeping_percentage 101",

@@ -38,7 +38,11 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
         "gamerule doMobSpawning false",
         "fill 8 -61 4 26 -61 10 minecraft:stone",
     ])
-    .await
+    .await?;
+    // Players heal in wall time while the game is frozen, which would add heal lines.
+    lab.s
+        .rule_off("minecraft:overworld", "natural_health_regeneration")
+        .await
 }
 
 /// A line of the trace: sounds lose their drawn pitch, spawns their drawn position, item

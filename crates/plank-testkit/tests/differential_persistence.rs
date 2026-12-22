@@ -341,6 +341,12 @@ fn mid_fall_relogin_takes_the_saved_fall() {
         let server = TickServer::start(kind, &base.clone().with_world(world.path())).unwrap();
         let health = rt.block_on(async {
             let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
+            // Players heal in wall time while the game is frozen, which would change the
+            // health read after the landing.
+            script
+                .rule_off("minecraft:overworld", "natural_health_regeneration")
+                .await
+                .unwrap();
             for i in 1..=10 {
                 fall_step(&mut script, ALPHA, 0.5, -49.0 - f64::from(i), -9.5, false)
                     .await
