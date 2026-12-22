@@ -929,3 +929,38 @@ fn an_untamed_cat_hunts_rabbits_and_baby_turtles_on_land() {
         assert_eq!(hunted(&mut h), [None, None], "tamed {prey}");
     }
 }
+
+/// `NonTameRandomTargetGoal.canContinueToUse` runs the search's conditions again, the
+/// selector and the line of sight included: a cat drops a rabbit that got behind a wall and
+/// a turtle that took to the water.
+#[test]
+fn a_hunting_cat_drops_prey_it_would_no_longer_pick() {
+    use crate::entity::ai::goal::GoalKind;
+
+    for (prey, baby, at) in [
+        ("minecraft:rabbit", false, 0),
+        ("minecraft:turtle", true, 1),
+    ] {
+        let (mut h, target) = with_prey(prey, baby, false);
+        let goal = mob(&mut h).ai.as_ref().unwrap().targets.goals[at]
+            .goal
+            .clone();
+        let GoalKind::NonTameRandomTarget(mut goal) = goal else {
+            panic!("a hunting goal");
+        };
+        assert!((0..200).any(|_| h.run(|cx| goal.can_use(cx))), "{prey}");
+        h.run(|cx| goal.start(cx));
+        h.sensing.clear();
+        assert!(h.run(|cx| goal.can_continue(cx)), "{prey}");
+        if baby {
+            let id = target.id();
+            let entity = h.world.context().entities.get_mut(id).unwrap();
+            entity.base.physics.in_water = true;
+        } else {
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            h.world.put(plank_types::BlockPos::new(2, 64, 0), stone);
+        }
+        h.sensing.clear();
+        assert!(!h.run(|cx| goal.can_continue(cx)), "{prey}");
+    }
+}

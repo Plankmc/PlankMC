@@ -759,8 +759,7 @@ impl NearestAttackableTargetGoal {
     /// range box (index order), measured from the mob's (x, eye y, z).
     pub(crate) fn find_target(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) {
         let follow = cx.mob.attribute(FOLLOW_RANGE) * f64::from(scale);
-        let mut conditions = TargetingConditions::combat().range(follow);
-        conditions.selector = self.selector.function();
+        let conditions = self.conditions(follow);
         let pos = cx.mob.base().pos;
         let from = Vec3::new(pos.x, cx.mob.eye_pos().y, pos.z);
         let candidates = if self.class == EntityClass::Player {
@@ -785,6 +784,26 @@ impl NearestAttackableTargetGoal {
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         self.base.can_continue(cx)
+    }
+
+    /// The search's conditions within `range`.
+    fn conditions(&self, range: f64) -> TargetingConditions {
+        let mut conditions = TargetingConditions::combat().range(range);
+        conditions.selector = self.selector.function();
+        conditions
+    }
+
+    /// Whether the found target still passes the search's conditions: combat, follow range,
+    /// line of sight and selector. The mob's target is not set again.
+    pub(crate) fn found_still_matches(&self, cx: &mut AiCx<'_, '_>) -> bool {
+        let Some(facts) = self.target.and_then(|target| cx.mob.living(target)) else {
+            return false;
+        };
+        let follow = cx.mob.attribute(FOLLOW_RANGE);
+        self.selector.test_with_mob(cx.mob, &facts)
+            && self
+                .conditions(follow)
+                .test(cx.mob, Some(&mut *cx.sensing), &facts)
     }
 
     /// `isInterruptable`.
