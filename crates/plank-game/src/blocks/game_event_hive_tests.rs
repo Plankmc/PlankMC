@@ -218,6 +218,28 @@ fn a_released_bee_posts_block_change_with_the_new_honey() {
     assert!(of_event(&world.take_game_events(), GameEvent::BLOCK_CHANGE).is_empty());
 }
 
+/// The break of a fallen brushable block: at the centre of the falling entity's box, not of
+/// a block, with that entity as the source.
+#[test]
+fn a_brushable_block_broken_by_its_fall_posts_block_destroy() {
+    let mut world = listening();
+    world.put(p(0, 60, 0), s("stone"));
+    let sand = s("suspicious_sand");
+    world.put(p(0, 64, 0), sand);
+    let id = crate::blocks::falling::start_falling(&mut world, sand, p(0, 64, 0)).unwrap();
+    world.take_game_events();
+    for _ in 0..40 {
+        world.step(1);
+    }
+    assert!(world.context_ref().entities.get(id).is_none());
+    let posts = of_event(&world.take_game_events(), GameEvent::BLOCK_DESTROY);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let (origin, context) = posts[0];
+    assert_eq!((origin.x, origin.z), (0.5, 0.5));
+    assert!((origin.y - 61.49).abs() < 1e-6, "{}", origin.y);
+    assert_eq!(context, GameEventContext::of(EntityRef::Stored(id)));
+}
+
 /// A splash water bottle thrown down beside a lit candle and a lit campfire.
 fn throw_water(world: &mut MemoryWorld, owner: Option<u128>) {
     plank_mojang::testing::install_registries().expect("official server jar");
