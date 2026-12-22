@@ -1101,9 +1101,8 @@ impl Player {
     /// of walking later. In water, a step past the next one plays `entity.player.swim` (also
     /// when it made a block step) and posts `swim` only when it made none (M10b FX4). No
     /// emission at all while flying or sneaking on the ground (`Player.getMovementEmission`),
-    /// and a swimming player makes no step. Not implemented: the amethyst chime (see
-    /// `docs/known-differences.md`). `swim_motion` is the motion after a travel's move in
-    /// water.
+    /// and a swimming player makes no step. `swim_motion` is the motion after a travel's
+    /// move in water.
     #[allow(
         clippy::too_many_lines,
         reason = "vanilla's emission method, step by step"
