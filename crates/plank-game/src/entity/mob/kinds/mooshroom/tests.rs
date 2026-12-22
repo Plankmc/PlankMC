@@ -803,3 +803,23 @@ fn shearing_gives_the_mushrooms_in_both_releases() {
         });
     }
 }
+
+/// `MushroomCow.shear` adds a plain item entity, which has no pickup delay
+/// (`setDefaultPickUpDelay` is never called).
+#[test]
+fn shorn_mushrooms_can_be_picked_up_at_once() {
+    let mut h = harness();
+    give(&mut h, "minecraft:shears");
+    h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+    let delays: Vec<i32> = h
+        .world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            crate::entity::EntityKind::Item(item) => Some(item.pickup_delay),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delays, vec![0; 5]);
+}

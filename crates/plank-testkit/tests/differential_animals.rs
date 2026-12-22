@@ -903,7 +903,10 @@ async fn loot_interactions_body(lab: &mut Lab<'_>) -> Result<()> {
     ];
     for (label, kind, nbt, ids) in shorn {
         let mob = still(lab, label, kind, nbt).await?;
-        lab.cmd("give Alpha minecraft:shears").await?;
+        // The last animal's death loot may be in the hand: empty it, so that the shears
+        // land in the selected slot.
+        lab.cmds(&["clear Alpha", "give Alpha minecraft:shears"])
+            .await?;
         lab.steps(&format!("{label} settle"), 2).await?;
         lab.interact(label, &mob).await?;
         collect(lab, label, ids).await?;

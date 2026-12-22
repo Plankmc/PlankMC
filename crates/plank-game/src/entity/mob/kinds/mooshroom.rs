@@ -36,6 +36,7 @@ use super::super::sounds::{MobSoundSet, sound_id};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::d1;
+use crate::entity::EntityKind;
 use crate::entity::ai::MobAi;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::events::EntityEvent;
@@ -378,7 +379,13 @@ pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
         ConversionParams::single(false, false),
         |cx, _cow| {
             for stack in &drops {
-                let _ = super::sheep::spawn_with_offset(cx, stack.clone(), height);
+                let spawned = super::sheep::spawn_with_offset(cx, stack.clone(), height);
+                // A plain new item entity: no pickup delay.
+                if let Some(entity) = spawned.and_then(|id| cx.world.context().entities.get_mut(id))
+                    && let EntityKind::Item(item) = &mut entity.kind
+                {
+                    item.pickup_delay = 0;
+                }
             }
         },
     );
