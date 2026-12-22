@@ -1137,6 +1137,7 @@ impl ServerState {
             return;
         }
         let mut matched = false;
+        let mut gone: Vec<(i32, i32, Vec<i32>)> = Vec::new();
         {
             let (mut world, mut players) = self.entity_phase_parts();
             for release in &releases {
@@ -1160,11 +1161,47 @@ impl ServerState {
                             release.rider,
                         );
                     }
+                    if world.context_ref().entities.get(release.vehicle).is_none() {
+                        gone.push((release.vehicle, release.rider, release.passengers.clone()));
+                    }
                 }
             }
         }
         if matched {
             self.refresh_store_records();
+        }
+        // `ServerPlayer.removeVehicle` sends the vehicle its final passenger
+        // list; the tracker cannot diff a vehicle that already left the store,
+        // so send it here: to the rider directly, and to the vehicle's viewers.
+        let mut notified: Vec<i32> = Vec::new();
+        for (vehicle, rider, snapshot) in gone {
+            let ejected: Vec<i32> = releases
+                .iter()
+                .filter(|release| release.vehicle == vehicle)
+                .map(|release| release.rider)
+                .collect();
+            let packet = plank_protocol::packets::play::SetPassengers {
+                vehicle: VarInt(vehicle),
+                passengers: snapshot
+                    .into_iter()
+                    .filter(|id| !ejected.contains(id))
+                    .map(VarInt)
+                    .collect(),
+            };
+            if let Some(player) = self
+                .players
+                .values_mut()
+                .find(|player| player.entity_id() == rider)
+            {
+                player.send(&packet);
+            }
+            if !notified.contains(&vehicle)
+                && let Some(bytes) = encode(&packet)
+            {
+                notified.push(vehicle);
+                self.tracking
+                    .send_to_entity_viewers(vehicle, &bytes, &mut self.players);
+            }
         }
     }
 

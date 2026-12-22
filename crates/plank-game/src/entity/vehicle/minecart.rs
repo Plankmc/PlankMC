@@ -451,6 +451,7 @@ fn foreach_rider(world: &mut dyn BlockWorld, vehicle: i32, riders: &[i32]) {
                 .push(crate::entity::mount::RiderRelease {
                     rider: *rider,
                     vehicle,
+                    passengers: riders.to_vec(),
                 });
             if let Some(entity) = world.context().entities.get_mut(vehicle) {
                 entity.base.passenger_ids.retain(|id| id != rider);

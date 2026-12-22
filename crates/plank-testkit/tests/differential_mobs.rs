@@ -67,6 +67,8 @@ use plank_testkit::tick_cases::{
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 pub(crate) const ALPHA: &str = "Alpha";
+/// The second scripted player of the two-player differentials.
+pub(crate) const BRAVO: &str = "Bravo";
 
 pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -543,12 +545,23 @@ impl<'a> Lab<'a> {
 pub(crate) type Body =
     for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
 
-/// Starts a server of `kind` from `setup`, joins Alpha, runs `body` and returns its lines.
+/// Starts a server of `kind` from `setup`, joins `names`, runs `body` and returns its lines.
 pub(crate) fn run_with(
     setup: &TickSetup,
     kind: Kind,
     body: Body,
     started: Option<&dyn Fn()>,
+) -> Vec<String> {
+    run_with_names(setup, kind, body, started, &[ALPHA])
+}
+
+/// [`run_with`] for a script with several joined players (Alpha is `names[0]`).
+pub(crate) fn run_with_names(
+    setup: &TickSetup,
+    kind: Kind,
+    body: Body,
+    started: Option<&dyn Fn()>,
+    names: &[&str],
 ) -> Vec<String> {
     let server =
         TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
@@ -556,7 +569,7 @@ pub(crate) fn run_with(
         started();
     }
     let result = runtime().block_on(async {
-        let script = TickScript::start(&server, &[ALPHA]).await?;
+        let script = TickScript::start(&server, names).await?;
         let mut lab = Lab::new(script);
         let result = body(&mut lab).await;
         let Lab { s, out } = lab;
@@ -576,9 +589,19 @@ pub(crate) fn differential(test: &str, body: Body) {
 
 /// [`differential`] with the servers started from `setup`.
 pub(crate) fn differential_with(setup: &TickSetup, test: &str, body: Body) {
+    differential_with_players(setup, test, body, &[ALPHA]);
+}
+
+/// [`differential`] joining Alpha and Bravo (`names[0]` drives the script's commands).
+pub(crate) fn differential_two_players(test: &str, body: Body) {
+    differential_with_players(&setup(), test, body, &[ALPHA, BRAVO]);
+}
+
+/// [`differential_with`] joining `names` instead of Alpha alone.
+pub(crate) fn differential_with_players(setup: &TickSetup, test: &str, body: Body, names: &[&str]) {
     let (paper, plank) = side_by_side(
-        |started| run_with(setup, Kind::Paper, body, Some(&|| started.now())),
-        || run_with(setup, Kind::Plank, body, None),
+        |started| run_with_names(setup, Kind::Paper, body, Some(&|| started.now()), names),
+        || run_with_names(setup, Kind::Plank, body, None, names),
     );
     let problems = diff(&paper, &plank);
     println!(

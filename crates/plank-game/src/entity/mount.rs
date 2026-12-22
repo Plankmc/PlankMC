@@ -1125,12 +1125,15 @@ pub fn controlling_passenger(world: &dyn BlockWorld, vehicle: i32) -> Option<i32
 /// `ejectPassengers`), queued for the application: the game cannot reach the player
 /// port, so the application releases any player still linked to `vehicle` at its
 /// next drain. Stored riders are dismounted by the game at once and never match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RiderRelease {
     /// The ejected passenger's entity id (a player rider's id while linked).
     pub rider: i32,
     /// The vehicle it rode.
     pub vehicle: i32,
+    /// The vehicle's passenger ids at the ejection (for the passengers packet a
+    /// removed vehicle's rider still receives).
+    pub passengers: Vec<i32>,
 }
 
 /// `Entity.setRemoved`'s riding part for the stored `id` about to leave the level: a
@@ -1154,6 +1157,7 @@ pub fn on_removing(world: &mut dyn BlockWorld, id: i32, destroy: bool) {
         world.context().pending_rider_releases.push(RiderRelease {
             rider: *rider,
             vehicle: id,
+            passengers: riders.clone(),
         });
     }
     for rider in riders {

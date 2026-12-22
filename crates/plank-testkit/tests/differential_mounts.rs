@@ -31,12 +31,17 @@ use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_anvil::player::RootVehicle;
 use plank_nbt::Compound;
 use plank_protocol::packets::play::block::InteractionHand;
-use plank_protocol::packets::play::{UseItem, input_flags, player_command_action};
+use plank_protocol::packets::play::{
+    ClientTickEnd, MovePlayerPos, UseItem, input_flags, move_flags, player_command_action,
+};
 use plank_protocol::types::VarInt;
 use plank_testkit::tick_cases::{Kind, TickScript, TickServer};
 use plank_types::{ChunkPos, offline_uuid};
 
-use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask, setup};
+use crate::differential_mobs::{
+    ALPHA, Lab, Style, differential, differential_two_players, differential_with_players,
+    is_pickup, mask, setup,
+};
 
 /// A line of a riding trace: sounds lose their drawn pitch, spawns their drawn position, and
 /// synched values their value (the drawn boost power, jump strength and pose timers).
@@ -792,4 +797,178 @@ fn stored_pigs(world: &std::path::Path) -> usize {
         }
     }
     count
+}
+
+// =============================================================================================
+// The vehicle leaves under a player rider (`Entity.setRemoved` ejects every passenger)
+// =============================================================================================
+
+/// Alpha sends a plain move to `at` (one client tick).
+async fn move_alpha(lab: &mut Lab<'_>, at: [f64; 3]) -> Result<()> {
+    let session = lab.s.session(ALPHA)?;
+    session
+        .send(&MovePlayerPos {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            flags: move_flags::ON_GROUND,
+        })
+        .await?;
+    session.send(&ClientTickEnd).await?;
+    Ok(())
+}
+
+/// Alpha's position answer, rounded to a tenth (the servers' float spellings differ).
+async fn alpha_pos_rounded(lab: &mut Lab<'_>) -> Result<String> {
+    let answer = lab.cmd("data get entity Alpha Pos").await?;
+    let nums: Vec<f64> = answer
+        .split(|c: char| !c.is_ascii_digit() && c != '-' && c != '.')
+        .filter_map(|part| part.parse::<f64>().ok())
+        .collect();
+    anyhow::ensure!(nums.len() >= 3, "no position in {answer:?}");
+    Ok(format!(
+        "alpha pos [{:.1}, {:.1}, {:.1}]",
+        nums[nums.len() - 3],
+        nums[nums.len() - 2],
+        nums[nums.len() - 1]
+    ))
+}
+
+/// A saddled pig ridden by Alpha is killed: Alpha (the rider) and Bravo (the observer)
+/// must see the same eject and removal packets, and Alpha's next move must land.
+async fn rider_pig_killed_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 5.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let pig = lab
+        .summon(
+            "pig",
+            "pig",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &pig).await?;
+    lab.steps("mounted", 2).await?;
+    let from = lab.s.records().len();
+    lab.cmd("kill @e[type=minecraft:pig]").await?;
+    lab.steps("killed", 30).await?;
+    let version_26_4 = lab.s.version() == plank_data::GameVersion::V26_4;
+    lab.window(
+        "the pig killed under its rider",
+        from,
+        Style::QUIET,
+        &|line: &str| {
+            // The 26.4 trace rendering cannot decode a few packets here (their
+            // bytes carry per-connection randomness); 26.3 decodes them all.
+            if version_26_4 && line.contains("<undecodable") {
+                None
+            } else {
+                mount_line(line)
+            }
+        },
+    );
+    move_alpha(lab, [3.5, -60.0, 0.5]).await?;
+    lab.steps("moved", 3).await?;
+    let pos = alpha_pos_rounded(lab).await?;
+    lab.out.push(pos);
+    Ok(())
+}
+
+/// A minecart ridden by Alpha is destroyed: same eject, removal and move checks.
+async fn rider_minecart_killed_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 5.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let cart = lab
+        .summon(
+            "cart",
+            "minecart",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &cart).await?;
+    lab.steps("mounted", 2).await?;
+    let from = lab.s.records().len();
+    lab.cmd("kill @e[type=minecraft:minecart]").await?;
+    lab.steps("destroyed", 5).await?;
+    let version_26_4 = lab.s.version() == plank_data::GameVersion::V26_4;
+    lab.window(
+        "the minecart destroyed under its rider",
+        from,
+        Style::QUIET,
+        &|line: &str| {
+            if version_26_4 && line.contains("<undecodable") {
+                None
+            } else {
+                mount_line(line)
+            }
+        },
+    );
+    move_alpha(lab, [3.5, -60.0, 0.5]).await?;
+    lab.steps("moved", 3).await?;
+    let pos = alpha_pos_rounded(lab).await?;
+    lab.out.push(pos);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_pig_killed() {
+    differential_two_players("mounts_rider_pig_killed", |lab| {
+        Box::pin(rider_pig_killed_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_minecart_killed() {
+    differential_two_players("mounts_rider_minecart_killed", |lab| {
+        Box::pin(rider_minecart_killed_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_pig_killed_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("the Paper 26.4 reference container");
+    differential_with_players(
+        &plank_testkit::tick_cases::TickSetup {
+            version: plank_data::GameVersion::V26_4,
+            ..setup()
+        },
+        "mounts_rider_pig_killed_26_4",
+        |lab| Box::pin(rider_pig_killed_body(lab)),
+        &["Alpha", "Bravo"],
+    );
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn rider_minecart_killed_26_4() {
+    plank_testkit::harness::ensure_paper_26_4().expect("the Paper 26.4 reference container");
+    differential_with_players(
+        &plank_testkit::tick_cases::TickSetup {
+            version: plank_data::GameVersion::V26_4,
+            ..setup()
+        },
+        "mounts_rider_minecart_killed_26_4",
+        |lab| Box::pin(rider_minecart_killed_body(lab)),
+        &["Alpha", "Bravo"],
+    );
 }
