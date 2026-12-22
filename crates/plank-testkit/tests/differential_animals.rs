@@ -36,22 +36,13 @@
 )]
 
 use anyhow::Result;
+use plank_testkit::comparison_rules::sound_shape;
 use plank_testkit::tick_cases::{chunks_of, saved_tick_entries};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
     ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, setup,
 };
-
-/// A sound line reduced to its name and volume (the pitch is drawn).
-fn sound_shape(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("sound ")?;
-    let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-    let volume = tail
-        .split_once(" volume ")
-        .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-    Some(format!("sound {head} volume {volume}"))
-}
 
 /// A spawn reduced to its kind (the position, yaw and motion are drawn).
 fn spawn_shape(l: &str) -> Option<String> {
