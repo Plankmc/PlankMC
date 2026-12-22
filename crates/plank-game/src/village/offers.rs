@@ -117,6 +117,8 @@ pub struct Offer {
     pub price_multiplier: f32,
     /// `xp`.
     pub xp: i32,
+    /// `Paper.IgnoreDiscounts`: reputation and hero effects leave the price alone.
+    pub ignore_discounts: bool,
 }
 
 impl Offer {
@@ -140,6 +142,7 @@ impl Offer {
             demand: 0,
             price_multiplier,
             xp,
+            ignore_discounts: false,
         }
     }
 
@@ -261,6 +264,9 @@ impl Offer {
         if self.xp != 1 {
             compound.insert("xp", self.xp);
         }
+        if self.ignore_discounts {
+            compound.insert("Paper.IgnoreDiscounts", true);
+        }
         Ok(compound)
     }
 
@@ -289,6 +295,7 @@ impl Offer {
             demand: compound.int("demand").unwrap_or(0),
             price_multiplier: compound.float("priceMultiplier").unwrap_or(0.0),
             xp: compound.int("xp").unwrap_or(1),
+            ignore_discounts: compound.boolean("Paper.IgnoreDiscounts").unwrap_or(false),
         })
     }
 }

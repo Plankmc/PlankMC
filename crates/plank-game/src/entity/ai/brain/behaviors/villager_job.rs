@@ -1081,6 +1081,9 @@ pub(crate) fn update_special_prices_mob(mob: &mut MobCtx<'_>, player: i32) {
     };
     for offer in offers.offers_mut() {
         offer.special_price_diff = 0;
+        if offer.ignore_discounts {
+            continue;
+        }
         if reputation != 0 {
             #[allow(
                 clippy::cast_precision_loss,
