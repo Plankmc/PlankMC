@@ -16,7 +16,8 @@
 //! the new position.
 //!
 //! A non-player target (`Entity.teleportTo`, in the same level or across levels, then
-//! `performTeleport`'s tail) gets the absolute position and angles (a relative angle adds the wrapped offset to its
+//! `performTeleport`'s tail) gets the absolute position and angles (a relative angle adds the
+//! wrapped offset to its
 //! own, the pitch is clamped to Â±90), keeps the lateral motion of relative axes only, loses
 //! its vertical motion and stands on the ground; a frame, painting or leash knot moves to the
 //! block containing the destination (keeping its offset in its block) and a static record's
@@ -24,7 +25,9 @@
 //! motion and ground flag from before the tail, spike S1 and the M10 W4 capture), except for
 //! an armor stand (none in Paper's capture); the tracker's base is not moved, so a type with an
 //! update interval sends the position again at its next update, and a hanging entity at the
-//! next tracker pass. `facing` then turns it (`Entity.lookAt`, no packet).
+//! next tracker pass. `facing` then turns it (`Entity.lookAt`, no packet). Across levels the
+//! tail touches only the removed original: the copy keeps its own vertical motion and ground
+//! flag.
 //!
 //! Feedback, broadcast to ops, through vanilla's response tracker:
 //! `commands.teleport.success.location.single` (display name, x, y, z as `%f` strings) or
