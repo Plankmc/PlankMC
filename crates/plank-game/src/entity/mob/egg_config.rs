@@ -5,6 +5,9 @@
 //! Both change a mob that is not in the level yet, after its `finalizeSpawn`, and draw no
 //! random number. A baby made by an egg takes the components only.
 
+use std::sync::Arc;
+
+use plank_items::components::nbt::TypedData;
 use plank_items::components::text::decode_component;
 use plank_items::ops::NbtOps;
 use plank_items::{ComponentType, ComponentValue, ItemStack};
@@ -23,18 +26,59 @@ pub fn apply_components(entity: &mut Entity, stack: &ItemStack) {
     sync(entity);
 }
 
-/// The components of `stack`, then its `entity_data` when it is for this type of entity
+/// The egg a mob comes from, and what its user may set with it.
+#[derive(Debug, Clone, Copy)]
+pub struct Egg<'a> {
+    /// The egg stack.
+    pub stack: &'a ItemStack,
+    /// Whether a player holding `minecraft.nbt.place` (an operator by default) used it; a
+    /// dispenser is no player.
+    pub may_place_nbt: bool,
+}
+
+/// The `entity_data` keys only such a player may set (Paper's
+/// `filtered-entity-tag-nbt-paths`).
+const PROTECTED_KEYS: [&str; 3] = ["Pos", "Motion", "sleeping_pos"];
+
+/// The components of the egg, then its `entity_data` when it is for this type of entity
 /// (`EntityType.appendDefaultStackConfig`), then the synched values.
-pub fn apply_stack_config(entity: &mut Entity, stack: &ItemStack) {
-    set_components(entity, stack);
-    if let Some(ComponentValue::EntityData(data)) = stack.get(ComponentType::ENTITY_DATA)
+pub fn apply_stack_config(entity: &mut Entity, egg: Egg<'_>) {
+    set_components(entity, egg.stack);
+    if let Some(ComponentValue::EntityData(data)) = egg.stack.get(ComponentType::ENTITY_DATA)
         && i32::try_from(data.kind.id()) == Ok(entity.base.type_id)
-        && crate::entity::nbt::apply_entity_data(entity, &data.tag)
-            == crate::entity::nbt::AppliedLoad::Invalid
     {
-        tracing::warn!("a spawn egg's entity data could not be loaded");
+        let mut tag = data.tag.clone();
+        if !egg.may_place_nbt {
+            for key in PROTECTED_KEYS {
+                tag.remove(key);
+            }
+        }
+        if crate::entity::nbt::apply_entity_data(entity, &tag)
+            == crate::entity::nbt::AppliedLoad::Invalid
+        {
+            tracing::warn!("a spawn egg's entity data could not be loaded");
+        }
     }
     sync(entity);
+}
+
+/// Removes the protected keys from the `entity_data` of `stack`. Paper filters the component
+/// it spawns from, so the eggs left in the stack lose the keys too.
+pub fn strip_protected_data(stack: &mut ItemStack) {
+    let Some(ComponentValue::EntityData(data)) = stack.get(ComponentType::ENTITY_DATA) else {
+        return;
+    };
+    if PROTECTED_KEYS.iter().all(|key| data.tag.get(key).is_none()) {
+        return;
+    }
+    let mut data = TypedData::clone(data);
+    for key in PROTECTED_KEYS {
+        data.tag.remove(key);
+    }
+    stack.set(
+        ComponentType::ENTITY_DATA,
+        ComponentValue::EntityData(Arc::new(data)),
+    );
 }
 
 /// The synched values of the record, and the name slots (a mob's custom name is otherwise
@@ -345,8 +389,15 @@ mod tests {
         let mut world = MemoryWorld::new();
         let type_id = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
         let mut entity = super::super::spawn::create(&mut world, type_id, Vec3::ZERO);
-        apply_stack_config(&mut entity, stack);
+        apply_stack_config(&mut entity, dispensed(stack));
         entity
+    }
+
+    fn dispensed(stack: &ItemStack) -> Egg<'_> {
+        Egg {
+            stack,
+            may_place_nbt: false,
+        }
     }
 
     fn species(entity: &Entity) -> &Species {
@@ -482,7 +533,7 @@ mod tests {
         let uuid = entity.base.uuid;
         apply_stack_config(
             &mut entity,
-            &with_data("zombie", "minecraft:zombie", tag.clone()),
+            dispensed(&with_data("zombie", "minecraft:zombie", tag.clone())),
         );
         assert_eq!(entity.base.uuid, uuid);
         assert_eq!(entity.base.pos, Vec3::new(1.5, 2.0, 3.5));
@@ -497,6 +548,29 @@ mod tests {
     }
 
     #[test]
+    fn the_position_in_entity_data_needs_the_place_permission() {
+        let at = Tag::List(vec![Tag::Double(8.0), Tag::Double(70.0), Tag::Double(9.0)]);
+        let stack = with_data("pig", "minecraft:pig", Compound::new().with("Pos", at));
+        for (may_place_nbt, pos) in [
+            (false, Vec3::new(1.5, 2.0, 3.5)),
+            (true, Vec3::new(8.0, 70.0, 9.0)),
+        ] {
+            let mut world = MemoryWorld::new();
+            let type_id = crate::entity::types::type_id("minecraft:pig").unwrap();
+            let start = Vec3::new(1.5, 2.0, 3.5);
+            let mut entity = super::super::spawn::create(&mut world, type_id, start);
+            apply_stack_config(
+                &mut entity,
+                Egg {
+                    stack: &stack,
+                    may_place_nbt,
+                },
+            );
+            assert_eq!(entity.base.pos, pos, "{may_place_nbt}");
+        }
+    }
+
+    #[test]
     fn a_spawned_egg_mob_arrives_named() {
         let mut world = MemoryWorld::new();
         world.context().environment.difficulty = 2;
@@ -508,7 +582,7 @@ mod tests {
             false,
             false,
             SpawnReason::SpawnerEgg,
-            &named("pig", "Bob"),
+            dispensed(&named("pig", "Bob")),
         )
         .expect("spawned");
         let entity = world.context_ref().entities.get(id).unwrap();

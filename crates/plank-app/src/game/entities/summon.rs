@@ -327,19 +327,22 @@ impl ServerState {
             spawn_pos,
             try_move_down,
             moved_up,
-            &ItemStack::EMPTY,
+            egg_config::Egg {
+                stack: &ItemStack::EMPTY,
+                may_place_nbt: false,
+            },
         )
     }
 
-    /// [`ServerState::spawn_from_egg`] of the egg `stack`: its components and `entity_data`
-    /// configure the mob.
+    /// [`ServerState::spawn_from_egg`] of `egg`: its components and `entity_data` configure
+    /// the mob.
     pub(crate) fn spawn_from_egg_with_stack(
         &mut self,
         type_id: i32,
         spawn_pos: BlockPos,
         try_move_down: bool,
         moved_up: bool,
-        stack: &ItemStack,
+        egg: egg_config::Egg<'_>,
     ) -> Option<i32> {
         let added = mob_spawn::spawn_from_egg_with_stack(
             &mut self.level_blocks(),
@@ -348,7 +351,7 @@ impl ServerState {
             try_move_down,
             moved_up,
             SpawnReason::SpawnerEgg,
-            stack,
+            egg,
         );
         self.push_chunk_levels();
         self.drain_entity_events();
