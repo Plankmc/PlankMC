@@ -217,26 +217,29 @@ pub enum BeeReleaseStatus {
     Emergency,
 }
 
-/// The `BEES_STAY_IN_HIVE` environment attribute at `pos`: night (day time 12542 up to
-/// 23460) or rain. Vanilla's boolean attribute lerps: any positive rain level reads true.
+/// The `BEES_STAY_IN_HIVE` environment attribute at `pos`: the Overworld's day timeline
+/// (night, day time 12542 up to 23460) and the weather layer (rain or thunder, where the
+/// dimension can have weather). The Nether and the End have neither timeline nor weather,
+/// so their hives release bees (M12).
 pub fn bees_stay_in_hive(world: &dyn BlockWorld, _pos: BlockPos) -> bool {
-    let environment = world.context_ref().environment;
-    if environment.rain_level > 0.0 {
-        return true;
-    }
-    let day = environment.day_time.rem_euclid(24000);
-    (12542..23460).contains(&day)
+    crate::environment::attributes::bees_stay_in_hive(world)
 }
 
-/// `CampfireBlock.isSmokeyPos`: a lit campfire in the column below `pos`, within 5 blocks.
+/// `CampfireBlock.isSmokeyPos`: scans the five blocks below `pos`; a lit campfire is smoke,
+/// and the first block whose collision shape meets the smoke column stops the scan, only the
+/// block directly below it then counting (a fire six blocks down under an obstruction five
+/// blocks down sedates).
 pub fn is_sedated(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    for i in 0..=5 {
+    use crate::blocks::support::{is_lit_campfire, smoke_blocked};
+    for i in 1..=5 {
         let below = BlockPos::new(pos.x, pos.y - i, pos.z);
         let state = world.state(below);
-        if in_tag(state, "minecraft:campfires")
-            && crate::blocks::families::state::get_bool(state, "lit")
-        {
+        if is_lit_campfire(state) {
             return true;
+        }
+        if smoke_blocked(state) {
+            let under = BlockPos::new(pos.x, pos.y - i - 1, pos.z);
+            return is_lit_campfire(world.state(under));
         }
     }
     false

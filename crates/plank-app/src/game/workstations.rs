@@ -261,12 +261,10 @@ pub(crate) fn refresh(state: &mut ServerState, connection: ConnectionId) {
     }
     if station.kind == StationKind::CartographyTable {
         let maps = state
-            .world
             .maps
             .ids()
             .filter_map(|id| {
                 state
-                    .world
                     .maps
                     .get(id)
                     .map(|entry| (id, (entry.data.scale, entry.data.locked)))

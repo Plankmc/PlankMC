@@ -1250,6 +1250,75 @@ fn level_saves_rotate_level_dat_into_level_dat_old() {
 }
 
 #[test]
+fn a_failed_overworld_save_is_retried_at_shutdown_after_a_nether_save() {
+    let engine = Engine::new(1);
+    let paths = WorldPaths::new(&engine.dir);
+    let time = |path: &Path| {
+        nbt_file::read_gzip_nbt(path)
+            .unwrap()
+            .unwrap()
+            .compound("Data")
+            .unwrap()
+            .long("Time")
+            .unwrap()
+    };
+    engine
+        .storage
+        .save_level(LevelSave::new(100, Vec::new(), GameMode::Creative));
+    engine.flush(1);
+    engine.assert_no_failures();
+    assert_eq!(time(&paths.level_dat()), 100);
+
+    // The overworld save fails at the `level.dat` replacement (a folder stands in its
+    // place); its values are merged into the documents but not written.
+    let dat = paths.level_dat();
+    fs::remove_file(&dat).unwrap();
+    fs::create_dir(&dat).unwrap();
+    engine
+        .storage
+        .save_level(LevelSave::new(111, Vec::new(), GameMode::Creative));
+    let failure = engine.sink.wait("an overworld level save failure", |c| {
+        matches!(c, IoCompletion::LevelSaveFailed { .. })
+    });
+    assert!(matches!(
+        failure,
+        IoCompletion::LevelSaveFailed { error } if error.kind == StorageErrorKind::Io
+    ));
+
+    // A successful save of another dimension must not cancel the retry above; its own
+    // level data is written at once.
+    let mut nether = LevelSave::new(222, Vec::new(), GameMode::Creative);
+    nether.level = LevelId::NETHER;
+    engine.storage.save_level(nether);
+    engine.flush(2);
+    let nether_file = paths
+        .saved_data(
+            plank_anvil::DataScope::Dimension(LevelId::NETHER),
+            "paper:level_overrides",
+        )
+        .unwrap();
+    let nether_doc = nbt_file::read_gzip_nbt(&nether_file)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{} was not written", nether_file.display()));
+    assert_eq!(
+        nether_doc
+            .compound("data")
+            .unwrap()
+            .long("game_time")
+            .unwrap(),
+        222
+    );
+    assert!(dat.is_dir(), "the failed overworld save wrote nothing yet");
+
+    // With the obstruction gone, shutdown retries the failed overworld save.
+    fs::remove_dir(&dat).unwrap();
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0);
+    assert!(dat.is_file(), "shutdown did not retry the overworld save");
+    assert_eq!(time(&dat), 111);
+}
+
+#[test]
 fn a_flush_completes_under_continuous_saves() {
     let engine = Engine::new(2);
     let stop = AtomicBool::new(false);

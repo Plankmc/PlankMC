@@ -72,6 +72,7 @@ proptest! {
         initial in prop::collection::vec(any_block(), 0..60),
         rounds in prop::collection::vec(prop::collection::vec(centre_block(), 1..16), 1..4),
     ) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let initial = resolve(&initial);
         let rounds: Vec<_> = rounds.iter().map(|round| resolve(round)).collect();
 

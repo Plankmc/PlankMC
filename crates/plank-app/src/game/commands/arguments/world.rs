@@ -232,6 +232,8 @@ pub struct TestWorld {
     pub extra_levels: Vec<(Identifier, LevelId)>,
     /// State of the random source (a linear congruential generator).
     pub seed: std::cell::Cell<u64>,
+    /// Scores for `score` components.
+    pub scoreboard: plank_game::scoreboard::Scoreboard,
 }
 
 #[cfg(test)]
@@ -260,9 +262,19 @@ impl CommandWorld for TestWorld {
     }
 
     fn formatted_score(&self, objective: &str, holder: &str) -> Option<TextComponent> {
-        self.formatted_scores
+        if let Some(formatted) = self
+            .formatted_scores
             .get(&(objective.to_owned(), holder.to_owned()))
-            .cloned()
+        {
+            return Some(formatted.clone());
+        }
+        let objective = self.scoreboard.objective(objective)?;
+        let score = self.scoreboard.score(&objective.name, holder)?;
+        Some(crate::game::scoreboard::format_score_value(
+            score.value,
+            score.number_format.as_ref(),
+            objective.number_format.as_ref(),
+        ))
     }
 
     fn storage_data(&self, id: &Identifier) -> Option<plank_nbt::Compound> {

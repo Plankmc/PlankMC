@@ -6,10 +6,12 @@
 use plank_types::{BlockPos, Vec3};
 
 use crate::blocks::families::state::get_bool;
+use crate::entity::EntityRef;
 use crate::redstone::interact::testing::{Heard, p, s, set, sound_names, sounds, sw};
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
 use crate::world::explosion::{ExplosionParams, explode};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::memory::MemoryWorld;
 
 /// A world with a stone floor at y −1 around the origin.
@@ -108,6 +110,104 @@ fn trigger_toggles_wooden_doors_trapdoors_gates() {
     burst(&mut world, 1.25);
     assert_eq!(world.state(p(0, 0, 0)), gate);
     assert_eq!(toggle_heard(&world), "minecraft:block.fence_gate.close");
+}
+
+/// A wind charge record at the origin (`breeze`: a breeze's kind), added fresh.
+fn charge(world: &mut MemoryWorld, breeze: bool) -> i32 {
+    let name = if breeze {
+        "minecraft:breeze_wind_charge"
+    } else {
+        "minecraft:wind_charge"
+    };
+    let entity = crate::interaction::shoot::fresh_projectile(world, name, Vec3::ZERO, 1).unwrap();
+    crate::entity::add_fresh_entity(world, entity)
+}
+
+/// A wind charge's burst of `breeze`'s kind at `at` with the charge as its source.
+fn burst_from(world: &mut MemoryWorld, at: Vec3, source: i32, breeze: bool) {
+    world.context().events.drain();
+    let source = Some(EntityRef::Stored(source));
+    let params = if breeze {
+        ExplosionParams::breeze_wind_charge(at, source)
+    } else {
+        ExplosionParams::wind_charge(at, source)
+    };
+    explode(world, params);
+}
+
+/// `ServerExplosion.canTriggerBlocks`: a breeze's wind burst reacts with blocks only while
+/// `mob_griefing` is on; a player's wind charge reacts either way.
+#[test]
+fn breeze_burst_needs_mob_griefing() {
+    let mut world = floor();
+    door(&mut world, "oak_door", p(0, 0, 0));
+    world.put(p(1, 0, 0), sw("stone_button", &[("face", "floor")]));
+    world.context().rules.mob_griefing = false;
+    let breeze = charge(&mut world, true);
+    let at = Vec3::new(0.5, 1.0, 0.5);
+    burst_from(&mut world, at, breeze, true);
+    assert!(!open(&world, p(0, 0, 0)), "the door stays as it is");
+    assert!(!get_bool(world.state(p(1, 0, 0)), "powered"));
+    assert!(sounds(&world).is_empty());
+    world.context().rules.mob_griefing = true;
+    burst_from(&mut world, at, breeze, true);
+    assert!(open(&world, p(0, 0, 0)), "the door opens with the rule on");
+    assert!(get_bool(world.state(p(1, 0, 0)), "powered"));
+    // A player's wind charge is not gated by the rule.
+    let mut world = floor();
+    door(&mut world, "oak_door", p(0, 0, 0));
+    world.context().rules.mob_griefing = false;
+    let player = charge(&mut world, false);
+    burst_from(&mut world, at, player, false);
+    assert!(open(&world, p(0, 0, 0)), "a player's charge opens it");
+}
+
+/// `DoorBlock.setOpen`, `TrapDoorBlock.playSound` and `FenceGateBlock.onExplosionHit` post
+/// their `block_open`/`block_close` game event next to the wind toggle (a calibrated sensor
+/// can hear frequency 10).
+#[test]
+fn trigger_posts_open_and_close_events() {
+    fn posts(world: &mut MemoryWorld, event: GameEvent) -> Vec<(Vec3, GameEventContext)> {
+        world
+            .take_game_events()
+            .into_iter()
+            .filter(|post| post.event == event)
+            .map(|post| (post.origin, post.context))
+            .collect()
+    }
+    // A door: the lower half's position, no source, no affected state.
+    let mut world = floor();
+    world.listen(p(0, 0, 0), 16);
+    door(&mut world, "oak_door", p(0, 0, 0));
+    burst(&mut world, 1.0);
+    assert_eq!(
+        posts(&mut world, GameEvent::BLOCK_OPEN),
+        vec![(block_center(p(0, 0, 0)), GameEventContext::default())]
+    );
+    burst(&mut world, 1.0);
+    assert_eq!(
+        posts(&mut world, GameEvent::BLOCK_CLOSE),
+        vec![(block_center(p(0, 0, 0)), GameEventContext::default())]
+    );
+    // A trapdoor: its own position.
+    let mut world = floor();
+    world.listen(p(0, 0, 0), 16);
+    world.put(p(0, 0, 0), s("oak_trapdoor"));
+    burst(&mut world, 1.25);
+    assert_eq!(
+        posts(&mut world, GameEvent::BLOCK_OPEN),
+        vec![(block_center(p(0, 0, 0)), GameEventContext::default())]
+    );
+    // A fence gate: the context carries the state before the toggle.
+    let mut world = floor();
+    world.listen(p(0, 0, 0), 16);
+    let gate = sw("oak_fence_gate", &[("facing", "east")]);
+    world.put(p(0, 0, 0), gate);
+    burst(&mut world, 1.25);
+    assert_eq!(
+        posts(&mut world, GameEvent::BLOCK_OPEN),
+        vec![(block_center(p(0, 0, 0)), GameEventContext::of_state(gate))]
+    );
 }
 
 #[test]

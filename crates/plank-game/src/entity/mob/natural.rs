@@ -179,7 +179,7 @@ pub fn spawn_category_for_chunk(
     let min_y = world.min_y();
     let top = world_surface(world, x, z).max(min_y);
     // `Mth.randomBetweenInclusive`: one draw even for a one-block span.
-    let y = min_y + random.next_int_bounded(top - min_y + 1);
+    let y = random.next_int_between_inclusive(min_y, top);
     let outcome = if y > min_y {
         spawn_category_for_position(
             world,
@@ -279,7 +279,7 @@ pub(crate) fn spawn_category_for_position(
                 else {
                     break;
                 };
-                max = random.next_int_between(entry.min_count, entry.max_count);
+                max = random.next_int_in_range(entry.min_count, entry.max_count);
                 selected = Some(entry);
                 entry
             };

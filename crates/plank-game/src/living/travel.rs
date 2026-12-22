@@ -173,6 +173,9 @@ pub struct TravelInput {
     pub fluids: FluidHeights,
     /// `getFluidJumpThreshold` (0.4, or 0 for eyes lower than 0.4).
     pub fluid_jump_threshold: f64,
+    /// `isVehicle()` and the entity type is in `minecraft:can_float_while_ridden`
+    /// (`floatInLiquidWhileRidden`).
+    pub float_while_ridden: bool,
     /// Gliding (`isFallFlying`).
     pub fall_flying: bool,
     /// `discardFriction`: `travelInAir` applies no air drag while set.
@@ -235,6 +238,11 @@ impl TravelInput {
         let EntityKind::Mob(mob) = &entity.kind else {
             return input;
         };
+        input.float_while_ridden = !base.passenger_ids.is_empty()
+            && crate::entity::mob::tick::type_tagged(
+                base.type_id,
+                "minecraft:can_float_while_ridden",
+            );
         input.climbable = crate::entity::mob::kinds::spider::climbable_override(mob);
         input.omnidirectional_air_mover = mob.species.is_omnidirectional_air_mover();
         let attributes = &mob.living.attributes;
@@ -263,13 +271,33 @@ impl TravelInput {
             .mob
             .equipment
             .get(plank_items::components::equippable::EquipmentSlot::Feet);
-        input.walks_on_powder_snow = leather_boots().is_some_and(|boots| feet.item() == boots);
+        input.walks_on_powder_snow = can_walk_on_powder_snow(base.type_id, feet);
         // `getEyeHeight() < 0.4`: the scaled pose/baby/attribute eye height.
         let eyes = crate::entity::mob::mob_eye_height(mob, base.type_id);
         if eyes < 0.4 {
             input.fluid_jump_threshold = 0.0;
         }
         input
+    }
+}
+
+/// `PowderSnowBlock.canEntityWalkOnPowderSnow`: the entity type is in
+/// `#powder_snow_walkable_mobs`, or the entity wears leather boots.
+pub fn can_walk_on_powder_snow(type_id: i32, feet: &plank_items::ItemStack) -> bool {
+    crate::entity::mob::tick::type_tagged(type_id, "minecraft:powder_snow_walkable_mobs")
+        || leather_boots().is_some_and(|boots| feet.item() == boots)
+}
+
+/// [`can_walk_on_powder_snow`] of a stored entity: its type tag, or a mob's leather boots.
+pub fn entity_walks_on_powder_snow(entity: &Entity) -> bool {
+    match &entity.kind {
+        EntityKind::Mob(mob) => can_walk_on_powder_snow(
+            entity.base.type_id,
+            mob.mob
+                .equipment
+                .get(plank_items::components::equippable::EquipmentSlot::Feet),
+        ),
+        _ => false,
     }
 }
 
@@ -339,6 +367,7 @@ pub fn travel(body: &mut dyn TravelBody, input: &TravelInput, state: &mut Travel
     let in_liquid = input.fluids.in_water || input.fluids.in_lava;
     if in_liquid && !input.flying {
         travel_in_fluid(body, input, state);
+        float_in_liquid_while_ridden(input, state);
     } else if input.fall_flying {
         travel_fall_flying(body, input, state);
     } else {
@@ -715,6 +744,15 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
     }
 }
 
+/// `floatInLiquidWhileRidden`: a mount carrying a passenger, of a type in
+/// `minecraft:can_float_while_ridden`, gains 0.04 of upward motion while the
+/// `minecraft:entity_floatable` fluid (water) is deeper than its fluid jump threshold.
+fn float_in_liquid_while_ridden(input: &TravelInput, state: &mut TravelState) {
+    if input.float_while_ridden && input.fluids.water > input.fluid_jump_threshold {
+        state.motion.y += f64::from(0.04_f32);
+    }
+}
+
 /// `travelInWater`'s slow-down: 0.9 while sprinting, else `getWaterSlowDown` (0.8, the
 /// skeleton horse's 0.96; an input that never set it keeps 0.8).
 fn water_slow_down(input: &TravelInput) -> f32 {
@@ -998,8 +1036,24 @@ impl TravelBody for MobTravelBody<'_> {
     }
 
     fn context(&self) -> CollisionContext {
+        // `PowderSnowBlock.canEntityWalkOnPowderSnow` of the mob (its type tag or boots).
+        let walks_on_powder_snow =
+            self.world
+                .context_ref()
+                .entities
+                .get(self.id)
+                .is_some_and(|entity| match &entity.kind {
+                    EntityKind::Mob(mob) => can_walk_on_powder_snow(
+                        entity.base.type_id,
+                        mob.mob
+                            .equipment
+                            .get(plank_items::components::equippable::EquipmentSlot::Feet),
+                    ),
+                    _ => false,
+                });
         match self.base() {
             Some(base) => CollisionContext {
+                walks_on_powder_snow,
                 stands_on_lava: crate::entity::mob::kinds::strider::stands_on_lava(
                     self.world.as_dyn(),
                     self.id,

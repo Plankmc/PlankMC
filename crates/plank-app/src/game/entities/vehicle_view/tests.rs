@@ -60,3 +60,53 @@ fn m11d_seam_vehicle_hurt_syncs_the_metadata() {
     }
     assert!(data_about(&recorder, id).is_empty());
 }
+
+/// Clearing a command cart's command (and turning output tracking off) sends the new
+/// empty values to viewers already tracking it: vanilla's synched `set` marks the fields
+/// dirty when they change, even though the empty values are the defaults the pairing
+/// omits.
+#[test]
+fn clearing_a_cart_command_sends_the_empty_values() {
+    use plank_game::entity::vehicle::command_minecart;
+    use plank_items::components::text::encode_component;
+    use plank_items::ops::NbtOps;
+    use plank_types::TextComponent;
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = state
+        .summon_entity(
+            "minecraft:command_block_minecart",
+            Vec3::new(3.5, -60.0, 3.5),
+            None,
+        )
+        .unwrap();
+    {
+        let mut world = state.level_blocks();
+        command_minecart::set_command(&mut world, id, "say hi");
+        let output = encode_component(&NbtOps, &TextComponent::text("[10:11:12] hi")).unwrap();
+        command_minecart::set_last_output(&mut world, id, Some(output));
+    }
+    state.tick(Instant::now());
+    let sent = data_about(&recorder, id);
+    assert!(
+        sent.contains(&(13, EntityDataValue::String("say hi".to_owned()))),
+        "the command paired: {sent:?}"
+    );
+    recorder.0.lock().unwrap().clear();
+    {
+        let mut world = state.level_blocks();
+        assert!(command_minecart::apply_editor_edit(
+            &mut world, id, "", false, true
+        ));
+    }
+    state.tick(Instant::now());
+    let sent = data_about(&recorder, id);
+    assert!(
+        sent.contains(&(13, EntityDataValue::String(String::new()))),
+        "the cleared command reached the viewer: {sent:?}"
+    );
+    assert!(
+        sent.contains(&(14, EntityDataValue::Component(TextComponent::text("")))),
+        "the cleared output reached the viewer: {sent:?}"
+    );
+}

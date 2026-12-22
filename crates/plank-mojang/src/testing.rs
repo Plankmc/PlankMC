@@ -132,6 +132,7 @@ fn install_registries_once() -> Result<()> {
             .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
         let loaded = ensure_locked(release)?.registry_data()?;
         plank_data::registry::install_synced_registries(version, loaded.synced);
+        plank_data::tags::install_tags(version, loaded.tags);
         plank_data::providers::install_context_providers(
             version,
             loaded.providers.int_providers,

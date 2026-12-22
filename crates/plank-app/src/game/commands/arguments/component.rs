@@ -9,6 +9,8 @@
 //! * `nbt` contents with a `block` source resolve to empty text (the command world cannot
 //!   read block entities without the mutable level view).
 //! * `object` player contents are not validated against a profile service.
+//! * `score` contents resolve against the scoreboard (a `*` name is the entity the command
+//!   resolves for: each title recipient).
 //! * `selector` contents inside a `show_text` hover are rejected.
 //! * Codec failure messages (the argument of `argument.component.invalid`) are Plank's own
 //!   wording.
@@ -17,6 +19,7 @@ use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, StringReader,
     Suggestions, SuggestionsBuilder,
 };
+use plank_game::scoreboard::NumberFormat;
 use plank_nbt::{Compound, Tag};
 use plank_types::text::{
     Content, DataSource, NamedColor, NbtContent, ObjectContent, ObjectInfo, Style, TextColor,
@@ -207,13 +210,25 @@ impl ParsedComponent {
         source: &CommandSource,
         world: &dyn CommandWorld,
     ) -> Result<TextComponent, CommandSyntaxError> {
-        self.resolve_at(source, world, 0)
+        self.resolve_for(source, world, None)
+    }
+
+    /// [`Self::resolve`] with the entity a `*` score name stands for (vanilla's
+    /// `ResolutionContext.defaultScoreboardEntity`): `/title` passes each recipient.
+    pub fn resolve_for(
+        &self,
+        source: &CommandSource,
+        world: &dyn CommandWorld,
+        score_entity: Option<&str>,
+    ) -> Result<TextComponent, CommandSyntaxError> {
+        self.resolve_at(source, world, score_entity, 0)
     }
 
     fn resolve_at(
         &self,
         source: &CommandSource,
         world: &dyn CommandWorld,
+        score_entity: Option<&str>,
         depth: usize,
     ) -> Result<TextComponent, CommandSyntaxError> {
         if depth > RESOLVE_DEPTH_LIMIT {
@@ -230,7 +245,10 @@ impl ParsedComponent {
                     key: key.clone(),
                     args: args
                         .iter()
-                        .map(|arg| arg.resolve_at(source, world, depth + 1).map(Into::into))
+                        .map(|arg| {
+                            arg.resolve_at(source, world, score_entity, depth + 1)
+                                .map(Into::into)
+                        })
                         .collect::<Result<_, _>>()?,
                     fallback: fallback.clone(),
                 },
@@ -242,7 +260,9 @@ impl ParsedComponent {
                 ..
             } => {
                 let separator = match separator {
-                    Some(separator) => separator.resolve_at(source, world, depth + 1)?,
+                    Some(separator) => {
+                        separator.resolve_at(source, world, score_entity, depth + 1)?
+                    }
                     None => TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)),
                 };
                 let names = selector
@@ -260,7 +280,7 @@ impl ParsedComponent {
                 ..TextComponent::default()
             },
             ParsedContent::Score { name, objective } => {
-                resolve_score(name, objective, source, world)?
+                resolve_score(name, objective, source, world, score_entity)?
             }
             ParsedContent::Nbt {
                 path,
@@ -276,13 +296,17 @@ impl ParsedComponent {
                 data_source,
                 source,
                 world,
+                score_entity,
                 depth,
             )?,
             ParsedContent::Object { info, fallback } => {
                 let fallback = match fallback {
-                    Some(fallback) => {
-                        Some(Box::new(fallback.resolve_at(source, world, depth + 1)?))
-                    }
+                    Some(fallback) => Some(Box::new(fallback.resolve_at(
+                        source,
+                        world,
+                        score_entity,
+                        depth + 1,
+                    )?)),
                     None => None,
                 };
                 TextComponent {
@@ -297,7 +321,7 @@ impl ParsedComponent {
         for child in &self.extra {
             result
                 .extra
-                .push(child.resolve_at(source, world, depth + 1)?);
+                .push(child.resolve_at(source, world, score_entity, depth + 1)?);
         }
         result.style = apply_style(&self.style, std::mem::take(&mut result.style));
         Ok(result)
@@ -325,8 +349,14 @@ fn resolve_score(
     objective: &str,
     source: &CommandSource,
     world: &dyn CommandWorld,
+    score_entity: Option<&str>,
 ) -> Result<TextComponent, CommandSyntaxError> {
     let holder = match name {
+        // `ScoreContents.resolve`: the wildcard holder is the entity the command
+        // resolves for (the title recipient), every other name is used as written.
+        ScoreName::Plain(name) if name == "*" => {
+            score_entity.map_or_else(|| name.clone(), std::borrow::ToOwned::to_owned)
+        }
         ScoreName::Plain(name) => name.clone(),
         ScoreName::Selector { pattern, selector } => {
             let found = selector.find_targets(source, world, &world.entities())?;
@@ -357,10 +387,11 @@ fn resolve_nbt(
     data_source: &NbtSource,
     source: &CommandSource,
     world: &dyn CommandWorld,
+    score_entity: Option<&str>,
     depth: usize,
 ) -> Result<TextComponent, CommandSyntaxError> {
     let separator = match separator {
-        Some(separator) => separator.resolve_at(source, world, depth + 1)?,
+        Some(separator) => separator.resolve_at(source, world, score_entity, depth + 1)?,
         None => TextComponent::text(", "),
     };
     let datas: Vec<Compound> = match data_source {
@@ -387,7 +418,7 @@ fn resolve_nbt(
             if interpret {
                 // An unparsable component value contributes nothing, as vanilla's catch.
                 if let Ok(parsed) = ParsedComponent::decode(tag) {
-                    parts.push(parsed.resolve_at(source, world, depth + 1)?);
+                    parts.push(parsed.resolve_at(source, world, score_entity, depth + 1)?);
                 }
             } else {
                 parts.push(super::nbt_pretty::to_component(tag, plain));
@@ -423,6 +454,21 @@ fn plain(text: String) -> ParsedComponent {
         content: ParsedContent::Text(text),
         style: Style::default(),
         extra: Vec::new(),
+    }
+}
+
+/// A score as the references show it (`ReadOnlyScoreInfo.formatValue`): the effective
+/// number format, the plain value when none is set.
+fn format_score(value: i32, format: Option<&NumberFormat>) -> TextComponent {
+    match format {
+        Some(NumberFormat::Blank) => TextComponent::text(""),
+        Some(NumberFormat::Fixed(text)) => text.clone(),
+        Some(NumberFormat::Styled(style)) => {
+            let mut text = TextComponent::text(value.to_string());
+            text.style = style.clone();
+            text
+        }
+        None => TextComponent::text(value.to_string()),
     }
 }
 

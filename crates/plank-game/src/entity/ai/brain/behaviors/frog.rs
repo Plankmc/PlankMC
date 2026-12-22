@@ -456,7 +456,7 @@ impl LongJumpMidJump {
         set_pose(cx, POSE_STANDING);
         memories.erase(MemoryId::LongJumpMidJump);
         let (min, max) = self.time_between_long_jumps;
-        let next = cx.mob.l().next_int_bounded(max - min + 1) + min;
+        let next = cx.mob.l().next_int_between_inclusive(min, max);
         memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
     }
 }
@@ -565,7 +565,7 @@ impl LongJumpToPreferredBlock {
         let can_start = base.on_ground && !base.physics.in_water && !in_lava && !honey;
         if !can_start {
             let (min, max) = self.time_between_long_jumps;
-            let next = (cx.mob.l().next_int_bounded(max - min + 1) + min) / 2;
+            let next = (cx.mob.l().next_int_between_inclusive(min, max)) / 2;
             memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
         }
         can_start
@@ -621,7 +621,7 @@ impl LongJumpToPreferredBlock {
             && (self.chosen_jump.is_some() || !self.jump_candidates.is_empty());
         if !valid && !memories.has(MemoryId::LongJumpMidJump) {
             let (min, max) = self.time_between_long_jumps;
-            let next = (cx.mob.l().next_int_bounded(max - min + 1) + min) / 2;
+            let next = (cx.mob.l().next_int_between_inclusive(min, max)) / 2;
             memories.set(MemoryId::LongJumpCooldownTicks, MemoryValue::Int(next));
             memories.erase(MemoryId::LookTarget);
         }
@@ -1286,9 +1286,9 @@ fn walk_to_target(cx: &mut AiCx<'_, '_>, memories: &mut Memories, target: Entity
     );
 }
 
-/// `eatEntity`: the eat sound; the target hurt by the frog, and the variant froglight dropped
-/// when an eaten magma cube dies (the loot table would drop it, but its frog variant predicate
-/// is not read yet: a known difference).
+/// `eatEntity`: the eat sound and the target hurt by the frog. An eaten magma cube's
+/// froglight is a death-loot entry (conditioned on the frog's variant), so the ordinary
+/// mob-loot path drops it, and `doMobLoot` off drops nothing.
 fn eat_entity(cx: &mut AiCx<'_, '_>, target: EntityRef, eat_sound: &str) {
     if let Some(sound) = crate::blocks::sign::sound_id(eat_sound) {
         cx.mob.sound(sound, 2.0, 1.0);
@@ -1299,23 +1299,7 @@ fn eat_entity(cx: &mut AiCx<'_, '_>, target: EntityRef, eat_sound: &str) {
     if !facts.alive {
         return;
     }
-    let magma_cube = crate::entity::types::type_name(facts.type_id) == Some("minecraft:magma_cube");
     crate::entity::mob::attack::do_hurt_target(cx.mob, target);
-    let dead = cx.mob.living(target).is_none_or(|facts| !facts.alive);
-    if magma_cube && dead {
-        let variant = match &cx.mob.mob().species {
-            crate::entity::mob::species::Species::Frog(data) => data.variant,
-            _ => frog::DEFAULT_VARIANT,
-        };
-        let Some(item) = plank_items::ItemId::from_name(frog::froglight(variant)) else {
-            return;
-        };
-        crate::entity::mob::death::spawn_at_location(
-            cx.mob.world,
-            [facts.pos.x, facts.pos.y, facts.pos.z],
-            plank_items::ItemStack::new(item, 1, plank_items::ComponentPatch::EMPTY),
-        );
-    }
 }
 
 /// `Vec3` helpers (vanilla's own arithmetic on `plank_types::Vec3`).

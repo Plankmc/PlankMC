@@ -105,21 +105,22 @@ pub fn state_for_placement(
 /// `VineBlock.canSupportAtFace`.
 fn vine_supported_at(
     world: &dyn BlockWorld,
-    vine: u16,
+    vine_state: u16,
     pos: BlockPos,
     direction: Direction,
 ) -> bool {
+    // Test order is pinned: down is refused outright, then the neighbour in the face's
+    // direction, then up, and only a side face reads the vine overhead.
     if direction == Direction::Down {
-        return false;
+        false
+    } else if attachable(world, pos, direction) {
+        true
+    } else if direction == Direction::Up {
+        false
+    } else {
+        let overhead = world.state(relative(pos, Direction::Up));
+        same_block(overhead, vine_state) && has_face(overhead, direction)
     }
-    if attachable(world, pos, direction) {
-        return true;
-    }
-    if matches!(direction, Direction::Up) {
-        return false;
-    }
-    let above = world.state(relative(pos, Direction::Up));
-    same_block(above, vine) && has_face(above, direction)
 }
 
 /// `VineBlock.getUpdatedState`: drops the faces that lost their support.
@@ -220,5 +221,39 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
             if vine_has_faces(updated) { updated } else { 0 }
         }
         _ => state,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::memory::MemoryWorld;
+
+    /// The support order at a face: down is refused outright (even over a floor), a neighbour
+    /// covering the face accepts the side and up directions, up is then refused with nothing
+    /// covering it, and a side hangs from a vine of the same face above when nothing covers it.
+    #[test]
+    fn vine_support_checks_down_first_then_neighbour_then_overhead() {
+        let vine = plank_data::blocks::default_state("minecraft:vine").unwrap();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let at = BlockPos::new(0, 0, 0);
+        let north_vine = with_bool(vine, "north", true);
+
+        let mut world = MemoryWorld::new();
+        world.put(relative(at, Direction::Down), stone);
+        assert!(!vine_supported_at(&world, vine, at, Direction::Down));
+
+        world.put(relative(at, Direction::North), stone);
+        assert!(vine_supported_at(&world, vine, at, Direction::North));
+
+        let mut world = MemoryWorld::new();
+        world.put(relative(at, Direction::Up), stone);
+        assert!(vine_supported_at(&world, vine, at, Direction::Up));
+
+        let mut world = MemoryWorld::new();
+        assert!(!vine_supported_at(&world, vine, at, Direction::Up));
+        world.put(relative(at, Direction::Up), north_vine);
+        assert!(vine_supported_at(&world, vine, at, Direction::North));
+        assert!(!vine_supported_at(&world, vine, at, Direction::South));
     }
 }

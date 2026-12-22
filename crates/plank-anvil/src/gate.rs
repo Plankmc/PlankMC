@@ -5,7 +5,10 @@
 //! range has exactly the 26.3 format. Anything outside it (older, newer, or without a
 //! `DataVersion` at all) is **refused**: left untouched on disk, never re-stamped and never
 //! overwritten. A refused `level.dat` stops the server; a refused chunk or player file is
-//! served from defaults in memory only.
+//! served from defaults in memory only. A structure template file is refused the same way
+//! (its supported range is 5016 up to the running version in both modes): Plank has no
+//! fixer for that path, so an older generated template does not load and the template
+//! manager falls through to the next source.
 //!
 //! [`floor`] is the single switch for the lower bound of each kind of object (concern C2), so
 //! a later decision to accept older saved data of some kind is a one-line change.
@@ -28,6 +31,10 @@ pub const fn floor_for(version: GameVersion, kind: DataKind) -> i32 {
     match version {
         GameVersion::V26_3 => MIN_DATA_VERSION,
         GameVersion::V26_4 => match kind {
+            // A structure template's palette format and block ids are the same in 26.3
+            // and 26.4, so a 26.3 template opens in a 26.4 world without the fixer step
+            // the other kinds need.
+            DataKind::StructureTemplate => MIN_DATA_VERSION,
             DataKind::LevelDat | DataKind::Chunk | DataKind::Player | DataKind::SavedData(_) => {
                 GameVersion::V26_4.data_version()
             }
@@ -72,6 +79,8 @@ pub enum DataKind {
     Player,
     /// A saved-data file, by identifier (for example `minecraft:world_gen_settings`).
     SavedData(&'static str),
+    /// A structure template file in the world's generated folder.
+    StructureTemplate,
 }
 
 /// The decision of the gate.
@@ -92,9 +101,11 @@ pub enum Gate {
 /// (concern C2: Paper leaves untouched saved data at its old `DataVersion`).
 pub const fn floor(kind: DataKind) -> i32 {
     match kind {
-        DataKind::LevelDat | DataKind::Chunk | DataKind::Player | DataKind::SavedData(_) => {
-            MIN_DATA_VERSION
-        }
+        DataKind::LevelDat
+        | DataKind::Chunk
+        | DataKind::Player
+        | DataKind::SavedData(_)
+        | DataKind::StructureTemplate => MIN_DATA_VERSION,
     }
 }
 
@@ -131,11 +142,12 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [DataKind; 4] = [
+    const KINDS: [DataKind; 5] = [
         DataKind::LevelDat,
         DataKind::Chunk,
         DataKind::Player,
         DataKind::SavedData("minecraft:world_gen_settings"),
+        DataKind::StructureTemplate,
     ];
 
     #[test]

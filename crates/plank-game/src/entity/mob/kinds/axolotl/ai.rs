@@ -531,8 +531,9 @@ impl TryFindWater {
 // =============================================================================================
 
 /// `Axolotl.onStopAttacking`: when the target died to a player's damage and that player is
-/// within 20 blocks, they get regeneration (base 100 ticks up to 2400, the current duration
-/// added).
+/// inside the axolotl's box grown by 20 blocks, `applySupportingEffects` gives regeneration
+/// (base 100 ticks up to 2400, the current duration added, unless one of 2400 or more is
+/// running) and removes Mining Fatigue.
 pub fn on_stop_attacking(cx: &mut AiCx<'_, '_>, _: &mut Memories, target: EntityRef) {
     let Some(facts) = cx.mob.living(target) else {
         return;
@@ -555,38 +556,60 @@ pub fn on_stop_attacking(cx: &mut AiCx<'_, '_>, _: &mut Memories, target: Entity
     let Some(EntityRef::Player(player)) = source.causing else {
         return;
     };
-    let pos = cx.mob.base().pos;
     let Some(player_facts) = cx.mob.players.living(player) else {
         return;
     };
-    let (dx, dy, dz) = (
-        player_facts.feet.x - pos.x,
-        player_facts.feet.y - pos.y,
-        player_facts.feet.z - pos.z,
+    // `level.getEntitiesOfClass(Player.class, body.getBoundingBox().inflate(20.0))`.
+    let search = crate::entity::ai::goal::target::inflate(
+        cx.mob.base().bounding_box(),
+        PLAYER_REGEN_DETECTION_RANGE,
+        PLAYER_REGEN_DETECTION_RANGE,
+        PLAYER_REGEN_DETECTION_RANGE,
     );
-    if dx * dx + dy * dy + dz * dz > PLAYER_REGEN_DETECTION_RANGE * PLAYER_REGEN_DETECTION_RANGE {
+    let player_box = player_facts.bounding_box;
+    if !(search[0] < player_box[3]
+        && search[3] > player_box[0]
+        && search[1] < player_box[4]
+        && search[4] > player_box[1]
+        && search[2] < player_box[5]
+        && search[5] > player_box[2])
+    {
         return;
     }
-    let Some(id) = plank_data::effects::mob_effect_id("minecraft:regeneration") else {
-        return;
-    };
-    let current = player_facts
-        .effect_levels
-        .iter()
-        .find(|(effect, _, _)| *effect == u32::from(id))
-        .map_or(0, |(_, _, duration)| *duration);
-    let duration = REGEN_BUFF_MAX_DURATION.min(REGEN_BUFF_BASE_DURATION + current);
-    let effect = MobEffectInstance::new(u32::from(id), duration, 0);
     let owner = EntityRef::Stored(cx.mob.id);
-    let (world, players) = (&mut *cx.mob.world, &mut *cx.mob.players);
-    players.apply(
-        world,
-        player,
-        crate::entity::players::PlayerChange::AddEffect {
-            effect,
-            source: Some(owner),
-        },
-    );
+    // `applySupportingEffects`: regeneration unless one of 2400 ticks or more runs.
+    if let Some(id) = plank_data::effects::mob_effect_id("minecraft:regeneration") {
+        let running = player_facts
+            .effect_levels
+            .iter()
+            .find(|(effect, _, _)| *effect == u32::from(id));
+        let current = running.map_or(0, |(_, _, duration)| *duration);
+        // `regenEffect == null || regenEffect.endsWithin(2399)`: `duration <= ticks`.
+        if running.is_none() || current < REGEN_BUFF_MAX_DURATION {
+            let duration = REGEN_BUFF_MAX_DURATION.min(REGEN_BUFF_BASE_DURATION + current);
+            let effect = MobEffectInstance::new(u32::from(id), duration, 0);
+            let (world, players) = (&mut *cx.mob.world, &mut *cx.mob.players);
+            players.apply(
+                world,
+                player,
+                crate::entity::players::PlayerChange::AddEffect {
+                    effect,
+                    source: Some(owner),
+                },
+            );
+        }
+    }
+    // The Mining Fatigue is removed even when the regeneration needed no extension.
+    if let Some(fatigue) = plank_data::effects::mob_effect_id("minecraft:mining_fatigue") {
+        let (world, players) = (&mut *cx.mob.world, &mut *cx.mob.players);
+        players.apply(
+            world,
+            player,
+            crate::entity::players::PlayerChange::RemoveEffect {
+                effect: u32::from(fatigue),
+            },
+        );
+    }
 }
 
 // =============================================================================================
@@ -609,24 +632,26 @@ pub fn try_play_dead(
         return;
     };
     let in_water = entity.base.physics.in_water;
+    let no_ai = mob.mob.no_ai;
     let playing_dead = matches!(&mob.species, Species::Axolotl(data) if data.playing_dead);
     let health = mob.living.health;
     let max_health = mob.living.max_health();
     let from_entity = source.causing.is_some() || source.direct.is_some();
-    if !in_water || playing_dead || !from_entity || amount >= health {
+    if no_ai || !in_water || playing_dead || !from_entity || amount >= health {
         return;
     }
+    // `random.nextInt(3) == 0 && (random.nextInt(3) < damage || health / max < 0.5)`: the
+    // second draw and the health test are only evaluated after the first draw passed.
     let random = &mut world.context().random;
-    let first = random.next_int_bounded(3);
-    let takes = first == 0 || {
-        #[allow(
-            clippy::cast_precision_loss,
-            reason = "a draw of 0..2 compared to a float damage"
-        )]
-        let draw = random.next_int_bounded(3) as f32;
-        draw < amount || health / max_health < 0.5
-    };
-    if !takes {
+    if random.next_int_bounded(3) != 0 {
+        return;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a draw of 0..2 compared to a float damage"
+    )]
+    let draw = random.next_int_bounded(3) as f32;
+    if !(draw < amount || health / max_health < 0.5) {
         return;
     }
     if let Some(entity) = world.context().entities.get_mut(id)

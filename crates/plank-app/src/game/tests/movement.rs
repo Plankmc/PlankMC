@@ -3,6 +3,7 @@
 
 #![allow(clippy::float_cmp)] // positions and rotations are copied or exactly representable
 
+use plank_data::GameVersion;
 use plank_protocol::Packet;
 use plank_protocol::packets::play::{
     AcceptTeleportation, ClientTickEnd, MovePlayerPos, MovePlayerPosRot, MovePlayerRot,
@@ -189,6 +190,49 @@ impl Joined {
             .players
             .get(&1)
             .is_some_and(|p| !p.is_disconnected())
+    }
+}
+
+/// A player who only walks is never idle-kicked; one who stands still is.
+///
+/// `ServerGamePacketListenerImpl.handlePlayerKnownMovement` resets the idle clock when the
+/// client's movement is longer than 1e-5, and `tick` kicks past the timeout.
+#[test]
+fn walking_resets_the_idle_clock() {
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let old = crate::game::now_ms() - 120_000;
+            // Standing still: the idle kick.
+            let mut still = Joined::new(ServerSettings::default());
+            still.state.set_player_idle_timeout(1);
+            still
+                .state
+                .players
+                .get_mut(&1)
+                .unwrap()
+                .set_last_action_ms(old);
+            still.tick();
+            assert!(!still.online(), "{version}: an idle player is kicked");
+            // Walking: the accepted move resets the clock.
+            let mut walking = Joined::new(ServerSettings::default());
+            walking.state.set_player_idle_timeout(1);
+            walking
+                .state
+                .players
+                .get_mut(&1)
+                .unwrap()
+                .set_last_action_ms(old);
+            walking.move_tick(walking.offset(0.5, 0.0, 0.0));
+            assert!(
+                walking.state.players[&1].last_action_ms() > old,
+                "{version}: the move did not reset the idle clock"
+            );
+            walking.tick();
+            assert!(
+                walking.online(),
+                "{version}: a walking player is not kicked"
+            );
+        });
     }
 }
 

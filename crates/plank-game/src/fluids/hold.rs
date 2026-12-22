@@ -151,6 +151,12 @@ pub fn place_liquid(
             // `CampfireBlock.placeLiquid`: the sound and the dowse first, then the write.
             if lit {
                 play_block_sound(world, pos, "minecraft:entity.generic.extinguish_fire");
+                // `CampfireBlock.douse(null, ...)`: `block_change` without a source.
+                world.post_game_event(
+                    crate::world::game_event::GameEvent::BLOCK_CHANGE,
+                    crate::world::game_event::block_center(pos),
+                    &crate::world::game_event::GameEventContext::default(),
+                );
             }
             world.set_block_default(pos, with_bool(wet, "lit", false), UpdateFlags::ALL);
         }
@@ -336,6 +342,7 @@ mod tests {
 
     #[test]
     fn barriers_take_only_water_and_only_from_creative_players() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // `BarrierBlock.canPlaceLiquid`: a creative player falls back to the waterloggable
         // rule (water only); anyone else is refused.
         let barrier = default_state("minecraft:barrier").unwrap();
@@ -378,6 +385,7 @@ mod tests {
         let campfire = s("campfire", &[("lit", "true"), ("waterlogged", "false")]);
         let q = BlockPos::new(4, 64, 0);
         world.put(q, campfire);
+        world.listen(q, 16);
         world.context().events.drain();
         assert!(place_liquid(&mut world, q, campfire, water));
         let out = world.state(q);
@@ -387,6 +395,15 @@ mod tests {
             e,
             WorldEvent::Sound { sound, .. } if Some(sound) == extinguish
         )));
+        // `CampfireBlock.placeLiquid` douses with a null source: `block_change` at its centre.
+        assert_eq!(
+            world.take_game_events(),
+            [crate::world::memory::GameEventPost {
+                event: crate::world::game_event::GameEvent::BLOCK_CHANGE,
+                origin: plank_types::Vec3::new(4.5, 64.5, 0.5),
+                context: crate::world::game_event::GameEventContext::default(),
+            }]
+        );
         // Lit candles go out too.
         let candles = s("candle", &[("lit", "true"), ("candles", "2")]);
         let r = BlockPos::new(8, 64, 0);

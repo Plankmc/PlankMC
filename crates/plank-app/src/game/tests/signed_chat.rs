@@ -209,6 +209,7 @@ fn request_join(
             connection,
             profile,
             client_info: None,
+            latency_ms: 0,
             address,
             sink: Box::new(recorder.clone()),
         }),
@@ -774,6 +775,18 @@ fn enforcement_without_a_session_is_a_red_message_not_a_kick() {
     assert_last_red(&alpha, "chat.disabled.missingProfileKey");
     assert!(chats(&bravo).is_empty());
     assert!(state.players.contains_key(&1), "missing key is not a kick");
+}
+
+#[test]
+fn a_chat_resets_the_idle_clock() {
+    let authority = Arc::new(TestAuthority::new(false));
+    let cache = Arc::new(RecordingCache::default());
+    let (mut state, storage, channel) = signed_state(&authority, &cache, |_| {});
+    let _alpha = join(&mut state, &storage, &channel, 1, "Alpha");
+    let old = now_ms() - 120_000;
+    state.players.get_mut(&1).unwrap().set_last_action_ms(old);
+    send_chat(&mut state, 1, unsigned_chat("hello"));
+    assert!(state.players[&1].last_action_ms() > old);
 }
 
 #[test]

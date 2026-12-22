@@ -57,6 +57,7 @@ pub(super) fn field<'v>(
         .ok_or_else(|| invalid(format!("missing feature field '{name}'")))
 }
 
+/// Decodes the block state provider field `name`.
 fn state_provider(
     object: &Map<String, Value>,
     name: &str,
@@ -64,18 +65,22 @@ fn state_provider(
     BlockStateProvider::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
 }
 
+/// Decodes the int provider field `name`.
 fn int_provider(object: &Map<String, Value>, name: &str) -> Result<IntProvider, FeatureError> {
     IntProvider::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
 }
 
+/// Decodes the block predicate field `name`.
 fn predicate(object: &Map<String, Value>, name: &str) -> Result<BlockPredicate, FeatureError> {
     BlockPredicate::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
 }
 
+/// Decodes the block set field `name`.
 fn block_set(object: &Map<String, Value>, name: &str) -> Result<BlockSet, FeatureError> {
     BlockSet::decode(field(object, name)?).map_err(|error| invalid(error.to_string()))
 }
 
+/// Decodes the single block state field `name`.
 fn state_field(object: &Map<String, Value>, name: &str) -> Result<u16, FeatureError> {
     block_state(field(object, name)?)
         .ok_or_else(|| invalid(format!("feature field '{name}' must be a block state")))
@@ -200,6 +205,7 @@ struct RandomNeighborSpread {
 }
 
 impl RandomNeighborSpread {
+    /// Decodes the spread's block, accepted neighbours, replacement test and offset providers.
     fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
         Ok(Self {
             block: state_provider(object, "block")?,
@@ -266,6 +272,8 @@ struct SingleBlockPillar {
 }
 
 impl SingleBlockPillar {
+    /// Decodes the pillar's block, direction, optional replacement test, continue chance and
+    /// cap feature.
     fn decode(
         object: &Map<String, Value>,
         resolver: &mut Resolver<'_>,
@@ -379,6 +387,7 @@ struct ProjectedRandomPatchySquare {
 }
 
 impl ProjectedRandomPatchySquare {
+    /// Decodes the square's block, projection test, size and projection limit.
     fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
         let max_projection_height = field(object, "max_projection_height")?
             .as_i64()
@@ -498,6 +507,7 @@ enum PoolVisit {
 }
 
 impl Delta {
+    /// Decodes the delta's core and rim states and its disc and skirt sizes.
     fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
         Ok(Self {
             core: state_field(object, "contents")?,
@@ -507,6 +517,8 @@ impl Delta {
         })
     }
 
+    /// Whether the spot is free for the delta: not its core or a protected block, solid on
+    /// every side and open above.
     fn is_clear(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
         let state = level.block(pos);
         if same_block(state, self.core) || DELTA_CANNOT_REPLACE.contains(&block_name(state)) {
@@ -631,6 +643,8 @@ struct SteppedColumnCluster {
 }
 
 impl SteppedColumnCluster {
+    /// Decodes the cluster's block, through and replacement tests, excluded floor set and
+    /// reach providers.
     fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
         Ok(Self {
             block: state_provider(object, "block")?,
@@ -803,6 +817,7 @@ struct ReplaceBlobs {
 }
 
 impl ReplaceBlobs {
+    /// Decodes the blob's target and replacement states and its radius provider.
     fn decode(object: &Map<String, Value>) -> Result<Self, FeatureError> {
         Ok(Self {
             target: state_field(object, "target")?,
@@ -1041,6 +1056,7 @@ mod tests {
         });
     }
 
+    /// The box iterator visits a small box in the official ring order.
     #[test]
     fn manhattan_box_visits_rings_in_vanilla_order() {
         plank_mojang::testing::install_templates().expect("official server jar");
@@ -1064,6 +1080,7 @@ mod tests {
         );
     }
 
+    /// The box iterator visits every position of the box exactly once.
     #[test]
     fn manhattan_box_covers_the_box_once() {
         plank_mojang::testing::install_templates().expect("official server jar");

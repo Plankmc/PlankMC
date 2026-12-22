@@ -61,10 +61,6 @@ fn uniform(value: Obj<'_>) -> Result<(i32, i32), FeatureError> {
     Ok((value.int("min_inclusive")?, value.int("max_inclusive")?))
 }
 
-fn between(random: &mut Random, (min, max): (i32, i32)) -> i32 {
-    random.next_int_bounded(max - min + 1) + min
-}
-
 impl TrunkPlacer {
     pub(super) fn decode(value: Obj<'_>) -> Result<Self, FeatureError> {
         let kind = match value.kind()? {
@@ -664,8 +660,12 @@ impl TrunkPlacer {
             return Vec::new();
         };
         Self::place_below_trunk(level, sets, random, off(origin, 0, -1, 0), tree);
-        let first = 0.max(height - 1 + between(random, *branch_start));
-        let mut second = 0.max(height - 1 + between(random, *second_branch_start));
+        let first =
+            0.max(height - 1 + random.next_int_between_inclusive(branch_start.0, branch_start.1));
+        let mut second = 0.max(
+            height - 1
+                + random.next_int_between_inclusive(second_branch_start.0, second_branch_start.1),
+        );
         if second >= first {
             second += 1;
         }

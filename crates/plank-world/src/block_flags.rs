@@ -121,6 +121,7 @@ mod tests {
     fn the_table_is_per_version() {
         use plank_data::GameVersion;
         use plank_data::game_data::with_version;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let expected = |version: GameVersion| with_version(version, build).to_vec();
         let old = expected(GameVersion::V26_3);
@@ -146,6 +147,7 @@ mod tests {
     fn flags_table_matches_block_flags_in_both_versions() {
         use plank_data::GameVersion;
         use plank_data::game_data::with_version;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             with_version(version, || {
@@ -165,6 +167,7 @@ mod tests {
 
     #[test]
     fn air_blocks() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(flags("minecraft:air", &[]), PLAIN_AIR);
         // cave_air and void_air are air but not plain air: priming tests them (and they never
         // match a heightmap).
@@ -174,6 +177,7 @@ mod tests {
 
     #[test]
     fn solid_blocks_block_motion() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let all = NOT_AIR | MOTION_TAG | MOTION_NO_LEAVES_TAG;
         assert_eq!(flags("minecraft:stone", &[]), all);
         // Grass spreads on random ticks.
@@ -183,6 +187,7 @@ mod tests {
 
     #[test]
     fn leaves_block_motion_except_for_the_no_leaves_heightmap() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // The default state (distance 7, not persistent) randomly ticks (decay).
         let dry = flags("minecraft:oak_leaves", &[("waterlogged", "false")]);
         assert_eq!(dry, NOT_AIR | MOTION_TAG | RANDOM_TICKS);
@@ -206,6 +211,7 @@ mod tests {
 
     #[test]
     fn fluids_and_plants() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(flags("minecraft:water", &[]), NOT_AIR | FLUID);
         assert_eq!(flags("minecraft:water", &[("level", "8")]), NOT_AIR | FLUID);
         // Lava's fluid randomly ticks, water's does not.
@@ -228,6 +234,7 @@ mod tests {
 
     #[test]
     fn every_state_has_consistent_flags() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let count = u16::try_from(plank_data::blocks::STATE_COUNT).unwrap();
         for state in 0..count {
             let f = block_flags(state);
@@ -246,6 +253,7 @@ mod tests {
 
     #[test]
     fn random_ticks_follow_the_probe() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let ticks =
             |name: &str, properties: &[(&str, &str)]| flags(name, properties) & RANDOM_TICKS != 0;
         assert!(ticks("minecraft:wheat", &[("age", "0")]));

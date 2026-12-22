@@ -850,7 +850,10 @@ fn time_set_add_and_query_the_default_clock() {
             "Timeline minecraft:day has passed 0 repetition(s)",
         ]
     );
-    assert_eq!(state.clock_total_ticks("minecraft:overworld"), Some(6000));
+    assert_eq!(
+        state.clock_total_ticks(plank_ports::LevelId::OVERWORLD, "minecraft:overworld"),
+        Some(6000)
+    );
     assert_eq!(
         lines(&bravo)[0],
         "[Alpha: Set minecraft:overworld to 1000 tick(s)]"
@@ -904,9 +907,12 @@ fn time_pause_resume_rate_and_other_clocks() {
         "{}",
         got[11]
     );
-    assert_eq!(state.clock_total_ticks("minecraft:the_end"), Some(50));
     assert_eq!(
-        state.clock_rate_and_paused("minecraft:overworld"),
+        state.clock_total_ticks(plank_ports::LevelId::OVERWORLD, "minecraft:the_end"),
+        Some(50)
+    );
+    assert_eq!(
+        state.clock_rate_and_paused(plank_ports::LevelId::OVERWORLD, "minecraft:overworld"),
         Some((1.0e-5, false))
     );
 }

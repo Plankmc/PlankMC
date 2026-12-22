@@ -72,19 +72,21 @@ pub fn check_pressed(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
     signal::update_neighbour_for_output_signal(world, pos, block_id(state));
 }
 
-/// `onPlace`: a changed rail block solves its shape and checks the carts.
+/// `onPlace`: only a newly arrived detector block gets here — a state of the same block
+/// already standing changes nothing. A new detector first solves its shape through the
+/// shared rail placement step, and the carts are then judged against that solved state.
 pub fn on_place(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
-    old_state: u16,
-    moved_by_piston: bool,
+    previous_state: u16,
+    piston_moved: bool,
 ) {
-    if same_block(old_state, state) {
+    if same_block(previous_state, state) {
         return;
     }
-    let updated = super::update_state_on_place(world, state, pos, moved_by_piston);
-    check_pressed(world, pos, updated);
+    let solved_state = super::update_state_on_place(world, state, pos, piston_moved);
+    check_pressed(world, pos, solved_state);
 }
 
 /// The scheduled `tick`: a powered rail re-checks itself.

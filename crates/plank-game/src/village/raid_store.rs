@@ -130,21 +130,22 @@ impl RaidsStore {
     }
 
     /// `Raids.getNearbyRaid`: the nearest **active** raid whose centre is strictly closer
-    /// than `max_dist_sqr` (double distance, ties keep the first stored), or `None`.
-    pub fn get_nearby_raid(&self, pos: BlockPos, max_dist_sqr: i32) -> Option<i32> {
-        let mut closest = None;
-        let mut closest_distance = f64::from(max_dist_sqr);
-        for raid in &self.raids {
-            if !raid.active {
-                continue;
-            }
-            let distance = dist_sqr(raid.center, pos);
-            if distance < closest_distance {
-                closest = Some(raid.id);
-                closest_distance = distance;
+    /// than the limit in squared distance (ties keep the first stored), or `None`.
+    pub fn get_nearby_raid(&self, origin: BlockPos, limit_sqr: i32) -> Option<i32> {
+        let mut best_id = None;
+        let mut best_sqr = f64::from(limit_sqr);
+        for stored in &self.raids {
+            // Activity is settled before any distance is worked out, and the bar only
+            // moves on a strictly smaller reach, so a tie keeps the earlier stored raid.
+            if stored.active {
+                let reach_sqr = dist_sqr(stored.center, origin);
+                if reach_sqr < best_sqr {
+                    best_id = Some(stored.id);
+                    best_sqr = reach_sqr;
+                }
             }
         }
-        closest
+        best_id
     }
 
     /// The stored keys the store does not own.

@@ -1017,3 +1017,122 @@ async fn refusal_body_inner(lab: &mut Lab<'_>) -> Result<()> {
     lab.window("alpha opens", from, Style::QUIET, &cb_line);
     Ok(())
 }
+
+// =============================================================================================
+// Fresh defaults, a saved leading slash, and the nether source level
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn fresh_defaults_and_slash() {
+    differential("command_blocks_fresh_and_slash", |lab| {
+        Box::pin(fresh_body(lab))
+    });
+}
+
+/// Fresh blocks keep the registration defaults: a repeating block needs redstone (it does
+/// not count unpowered, then counts while powered), a fresh chain block is automatic (the
+/// impulse's chain runs it unpowered), and a command saved with a leading slash runs.
+async fn fresh_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "scoreboard objectives add fm dummy",
+        "setblock 0 -60 10 minecraft:repeating_command_block[facing=east]",
+        "data merge block 0 -60 10 {Command:\"scoreboard players add #r fm 1\"}",
+        "setblock 2 -60 10 minecraft:command_block[facing=east]",
+        "data merge block 2 -60 10 {Command:\"scoreboard players set #i fm 1\"}",
+        "setblock 3 -60 10 minecraft:chain_command_block[facing=east]",
+        "data merge block 3 -60 10 {Command:\"scoreboard players set #c fm 1\"}",
+    ])
+    .await?;
+    lab.steps("settle", 3).await?;
+    // The fresh `auto` of each block type.
+    for x in [0, 2, 3] {
+        get_field(lab, BlockPos::new(x, -60, 10), "auto").await?;
+    }
+    let from = lab.s.records().len();
+    lab.cmd("setblock 2 -59 10 minecraft:redstone_block")
+        .await?;
+    lab.s
+        .run_ticks("the impulse and its fresh chain", 4)
+        .await?;
+    lab.window("impulse and fresh chain", from, Style::QUIET, &cb_line);
+    let runs = get_score(lab, "fm", "#r").await?;
+    ensure!(
+        score_of(&runs).is_none(),
+        "the fresh repeating block counted unpowered: {runs}"
+    );
+    for holder in ["#i", "#c"] {
+        let answer = get_score(lab, "fm", holder).await?;
+        ensure!(score_of(&answer) == Some(1), "{holder}: {answer}");
+    }
+
+    let from = lab.s.records().len();
+    lab.cmd("setblock 0 -59 10 minecraft:redstone_block")
+        .await?;
+    lab.s.run_ticks("the powered repeating block", 5).await?;
+    lab.window("powered repeating", from, Style::QUIET, &cb_line);
+    let runs = get_score(lab, "fm", "#r").await?;
+    let runs =
+        score_of(&runs).with_context(|| format!("the repeating block never counted: {runs}"))?;
+    ensure!(runs >= 1, "the repeating block counted only {runs}");
+
+    // A saved leading slash runs.
+    command_block(
+        lab,
+        BlockPos::new(5, -60, 10),
+        "minecraft:command_block[facing=east]",
+        "Command:\"/scoreboard players set #s fm 1\"",
+    )
+    .await?;
+    let from = lab.s.records().len();
+    lab.cmd("setblock 5 -59 10 minecraft:redstone_block")
+        .await?;
+    lab.s.run_ticks("the slashed impulse", 4).await?;
+    lab.window("slashed impulse", from, Style::QUIET, &cb_line);
+    let answer = get_score(lab, "fm", "#s").await?;
+    ensure!(score_of(&answer) == Some(1), "the slash command: {answer}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn nether_source_level() {
+    let setup = TickSetup {
+        ..TickSetup::default()
+            .with_operators(&[ALPHA])
+            .with_dimensions("minecraft:flat_all_dimensions")
+    };
+    differential_with(&setup, "command_blocks_nether_source", |lab| {
+        Box::pin(nether_level_body(lab))
+    });
+}
+
+/// A command block in the nether runs with the nether as its source level: its
+/// `execute if dimension` check passes only there.
+async fn nether_level_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "scoreboard objectives add lvl dummy",
+        "execute in minecraft:the_nether run tp Alpha 5.5 100.0 5.5",
+    ])
+    .await?;
+    lab.steps("settle in the nether", 12).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_nether run setblock 1 100 1 minecraft:command_block[facing=east]",
+        "execute in minecraft:the_nether run data merge block 1 100 1 {Command:\"execute if dimension minecraft:the_nether run scoreboard players set #n lvl 1\"}",
+    ])
+    .await?;
+    lab.steps("the nether block stands", 2).await?;
+    let from = lab.s.records().len();
+    lab.cmd("execute in minecraft:the_nether run setblock 1 101 1 minecraft:redstone_block")
+        .await?;
+    lab.s.run_ticks("the nether impulse", 6).await?;
+    lab.window("nether impulse", from, Style::QUIET, &cb_line);
+    let answer = get_score(lab, "lvl", "#n").await?;
+    ensure!(
+        score_of(&answer) == Some(1),
+        "the nether block ran its command in the nether: {answer}"
+    );
+    Ok(())
+}

@@ -51,6 +51,7 @@ fn ready(op: bool) -> (ServerState, Arc<MemoryStorage>, Channel, Recorder) {
             connection: ALEX,
             profile: GameProfile::offline("Alex"),
             client_info: None,
+            latency_ms: 0,
             address: None,
             sink: Box::new(recorder.clone()),
         }),

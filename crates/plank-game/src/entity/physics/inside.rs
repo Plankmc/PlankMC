@@ -61,6 +61,7 @@ use super::movement::{
 use super::support::{self, LEGACY_OFFSET};
 use crate::blocks::families::state::{get_int, is_air, name};
 use crate::entity::events::EntityEvent;
+use crate::entity::players::PlayerPort;
 use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
@@ -189,6 +190,10 @@ pub struct ContactBody {
     pub fall_kind: FallKind,
     /// `isPassenger` (the boat's fall rule).
     pub is_passenger: bool,
+    /// A sleeping living entity (`LivingEntity.isSleeping`): it may not use a portal.
+    pub sleeping: bool,
+    /// A creaking bound to its heart (`Creaking.isHeartBound`): it may not use a portal.
+    pub heart_bound: bool,
     /// `isClientAuthoritative`: a player controls it, so `isLocalInstanceAuthoritative` is
     /// false and the fall step does not run in the pass (the move-vehicle packet does it).
     pub client_authoritative: bool,
@@ -200,6 +205,9 @@ pub struct ContactBody {
     pub can_freeze: bool,
     /// `isSteppingCarefully` / `isSuppressingBounce`: sneaking.
     pub sneaking: bool,
+    /// The spawn protection as it applies to a player (`mayInteract`); `None` for a stored
+    /// entity or an unprotected player.
+    pub spawn_protection: Option<crate::interaction::rules::SpawnProtection>,
     /// Has the weaving effect (cobwebs hold less).
     pub weaving: bool,
     /// `isPushedByFluid` (players: not flying).
@@ -249,11 +257,14 @@ impl Default for ContactBody {
             no_physics: false,
             fall_kind: FallKind::Entity,
             is_passenger: false,
+            sleeping: false,
+            heart_bound: false,
             client_authoritative: false,
             living: false,
             fire_immune: false,
             can_freeze: true,
             sneaking: false,
+            spawn_protection: None,
             weaving: false,
             pushed_by_fluid: true,
             burning_time: 1.0,
@@ -298,6 +309,9 @@ impl ContactBody {
             living: facts.is_some_and(plank_data::entities::EntityType::is_living),
             fall_kind: super::movement::fall_kind_of_entity(entity),
             is_passenger: base.vehicle.is_some(),
+            // `isSleeping` of a mob; `isHeartBound` of a creaking.
+            sleeping: matches!(&entity.kind, EntityKind::Mob(mob) if mob.mob.sleeping_pos.is_some()),
+            heart_bound: matches!(&entity.kind, EntityKind::Mob(mob) if crate::entity::mob::kinds::creaking::is_heart_bound(mob)),
             // `isClientAuthoritative`: `getControllingPassenger` is a player.
             client_authoritative: crate::entity::riding::controlling_player_of_level(world, id)
                 .is_some(),
@@ -361,8 +375,10 @@ impl ContactBody {
             alive: facts.alive,
             no_physics: facts.spectator,
             living: true,
+            is_passenger: facts.vehicle.is_some(),
             can_freeze: !facts.spectator,
             sneaking: facts.sneaking,
+            spawn_protection: facts.spawn_protection,
             pushed_by_fluid: !facts.creative_flying,
             ..Self::default()
         }
@@ -704,6 +720,32 @@ pub fn hurt_stored(
         remove_entity(world, id, RemovalReason::Discarded);
     }
     true
+}
+
+/// [`hurt_stored`] with the causing player's main-hand stack (through the port) in
+/// the killer-weapon scratch for the duration: a death in this hurt reads it as the
+/// killer's weapon (Looting, `smelts_loot`), whatever the direct entity — a player's
+/// projectile counts the sword in his main hand, not the bow he fired with, exactly
+/// as the official loot context reads the attacking entity's equipment. The scratch
+/// the application set around its own hurt is restored afterwards. Projectile paths
+/// that hold the port hurt through here.
+pub fn hurt_stored_with_players(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    source: &DamageSource,
+    amount: f32,
+) -> bool {
+    let previous = world.context().mob_tick.killer_weapon.take();
+    if let Some(EntityRef::Player(player)) = source.causing
+        && let Some(stack) = players.equipment(player).first().cloned()
+        && !stack.is_empty()
+    {
+        world.context().mob_tick.killer_weapon = Some((player, stack));
+    }
+    let hurt = hurt_stored(world, id, source, amount);
+    world.context().mob_tick.killer_weapon = previous;
+    hurt
 }
 
 /// Whether the stored entity `id` is still in the level.
@@ -1334,7 +1376,7 @@ pub fn fire_ignite(world: &mut dyn BlockWorld, body: &mut ContactBody) {
     if body.remaining_fire_ticks < 0 {
         body.remaining_fire_ticks += 1;
     } else if body.entity.is_player() {
-        let extra = 1 + world.context().random.next_int_bounded(2);
+        let extra = world.context().random.next_int_origin_bound(1, 3);
         body.remaining_fire_ticks += extra;
     }
     if body.remaining_fire_ticks >= 0 {
@@ -1400,7 +1442,12 @@ pub fn base_tick_stored(world: &mut dyn BlockWorld, id: i32, in_lava: bool) {
         body.fall_distance *= 0.5;
     }
     write_back(world, &before, &body);
-    if body.pos.y < f64::from(world.min_y() - 64) {
+    if body.pos.y < f64::from(world.min_y() - 64)
+        || world
+            .context_ref()
+            .environment
+            .at_nether_ceiling_void(body.pos.y)
+    {
         remove_entity(world, id, RemovalReason::Discarded);
         return;
     }

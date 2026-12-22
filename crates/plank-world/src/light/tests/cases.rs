@@ -9,6 +9,7 @@ const SKY: LightKind = LightKind::Sky;
 
 #[test]
 fn torch_diamond_in_open_air() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&MEDIUM, 1);
     world.set(8, 24, 8, b.torch);
@@ -36,6 +37,7 @@ fn torch_diamond_in_open_air() {
 
 #[test]
 fn torch_light_crosses_chunk_border() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let center = ChunkPos::new(0, 0);
     // Order 1: the torch's chunk first, its neighbours later (their edge checks pull the
@@ -80,6 +82,7 @@ fn torch_light_crosses_chunk_border() {
 
 #[test]
 fn glowstone_under_bottom_slab() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&MEDIUM, 1);
     world.set(8, 24, 8, b.glowstone);
@@ -99,6 +102,7 @@ fn glowstone_under_bottom_slab() {
 
 #[test]
 fn stair_open_side_passes_full_side_blocks() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     // The stair's full side faces +X; its -X side is only half height.
     let mut open = TestWorld::new(&MEDIUM, 1);
@@ -121,6 +125,7 @@ fn stair_open_side_passes_full_side_blocks() {
 
 #[test]
 fn sky_under_one_leaves_block() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&MEDIUM, 1);
     world.fill((-16, 40, -16), (31, 40, 31), b.stone);
@@ -141,6 +146,7 @@ fn sky_under_one_leaves_block() {
 
 #[test]
 fn water_column_dampens_by_one() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&MEDIUM, 1);
     world.fill((-16, 20, -16), (31, 35, 31), b.water);
@@ -157,6 +163,7 @@ fn water_column_dampens_by_one() {
 
 #[test]
 fn roof_place_and_remove_restores_bytes() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&MEDIUM, 1);
     // Everything in section 0, so no section changes emptiness.
@@ -194,6 +201,7 @@ fn roof_place_and_remove_restores_bytes() {
 
 #[test]
 fn batch_relight_matches_the_reference() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let b = ids();
     let mut world = TestWorld::new(&MEDIUM, 1);
     world.fill((-16, 2, -16), (31, 2, 31), b.stone);

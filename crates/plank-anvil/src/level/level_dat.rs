@@ -28,6 +28,10 @@ const MAIN_SERIES: &str = "main";
 /// The brand Plank adds to `ServerBrands`.
 const BRAND: &str = "Plank";
 
+/// The `Data` key recording that the one-time POI ticket repair ran (`true` once it has).
+/// The official server does not read it; it only keeps the repair from running twice.
+const POI_REPAIR_DONE_KEY: &str = "PlankPoiTicketRepairDone";
+
 /// The dimension Paper respawns players in, written once so Paper finds it (a8).
 const PAPER_SPAWN_DIMENSION: &str = "paperSpawnDimension";
 
@@ -273,6 +277,26 @@ fn write_version_keys(data: &mut Compound) {
     );
 }
 
+/// The one-time POI repair gate of a stored `Data` compound: whether a Plank build
+/// saved this world (`"Plank"` among `ServerBrands`, the brand list the official
+/// server itself maintains) and whether the repair record is already written.
+pub(super) fn poi_repair_flags(data: &Compound) -> (bool, bool) {
+    let written_by_plank = data.list("ServerBrands").is_some_and(|items| {
+        items
+            .iter()
+            .filter_map(Tag::as_str)
+            .any(|brand| brand == BRAND)
+    });
+    let done = matches!(data.get(POI_REPAIR_DONE_KEY), Some(Tag::Byte(1)));
+    (written_by_plank, done)
+}
+
+/// Records that the one-time POI repair ran, in the `Data` compound of `root`.
+pub(super) fn set_poi_repair_done(root: &mut Compound) {
+    root.compound_entry("Data")
+        .insert(POI_REPAIR_DONE_KEY, true);
+}
+
 /// The stored brands with `"Plank"` appended if absent. Like vanilla's `PrimaryLevelData`, only
 /// string entries survive and duplicates collapse (it keeps them in a `LinkedHashSet`).
 fn brands_with_plank(stored: Option<&Tag>) -> Tag {
@@ -445,6 +469,27 @@ mod tests {
             brands_with_plank(Some(&Tag::from("Paper"))),
             Tag::List(vec![Tag::from("Plank")])
         );
+    }
+
+    /// The POI repair gate reads the world the way Plank wrote it: the brand list
+    /// says whether a Plank build saved this world, and the repair record says
+    /// whether the one-time repair already ran. Neither is a key the official
+    /// server reads.
+    #[test]
+    fn poi_repair_flags_read_the_brand_and_the_record() {
+        let data = Compound::new().with("ServerBrands", Tag::List(vec![Tag::from("Paper")]));
+        assert_eq!(poi_repair_flags(&data), (false, false));
+        let data = Compound::new().with(
+            "ServerBrands",
+            Tag::List(vec![Tag::from("Paper"), Tag::from("Plank")]),
+        );
+        assert_eq!(poi_repair_flags(&data), (true, false));
+
+        let mut root = Compound::new().with("Data", data);
+        set_poi_repair_done(&mut root);
+        let data = root.compound("Data").unwrap();
+        assert_eq!(poi_repair_flags(data), (true, true));
+        assert_eq!(poi_repair_flags(&Compound::new()), (false, false));
     }
 
     #[test]

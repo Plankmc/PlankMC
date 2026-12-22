@@ -43,7 +43,7 @@ fn intersects(a: &Aabb, b: &Aabb) -> bool {
 /// The team of an entry as `Entity.getTeam` reads it: a player's team id from its facts; a
 /// stored entity's own scoreboard team (its `stringUUID` is the member name) when it has
 /// one; else a tamed animal's root owner's team (`TamableAnimal.getTeam`).
-fn team_of(world: &dyn BlockWorld, entry: IndexEntry) -> Option<u16> {
+pub(crate) fn team_of(world: &dyn BlockWorld, entry: IndexEntry) -> Option<u16> {
     match entry {
         IndexEntry::Player(id) => player_team(world, id),
         IndexEntry::Entity(id) => {

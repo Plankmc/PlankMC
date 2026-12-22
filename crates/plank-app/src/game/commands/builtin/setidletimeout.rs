@@ -82,8 +82,8 @@ mod tests {
         }
     }
 
-    /// An idle player is kicked; a recent action packets resets the clock, movement
-    /// does not, and the end-credits watcher is never kicked.
+    /// An idle player is kicked; movement and a client tick end do not reset the clock,
+    /// and the end-credits watcher is never kicked.
     #[test]
     fn idle_kick() {
         let mut server = server();
@@ -103,8 +103,10 @@ mod tests {
         assert!(server.state.players[&1].is_disconnected());
     }
 
+    /// `ServerGamePacketListenerImpl.tick` only kicks on `ServerPlayer.getLastActionTime`,
+    /// which `handleClientTickEnd` never touches: tick markers are movement bookkeeping.
     #[test]
-    fn action_resets_movement_does_not() {
+    fn tick_end_does_not_reset_the_idle_clock() {
         let mut server = server();
         server.run("setidletimeout 1");
         server.chats();
@@ -124,7 +126,7 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(server.state.players[&1].last_action_ms(), old);
-        // A client tick end counts as an action.
+        // A client tick end is not an action either.
         server.state.handle(
             Inbound::Packet {
                 connection: 1,
@@ -132,9 +134,9 @@ mod tests {
             },
             Instant::now(),
         );
-        assert!(server.state.players[&1].last_action_ms() > old);
+        assert_eq!(server.state.players[&1].last_action_ms(), old);
         tick(&mut server);
-        assert!(!server.state.players[&1].is_disconnected());
+        assert!(server.state.players[&1].is_disconnected());
     }
 
     #[test]

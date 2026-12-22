@@ -46,13 +46,46 @@ pub trait RandomSource {
         self.next_int_bounded(2) == 0
     }
 
-    /// `Mth.nextInt(random, min, max)`: uniform in `min..=max`, `min` when `min >= max`.
-    fn next_int_between(&mut self, min: i32, max: i32) -> i32 {
+    /// `nextGaussian` (`MarsagliaPolarGaussian`): the polar method, drawing pairs of
+    /// doubles. The default keeps no second value; the level and entity randoms override
+    /// it with the cached pair vanilla keeps.
+    fn next_gaussian(&mut self) -> f64 {
+        loop {
+            let v1 = 2.0 * self.next_double() - 1.0;
+            let v2 = 2.0 * self.next_double() - 1.0;
+            let s = v1 * v1 + v2 * v2;
+            if s < 1.0 && s != 0.0 {
+                return v1 * (-2.0 * s.ln() / s).sqrt();
+            }
+        }
+    }
+
+    /// `Mth.nextInt(random, min, max)`: uniform in `min..=max`, returning `min`
+    /// without a draw when `min >= max`.
+    fn next_int_in_range(&mut self, min: i32, max: i32) -> i32 {
         if min >= max {
             return min;
         }
         let span = max.wrapping_sub(min).wrapping_add(1);
         self.next_int_bounded(span).wrapping_add(min)
+    }
+
+    /// `RandomSource.nextIntBetweenInclusive(min, max)` (also
+    /// `Mth.randomBetweenInclusive(random, min, max)`): uniform in
+    /// `min..=max`, always taking the `nextInt(max - min + 1)` draw, even
+    /// when `min == max`.
+    fn next_int_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
+        let span = max.wrapping_sub(min).wrapping_add(1);
+        self.next_int_bounded(span).wrapping_add(min)
+    }
+
+    /// `RandomSource.nextInt(origin, bound)`: uniform in `origin..bound`
+    /// (the bound is exclusive), taking the `nextInt(bound - origin)` draw.
+    /// Panics when `origin >= bound`, matching the official throw for a
+    /// non-positive span.
+    fn next_int_origin_bound(&mut self, origin: i32, bound: i32) -> i32 {
+        assert!(origin < bound, "origin must be below bound");
+        origin.wrapping_add(self.next_int_bounded(bound.wrapping_sub(origin)))
     }
 
     /// `Mth.nextFloat(random, min, max)`.
@@ -247,6 +280,11 @@ pub struct LegacyRandom {
     /// `nextDouble` in float arithmetic (`long * 1.110223E-16F`), as `BitRandomSource` does;
     /// see [`LegacyRandom::with_float_double`].
     float_double: bool,
+    /// The second value of the last gaussian pair (`v2 * multiplier` as bits), returned by
+    /// the next `nextGaussian` call, as `MarsagliaPolarGaussian` keeps it.
+    gaussian_cache: u64,
+    /// Whether `gaussian_cache` holds a value.
+    gaussian_cached: bool,
 }
 
 const LCG_MULTIPLIER: u64 = 0x5_DEEC_E66D;
@@ -258,6 +296,8 @@ impl LegacyRandom {
         Self {
             seed: (seed.cast_unsigned() ^ LCG_MULTIPLIER) & LCG_MASK,
             float_double: false,
+            gaussian_cache: 0,
+            gaussian_cached: false,
         }
     }
 
@@ -274,6 +314,23 @@ impl LegacyRandom {
     /// The 48-bit state, for the lockstep dump.
     pub const fn state(&self) -> u64 {
         self.seed
+    }
+
+    /// A generator continuing from a 48-bit state another one reached
+    /// ([`LegacyRandom::state`]), without the seed scramble: a handed-over live stream
+    /// (a jigsaw generation draws from the level random as it stands).
+    pub const fn from_state(state: u64) -> Self {
+        Self {
+            seed: state & LCG_MASK,
+            float_double: false,
+            gaussian_cache: 0,
+            gaussian_cached: false,
+        }
+    }
+
+    /// Whether `nextDouble` uses the float product ([`LegacyRandom::with_float_double`]).
+    pub const fn float_double(&self) -> bool {
+        self.float_double
     }
 
     /// `next(bits)`: the top `bits` bits of the next 48-bit state.
@@ -340,6 +397,26 @@ impl RandomSource for LegacyRandom {
     /// `BitRandomSource.nextBoolean`: `next(1) != 0`.
     fn next_boolean(&mut self) -> bool {
         self.next(1) != 0
+    }
+
+    /// `nextGaussian` (`MarsagliaPolarGaussian`): the second value of each accepted pair
+    /// is kept for the next call.
+    fn next_gaussian(&mut self) -> f64 {
+        if self.gaussian_cached {
+            self.gaussian_cached = false;
+            return f64::from_bits(self.gaussian_cache);
+        }
+        loop {
+            let v1 = 2.0 * self.next_double() - 1.0;
+            let v2 = 2.0 * self.next_double() - 1.0;
+            let s = v1 * v1 + v2 * v2;
+            if s < 1.0 && s != 0.0 {
+                let multiplier = (-2.0 * s.ln() / s).sqrt();
+                self.gaussian_cache = (v2 * multiplier).to_bits();
+                self.gaussian_cached = true;
+                return v1 * multiplier;
+            }
+        }
     }
 }
 
@@ -630,6 +707,37 @@ mod tests {
     }
 
     #[test]
+    fn legacy_gaussian_matches_java_util_random() {
+        // `new java.util.Random(42).nextGaussian()` twice: the second value comes from the
+        // kept pair, so the two draws consume one accepted polar pair.
+        let mut random = LegacyRandom::new(42);
+        assert!((random.next_gaussian() - 1.141_905_315_473_054_7).abs() < 1e-15);
+        let second = random.next_gaussian();
+        assert!(second.is_finite(), "{second}");
+        // A fresh stream draws the same pair again.
+        let mut again = LegacyRandom::new(42);
+        assert!((again.next_gaussian() - 1.141_905_315_473_054_7).abs() < 1e-15);
+        assert_eq!(again.next_gaussian(), second);
+    }
+
+    #[test]
+    fn from_state_continues_the_stream() {
+        // A generator rebuilt from another one's state (the float-double switch
+        // carried over by the caller) draws what the first one would have drawn.
+        let mut first = LegacyRandom::new(42).with_float_double();
+        let _ = first.next_long();
+        let _ = first.next_int_bounded(100);
+        let mut continued = LegacyRandom::from_state(first.state()).with_float_double();
+        assert!(continued.float_double());
+        for _ in 0..8 {
+            assert_eq!(continued.next_long(), first.next_long());
+            assert_eq!(continued.next_int_bounded(10), first.next_int_bounded(10));
+            assert_eq!(continued.next_double(), first.next_double());
+        }
+        assert!(!LegacyRandom::from_state(0).float_double());
+    }
+
+    #[test]
     fn xoroshiro_seeding_and_draws_are_deterministic() {
         // Zero 128-bit seeds are replaced like vanilla.
         let mut zero = Xoroshiro::from_seed128(Seed128 { lo: 0, hi: 0 });
@@ -665,7 +773,48 @@ mod tests {
             assert!((0.0..1.0).contains(&d));
         }
         assert!(seen.iter().all(|s| s.iter().all(|&x| x)));
-        assert_eq!(xoroshiro.next_int_between(3, 3), 3);
-        assert_eq!(xoroshiro.next_int_between(5, 1), 5);
+        assert_eq!(xoroshiro.next_int_in_range(3, 3), 3);
+        assert_eq!(xoroshiro.next_int_in_range(5, 1), 5);
+    }
+
+    #[test]
+    fn range_forms_take_their_draws_only_where_the_official_ones_do() {
+        // Seeded values come from `LegacyRandom::new(0)`: its first three
+        // bounded draws of 10 are 0, 8 and 9 (see the vector test above).
+        // The form that returns `min` when `min >= max` takes no draw, so
+        // the bounded draw after it is still the first one.
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int_in_range(3, 3), 3);
+        assert_eq!(random.next_int_bounded(10), 0);
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int_in_range(5, 1), 5);
+        assert_eq!(random.next_int_bounded(10), 0);
+        // The always-draw form takes its one draw even at a single value,
+        // so the bounded draw after it is the second one.
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int_between_inclusive(3, 3), 3);
+        assert_eq!(random.next_int_bounded(10), 8);
+        // With room to spare both forms take the same single draw.
+        assert_eq!(LegacyRandom::new(0).next_int_in_range(5, 14), 5);
+        assert_eq!(LegacyRandom::new(0).next_int_between_inclusive(5, 14), 5);
+        assert_eq!(LegacyRandom::new(0).next_int_between_inclusive(0, 9), 0);
+        // The half-open form draws from the span alone, bound excluded:
+        // both seeded draws below are the first bounded draw of 10 and 5.
+        assert_eq!(LegacyRandom::new(0).next_int_origin_bound(5, 15), 5);
+        assert_eq!(LegacyRandom::new(0).next_int_origin_bound(7, 12), 7);
+    }
+
+    #[test]
+    #[should_panic(expected = "origin must be below bound")]
+    fn origin_bound_rejects_an_empty_span() {
+        let mut random = LegacyRandom::new(0);
+        random.next_int_origin_bound(5, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "origin must be below bound")]
+    fn origin_bound_rejects_an_inverted_span() {
+        let mut random = LegacyRandom::new(0);
+        random.next_int_origin_bound(6, 5);
     }
 }

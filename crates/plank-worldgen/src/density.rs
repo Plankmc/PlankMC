@@ -2626,3 +2626,227 @@ mod erosion_islands_tests {
         }
     }
 }
+
+/// Bit-pattern hashes of the full final-density volumes of whole chunks, captured from
+/// the pre-optimisation sampler. Every noise setting of every dimension, two seeds and
+/// both game versions appear, at interior chunks and at region borders (chunk
+/// coordinates 32 and -32). A different hash is a changed density value somewhere in
+/// the volume. Do not regenerate: a difference is a behaviour change.
+#[cfg(test)]
+mod volume_reference {
+    use super::*;
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    /// `(is 26.4, settings id, seed, chunk x, chunk z)`: the case and the captured
+    /// full-volume hash for it.
+    type Case = ((bool, &'static str, i64, i32, i32), u64);
+
+    #[allow(clippy::unreadable_literal, reason = "captured f32-bit mix hashes")]
+    const EXPECTED: &[Case] = &[
+        (
+            (false, "minecraft:amplified", 0, 32, -1),
+            0xbaddf7c2f0fbf260,
+        ),
+        (
+            (false, "minecraft:amplified", 1234567, -32, 31),
+            0xf8dc581fe207c1e6,
+        ),
+        ((false, "minecraft:caves", 0, 32, -1), 0x33bd0afb3059f48c),
+        (
+            (false, "minecraft:caves", 1234567, -32, 31),
+            0x41132dc3edaf9536,
+        ),
+        ((false, "minecraft:end", 0, 0, 0), 0x60b689ca4367663f),
+        (
+            (false, "minecraft:end", 1234567, -32, 31),
+            0x0d4e2d0591ea73af,
+        ),
+        (
+            (false, "minecraft:end", 1234567, 32, -1),
+            0x370fc6256411eecb,
+        ),
+        (
+            (false, "minecraft:floating_islands", 0, 0, 0),
+            0xc69c44b10e8d2fc5,
+        ),
+        (
+            (false, "minecraft:floating_islands", 1234567, 32, -1),
+            0x6308ee538f12ea50,
+        ),
+        (
+            (false, "minecraft:large_biomes", 0, -32, 31),
+            0xa32483d02dbd5de3,
+        ),
+        (
+            (false, "minecraft:large_biomes", 1234567, 0, 0),
+            0xd13ee28931929389,
+        ),
+        ((false, "minecraft:nether", 0, -32, 31), 0x83ec2f6f38a347a9),
+        (
+            (false, "minecraft:nether", 1234567, -32, 31),
+            0x6bcaf08f98aad332,
+        ),
+        (
+            (false, "minecraft:nether", 1234567, 0, 0),
+            0x2e15b897e4e17a46,
+        ),
+        (
+            (false, "minecraft:nether", 1234567, 32, -1),
+            0xcd3c28362d7adb99,
+        ),
+        ((false, "minecraft:overworld", 0, 0, 0), 0xcf0767acbef30cc9),
+        (
+            (false, "minecraft:overworld", 1234567, -32, 31),
+            0x41216441e03fecff,
+        ),
+        (
+            (false, "minecraft:overworld", 1234567, 32, -1),
+            0x870b033f8c25de6c,
+        ),
+        (
+            (true, "minecraft:amplified", 0, -32, 31),
+            0x9bcbe6a4cce45078,
+        ),
+        (
+            (true, "minecraft:amplified", 1234567, 0, 0),
+            0x43fcfa1be0bb9f68,
+        ),
+        ((true, "minecraft:caves", 0, -32, 31), 0x7af5e54ab9bdf163),
+        ((true, "minecraft:caves", 1234567, 0, 0), 0x34ac6ff942612ce7),
+        ((true, "minecraft:end", 0, 32, -1), 0xcfac65dfb15baa72),
+        (
+            (true, "minecraft:end", 1234567, -32, 31),
+            0x0d4e2d0591ea73af,
+        ),
+        ((true, "minecraft:end", 1234567, 32, -1), 0x370fc6256411eecb),
+        (
+            (true, "minecraft:floating_islands", 0, 32, -1),
+            0xd9b898aa9a2986ab,
+        ),
+        (
+            (true, "minecraft:floating_islands", 1234567, -32, 31),
+            0x56da160563e35d90,
+        ),
+        (
+            (true, "minecraft:large_biomes", 0, 0, 0),
+            0xe5fbb2a37cd7f7f1,
+        ),
+        (
+            (true, "minecraft:large_biomes", 1234567, 32, -1),
+            0xb649edabb9257510,
+        ),
+        ((true, "minecraft:nether", 0, 0, 0), 0xa45ae32e42c0a463),
+        (
+            (true, "minecraft:nether", 1234567, -32, 31),
+            0x6bcaf08f98aad332,
+        ),
+        (
+            (true, "minecraft:nether", 1234567, 0, 0),
+            0x2e15b897e4e17a46,
+        ),
+        (
+            (true, "minecraft:nether", 1234567, 32, -1),
+            0xcd3c28362d7adb99,
+        ),
+        ((true, "minecraft:overworld", 0, 32, -1), 0x627f456821397f92),
+        (
+            (true, "minecraft:overworld", 1234567, -32, 31),
+            0x41216441e03fecff,
+        ),
+        (
+            (true, "minecraft:overworld", 1234567, 32, -1),
+            0x870b033f8c25de6c,
+        ),
+    ];
+
+    fn volume_hash(settings: &CompiledNoiseSettings, chunk: (i32, i32)) -> u64 {
+        let pos = ChunkPos::new(chunk.0, chunk.1);
+        let volume = settings
+            .chunk_volume(pos, settings.min_y(), settings.height())
+            .unwrap();
+        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+        let densities = noise.sample_volume(&settings.router.final_density, &volume);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |value: u64| {
+            hash ^= value;
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        };
+        mix(u64::try_from(volume.size_x()).unwrap_or(0));
+        mix(u64::try_from(volume.size_y()).unwrap_or(0));
+        mix(u64::try_from(volume.size_z()).unwrap_or(0));
+        mix(u64::from(volume.min_x().cast_unsigned()));
+        mix(u64::from(volume.min_y().cast_unsigned()));
+        mix(u64::from(volume.min_z().cast_unsigned()));
+        for value in &densities {
+            mix(u64::from(value.to_bits()));
+        }
+        hash
+    }
+
+    fn hash_for(case: &(bool, &'static str, i64, i32, i32)) -> u64 {
+        let (is_26_4, settings_id, seed, chunk_x, chunk_z) = *case;
+        let version = if is_26_4 {
+            GameVersion::V26_4
+        } else {
+            GameVersion::V26_3
+        };
+        game_data::with_version(version, || {
+            let settings = DensityCompiler::new(seed)
+                .compile_settings(settings_id)
+                .unwrap();
+            volume_hash(&settings, (chunk_x, chunk_z))
+        })
+    }
+
+    #[test]
+    fn full_density_volumes_match_the_captured_bits() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (case, expected) in EXPECTED {
+            let (is_26_4, settings_id, seed, chunk_x, chunk_z) = *case;
+            assert_eq!(
+                hash_for(case),
+                *expected,
+                "26.4={is_26_4} {settings_id} seed {seed} chunk ({chunk_x}, {chunk_z})"
+            );
+        }
+    }
+
+    /// One shared chunk context must give the same volume bits as a fresh context for
+    /// every volume shape, whatever it sampled before (sizes, steps and origins vary).
+    #[test]
+    fn sampled_volumes_reuse_one_context_without_changing_values() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let settings = DensityCompiler::new(1_234_567)
+                    .compile_settings("minecraft:overworld")
+                    .unwrap();
+                let chunk_volume = settings
+                    .chunk_volume(ChunkPos::new(0, 0), settings.min_y(), settings.height())
+                    .unwrap();
+                let shared = ChunkNoise::new(&settings, chunk_volume, DensityContext::EMPTY);
+                let volumes = [
+                    DensityVolume::with_steps([5, 49, 5], [0, settings.min_y(), 0], [4, 8, 4]),
+                    chunk_volume,
+                    DensityVolume::new([1, settings.height(), 1], [3, settings.min_y(), 5]),
+                    DensityVolume::with_steps([3, 7, 2], [-9, -33, 11], [2, 3, 5]),
+                    DensityVolume::new([16, 24, 16], [-16, -64, -16]),
+                ];
+                for (index, volume) in volumes.iter().enumerate() {
+                    let got = shared.sample_volume(&settings.router.final_density, volume);
+                    let fresh = ChunkNoise::new(&settings, chunk_volume, DensityContext::EMPTY);
+                    let expected = fresh.sample_volume(&settings.router.final_density, volume);
+                    assert_eq!(got.len(), expected.len(), "volume {index}");
+                    for (sample, (got, expected)) in got.iter().zip(&expected).enumerate() {
+                        assert_eq!(
+                            got.to_bits(),
+                            expected.to_bits(),
+                            "version {version:?} volume {index} sample {sample}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+}

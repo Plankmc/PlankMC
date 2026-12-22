@@ -52,9 +52,16 @@ pub(crate) fn update_tag(kind: u32, state: u16, saved: &Compound) -> Option<Comp
         // load defaults for what the saved compound lacks, so the client screen reads a
         // complete block entity when the structure screen opens.
         "minecraft:structure_block" => {
-            plank_game::blocks::structure_block::Fields::decode(saved).encode(&mut tag);
+            plank_game::blocks::structure_block::Fields::decode_live(saved).encode(&mut tag);
         }
-        "minecraft:jigsaw" | "minecraft:test_block" | "minecraft:test_instance_block" => {
+        // Jigsaws (`getUpdateTag` is `saveCustomOnly`): every field, with the load
+        // defaults for what the saved compound lacks (the joint from the block state's
+        // orientation), so the client screen reads a complete block entity when the
+        // jigsaw screen opens.
+        "minecraft:jigsaw" => {
+            plank_game::blocks::jigsaw_block::Fields::decode(saved, state).encode(&mut tag);
+        }
+        "minecraft:test_block" | "minecraft:test_instance_block" => {
             custom_data(saved, &mut tag);
         }
         "minecraft:end_gateway" => end_gateway(saved, &mut tag),
@@ -667,7 +674,6 @@ mod tests {
             .with("mode", "SAVE")
             .with("posY", 1);
         for (kind_name, block_name) in [
-            ("minecraft:jigsaw", "minecraft:jigsaw"),
             ("minecraft:test_block", "minecraft:test_block"),
             (
                 "minecraft:test_instance_block",
@@ -700,6 +706,27 @@ mod tests {
         assert_eq!(tag.int("posX"), Some(0));
         assert_eq!(tag.get("showboundingbox"), Some(&Tag::Byte(1)));
         assert_eq!(tag.float("integrity"), Some(1.0));
+    }
+
+    #[test]
+    fn jigsaw_tag_is_the_full_field_set() {
+        // `getUpdateTag` is `saveCustomOnly` over the loaded entity: every field is
+        // sent, with the load defaults for the keys the saved compound lacks (the
+        // joint follows the block state's orientation: the default state faces north,
+        // so it is aligned).
+        let custom = Compound::new()
+            .with("name", "minecraft:bottom")
+            .with("pool", "minecraft:village/plains/houses")
+            .with("placement_priority", 3);
+        let tag = tag_of("minecraft:jigsaw", "minecraft:jigsaw", custom.clone()).unwrap();
+        let state = plank_data::blocks::default_state("minecraft:jigsaw").unwrap();
+        let mut want = Compound::new();
+        plank_game::blocks::jigsaw_block::Fields::decode(&custom, state).encode(&mut want);
+        assert_eq!(tag, want);
+        assert_eq!(tag.string("target"), Some("minecraft:empty"));
+        assert_eq!(tag.string("final_state"), Some("minecraft:air"));
+        assert_eq!(tag.string("joint"), Some("aligned"));
+        assert_eq!(tag.int("selection_priority"), Some(0));
     }
 
     #[test]

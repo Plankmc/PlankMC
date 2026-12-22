@@ -54,6 +54,14 @@ pub fn apply(world: &mut dyn BlockWorld, id: i32, tag: &Tag) -> bool {
         entity.base.custom_name = Some(tag.clone());
         // A mob's synched name slot is the caller's (its wire form needs the protocol); the
         // static entity's view derives it from the stored compound.
+        if let EntityKind::Mob(mob) = &mut entity.kind
+            && let Ok(name) =
+                plank_items::components::text::decode_component(&plank_items::ops::NbtOps, tag, 0)
+        {
+            // `Entity.setCustomName` is virtual: a species may react to its new name (a
+            // vindicator named "Johnny" becomes a Johnny).
+            crate::entity::mob::kinds::set_custom_name(&mut mob.species, &name);
+        }
     }
     named
 }
@@ -126,6 +134,43 @@ mod tests {
             }
             _ => panic!("not a static entity"),
         }
+    }
+
+    #[test]
+    fn a_vindicator_named_johnny_hunts_everyone() {
+        use crate::entity::ai::test_support::Harness;
+        use crate::entity::mob::kinds::vindicator::VindicatorGoal;
+
+        let mut h = Harness::new("minecraft:vindicator", Vec3::new(0.5, 64.0, 0.5));
+        h.world.add_mob("minecraft:cow", Vec3::new(3.5, 64.0, 0.5));
+        let mut goal = VindicatorGoal::JohnnyAttack(None);
+        assert!(!h.run(|cx| goal.can_use(cx)), "not Johnny yet");
+        assert!(apply(&mut h.world, h.id, &Tag::String("Johnny".into())));
+        assert!(h.run(|cx| goal.can_use(cx)), "Johnny hunts the cow");
+        // The flag is never cleared: another name keeps it.
+        assert!(apply(&mut h.world, h.id, &Tag::String("Bob".into())));
+        assert!(h.run(|cx| goal.can_use(cx)));
+    }
+
+    #[test]
+    fn only_the_exact_name_johnny_sets_the_flag() {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob("minecraft:vindicator", Vec3::new(0.5, 64.0, 0.5));
+        assert!(apply(&mut world, id, &Tag::String("johnny".into())));
+        assert!(apply(&mut world, id, &Tag::String("Johnny ".into())));
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+            panic!("not a mob")
+        };
+        assert!(
+            matches!(&mob.species, crate::entity::mob::species::Species::Vindicator(data) if !data.johnny)
+        );
+        assert!(apply(&mut world, id, &Tag::String("Johnny".into())));
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind else {
+            panic!("not a mob")
+        };
+        assert!(
+            matches!(&mob.species, crate::entity::mob::species::Species::Vindicator(data) if data.johnny)
+        );
     }
 
     #[test]

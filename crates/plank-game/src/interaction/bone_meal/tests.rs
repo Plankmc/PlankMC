@@ -918,7 +918,7 @@ fn crop_age_2_to_5() {
         world.put(C, s("wheat"));
         world.context().random = LegacyRandom::new(seed);
         let mut replay = LegacyRandom::new(seed);
-        let increase = replay.next_int_between(2, 5);
+        let increase = replay.next_int_in_range(2, 5);
         let mut stack = bone_meal(64);
         let outcome = click(&mut world, GameMode::Survival, &mut stack, C, Direction::Up);
         assert_eq!(
@@ -954,7 +954,7 @@ fn crop_age_2_to_5() {
         world.put(C, s("beetroots"));
         world.context().random = LegacyRandom::new(seed);
         let mut replay = LegacyRandom::new(seed);
-        let increase = replay.next_int_between(2, 5) / 3;
+        let increase = replay.next_int_in_range(2, 5) / 3;
         let mut stack = bone_meal(1);
         assert!(meal(&mut world, &mut stack, C, Direction::Up).is_some());
         assert_eq!(
@@ -984,7 +984,7 @@ fn crop_age_2_to_5() {
     world.put(C, s("pumpkin_stem"));
     world.context().random = LegacyRandom::new(11);
     let mut replay = LegacyRandom::new(11);
-    let increase = replay.next_int_between(2, 5);
+    let increase = replay.next_int_in_range(2, 5);
     let mut stack = bone_meal(1);
     assert!(meal(&mut world, &mut stack, C, Direction::Up).is_some());
     assert_eq!(get_int(world.state(C), "age"), Some(increase));
@@ -994,7 +994,7 @@ fn crop_age_2_to_5() {
     let speed = crops::growth_speed(on_soil("farmland").as_dyn(), s("pumpkin_stem"), C);
     let draws = |seed: i64| {
         let mut replay = LegacyRandom::new(seed);
-        let _ = replay.next_int_between(2, 5);
+        let _ = replay.next_int_in_range(2, 5);
         let grows = f64::from(replay.next_float()) < crops::growth_chance(speed);
         let side = grows.then(|| PLANE[usize::try_from(replay.next_int_bounded(4)).unwrap()]);
         (side, replay)

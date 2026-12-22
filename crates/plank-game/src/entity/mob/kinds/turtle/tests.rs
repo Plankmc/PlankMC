@@ -423,28 +423,34 @@ fn structure_ai14_turtle_move_control_pins_its_float_order() {
 fn m11d_tt_scute_drops_when_a_baby_grows() {
     let mut h = harness();
     let id = h.id;
-    breeding::set_age_of(
-        h.world.context().entities.get_mut(id).unwrap(),
-        breeding::BABY_START_AGE,
-    );
-    // The first tick only notes the baby.
-    h.mob(post_tick);
+    breeding::set_age(&mut h.world, id, breeding::BABY_START_AGE);
     assert_eq!(scutes(&h.world), 0);
-    breeding::set_age_of(h.world.context().entities.get_mut(id).unwrap(), 0);
-    h.mob(post_tick);
+    breeding::set_age(&mut h.world, id, 0);
+    assert_eq!(scutes(&h.world), 1);
+
+    // A turtle loaded at Age:-1 was never observed as a baby: the boundary itself drops.
+    let mut h = harness();
+    if let Some(ageable) =
+        h.world
+            .context()
+            .entities
+            .get_mut(h.id)
+            .and_then(|entity| match &mut entity.kind {
+                crate::entity::EntityKind::Mob(mob) => mob.mob.ageable.as_mut(),
+                _ => None,
+            })
+    {
+        ageable.age = -1;
+    }
+    h.mob(breeding::age_step);
     assert_eq!(scutes(&h.world), 1);
 
     // No mob drops, no scute.
     let mut h = harness();
     let id = h.id;
     h.world.context().rules.mob_drops = false;
-    breeding::set_age_of(
-        h.world.context().entities.get_mut(id).unwrap(),
-        breeding::BABY_START_AGE,
-    );
-    h.mob(post_tick);
-    breeding::set_age_of(h.world.context().entities.get_mut(id).unwrap(), 0);
-    h.mob(post_tick);
+    breeding::set_age(&mut h.world, id, breeding::BABY_START_AGE);
+    breeding::set_age(&mut h.world, id, 0);
     assert_eq!(scutes(&h.world), 0);
 }
 
@@ -862,4 +868,80 @@ fn m11d_tt_travel_start_resets_the_vertical_at_the_surface() {
         ))),
         "below the surface the drawn offset stands"
     );
+}
+
+/// `Turtle.TurtleLayEggGoal`: the lay sound is a blocks sound at the turtle's block
+/// position with its pitch from the level random; 26.3 plays it for a silent turtle too,
+/// 26.4 skips both the sound and the draw.
+#[test]
+fn mv_b2_lay_egg_sound_is_a_blocks_sound_at_the_turtle_and_respects_silence() {
+    use plank_data::{GameVersion, game_data};
+
+    use crate::entity::events::EntityEvent;
+    use crate::loot::random::LegacyRandom;
+    use crate::world::events::SoundSource;
+
+    for (version, silent, heard) in [
+        (GameVersion::V26_3, true, true),
+        (GameVersion::V26_3, false, true),
+        (GameVersion::V26_4, true, false),
+        (GameVersion::V26_4, false, true),
+    ] {
+        game_data::with_version(version, || {
+            let mut h = harness();
+            let sand = plank_data::blocks::default_state("minecraft:sand").unwrap();
+            h.world.put(BlockPos::new(8, 63, 8), sand);
+            h.mob(|cx| {
+                set(cx, |turtle| {
+                    turtle.has_egg = true;
+                    turtle.home_pos = BlockPos::new(8, 64, 8);
+                });
+                cx.base_mut().silent = silent;
+            });
+            let mut goal = TurtleGoal::LayEgg(LayEgg::new(1.0));
+            assert!(h.run(|cx| goal.can_use(cx)));
+            h.run(|cx| goal.start(cx));
+            h.mob(|cx| set(cx, |turtle| turtle.lay_egg_counter = 202));
+            let seed = 12_345;
+            h.world.context().random = LegacyRandom::new(seed);
+            h.run(|cx| goal.tick(cx));
+            let sounds: Vec<(SoundSource, Vec3, f32)> = h
+                .world
+                .context_ref()
+                .events
+                .entities
+                .events()
+                .iter()
+                .filter_map(|event| match event {
+                    EntityEvent::Sound {
+                        source, pos, pitch, ..
+                    } => Some((*source, *pos, *pitch)),
+                    _ => None,
+                })
+                .collect();
+            let mut expected = LegacyRandom::new(seed);
+            if heard {
+                assert_eq!(sounds.len(), 1, "{version:?} silent={silent}");
+                let (source, pos, pitch) = sounds[0];
+                assert_eq!(source, SoundSource::Blocks, "{version:?} silent={silent}");
+                assert_eq!(
+                    pos,
+                    Vec3::new(8.5, 64.5, 8.5),
+                    "{version:?} silent={silent}: the turtle's block position"
+                );
+                assert_eq!(
+                    pitch,
+                    0.9 + expected.next_float() * 0.2,
+                    "{version:?} silent={silent}: the level random pitch"
+                );
+            } else {
+                assert!(sounds.is_empty(), "{version:?} silent={silent}");
+            }
+            assert_eq!(
+                h.world.context().random.next_long(),
+                expected.next_long(),
+                "{version:?} silent={silent}: the level draws"
+            );
+        });
+    }
 }

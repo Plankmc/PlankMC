@@ -302,8 +302,10 @@ impl RegionFile {
     ///
     /// The steps keep a valid copy on disk whenever the process stops: the new sectors are
     /// allocated (first fit) before the old ones are freed, the record is written, an external
-    /// payload is committed by renaming its temporary file, and only then is the header
-    /// rewritten; a stale `.mcc` is deleted and the old sectors freed last.
+    /// payload is synced and committed by renaming its temporary file, and only then is the
+    /// header rewritten; a stale `.mcc` is deleted and the old sectors freed last. A rewrite
+    /// that stays external keeps the compression the current stub names, so the payload and
+    /// the marker stay paired at every step even when the configured compression changed.
     pub fn write(
         &mut self,
         pos: ChunkPos,
@@ -545,6 +547,55 @@ impl RegionFile {
         Ok((u64::from(u32::from_be_bytes(length)) + 4).div_ceil(SECTOR_BYTES))
     }
 
+    /// The compression named by the current record's stub, when that record is external
+    /// with a known codec: the codec a rewrite in place must keep (see `write_steps`).
+    fn old_external_compression(
+        &mut self,
+        old_entry: u32,
+        old_start: u64,
+    ) -> Result<Option<RegionCompression>, RegionError> {
+        if old_entry == 0 {
+            return Ok(None);
+        }
+        let mut marker = [0u8; 1];
+        let read = read_at(&mut self.file, old_start * SECTOR_BYTES + 4, &mut marker)?;
+        if read < marker.len() || marker[0] & EXTERNAL_FLAG == 0 {
+            return Ok(None);
+        }
+        Ok(RegionCompression::from_id(marker[0] & !EXTERNAL_FLAG))
+    }
+
+    /// The payload to write for a chunk whose current record is external with a known
+    /// codec different from the configured one: the payload re-encoded with the kept
+    /// codec. Otherwise the configured payload stands (`None`).
+    fn kept_external_payload(
+        &mut self,
+        pos: ChunkPos,
+        compression: RegionCompression,
+        compressed: &[u8],
+        old_entry: u32,
+        old_start: u64,
+    ) -> Result<(RegionCompression, Option<Vec<u8>>), RegionError> {
+        let Some(kept) = self.old_external_compression(old_entry, old_start)? else {
+            return Ok((compression, None));
+        };
+        // Only a rewrite that stays external needs the kept codec. One that fits back
+        // inside the region moves through the header like any internal write: the old
+        // stub and payload stay paired until the header points at the internal record.
+        let stays_external =
+            (compressed.len() as u64 + 5).div_ceil(SECTOR_BYTES) >= EXTERNAL_SECTORS;
+        if kept == compression || !stays_external {
+            return Ok((compression, None));
+        }
+        let (raw, error) = compression.decompress_prefix(compressed, MAX_DECOMPRESSED_BYTES);
+        if let Some(error) = error {
+            return Err(RegionError::Io(io::Error::other(format!(
+                "cannot re-encode chunk {pos} with its external compression {kept:?}: {error}"
+            ))));
+        }
+        Ok((kept, Some(kept.compress(&raw)?)))
+    }
+
     /// The write steps; `stop` ends after a step (a simulated crash), returning `Ok(true)`.
     fn write_steps(
         &mut self,
@@ -561,6 +612,17 @@ impl RegionFile {
         if old_entry != 0 && old.protection.is_some() {
             return Err(RegionError::ProtectedSlot { x: pos.x, z: pos.z });
         }
+        // A chunk that stays external keeps the compression its current stub names. The
+        // `.mcc` payload and the header stub cannot change codecs in one step: whichever
+        // moved first, a stop between the two would pair the old marker with a payload it
+        // cannot decode (vanilla's header-first order has the mirror-image window).
+        // Keeping the old codec makes the commit-before-header order below safe at every
+        // step; a changed configured compression applies when the chunk next passes
+        // through an internal (or absent) slot, where the header ignores the `.mcc`
+        // until it points at the new stub.
+        let (compression, pinned_payload) =
+            self.kept_external_payload(pos, compression, compressed, old_entry, old.start)?;
+        let compressed = pinned_payload.as_deref().unwrap_or(compressed);
         if compressed.len() > MAX_COMPRESSED_BYTES {
             return Err(RegionError::TooLarge {
                 x: pos.x,
@@ -613,9 +675,10 @@ impl RegionFile {
             return Ok(true);
         }
 
-        // 3. External only: commit the payload. While the header still says internal, the new
-        //    `.mcc` is ignored; if the old record was external too, readers already see the new
-        //    payload, which is a valid copy.
+        // 3. External only: commit the payload (synced in `write_temp`). While the header
+        //    still says internal, the new `.mcc` is ignored; if the old record was external
+        //    too, readers already see the new payload under the old stub — valid because
+        //    the codec was kept (see the pinning above).
         if let Some(temp_path) = &temp
             && let Err(e) = rename_with_retries(temp_path, &external_path)
         {
@@ -829,7 +892,9 @@ fn write_temp(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         };
-        let written = file.write_all(bytes);
+        // Synced before the rename that commits it, so the payload is durable before
+        // the region header can point its stub at the file.
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         return match written {
             Ok(()) => Ok(path),

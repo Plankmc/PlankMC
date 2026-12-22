@@ -146,26 +146,29 @@ impl MultifaceSpreader {
     pub fn get_spread_from_face_toward_direction(
         &self,
         world: &dyn BlockWorld,
-        source_state: u16,
-        source_pos: BlockPos,
-        origin_face: Direction,
-        step_direction: Direction,
+        starting_state: u16,
+        starting_cell: BlockPos,
+        first_face: Direction,
+        travel_direction: Direction,
     ) -> Option<SpreadPos> {
-        // The axis check comes first, then whether the source may spread from the
-        // origin face at all; the spread kinds are tried in their stored order and
-        // the first landing that accepts a vein wins.
-        if state::axis(step_direction) == state::axis(origin_face) {
+        // The axis check comes first, then whether the source may spread from
+        // the first face at all; the spread kinds are tried in their stored
+        // order and the first landing that accepts a vein wins.
+        if state::axis(travel_direction) == state::axis(first_face) {
             return None;
         }
-        let source_ready = is_other_block_valid_as_source(source_state)
-            || has_face(source_state, origin_face) && !has_face(source_state, step_direction);
-        if !source_ready {
+        let source_may_spread = is_other_block_valid_as_source(starting_state)
+            || has_face(starting_state, first_face) && !has_face(starting_state, travel_direction);
+        if !source_may_spread {
             return None;
         }
-        self.spread_types
-            .iter()
-            .map(|kind| kind.spread_pos(source_pos, step_direction, origin_face))
-            .find(|landing| can_spread_into(world, source_pos, *landing))
+        for kind in self.spread_types {
+            let landing = kind.spread_pos(starting_cell, travel_direction, first_face);
+            if can_spread_into(world, starting_cell, landing) {
+                return Some(landing);
+            }
+        }
+        None
     }
 
     /// `spreadToFace`: places the vein at the spread position.
@@ -222,19 +225,20 @@ pub fn can_spread_from(state: u16, face: Direction) -> bool {
 /// `MultifaceBlock.isValidStateForPlacement`.
 pub fn is_valid_state_for_placement(
     world: &dyn BlockWorld,
-    existing: u16,
-    cell: BlockPos,
-    face: Direction,
+    block_at_cell: u16,
+    placement_cell: BlockPos,
+    placement_face: Direction,
 ) -> bool {
-    // The support cell is settled first (pure offset arithmetic); a vein that already
-    // carries this face refuses a second one, and only then is the supporting
-    // neighbour read for the attach test.
-    let support_pos = relative(cell, face);
-    let face_taken = state::same_block(existing, default_vein_state()) && has_face(existing, face);
-    if face_taken {
+    // The support cell is settled first (pure offset arithmetic); a vein that
+    // already carries this face refuses a second one, and only then is the
+    // supporting neighbour read for the attach test.
+    let support_cell = relative(placement_cell, placement_face);
+    let face_already_present = state::same_block(block_at_cell, default_vein_state())
+        && has_face(block_at_cell, placement_face);
+    if face_already_present {
         return false;
     }
-    tier2_multiface::can_attach_to(world.state(support_pos), face)
+    tier2_multiface::can_attach_to(world.state(support_cell), placement_face)
 }
 
 /// `MultifaceBlock.getStateForPlacement(oldState, level, placementPos, placementDirection)`.
@@ -317,28 +321,32 @@ fn default_state_can_be_replaced(
 /// `SculkVeinBlock.regrow`: the faces of `faces` that can attach, as a new vein state.
 pub fn regrow(
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
-    replaced_state: u16,
-    faces: super::FaceSet,
+    growth_cell: BlockPos,
+    state_being_replaced: u16,
+    requested_faces: super::FaceSet,
 ) -> bool {
     // Which faces attach is settled first, in the given face order; only then is the
     // regrown state built from them (building it is pure, so settling the tests up
     // front changes nothing observable). When none attach, nothing is placed.
-    let attachable: Vec<Direction> = faces
-        .iter()
-        .filter(|face| tier2_multiface::can_attach_to(world.state(relative(pos, *face)), *face))
-        .collect();
-    if attachable.is_empty() {
+    let mut faces_that_attach: Vec<Direction> = Vec::new();
+    for requested_face in requested_faces.iter() {
+        let neighbour_state = world.state(relative(growth_cell, requested_face));
+        if tier2_multiface::can_attach_to(neighbour_state, requested_face) {
+            faces_that_attach.push(requested_face);
+        }
+    }
+    let at_least_one_attaches = !faces_that_attach.is_empty();
+    if !at_least_one_attaches {
         return false;
     }
-    let mut grown_state = default_vein_state();
-    for face in attachable {
-        grown_state = state::with_bool(grown_state, state::dir_name(face), true);
+    let mut new_vein_state = default_vein_state();
+    for attachable_face in faces_that_attach {
+        new_vein_state = state::with_bool(new_vein_state, state::dir_name(attachable_face), true);
     }
-    if !state::fluid_empty(replaced_state) {
-        grown_state = state::with_bool(grown_state, "waterlogged", true);
+    if !state::fluid_empty(state_being_replaced) {
+        new_vein_state = state::with_bool(new_vein_state, "waterlogged", true);
     }
-    world.set_block_default(pos, grown_state, UpdateFlags::ALL)
+    world.set_block_default(growth_cell, new_vein_state, UpdateFlags::ALL)
 }
 
 /// `SculkVeinBlock.hasSubstrateAccess`: a vein with a face towards a replaceable block.
@@ -488,32 +496,39 @@ fn convert_support_to_sculk(
 
 /// `SculkVeinBlock.attemptPlaceSculk`: turns a support of one of the vein's faces into sculk.
 fn attempt_place_sculk(
-    spreader: &super::SculkSpreader,
+    growth_rules: &super::SculkSpreader,
     world: &mut dyn BlockWorld,
-    pos: BlockPos,
+    vein_cell: BlockPos,
     random: &mut LegacyRandom,
 ) -> bool {
-    // The face order is shuffled up front; the first faced support that may be
-    // replaced is converted and the charge step is done.
-    let vein_state = world.state(pos);
+    // The vein's faces are read once; the face order is shuffled up front and
+    // the first faced support that may be replaced is converted, after which
+    // the charge step is done.
+    let vein_at_cell = world.state(vein_cell);
+    let reading_world = world.as_dyn();
+    let faced_support = |face: Direction| {
+        if !has_face(vein_at_cell, face) {
+            return None;
+        }
+        let cell_behind_face = relative(vein_cell, face);
+        let state_behind_face = reading_world.state(cell_behind_face);
+        if !super::spreader::is_replaceable(state_behind_face, growth_rules) {
+            return None;
+        }
+        Some((cell_behind_face, state_behind_face, face))
+    };
     for face in shuffled(&Direction::ALL, random) {
-        if !has_face(vein_state, face) {
-            continue;
+        if let Some((cell_behind_face, state_behind_face, toward_support)) = faced_support(face) {
+            convert_support_to_sculk(
+                world,
+                cell_behind_face,
+                state_behind_face,
+                toward_support,
+                growth_rules.is_world_generation,
+                random,
+            );
+            return true;
         }
-        let support_cell = relative(pos, face);
-        let support_state = world.state(support_cell);
-        if !super::spreader::is_replaceable(support_state, spreader) {
-            continue;
-        }
-        convert_support_to_sculk(
-            world,
-            support_cell,
-            support_state,
-            face,
-            spreader.is_world_generation,
-            random,
-        );
-        return true;
     }
     false
 }

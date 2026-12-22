@@ -444,8 +444,7 @@ fn split_overlapping_heights(
     }
     let lowest_meeting = (roof_y - hanging).max(ground_y + 1);
     let highest_meeting = (ground_y + rising).min(roof_y - 1);
-    let meeting =
-        random.next_int_bounded(highest_meeting + 1 - lowest_meeting + 1) + lowest_meeting;
+    let meeting = random.next_int_between_inclusive(lowest_meeting, highest_meeting + 1);
     (roof_y - meeting, meeting - 1 - ground_y)
 }
 
@@ -772,7 +771,7 @@ impl SpeleothemCluster {
         );
         if ends.roof.is_some() {
             let allowance = self.max_stalagmite_stalactite_height_diff;
-            0.max(hanging + random.next_int_bounded(2 * allowance + 1) - allowance)
+            0.max(hanging + random.next_int_between_inclusive(-allowance, allowance))
         } else {
             let cap = if ends.refined {
                 self.max_height_for_column(ends.scanned, tallest)
@@ -1135,7 +1134,7 @@ impl LargeDripstone {
         let narrowest = int_min(&self.column_radius);
         let widest_allowed =
             by_height.clamp(narrowest, int_max(&self.column_radius).max(narrowest));
-        random.next_int_bounded(widest_allowed - narrowest + 1) + narrowest
+        random.next_int_between_inclusive(narrowest, widest_allowed)
     }
 
     /// Builds the hanging and rising pair for a drawn radius. Draw order

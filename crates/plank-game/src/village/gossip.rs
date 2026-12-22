@@ -259,24 +259,25 @@ impl EntityGossips {
     /// `makeSureValueIsntTooLowOrTooHigh`. True when the record holds nothing
     /// afterwards: the merged value fell below the discard threshold and no other
     /// kind is stored.
-    fn merge_add(&mut self, kind: GossipType, amount: i32) -> bool {
-        let value = match self.get(kind) {
-            Some(old) => {
-                let sum = old.wrapping_add(amount);
-                if sum > kind.maximum() {
-                    kind.maximum().max(old)
+    fn merge_add(&mut self, topic: GossipType, delta: i32) -> bool {
+        let merged = match self.get(topic) {
+            Some(held) => {
+                let joined = held.wrapping_add(delta);
+                if joined > topic.maximum() {
+                    topic.maximum().max(held)
                 } else {
-                    sum
+                    joined
                 }
             }
-            None => amount,
+            None => delta,
         };
-        self.put(kind, value);
-        if self.get_or_zero(kind) > kind.maximum() {
-            self.put(kind, kind.maximum());
+        self.put(topic, merged);
+        // The cap is applied before the discard test below, in that order.
+        if self.get_or_zero(topic) > topic.maximum() {
+            self.put(topic, topic.maximum());
         }
-        if self.get_or_zero(kind) < GossipContainer::DISCARD_THRESHOLD {
-            self.remove(kind)
+        if self.get_or_zero(topic) < GossipContainer::DISCARD_THRESHOLD {
+            self.remove(topic)
         } else {
             false
         }
@@ -502,15 +503,17 @@ impl GossipContainer {
     /// `GossipContainer.add`: adds `change` under the type's cap, then discards a result
     /// below the threshold. The subject's record is fetched or created before the merge,
     /// even when the merged result is discarded.
-    pub fn add(&mut self, subject: u128, gossip_type: GossipType, change: i32) {
-        let drained = {
+    pub fn add(&mut self, about: u128, topic: GossipType, delta: i32) {
+        // The subject's record is fetched or created before the merge runs, even when
+        // the merged result is then discarded.
+        let emptied = {
             let record = self
                 .subjects
-                .get_or_insert_with(subject, EntityGossips::default);
-            record.merge_add(gossip_type, change)
+                .get_or_insert_with(about, EntityGossips::default);
+            record.merge_add(topic, delta)
         };
-        if drained {
-            self.subjects.remove(&subject);
+        if emptied {
+            self.subjects.remove(&about);
         }
     }
 
@@ -663,22 +666,23 @@ impl GossipContainer {
     /// entries, including the ones whose decayed value is discarded.
     pub fn transfer_from(
         &mut self,
-        source: &Self,
+        giver: &Self,
         random: &mut JavaRandom,
-        topic_limit: i32,
+        max_topics: i32,
     ) -> usize {
         // Selection, with all of its draws, finishes before anything is merged, and
         // entries are then merged in selection order.
-        let chosen = source.select_gossips_for_transfer(random, topic_limit);
-        let selected_count = chosen.len();
-        for incoming in &chosen {
-            let decayed = incoming.value.wrapping_sub(incoming.kind.transfer_decay());
-            if decayed >= Self::DISCARD_THRESHOLD {
-                let record = self
-                    .subjects
-                    .get_or_insert_with(incoming.target, EntityGossips::default);
-                record.merge_max(incoming.kind, decayed);
+        let picked = giver.select_gossips_for_transfer(random, max_topics);
+        let selected_count = picked.len();
+        for entry in &picked {
+            let after_decay = entry.value.wrapping_sub(entry.kind.transfer_decay());
+            if after_decay < Self::DISCARD_THRESHOLD {
+                continue;
             }
+            let record = self
+                .subjects
+                .get_or_insert_with(entry.target, EntityGossips::default);
+            record.merge_max(entry.kind, after_decay);
         }
         selected_count
     }

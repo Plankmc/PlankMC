@@ -371,3 +371,34 @@ fn m11e_bf_share_throws_half_a_stack() {
     assert_eq!(thrown.len(), 1);
     assert_eq!(thrown[0].count(), 20);
 }
+
+#[test]
+fn m11e_bf_share_throws_only_the_excess_past_twenty_four() {
+    let mut h = harness();
+    let bread = plank_items::ItemId::from_name("minecraft:bread").unwrap();
+    // Slot 0 stays empty, slot 1 holds a stack at the skip threshold and
+    // slot 2 one above it, slot 3 is never reached.
+    with_villager(&mut h, |state| {
+        state.inventory.set_item(1, ItemStack::of(bread, 24));
+        state.inventory.set_item(2, ItemStack::of(bread, 30));
+        state.inventory.set_item(3, ItemStack::of(bread, 40));
+    });
+    let target = Vec3::new(2.5, 64.0, 0.5);
+    let mut seen: Vec<i32> = Vec::new();
+    h.mob(|cx| {
+        super::throw_half_stack(
+            cx,
+            |stack| {
+                seen.push(stack.count());
+                stack.item() == bread
+            },
+            target,
+        );
+    });
+    // The predicate only sees the non-empty stacks before the throw, in slot order.
+    assert_eq!(seen, [24, 30]);
+    assert_eq!(item_count(&h, "minecraft:bread"), 24 + 24 + 40);
+    let thrown = dropped(&h);
+    assert_eq!(thrown.len(), 1);
+    assert_eq!(thrown[0].count(), 6, "only the part above twenty-four goes");
+}

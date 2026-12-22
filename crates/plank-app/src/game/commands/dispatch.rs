@@ -591,14 +591,15 @@ impl ServerState {
                 command: command.to_owned(),
             });
         }
-        let command_state = self.command_players.entry(connection).or_default();
-        // `command-spam-threshold-seconds`: vanilla builds the throttler at login.
-        command_state.commands.set_threshold(
-            self.settings
-                .command_spam_threshold_seconds
-                .saturating_mul(20),
-        );
-        let under = command_state.commands.increment_and_under_threshold();
+        let command_spam_threshold_seconds = self.settings.command_spam_threshold_seconds;
+        let under = self
+            .command_players
+            .entry(connection)
+            .or_insert_with(|| {
+                super::suggest::PlayerCommandState::new(command_spam_threshold_seconds)
+            })
+            .commands
+            .increment_and_under_threshold();
         if !under
             && !self.is_op(uuid)
             && let Some(player) = self.players.get_mut(&connection)

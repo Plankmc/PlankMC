@@ -296,6 +296,47 @@ fn paper_food_decrement_set_health() {
     assert_eq!(state.food.take_syncs(), 0);
 }
 
+/// The exhaustion chunk is paid before the regeneration checks read saturation and food:
+/// spending it can shrink the fast heal, and draining the last saturation hands the tick to
+/// the slow timer instead of healing.
+#[test]
+fn exhaustion_chunk_before_regeneration() {
+    let mut world = world(2);
+    let mut state = LivingState::new_player();
+    state.health = 10.0;
+    state.food.saturation = 2.0;
+    state.food.exhaustion = 5.0;
+    state.food.tick_timer = FAST_REGEN_TICKS - 1;
+    food_tick(&mut world, &mut state, Abilities::default());
+    // Chunk first: saturation 2 -> 1, so the fast heal spends 1 (heals 1/6), exhaustion 1 + 1.
+    assert_eq!(state.health, 10.0 + 1.0 / 6.0);
+    assert_eq!(
+        (
+            state.food.saturation,
+            state.food.exhaustion,
+            state.food.tick_timer
+        ),
+        (1.0, 2.0, 0)
+    );
+
+    let mut state = LivingState::new_player();
+    state.health = 10.0;
+    state.food.saturation = 0.5;
+    state.food.exhaustion = 5.0;
+    state.food.tick_timer = FAST_REGEN_TICKS - 1;
+    food_tick(&mut world, &mut state, Abilities::default());
+    // Chunk first: saturation drains to 0, no fast heal; the slow timer counts instead.
+    assert_eq!(state.health, 10.0);
+    assert_eq!(
+        (
+            state.food.saturation,
+            state.food.exhaustion,
+            state.food.tick_timer
+        ),
+        (0.0, 1.0, FAST_REGEN_TICKS)
+    );
+}
+
 /// D28: the four keys with vanilla's types and defaults.
 #[test]
 fn food_keys_round_trip() {

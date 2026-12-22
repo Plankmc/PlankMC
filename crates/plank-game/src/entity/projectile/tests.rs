@@ -1453,6 +1453,15 @@ fn stored(name: &str) -> Compound {
         "minecraft:experience_bottle" => out.with("Item", stack_tag("minecraft:experience_bottle")),
         "minecraft:splash_potion" => out.with("Item", stack_tag("minecraft:splash_potion")),
         "minecraft:lingering_potion" => out.with("Item", stack_tag("minecraft:lingering_potion")),
+        // The eye is no projectile in vanilla: its saved data is the entity's common
+        // keys plus `Item` only (no `Owner`/`HasBeenShot`/`can_break`).
+        "minecraft:eye_of_ender" => {
+            let mut bare = out;
+            for key in ["Owner", "LeftOwner", "HasBeenShot", "can_break"] {
+                bare.remove(key);
+            }
+            bare.with("Item", stack_tag("minecraft:ender_eye"))
+        }
         "minecraft:small_fireball" => out
             .with("acceleration_power", 0.05)
             .with("Item", stack_tag("minecraft:fire_charge")),
@@ -1503,11 +1512,22 @@ fn nbt_round_trip_every_kind_in_26_4() {
         let EntityKind::Projectile(projectile) = &record.kind else {
             panic!("{name} is a projectile");
         };
-        assert_eq!(projectile.common.owner, Some(0x77), "{name}");
-        assert!(
-            projectile.common.left_owner && projectile.common.has_been_shot,
-            "{name}"
-        );
+        if name == "minecraft:eye_of_ender" {
+            // Not a projectile officially: no projectile common fields are read.
+            assert_eq!(projectile.common.owner, None, "{name}");
+            assert!(
+                !projectile.common.left_owner
+                    && !projectile.common.has_been_shot
+                    && projectile.common.can_break.is_none(),
+                "{name}"
+            );
+        } else {
+            assert_eq!(projectile.common.owner, Some(0x77), "{name}");
+            assert!(
+                projectile.common.left_owner && projectile.common.has_been_shot,
+                "{name}"
+            );
+        }
         assert_eq!(
             record.base.unknown.len(),
             2,
@@ -1516,6 +1536,12 @@ fn nbt_round_trip_every_kind_in_26_4() {
         let encoded = encode_entity(&record).unwrap();
         let keys = |c: &Compound| c.iter().map(|(k, _)| k.to_owned()).collect::<Vec<_>>();
         assert_eq!(keys(&encoded), keys(&stored), "{name}: key order");
+        if name == "minecraft:eye_of_ender" {
+            // The official key set: nothing of `Projectile`'s codec is written.
+            for key in ["Owner", "LeftOwner", "HasBeenShot", "can_break"] {
+                assert!(!encoded.contains_key(key), "{name}: {key} written");
+            }
+        }
         for (key, value) in stored.iter() {
             assert_eq!(encoded.get(key), Some(value), "{name}: {key}");
         }
@@ -1612,4 +1638,166 @@ fn trident_damage_default_8() {
     assert_eq!(damage("minecraft:spectral_arrow").0, 2.0);
     let fresh = Projectile::for_type("minecraft:trident").unwrap();
     assert_eq!(fresh.kind.arrow().unwrap().base_damage, TRIDENT_DAMAGE);
+}
+
+/// `EyeOfEnder.signalTo`: a far feature becomes a waypoint 12 blocks toward it and 8 up;
+/// a near one is the target itself; life resets and the survive roll is the random's
+/// first `nextInt(5) > 0` draw.
+#[test]
+fn eye_signal_to_waypoint_and_near_target() {
+    let mut state = EyeOfEnderState::new(stack("minecraft:ender_eye"));
+    state.life = 50;
+    let mut random = JavaRandom::new(42);
+    state.signal_to(v(0.5, 64.9, 0.5), v(100.0, 40.0, -50.0), &mut random);
+    let (dx, dz) = (99.5_f64, -50.5_f64);
+    let hd = (dx * dx + dz * dz).sqrt();
+    let target = state.target.expect("a target");
+    assert!(
+        (target.x - (0.5 + dx / hd * 12.0)).abs() < 1e-12,
+        "{target:?}"
+    );
+    assert_eq!(target.y, 72.9);
+    assert!(
+        (target.z - (0.5 + dz / hd * 12.0)).abs() < 1e-12,
+        "{target:?}"
+    );
+    assert_eq!(state.life, 0);
+    assert_eq!(
+        state.survive_after_death,
+        JavaRandom::new(42).next_int(5) > 0
+    );
+    state.signal_to(v(0.5, 64.9, 0.5), v(5.5, 60.0, 0.5), &mut random);
+    assert_eq!(state.target, Some(v(5.5, 60.0, 0.5)));
+}
+
+/// The eye's own state of record `id`.
+fn eye_state(world: &mut MemoryWorld, id: i32) -> &mut EyeOfEnderState {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Projectile(projectile) => match &mut projectile.kind {
+            ProjectileKind::EyeOfEnder(state) => state,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `EyeOfEnder.tick` steering (`updateDeltaMovement`): the first tick moves by the old
+/// (zero) motion and steers toward the waypoint; the speed lerps 0.25% of the way to the
+/// remaining horizontal distance each tick and the vertical speed 1.5% toward ±1.
+#[test]
+fn eye_tick_steers_toward_its_target() {
+    let mut world = world();
+    let id = projectile(
+        &mut world,
+        "minecraft:eye_of_ender",
+        v(0.0, 64.0, 0.0),
+        Vec3::ZERO,
+    );
+    eye_state(&mut world, id).target = Some(v(12.0, 72.0, 0.0));
+    let mut players = MemoryPlayers::new();
+    tick(&mut world, &mut players, id);
+    let entity = world.context_ref().entities.get(id).unwrap();
+    assert_eq!(entity.base.pos, v(0.0, 64.0, 0.0));
+    assert!(
+        (entity.base.motion.x - 0.03).abs() < 1e-12,
+        "{:?}",
+        entity.base.motion
+    );
+    assert!(
+        (entity.base.motion.y - 0.015).abs() < 1e-12,
+        "{:?}",
+        entity.base.motion
+    );
+    tick(&mut world, &mut players, id);
+    let entity = world.context_ref().entities.get(id).unwrap();
+    assert_eq!(entity.base.pos, v(0.03, 64.015, 0.0));
+    let wanted = 0.03 + 0.0025 * (11.97 - 0.03);
+    assert!(
+        (entity.base.motion.x - wanted).abs() < 1e-12,
+        "{:?}",
+        entity.base.motion
+    );
+    assert!(
+        (entity.base.motion.y - 0.029_775).abs() < 1e-12,
+        "{:?}",
+        entity.base.motion
+    );
+    assert_eq!(eye_state(&mut world, id).life, 2);
+}
+
+/// A summoned eye (no target) flies straight by its motion and counts its life.
+#[test]
+fn eye_without_a_target_flies_straight() {
+    let mut world = world();
+    let id = projectile(
+        &mut world,
+        "minecraft:eye_of_ender",
+        v(0.0, 64.0, 0.0),
+        v(0.1, 0.2, 0.0),
+    );
+    let mut players = MemoryPlayers::new();
+    tick(&mut world, &mut players, id);
+    let entity = world.context_ref().entities.get(id).unwrap();
+    assert_eq!(entity.base.pos, v(0.1, 64.2, 0.0));
+    assert_eq!(entity.base.motion, v(0.1, 0.2, 0.0));
+    assert_eq!(eye_state(&mut world, id).life, 1);
+}
+
+/// `EyeOfEnder.tick` at life 81: the death sound plays, the eye is discarded, and it
+/// either drops its item or shatters (level event 2003 at its block position).
+#[test]
+fn eye_death_drops_or_shatters() {
+    for survive in [true, false] {
+        let mut world = world();
+        let id = projectile(
+            &mut world,
+            "minecraft:eye_of_ender",
+            v(0.5, 64.0, 0.5),
+            Vec3::ZERO,
+        );
+        {
+            let state = eye_state(&mut world, id);
+            state.life = 80;
+            state.survive_after_death = survive;
+            state.stack = stack("minecraft:ender_eye");
+        }
+        let _ = world.context().events.entities.take();
+        let mut players = MemoryPlayers::new();
+        tick(&mut world, &mut players, id);
+        assert!(
+            world.context_ref().entities.get(id).is_none(),
+            "survive={survive}"
+        );
+        let events = world.context().events.entities.take();
+        let death = crate::blocks::sign::sound_id("minecraft:entity.ender_eye.death").unwrap();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                crate::entity::events::EntityEvent::Sound { sound, .. } if *sound == death
+            )),
+            "survive={survive}: {events:?}"
+        );
+        let items: Vec<_> = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Item(item) => Some(item.stack().clone()),
+                _ => None,
+            })
+            .collect();
+        if survive {
+            assert_eq!(items, [stack("minecraft:ender_eye")]);
+        } else {
+            assert!(items.is_empty(), "survive={survive}");
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    crate::entity::events::EntityEvent::LevelEvent { event: 2003, pos, data: 0 }
+                    if *pos == BlockPos::new(0, 64, 0)
+                )),
+                "{events:?}"
+            );
+        }
+    }
 }

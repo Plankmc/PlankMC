@@ -388,19 +388,24 @@ impl Storage for FurnaceSlots<'_> {
         self.contents.get(index)
     }
 
-    fn set(&mut self, index: usize, slot: ItemSlot) {
-        let keeps = keeps_input(self.contents.get(index), &slot);
-        set_quietly(self.contents, index, slot);
-        if index == INPUT_SLOT && !keeps {
-            let input = self
-                .contents
-                .get(INPUT_SLOT)
-                .stack()
-                .cloned()
-                .unwrap_or_default();
-            self.keys.input_changed(self.recipe_type, &input);
-            self.contents.set_changed();
+    fn set(&mut self, which: usize, incoming: ItemSlot) {
+        // Whether the input survives is judged against the stack being replaced, before
+        // the replacement (with its size limit) is written.
+        let input_survives = keeps_input(self.contents.get(which), &incoming);
+        set_quietly(self.contents, which, incoming);
+        if which != INPUT_SLOT || input_survives {
+            return;
         }
+        // A changed input: the total is recomputed from the new input stack and the
+        // change is counted after the recompute.
+        let new_input = self
+            .contents
+            .get(INPUT_SLOT)
+            .stack()
+            .cloned()
+            .unwrap_or_default();
+        self.keys.input_changed(self.recipe_type, &new_input);
+        self.contents.set_changed();
     }
 
     fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
@@ -504,57 +509,64 @@ pub fn tick(
     random: &mut dyn RandomSource,
 ) -> TickOutcome {
     let mut outcome = TickOutcome::default();
-    let mut lit = false;
+    // The lit countdown runs before any presence test.
+    let mut burning = false;
     if keys.lit_time_remaining > 0 {
         outcome.was_lit = true;
         keys.lit_time_remaining -= 1;
-        lit = keys.lit_time_remaining > 0;
+        burning = keys.lit_time_remaining > 0;
     }
-    let has_ingredient = !contents.get(INPUT_SLOT).is_empty();
-    let has_fuel = !contents.get(FUEL_SLOT).is_empty();
-    if lit || (has_fuel && has_ingredient) {
-        if !has_ingredient {
+    let input_present = !contents.get(INPUT_SLOT).is_empty();
+    let fuel_present = !contents.get(FUEL_SLOT).is_empty();
+    if burning || (fuel_present && input_present) {
+        if !input_present {
             keys.cooking_timer = 0;
-        } else if let Some(input) = contents.get(INPUT_SLOT).stack().cloned()
-            && let Some(recipe) =
-                cooking::find(recipe_type, &input, None).and_then(cooking::cooking)
+        } else if let Some(held_input) = contents.get(INPUT_SLOT).stack().cloned()
+            && let Some(cooking_recipe) =
+                cooking::find(recipe_type, &held_input, None).and_then(cooking::cooking)
         {
-            let result = cooking::assemble(recipe.recipe);
-            if !result.is_empty() && can_burn(contents, &result) {
-                if !lit {
-                    let fuel = contents.get(FUEL_SLOT).stack().cloned();
-                    let (burn_time, speed) = fuel
+            let cooked_result = cooking::assemble(cooking_recipe.recipe);
+            if !cooked_result.is_empty() && can_burn(contents, &cooked_result) {
+                if !burning {
+                    // Lighting the furnace: the fuel slot's burn time and speed (read with
+                    // the block's state) replace the lit time and speed.
+                    let fuel_stack = contents.get(FUEL_SLOT).stack().cloned();
+                    let (burn_ticks, fuel_speed) = fuel_stack
                         .as_ref()
-                        .and_then(|fuel| crate::providers::cooking_fuel(fuel, state, random))
+                        .and_then(|slot_fuel| {
+                            crate::providers::cooking_fuel(slot_fuel, state, random)
+                        })
                         .unwrap_or((0, 1.0));
-                    keys.lit_time_remaining = burn_time;
-                    keys.lit_total_time = burn_time;
-                    keys.speed_multiplier = speed;
+                    keys.lit_time_remaining = burn_ticks;
+                    keys.lit_total_time = burn_ticks;
+                    keys.speed_multiplier = fuel_speed;
                     if keys.cooking_total_time > 0 && keys.cooking_timer < keys.cooking_total_time {
-                        let ratio =
+                        // The timer keeps its share of the old total, applied to the new one.
+                        let progress_share =
                             java_float(keys.cooking_timer) / java_float(keys.cooking_total_time);
-                        keys.cooking_total_time = keys.total_for(recipe.time);
-                        keys.cooking_timer = ceil_f32(ratio * java_float(keys.cooking_total_time));
+                        keys.cooking_total_time = keys.total_for(cooking_recipe.time);
+                        keys.cooking_timer =
+                            ceil_f32(progress_share * java_float(keys.cooking_total_time));
                     }
-                    if burn_time > 0
-                        && let Some(fuel) = fuel
+                    if burn_ticks > 0
+                        && let Some(consumed_fuel) = fuel_stack
                     {
-                        consume_fuel(contents, &fuel, &mut outcome.drops);
-                        lit = true;
+                        consume_fuel(contents, &consumed_fuel, &mut outcome.drops);
+                        burning = true;
                         outcome.changed = true;
                     }
                 }
-                if lit {
+                if burning {
                     // Paper: the total is recomputed from slot 0 whenever the timer starts.
                     if keys.cooking_timer == 0 {
-                        keys.cooking_total_time = keys.total_for(recipe.time);
+                        keys.cooking_total_time = keys.total_for(cooking_recipe.time);
                     }
                     keys.cooking_timer += 1;
                     if keys.cooking_timer >= keys.cooking_total_time {
                         keys.cooking_timer = 0;
-                        keys.cooking_total_time = keys.total_for(recipe.time);
-                        burn(contents, &input, &result);
-                        keys.count_recipe(recipe.id);
+                        keys.cooking_total_time = keys.total_for(cooking_recipe.time);
+                        burn(contents, &held_input, &cooked_result);
+                        keys.count_recipe(cooking_recipe.id);
                         outcome.changed = true;
                     }
                 } else {
@@ -571,8 +583,8 @@ pub fn tick(
             keys.cooking_total_time,
         );
     }
-    outcome.lit = lit;
-    if outcome.was_lit != lit {
+    outcome.lit = burning;
+    if outcome.was_lit != burning {
         outcome.changed = true;
     }
     outcome
@@ -1290,6 +1302,30 @@ mod tests {
         world.step(5);
         assert!(!unsaved(&world, F));
         assert_eq!(world.block_entity(F).unwrap().nbt, before);
+    }
+
+    /// The slot-0 rule: writing the same item with the same components over the input
+    /// keeps the running timer and total; any other input resets the timer and recomputes
+    /// the total from the new input; writes to other slots never touch the timers.
+    #[test]
+    fn set_keeps_or_resets_the_input_timers() {
+        let mut world = MemoryWorld::new();
+        place(&mut world, F, "minecraft:furnace");
+        put(&mut world, F, INPUT_SLOT, slot("minecraft:iron_ore", 1));
+        keys_mut(&mut world, F).cooking_timer = 50;
+        // Same item and components, a different count: kept.
+        put(&mut world, F, INPUT_SLOT, slot("minecraft:iron_ore", 2));
+        assert_eq!(data(&world, F), [0, 0, 50, 200]);
+        // A fuel-slot write leaves the timers alone.
+        put(&mut world, F, FUEL_SLOT, slot("minecraft:coal", 1));
+        assert_eq!(data(&world, F), [0, 0, 50, 200]);
+        // A different input resets the timer and recomputes the total (200: no recipe).
+        put(&mut world, F, INPUT_SLOT, slot("minecraft:stone", 1));
+        assert_eq!(data(&world, F), [0, 0, 0, 200]);
+        // Emptying the input is a change too.
+        keys_mut(&mut world, F).cooking_timer = 40;
+        put(&mut world, F, INPUT_SLOT, ItemSlot::Empty);
+        assert_eq!(data(&world, F), [0, 0, 0, 200]);
     }
 
     /// D26 (lead): the result slot's awards make every cooking recipe of `RecipesUsed` known

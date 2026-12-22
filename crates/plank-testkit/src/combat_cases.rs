@@ -56,18 +56,18 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    self, AddEntity, Animate, Attack, ClickType, ClientTickEnd, ContainerSetSlot, Cooldown,
-    DamageEvent, EntityDataValue, EntityEvent, Explode, HurtAnimation, Interact, InteractionHand,
-    LevelEvent, LevelParticles, ParticleOptions, PlayerAction, PlayerActionKind, PlayerCommand,
-    PlayerPosition, Punch, RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion,
-    SetHealth, SetPlayerInventory, Sound, SoundEntity, SoundEventRef, SwingAnimation,
-    UpdateAttributes, UpdateMobEffect, UseItem, move_flags, player_command_action,
+    self, AddEntity, AddEntityMotion, Animate, Attack, ClickType, ClientTickEnd, ContainerSetSlot,
+    Cooldown, DamageEvent, EntityDataValue, EntityEvent, Explode, HurtAnimation, Interact,
+    InteractionHand, LevelEvent, LevelParticles, ParticleOptions, PlayerAction, PlayerActionKind,
+    PlayerCommand, PlayerPosition, Punch, RemoveEntities, RemoveMobEffect, SetEntityData,
+    SetEntityMotion, SetHealth, SetPlayerInventory, Sound, SoundEntity, SoundEventRef,
+    SwingAnimation, UpdateAttributes, UpdateMobEffect, UseItem, move_flags, player_command_action,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, Vec3};
 
-use crate::client::{Captured, Kicked, LoginOptions, Session, SystemMessage};
+use crate::client::{ADD_ENTITY_MOTION, Captured, Kicked, LoginOptions, Session, SystemMessage};
 use crate::interaction::Click;
 pub use crate::inventory_cases::Kind;
 use crate::inventory_cases::{Row, clip, encoded_text};
@@ -1298,6 +1298,7 @@ pub fn is_combat_packet(id: i32) -> bool {
             | cb::SET_HEALTH
             | cb::ENTITY_EVENT
             | cb::SET_ENTITY_MOTION
+            | ADD_ENTITY_MOTION
             | cb::SOUND
             | cb::SOUND_ENTITY
             | cb::ANIMATE
@@ -1365,6 +1366,11 @@ pub fn render_packet_with(packet: &Captured, names: &Names, extra: &[i32]) -> Op
         cb::SET_ENTITY_MOTION => decoded::<SetEntityMotion>(body).map(|m| {
             let v = m.velocity.0;
             format!("motion {} ({}, {}, {})", n(m.entity_id.0), v.x, v.y, v.z)
+        }),
+        ADD_ENTITY_MOTION => decoded::<AddEntityMotion>(body).map(|m| {
+            let v = m.impulse.0;
+            let who = n(m.entity_id.0);
+            format!("add_entity_motion {who} ({}, {}, {})", v.x, v.y, v.z)
         }),
         cb::SOUND => decoded::<Sound>(body).map(|s| {
             format!(
@@ -1536,7 +1542,7 @@ pub fn render_packet_with(packet: &Captured, names: &Names, extra: &[i32]) -> Op
                 if e.global { " global" } else { "" }
             )
         }),
-        cb::EXPLODE => decoded::<Explode>(body).map(|e| {
+        cb::EXPLODE => spawn_form::<Explode>(packet).map(|e| {
             let knockback = e
                 .player_knockback
                 .map_or_else(|| "-".to_owned(), |k| format!("({}, {}, {})", k.x, k.y, k.z));
@@ -1563,6 +1569,13 @@ pub fn render_packet_with(packet: &Captured, names: &Names, extra: &[i32]) -> Op
 
 fn decoded<T: Decode>(body: &[u8]) -> Result<T, String> {
     decode_exact::<T>(body).map_err(|e| format!("<undecodable: {e}>"))
+}
+
+/// [`decoded`] for a packet whose layout the session's version decides.
+fn spawn_form<T: Decode>(packet: &Captured) -> Result<T, String> {
+    packet
+        .decode_spawn_form()
+        .map_err(|e| format!("<undecodable: {e}>"))
 }
 
 /// A registry entry name (`minecraft:` dropped), or `#id`.
@@ -1955,6 +1968,7 @@ mod tests {
             state: State::Play,
             id,
             body,
+            version: plank_data::GameVersion::V26_3,
         }
     }
 
@@ -2034,12 +2048,14 @@ mod tests {
             state: State::Play,
             id: cb::KEEP_ALIVE,
             body: vec![0; 8],
+            version: plank_data::GameVersion::V26_3,
         };
         assert_eq!(render_packet(&keep_alive, &names()), None);
         let truncated = Captured {
             state: State::Play,
             id: cb::SET_HEALTH,
             body: vec![0x41],
+            version: plank_data::GameVersion::V26_3,
         };
         let line = render_packet(&truncated, &names()).unwrap();
         assert!(line.contains("undecodable"), "{line}");

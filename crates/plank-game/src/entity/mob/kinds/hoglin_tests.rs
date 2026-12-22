@@ -526,6 +526,7 @@ fn m11c1_hg_hoglin_hurt_retaliates_and_a_baby_retreats() {
 
 #[test]
 fn m11c1_hg_hoglin_food_love_babies_and_drops() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let fungus = ItemId::from_name("minecraft:crimson_fungus").unwrap();
     assert!(super::is_food(fungus));
     assert!(!super::is_food(

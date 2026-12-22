@@ -269,6 +269,7 @@ mod tests {
 
     #[test]
     fn occupy_survive_and_column_state() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let water = s("water");
         assert!(can_occupy(water) && can_occupy(drag(true)));
         let flowing = plank_data::blocks::block("minecraft:water")

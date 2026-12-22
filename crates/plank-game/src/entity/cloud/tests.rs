@@ -85,6 +85,53 @@ fn cloud(world: &MemoryWorld, id: i32) -> Option<(&EntityBase, &AreaEffectCloud)
     }
 }
 
+/// Paper's `AreaEffectCloud.serverTick` patch: the apply event collects every target
+/// within the radius of the scan's start, and every collected target is applied even after
+/// `radius_on_use` shrank the radius below it; once the radius falls under 0.5 the cloud is
+/// discarded and the pass returns at once (vanilla re-checks each candidate instead).
+#[test]
+fn a_shrinking_cloud_applies_to_every_collected_target() {
+    let mut world = new_world();
+    // Two players inside the initial radius 3, neither within 0.5 of the centre.
+    world.add_player(PlayerFacts::standing(5, Vec3::new(0.5, 64.0, 2.5)));
+    world.add_player(PlayerFacts::standing(6, Vec3::new(0.5, 64.0, 3.0)));
+    let id = spawn_from_potion(
+        &mut world,
+        Vec3::new(0.5, 64.0, 0.5),
+        None,
+        &lingering("minecraft:strength"),
+    )
+    .unwrap();
+    let EntityKind::AreaEffectCloud(record) = &mut world
+        .context()
+        .entities
+        .get_mut(id)
+        .expect("the cloud")
+        .kind
+    else {
+        unreachable!()
+    };
+    record.wait_time = 0;
+    record.radius_per_tick = 0.0;
+    record.radius_on_use = -2.5;
+    let mut port = Recording {
+        inner: world.memory_players().clone(),
+        cloud: id,
+        log: Vec::new(),
+    };
+    // The application runs every 5 ticks of age; the first pass is at age 5.
+    for _ in 0..5 {
+        phase(&mut world, &mut port);
+    }
+    // Both collected players got the effect: the first shrink (3 -> 0.5) does not spare the
+    // second, whose own shrink takes the radius below 0.5, discarding the cloud.
+    assert_eq!(port.log.len(), 2, "{:?}", port.log);
+    assert!(
+        cloud(&world, id).is_none(),
+        "discarded after the second shrink"
+    );
+}
+
 /// B25 (X1 S11): a strength cloud on a player waits until age 10, shrinks by 0.005 a tick from
 /// then, applies at age 10 (strength 900 = 3600 × 0.25) and again at 30 (the reapplication
 /// delay 20, checked every 5 ticks), each application taking 0.5 off the radius: 2.495 at age

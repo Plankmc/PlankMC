@@ -51,13 +51,51 @@ use crate::ServerSettings;
 
 impl ServerState {
     /// Step 5a: scheduled block and fluid ticks (D4), at most `plank.toml [ticks]`'s caps per
-    /// kind.
+    /// kind. Block ticks run one at a time and a command block's queued run executes
+    /// between them, where vanilla runs it inline in its tick, so a later tick in the
+    /// same game tick sees its success count and its block changes.
     pub(super) fn tick_scheduled(&mut self) {
         let context = &mut self.block_changes.context;
         context.block_ticks.set_cap(self.settings.max_block_ticks);
         context.fluid_ticks.set_cap(self.settings.max_fluid_ticks);
-        let mut world = self.level_blocks();
-        level::scheduled_ticks(&mut world);
+        let mut prepared = false;
+        loop {
+            let done =
+                {
+                    let mut world = self.level_blocks();
+                    if !prepared {
+                        level::prepare_block_ticks(&mut world);
+                        prepared = true;
+                    }
+                    let mut done = true;
+                    loop {
+                        if !level::block_tick_step(&mut world) {
+                            break;
+                        }
+                        let queued = world.context_ref().events.entities.events().iter().any(
+                            |event| {
+                                matches!(
+                                    event,
+                                    plank_game::entity::events::EntityEvent::CommandBlockRun { .. }
+                                )
+                            },
+                        );
+                        if queued {
+                            done = false;
+                            break;
+                        }
+                    }
+                    if done {
+                        level::finish_block_ticks(&mut world);
+                        level::scheduled_fluid_ticks(&mut world);
+                    }
+                    done
+                };
+            if done {
+                break;
+            }
+            self.drain_command_block_runs();
+        }
         #[cfg(test)]
         self.phase_ran(Phase::Scheduled);
     }
@@ -82,6 +120,9 @@ impl ServerState {
         for pos in self.world.chunks.take_post_process_due(&transitions) {
             self.post_process_chunk(pos);
         }
+        // Paper's ender-pearl keep-alive tickets follow the live pearls (step 5b, before the
+        // levels that read them).
+        self.sync_pearl_tickers();
         let distance = tick_distance(&self.settings);
         let players = &self.players;
         let started = self.world.chunks.update_ticking_for(
@@ -130,7 +171,7 @@ impl ServerState {
     }
 
     /// The creature pass of a newly generated chunk, once, when it and its neighbours are
-    /// ready and it is lit (asked whenever a chunk of its 3×3 is lit; vanilla's `SPAWN` status, see [`super::spawning::chunk_gen`]); generators without one skip it.
+    /// ready and lit (asked whenever a chunk of its 3×3 is lit; vanilla's `SPAWN` status, see [`super::spawning::chunk_gen`]); generators without one skip it.
     fn generation_spawn(&mut self, pos: ChunkPos) {
         if !self.world.chunks.take_generation_spawn(pos) {
             return;
@@ -166,6 +207,11 @@ impl ServerState {
         context.fluid_ticks.unregister_chunk(pos);
         context.block_entities.unload_chunk(pos);
         context.tickers.unload_chunk(pos);
+        // A reloaded gateway is a fresh block entity in vanilla: its transient cooldown
+        // does not survive the unload.
+        context
+            .gateway_cooldowns
+            .retain(|gateway, _| gateway.chunk() != pos);
         context.game_events.unregister_block_entities_in(pos);
         self.world.chunks.ticking.forget(pos);
     }
@@ -259,6 +305,8 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            false,
+            i32::from(self.settings.view_distance) * 16,
         );
         self.spawn_from_events(items);
         self.block_changes.context.events.prepend(earlier);
@@ -407,6 +455,7 @@ mod tests {
                     connection: 1,
                     profile: GameProfile::offline("Alex"),
                     client_info: None,
+                    latency_ms: 0,
                     address: None,
                     sink: Box::new(game.recorder.clone()),
                 }),

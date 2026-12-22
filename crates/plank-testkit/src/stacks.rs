@@ -523,6 +523,7 @@ mod tests {
                 state: State::Play,
                 id: cb::CONTAINER_SET_SLOT,
                 body,
+                version: plank_data::GameVersion::V26_3,
             }],
             ..JoinTrace::default()
         };
@@ -563,11 +564,13 @@ mod tests {
                 state: State::Play,
                 id: cb::CONTAINER_SET_CONTENT,
                 body: content,
+                version: plank_data::GameVersion::V26_3,
             },
             Captured {
                 state: State::Play,
                 id: cb::SET_CURSOR_ITEM,
                 body: stone.as_bytes().to_vec(),
+                version: plank_data::GameVersion::V26_3,
             },
             Captured {
                 state: State::Play,
@@ -579,6 +582,7 @@ mod tests {
                     b.extend([8, 0, 1, b'x']);
                     b
                 },
+                version: plank_data::GameVersion::V26_3,
             },
         ];
         let mut view = MenuView::default();
@@ -593,6 +597,7 @@ mod tests {
             state: State::Play,
             id: cb::CONTAINER_CLOSE,
             body: vec![3],
+            version: plank_data::GameVersion::V26_3,
         })
         .unwrap();
         assert_eq!(view.open, None);

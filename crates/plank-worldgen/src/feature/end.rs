@@ -193,64 +193,92 @@ fn place_spike(
     invulnerable: bool,
     beam_target: Option<BlockPos>,
 ) {
-    let radius = spike.radius;
     let obsidian = default_state("minecraft:obsidian");
     let air = default_state("minecraft:air");
-    let min = BlockPos::new(
+    fill_spike_column(level, spike, obsidian, air);
+    if spike.guarded {
+        build_spike_cage(level, spike);
+    }
+    place_spike_crystal(level, random, spike, invulnerable, beam_target);
+}
+
+/// The spike's obsidian column: inside the squared radius below the spike's height,
+/// with the air above the clearing height emptied around it the rest of the box.
+fn fill_spike_column(level: &mut FeatureLevel<'_>, spike: &EndSpike, obsidian: u16, air: u16) {
+    let radius = spike.radius;
+    let column_base = BlockPos::new(
         spike.center_x - radius,
         level.min_y(),
         spike.center_z - radius,
     );
-    let max = BlockPos::new(
+    let column_top = BlockPos::new(
         spike.center_x + radius,
         spike.height + 10,
         spike.center_z + radius,
     );
-    let limit = i64::from(radius) * i64::from(radius) + 1;
-    for pos in between_closed(min, max) {
-        let dx = i64::from(pos.x - spike.center_x);
-        let dz = i64::from(pos.z - spike.center_z);
-        if dx * dx + dz * dz <= limit && pos.y < spike.height {
+    let reach = i64::from(radius) * i64::from(radius) + 1;
+    for pos in between_closed(column_base, column_top) {
+        let east_offset = i64::from(pos.x - spike.center_x);
+        let south_offset = i64::from(pos.z - spike.center_z);
+        if east_offset * east_offset + south_offset * south_offset <= reach && pos.y < spike.height
+        {
             level.set_block(pos, obsidian, UPDATE_ALL);
         } else if pos.y > 65 {
             level.set_block(pos, air, UPDATE_ALL);
         }
     }
-    if spike.guarded {
-        let bars = default_state("minecraft:iron_bars");
-        let flag = |value: bool| if value { "true" } else { "false" };
-        for dx in -2..=2 {
-            for dz in -2..=2 {
-                for dy in 0..=3 {
-                    let x_side = dx == -2 || dx == 2;
-                    let z_side = dz == -2 || dz == 2;
-                    let top = dy == 3;
-                    if !(x_side || z_side || top) {
-                        continue;
-                    }
-                    let x_edge = x_side || top;
-                    let z_edge = z_side || top;
-                    let mut state = with_property(bars, "north", flag(x_edge && dz != -2));
-                    state = with_property(state, "south", flag(x_edge && dz != 2));
-                    state = with_property(state, "west", flag(z_edge && dx != -2));
-                    state = with_property(state, "east", flag(z_edge && dx != 2));
-                    let pos =
-                        BlockPos::new(spike.center_x + dx, spike.height + dy, spike.center_z + dz);
-                    level.set_block(pos, state, UPDATE_ALL);
+}
+
+/// The iron bar cage over a guarded spike's crystal: the four side walls and the lid,
+/// each bar joined to the neighbours its position connects to.
+fn build_spike_cage(level: &mut FeatureLevel<'_>, spike: &EndSpike) {
+    let bars = default_state("minecraft:iron_bars");
+    let flag = |value: bool| if value { "true" } else { "false" };
+    for east in -2..=2 {
+        for south in -2..=2 {
+            for rise in 0..=3 {
+                let on_east_west_face = east == -2 || east == 2;
+                let on_north_south_face = south == -2 || south == 2;
+                let is_lid = rise == 3;
+                if !(on_east_west_face || on_north_south_face || is_lid) {
+                    continue;
                 }
+                let runs_north_south = on_east_west_face || is_lid;
+                let runs_east_west = on_north_south_face || is_lid;
+                let mut state = with_property(bars, "north", flag(runs_north_south && south != -2));
+                state = with_property(state, "south", flag(runs_north_south && south != 2));
+                state = with_property(state, "west", flag(runs_east_west && east != -2));
+                state = with_property(state, "east", flag(runs_east_west && east != 2));
+                let pos = BlockPos::new(
+                    spike.center_x + east,
+                    spike.height + rise,
+                    spike.center_z + south,
+                );
+                level.set_block(pos, state, UPDATE_ALL);
             }
         }
     }
+}
+
+/// The spike's crystal on its bedrock block, with fire above: the yaw draw comes
+/// after every block of the spike was placed, and the bedrock lands before the fire.
+fn place_spike_crystal(
+    level: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    spike: &EndSpike,
+    invulnerable: bool,
+    beam_target: Option<BlockPos>,
+) {
     let yaw = random.next_float() * 360.0;
     level.add_entity(end_crystal(spike, yaw, invulnerable, beam_target));
-    let crystal = BlockPos::new(spike.center_x, spike.height + 1, spike.center_z);
+    let crystal_pos = BlockPos::new(spike.center_x, spike.height + 1, spike.center_z);
     level.set_block(
-        offset(crystal, 0, -1, 0),
+        offset(crystal_pos, 0, -1, 0),
         default_state("minecraft:bedrock"),
         UPDATE_ALL,
     );
-    let fire = plank_game::fire::place::get_state(&*level, crystal);
-    level.set_block(crystal, fire, UPDATE_ALL);
+    let fire = plank_game::fire::place::get_state(&*level, crystal_pos);
+    level.set_block(crystal_pos, fire, UPDATE_ALL);
 }
 
 /// The saved form of a spike's end crystal (`Entity.save` of a fresh `EndCrystal` snapped to

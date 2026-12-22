@@ -474,8 +474,9 @@ pub fn remove_mob(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) ->
 
 /// `triggerOnDeathMobEffects` of the stored mob `id`: every active effect's
 /// `onMobRemoved` at the body (weaving's cobwebs, wind charged's burst, oozing's slimes;
-/// oozing keeps its own call with the mob's real box).
-fn death_effects_on_removed(world: &mut dyn BlockWorld, id: i32) {
+/// oozing keeps its own call with the mob's real box). The caller is a removal as killed, or
+/// a species' own death path that runs it before a discard (the creeper's explosion).
+pub(crate) fn death_effects_on_removed(world: &mut dyn BlockWorld, id: i32) {
     oozing_on_removed(world, id);
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
@@ -604,9 +605,10 @@ pub struct MobTickScratch {
     /// The node arena of the pathfinder (taken out for a search, put back after).
     pub arena: NodeArena,
     /// The main-hand stack of the player (entity id) whose hit is being applied to a
-    /// mob: the world facts hold only item ids, so the application sets it around the hurt
-    /// and a death in that hurt reads it as the killer's weapon (Looting, `smelts_loot`),
-    /// for any damage whose causing entity is that player.
+    /// mob: the world facts hold only item ids, so whoever applies the hurt (the
+    /// application wrapper, or a game damage path holding the player port) sets it
+    /// around the hurt and a death in that hurt reads it as the killer's weapon
+    /// (Looting, `smelts_loot`), for any damage whose causing entity is that player.
     pub killer_weapon: Option<(i32, plank_items::ItemStack)>,
     /// M11b (design D11): riders a `finalizeSpawn` made for a vehicle that is not in the store
     /// yet (the spider's skeleton jockey), each linked to its vehicle; [`spawn::add_mob`] of

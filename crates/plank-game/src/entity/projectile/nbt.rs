@@ -9,7 +9,8 @@
 //!   `inGround`, `pickup` (byte 0/1/2), `damage` (double; a trident's default 8.0, Paper),
 //!   `crit`, `PierceLevel` (byte), `SoundEvent`, `item`, `weapon` (only when shot from one);
 //!   spectral arrows then `Duration`, tridents `DealtDamage`;
-//! * thrown items (`ThrowableItemProjectile`): `Item`;
+//! * thrown items (`ThrowableItemProjectile`): `Item`; the eye of ender (no `Projectile`
+//!   common keys at all, its own `Item` only);
 //! * hurting projectiles: `acceleration_power` (double); fireballs then `Item`, large fireballs
 //!   then `ExplosionPower` (byte);
 //! * firework rockets: `Life`, `LifeTime`, `FireworksItem`, `ShotAtAngle`, Paper's
@@ -81,13 +82,22 @@ pub fn is_projectile_type(name: &str) -> bool {
 /// record (its id is assigned by the caller); `None` when it cannot be read (no valid `Pos`).
 pub fn decode(stored: &Compound, name: &str, type_id: i32) -> Option<Box<Entity>> {
     let mut projectile = Projectile::for_type(name)?;
-    let keys: Vec<&str> = COMMON_KEYS
-        .iter()
-        .chain(kind_keys(&projectile.kind))
-        .copied()
-        .collect();
+    // The eye of ender is no projectile in vanilla: its saved data carries none of
+    // `Projectile`'s common keys, only `Item` beside the entity's own.
+    let eye = matches!(projectile.kind, ProjectileKind::EyeOfEnder(_));
+    let keys: Vec<&str> = if eye {
+        kind_keys(&projectile.kind).copied().collect()
+    } else {
+        COMMON_KEYS
+            .iter()
+            .chain(kind_keys(&projectile.kind))
+            .copied()
+            .collect()
+    };
     let base = crate::entity::nbt::decode_common(stored, type_id, &keys)?;
-    projectile.common = decode_common_keys(stored);
+    if !eye {
+        projectile.common = decode_common_keys(stored);
+    }
     decode_kind(stored, &mut projectile.kind);
     let mut entity = Entity {
         base,
@@ -100,6 +110,12 @@ pub fn decode(stored: &Compound, name: &str, type_id: i32) -> Option<Box<Entity>
 /// Writes the projectile's own keys into `out` (after the common keys, before `Passengers`
 /// and the unknown keys).
 pub fn encode(out: &mut Compound, projectile: &Projectile) {
+    // The eye of ender is no projectile in vanilla: only its `Item` key is written
+    // beside the entity's common keys (no `Owner`/`HasBeenShot`/`can_break`).
+    if let ProjectileKind::EyeOfEnder(state) = &projectile.kind {
+        insert_stack(out, "Item", &state.stack);
+        return;
+    }
     let common = &projectile.common;
     if let Some(owner) = common.owner {
         out.insert("Owner", uuid_tag(owner));
@@ -128,6 +144,7 @@ pub fn encode(out: &mut Compound, projectile: &Projectile) {
         | ProjectileKind::ExperienceBottle(item)
         | ProjectileKind::SplashPotion(item)
         | ProjectileKind::LingeringPotion(item) => insert_stack(out, "Item", &item.stack),
+        ProjectileKind::EyeOfEnder(state) => insert_stack(out, "Item", &state.stack),
         ProjectileKind::SmallFireball(fireball) => encode_fireball(out, fireball),
         ProjectileKind::LargeFireball(fireball) => {
             encode_fireball(out, fireball);
@@ -167,7 +184,8 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         | ProjectileKind::EnderPearl(_)
         | ProjectileKind::ExperienceBottle(_)
         | ProjectileKind::SplashPotion(_)
-        | ProjectileKind::LingeringPotion(_) => (ITEM_KEYS, &[]),
+        | ProjectileKind::LingeringPotion(_)
+        | ProjectileKind::EyeOfEnder(_) => (ITEM_KEYS, &[]),
         ProjectileKind::SmallFireball(_) => (FIREBALL_KEYS, &[]),
         ProjectileKind::LargeFireball(_) => (LARGE_FIREBALL_KEYS, &[]),
         ProjectileKind::WindCharge(_) | ProjectileKind::DragonFireball(_) => (HURTING_KEYS, &[]),
@@ -214,6 +232,9 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
         | ProjectileKind::SplashPotion(ItemProjectile { stack })
         | ProjectileKind::LingeringPotion(ItemProjectile { stack }) => {
             read_stack_into(stored, "Item", stack);
+        }
+        ProjectileKind::EyeOfEnder(state) => {
+            read_stack_into(stored, "Item", &mut state.stack);
         }
         ProjectileKind::SmallFireball(fireball) => decode_fireball(stored, fireball),
         ProjectileKind::LargeFireball(fireball) => {

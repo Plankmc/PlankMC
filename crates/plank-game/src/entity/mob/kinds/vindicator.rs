@@ -8,8 +8,9 @@
 //!   10.
 //! - **Johnny** (`Johnny`, saved only when set): the Johnny goal targets any attackable living
 //!   entity it can see and reach (no interval) and resets the no-action time when it starts.
-//!   Loading reads the key after the custom name, so only a later rename to "Johnny" (name
-//!   tags and anvils, not modelled yet) would set it.
+//!   A load reads the `Johnny` key after the custom name (so a saved `CustomName` of "Johnny"
+//!   alone does not set it); a later rename to "Johnny" (a name tag) sets it, and it is never
+//!   cleared.
 //! - **`finalizeSpawn`**: the raider part and `Mob`'s first, then doors may open, the iron axe
 //!   (no raid) and the enchantment rolls.
 //! - **`customServerAiStep`**: a ground navigation may open doors only in a raided village
@@ -73,6 +74,14 @@ impl VindicatorData {
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
 pub const KEYS: &[&str] = &["Johnny"];
+
+/// `Vindicator.setCustomName`: a name whose plain text is exactly "Johnny" sets the Johnny
+/// flag, which is never cleared (not even by a later rename).
+pub fn set_custom_name(data: &mut VindicatorData, name: &plank_types::TextComponent) {
+    if !data.johnny && name.to_plain_string() == "Johnny" {
+        data.johnny = true;
+    }
+}
 
 /// `registerGoals` (or the brain of a brain mob).
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {

@@ -556,39 +556,48 @@ fn set_players(
     id: &str,
     targets: &[crate::game::commands::arguments::world::PlayerView],
 ) -> CommandOutcome {
-    let ids: Vec<i32> = targets
-        .iter()
-        .filter_map(|target| {
-            exec.state()
-                .players
-                .get(&target.connection)
-                .map(crate::game::player::Player::entity_id)
-        })
-        .collect();
+    // `CustomBossEvent.setPlayers` compares the stored UUID audience with the targets, not
+    // the online viewers: a bar whose viewers are all offline still changes (and clears).
+    let target_uuids: std::collections::BTreeSet<u128> =
+        targets.iter().map(|target| target.uuid.as_u128()).collect();
     let mut bar = exec
         .state()
         .custom_bossbars
         .remove(id)
         .ok_or_else(|| unknown(id))?;
-    let before = bar.event.players().to_vec();
-    if before == ids {
+    if bar.players == target_uuids {
         exec.state().custom_bossbars.insert(id.to_owned(), bar);
         return Err(command_error_key_with(
             "commands.bossbar.set.players.unchanged",
             Vec::new(),
         ));
     }
-    for player in before {
-        if !ids.contains(&player) {
-            bar.event.remove_player(player);
+    for uuid in bar
+        .players
+        .difference(&target_uuids)
+        .copied()
+        .collect::<Vec<_>>()
+    {
+        // Only an online viewer of the event can be told to remove the bar.
+        let entity = exec
+            .state()
+            .players
+            .values()
+            .find(|player| player.uuid().as_u128() == uuid)
+            .map(crate::game::player::Player::entity_id);
+        if let Some(entity) = entity {
+            bar.event.remove_player(entity);
         }
+        bar.players.remove(&uuid);
     }
-    for player in &ids {
-        bar.event.add_player(*player);
+    for target in targets {
+        if let Some(player) = exec.state().players.get(&target.connection) {
+            bar.event.add_player(player.entity_id());
+        }
+        bar.players.insert(target.uuid.as_u128());
     }
-    bar.players = targets.iter().map(|target| target.name.clone()).collect();
     let display = display_name(&bar, id);
-    let message = if targets.is_empty() {
+    let message = if bar.event.players().is_empty() {
         TextComponent::translatable("commands.bossbar.set.players.success.none", vec![display])
     } else {
         TextComponent::translatable_with(
@@ -634,7 +643,7 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::super::kill::tests::two;
-    use super::super::setblock::test_support::Server;
+    use super::super::setblock::test_support::{Server, args, key};
 
     /// Every subcommand returns its official value (the size after create/remove,
     /// the value/maximum, the player count, 0 for the renames and toggles), through
@@ -779,6 +788,33 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// The stored audience is the bar's own UUID set, not its online viewers: with every
+    /// stored viewer offline, setting the audience again still changes it
+    /// (`CustomBossEvent.setPlayers`).
+    #[test]
+    fn an_offline_viewers_audience_still_changes() {
+        use crate::game::Inbound;
+        use std::time::Instant;
+
+        let (mut server, _bravo) = two();
+        server.run("bossbar add test:bar Bar");
+        server.run("bossbar set test:bar players @a");
+        server.chats();
+        // Bravo disconnects: the event forgets its entity, the stored audience keeps its UUID.
+        server
+            .state
+            .handle(Inbound::Leave { connection: 2 }, Instant::now());
+        server.chats();
+        server.run("bossbar set test:bar players @a");
+        let chats = server.chats();
+        assert_eq!(
+            key(&chats[0]),
+            "commands.bossbar.set.players.success.some",
+            "Bravo is dropped from the stored audience"
+        );
+        assert_eq!(args(&chats[0])[1], "1", "the target count");
     }
 
     /// Argument `index` of a translatable message, as a component.

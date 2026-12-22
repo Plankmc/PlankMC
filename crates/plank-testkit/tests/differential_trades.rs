@@ -27,6 +27,7 @@
 #![allow(clippy::too_many_lines)]
 
 use anyhow::Result;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{MerchantOffers as OffersPacket, OpenScreen, SelectTrade};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, decode_exact};
@@ -148,30 +149,13 @@ fn record_packets<T: Decode>(lab: &mut Lab<'_>, index: usize, id: i32) -> Vec<T>
         .collect()
 }
 
-/// The wire ids of `name` in both versions (26.4 inserted a packet ahead of the
-/// merchant packets, shifting their ids by one): a Lab trace carries one version's ids,
-/// and decoding the other version's packet at the same id simply fails.
-fn packet_ids(name: &str) -> [i32; 2] {
-    let id_26_4 = plank_protocol::version_ids::table("26.4", "play", "clientbound")
-        .and_then(|table| table.id_of(name))
-        .unwrap_or(-1);
-    [
-        plank_protocol::version_ids::table("26.3", "play", "clientbound")
-            .and_then(|table| table.id_of(name))
-            .unwrap_or(-1),
-        id_26_4,
-    ]
-}
-
 /// The offers packets of records `from..`, as [`offers_line`]s.
 fn offers_since(lab: &mut Lab<'_>, from: usize) -> Vec<String> {
     let end = lab.s.records().len();
     let mut out = Vec::new();
     for index in from..end {
-        for id in packet_ids("minecraft:merchant_offers") {
-            for offers in record_packets::<OffersPacket>(lab, index, id) {
-                out.push(offers_line(&offers));
-            }
+        for offers in record_packets::<OffersPacket>(lab, index, cb::MERCHANT_OFFERS) {
+            out.push(offers_line(&offers));
         }
     }
     out
@@ -182,10 +166,8 @@ fn last_open_id(lab: &mut Lab<'_>, from: usize) -> Option<i32> {
     let end = lab.s.records().len();
     let mut last = None;
     for index in from..end {
-        for id in packet_ids("minecraft:open_screen") {
-            for open in record_packets::<OpenScreen>(lab, index, id) {
-                last = Some(open.container_id.0);
-            }
+        for open in record_packets::<OpenScreen>(lab, index, cb::OPEN_SCREEN) {
+            last = Some(open.container_id.0);
         }
     }
     last

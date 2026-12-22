@@ -36,7 +36,7 @@ observed behaviour and reading, never copied.
 | `server.network.PlayerChunkSender`, `server.level.ChunkTrackingView` | `plank-app::game::chunk_view` | Vanilla pacing, not Moonrise's; two-chunk buffer (473 chunks at view distance 10) |
 | `server.MinecraftServer` tick loop | `plank-app::game::GameLoop` | 20 TPS, "Can't keep up!" |
 | `server.dedicated.DedicatedServerProperties` (subset) | `plank-config` | Same keys and defaults |
-| `world.level.chunk.storage.RegionFile`, `RegionBitmap`, `RegionFileVersion` (+ Paper's `count==255` fix) | `plank-anvil::region`, `compression` | No Moonrise header recalculation; zero-count and overlapping entries protected; external `.mcc` committed before the header |
+| `world.level.chunk.storage.RegionFile`, `RegionBitmap`, `RegionFileVersion` (+ Paper's `count==255` fix) | `plank-anvil::region`, `compression` | No Moonrise header recalculation; zero-count and overlapping entries protected; external `.mcc` synced and committed before the header, keeping the stub's compression while a chunk stays external |
 | lz4-java `LZ4BlockOutputStream`/`LZ4BlockInputStream` framing | `plank-anvil::lz4block` | Behaviour from the format; checksum `xxh32(seed 0x9747B28C) & 0x0FFFFFFF` |
 | `world.level.chunk.storage.SerializableChunkData`, Moonrise chunk serialisation (Starlight light, palette reuse) | `plank-anvil::codec` | Carry-through of every key Plank does not own; proto carry |
 | `world.level.chunk.storage.IOWorker`, Moonrise `MoonriseRegionFileIO` | `plank-anvil::io` | Region-keyed std workers, coalescing, read-your-writes ([ADR 0008](adr/0008-storage-and-io-threads.md)) |

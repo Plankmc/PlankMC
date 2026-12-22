@@ -202,3 +202,34 @@ fn spectators_get_no_conduit_power() {
         .collect();
     assert_eq!(targets, [1]);
 }
+
+/// The wetness is the fluid interaction box's (`Entity.isInWater`), not the feet and eye
+/// cells': a player whose side overlaps a pool at its edge gets Conduit Power.
+#[test]
+fn a_player_overlapping_water_with_the_side_of_their_body_gets_the_power() {
+    use plank_types::Vec3;
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(8, 64, 8);
+    world.put(pos, state::default_of("minecraft:conduit").unwrap());
+    let water = state::default_of("minecraft:water").unwrap();
+    world.put(BlockPos::new(8, 64, 9), water);
+    // The feet (z 10) and the eyes (z 10) are dry; the 0.6-wide box reaches z 9.9.
+    world.add_player(crate::world::PlayerFacts::standing(
+        1,
+        Vec3::new(8.5, 64.0, 10.2),
+    ));
+    let frame: Vec<BlockPos> = (0..24).map(|i| BlockPos::new(i, 64, 8)).collect();
+    apply_effects(&mut world, pos, &frame);
+    let targets: Vec<i32> = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::PlayerEffect { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [1]);
+}

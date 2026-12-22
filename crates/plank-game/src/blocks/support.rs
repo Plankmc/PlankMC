@@ -63,6 +63,22 @@ pub fn collision_shape(state: u16) -> &'static [Aabb] {
     physics::state(state).map_or(&[], physics::StatePhysics::collision_shape)
 }
 
+/// `CampfireBlock.isLitCampfire`: a `#minecraft:campfires` block with `lit=true` (26.4
+/// reads the property or false; every campfire state has it).
+pub fn is_lit_campfire(state: u16) -> bool {
+    crate::blocks::families::state::in_tag(state, "minecraft:campfires")
+        && crate::blocks::families::state::get_bool(state, "lit")
+}
+
+/// Whether `state`'s collision shape meets the virtual smoke post
+/// (`CampfireBlock.SHAPE_VIRTUAL_POST`, `Block.column(4, 0, 16)`): x/z in [0.25, 0.75], y in
+/// [0, 1].
+pub fn smoke_blocked(state: u16) -> bool {
+    collision_shape(state).iter().any(|b| {
+        b[0] < 0.75 && b[3] > 0.25 && b[1] < 1.0 && b[4] > 0.0 && b[2] < 0.75 && b[5] > 0.25
+    })
+}
+
 /// Whether the support shape of `state` is the full cube.
 pub fn is_support_full_block(state: u16) -> bool {
     physics::state(state)

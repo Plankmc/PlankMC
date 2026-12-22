@@ -262,22 +262,15 @@ fn bone_meal_flowers_follow_the_biome() {
         "{flowers:?}"
     );
 
-    // The tag list is the data's.
-    let tags: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../data/26.3/tags.json"
-        ))
-        .unwrap(),
+    // The tag list is the data's: the resolved `worldgen/feature` tag installed from the
+    // official server jar (a registry whose tags are not sent to clients).
+    let listed = plank_data::tags::other_tag(
+        plank_data::GameVersion::V26_3,
+        "minecraft:worldgen/feature",
+        "minecraft:can_spawn_from_bone_meal",
     )
-    .unwrap();
-    let listed: Vec<&str> =
-        tags["minecraft:worldgen/feature"]["minecraft:can_spawn_from_bone_meal"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|id| id.as_str().unwrap())
-            .collect();
+    .unwrap()
+    .entries;
     assert_eq!(listed, CAN_SPAWN_FROM_BONE_MEAL);
 }
 

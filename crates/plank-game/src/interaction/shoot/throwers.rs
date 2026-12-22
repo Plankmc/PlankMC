@@ -113,6 +113,11 @@ impl Thrower {
     }
 }
 
+/// Whether `item` is an instant thrower (its class overrides `Item.use`).
+pub(super) fn is_thrower(item: &str) -> bool {
+    Thrower::of(item).is_some()
+}
+
 /// An instant thrower's `use` (see the module documentation); `None` for other items.
 pub(super) fn throw(
     world: &mut dyn BlockWorld,

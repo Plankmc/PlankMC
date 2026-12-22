@@ -576,6 +576,71 @@ fn the_offset_lookup_moves_along_the_track() {
     );
 }
 
+/// A slope snaps onto the line between its exits with the doubled rise: rising adds half
+/// a block after the interpolation, falling adds a full block.
+#[test]
+fn the_cart_snaps_onto_a_slope() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_east")]),
+    );
+    assert_eq!(
+        rail::get_pos(&world, Vec3::new(0.75, 64.5, 0.5)),
+        Some(Vec3::new(0.75, 64.8125, 0.5))
+    );
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_west")]),
+    );
+    assert_eq!(
+        rail::get_pos(&world, Vec3::new(0.5, 64.5, 0.5)),
+        Some(Vec3::new(0.5, 64.5625, 0.5))
+    );
+}
+
+/// On a diagonal rail (both direction differences nonzero) the progress is the doubled
+/// projection of the offset from the first exit centre.
+#[test]
+fn the_cart_snaps_onto_a_diagonal() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "south_east")]),
+    );
+    assert_eq!(
+        rail::get_pos(&world, Vec3::new(0.75, 64.5, 0.75)),
+        Some(Vec3::new(0.75, 64.0625, 0.75))
+    );
+}
+
+/// The offset lookup on a slope starts one block higher and then snaps; moving onto the
+/// lower exit's cell lowers the lookup height by that exit's drop before the final lookup.
+#[test]
+fn the_offset_lookup_on_a_slope() {
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_east")]),
+    );
+    assert_eq!(
+        rail::get_pos_offs(&world, Vec3::new(0.5, 64.5, 0.5), 0.25),
+        Some(Vec3::new(0.75, 64.8125, 0.5))
+    );
+    // Onto the lower (second) exit cell of an ascending-west rail: the height drops by one
+    // and there is no rail at the lowered cell, so there is no position.
+    let mut world = MemoryWorld::new();
+    world.put(
+        BlockPos::new(0, 64, 0),
+        rail_state("rail", &[("shape", "ascending_west")]),
+    );
+    assert_eq!(
+        rail::get_pos_offs(&world, Vec3::new(0.5, 64.5, 0.5), 0.75),
+        None
+    );
+}
+
 /// A minecart item clicked on a rail spawns its cart at the rail's centre (half a block
 /// higher on a slope) and is used; on anything else the use fails.
 #[test]
@@ -958,6 +1023,278 @@ fn mv_b2_cart_off_a_rail_falls_like_26_3() {
     let new = fall(GameVersion::V26_4);
     assert!(old > 0.0, "the cart fell: {old}");
     assert!((old - new).abs() < 0.5, "26.3 {old}, 26.4 {new}");
+}
+
+/// Two carts for the push tests: `a` at the origin facing east (yaw 0), `b` one block
+/// further east, with the given kinds and motions.
+fn pinned_cart_pair(
+    world: &mut MemoryWorld,
+    a_kind: MinecartKind,
+    a_motion: Vec3,
+    b_kind: MinecartKind,
+    b_motion: Vec3,
+) -> (i32, i32) {
+    let a = spawn(world, a_kind, Vec3::new(0.5, 64.0, 0.5), a_motion).expect("a cart");
+    let b = spawn(world, b_kind, Vec3::new(1.5, 64.0, 0.5), b_motion).expect("a cart");
+    (a, b)
+}
+
+fn pinned_motion(world: &MemoryWorld, id: i32) -> Vec3 {
+    world.context_ref().entities.get(id).unwrap().base.motion
+}
+
+fn pinned_needs_sync(world: &MemoryWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .unwrap()
+        .base
+        .needs_sync
+}
+
+/// A powered activator on a rideable cart drops its riders first; only when no hurt
+/// wobble is running does it then flip the wobble sign, set the wobble time and the
+/// damage, and mark the cart for sync. An unpowered activator does nothing.
+#[test]
+fn pinned_activator_ejects_before_hurt_values() {
+    let mut world = MemoryWorld::new();
+    let cart = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::ZERO,
+    )
+    .expect("a cart");
+    let view = |world: &MemoryWorld| {
+        let entity = world.context_ref().entities.get(cart).unwrap();
+        let (dir, time, damage) = match &entity.kind {
+            EntityKind::Vehicle(v) => (v.hurt_dir, v.hurt_time, v.damage),
+            _ => panic!("a vehicle"),
+        };
+        (
+            entity.base.passenger_ids.clone(),
+            dir,
+            time,
+            damage,
+            entity.base.sync_velocity,
+            entity.base.needs_sync,
+        )
+    };
+    let arm = |world: &mut MemoryWorld| {
+        world
+            .context()
+            .entities
+            .get_mut(cart)
+            .unwrap()
+            .base
+            .passenger_ids
+            .push(999_999);
+    };
+    arm(&mut world);
+    // Unpowered: rider, wobble sign and sync marks all stay.
+    super::activate_rideable(&mut world, cart, false);
+    assert_eq!(view(&world), (vec![999_999], 1, 0, 0.0, false, false));
+    // Powered: the rider leaves, then the hurt values are set in order and marked.
+    super::activate_rideable(&mut world, cart, true);
+    assert_eq!(view(&world), (vec![], -1, 10, 50.0, true, true));
+    // Powered again while the wobble runs: the rider still leaves, the values stay.
+    arm(&mut world);
+    super::activate_rideable(&mut world, cart, true);
+    assert_eq!(view(&world), (vec![], -1, 10, 50.0, true, true));
+}
+
+/// Cart against cart: each cart's motion is first rescaled (a furnace cart facing a
+/// plain cart keeps 0.95 of it, every other cart 0.2), then the shove is added to the
+/// cart that receives one. With no furnace involved both receive the midpoint shove.
+#[test]
+fn pinned_push_other_minecart_branches() {
+    use MinecartKind::{Furnace, Rideable};
+
+    // Neither furnace: both rescaled to 0.2, shoved from the shared midpoint motion.
+    let mut world = MemoryWorld::new();
+    let (a, b) = pinned_cart_pair(
+        &mut world,
+        Rideable,
+        Vec3::new(4.0, 5.0, 6.0),
+        Rideable,
+        Vec3::new(10.0, 11.0, 12.0),
+    );
+    super::push_other_minecart(&mut world, a, b, 0.01, 0.02);
+    assert_eq!(
+        pinned_motion(&world, a),
+        Vec3::new(4.0 * 0.2 + (7.0 - 0.01), 5.0, 6.0 * 0.2 + (9.0 - 0.02))
+    );
+    assert_eq!(
+        pinned_motion(&world, b),
+        Vec3::new(10.0 * 0.2 + (7.0 + 0.01), 11.0, 12.0 * 0.2 + (9.0 + 0.02))
+    );
+    assert!(pinned_needs_sync(&world, a) && pinned_needs_sync(&world, b));
+
+    // The other cart is a furnace: it keeps 0.95 and is not shoved; this cart is shoved
+    // by the furnace cart's motion.
+    let mut world = MemoryWorld::new();
+    let (a, b) = pinned_cart_pair(
+        &mut world,
+        Rideable,
+        Vec3::new(4.0, 5.0, 6.0),
+        Furnace,
+        Vec3::new(10.0, 11.0, 12.0),
+    );
+    super::push_other_minecart(&mut world, a, b, 0.01, 0.02);
+    assert_eq!(
+        pinned_motion(&world, a),
+        Vec3::new(4.0 * 0.2 + (10.0 - 0.01), 5.0, 6.0 * 0.2 + (12.0 - 0.02))
+    );
+    assert_eq!(
+        pinned_motion(&world, b),
+        Vec3::new(10.0 * 0.95, 11.0, 12.0 * 0.95)
+    );
+    assert!(pinned_needs_sync(&world, a) && !pinned_needs_sync(&world, b));
+
+    // This cart is a furnace: it keeps 0.95 and is not shoved; the other cart is shoved
+    // by this cart's motion on top of its own rescaled motion.
+    let mut world = MemoryWorld::new();
+    let (a, b) = pinned_cart_pair(
+        &mut world,
+        Furnace,
+        Vec3::new(4.0, 5.0, 6.0),
+        Rideable,
+        Vec3::new(10.0, 11.0, 12.0),
+    );
+    super::push_other_minecart(&mut world, a, b, 0.01, 0.02);
+    assert_eq!(
+        pinned_motion(&world, a),
+        Vec3::new(4.0 * 0.95, 5.0, 6.0 * 0.95)
+    );
+    assert_eq!(
+        pinned_motion(&world, b),
+        Vec3::new(10.0 * 0.2 + (4.0 + 0.01), 11.0, 12.0 * 0.2 + (6.0 + 0.02))
+    );
+    assert!(!pinned_needs_sync(&world, a) && pinned_needs_sync(&world, b));
+
+    // Sideways (the other cart north of this one while it faces east): the alignment
+    // test stops the push entirely.
+    let mut world = MemoryWorld::new();
+    let a = spawn(
+        &mut world,
+        Rideable,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::new(4.0, 5.0, 6.0),
+    )
+    .expect("a cart");
+    let b = spawn(
+        &mut world,
+        Rideable,
+        Vec3::new(0.5, 64.0, -0.5),
+        Vec3::new(10.0, 11.0, 12.0),
+    )
+    .expect("a cart");
+    super::push_other_minecart(&mut world, a, b, 0.01, 0.02);
+    assert_eq!(pinned_motion(&world, a), Vec3::new(4.0, 5.0, 6.0));
+    assert_eq!(pinned_motion(&world, b), Vec3::new(10.0, 11.0, 12.0));
+}
+
+/// The cart push's shove along the gap: each component is divided by the gap length,
+/// scaled by the capped reciprocal, then by 0.1 (as a float value) and by 0.5, each
+/// step a separate rounding.
+#[test]
+#[allow(
+    clippy::manual_midpoint,
+    reason = "the expected value is the code's own (a + b) / 2 form"
+)]
+fn pinned_minecart_push_scaling_order() {
+    let mut world = MemoryWorld::new();
+    let (a, b) = pinned_cart_pair(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(4.0, 5.0, 6.0),
+        MinecartKind::Rideable,
+        Vec3::new(10.0, 11.0, 12.0),
+    );
+    super::minecart_push(&mut world, a, b);
+    // The gap is one block west-to-east: length 1, so the reciprocal cap does not bind.
+    let mut shove = 1.0_f64;
+    shove /= 1.0;
+    let mut reach = 1.0_f64 / 1.0;
+    if reach > 1.0 {
+        reach = 1.0;
+    }
+    shove *= reach;
+    shove *= f64::from(0.1_f32);
+    shove *= 0.5;
+    let shared_x = (10.0 + 4.0) / 2.0;
+    let shared_z = (12.0 + 6.0) / 2.0;
+    assert_eq!(
+        pinned_motion(&world, a),
+        Vec3::new(
+            4.0 * 0.2 + (shared_x - shove),
+            5.0,
+            6.0 * 0.2 + (shared_z - 0.0)
+        )
+    );
+    assert_eq!(
+        pinned_motion(&world, b),
+        Vec3::new(
+            10.0 * 0.2 + (shared_x + shove),
+            11.0,
+            12.0 * 0.2 + (shared_z + 0.0)
+        )
+    );
+}
+
+/// Off the rails: the horizontal motion is clamped to the cart's top speed first; on
+/// the ground the clamped motion is halved and the cart moves by that; airborne the
+/// cart moves by the clamped motion and every component then takes the air drag.
+#[test]
+fn pinned_come_off_track_clamp_halve_and_drag() {
+    let stone = plank_data::blocks::default_state("minecraft:stone").expect("stone");
+
+    // On the ground over a stone floor.
+    let mut world = MemoryWorld::new();
+    for x in -1..=2 {
+        for z in -1..=2 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let cart = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(0.5, 64.0, 0.5),
+        Vec3::new(0.8, 0.0, -0.8),
+    )
+    .expect("a cart");
+    world
+        .context()
+        .entities
+        .get_mut(cart)
+        .unwrap()
+        .base
+        .on_ground = true;
+    super::come_off_track(&mut world, cart);
+    let base = &world.context_ref().entities.get(cart).unwrap().base;
+    assert_eq!((base.pos.x, base.pos.z), (0.5 + 0.2, 0.5 - 0.2));
+    // After that step the shared move no longer reports the cart standing, so the
+    // airborne drag follows once, on the halved motion.
+    assert!(!base.on_ground);
+    let drag = super::air_drag();
+    assert_eq!((base.motion.x, base.motion.z), (0.2 * drag, -0.2 * drag));
+
+    // Airborne with nothing below: clamped, moved, then dragged per component.
+    let mut world = MemoryWorld::new();
+    let cart = spawn(
+        &mut world,
+        MinecartKind::Rideable,
+        Vec3::new(0.5, 70.0, 0.5),
+        Vec3::new(0.8, 0.0, -0.8),
+    )
+    .expect("a cart");
+    super::come_off_track(&mut world, cart);
+    let base = &world.context_ref().entities.get(cart).unwrap().base;
+    let drag = super::air_drag();
+    assert_eq!((base.pos.x, base.pos.z), (0.5 + 0.4, 0.5 - 0.4));
+    // Airborne: the clamped step moves the cart, then the drag scales it once.
+    assert_eq!((base.motion.x, base.motion.z), (0.4 * drag, -0.4 * drag));
 }
 
 /// A spawned minecart's saved compound carries its type id (the vehicle codec keeps

@@ -29,6 +29,17 @@ fn error(key: &'static str, reader: &StringReader) -> CommandSyntaxError {
     command_error(key, Vec::new()).with_context(reader)
 }
 
+/// Guards one world coordinate's start: a caret is rejected, then missing input.
+fn guard_start(reader: &mut StringReader, missing: &'static str) -> Result<(), CommandSyntaxError> {
+    if reader.can_read() && reader.peek() == CARET {
+        return Err(error("argument.pos.mixed", reader));
+    }
+    if !reader.can_read() {
+        return Err(error(missing, reader));
+    }
+    Ok(())
+}
+
 /// One world coordinate: absolute or relative (`~`) to the source.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldCoordinate {
@@ -75,50 +86,43 @@ impl WorldCoordinate {
 
     /// `WorldCoordinate.parseDouble`.
     pub fn parse_double(
-        reader: &mut StringReader,
-        center: bool,
+        input: &mut StringReader,
+        apply_centering: bool,
     ) -> Result<Self, CommandSyntaxError> {
-        if reader.can_read() && reader.peek() == CARET {
-            return Err(error("argument.pos.mixed", reader));
+        guard_start(input, "argument.pos.missing.double")?;
+        let from_source = Self::is_relative(input);
+        let digits_begin = input.cursor();
+        let mut amount = 0.0;
+        if input.can_read() && input.peek() != SPACE {
+            amount = input.read_double()?;
         }
-        if !reader.can_read() {
-            return Err(error("argument.pos.missing.double", reader));
-        }
-        let relative = Self::is_relative(reader);
-        let start = reader.cursor();
-        let mut value = if reader.can_read() && reader.peek() != SPACE {
-            reader.read_double()?
-        } else {
-            0.0
-        };
-        let number = reader.substring(start, reader.cursor());
-        if relative && number.is_empty() {
+        let written = input.substring(digits_begin, input.cursor());
+        if from_source && written.is_empty() {
             return Ok(Self::relative(0.0));
         }
-        if !number.contains('.') && !relative && center {
-            value += 0.5;
+        if !written.contains('.') && !from_source && apply_centering {
+            amount += 0.5;
         }
-        Ok(Self { relative, value })
+        let parsed = if from_source {
+            Self::relative(amount)
+        } else {
+            Self::absolute(amount)
+        };
+        Ok(parsed)
     }
 
     /// `WorldCoordinate.parseInt`.
     pub fn parse_int(reader: &mut StringReader) -> Result<Self, CommandSyntaxError> {
-        if reader.can_read() && reader.peek() == CARET {
-            return Err(error("argument.pos.mixed", reader));
-        }
-        if !reader.can_read() {
-            return Err(error("argument.pos.missing.int", reader));
-        }
+        guard_start(reader, "argument.pos.missing.int")?;
         let relative = Self::is_relative(reader);
-        let value = if reader.can_read() && reader.peek() != SPACE {
-            if relative {
+        let mut value = 0.0;
+        if reader.can_read() && reader.peek() != SPACE {
+            value = if relative {
                 reader.read_double()?
             } else {
                 f64::from(reader.read_int()?)
-            }
-        } else {
-            0.0
-        };
+            };
+        }
         Ok(Self { relative, value })
     }
 }
@@ -137,53 +141,59 @@ pub struct LocalCoordinates {
 impl LocalCoordinates {
     /// The position `source` plus this offset along `rotation` (`(pitch, yaw)`), as vanilla's
     /// `LocalCoordinates.apply`.
-    pub fn apply(&self, source: Vec3, rotation: (f32, f32)) -> Vec3 {
-        let (pitch, yaw) = rotation;
-        // `(float)(Math.PI / 180.0)`, as vanilla computes the radians.
+    pub fn apply(&self, origin: Vec3, view: (f32, f32)) -> Vec3 {
+        let (tilt, heading) = view;
+        // The degrees factor is computed once in double, then narrowed to float.
         #[allow(clippy::cast_possible_truncation, reason = "Java's float cast")]
-        let to_radians = (std::f64::consts::PI / 180.0) as f32;
-        let y_cos = mth::cos((yaw + 90.0) * to_radians);
-        let y_sin = mth::sin((yaw + 90.0) * to_radians);
-        let x_cos = mth::cos(-pitch * to_radians);
-        let x_sin = mth::sin(-pitch * to_radians);
-        let x_cos_up = mth::cos((-pitch + 90.0) * to_radians);
-        let x_sin_up = mth::sin((-pitch + 90.0) * to_radians);
-        let forwards = Vec3::new(
+        let degrees_to_radians = (std::f64::consts::PI / 180.0) as f32;
+        let y_cos = mth::cos((heading + 90.0) * degrees_to_radians);
+        let y_sin = mth::sin((heading + 90.0) * degrees_to_radians);
+        let x_cos = mth::cos(-tilt * degrees_to_radians);
+        let x_sin = mth::sin(-tilt * degrees_to_radians);
+        let x_cos_up = mth::cos((-tilt + 90.0) * degrees_to_radians);
+        let x_sin_up = mth::sin((-tilt + 90.0) * degrees_to_radians);
+        let forward_axis = Vec3::new(
             f64::from(y_cos * x_cos),
             f64::from(x_sin),
             f64::from(y_sin * x_cos),
         );
-        let up = Vec3::new(
+        let up_axis = Vec3::new(
             f64::from(y_cos * x_cos_up),
             f64::from(x_sin_up),
             f64::from(y_sin * x_cos_up),
         );
-        let cross = Vec3::new(
-            forwards.y * up.z - forwards.z * up.y,
-            forwards.z * up.x - forwards.x * up.z,
-            forwards.x * up.y - forwards.y * up.x,
+        // The right axis is the cross product; left is its negation.
+        let right_axis = Vec3::new(
+            forward_axis.y * up_axis.z - forward_axis.z * up_axis.y,
+            forward_axis.z * up_axis.x - forward_axis.x * up_axis.z,
+            forward_axis.x * up_axis.y - forward_axis.y * up_axis.x,
         );
-        let left = Vec3::new(-cross.x, -cross.y, -cross.z);
+        let left_axis = Vec3::new(-right_axis.x, -right_axis.y, -right_axis.z);
+        // Per-axis sums keep the forwards, up, left addition order.
         Vec3::new(
-            source.x + (forwards.x * self.forwards + up.x * self.up + left.x * self.left),
-            source.y + (forwards.y * self.forwards + up.y * self.up + left.y * self.left),
-            source.z + (forwards.z * self.forwards + up.z * self.up + left.z * self.left),
+            origin.x
+                + (forward_axis.x * self.forwards + up_axis.x * self.up + left_axis.x * self.left),
+            origin.y
+                + (forward_axis.y * self.forwards + up_axis.y * self.up + left_axis.y * self.left),
+            origin.z
+                + (forward_axis.z * self.forwards + up_axis.z * self.up + left_axis.z * self.left),
         )
     }
 
-    fn read(reader: &mut StringReader, start: usize) -> Result<f64, CommandSyntaxError> {
-        if !reader.can_read() {
-            return Err(error("argument.pos.missing.double", reader));
+    fn read(input: &mut StringReader, token_begin: usize) -> Result<f64, CommandSyntaxError> {
+        if !input.can_read() {
+            return Err(error("argument.pos.missing.double", input));
         }
-        if reader.peek() != CARET {
-            reader.set_cursor(start);
-            return Err(error("argument.pos.mixed", reader));
-        }
-        reader.skip();
-        if reader.can_read() && reader.peek() != SPACE {
-            reader.read_double()
+        if input.peek() == CARET {
+            input.skip();
+            let mut amount = 0.0;
+            if input.can_read() && input.peek() != SPACE {
+                amount = input.read_double()?;
+            }
+            Ok(amount)
         } else {
-            Ok(0.0)
+            input.set_cursor(token_begin);
+            Err(error("argument.pos.mixed", input))
         }
     }
 

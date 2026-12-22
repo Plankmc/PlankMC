@@ -10,7 +10,10 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use plank_protocol::packets::play::{ClientTickEnd, MovePlayerPos, PlayerPosition, move_flags};
+use plank_protocol::packets::play::{
+    ChatCommand, ClientTickEnd, MovePlayerPos, PlayerPosition, move_flags,
+};
+use plank_protocol::types::BoundedString;
 use plank_protocol::{State, ids_26_3 as ids};
 
 use crate::client::{Kicked, Session, decode};
@@ -40,7 +43,16 @@ impl Ready {
     /// Joins as `name` and waits until the chunks stopped arriving, so the server is idle when
     /// the case starts.
     pub async fn join(addr: SocketAddr, name: &str) -> Result<Self> {
-        let mut session = Session::join(addr, name).await?;
+        Self::ready(Session::join(addr, name).await?).await
+    }
+
+    /// Joins as an operator named `name` (the server's `ops.json` lists it at level 4), then
+    /// as [`Ready::join`].
+    pub async fn join_op(addr: SocketAddr, name: &str) -> Result<Self> {
+        Self::ready(Session::join_op(addr, name, 4).await?).await
+    }
+
+    async fn ready(mut session: Session) -> Result<Self> {
         session.wait_ready().await?;
         let deadline = Instant::now() + JOIN_TIMEOUT;
         loop {
@@ -255,6 +267,42 @@ pub async fn floating_kick(addr: SocketAddr) -> Result<(String, Duration)> {
     player.session.pump_for(Duration::from_millis(120)).await?;
     player.move_tick(0.0, 2.0, 0.0, 0).await?;
     player.expect_kick(Duration::from_secs(10)).await
+}
+
+/// A teleport confirmed only after the gamemode has already switched to survival, then
+/// idle: returns the kick reason.
+///
+/// The player is teleported 150 blocks up in creative, but the confirmation is sent only
+/// after a survival switch that was sent without reading the teleport first, so the server
+/// validates the echo in survival, in the air, with no vertical change: it counts as
+/// floating, and with no further move packets it is kicked after 80 ticks. A real client
+/// confirms a teleport on its next tick and sends a move every tick, so it never leaves
+/// the echo unconfirmed while later commands go out; both servers kick this scripted
+/// order the same way.
+pub async fn delayed_teleport_echo_kick(addr: SocketAddr) -> Result<String> {
+    let mut player = Ready::join_op(addr, "DelayedEcho").await?;
+    player.session.send_command("gamemode creative").await?;
+    player.session.pump_for(Duration::from_millis(500)).await?;
+    player
+        .session
+        .send_command(&format!(
+            "tp @s {} {} {}",
+            player.spawn.x,
+            player.spawn.y + 150.0,
+            player.spawn.z
+        ))
+        .await?;
+    // No pump: the teleport's `player_position` is still unread, so its confirmation goes
+    // out only after the mode switch below. The switch is sent as a raw packet, not
+    // through `send_command`, so nothing drains the queued teleport first.
+    player
+        .session
+        .send(&ChatCommand {
+            command: BoundedString("gamemode survival".to_owned()),
+        })
+        .await?;
+    let (reason, _) = player.expect_kick(Duration::from_secs(10)).await?;
+    Ok(reason)
 }
 
 /// One move 2 blocks up from the ground, then idle for 6 s: returns whether the player was

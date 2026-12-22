@@ -34,16 +34,17 @@ impl TakeoffPhase {
 
     /// `doServerTick`.
     pub fn tick(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
-        if !self.first_tick && self.path.is_some() {
-            let egg = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
-            if !closer_to_center_than(egg, cx.body.pos, 10.0) {
-                return PhaseOutcome::to(DragonPhase::HoldingPattern);
-            }
-        } else {
+        if self.first_tick || self.path.is_none() {
             self.first_tick = false;
             self.find_new_target(cx);
+            return PhaseOutcome::NONE;
         }
-        PhaseOutcome::NONE
+        let podium_top = cx.heightmap_pos(cx.fight_origin.0, cx.fight_origin.2);
+        if closer_to_center_than(podium_top, cx.body.pos, 10.0) {
+            PhaseOutcome::NONE
+        } else {
+            PhaseOutcome::to(DragonPhase::HoldingPattern)
+        }
     }
 
     /// `findNewTarget`.
@@ -70,27 +71,31 @@ impl TakeoffPhase {
 
     /// `navigateToNextPathNode`.
     fn navigate(&mut self, cx: &mut PhaseCx<'_>) {
-        let Some(path) = &mut self.path else {
+        let Some(flown) = &mut self.path else {
             return;
         };
-        path.advance();
-        if path.is_done() {
+        // This phase steps past the first node before reading the next one, so the
+        // opening node of the path is never flown to.
+        flown.advance();
+        if flown.is_done() {
             return;
         }
-        let current = path.next_node_pos();
-        path.advance();
+        let next_pos = flown.next_node_pos();
+        flown.advance();
         #[allow(clippy::cast_precision_loss, reason = "small block coordinates")]
-        let base = current.1 as f32;
-        let y = loop {
-            let y = base + cx.random().next_float() * 20.0;
-            if y >= base {
-                break y;
+        let node_height = next_pos.1 as f32;
+        // Draw order matters: the height is drawn only after the second advance,
+        // redrawn until it is not below the node height.
+        let drawn_height = loop {
+            let candidate = node_height + cx.random().next_float() * 20.0;
+            if candidate >= node_height {
+                break candidate;
             }
         };
         self.target = Some(Vec3::new(
-            f64::from(current.0),
-            f64::from(y),
-            f64::from(current.2),
+            f64::from(next_pos.0),
+            f64::from(drawn_height),
+            f64::from(next_pos.2),
         ));
     }
 }

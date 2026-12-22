@@ -22,6 +22,15 @@ fn pitch(context: &mut UseContext<'_, '_>) -> f32 {
     0.4 / (context.random.next_float() * 0.4 + 0.8)
 }
 
+/// `ItemStack.causeUseVibration`: whether the stack's `use_effects` lets a use post its
+/// vibration (absent component: no vibration).
+fn vibrates(stack: &ItemStack) -> bool {
+    match stack.get(plank_items::ComponentType::USE_EFFECTS) {
+        Some(plank_items::ComponentValue::UseEffects(effects)) => effects.interact_vibrations,
+        _ => false,
+    }
+}
+
 /// `FishingRodItem.use`.
 pub(super) fn use_rod(
     world: &mut dyn BlockWorld,
@@ -54,12 +63,14 @@ pub(super) fn use_rod(
             1.0,
             pitch,
         );
-        post_entity_game_event(
-            world,
-            GameEvent::ITEM_INTERACT_FINISH,
-            player,
-            GameEventContext::of(player),
-        );
+        if vibrates(stack) {
+            post_entity_game_event(
+                world,
+                GameEvent::ITEM_INTERACT_FINISH,
+                player,
+                GameEventContext::of(player),
+            );
+        }
     } else {
         let pitch = pitch(context);
         super::sound_at(
@@ -86,12 +97,14 @@ pub(super) fn use_rod(
             stack.item().name(),
             1,
         );
-        post_entity_game_event(
-            world,
-            GameEvent::ITEM_INTERACT_START,
-            player,
-            GameEventContext::of(player),
-        );
+        if vibrates(stack) {
+            post_entity_game_event(
+                world,
+                GameEvent::ITEM_INTERACT_START,
+                player,
+                GameEventContext::of(player),
+            );
+        }
     }
     outcome
 }

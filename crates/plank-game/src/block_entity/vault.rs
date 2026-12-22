@@ -140,7 +140,7 @@ impl VaultState {
                 config.deactivation_range,
             ),
             Self::Unlocking => {
-                server.pause_state_updating_until(world.game_time() + 20);
+                server.pause_state_updating_for_twenty_ticks(world.game_time());
                 Self::Ejecting
             }
             Self::Ejecting => {
@@ -159,7 +159,7 @@ impl VaultState {
                     let item = server.pop_next_item_to_eject();
                     eject_result_item(world, pos, item, progress);
                     shared.set_display_item(server.next_item_to_eject());
-                    server.pause_state_updating_until(world.game_time() + 20);
+                    server.pause_state_updating_for_twenty_ticks(world.game_time());
                     Self::Ejecting
                 }
             }
@@ -169,19 +169,26 @@ impl VaultState {
     /// `updateStateForConnectedPlayers`.
     fn update_for_connected_players(
         world: &mut dyn BlockWorld,
-        pos: BlockPos,
-        config: &VaultConfig,
-        server: &mut VaultServerData,
-        shared: &mut VaultSharedData,
-        limit: f64,
+        vault_pos: BlockPos,
+        vault_config: &VaultConfig,
+        reward_record: &mut VaultServerData,
+        visible_record: &mut VaultSharedData,
+        reach: f64,
     ) -> Self {
-        shared.update_connected_players_within_range(world.as_dyn(), pos, server, config, limit);
-        server.pause_state_updating_until(world.game_time() + 20);
-        if shared.has_connected_players() {
-            Self::Active
-        } else {
-            Self::Inactive
+        // The detection runs first; the connected check below reads its result.
+        visible_record.update_connected_players_within_range(
+            world.as_dyn(),
+            vault_pos,
+            reward_record,
+            vault_config,
+            reach,
+        );
+        // The pause is counted from the current game time: twenty ticks ahead.
+        reward_record.pause_state_updating_for_twenty_ticks(world.game_time());
+        if visible_record.has_connected_players() {
+            return Self::Active;
         }
+        Self::Inactive
     }
 
     /// `onTransition`: the exit action of the old state, then the enter action of the new one.
@@ -364,29 +371,32 @@ impl VaultSharedData {
     pub fn update_connected_players_within_range(
         &mut self,
         world: &dyn BlockWorld,
-        pos: BlockPos,
-        server: &VaultServerData,
+        vault_pos: BlockPos,
+        reward_record: &VaultServerData,
         _config: &VaultConfig,
-        limit: f64,
+        reach: f64,
     ) {
-        let range = limit * limit;
-        let current: Vec<u128> = world
-            .players()
-            .iter()
-            .filter(|player| !player.spectator)
-            .filter(|player| {
-                block_distance_squared(pos, super::conduit::containing(player.feet)) < range
-            })
-            .map(|player| player.uuid)
-            .filter(|uuid| !server.rewarded_players.contains(uuid))
-            .collect();
+        let reach_sqr = reach * reach;
+        let mut nearby_unrewarded: Vec<u128> = Vec::new();
+        for player in world.players() {
+            if player.spectator {
+                continue;
+            }
+            // Within reach of the vault (block positions, Euclidean) and not rewarded yet.
+            let feet_cell = super::conduit::containing(player.feet);
+            if block_distance_squared(vault_pos, feet_cell) < reach_sqr
+                && !reward_record.rewarded_players.contains(&player.uuid)
+            {
+                nearby_unrewarded.push(player.uuid);
+            }
+        }
         // The linked set compares as a set; the order is kept for the particles and the save.
-        let same = current.len() == self.connected_players.len()
-            && current
+        let unchanged = nearby_unrewarded.len() == self.connected_players.len()
+            && nearby_unrewarded
                 .iter()
                 .all(|uuid| self.connected_players.contains(uuid));
-        if !same {
-            self.connected_players = current;
+        if !unchanged {
+            self.connected_players = nearby_unrewarded;
             self.dirty = true;
         }
     }
@@ -470,6 +480,11 @@ impl VaultServerData {
             self.rewarded_players.remove(0);
         }
         self.dirty = true;
+    }
+
+    /// Pauses state updating for twenty ticks from `now`.
+    pub fn pause_state_updating_for_twenty_ticks(&mut self, now: i64) {
+        self.pause_state_updating_until(now + 20);
     }
 
     /// `pauseStateUpdatingUntil`.

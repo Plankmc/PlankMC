@@ -179,6 +179,9 @@ pub struct JoinRequest {
     pub profile: GameProfile,
     /// Client settings, if the client sent them during configuration.
     pub client_info: Option<ClientInformation>,
+    /// The latency measured by the configuration keep-alives, in milliseconds (vanilla's
+    /// `CommonListenerCookie.latency`, carried into play).
+    pub latency_ms: i32,
     /// The client's socket address, for the spawn log line; `None` for in-memory clients.
     pub address: Option<SocketAddr>,
     /// Where the game sends this player's packets.
@@ -244,6 +247,14 @@ pub trait GameGateway: Send + Sync {
 
     /// A player enters the game.
     fn join(&self, request: JoinRequest);
+    /// A login of `profile` replaces the sessions already in the world (vanilla's
+    /// `PlayerList.disconnectAllPlayersWithProfile`): the game disconnects them and answers
+    /// on `gate` once they have left. The login waits for that answer before it finishes
+    /// (`WAITING_FOR_DUPE_DISCONNECT`). The default answers at once, for games with no
+    /// sessions to replace.
+    fn disconnect_duplicates(&self, _profile: &GameProfile, gate: flume::Sender<()>) {
+        let _ = gate.send(());
+    }
     /// A play-state packet from a joined player. Queueing never blocks the caller: when
     /// the game's bounded network inbox is full the packet comes back in `Err` and an
     /// async caller waits and retries with it (the network forwarder does exactly
@@ -365,14 +376,17 @@ pub trait ChunkGenerator: Send + Sync {
 
     /// `/locate structure`: the nearest valid start of one of `structures` (registry ids)
     /// within `radius` chunks of `origin`, as its reference position (the start chunk's
-    /// corner at y 0) and the structure found. The default knows no structures.
+    /// corner at y 0) and the structure found. `chunk_in_bounds` answers whether a candidate
+    /// chunk is inside the level's world border (Paper skips the others). The default knows
+    /// no structures.
     fn locate_structure(
         &self,
         structures: &[Identifier],
         origin: BlockPos,
         radius: i32,
+        chunk_in_bounds: &dyn Fn(ChunkPos) -> bool,
     ) -> Option<(BlockPos, Identifier)> {
-        let _ = (structures, origin, radius);
+        let _ = (structures, origin, radius, chunk_in_bounds);
         None
     }
 
@@ -481,6 +495,29 @@ pub trait ChunkGenerator: Send + Sync {
         PlaceOutcome::Failed
     }
 
+    /// A jigsaw block's generate button (`JigsawBlockEntity.generate`): generates from
+    /// `pool` toward `target` at `pos` (the block in front of the jigsaw), drawing from
+    /// the live level random handed over in `random` (and handed back advanced), with
+    /// `keep_jigsaws` as the packet asked. False when nothing was generated (an unknown
+    /// pool, an empty centre, or no anchor jigsaw). The default knows no template pools.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's JigsawBlockEntity.generate"
+    )]
+    fn generate_jigsaw_block(
+        &self,
+        pool: &str,
+        target: &str,
+        levels: i32,
+        pos: BlockPos,
+        keep_jigsaws: bool,
+        random: &mut LevelRandomState,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        let _ = (pool, target, levels, pos, keep_jigsaws, random, level);
+        PlaceOutcome::Failed
+    }
+
     /// `/place template`: places the structure template `template` at `pos`, with
     /// `rotation` (0 none, 1 clockwise 90, 2 180, 3 counterclockwise 90), `mirror` (0 none,
     /// 1 left-right, 2 front-back), `integrity`, `seed` and `strict` shape updates. False
@@ -503,6 +540,52 @@ pub trait ChunkGenerator: Send + Sync {
         let _ = (
             template, pos, rotation, mirror, integrity, seed, strict, level,
         );
+        PlaceOutcome::Failed
+    }
+
+    /// A structure block's load of one of the game's own templates (`placeStructure` on a
+    /// jar template): like [`Self::place_template`] but with the block's entity switch.
+    /// The default drops the switch (there is no jar-template placement beyond
+    /// [`Self::place_template`]).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's placeStructure"
+    )]
+    fn place_jar_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        _ignore_entities: bool,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        self.place_template(
+            template, pos, rotation, mirror, integrity, seed, strict, level,
+        )
+    }
+
+    /// `/place template` of a template resolved from the world's generated folder or the
+    /// manager's cache (its file NBT): the command's loaded-chunk check applies and its
+    /// entities are placed. The default places nothing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's placeTemplate"
+    )]
+    fn place_template_nbt(
+        &self,
+        _template_nbt: &plank_nbt::Compound,
+        _pos: BlockPos,
+        _rotation: u8,
+        _mirror: u8,
+        _integrity: f32,
+        _seed: i64,
+        _strict: bool,
+        _level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
         PlaceOutcome::Failed
     }
 
@@ -573,6 +656,22 @@ pub trait PlaceLevel {
     fn seed(&self) -> i64;
     /// The level random's next long (the decoration draws).
     fn next_random(&mut self) -> i64;
+    /// The live level random's state, for a generation that draws from it as it stands
+    /// (a jigsaw generation's placement, like vanilla's `generateJigsaw`).
+    fn level_random_state(&mut self) -> LevelRandomState;
+    /// Stores the level random back advanced (see [`PlaceLevel::level_random_state`]).
+    fn set_level_random_state(&mut self, state: LevelRandomState);
+}
+
+/// The live level random's state (the legacy generator's 48-bit state and its
+/// float-double switch), handed to a generation that draws from it as it stands and
+/// taken back advanced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelRandomState {
+    /// The generator's 48-bit state.
+    pub state: u64,
+    /// Whether `nextDouble` uses the float product.
+    pub float_double: bool,
 }
 
 /// A seeded generation-region random: the algorithm the noise settings select and its state.

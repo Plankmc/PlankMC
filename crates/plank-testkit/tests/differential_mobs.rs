@@ -1416,7 +1416,7 @@ async fn ear_body(lab: &mut Lab<'_>) -> Result<()> {
 // =============================================================================================
 
 /// Builds the seeded-random plugin once per process and returns the jar (spike X1).
-fn plugin_jar() -> &'static [u8] {
+pub(crate) fn plugin_jar() -> &'static [u8] {
     static JAR: OnceLock<Vec<u8>> = OnceLock::new();
     JAR.get_or_init(|| {
         let cache = RuntimeCache::ensure().unwrap();

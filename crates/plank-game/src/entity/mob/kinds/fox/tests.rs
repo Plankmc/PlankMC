@@ -221,6 +221,7 @@ fn m11d_fo_spawn_rules_need_a_fox_floor_and_light() {
 
 #[test]
 fn m11d_fo_is_food_is_the_fox_food_tag() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let item = |name: &str| ItemId::from_name(name).unwrap();
     assert!(is_food(item("minecraft:sweet_berries")));
     assert!(is_food(item("minecraft:glow_berries")));

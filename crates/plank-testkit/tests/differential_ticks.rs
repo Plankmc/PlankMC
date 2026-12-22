@@ -28,6 +28,8 @@
 //!   still loaded 13 s after a teleport while frozen.
 //! * [`ticks_cap`] (`max-block-ticks` 3 on both servers): six due farmland ticks spill into the
 //!   next tick and run there before the ticks scheduled for it.
+//! * [`border_under_freeze`]: a moving world border stops while the game is frozen and
+//!   moves only by the stepped ticks.
 //! * [`ticks_saved`] (view distance 6, simulation distance 2): spike S8 as a differential. A
 //!   leaves wave and a set of probes in a loaded chunk that does not tick are saved with
 //!   `save-all flush` (rows of the stored `block_ticks` / `fluid_ticks`, in order); then each
@@ -1144,4 +1146,46 @@ fn ticks_saved() {
     // The world folders were only needed for the restarts.
     drop((paper_world, plank_world));
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
+
+// =============================================================================================
+// The world border under /tick freeze
+// =============================================================================================
+
+/// A border moving 2000 → 1000 over 1000 ticks (1 block per tick): ten stepped ticks move
+/// it to 1990 on both servers, and two real seconds frozen (the game not running) must not
+/// move it further — vanilla ticks the border only while the game runs normally.
+fn border_script(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Outcome>> + '_>> {
+    Box::pin(border_body(server))
+}
+
+async fn border_body(server: &TickServer) -> Result<Outcome> {
+    let mut s = TickScript::start(server, &["Alpha"]).await?;
+    act(&mut s, "border: set 2000", "worldborder set 2000 0").await?;
+    act(&mut s, "border: lerp to 1000", "worldborder set 1000 1000").await?;
+    let answer = s.command("worldborder get").await?;
+    s.put("border: at the start", answer.trim().to_owned());
+    s.steps("border steps", 10).await?;
+    let answer = s.command("worldborder get").await?;
+    s.put("border: after 10 steps", answer.trim().to_owned());
+    s.wait(Duration::from_secs(2)).await?;
+    let answer = s.command("worldborder get").await?;
+    s.put("border: after 2 s frozen", answer.trim().to_owned());
+    let outcome = Outcome::of(&s);
+    s.finish().await?;
+    Ok(outcome)
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn border_under_freeze() {
+    let setup = TickSetup::default().with_distances(4, 4);
+    let (paper, plank) = both(&setup, border_script);
+    check(
+        "border_under_freeze",
+        &paper,
+        &plank,
+        &known_rows("border_under_freeze"),
+        true,
+    );
 }

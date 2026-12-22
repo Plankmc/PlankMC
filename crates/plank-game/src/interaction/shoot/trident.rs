@@ -169,13 +169,25 @@ pub(super) fn release(
         return;
     };
     if let Some(ProjectileKind::Trident(trident)) = kind_mut(&mut entity) {
-        trident.arrow.item = thrown.clone();
+        // `AbstractArrow`'s constructor: the pickup stack loses `intangible_projectile`,
+        // which makes the pickup creative-only.
+        let mut item = thrown.clone();
+        let intangible = item.has(plank_items::ComponentType::INTANGIBLE_PROJECTILE);
+        item.remove(plank_items::ComponentType::INTANGIBLE_PROJECTILE);
+        trident.arrow.item = item;
         trident.foil_from_item = true;
-        trident.arrow.pickup = if archer.infinite {
+        // `setOwner`: a player owner turns the constructor's disallowed pickup into an
+        // allowed one (a creative-only pickup stays).
+        let mut pickup = if intangible {
             Pickup::CreativeOnly
         } else {
             Pickup::Allowed
         };
+        // `TridentItem.releaseUsing`: a player with infinite materials overrides it again.
+        if archer.infinite {
+            pickup = Pickup::CreativeOnly;
+        }
+        trident.arrow.pickup = pickup;
     }
     shoot_from_rotation(
         &mut entity.base,

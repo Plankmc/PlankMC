@@ -178,6 +178,7 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> Op
                 damage: ExplosionDamage::DEFAULT,
                 particles: ExplosionVisuals::DEFAULT,
                 sets_impulse: false,
+                indirect_source: None,
             },
         );
     }

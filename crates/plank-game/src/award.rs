@@ -157,6 +157,9 @@ pub struct TriggerFacts {
     pub potion: Option<String>,
     /// The levels paid for an enchantment.
     pub levels: Option<i32>,
+    /// A measured squared distance (`used_ender_eye`'s horizontal distance to the
+    /// feature, `UsedEnderEyeTrigger`).
+    pub distance: Option<f64>,
 }
 
 /// Receives the statistics and advancement triggers the rules award.
@@ -486,6 +489,9 @@ pub mod trigger {
     pub const ALLAY_DROP_ITEM_ON_BLOCK: &str = "minecraft:allay_drop_item_on_block";
     /// `CriteriaTriggers.RAID_OMEN` (no vanilla advancement listens to it).
     pub const RAID_OMEN: &str = "minecraft:raid_omen";
+    /// `CriteriaTriggers.USED_ENDER_EYE` (no vanilla advancement listens to it; the
+    /// condition is the squared horizontal distance to the located feature).
+    pub const USED_ENDER_EYE: &str = "minecraft:used_ender_eye";
 }
 
 #[cfg(test)]

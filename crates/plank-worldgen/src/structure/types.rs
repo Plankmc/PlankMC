@@ -866,10 +866,24 @@ impl Structure {
         chunk: ChunkPos,
         references: i32,
     ) -> StructureStart {
+        self.generate_with(env, chunk, references, false)
+    }
+
+    /// [`Structure::generate`] with the biome predicate replaced: with `any_biome` every
+    /// biome is valid (the `/place structure` command's `b -> true` predicate), so the
+    /// start is built wherever the generator puts its point.
+    pub fn generate_with(
+        self: &Arc<Self>,
+        env: &StructureEnv<'_>,
+        chunk: ChunkPos,
+        references: i32,
+        any_biome: bool,
+    ) -> StructureStart {
         let Some(generator) = self.generator.as_ref() else {
             return StructureStart::invalid(chunk);
         };
         let mut context = GenerationContext::new(*env, self, chunk);
+        context.any_biome = any_biome;
         let Some(stub) = generator.find_generation_point(&mut context) else {
             return StructureStart::invalid(chunk);
         };
@@ -1107,6 +1121,9 @@ pub struct GenerationContext<'g> {
     /// The chunk's large-feature random (`setLargeFeatureSeed(seed, x, z)` over a legacy
     /// source).
     pub random: Random,
+    /// Every biome is a valid one (`/place structure`'s predicate); natural generation
+    /// leaves this false and checks the structure's biome list.
+    pub any_biome: bool,
 }
 
 impl<'g> GenerationContext<'g> {
@@ -1117,19 +1134,26 @@ impl<'g> GenerationContext<'g> {
             structure,
             chunk,
             random: crate::structure::large_feature_random(env.seed, chunk),
+            any_biome: false,
         }
     }
 
     /// `isValidBiome(stub)`: the noise biome at the start position (quart coordinates, from
     /// the climate sampler) is one of the structure's biomes.
     pub fn is_valid_biome(&self, pos: BlockPos) -> bool {
-        self.structure
-            .biomes
-            .contains(self.env.noise_biome(pos.x >> 2, pos.y >> 2, pos.z >> 2))
+        self.any_biome
+            || self.structure.biomes.contains(self.env.noise_biome(
+                pos.x >> 2,
+                pos.y >> 2,
+                pos.z >> 2,
+            ))
     }
 
     /// `couldStructureExistInColumn(x, z, minY, maxY)`.
     pub fn could_structure_exist_in_column(&self, x: i32, z: i32, min_y: i32, max_y: i32) -> bool {
+        if self.any_biome {
+            return true;
+        }
         (min_y >> 2..=max_y >> 2).any(|quart_y| {
             self.structure
                 .biomes

@@ -509,8 +509,8 @@ fn age_boundary(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// `HappyGhast.aiStep`'s tail: heal one point every 20 ticks in precipitation (the clouds are
-/// not modelled) or every 600, while hurt and alive.
+/// `HappyGhast.aiStep`'s tail: heal one point every 20 ticks in the dimension's cloud layer or
+/// in precipitation, every 600 otherwise, while hurt and alive.
 #[allow(
     clippy::float_cmp,
     reason = "vanilla compares the health with the max exactly"
@@ -532,7 +532,11 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     let pos = cx.base().block_pos();
     let raining = crate::world::weather::precipitation_at(cx.world.as_dyn(), pos)
         != crate::world::precipitation::Precipitation::None;
-    let period = if raining {
+    // `isInClouds() || precipitationAt(...) != NONE`.
+    let in_clouds =
+        crate::environment::attributes::dimension(cx.world.context_ref().environment.dimension)
+            .is_some_and(|dimension| dimension.is_in_clouds(cx.base().pos, cx.base().height));
+    let period = if in_clouds || raining {
         FAST_HEALING_TICKS
     } else {
         SLOW_HEALING_TICKS

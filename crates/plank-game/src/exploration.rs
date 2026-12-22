@@ -34,8 +34,10 @@ pub struct ExplorationMapRequest<'a> {
 }
 
 /// What an `exploration_map` function needs from the level: the structure search and the map
-/// it creates. The app implements it over the world generator and the level's map store; a
-/// level without maps uses [`NoExplorationMaps`].
+/// it creates. The app implements it over the world generator and the server-wide map store; a
+/// level without maps uses [`NoExplorationMaps`]. The seam also answers the map-store
+/// questions crafting needs (a filled map's scale for map extending, and crafted-map
+/// post-processing), which vanilla reads from the level or applies on the crafted stack.
 ///
 /// The loot engine holds its world shared while it applies functions, so an implementation
 /// reached through a world changes its map state behind interior mutability (the game thread
@@ -45,6 +47,19 @@ pub trait ExplorationMaps: std::fmt::Debug {
     /// nearest structure of `request` (a no-op on an empty stack) and adds its decoration.
     /// Returns whether a map was made: `false` leaves `stack` unchanged.
     fn make_map(&self, stack: &mut ItemStack, request: &ExplorationMapRequest<'_>) -> bool;
+
+    /// The scale of map `id`'s saved data (`ServerLevel.getMapData`), when the level knows
+    /// it: the crafter's map-extending match reads it, like vanilla's recipe `matches`
+    /// reading the level's map data. `None` when there is no such map.
+    fn map_scale(&self, id: crate::map::MapId) -> Option<i8> {
+        let _ = id;
+        None
+    }
+
+    /// `ItemStack.onCraftedBySystem` for a crafted map result: applies and clears its
+    /// `map_post_processing` component (`LOCK` or `SCALE`) against the level's map store,
+    /// giving the stack its new map id. A result without the component is left alone.
+    fn crafted_map_post_process(&self, _stack: &mut ItemStack) {}
 }
 
 /// A level without structure locating or maps: `exploration_map` changes nothing.

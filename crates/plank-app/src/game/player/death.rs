@@ -118,10 +118,33 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let show_messages = rules.get_bool("show_death_messages");
         let game_time = self.world.level_state.game_time();
-        // The killer's entity type, for the `killed_by` statistic and the advancement
-        // triggers (a player, or a stored entity).
-        let killer = source.causing.or(source.direct);
-        let killer_type = killer.map(|entity| self.entity_type_name(entity));
+        // `ServerPlayer.die` reads `getKillCredit()`: the remembered player first, then the
+        // remembered mob, not the final damage source (a lava death after a hit).
+        // `getKillCredit`: the player memory, then `lastHurtByMob`, each resolved in
+        // the level as it stands now (a gone entity gives no killer).
+        let killer = self.players.get(&connection).and_then(|player| {
+            player
+                .living
+                .kill_credit_at(game_time)
+                .map(plank_game::entity::EntityRef::Player)
+                .filter(|entity| self.players.values().any(|p| p.entity_id() == entity.id()))
+                .or_else(|| {
+                    player
+                        .living
+                        .last_hurt_by_mob
+                        .filter(|(_, stamp)| game_time - stamp <= 100)
+                        .map(|(entity, _)| entity)
+                        .filter(|entity| match entity {
+                            plank_game::entity::EntityRef::Player(id) => {
+                                self.players.values().any(|p| p.entity_id() == *id)
+                            }
+                            plank_game::entity::EntityRef::Stored(id) => {
+                                self.block_changes.context.entities.get(*id).is_some()
+                            }
+                        })
+                })
+        });
+        let killer_type = killer.and_then(|entity| self.entity_type_name(entity));
         let killer_id = killer.map(plank_game::entity::EntityRef::id);
         // M11d SK-R3: a dying player leaves its vehicle first.
         crate::game::riding::dismount_now(self, connection);
@@ -273,8 +296,12 @@ impl ServerState {
             if let Some(killer_connection) = killer_connection
                 && killer_connection != connection
             {
-                let direct_entity_type = source.direct.map(|entity| self.entity_type_name(entity));
-                let source_entity_type = source.causing.map(|entity| self.entity_type_name(entity));
+                let direct_entity_type = source
+                    .direct
+                    .and_then(|entity| self.entity_type_name(entity));
+                let source_entity_type = source
+                    .causing
+                    .and_then(|entity| self.entity_type_name(entity));
                 self.trigger(
                     killer_connection,
                     crate::game::advancements::TriggerEvent::KilledEntity {
@@ -454,6 +481,8 @@ impl ServerState {
             &mut self.block_changes,
             &mut self.players,
             self.world.level,
+            false,
+            i32::from(self.settings.view_distance) * 16,
         );
         self.spawn_from_events(spawns);
         if let Some(((), events)) = outcome {

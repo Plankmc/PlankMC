@@ -1495,11 +1495,13 @@ mod tests {
             state: State::Configuration,
             id: ids::configuration::clientbound::REGISTRY_DATA,
             body,
+            version: plank_data::GameVersion::V26_3,
         }];
         packets.extend(play.into_iter().map(|(id, body)| Captured {
             state: State::Play,
             id,
             body,
+            version: plank_data::GameVersion::V26_3,
         }));
         JoinTrace {
             packets,

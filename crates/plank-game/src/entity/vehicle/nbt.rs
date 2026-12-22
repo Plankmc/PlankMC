@@ -106,6 +106,14 @@ pub fn decode(stored: &Compound) -> Option<Vehicle> {
             on_rails: false,
         }),
     };
+    // `BaseCommandBlock.load`: a saved `LastExecution` is discarded while
+    // `UpdateLastExecution` is false, so it cannot gate a later activation.
+    let mut raw = stored.clone();
+    if matches!(kind, VehicleKind::Minecart(MinecartKind::CommandBlock))
+        && stored.boolean("UpdateLastExecution") == Some(false)
+    {
+        raw.remove("LastExecution");
+    }
     Some(Vehicle {
         kind,
         damage: 0.0,
@@ -113,7 +121,7 @@ pub fn decode(stored: &Compound) -> Option<Vehicle> {
         hurt_dir: 1,
         data,
         leash: LeashData::from_nbt(stored),
-        raw: stored.clone(),
+        raw,
     })
 }
 

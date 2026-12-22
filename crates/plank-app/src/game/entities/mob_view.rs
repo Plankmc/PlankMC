@@ -85,22 +85,15 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
     if let Some(packet) = equipment_packet(base.id, &equipped) {
         pairing.packets.push(packet);
     }
-    // M11b (design D11): `set_passengers` of the mob as a vehicle, then of its vehicle (a mob
-    // vehicle carries one passenger, this one).
+    // M11b (design D11): `set_passengers` of the mob as a vehicle in its pairing; the
+    // packet of its vehicle carries that vehicle's full passenger list and is added by
+    // the tracker at pairing time.
     pairing.passengers.clone_from(&base.passenger_ids);
     pairing.vehicle = base.vehicle;
     if !base.passenger_ids.is_empty()
         && let Some(packet) = encode(&SetPassengers {
             vehicle: VarInt(base.id),
             passengers: base.passenger_ids.iter().copied().map(VarInt).collect(),
-        })
-    {
-        pairing.packets.push(packet);
-    }
-    if let Some(vehicle) = base.vehicle
-        && let Some(packet) = encode(&SetPassengers {
-            vehicle: VarInt(vehicle),
-            passengers: vec![VarInt(base.id)],
         })
     {
         pairing.packets.push(packet);

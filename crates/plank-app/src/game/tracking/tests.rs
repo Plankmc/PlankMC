@@ -119,6 +119,7 @@ impl Game {
                 connection,
                 profile: GameProfile::offline(name),
                 client_info: Some(client_info(view_distance)),
+                latency_ms: 0,
                 address: None,
                 sink: Box::new(recorder.clone()),
             }),
@@ -638,7 +639,8 @@ fn players_beyond_the_tracking_range_are_not_seen() {
 
 #[test]
 fn the_viewers_view_distance_limits_the_range() {
-    // Alpha asks for 2 chunks: 32 blocks.
+    // Alpha asks for 2 chunks; Paper's send distance adds one, so Alpha's range is 3
+    // chunks: 48 blocks.
     let mut game = game(10);
     let alpha = game.join(1, "Alpha", Some(stored_at([8.5, -60.0, 8.5], true)), 2);
     game.join(2, "Bravo", Some(stored_at([30.5, -60.0, 8.5], true)), 10);
@@ -646,13 +648,19 @@ fn the_viewers_view_distance_limits_the_range() {
     assert_eq!(game.state.tracking.viewers(2), vec![1]);
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
 
-    // Bravo walks away; past 32 blocks Alpha gets `remove_entities`.
+    // Bravo walks away; past 48 blocks Alpha gets `remove_entities`.
     let mark = packets(&alpha).len();
-    for x in [34.5, 38.5, 42.5] {
+    for x in [34.5, 38.5, 42.5, 46.5, 50.5, 54.5, 58.5] {
         game.walk(2, Vec3::new(x, -60.0, 8.5), true);
         game.tick();
     }
-    assert!(game.state.tracking.viewers(2).is_empty());
+    assert!(
+        game.state.tracking.viewers(2).is_empty(),
+        "alpha radius {} at {:?}, bravo at {:?}",
+        game.player(1).view().radius,
+        game.player(1).pos(),
+        game.player(2).pos()
+    );
     let removals: Vec<RemoveEntities> = decoded(&alpha, cb::REMOVE_ENTITIES);
     assert_eq!(removals, vec![RemoveEntities::single(game.entity_id(2))]);
     assert!(
@@ -662,6 +670,24 @@ fn the_viewers_view_distance_limits_the_range() {
     );
     // Bravo (view distance 10) still sees Alpha.
     assert_eq!(game.state.tracking.viewers(1), vec![2]);
+}
+
+/// Paper's automatic client send distance (its default): the send radius is the client's
+/// requested view distance plus one, capped at the server's view distance — with a server
+/// distance of 10 and a client request of 4, five chunks are sent.
+#[test]
+fn paper_send_distance_adds_one_to_the_client_request() {
+    let mut game = game(10);
+    game.join(1, "Alpha", None, 4);
+    assert_eq!(game.player(1).view().radius, 5);
+    game.join(2, "Bravo", None, 12);
+    assert_eq!(
+        game.player(2).view().radius,
+        10,
+        "capped at the server distance"
+    );
+    game.join(3, "Carol", None, 2);
+    assert_eq!(game.player(3).view().radius, 3);
 }
 
 #[test]
@@ -1465,7 +1491,8 @@ fn sprinting_sets_the_flag_and_the_speed_modifier() {
         ]
     );
     // A new viewer's bundle carries the modifier too.
-    let pairing = game.state.tracking.tracked[&2].pairing_bundle(game.player(2));
+    let pairing = game.state.tracking.tracked[&2]
+        .pairing_bundle(game.player(2), &rustc_hash::FxHashMap::default());
     assert_eq!(pairing.len(), 5);
 }
 
@@ -2383,7 +2410,12 @@ fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
         world,
         ..
     } = &mut game.state;
-    tracking.tick(players, &world.chunks, &[]);
+    tracking.tick(
+        players,
+        &world.chunks,
+        &[],
+        &rustc_hash::FxHashMap::default(),
+    );
     let sent = packets(&alpha).into_iter().skip(mark).collect();
     (game, alpha, entity, sent)
 }
@@ -2699,6 +2731,72 @@ fn a_riding_players_pairing_bundle_names_his_vehicle() {
     );
 }
 
+/// Two players ride one boat; a third player who starts tracking them afterwards gets
+/// each rider's pairing bundle naming the boat with **both** passengers, the vehicle's
+/// full list (`ServerEntity.sendPairingData` builds the packet from the vehicle), not
+/// a one-entry list with only the rider being paired.
+#[test]
+fn a_late_viewer_gets_both_riders_in_each_rider_pairing_bundle() {
+    let (mut game, _alpha, _bravo) = settled_pair();
+    let at = game.player(1).pos();
+    let boat = game
+        .state
+        .summon_entity(
+            "minecraft:oak_boat",
+            Vec3::new(at.x + 3.0, at.y, at.z),
+            None,
+        )
+        .unwrap();
+    let alpha_id = game.entity_id(1);
+    let bravo_id = game.entity_id(2);
+    {
+        let (mut world, mut players) = game.state.entity_phase_parts();
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            bravo_id,
+            boat
+        ));
+        assert!(plank_game::entity::mount::mount_player(
+            &mut world,
+            &mut players,
+            alpha_id,
+            boat
+        ));
+    }
+    game.ticks(2);
+    let passengers: Vec<i32> = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(boat)
+        .unwrap()
+        .base
+        .passenger_ids
+        .clone();
+    assert_eq!(passengers.len(), 2, "both players ride the boat");
+
+    let charlie = game.join(
+        3,
+        "Charlie",
+        Some(stored_at([at.x + 4.0, at.y, at.z], true)),
+        10,
+    );
+    game.walk(3, Vec3::new(at.x + 4.0, at.y, at.z), true);
+    game.ticks(3);
+    let bundles = bundles_since(&charlie, 0);
+    for rider in [alpha_id, bravo_id] {
+        assert!(
+            bundles
+                .iter()
+                .any(|b| bundle_has_passengers(b, rider, boat, &passengers)),
+            "the late viewer's bundle for rider {rider} names the boat with \
+             both passengers {passengers:?}: {bundles:?}"
+        );
+    }
+}
+
 #[test]
 fn a_vehicle_is_seen_at_its_riders_range() {
     // View distance 10: the boat's own 64-block range would cap it long before the
@@ -2949,13 +3047,11 @@ fn a_framed_map_updates_only_the_players_tracking_the_frame() {
     }
     let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
     game.state
-        .world
         .maps
         .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
     game.ticks(12);
     let viewers: Vec<u64> = game
         .state
-        .world
         .maps
         .get(7)
         .unwrap()

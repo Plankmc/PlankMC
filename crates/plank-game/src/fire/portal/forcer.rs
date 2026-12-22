@@ -254,24 +254,27 @@ pub fn relative_position(
     width: f32,
     height: f32,
 ) -> Vec3 {
-    let free_width = f64::from(rectangle.axis1_size) - f64::from(width);
-    let free_height = f64::from(rectangle.axis2_size) - f64::from(height);
-    let bottom = rectangle.min_corner;
-    let right = if free_width > 0.0 {
-        let start = f64::from(coordinate(bottom, axis)) + f64::from(width) / 2.0;
-        ((component(pos, axis) - start) / free_width).clamp(0.0, 1.0)
+    // Free spans first (rectangle size minus the entity's), then the right share with
+    // its half-width start, the up share, and the forward offset from the middle of
+    // the corner cell on the opposite axis; divisions and clamps keep their order.
+    let side_slack = f64::from(rectangle.axis1_size) - f64::from(width);
+    let rise_slack = f64::from(rectangle.axis2_size) - f64::from(height);
+    let corner = rectangle.min_corner;
+    let along_start = f64::from(coordinate(corner, axis)) + f64::from(width) / 2.0;
+    let along = clamped_share(component(pos, axis), along_start, side_slack, 0.5);
+    let heightwise = clamped_share(pos.y, f64::from(corner.y), rise_slack, 0.0);
+    let front_axis = if axis == Axis::X { Axis::Z } else { Axis::X };
+    let front = component(pos, front_axis) - (f64::from(coordinate(corner, front_axis)) + 0.5);
+    Vec3::new(along, heightwise, front)
+}
+
+/// The share of `value` past `start` within the free span, clamped to 0..1 (or `fallback` with no free span).
+fn clamped_share(value: f64, start: f64, free: f64, fallback: f64) -> f64 {
+    if free > 0.0 {
+        ((value - start) / free).clamp(0.0, 1.0)
     } else {
-        0.5
-    };
-    let up = if free_height > 0.0 {
-        ((pos.y - f64::from(bottom.y)) / free_height).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let forward_axis = if axis == Axis::X { Axis::Z } else { Axis::X };
-    let forward =
-        component(pos, forward_axis) - (f64::from(coordinate(bottom, forward_axis)) + 0.5);
-    Vec3::new(right, up, forward)
+        fallback
+    }
 }
 
 /// The relative position an entity keeps from its entry block `entry` (vanilla's
@@ -298,12 +301,16 @@ pub fn find_closest_portal(
     candidates: impl IntoIterator<Item = BlockPos>,
     approximate: BlockPos,
     radius: i32,
+    ceiling: Option<i32>,
 ) -> Option<BlockPos> {
     let mut best: Option<(i64, i32, BlockPos)> = None;
     for pos in candidates {
+        // Paper's ceiling filter: a candidate at or above the nether ceiling height is
+        // never an exit (`ceiling` is the destination nether's setting, else `None`).
         if (pos.x - approximate.x).abs() > radius
             || (pos.z - approximate.z).abs() > radius
             || !block_within_border(border, pos)
+            || ceiling.is_some_and(|height| pos.y >= height)
         {
             continue;
         }
@@ -501,7 +508,15 @@ pub fn create_portal(
     let clockwise = if axis == Axis::X { (0, 1) } else { (-1, 0) };
     let min_y = world.min_y();
     let max_y = min_y + world.height() - 1;
-    let max_placeable = max_y.min(min_y + logical_height - 1);
+    let mut max_placeable = max_y.min(min_y + logical_height - 1);
+    // Paper's ceiling cap: in the nether the placeable height stops one below the
+    // configured ceiling height.
+    let environment = world.context_ref().environment;
+    if environment.dimension == "minecraft:the_nether"
+        && let Some(height) = environment.nether_ceiling_void_damage_height
+    {
+        max_placeable = max_placeable.min(height - 1);
+    }
     let full = find_spot(
         world.as_dyn(),
         origin,
