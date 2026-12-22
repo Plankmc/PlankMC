@@ -771,3 +771,35 @@ fn shorn_mushrooms_appear_at_the_height_of_the_mooshroom() {
         .collect();
     assert_eq!(heights, vec![feet + height; 5]);
 }
+
+/// The same shearing in 26.4, whose tables are its own.
+#[test]
+fn shearing_gives_the_mushrooms_in_both_releases() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let mut h = harness();
+            give(&mut h, "minecraft:shears");
+            h.mob(|cx| interact(cx, PLAYER, Hand::Main));
+            let items: Vec<String> = h
+                .world
+                .context_ref()
+                .entities
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    crate::entity::EntityKind::Item(item) => {
+                        Some(item.stack().item().name().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                items,
+                vec!["minecraft:red_mushroom"; 5],
+                "{version}, table: {:?}",
+                crate::loot::entity::entity_table("minecraft:shearing/mooshroom/red")
+                    .map(|table| table.pools.len())
+            );
+        });
+    }
+}
