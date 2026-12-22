@@ -49,11 +49,12 @@ use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::{
-    AddEntity, ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, Interact,
-    LevelChunkWithLight, LevelParticles, NumberFormat, PlayerChat, PlayerInput, PlayerLookAt,
-    PlayerPosition, PlayerRotation, ResetScore, SetCamera, SetDisplayObjective, SetObjective,
-    SetPassengers, SetPlayerTeam, SetScore, ShowDialog, SwingAnimation, TickingState, TickingStep,
-    Waypoint, input_flags,
+    AddEntity, ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent,
+    InitializeBorder, Interact, LevelChunkWithLight, LevelParticles, NumberFormat, PlayerChat,
+    PlayerInput, PlayerLookAt, PlayerPosition, PlayerRotation, ResetScore, SetBorderCenter,
+    SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay, SetBorderWarningDistance, SetCamera,
+    SetDisplayObjective, SetObjective, SetPassengers, SetPlayerTeam, SetScore, ShowDialog, Sound,
+    SoundEventRef, StopSound, SwingAnimation, TickingState, TickingStep, Waypoint, input_flags,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
@@ -646,6 +647,48 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
             ),
             Err(e) => format!("waypoint <{e}>"),
         },
+        // Only sounds named by identifier are shown: that is the form `/playsound` sends. The
+        // ambient and block sounds of the scene come by registry id and are drawn at random
+        // times. The seed is drawn from the level's random on every call, so it is masked.
+        cb::SOUND => match decode_exact::<Sound>(body) {
+            Ok(Sound {
+                sound:
+                    SoundEventRef::Direct {
+                        location,
+                        fixed_range,
+                    },
+                source,
+                x,
+                y,
+                z,
+                volume,
+                pitch,
+                ..
+            }) => format!(
+                "sound {location} range {fixed_range:?} source {} at {} {} {} volume {volume} \
+                 pitch {pitch} seed #",
+                source.0,
+                f64::from(x) / 8.0,
+                f64::from(y) / 8.0,
+                f64::from(z) / 8.0,
+            ),
+            Ok(_) => return None,
+            Err(e) => format!("sound <{e}>"),
+        },
+        cb::STOP_SOUND => match decode_exact::<StopSound>(body) {
+            Ok(s) => format!(
+                "stop_sound source {:?} sound {}",
+                s.source.map(|v| v.0),
+                s.sound.map_or_else(|| "~".to_owned(), |id| id.to_string())
+            ),
+            Err(e) => format!("stop_sound <{e}>"),
+        },
+        cb::INITIALIZE_BORDER
+        | cb::SET_BORDER_CENTER
+        | cb::SET_BORDER_LERP_SIZE
+        | cb::SET_BORDER_SIZE
+        | cb::SET_BORDER_WARNING_DELAY
+        | cb::SET_BORDER_WARNING_DISTANCE => border_line(packet.id, body),
         cb::SHOW_DIALOG => match decode_exact::<ShowDialog>(body) {
             Ok(p) => format!("show_dialog {:?}", p.dialog),
             Err(e) => format!("show_dialog <{e}>"),
@@ -734,6 +777,100 @@ fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String>
         _ => return None,
     };
     Some(line)
+}
+
+/// A world border packet. A border that is moving when it is sent in full
+/// (`initialize_border`) has a current size and a remaining time that depend on the ticks run
+/// since the command: those two are masked then, the target and everything else is exact. The
+/// lerp packet goes out with the command itself, so it is exact.
+fn border_line(id: i32, body: &[u8]) -> String {
+    fn show<T: Decode>(body: &[u8], name: &str, text: impl Fn(T) -> String) -> String {
+        match decode_exact::<T>(body) {
+            Ok(p) => format!("{name} {}", text(p)),
+            Err(e) => format!("{name} <{e}>"),
+        }
+    }
+    match id {
+        cb::INITIALIZE_BORDER => show(body, "initialize_border", |p: InitializeBorder| {
+            let (old, ticks) = if p.lerp_time.0 > 0 {
+                ("~".to_owned(), "~".to_owned())
+            } else {
+                (p.old_size.to_string(), p.lerp_time.0.to_string())
+            };
+            format!(
+                "center {} {} size {old} -> {} over {ticks} max {} warning {} blocks {}",
+                p.center_x,
+                p.center_z,
+                p.new_size,
+                p.absolute_max_size.0,
+                p.warning_blocks.0,
+                p.warning_time.0
+            )
+        }),
+        cb::SET_BORDER_CENTER => show(body, "set_border_center", |p: SetBorderCenter| {
+            format!("{} {}", p.center_x, p.center_z)
+        }),
+        cb::SET_BORDER_LERP_SIZE => show(body, "set_border_lerp_size", |p: SetBorderLerpSize| {
+            format!("{} -> {} over {}", p.old_size, p.new_size, p.lerp_time.0)
+        }),
+        cb::SET_BORDER_SIZE => show(body, "set_border_size", |p: SetBorderSize| {
+            p.size.to_string()
+        }),
+        cb::SET_BORDER_WARNING_DELAY => show(
+            body,
+            "set_border_warning_delay",
+            |p: SetBorderWarningDelay| p.warning_delay.0.to_string(),
+        ),
+        _ => show(
+            body,
+            "set_border_warning_distance",
+            |p: SetBorderWarningDistance| p.warning_blocks.0.to_string(),
+        ),
+    }
+}
+
+/// Whether the 16 bits after the first 48 of a UUID and the top bits after them say "random"
+/// (version 4, variant 2). Offline player UUIDs are version 3 and stay.
+fn is_random_uuid(value: u128) -> bool {
+    (value >> 76) & 0xf == 4 && (value >> 62) & 0x3 == 2
+}
+
+/// Every random UUID of a rendered line replaced by `<uuid>`, in both forms a line shows one:
+/// hyphenated, and the int array of a hover event. Entity UUIDs are drawn anew by each server;
+/// UUIDs the scripts set and offline player UUIDs are not version 4 and stay.
+fn mask_random_uuids(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(value) = rest
+            .get(..36)
+            .filter(|s| s.matches('-').count() == 4)
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            && is_random_uuid(value.as_u128())
+        {
+            out.push_str("<uuid>");
+            rest = &rest[36..];
+            continue;
+        }
+        if let Some((words, after)) = rest
+            .strip_prefix("IntArray([")
+            .and_then(|s| s.split_once("])"))
+        {
+            let words: Vec<i32> = words.split(", ").filter_map(|w| w.parse().ok()).collect();
+            if words.len() == 4
+                && is_random_uuid(words.iter().fold(0_u128, |value, word| {
+                    (value << 32) | u128::from(word.cast_unsigned())
+                }))
+            {
+                out.push_str("<uuid>");
+                rest = after;
+                continue;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1069,10 +1206,6 @@ enum Expect {
     Is(&'static str),
     /// A value containing this text.
     Has(&'static str),
-    /// Like [`Expect::Is`], or `-`: the message may reach the player after the row settled.
-    IsOrLate(&'static str),
-    /// Like [`Expect::Has`], or `-`: the message may reach the player after the row settled.
-    HasOrLate(&'static str),
 }
 
 impl Expect {
@@ -1080,8 +1213,6 @@ impl Expect {
         match self {
             Self::Is(expected) => value == expected,
             Self::Has(part) => value.contains(part),
-            Self::IsOrLate(expected) => value == expected || value == "-",
-            Self::HasOrLate(part) => value.contains(part) || value == "-",
         }
     }
 }
@@ -1096,34 +1227,155 @@ struct Known {
     why: &'static str,
 }
 
-/// Compares the rows: equal values pass; a row listed in `known` must show the pinned value
-/// on each side. Every failure is collected before panicking.
-fn compare(test: &str, rows: &[Row], known: &[Known]) {
+/// What a [`Rule`] takes out of one row before the two sides are compared.
+#[derive(Debug, Clone, Copy)]
+enum Filter {
+    /// The order of the row's lines is random: they are compared as a sorted multiset.
+    Unordered,
+    /// The row's waypoint lines depend on when the test client's own movement packets arrive.
+    NoWaypoints,
+    /// One line per side is a known difference: the line of each side that contains all of
+    /// its texts. Both sides must have exactly one, and the two must differ.
+    Line {
+        paper: &'static [&'static str],
+        plank: &'static [&'static str],
+    },
+    /// The arguments of the message with this translation key are a random draw.
+    ArgsOf(&'static str),
+}
+
+/// A narrow exception for one row: the rest of it is compared exactly.
+struct Rule {
+    label: &'static str,
+    filter: Filter,
+    #[allow(dead_code, reason = "documentation of the exception, printed nowhere")]
+    why: &'static str,
+}
+
+/// The lines of a row's value (`-` is the empty row).
+fn split_lines(value: &str) -> Vec<String> {
+    if value == "-" {
+        Vec::new()
+    } else {
+        value.split(" | ").map(str::to_owned).collect()
+    }
+}
+
+/// Lines back as a row's value.
+fn join_lines(lines: &[String]) -> String {
+    if lines.is_empty() {
+        "-".to_owned()
+    } else {
+        lines.join(" | ")
+    }
+}
+
+/// Removes the one line containing every text of `parts`, or says why it cannot.
+fn take_line(lines: &mut Vec<String>, parts: &[&str]) -> Result<String, String> {
+    let found: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| parts.iter().all(|part| line.contains(part)))
+        .map(|(i, _)| i)
+        .collect();
+    match found[..] {
+        [index] => Ok(lines.remove(index)),
+        _ => Err(format!("{} lines contain {parts:?}", found.len())),
+    }
+}
+
+/// Applies `filter` to the two sides of a row.
+fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), String> {
+    let mut paper = split_lines(paper);
+    let mut plank = split_lines(plank);
+    match filter {
+        Filter::Unordered => {
+            paper.sort();
+            plank.sort();
+        }
+        Filter::NoWaypoints => {
+            paper.retain(|line| !line.starts_with("waypoint "));
+            plank.retain(|line| !line.starts_with("waypoint "));
+        }
+        Filter::Line {
+            paper: in_paper,
+            plank: in_plank,
+        } => {
+            let a = take_line(&mut paper, in_paper).map_err(|e| format!("Paper: {e}"))?;
+            let b = take_line(&mut plank, in_plank).map_err(|e| format!("Plank: {e}"))?;
+            if a == b {
+                return Err(format!("pin no longer needed: both show {a}"));
+            }
+        }
+        Filter::ArgsOf(key) => {
+            for line in paper.iter_mut().chain(plank.iter_mut()) {
+                if line.contains(key)
+                    && let Some(at) = line.find("with: [")
+                {
+                    line.truncate(at);
+                    line.push_str("with: #");
+                }
+            }
+        }
+    }
+    Ok((join_lines(&paper), join_lines(&plank)))
+}
+
+/// Everything that is wrong: an unpinned row must be equal on both sides (after its
+/// [`Rule`]), a row listed in `known` must show the pinned value on each side and must still
+/// differ, and every pin and rule must have its row.
+fn problems(rows: &[Row], known: &[Known], rules: &[Rule]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
     for row in rows {
+        let (mut paper, mut plank) = (row.paper.clone(), row.plank.clone());
+        if let Some(rule) = rules.iter().find(|r| r.label == row.label) {
+            used.insert(rule.label);
+            match apply(rule.filter, &paper, &plank) {
+                Ok(filtered) => (paper, plank) = filtered,
+                Err(e) => failures.push(format!(
+                    "RULE FAILED {}: {e}\n  Paper: {}\n  Plank: {}",
+                    row.label, row.paper, row.plank
+                )),
+            }
+        }
         match known.iter().find(|k| k.label == row.label) {
             Some(k) => {
                 used.insert(k.label);
-                if !(k.paper.matches(&row.paper) && k.plank.matches(&row.plank)) {
+                if paper == plank {
                     failures.push(format!(
-                        "KNOWN DIFFERENCE CHANGED {}\n  Paper: {}\n  Plank: {}",
-                        row.label, row.paper, row.plank
+                        "pin no longer needed {}: both show {paper}",
+                        row.label
+                    ));
+                } else if !(k.paper.matches(&paper) && k.plank.matches(&plank)) {
+                    failures.push(format!(
+                        "KNOWN DIFFERENCE CHANGED {}\n  Paper: {paper}\n  Plank: {plank}",
+                        row.label
                     ));
                 }
             }
-            None if row.paper == row.plank => {}
+            None if paper == plank => {}
             None => failures.push(format!(
-                "DIFFERENT {}\n  Paper: {}\n  Plank: {}",
-                row.label, row.paper, row.plank
+                "DIFFERENT {}\n  Paper: {paper}\n  Plank: {plank}",
+                row.label
             )),
         }
     }
-    for k in known {
-        if !used.contains(k.label) {
-            failures.push(format!("KNOWN DIFFERENCE WITHOUT A ROW {}", k.label));
+    for label in known
+        .iter()
+        .map(|k| k.label)
+        .chain(rules.iter().map(|r| r.label))
+    {
+        if !used.contains(label) {
+            failures.push(format!("KNOWN DIFFERENCE WITHOUT A ROW {label}"));
         }
     }
+    failures
+}
+
+/// Compares the rows ([`problems`]). Every failure is collected before panicking.
+fn compare(test: &str, rows: &[Row], known: &[Known], rules: &[Rule]) {
+    let failures = problems(rows, known, rules);
     println!("{test}: {} rows compared", rows.len());
     assert!(
         failures.is_empty(),
@@ -1131,6 +1383,43 @@ fn compare(test: &str, rows: &[Row], known: &[Known]) {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+/// Lines that land in whichever row is open when the server gets to them: swings, waypoint
+/// changes, and the death and advancement messages of mobs.
+fn is_late_line(line: &str) -> bool {
+    line.starts_with("swing_animation ")
+        || line.starts_with("waypoint ")
+        || (line.starts_with("system")
+            && (line.contains("translate: \"death.") || line.contains("chat.type.advancement")))
+}
+
+/// Takes the [`is_late_line`] lines out of the listed rows and adds one row per player with
+/// all of them as a sorted multiset: which of the listed rows gets such a line is timing, how
+/// many there are and what they say is not.
+fn gather_late_lines(report: &mut Report, labels: &[&str], players: &[&str]) {
+    let mut late: Vec<Vec<String>> = vec![Vec::new(); players.len()];
+    for (label, value) in &mut report.rows {
+        if !labels.contains(&label.as_str()) {
+            continue;
+        }
+        let Some(player) = players.iter().position(|name| {
+            label
+                .rsplit_once(" @")
+                .is_some_and(|(_, tail)| tail.split(' ').next() == Some(name))
+        }) else {
+            continue;
+        };
+        let (taken, kept): (Vec<String>, Vec<String>) = split_lines(value)
+            .into_iter()
+            .partition(|line| is_late_line(line));
+        late[player].extend(taken);
+        *value = join_lines(&kept);
+    }
+    for (name, mut lines) in players.iter().zip(late) {
+        lines.sort();
+        report.put(format!("late lines @{name}"), join_lines(&lines));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1226,11 +1515,7 @@ impl<'a> Script<'a> {
         for (player, mark) in self.players.iter().zip(marks) {
             let Some(mark) = mark else { continue };
             let lines = events(player.session.as_ref().unwrap().trace(), *mark);
-            let value = if lines.is_empty() {
-                "-".to_owned()
-            } else {
-                lines.join(" | ")
-            };
+            let value = mask_random_uuids(&join_lines(&lines));
             let value = if mask { mask_digits(&value) } else { value };
             self.report.put(format!("{label} @{}", player.name), value);
         }
@@ -1311,6 +1596,29 @@ impl<'a> Script<'a> {
         self.report.put(format!("{label} answer"), shown);
         self.record(&label, &marks, mask);
         answer
+    }
+
+    /// [`Script::rcon`] for a command that removes a player: waits for the leave message to
+    /// reach `watcher` before settling, so it cannot slip past the row on a loaded host.
+    async fn rcon_leave(&mut self, command: &str, watcher: &str) {
+        let input = self.server.input(command);
+        let marks = self.marks();
+        let answer = self.rcon.command(&input).unwrap();
+        let index = self.index(watcher);
+        let mark = marks[index].unwrap();
+        // A missing message is left to the row's comparison.
+        self.session(watcher)
+            .pump_until(MAX + MAX, &mut |trace| {
+                trace.packets.iter().skip(mark).any(|packet| {
+                    line(packet, None, &[]).is_some_and(|l| l.contains("multiplayer.player.left"))
+                })
+            })
+            .await
+            .unwrap();
+        self.settle().await;
+        let label = format!("rcon: {command}");
+        self.report.put(format!("{label} answer"), answer);
+        self.record(&label, &marks, false);
     }
 
     /// Runs `command` through RCON without recording anything (setup).
@@ -1755,11 +2063,11 @@ async fn feedback_script(server: &Server) -> Report {
     s.keep_tree("Alpha", "deop");
 
     // Runtime kicks.
-    s.rcon("kick Bravo Bye").await;
+    s.rcon_leave("kick Bravo Bye", "Alpha").await;
     s.join("Bravo").await;
-    s.rcon("kick Bravo").await;
+    s.rcon_leave("kick Bravo", "Alpha").await;
     s.join("Bravo").await;
-    s.rcon("ban Bravo Griefing").await;
+    s.rcon_leave("ban Bravo Griefing", "Alpha").await;
     s.join("Bravo").await;
     s.rcon("pardon Bravo").await;
     s.join("Bravo").await;
@@ -1772,34 +2080,31 @@ const KNOWN: &[Known] = &[
         label: "Alpha: /list @Alpha",
         paper: Expect::Has("command.unknown.command"),
         plank: Expect::Has("commands.list.players"),
-        why: "Bukkit gives `list` to operators only; vanilla (Plank) to everyone",
+        why: "known-differences: `Tree by op level`",
     },
     Known {
         label: "Bravo: /deop NeverJoined @Bravo",
         paper: Expect::Has("commands.deop.failed"),
         plank: Expect::Has("command.unknown.command"),
-        why: "Paper's Bukkit permissions give every operator all vanilla commands; Plank \
-              follows the vanilla levels (deop needs 3)",
+        why: "known-differences: `Tree by op level`",
     },
     Known {
         label: "tree op0: roots only Plank gives",
         paper: Expect::Is(""),
         plank: Expect::Is("list random"),
-        why: "Bukkit gives `list` to operators only, and Paper does not give `/random` \
-              to a level-0 player either (its command permission defaults to operators); \
-              Plank follows vanilla, where `/random` needs no permission",
+        why: "known-differences: `Tree by op level`",
     },
     Known {
         label: "tree op2: roots only Plank gives",
         paper: Expect::Is(""),
         plank: Expect::Is("plank"),
-        why: "Plank's own /plank command (the only intentional extra root)",
+        why: "known-differences: `Command tree comparison`",
     },
     Known {
         label: "tree op4: roots only Plank gives",
         paper: Expect::Is(""),
         plank: Expect::Is("plank"),
-        why: "Plank's own /plank command (the only intentional extra root)",
+        why: "known-differences: `Command tree comparison`",
     },
     Known {
         label: "tree op2: implemented roots Plank holds back",
@@ -1808,15 +2113,7 @@ const KNOWN: &[Known] = &[
             "ban ban-ip banlist deop kick op pardon pardon-ip save-all save-off save-on \
              setidletimeout stop tick transfer whitelist",
         ),
-        why: "a level-2 operator gets every vanilla command on Paper (Bukkit permissions), \
-              only the level <= 2 ones on Plank (vanilla)",
-    },
-    Known {
-        label: "rcon: op Alpha @Alpha",
-        paper: Expect::Has("entity_event 28 | system "),
-        plank: Expect::Has("entity_event 28 | commands | system "),
-        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
-              Plank sends the event and the tree together, before the broadcast",
+        why: "known-differences: `Tree by op level`",
     },
     Known {
         label: "rcon: setworldspawn 1 64 2 answer",
@@ -1824,16 +2121,7 @@ const KNOWN: &[Known] = &[
             "Set the world spawn point to 1, 64, 2 [0.0, 0.0] in minecraft:overworld",
         ),
         plank: Expect::Is("Set the world spawn point to 1, 64, 2 [0.0]"),
-        why: "Plank's generated English table has the older text of \
-              `commands.setworldspawn.success` (one angle, no dimension)",
-    },
-    Known {
-        label: "rcon: kick Bravo Bye @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
-        why: "after a kick Paper's leave message carries the plain name; Plank always sends \
-              the display name (as on a normal quit); on a loaded machine the message can \
-              reach Alpha after the row's quiet period on both servers (`-`)",
+        why: "known-differences: `/setworldspawn` console text",
     },
     Known {
         label: "chat_type registry",
@@ -1847,22 +2135,43 @@ const KNOWN: &[Known] = &[
              minecraft:msg_command_outgoing minecraft:say_command \
              minecraft:team_msg_command_incoming minecraft:team_msg_command_outgoing",
         ),
-        why: "Paper registers its own `paper:raw` chat type, which shifts the network ids of \
-              the later types (each server's ids match its own registry, so clients agree)",
+        why: "known-differences: `Chat type registry`",
     },
-    Known {
+];
+
+/// Narrow exceptions of [`commands_differential`].
+const RULES: &[Rule] = &[
+    Rule {
+        label: "rcon: op Alpha @Alpha",
+        filter: Filter::Unordered,
+        why: OP_ORDER,
+    },
+    Rule {
+        label: "rcon: kick Bravo Bye @Alpha",
+        filter: LEAVE_NAME,
+        why: "known-differences: `Leave message after /kick`",
+    },
+    Rule {
         label: "rcon: kick Bravo @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
+        filter: LEAVE_NAME,
         why: "as above",
     },
-    Known {
+    Rule {
         label: "rcon: ban Bravo Griefing @Alpha",
-        paper: Expect::HasOrLate(LEFT_PLAIN),
-        plank: Expect::HasOrLate(LEFT_DISPLAY),
+        filter: LEAVE_NAME,
         why: "as above",
     },
 ];
+
+/// Why the rows of `op` compare as multisets.
+const OP_ORDER: &str = "Paper builds the command tree on its asynchronous command pool, so it \
+                        can go out before or after the broadcast";
+
+/// The leave message of a kicked player: the plain name on Paper, the display name on Plank.
+const LEAVE_NAME: Filter = Filter::Line {
+    paper: &[LEFT_PLAIN],
+    plank: &[LEFT_DISPLAY],
+};
 
 /// The leave message of a kicked player on Paper.
 const LEFT_PLAIN: &str =
@@ -1907,7 +2216,7 @@ fn commands_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_differential", &all, KNOWN);
+    compare("commands_differential", &all, KNOWN, RULES);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2217,7 +2526,7 @@ const KNOWN_ADMIN: &[Known] = &[
              Banned by an operator.",
         ),
         why: "Paper lists (and writes) bans in Java HashMap order of the key; Plank in \
-              insertion order (the files compare as sets)",
+              insertion order (the files compare as sets). known-differences: `/banlist` order",
     },
     Known {
         label: "write: banlist ips",
@@ -2283,7 +2592,7 @@ fn admin_files_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("admin_files_differential", &all, KNOWN_ADMIN);
+    compare("admin_files_differential", &all, KNOWN_ADMIN, &[]);
 }
 
 /// `/op` of an offline player known to `usercache.json`, typed in a different case: the
@@ -2319,7 +2628,7 @@ fn op_an_offline_name_known_to_the_user_cache() {
             row.label, row.paper, row.plank
         );
     }
-    compare("op_an_offline_name_known_to_the_user_cache", &all, &[]);
+    compare("op_an_offline_name_known_to_the_user_cache", &all, &[], &[]);
 }
 
 #[test]
@@ -2469,7 +2778,7 @@ fn execute_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("execute_differential", &all, &[]);
+    compare("execute_differential", &all, &[], &[]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2556,6 +2865,9 @@ async fn commands_1_script(server: &Server) -> Report {
     s.quietly("tp @e[type=minecraft:oak_boat,limit=1] 30 -60 30");
     s.quietly("gamerule locator_bar true");
     s.settle().await;
+    // Where the ride part left the cow: the spectate rows below teleport to it.
+    s.rcon("data get entity @e[type=minecraft:cow,tag=scene_cow,limit=1] Pos")
+        .await;
 
     // `/tag`.
     for command in [
@@ -2731,71 +3043,11 @@ async fn commands_1_script(server: &Server) -> Report {
 /// Paper and Plank differences of [`commands_1_differential`].
 const KNOWN_1: &[Known] = &[
     Known {
-        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
-        paper: Expect::Has("set_passengers other []"),
-        plank: Expect::Has("set_passengers other []"),
-        why: "both end with the sneaking rider dismounted (the setup mount finds \
-              Alpha already riding from the row above); the packet interleave \
-              of setup and dismount differs",
-    },
-    Known {
-        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha",
-        paper: Expect::Has("commands.enchant.failed.incompatible"),
-        plank: Expect::Has("commands.enchant.failed.incompatible"),
-        why: "the enchant refusal agrees; a waypoint remake from the earlier teleport \
-              lands in this row on Paper only",
-    },
-    Known {
-        label: "Alpha: /team add red @Alpha",
-        paper: Expect::Has("commands.team.add.success"),
-        plank: Expect::Has("commands.team.add.success"),
-        why: "Paper sends the team add packet twice (add, then a change with the same               parameters) when a team is created; the official server sends only the add,               as Plank does",
-    },
-    Known {
-        label: "Alpha: /team add red @Bravo",
-        paper: Expect::Has("set_player_team Add"),
-        plank: Expect::Has("set_player_team Add"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: op Alpha @Alpha",
-        paper: Expect::Has("entity_event 28 | system "),
-        plank: Expect::Has("entity_event 28 | commands | system "),
-        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
-              Plank sends the event and the tree together, before the broadcast",
-    },
-    Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Alpha",
-        paper: Expect::Has("commands.spectate.success.started"),
-        plank: Expect::Has("commands.spectate.success.started"),
-        why: "starting to spectate also teleports the spectator to the (wandering) cow; \
-              the spot differs per run, the feedback and set_camera agree",
-    },
-    Known {
-        label: "Alpha: /spectate @Alpha",
-        paper: Expect::Has("commands.spectate.success.stopped"),
-        plank: Expect::Has("commands.spectate.success.stopped"),
-        why: "stopping also teleports the spectator to its own (the cow's) spot first",
-    },
-    Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Bravo",
-        paper: Expect::Has("set_camera other"),
-        plank: Expect::Has("set_camera other"),
-        why: "as the start row: the teleport to the wandering cow's spot differs per run",
-    },
-    Known {
-        label: "Alpha: /gamemode survival Bravo @Bravo",
-        paper: Expect::Has("set_camera self"),
-        plank: Expect::Has("set_camera self"),
-        why: "both reset the camera on leaving spectator (position packet, then               set_camera); the position carries wherever the wandering cow had taken               Bravo's spectate start",
-    },
-    Known {
         label: "Bravo: /random value 5..5 @Bravo",
         paper: Expect::Has("command.unknown.command"),
         plank: Expect::Has("commands.random.error.range_too_small"),
-        why: "Paper does not give /random to a level-0 player at all (its Bukkit \
-              permission defaults to operators); Plank follows vanilla, where the base \
-              command needs no permission",
+        why: "known-differences: `Tree by op level` (Paper does not give /random to a level-0 \
+              player; vanilla's base command needs no permission)",
     },
     Known {
         label: "Bravo: /random reset * @Bravo",
@@ -2809,89 +3061,51 @@ const KNOWN_1: &[Known] = &[
         plank: Expect::Has("commands.random.sample.success"),
         why: "as above",
     },
-    Known {
-        label: "Alpha: /rotate Bravo facing entity Alpha eyes @Bravo",
-        paper: Expect::Has("player_look_at"),
-        plank: Expect::Has("player_look_at"),
-        why: "the eyes anchor differs in the last bits (vanilla's float eye height vs               Plank's double constant)",
+];
+
+/// Narrow exceptions of [`commands_1_differential`].
+const RULES_1: &[Rule] = &[
+    Rule {
+        label: "Alpha: interact sneak 0000008f-0000-009a-0000-00a5000000b0 @Alpha",
+        filter: Filter::Unordered,
+        why: "the packets of the setup's dismount and of the interact interleave either way",
     },
-    Known {
-        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
-        paper: Expect::Has("commands.ride.mount.success"),
-        plank: Expect::Has("commands.ride.mount.success"),
-        why: "both mount Alpha on the horse; the position packets ride on the wandering \
-              horse and differ per run",
+    Rule {
+        label: "rcon: op Alpha @Alpha",
+        filter: Filter::Unordered,
+        why: OP_ORDER,
     },
-    Known {
-        label: "Alpha: /ride @s dismount @Alpha",
-        paper: Expect::Has("commands.ride."),
-        plank: Expect::Has("commands.ride."),
-        why: "Paper's wild horse has thrown Alpha off by now (it bucks untamed riders); \
-              Plank's horse keeps him, so the dismount succeeds here",
+    Rule {
+        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha",
+        filter: Filter::NoWaypoints,
+        why: "the waypoint remake of the earlier teleport lands in this row or before it",
     },
-    Known {
-        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha #2",
-        paper: Expect::Has("commands.enchant.failed.itemless"),
-        plank: Expect::Has("commands.enchant.failed.itemless"),
-        why: "the preceding item replace (clearing the hand) names air differently \
-              (pre-existing item feedback difference)",
-    },
-    // The waypoint packets the commands-2 group records: on team and
-    // spectator changes the two servers' locator links settle in different
-    // rows (and Alpha's boat seat differs by one block); the command
-    // feedback itself agrees.
-    Known {
-        label: "Alpha: /team join red Alpha @Bravo",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Has("waypoint Track"),
-        why: "both remake the waypoint link on the team change; the track position \
-              is Alpha's spectate-stop spot (the seat offset is 0.0 on both:               AbstractBoat.getSinglePassengerXOffset), which is wherever the               wandering cow stood on each server",
-    },
-    Known {
-        label: "Alpha: /team leave Alpha @Bravo",
-        paper: Expect::Has("waypoint Track"),
-        plank: Expect::Has("waypoint Track"),
-        why: "as the team join row: both remake the link; the spot is the cow's               wander position at spectate-stop",
-    },
-    Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Bravo",
-        paper: Expect::IsOrLate("-"),
-        plank: Expect::HasOrLate("waypoint Untrack"),
-        why: "starting to spectate breaks the waypoint link; Paper settles it silently \
-              in an earlier row, Plank untracks in this one",
-    },
-    Known {
+    Rule {
         label: "Alpha: /gamemode spectator Bravo @Alpha",
-        paper: Expect::Has("commands.gamemode.success.other"),
-        plank: Expect::Has("commands.gamemode.success.other"),
-        why: "the burst is the test client's own fall/correct movement packets               (positions oscillating y -61/-60 at Bravo's teleport spot) still in               flight around the gamemode command: Paper relays each as a waypoint               update, Plank has already settled the spectator link",
+        filter: Filter::NoWaypoints,
+        why: IN_FLIGHT_MOVES,
     },
-    Known {
+    Rule {
         label: "Alpha: /gamemode spectator Bravo @Bravo",
-        paper: Expect::Has("gameMode.changed"),
-        plank: Expect::Has("gameMode.changed"),
-        why: "as above, on Bravo: the same in-flight movement packets, and Paper               also tracks Alpha in this row",
+        filter: Filter::NoWaypoints,
+        why: IN_FLIGHT_MOVES,
     },
-    Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Alpha",
-        paper: Expect::Has("commands.spectate.success.started"),
-        plank: Expect::Has("commands.spectate.success.started"),
-        why: "the spectator teleport goes to the wandering cow, so the waypoint \
-              track and updates carry per-run spots; the feedback agrees",
-    },
-    Known {
+    Rule {
         label: "Alpha: /gamemode survival Alpha @Alpha",
-        paper: Expect::Has("commands.gamemode.success.self"),
-        plank: Expect::Has("commands.gamemode.success.self"),
-        why: "Paper sometimes untracks Bravo's waypoint in this row on the               spectator exit (in-flight movement packets decide the row);               the gamemode feedback agrees either way",
+        filter: Filter::NoWaypoints,
+        why: IN_FLIGHT_MOVES,
     },
-    Known {
+    Rule {
         label: "Alpha: /gamemode survival Bravo @Alpha",
-        paper: Expect::Has("commands.gamemode.success.other"),
-        plank: Expect::Has("commands.gamemode.success.other"),
-        why: "as above: Paper sometimes re-tracks Bravo in this row on the               spectator exit; the feedback agrees either way",
+        filter: Filter::NoWaypoints,
+        why: IN_FLIGHT_MOVES,
     },
 ];
+
+/// Why the waypoint lines around the spectator changes are dropped.
+const IN_FLIGHT_MOVES: &str = "the test client's own fall and correction packets are still in \
+                               flight: the waypoint lines they cause land in this row or a \
+                               neighbour";
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
@@ -2909,7 +3123,7 @@ fn commands_1_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_1_differential", &all, KNOWN_1);
+    compare("commands_1_differential", &all, KNOWN_1, RULES_1);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3260,7 +3474,22 @@ async fn commands_2_script(server: &Server) -> Report {
         "execute if score #res counter matches 0 run say counter-sound-far",
     )
     .await;
+    // Out of range with a minimum volume: heard from two blocks away, towards the source.
+    s.run(
+        "Alpha",
+        "playsound minecraft:entity.generic.explode master @a ~-100 ~ ~ 1 0.5 0.25",
+    )
+    .await;
     s.quietly("tp Bravo 2 -60 0");
+    for command in [
+        "stopsound @a",
+        "stopsound @a master",
+        "stopsound @a * minecraft:entity.generic.explode",
+        "stopsound Bravo block minecraft:entity.generic.explode",
+        "stopsound Nobody",
+    ] {
+        s.run("Alpha", command).await;
+    }
     // scoreboard players: set tracks the value, add/remove/operation track the
     // resulting scores, reset prints objective and holder, get returns the score.
     s.run(
@@ -3429,13 +3658,11 @@ async fn commands_2_script(server: &Server) -> Report {
     s.finish().await
 }
 
-const KNOWN_2: &[Known] = &[Known {
+/// Narrow exceptions of [`commands_2_differential`].
+const RULES_2: &[Rule] = &[Rule {
     label: "rcon: op Alpha @Alpha",
-    paper: Expect::Has("entity_event 28 | system "),
-    plank: Expect::Has("entity_event 28 | commands | system "),
-    why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
-              Plank sends the event and the tree together, before the broadcast (the same \
-              pre-existing ordering as in the commands-1 group)",
+    filter: Filter::Unordered,
+    why: OP_ORDER,
 }];
 
 #[test]
@@ -3454,7 +3681,7 @@ fn commands_2_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_2_differential", &all, KNOWN_2);
+    compare("commands_2_differential", &all, &[], RULES_2);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3694,44 +3921,17 @@ async fn commands_3_script(server: &Server) -> Report {
     s.finish().await
 }
 
-/// Paper and Plank differences of [`commands_3_differential`].
-const KNOWN_3: &[Known] = &[
-    Known {
+/// Narrow exceptions of [`commands_3_differential`].
+const RULES_3: &[Rule] = &[
+    Rule {
         label: "rcon: op Alpha @Alpha",
-        paper: Expect::Has("entity_event 28 | system "),
-        plank: Expect::Has("entity_event 28 | commands | system "),
-        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
-              Plank sends the event and the tree together, before the broadcast (the same \
-              pre-existing ordering as in the commands-1 group)",
+        filter: Filter::Unordered,
+        why: OP_ORDER,
     },
-    Known {
-        label: "Alpha: /loot give @s loot {pools:\"x\"} @Alpha",
-        paper: Expect::Has("argument.resource_or_id.failed_to_parse"),
-        plank: Expect::Has("argument.resource_or_id.failed_to_parse"),
-        why: "the codec error text behind the key differs (Paper's datafixer message, \
-              Plank's decoder message); the key matches",
-    },
-    Known {
+    Rule {
         label: "Alpha: /loot give @s fish minecraft:gameplay/fishing 0 -60 0 minecraft:fishing_rod @Alpha",
-        paper: Expect::Has("commands.drop.success.single"),
-        plank: Expect::Has("commands.drop.success.single"),
-        why: "the fished item is a random draw on both servers; the single-drop \
-              feedback form agrees",
-    },
-    Known {
-        label: "Alpha: /scoreboard players get Alpha points @Alpha",
-        paper: Expect::Has("commands.scoreboard.players.get.success"),
-        plank: Expect::Has("commands.scoreboard.players.get.success"),
-        why: "the stored result agrees (1); the holder hover differs (Paper's \
-              show_text form, Plank's show_entity form), a pre-existing scoreboard \
-              rendering difference outside this package",
-    },
-    Known {
-        label: "Alpha: /item replace entity @e[tag=dropitem,limit=1] contents with minecraft:stick 5 @Alpha",
-        paper: Expect::Has("commands.item.entity.replace.success.single.known_item"),
-        plank: Expect::Has("commands.item.entity.replace.success.single.known_item"),
-        why: "both name the entity by its new stack; the hover carries the summoned \
-              item entity's own random uuid, which differs per server",
+        filter: Filter::ArgsOf("commands.drop.success.single"),
+        why: "the fished item is a random draw on both servers",
     },
 ];
 
@@ -3751,7 +3951,7 @@ fn commands_3_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_3_differential", &all, KNOWN_3);
+    compare("commands_3_differential", &all, &[], RULES_3);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4288,180 +4488,53 @@ async fn scoreboard_script(server: &Server) -> Report {
     s.finish().await
 }
 
-/// Paper and Plank differences of [`scoreboard_differential`].
-const KNOWN_SB: &[Known] = &[
-    Known {
-        label: "rcon: execute as @e[type=minecraft:armor_stand,scores={stage=3}] run say stand3 @Alpha #2",
-        paper: Expect::Has("stand3"),
-        plank: Expect::Has("stand3"),
-        why: "the stand says stand3 on both; its hover carries each server's random entity UUID",
-    },
-    Known {
-        label: "rcon: execute as @e[type=minecraft:armor_stand,scores={stage=3}] run say stand3 @Bravo #2",
-        paper: Expect::Has("stand3"),
-        plank: Expect::Has("stand3"),
-        why: "as above, on Bravo",
-    },
-    Known {
+/// The rows of [`scoreboard_differential`] next to which swings, waypoint remakes and mob
+/// messages arrive: [`gather_late_lines`] compares those lines apart from the row.
+const LATE_ROWS_SB: &[&str] = &[
+    "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 @Alpha",
+    "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 @Bravo",
+    "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Alpha",
+    "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Bravo",
+    "rcon: data get storage test:store r @Alpha #16",
+    "rcon: data get storage test:store r @Bravo #16",
+    "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Alpha",
+    "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Bravo",
+    "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
+    "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
+    "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Alpha",
+    "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Bravo",
+    "rcon: execute store result score #a points run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone @Alpha",
+];
+
+/// Narrow exceptions of [`scoreboard_differential`].
+const RULES_SB: &[Rule] = &[
+    Rule {
         label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Alpha",
-        paper: Expect::Has("grounded"),
-        plank: Expect::Has("grounded"),
-        why: "every grounded entity says it on both; the entity order and UUIDs differ",
+        filter: Filter::Unordered,
+        why: "one line per grounded entity, in the entity lookup's order",
     },
-    Known {
+    Rule {
         label: "rcon: execute as @e[nbt={OnGround:1b}] run say grounded @Bravo",
-        paper: Expect::Has("grounded"),
-        plank: Expect::Has("grounded"),
+        filter: Filter::Unordered,
         why: "as above, on Bravo",
     },
-    Known {
-        label: "rcon: tellraw @a {\"selector\":\"@e[type=minecraft:villager]\"} @Alpha",
-        paper: Expect::Has("entity.minecraft.villager"),
-        plank: Expect::Has("entity.minecraft.villager"),
-        why: "the villager's display name resolves on both; its hover carries each server's \
-              random entity UUID and Plank's name has no profession suffix",
-    },
-    Known {
-        label: "rcon: tellraw @a {\"selector\":\"@e[type=minecraft:villager]\"} @Bravo",
-        paper: Expect::Has("entity.minecraft.villager"),
-        plank: Expect::Has("entity.minecraft.villager"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: say @e[type=minecraft:villager] hello @Alpha",
-        paper: Expect::Has("hello"),
-        plank: Expect::Has("hello"),
-        why: "the villager says hello on both; its hover carries each server's random entity UUID",
-    },
-    Known {
-        label: "rcon: say @e[type=minecraft:villager] hello @Bravo",
-        paper: Expect::Has("hello"),
-        plank: Expect::Has("hello"),
-        why: "as above, on Bravo",
-    },
-    Known {
+    Rule {
         label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
-        paper: Expect::Has("death.attack.generic"),
-        plank: Expect::Has("death.attack.generic"),
-        why: "the death message agrees on the key; Paper styles the victim's name red with \
-              an empty root, Plank sends the plain display name",
+        filter: DEATH_STYLE,
+        why: "known-differences: `Death message styling`",
     },
-    Known {
+    Rule {
         label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
-        paper: Expect::Has("death.attack.generic"),
-        plank: Expect::Has("death.attack.generic"),
+        filter: DEATH_STYLE,
         why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute as @a[team=red] run say team-red @Alpha",
-        paper: Expect::Has("team-red"),
-        plank: Expect::Has("team-red"),
-        why: "the setup backlog differs: Paper sends the team color change as two change \
-              packets (the old colorless parameters, then the colored ones), Plank as one",
-    },
-    Known {
-        label: "rcon: execute as @a[team=red] run say team-red @Bravo",
-        paper: Expect::Has("team-red"),
-        plank: Expect::Has("team-red"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Alpha",
-        paper: Expect::Has("notrooted"),
-        plank: Expect::Has("notrooted"),
-        why: "both players say it on both; the source name components differ in detail",
-    },
-    Known {
-        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Bravo",
-        paper: Expect::Has("notrooted"),
-        plank: Expect::Has("notrooted"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 @Alpha",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "swing packets from the husk hurt arrive in neighbouring rows on the two servers",
-    },
-    Known {
-        label: "rcon: execute as Alpha on attacker run scoreboard players set @s points 6 @Bravo",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Alpha",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "swing packets from the earlier husk steps land in neighbouring rows on the               two servers, and a mob death message with them on one side",
-    },
-    Known {
-        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Alpha deaths @Bravo",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: data get storage test:store r @Alpha #16",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "swing packets (and the mob death message behind them) land in neighbouring               rows on the two servers; Paper also styles the victim's name red",
-    },
-    Known {
-        label: "rcon: data get storage test:store r @Bravo #16",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Alpha",
-        paper: Expect::HasOrLate("waypoint Track"),
-        plank: Expect::HasOrLate("waypoint Track"),
-        why: "Bravo's waypoint remake after his death lands in neighbouring rows on the               two servers",
-    },
-    Known {
-        label: "rcon: execute store result storage test:store r int 1 run scoreboard players get Bravo kills @Bravo",
-        paper: Expect::HasOrLate("waypoint Track"),
-        plank: Expect::HasOrLate("waypoint Track"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Alpha",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "swing packets from the earlier husk steps land in this row's window on Paper",
-    },
-    Known {
-        label: "rcon: execute positioned 72 -59 72 in minecraft:the_nether run setblock ~ ~ ~ minecraft:stone @Bravo",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute store result score #a points run execute if score Alpha badobj matches 1 run setblock 0 -60 0 minecraft:stone @Alpha",
-        paper: Expect::HasOrLate("waypoint Track"),
-        plank: Expect::IsOrLate("-"),
-        why: "a waypoint remake from the earlier death lands in this row's window on Paper",
-    },
-    Known {
-        label: "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Alpha",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "swing packets (and the kill advancement behind them) from the earlier husk steps land in this row's window on Paper",
-    },
-    Known {
-        label: "rcon: execute in minecraft:the_nether if block 9 -59 9 minecraft:stone run say scaled-in @Bravo",
-        paper: Expect::HasOrLate("swing_animation"),
-        plank: Expect::HasOrLate("swing_animation"),
-        why: "as above, on Bravo",
-    },
-    Known {
-        label: "rcon: execute as Alpha at @s anchored eyes run setblock ^ ^ ^ minecraft:stone @Bravo",
-        paper: Expect::Has("waypoint Untrack"),
-        plank: Expect::Has("waypoint Track"),
-        why: "Alpha's teleport onto the slab remakes his waypoint link: Paper sends the untrack with the track here, Plank only the track",
     },
 ];
+
+/// Paper styles the victim's name of a death message red.
+const DEATH_STYLE: Filter = Filter::Line {
+    paper: &["death.attack.generic", "color: \"red\""],
+    plank: &["death.attack.generic"],
+};
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
@@ -4470,7 +4543,9 @@ fn scoreboard_differential() {
     let setup = Setup::default();
     let (paper_report, plank_report) = on_both(|kind| {
         let server = Server::start(kind, &setup);
-        runtime().block_on(scoreboard_script(&server))
+        let mut report = runtime().block_on(scoreboard_script(&server));
+        gather_late_lines(&mut report, LATE_ROWS_SB, &["Alpha", "Bravo"]);
+        report
     });
     let all = rows(&paper_report, &plank_report);
     for row in &all {
@@ -4479,7 +4554,7 @@ fn scoreboard_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("scoreboard_differential", &all, KNOWN_SB);
+    compare("scoreboard_differential", &all, &[], RULES_SB);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4821,5 +4896,285 @@ fn commands_pig_reload_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_pig_reload_differential", &all, &[]);
+    compare("commands_pig_reload_differential", &all, &[], &[]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 7: the per-tick criteria of both players, for objectives added before and after the
+// second one joined
+// ---------------------------------------------------------------------------------------------
+
+const CRITERIA: [(&str, &str); 4] = [
+    ("hp", "health"),
+    ("fd", "food"),
+    ("xp", "xp"),
+    ("lv", "level"),
+];
+
+/// Reads every criterion objective (`early` and `late` ones) of both players.
+async fn read_criteria(s: &mut Script<'_>) {
+    for holder in ["Alpha", "Bravo"] {
+        for (objective, _) in CRITERIA {
+            for when in ["early", "late"] {
+                s.rcon(&format!(
+                    "scoreboard players get {holder} {objective}_{when}"
+                ))
+                .await;
+            }
+        }
+    }
+}
+
+async fn criteria_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.join("Alpha").await;
+    s.quietly("fill -2 -60 -2 2 -59 2 minecraft:air");
+    s.quietly("fill -2 -61 -2 2 -61 2 minecraft:stone");
+    // Healing and its food cost depend on the ticks run; without it every value is fixed.
+    s.quietly("gamerule natural_health_regeneration false");
+    for (objective, criterion) in CRITERIA {
+        s.quietly(&format!(
+            "scoreboard objectives add {objective}_early {criterion}"
+        ));
+    }
+    s.settle().await;
+    s.join("Bravo").await;
+    for (objective, criterion) in CRITERIA {
+        s.quietly(&format!(
+            "scoreboard objectives add {objective}_late {criterion}"
+        ));
+    }
+    s.settle().await;
+    read_criteria(&mut s).await;
+    // A change of every value, different for the two players. The hunger effect lasts 40
+    // ticks and drains a fixed amount; the sleep lets it run out.
+    for command in [
+        "damage Alpha 4 minecraft:generic",
+        "damage Bravo 6 minecraft:generic",
+        "xp add Alpha 3 levels",
+        "xp add Alpha 5 points",
+        "xp add Bravo 7 levels",
+        "xp add Bravo 9 points",
+        "effect give @a minecraft:hunger 2 255",
+    ] {
+        s.quietly(command);
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    s.settle().await;
+    read_criteria(&mut s).await;
+    s.finish().await
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn scoreboard_criteria_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(criteria_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("scoreboard_criteria_differential", &all, &[], &[]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The filters and renderers themselves (no Docker)
+// ---------------------------------------------------------------------------------------------
+
+fn row(paper: &str, plank: &str) -> [Row; 1] {
+    [Row::new("r", paper, plank)]
+}
+
+fn with_rule(filter: Filter, paper: &str, plank: &str) -> Vec<String> {
+    let rules = [Rule {
+        label: "r",
+        filter,
+        why: "",
+    }];
+    problems(&row(paper, plank), &[], &rules)
+}
+
+#[test]
+fn a_pin_whose_sides_agree_is_reported() {
+    let known = [Known {
+        label: "r",
+        paper: Expect::Has("x"),
+        plank: Expect::Has("x"),
+        why: "",
+    }];
+    assert_eq!(
+        problems(&row("x a", "x b"), &known, &[]),
+        Vec::<String>::new()
+    );
+    let stale = problems(&row("x", "x"), &known, &[]);
+    assert!(stale[0].starts_with("pin no longer needed r"), "{stale:?}");
+}
+
+#[test]
+fn the_rules_keep_everything_else_of_a_row() {
+    assert!(with_rule(Filter::Unordered, "a | b", "b | a").is_empty());
+    assert_eq!(with_rule(Filter::Unordered, "a | a | b", "b | a").len(), 1);
+    assert!(with_rule(Filter::NoWaypoints, "a | waypoint Track x", "a").is_empty());
+    assert_eq!(
+        with_rule(Filter::NoWaypoints, "a | waypoint Track x", "b").len(),
+        1
+    );
+    let line = Filter::Line {
+        paper: &["death", "red"],
+        plank: &["death"],
+    };
+    assert!(with_rule(line, "a | death red", "a | death").is_empty());
+    // Another line differs, the known line is missing, or it is no longer different.
+    assert_eq!(with_rule(line, "a | death red", "b | death").len(), 1);
+    assert!(!with_rule(line, "a | death red", "a").is_empty());
+    assert!(with_rule(line, "death red", "death red")[0].contains("pin no longer needed"));
+    let args = Filter::ArgsOf("drop.single");
+    assert!(
+        with_rule(
+            args,
+            "system {translate: \"drop.single\", with: [\"cod\"]} | a",
+            "system {translate: \"drop.single\", with: [\"salmon\"]} | a"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        with_rule(
+            args,
+            "system {translate: \"drop.single\", with: [\"cod\"]} | a",
+            "system {translate: \"drop.single\", with: [\"cod\"]}"
+        )
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn late_lines_leave_their_row_but_are_still_counted() {
+    let mut report = Report::default();
+    report.put("x @Alpha", "system \"kept\" | swing_animation other");
+    report.put("y @Alpha #2", "system {translate: \"death.attack.mob\"}");
+    report.put("z @Alpha", "swing_animation other");
+    gather_late_lines(&mut report, &["x @Alpha", "y @Alpha #2"], &["Alpha"]);
+    let value = |label: &str| {
+        report
+            .rows
+            .iter()
+            .find(|(l, _)| l == label)
+            .unwrap()
+            .1
+            .as_str()
+    };
+    assert_eq!(value("x @Alpha"), "system \"kept\"");
+    assert_eq!(value("y @Alpha #2"), "-");
+    assert_eq!(value("z @Alpha"), "swing_animation other");
+    assert_eq!(
+        value("late lines @Alpha"),
+        "swing_animation other | system {translate: \"death.attack.mob\"}"
+    );
+}
+
+#[test]
+fn only_random_uuids_are_masked() {
+    let random = uuid::Uuid::from_u128(0x0123_4567_89ab_4cde_8f01_2345_6789_abcd);
+    let offline = offline_uuid("Alpha");
+    assert_eq!(
+        mask_random_uuids(&format!("a {random} b {offline}")),
+        format!("a <uuid> b {offline}")
+    );
+    let ints = |id: uuid::Uuid| canon(&Tag::IntArray(plank_types::text::uuid_to_ints(id).to_vec()));
+    assert_eq!(
+        mask_random_uuids(&format!("{{uuid: {}}}", ints(random))),
+        "{uuid: <uuid>}"
+    );
+    let fixed = "IntArray([11, 22, 33, 44])";
+    assert_eq!(mask_random_uuids(fixed), fixed);
+    assert_eq!(mask_random_uuids(&ints(offline)), ints(offline));
+}
+
+fn captured<P: plank_protocol::Encode>(id: i32, packet: &P) -> Captured {
+    let mut body = Vec::new();
+    packet.encode(&mut body).unwrap();
+    Captured {
+        state: State::Play,
+        id,
+        body,
+        version: plank_data::GameVersion::V26_3,
+    }
+}
+
+#[test]
+fn sound_and_border_packets_are_shown() {
+    let shown = |packet: Captured| line(&packet, None, &[]);
+    let explode = plank_types::Identifier::minecraft("entity.generic.explode").unwrap();
+    let mut sound = Sound {
+        sound: SoundEventRef::Direct {
+            location: explode.clone(),
+            fixed_range: None,
+        },
+        source: VarInt(0),
+        x: 8,
+        y: -480,
+        z: 0,
+        volume: 0.5,
+        pitch: 1.5,
+        seed: 123,
+    };
+    assert_eq!(
+        shown(captured(cb::SOUND, &sound)).unwrap(),
+        "sound minecraft:entity.generic.explode range None source 0 at 1 -60 0 volume 0.5 \
+         pitch 1.5 seed #"
+    );
+    sound.sound = SoundEventRef::Registry(1);
+    assert_eq!(shown(captured(cb::SOUND, &sound)), None);
+    assert_eq!(
+        shown(captured(
+            cb::STOP_SOUND,
+            &StopSound {
+                source: Some(VarInt(4)),
+                sound: Some(explode),
+            }
+        ))
+        .unwrap(),
+        "stop_sound source Some(4) sound minecraft:entity.generic.explode"
+    );
+    assert_eq!(
+        shown(captured(
+            cb::SET_BORDER_LERP_SIZE,
+            &SetBorderLerpSize {
+                old_size: 100.0,
+                new_size: 120.0,
+                lerp_time: plank_protocol::types::VarLong(100),
+            }
+        ))
+        .unwrap(),
+        "set_border_lerp_size 100 -> 120 over 100"
+    );
+    let mut border = InitializeBorder {
+        center_x: 10.0,
+        center_z: -5.0,
+        old_size: 107.3,
+        new_size: 120.0,
+        lerp_time: plank_protocol::types::VarLong(63),
+        absolute_max_size: VarInt(29_999_984),
+        warning_blocks: VarInt(12),
+        warning_time: VarInt(10),
+    };
+    assert_eq!(
+        shown(captured(cb::INITIALIZE_BORDER, &border)).unwrap(),
+        "initialize_border center 10 -5 size ~ -> 120 over ~ max 29999984 warning 12 blocks 10"
+    );
+    border.lerp_time = plank_protocol::types::VarLong(0);
+    border.old_size = 120.0;
+    assert!(
+        shown(captured(cb::INITIALIZE_BORDER, &border))
+            .unwrap()
+            .contains("size 120 -> 120 over 0")
+    );
 }
