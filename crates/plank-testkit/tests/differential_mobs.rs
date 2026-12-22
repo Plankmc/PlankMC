@@ -4,7 +4,7 @@
 //! Every scenario is a script run on Paper and, beside it, on an in-process Plank; both produce
 //! the same kind of text (what Alpha received, normalised) and the texts must be equal. The
 //! comparison is structural: entities are named by spawn order, attributes compared as a set
-//! (Paper sends them in a per-start hash order), pitches, movement, head turns and ambient
+//! (Paper sends them in a per-start hash order), random pitches, movement, head turns and ambient
 //! sounds are left out, and anything a random decides (health after a fist hit, orb counts,
 //! drop positions) is masked. The packet goldens of spike X0
 //! (`tests/fixtures/26.3/m11a/x0/`) describe the same sequences.
@@ -858,34 +858,6 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
     }
 }
 
-/// Gaps between the servers that are known and owned elsewhere; every line that matches is
-/// dropped from both sides (or rewritten), so a scenario keeps checking everything else. A pin
-/// that is closed by a later package shows as a difference of its own once removed.
-///
-/// * An entity-data flag that never left its default (`16=false`, the baby flag of an adult) is
-///   not sent by Paper; Plank resends it with the first tracker update (TK).
-/// * Attribute values that never left their default are not resent by Paper after the spawn
-///   (cow, chicken, armadillo, baby cow and chicken: labels E4 E5 E6 E8 E9 of the summon
-///   scenario); Plank sends them with the first tick (TK).
-/// * An NBT zombie's or husk's loaded movement speed (its `setBaby` creates the instance)
-///   goes out in its pairing on both servers; Paper sends it again with the armour's
-///   modifiers in the first update after the mob's first tick, where Plank's update after the
-///   pairing has already drained it (TK: the update timing after a pairing).
-pub(crate) fn pinned(l: &str) -> Option<String> {
-    if (l.starts_with("attributes E1 [armor") || l.starts_with("attributes E2 [armor"))
-        && l.ends_with("; movement_speed=0.23000000417232513 []]")
-    {
-        return Some(l.replace("; movement_speed=0.23000000417232513 []]", "]"));
-    }
-    if l.starts_with("attributes E") {
-        let label = l.split(' ').nth(1).unwrap_or("");
-        if ["E4", "E5", "E6", "E8", "E9"].contains(&label) {
-            return None;
-        }
-    }
-    Some(l.replace(", 16=false", ""))
-}
-
 /// The standing preamble: Alpha in creative at the origin, a dark night, normal difficulty.
 pub(crate) async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
@@ -985,10 +957,10 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
             .await?;
     }
     lab.steps("nbt tick", 3).await?;
-    // The spawn action and the ticks after it as one set: Paper sends the equipment twice and
-    // the attributes in the action where Plank sends them a tick later, and a value that never
-    // left its default is not sent by Paper at all (see `PINS`).
-    lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| pinned(l));
+    // The spawn action and the ticks after it as one set.
+    lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
+        Some(l.to_owned())
+    });
 
     // The same with AI: the packet kinds of the spawn only.
     lab.cmd("kill @e[tag=m]").await?;
@@ -1018,8 +990,7 @@ fn fish_summons() {
 
 /// The four fish summoned with NBT and no AI into a closed pool (no flow): their pairing data
 /// (`FROM_BUCKET`, the salmon's size, the puff state, the tropical variant, the scaled boxes'
-/// positions) and three quiet ticks in water (the air stays full, nothing flops). The
-/// attribute lines are left out (the summons' pinned timing of the attribute sync).
+/// positions) and three quiet ticks in water (the air stays full, nothing flops).
 async fn fish_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
@@ -1051,7 +1022,7 @@ async fn fish_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("fish ticks", 3).await?;
     lab.window("fish nbt summons (no AI)", from, Style::QUIET, &|l| {
-        (!l.starts_with("attributes ")).then(|| l.replace(", 16=false", ""))
+        Some(l.to_owned())
     });
     Ok(())
 }
@@ -1105,7 +1076,7 @@ async fn scaled_body(lab: &mut Lab<'_>) -> Result<()> {
         "scaled summons and attribute set (no AI)",
         from,
         Style::QUIET,
-        &|l| pinned(l),
+        &|l| Some(l.to_owned()),
     );
     Ok(())
 }

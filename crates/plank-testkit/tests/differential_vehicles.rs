@@ -411,6 +411,7 @@ use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer, Tick
 use crate::differential_mobs::{
     ALPHA, Lab, Style, differential, differential_with, is_pickup, mask, runtime, setup, shape_only,
 };
+use plank_testkit::comparison_rules::sound_shape;
 
 const BRAVO: &str = "Bravo";
 
@@ -456,17 +457,8 @@ fn vehicle_line_raw(l: &str) -> Option<String> {
     if is_pickup(l) {
         return None;
     }
-    // Plank does not resend the furnace cart's default synched value Paper sends (the TK
-    // default-elision pin).
-    if l.starts_with("entity_data ") && l.ends_with(" [13=true]") {
-        return None;
-    }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     if l.starts_with("add_entity ") {
         return Some(mask(l, " at (", ") data"));

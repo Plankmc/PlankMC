@@ -38,7 +38,7 @@ use plank_testkit::tick_cases::entity_tags;
 use plank_types::ChunkPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, NOTE, Style, differential, differential_with, pinned, preamble, setup, shape_only,
+    ALPHA, Lab, NOTE, Style, differential, differential_with, preamble, setup, shape_only,
 };
 
 // =============================================================================================
@@ -180,7 +180,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("nbt tick", 3).await?;
     lab.window("villager nbt summons (no AI)", from, Style::QUIET, &|l| {
-        pinned(l)
+        Some(l.to_owned())
     });
 
     lab.cmd("kill @e[tag=m]").await?;
@@ -843,7 +843,7 @@ async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
     // Let the lying height settle: it is still easing when the villager just lay down.
     lab.s.run_ticks("settle in bed", 100).await?;
     lab.window("metadata of the run", from, Style::QUIET, &|l| {
-        l.starts_with("entity_data").then(|| pinned(l)).flatten()
+        l.starts_with("entity_data").then(|| l.to_owned())
     });
 
     let saved = saved_with_tag(lab, "m").await?;

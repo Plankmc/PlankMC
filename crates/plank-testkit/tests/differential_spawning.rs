@@ -259,8 +259,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
         if is_own(l) {
             return None;
         }
-        // An entity-data flag that never left its default is not sent by Paper (known, TK).
-        Some(l.replace(", 16=false", ""))
+        Some(l.to_owned())
     });
 
     lab.cmd("kill @e[tag=m]").await?;

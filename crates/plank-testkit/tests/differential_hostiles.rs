@@ -34,8 +34,8 @@ use anyhow::{Context, Result};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, clear_victims, differential, hit_line, no_graze_floor, pinned, preamble,
-    shape_only, victim,
+    ALPHA, Lab, Style, clear_victims, differential, hit_line, no_graze_floor, preamble, shape_only,
+    victim,
 };
 
 /// The new kinds that are plain mobs (summoned without AI in a grid). Left out: the shulker
@@ -170,7 +170,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("nbt tick", 3).await?;
     lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
-        pinned(l).map(|l| without_villager_data(&l))
+        Some(without_villager_data(l))
     });
 
     lab.cmd("kill @e[tag=m]").await?;
@@ -367,7 +367,6 @@ async fn charged_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("strike", 6).await?;
     lab.window("creeper struck", from, Style::QUIET, &|l| {
-        let l = l.replace(", 16=false", "");
         // The health left by the strike's damage follows its roll.
         if l.starts_with("entity_data") && l.contains("[9=") {
             return Some("entity_data <health>".to_owned());
@@ -376,7 +375,7 @@ async fn charged_body(lab: &mut Lab<'_>) -> Result<()> {
         if l.starts_with("remove") {
             return None;
         }
-        coarse(&l).or_else(|| l.starts_with("entity_data").then_some(l))
+        coarse(l).or_else(|| l.starts_with("entity_data").then(|| l.to_owned()))
     });
     Ok(())
 }

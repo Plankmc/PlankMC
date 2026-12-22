@@ -46,6 +46,7 @@ use crate::differential_mobs::{
     ALPHA, BRAVO, Lab, Style, differential, differential_two_players, differential_with_players,
     is_pickup, mask, setup,
 };
+use plank_testkit::comparison_rules::sound_shape;
 
 /// A line of a riding trace: sounds lose their drawn pitch, spawns their drawn position, and
 /// synched values their value (the drawn boost power, jump strength and pose timers).
@@ -53,12 +54,8 @@ fn mount_line_raw(l: &str) -> Option<String> {
     if is_pickup(l) {
         return None;
     }
-    if let Some(rest) = l.strip_prefix("sound ") {
-        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
-        let volume = tail
-            .split_once(" volume ")
-            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
-        return Some(format!("sound {head} volume {volume}"));
+    if let Some(sound) = sound_shape(l) {
+        return Some(sound);
     }
     if l.starts_with("add_entity ") {
         return Some(mask(l, " at (", ") data"));
@@ -239,7 +236,7 @@ async fn baby_pig_body(lab: &mut Lab<'_>) -> Result<()> {
         "the rider sits at the piglet point minus its vehicle point: {answer}"
     );
     lab.window("a zombie on a piglet", from, Style::QUIET, &|l| {
-        crate::differential_mobs::pinned(l)
+        Some(l.to_owned())
     });
     Ok(())
 }
