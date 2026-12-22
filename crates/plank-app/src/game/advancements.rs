@@ -1206,6 +1206,7 @@ impl ServerState {
                         .find(|(_, p)| p.entity_id() == player)
                         .map(|(c, _)| *c)
                     {
+                        self.trigger_before_block_change(connection, pos, state, &item);
                         self.trigger(
                             connection,
                             TriggerEvent::ItemUsedOnBlock { pos, state, item },
@@ -1331,10 +1332,49 @@ impl ServerState {
     /// Runs `event` for one player with the current world facts and the `announceAdvancements`
     /// game rule.
     pub(in crate::game) fn trigger(&mut self, connection: ConnectionId, event: TriggerEvent) {
+        self.trigger_over(connection, None, event);
+    }
+
+    /// A honeycomb and a block transformer (axe, hoe, shovel) fire `item_used_on_block`
+    /// before they set the new block (and `useItemOn` again after): runs that first firing
+    /// over the block as it was, when this use replaced it.
+    fn trigger_before_block_change(
+        &mut self,
+        connection: ConnectionId,
+        pos: BlockPos,
+        state: u16,
+        item: &ItemStack,
+    ) {
+        use plank_items::ComponentType;
+
+        let changes_blocks = item.item().name() == "minecraft:honeycomb"
+            || item.has(ComponentType::BLOCK_TRANSFORMER);
+        let now = self.block_state_or_void(pos);
+        if !changes_blocks
+            || plank_data::blocks::block_index(now) == plank_data::blocks::block_index(state)
+        {
+            return;
+        }
+        let event = TriggerEvent::ItemUsedOnBlock {
+            pos,
+            state,
+            item: item.clone(),
+        };
+        self.trigger_over(connection, Some((pos, state)), event);
+    }
+
+    /// [`ServerState::trigger`] with `before` read in place of the block now at its position.
+    fn trigger_over(
+        &mut self,
+        connection: ConnectionId,
+        before: Option<(BlockPos, u16)>,
+        event: TriggerEvent,
+    ) {
         let announce = self.game_rules().get_bool("show_advancement_messages");
         let watching = matches!(&event, TriggerEvent::Facts { trigger, .. } if *trigger == plank_game::award::trigger::USING_ITEM);
         let enriched = self.enriched_player_fact(connection, watching);
         let world = TriggerWorld {
+            before,
             chunks: &self.world.chunks,
             zoom_seed: self.block_changes.context.environment.biome_zoom_seed,
             generator: self.world.generator(),
@@ -1756,6 +1796,8 @@ pub enum TriggerEvent {
 
 /// The world facts the block predicates read.
 pub struct TriggerWorld<'a> {
+    /// A block read as it was before the change that fired the trigger.
+    pub before: Option<(BlockPos, u16)>,
     /// The level's chunks.
     pub chunks: &'a super::chunks::ChunkManager,
     /// The level's hashed biome seed (`BiomeManager.biomeZoomSeed`).
@@ -1780,7 +1822,10 @@ impl TriggerWorld<'_> {
 
 impl BlockSource for TriggerWorld<'_> {
     fn block_at(&self, pos: BlockPos) -> Option<u16> {
-        self.with_source(|source| source.block_at(pos))
+        match self.before {
+            Some((at, state)) if at == pos => Some(state),
+            _ => self.with_source(|source| source.block_at(pos)),
+        }
     }
 
     fn biome_at(&self, pos: BlockPos) -> Option<u32> {
@@ -3058,6 +3103,55 @@ mod tests {
             },
         );
         assert!(adv_done(&fx.state, conn, "minecraft:husbandry/wax_on"));
+    }
+
+    /// A honeycomb clicked on copper through the packet grants `husbandry/wax_on`, and an
+    /// axe on the waxed block `husbandry/wax_off`: both read the block as it was.
+    #[test]
+    fn honeycomb_and_axe_clicks_grant_the_wax_advancements() {
+        use plank_game::world::BlockWorld as _;
+        use plank_protocol::packets::play::block::InteractionHand;
+        use plank_protocol::packets::play::{self, UseItemOn};
+        use plank_protocol::types::{BlockHitResult, VarInt};
+
+        let (mut fx, conn) = adv_fixture();
+        let feet = fx.state.players[&conn].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let pos = BlockPos::new(
+            feet.x.floor() as i32,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32 + 2,
+        );
+        assert!(fx.state.level_blocks().set_block_default(
+            pos,
+            block_state("minecraft:copper_block"),
+            plank_game::world::flags::UpdateFlags::ALL,
+        ));
+        for (sequence, held, advancement) in [
+            (1, "minecraft:honeycomb", "minecraft:husbandry/wax_on"),
+            (2, "minecraft:iron_axe", "minecraft:husbandry/wax_off"),
+        ] {
+            let player = fx.state.players.get_mut(&conn).unwrap();
+            assert!(player.inventory_mut().items.set_main_hand(stack(held)));
+            assert!(!adv_done(&fx.state, conn, advancement));
+            fx.state.handle_packet(
+                conn,
+                play::Serverbound::UseItemOn(UseItemOn {
+                    hand: InteractionHand::MainHand,
+                    hit: BlockHitResult {
+                        pos,
+                        face: 1,
+                        cursor: [0.5, 1.0, 0.5],
+                        inside: false,
+                        world_border_hit: false,
+                    },
+                    sequence: VarInt(sequence),
+                }),
+            );
+            fx.state.tick(Instant::now());
+            pump(&mut fx.state, &fx.storage, &fx.channel);
+            assert!(adv_done(&fx.state, conn, advancement), "{advancement}");
+        }
     }
 
     #[test]
