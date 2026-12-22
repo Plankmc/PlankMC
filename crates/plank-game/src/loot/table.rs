@@ -1438,7 +1438,12 @@ pub struct LocationPredicate {
     pub can_see_sky: Option<bool>,
 }
 
-/// `PlayerPredicate`: experience level, food and game mode.
+/// The key names of `InputPredicate`, in the order of [`PlayerPredicate::input`].
+const INPUT_KEYS: [&str; 7] = [
+    "forward", "backward", "left", "right", "jump", "sneak", "sprint",
+];
+
+/// `PlayerPredicate`: experience level, food, game mode and input.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerPredicate {
     /// `level` (experience level).
@@ -1449,6 +1454,8 @@ pub struct PlayerPredicate {
     pub food_saturation: DoubleBounds,
     /// `gamemode`: any of these (any when absent).
     pub game_modes: Option<Vec<plank_types::GameMode>>,
+    /// `input`: each key that must be held or not, in the order of `INPUT_KEYS`.
+    pub input: [Option<bool>; 7],
 }
 
 /// `EntityPredicate` (26.x: a map of sub-predicates; every present one must hold).
@@ -1748,7 +1755,24 @@ fn game_mode(name: &Value) -> Result<plank_types::GameMode> {
 
 fn player_predicate(value: &Value) -> Result<PlayerPredicate> {
     let object = obj(value, "player predicate")?;
-    check_keys(object, &["level", "food", "gamemode"], "player predicate")?;
+    check_keys(
+        object,
+        &["level", "food", "gamemode", "input"],
+        "player predicate",
+    )?;
+    let mut input = [None; 7];
+    if let Some(keys) = object.get("input") {
+        let keys = obj(keys, "input")?;
+        check_keys(keys, &INPUT_KEYS, "input")?;
+        for (slot, key) in input.iter_mut().zip(INPUT_KEYS) {
+            // An SNBT `true` arrives as a byte, which `bool_of` takes.
+            let value = keys.get(key);
+            *slot = bool_of(value);
+            if value.is_some() && slot.is_none() {
+                return Err(format!("input predicate: {key}"));
+            }
+        }
+    }
     let (food_level, food_saturation) = match object.get("food") {
         None => (IntBounds::default(), DoubleBounds::default()),
         Some(food) => {
@@ -1770,6 +1794,7 @@ fn player_predicate(value: &Value) -> Result<PlayerPredicate> {
         food_level,
         food_saturation,
         game_modes,
+        input,
     })
 }
 
@@ -1976,6 +2001,16 @@ pub fn decode_id_set(value: &Value, registry: &str) -> Result<IdSet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `PlayerPredicate.input`: the named keys must be held or not, the others are free.
+    #[test]
+    fn a_player_predicate_reads_the_input_keys() {
+        let value = serde_json::json!({"input": {"forward": true, "sneak": 0}});
+        let predicate = player_predicate(&value).unwrap();
+        let wanted = [Some(true), None, None, None, None, Some(false), None];
+        assert_eq!(predicate.input, wanted);
+        assert!(player_predicate(&serde_json::json!({"input": {"fly": true}})).is_err());
+    }
 
     #[test]
     fn standalone_functions_decode_like_table_modifiers() {

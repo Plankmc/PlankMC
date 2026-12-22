@@ -28,7 +28,7 @@ use plank_brigadier::arguments::{double_arg, get_double, word};
 use plank_brigadier::{
     ArgumentBuilder, CommandSyntaxError, MessageArg, NodeId, Requirement, argument, literal,
 };
-use plank_game::enchant::condition::{EntityFacts, player_type};
+use plank_game::enchant::condition::{EntityFacts, PlayerFactsPart, player_type};
 use plank_game::entity::{EntityKind, EntityRef, mount};
 use plank_game::loot::eval::{EntityRoll, LootContext, test_with_entity};
 use plank_game::world::BlockWorld;
@@ -1186,6 +1186,16 @@ fn source_facts(source: &CommandSource, state: &crate::game::ServerState) -> Opt
     };
     let mut facts = EntityFacts::at(reference, source.pos);
     facts.type_id = type_id;
+    facts.player = source
+        .entity
+        .and_then(|connection| state.players.get(&connection))
+        .map(|player| PlayerFactsPart {
+            game_mode: player.game_mode(),
+            food_level: player.living().food.food_level,
+            saturation: player.living().food.saturation,
+            experience_level: player.living().experience.level,
+            input: player.ride_input(),
+        });
     Some(facts)
 }
 

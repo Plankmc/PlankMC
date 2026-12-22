@@ -42,8 +42,6 @@ pub struct NautilusBase {
     pub dash: bool,
     /// `dashCooldown` (not saved).
     pub dash_cooldown: i32,
-    /// `playerJumpPendingScale` (not saved).
-    pub player_jump_pending_scale: f32,
     /// `isInWater()` of this tick (not saved): the ridden speed (the hook has no world).
     pub in_water: bool,
     /// `isMobControlled()`: the first passenger is a mob (not saved; the zombie nautilus's
@@ -316,25 +314,17 @@ pub fn can_jump(mob: &Mob) -> bool {
     saddle::is_saddled(mob)
 }
 
-/// `onPlayerJump(jumpAmount)`: with a saddle and no dash cooldown, store the charge.
-pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    if !saddle::is_saddled(cx.mob()) {
-        return;
-    }
-    let cooldown = nautilus_base(cx.mob()).map_or(0, |base| base.dash_cooldown);
-    if cooldown > 0 {
-        return;
-    }
-    let scale = crate::entity::riding::jump_pending_scale(power);
-    if let Some(base) = nautilus_base_mut(cx) {
-        base.player_jump_pending_scale = scale;
-    }
-}
-
-/// `handleStartJump(jumpScale)`: the dash sound, the entity-action game event and the dash on.
-pub fn handle_start_jump(cx: &mut MobCtx<'_>, _scale: f32) {
+/// `handleStartJump(jumpScale)`: the dash sound, the entity-action game event and the dash on,
+/// whose change starts the cooldown (`onSyncedDataUpdated`). The dash itself is the client's.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
     if let Some(sound) = dash_sound(cx.mob()).and_then(sound_id) {
         cx.sound(sound, 1.0, 1.0);
+    }
+    if let Some(base) = nautilus_base_mut(cx)
+        && !base.dash
+        && base.dash_cooldown == 0
+    {
+        base.dash_cooldown = DASH_COOLDOWN_TICKS;
     }
     set_dash(cx, true);
 }
@@ -344,46 +334,9 @@ pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
     let _ = cx;
 }
 
-/// `getRiddenInput(controller, selfInput)`: strafe from the rider's keys; forward and up
-/// from the rider's pitch when moving forward or backward (halved when backing up).
-pub fn ridden_input(
-    _mob: &Mob,
-    input: crate::entity::riding::RideInput,
-    _game_time: i64,
-) -> plank_types::Vec3 {
-    let strafe = f64::from(input.xxa());
-    let mut forward = 0.0_f64;
-    let mut up = 0.0_f64;
-    if input.zza() != 0.0 {
-        #[allow(clippy::cast_possible_truncation)]
-        const RADIANS: f32 = (std::f64::consts::PI / 180.0) as f32;
-        let radians = input.rider_pitch * RADIANS;
-        let mut forward_look = crate::util::mth::cos(radians);
-        let mut up_look = -crate::util::mth::sin(radians);
-        if input.zza() < 0.0 {
-            forward_look *= -0.5;
-            up_look *= -0.5;
-        }
-        forward = f64::from(forward_look);
-        up = f64::from(up_look);
-    }
-    plank_types::Vec3::new(strafe, up, forward)
-}
-
-/// `getRiddenSpeed(controller)`: the movement speed times 0.0325 in water, 0.02 on land.
-pub fn ridden_speed(mob: &Mob) -> f32 {
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    let movement = mob.living.attributes.value("minecraft:movement_speed") as f32;
-    if nautilus_base(mob).is_some_and(|base| base.in_water) {
-        0.0325 * movement
-    } else {
-        0.02 * movement
-    }
-}
-
 /// `tickRidden(controller, riddenInput)`: the rider's look turns the nautilus; a pending
 /// jump launches the dash.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: plank_types::Vec3) {
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     let (yaw, pitch) = cx
         .players
         .living(rider)
@@ -404,59 +357,10 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, _input: plank_types::Vec3) {
         mob.mob.body.body_yaw = new_yaw;
         mob.mob.body.old_body_yaw = new_yaw;
     }
-    // The authoritative instance is the server: a charged jump executes now.
-    let pending = nautilus_base(cx.mob()).map_or(0.0, |base| base.player_jump_pending_scale);
-    if pending > 0.0 {
-        execute_riders_jump(cx, pending, rider);
-    }
-    if let Some(base) = nautilus_base_mut(cx) {
-        base.player_jump_pending_scale = 0.0;
-    }
-}
-
-/// `executeRidersJump(amount, controller)`: the look impulse scaled by the water momentum,
-/// the movement speed and the block speed factor; then the cooldown and the dash flag.
-fn execute_riders_jump(cx: &mut MobCtx<'_>, amount: f32, rider: i32) {
-    let (yaw, pitch) = cx
-        .players
-        .living(rider)
-        .map_or((0.0, 0.0), |living| (living.yaw, living.pitch));
-    let look = crate::interaction::clip::view_vector(pitch, yaw);
-    let in_water = cx.base().physics.in_water;
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
-    let movement = cx.mob().living.attributes.value("minecraft:movement_speed") as f32;
-    let factor = block_speed_factor(cx);
-    let momentum = if in_water { 1.2 } else { 0.5 };
-    let scale = f64::from(momentum * amount * movement * factor);
-    let motion = cx.base().motion;
-    cx.base_mut().motion = plank_types::Vec3::new(
-        motion.x + look.x * scale,
-        motion.y + look.y * scale,
-        motion.z + look.z * scale,
-    );
-    if let Some(base) = nautilus_base_mut(cx) {
-        base.dash_cooldown = DASH_COOLDOWN_TICKS;
-        base.dash = true;
-    }
-    cx.base_mut().needs_sync = true;
 }
 
 /// `AbstractNautilus.DASH_COOLDOWN_TICKS`.
 pub const DASH_COOLDOWN_TICKS: i32 = 40;
-
-/// `getBlockSpeedFactor` of the mob in `cx`.
-fn block_speed_factor(cx: &MobCtx<'_>) -> f32 {
-    let Some(entity) = cx.entity() else {
-        return 1.0;
-    };
-    let facts = crate::entity::physics::movement::MoveFacts::of(entity);
-    crate::entity::physics::movement::block_speed_factor(
-        cx.world.as_dyn(),
-        entity.base.pos,
-        None,
-        &facts,
-    )
-}
 
 /// `AbstractNautilus.tick`'s dash timers and ready sound.
 pub fn tick_dash(cx: &mut MobCtx<'_>) {

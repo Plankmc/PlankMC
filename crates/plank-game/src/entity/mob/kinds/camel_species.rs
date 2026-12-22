@@ -151,33 +151,16 @@ impl super::d1::Hooks for Hooks {
         super::camel::player_controls(mob)
     }
 
-    fn ridden_input(
-        &self,
-        mob: &crate::entity::mob::Mob,
-        input: crate::entity::riding::RideInput,
-        game_time: i64,
-    ) -> Vec3 {
-        super::camel::ridden_input(mob, input, game_time)
-    }
-
-    fn ridden_speed(&self, mob: &crate::entity::mob::Mob, rider_sprinting: bool) -> f32 {
-        super::camel::ridden_speed(mob, rider_sprinting)
-    }
-
-    fn tick_ridden(&self, cx: &mut crate::entity::mob::MobCtx<'_>, rider: i32, input: Vec3) {
-        super::camel::tick_ridden(cx, rider, input);
+    fn tick_ridden(&self, cx: &mut crate::entity::mob::MobCtx<'_>, rider: i32) {
+        super::camel::tick_ridden(cx, rider);
     }
 
     fn can_jump(&self, mob: &crate::entity::mob::Mob) -> bool {
         super::camel::can_jump(mob)
     }
 
-    fn on_player_jump(&self, cx: &mut crate::entity::mob::MobCtx<'_>, power: i32) {
-        super::camel::on_player_jump(cx, power);
-    }
-
-    fn handle_start_jump(&self, cx: &mut crate::entity::mob::MobCtx<'_>, scale: f32) {
-        super::camel::handle_start_jump(cx, scale);
+    fn handle_start_jump(&self, cx: &mut crate::entity::mob::MobCtx<'_>) {
+        super::camel::handle_start_jump(cx);
     }
 
     fn handle_stop_jump(&self, cx: &mut crate::entity::mob::MobCtx<'_>) {

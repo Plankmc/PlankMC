@@ -569,6 +569,7 @@ impl ServerState {
         // `teleportSetPosition`: the motion of absolute axes is dropped.
         base.pos = pos;
         base.old_pos = pos;
+        base.forget_known_position();
         if yaw.is_finite() {
             base.yaw = yaw;
         }

@@ -12,9 +12,8 @@
 //!   the rule for a mob rider; `Mob`'s `NoAI` gate belongs to that fallback only, since an
 //!   override answers before it.
 //! * [`rider_input_of`] reads that player's stored input.
-//! * [`ridden_drive`] is the kind's steering of a controlled mob: `getRiddenInput` and
-//!   `getRiddenSpeed` (the hooks in [`super::mob::kinds`]). [`super::mob::tick`] uses it
-//!   instead of the mob's own AI drive, after the kind's `tickRidden`.
+//! * A mob a player steers is simulated by that player's client: [`super::mob::tick`] runs
+//!   only the kind's `tickRidden` for it (no AI, no travel, no motion).
 
 use plank_types::Vec3;
 
@@ -44,10 +43,6 @@ pub struct RideInput {
     pub sneak: bool,
     /// The sprint key.
     pub sprint: bool,
-    /// The rider's look pitch, not part of the packet: [`ridden_drive`] fills it from the
-    /// controlling player's facts before the kind's `ridden_input` reads it (the nautilus
-    /// steers up and down by it).
-    pub rider_pitch: f32,
 }
 
 impl RideInput {
@@ -121,6 +116,83 @@ pub fn controlling_player_in(world: &dyn BlockWorld, vehicle: i32) -> Option<i32
     player_controller(world, entity, first)
 }
 
+/// `onClimbable` of the stored mob `id` (`false` for any other entity).
+pub fn on_climbable(world: &dyn BlockWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind, EntityKind::Mob(mob)
+            if super::mob::kinds::spider::climbable_override(mob)
+                .unwrap_or_else(|| crate::living::travel::on_climbable(world, entity.base.pos)))
+    })
+}
+
+/// `Entity.getKnownMovement` of the stored entity `id`: the movement the client of the
+/// player that steers it reported, else its delta movement; a minecart's is held to 0.4 a
+/// horizontal axis (`OldMinecartBehavior.getKnownMovement`).
+pub fn known_movement(world: &dyn BlockWorld, id: i32) -> Vec3 {
+    let rider = controlling_player_in(world, id)
+        .and_then(|player| super::mob::steer::player_facts(world, player));
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return Vec3::ZERO;
+    };
+    let movement = rider.map_or(entity.base.motion, |facts| facts.known_movement);
+    match &entity.kind {
+        EntityKind::Vehicle(vehicle) if vehicle.minecart().is_some() => Vec3::new(
+            movement.x.clamp(-0.4, 0.4),
+            movement.y,
+            movement.z.clamp(-0.4, 0.4),
+        ),
+        _ => movement,
+    }
+}
+
+/// `ServerPlayer.getKnownMovement` of `player`, riding `vehicle`, whose own client movement
+/// is `own`: a passenger that does not steer its vehicle moves as the vehicle does.
+pub fn player_known_movement(
+    world: &dyn BlockWorld,
+    player: i32,
+    vehicle: Option<i32>,
+    own: Vec3,
+) -> Vec3 {
+    match vehicle {
+        Some(vehicle) if controlling_player_in(world, vehicle) != Some(player) => {
+            known_movement(world, vehicle)
+        }
+        _ => own,
+    }
+}
+
+/// `Entity.getKnownSpeed` of the stored entity `id`: the movement the client of the player
+/// that steers it reported, else its `lastKnownSpeed` (no minecart clamp: that one belongs
+/// to the known movement).
+pub fn known_speed(world: &dyn BlockWorld, id: i32) -> Vec3 {
+    let rider = controlling_player_in(world, id)
+        .and_then(|player| super::mob::steer::player_facts(world, player));
+    match rider {
+        Some(facts) => facts.known_movement,
+        None => world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or(Vec3::ZERO, |entity| entity.base.last_known_speed()),
+    }
+}
+
+/// `ServerPlayer.getKnownSpeed` of `player`, riding `vehicle`, whose own client movement is
+/// `own`: a passenger that does not steer its vehicle has the vehicle's known speed.
+pub fn player_known_speed(
+    world: &dyn BlockWorld,
+    player: i32,
+    vehicle: Option<i32>,
+    own: Vec3,
+) -> Vec3 {
+    match vehicle {
+        Some(vehicle) if controlling_player_in(world, vehicle) != Some(player) => {
+            known_speed(world, vehicle)
+        }
+        _ => own,
+    }
+}
+
 /// The class part of `getControllingPassenger` once `first` is known to be a player: a boat
 /// answers its first player passenger, a mob only through its kind gate (a saddle, an
 /// on-a-stick item, a harness), and every other entity never. The `NoAI` gate is `Mob`'s own
@@ -142,69 +214,6 @@ fn player_controller(world: &dyn BlockWorld, entity: &super::Entity, first: i32)
 pub fn rider_input_of(world: &dyn BlockWorld, players: &dyn PlayerPort, vehicle: i32) -> RideInput {
     controlling_player(world, players, vehicle)
         .map_or_else(RideInput::default, |player| players.ride_input(player))
-}
-
-/// `getRiddenSpeed(controller)` of the stored mob `id` now (after its `tickRidden`): `None`
-/// for a mob no player controls.
-pub fn ridden_speed_of(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> Option<f32> {
-    let rider = controlling_player(world, players, id)?;
-    let entity = world.context_ref().entities.get(id)?;
-    let EntityKind::Mob(mob) = &entity.kind else {
-        return None;
-    };
-    let sprinting =
-        super::mob::steer::player_facts(world, rider).is_some_and(|facts| facts.sprinting);
-    Some(super::mob::kinds::ridden_speed(mob, sprinting))
-}
-
-/// A controlled mob's steering for one travel tick (`getRiddenInput` and `getRiddenSpeed`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RiddenDrive {
-    /// The controlling player.
-    pub rider: i32,
-    /// `(xxa, yya, zza)` from the kind's ridden input.
-    pub input: Vec3,
-    /// The kind's ridden speed.
-    pub speed: f32,
-    /// Whether the rider holds the jump key.
-    pub jumping: bool,
-}
-
-/// The ridden steering of the stored mob `id` when a player controls it: the rider's stored
-/// input through the kind's `ridden_input` and `ridden_speed` hooks; `None` for a mob no
-/// player controls.
-pub fn ridden_drive(
-    world: &dyn BlockWorld,
-    players: &dyn PlayerPort,
-    id: i32,
-) -> Option<RiddenDrive> {
-    let rider = controlling_player(world, players, id)?;
-    let mut input = players.ride_input(rider);
-    input.rider_pitch = players.living(rider).map_or(0.0, |living| living.pitch);
-    let entity = world.context_ref().entities.get(id)?;
-    let EntityKind::Mob(mob) = &entity.kind else {
-        return None;
-    };
-    Some(RiddenDrive {
-        rider,
-        input: super::mob::kinds::ridden_input(mob, input, world.game_time()),
-        speed: super::mob::kinds::ridden_speed(
-            mob,
-            super::mob::steer::player_facts(world, rider).is_some_and(|facts| facts.sprinting),
-        ),
-        jumping: input.jump,
-    })
-}
-
-/// `PlayerRideableJumping.getPlayerJumpPendingScale`: the vanilla jump charge curve (below
-/// 90 it scales linearly from 0.4, at 90 and above it is full).
-#[allow(clippy::cast_precision_loss, reason = "the charge is 0 to 100")]
-pub fn jump_pending_scale(power: i32) -> f32 {
-    if power >= 90 {
-        1.0
-    } else {
-        0.4 + 0.4 * power.max(0) as f32 / 90.0
-    }
 }
 
 /// `ServerGamePacketListenerImpl.handlePlayerCommand`'s riding-jump actions for `player`:
@@ -256,8 +265,7 @@ pub fn on_jump_command(
         players,
         id: vehicle,
     };
-    kinds::on_player_jump(&mut cx, power);
-    kinds::handle_start_jump(&mut cx, jump_pending_scale(power));
+    kinds::handle_start_jump(&mut cx);
     true
 }
 

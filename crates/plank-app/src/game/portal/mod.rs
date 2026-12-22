@@ -1363,6 +1363,7 @@ impl ServerState {
 fn place_base(base: &mut plank_game::entity::EntityBase, placed: Placement) {
     base.pos = placed.pos;
     base.old_pos = placed.pos;
+    base.forget_known_position();
     if placed.yaw.is_finite() {
         base.yaw = placed.yaw;
     }

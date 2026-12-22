@@ -166,7 +166,7 @@ fn a_player_pushes_the_mobs_it_overlaps() {
     let cow = cow_at(&mut world, 0.5);
     let feet = Vec3::new(0.0, 64.0, 0.5);
     let player_box = [-0.3, 64.0, 0.2, 0.3, 65.8, 0.8];
-    pushed_by_player(&mut world, feet, &player_box, None);
+    pushed_by_player(&mut world, feet, &player_box, None, None);
     let pushed = motion(&world, cow);
     assert_eq!(
         pushed,
@@ -175,7 +175,7 @@ fn a_player_pushes_the_mobs_it_overlaps() {
     assert!(pushed.x > 0.0);
     // Out of the box: nothing.
     let far = cow_at(&mut world, 5.0);
-    pushed_by_player(&mut world, feet, &player_box, None);
+    pushed_by_player(&mut world, feet, &player_box, None, None);
     assert_eq!(motion(&world, far), Vec3::new(0.0, 0.0, 0.0));
 }
 
@@ -196,7 +196,7 @@ fn a_player_on_a_never_team_pushes_nothing() {
     let rules = TeamRules::from_scoreboard(&board);
     let team = rules.member_id("Alex");
     world.context().teams = rules;
-    assert!(!pushed_by_player(&mut world, feet, &player_box, team));
+    assert!(!pushed_by_player(&mut world, feet, &player_box, team, None));
     assert_eq!(motion(&world, cow), Vec3::new(0.0, 0.0, 0.0));
 }
 
@@ -221,4 +221,39 @@ fn a_mob_pushes_the_minecart_it_overlaps() {
     assert!(mk.x > 0.0 && mc.x < 0.0, "cart {mk:?} cow {mc:?}");
     assert_eq!(mk.x, f64::from(0.1_f32) * 0.5);
     assert_eq!(mc.x, -mk.x / 4.0);
+}
+
+/// `isPassengerOfSameVehicle`: a rider's `pushEntities` leaves the mob it rides alone.
+#[test]
+fn a_mob_passenger_does_not_push_its_vehicle() {
+    let mut world = MemoryWorld::new();
+    let below = cow_at(&mut world, 0.5);
+    let above = cow_at(&mut world, 0.6);
+    world
+        .context()
+        .entities
+        .get_mut(above)
+        .unwrap()
+        .base
+        .vehicle = Some(below);
+    push(&mut world, above);
+    assert_eq!(motion(&world, below), Vec3::new(0.0, 0.0, 0.0));
+}
+
+/// `Ghast` and `Phantom` never climb, so a vine around their feet leaves them pushable.
+#[test]
+fn a_ghast_and_a_phantom_in_a_vine_are_pushed() {
+    for kind in ["minecraft:ghast", "minecraft:phantom"] {
+        let mut world = MemoryWorld::new();
+        let vine = plank_data::blocks::default_state("minecraft:cave_vines").unwrap();
+        world.put(plank_types::BlockPos::new(0, 64, 0), vine);
+        let id = world.add_mob(kind, Vec3::new(0.5, 64.0, 0.5));
+        let feet = Vec3::new(0.2, 64.0, 0.5);
+        let player_box = [-0.1, 64.0, 0.2, 0.5, 65.8, 0.8];
+        assert!(
+            pushed_by_player(&mut world, feet, &player_box, None, None),
+            "{kind}"
+        );
+        assert!(motion(&world, id).x > 0.0, "{kind}");
+    }
 }

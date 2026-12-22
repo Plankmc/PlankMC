@@ -132,33 +132,16 @@ impl super::d1::Hooks for Hooks {
         crate::entity::mob::kinds::horse::can_jump(mob)
     }
 
-    fn on_player_jump(&self, cx: &mut super::super::MobCtx<'_>, power: i32) {
-        crate::entity::mob::kinds::horse::on_player_jump(cx, power);
-    }
-
-    fn handle_start_jump(&self, cx: &mut super::super::MobCtx<'_>, scale: f32) {
-        crate::entity::mob::kinds::horse::handle_start_jump(cx, scale);
+    fn handle_start_jump(&self, cx: &mut super::super::MobCtx<'_>) {
+        crate::entity::mob::kinds::horse::handle_start_jump(cx);
     }
 
     fn handle_stop_jump(&self, cx: &mut super::super::MobCtx<'_>) {
         crate::entity::mob::kinds::horse::handle_stop_jump(cx);
     }
 
-    fn tick_ridden(&self, cx: &mut super::super::MobCtx<'_>, rider: i32, input: plank_types::Vec3) {
-        crate::entity::mob::kinds::horse::tick_ridden(cx, rider, input);
-    }
-
-    fn ridden_input(
-        &self,
-        mob: &super::super::Mob,
-        input: crate::entity::riding::RideInput,
-        _game_time: i64,
-    ) -> plank_types::Vec3 {
-        crate::entity::mob::kinds::horse::ridden_input(mob, input)
-    }
-
-    fn ridden_speed(&self, mob: &super::super::Mob, _rider_sprinting: bool) -> f32 {
-        crate::entity::mob::kinds::horse::ridden_speed(mob)
+    fn tick_ridden(&self, cx: &mut super::super::MobCtx<'_>, rider: i32) {
+        crate::entity::mob::kinds::horse::tick_ridden(cx, rider);
     }
 
     fn get_breed_offspring(

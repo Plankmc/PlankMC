@@ -1021,7 +1021,7 @@ fn volume_of_the_charged_jump() {
             players: &mut players,
             id,
         };
-        super::kinds::handle_start_jump(&mut cx, 1.0);
+        super::kinds::handle_start_jump(&mut cx);
         let sounds: Vec<(f32, f32)> = world
             .context()
             .events

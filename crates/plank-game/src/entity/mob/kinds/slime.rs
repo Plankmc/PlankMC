@@ -1089,19 +1089,19 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
     add_split_children(world, parent.uuid, parent_team.as_deref(), children);
 }
 
-/// `SPLIT_ON_DEATH.convert`'s rider and leash: the first rider is detached and the
-/// lead drops. A player first rider cannot be detached here (this path has no
-/// player port): the detach finds no stored record for it, the parent is removed
-/// with the player's link still pointing at it (removal does not unlink player
-/// riders either), and the player keeps a stale vehicle link where the source
-/// dismounts it onto the slime during the split.
+/// `SPLIT_ON_DEATH.convert`'s rider and leash: the first rider is detached while the
+/// parent is still in the level, and the lead drops.
 fn detach_rider_and_drop_lead(
     world: &mut dyn BlockWorld,
     id: i32,
     parent: &crate::entity::EntityBase,
 ) {
     if let Some(rider) = parent.passenger_ids.first().copied() {
-        crate::entity::mount::dismount(world, rider);
+        if world.context_ref().entities.get(rider).is_some() {
+            crate::entity::mount::dismount(world, rider);
+        } else {
+            crate::entity::mount::detach_player_rider(world, id, rider);
+        }
     }
     crate::entity::mob::leash::drop_leash(
         world,

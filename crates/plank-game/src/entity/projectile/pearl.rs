@@ -172,6 +172,7 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
                 entity.base.pos = destination;
                 entity.base.fall_distance = 0.0;
                 entity.base.sync_position = true;
+                entity.base.forget_known_position();
                 world.context().entities.moved(record);
                 teleport_sound(world, destination);
             }

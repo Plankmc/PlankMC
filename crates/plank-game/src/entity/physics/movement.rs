@@ -708,12 +708,21 @@ pub fn move_with(
         }
     }
 
+    // A player-controlled entity is client-authoritative (`isLocalInstanceAuthoritative` is
+    // false); a living one also steps a full block up (`LivingEntity.maxUpStep`).
+    let client_authoritative =
+        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
+    let max_up_step = if client_authoritative && facts.living {
+        facts.max_up_step.max(1.0)
+    } else {
+        facts.max_up_step
+    };
     let movement = collide_entity(
         world.as_dyn(),
         &aabb,
         delta,
         &context,
-        facts.max_up_step,
+        max_up_step,
         start.on_ground,
     );
     outcome.movement = movement;
@@ -744,25 +753,35 @@ pub fn move_with(
     let z_collision = !mth_equal(delta.z, movement.z);
     let horizontal = x_collision || z_collision;
     let moved_vertically = delta.y.abs() > 0.0;
-    // The server is authoritative for its entities: the vertical flags always follow.
+    // `Entity.move`: the vertical flags, the ground flag and the supporting block of an
+    // entity its player's client moves follow only a move with a vertical part.
+    let follows_vertical = moved_vertically || !client_authoritative;
     #[allow(clippy::float_cmp, reason = "vanilla compares exactly")]
     let vertical = delta.y != movement.y;
     let below = vertical && delta.y < 0.0;
-    let on_ground = below;
-    let landing_box = moved_box(start.width, start.height, pos);
-    support::check_supporting_block(
-        world.as_dyn(),
-        &context,
-        &mut state.support,
-        &landing_box,
-        pos,
-        on_ground,
-        Some(movement),
-    );
+    let on_ground = if follows_vertical {
+        below
+    } else {
+        start.on_ground
+    };
+    if follows_vertical {
+        let landing_box = moved_box(start.width, start.height, pos);
+        support::check_supporting_block(
+            world.as_dyn(),
+            &context,
+            &mut state.support,
+            &landing_box,
+            pos,
+            on_ground,
+            Some(movement),
+        );
+    }
     if let Some(base) = base_mut(world, id) {
         base.horizontal_collision = horizontal;
-        base.vertical_collision = vertical;
-        base.vertical_collision_below = below;
+        if follows_vertical {
+            base.vertical_collision = vertical;
+            base.vertical_collision_below = below;
+        }
         base.on_ground = on_ground;
         base.minor_horizontal_collision = false;
         // 26.4 leaves the fall distance alone here: the block effects pass runs it.
@@ -781,11 +800,8 @@ pub fn move_with(
     let effect_state = world.state(effect_pos);
     // 26.3 runs the fall step here, inside `move`; 26.4 runs it from the block effects pass
     // (`inside::apply_effects_to_body`) after the block effects, and `move` leaves the fall
-    // distance alone. A player-controlled entity is client-authoritative
-    // (`isLocalInstanceAuthoritative` is false), so neither version runs it here: the
+    // distance alone. For a client-authoritative entity neither version runs it here: the
     // move-vehicle packet does.
-    let client_authoritative =
-        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
     if plank_data::game_data::current() != plank_data::GameVersion::V26_4 && !client_authoritative {
         if facts.living && !state.in_water {
             // 26.3 `LivingEntity.checkFallDamage` updates the fluids first when not in
@@ -826,7 +842,8 @@ pub fn move_with(
             return outcome;
         }
 
-        if (moved_vertically && vertical) || horizontal {
+        // `canSimulateMovement`: the bounce of a client-moved entity is its client's.
+        if !client_authoritative && ((moved_vertically && vertical) || horizontal) {
             let current = base.motion;
             let (after, bounced) = restitute(
                 facts,

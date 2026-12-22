@@ -259,10 +259,6 @@ pub struct HorseData {
     pub mouth_anim: f32,
     /// `mouthAnimO`.
     pub mouth_anim_o: f32,
-    /// `playerJumpPendingScale`: the jump bar's charge.
-    pub player_jump_pending_scale: f32,
-    /// `allowStandSliding`.
-    pub allow_stand_sliding: bool,
     /// `canGallop` (false for a chested horse).
     pub can_gallop: bool,
     /// `gallopSoundCounter`.
@@ -292,8 +288,6 @@ impl Default for HorseData {
             stand_anim_o: 0.0,
             mouth_anim: 0.0,
             mouth_anim_o: 0.0,
-            player_jump_pending_scale: 0.0,
-            allow_stand_sliding: false,
             can_gallop: true,
             gallop_sound_counter: 0,
             on_ground: false,

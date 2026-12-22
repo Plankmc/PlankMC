@@ -330,6 +330,12 @@ impl<'a> PlayerCtx<'a> {
         sources: PlayerSources<'a>,
     ) -> Self {
         let vitals = &player.movement.vitals;
+        let known_movement = plank_game::entity::riding::player_known_movement(
+            &*world,
+            player.entity_id(),
+            player.vehicle(),
+            vitals.known_movement,
+        );
         Self {
             world,
             name: player.profile.name.clone(),
@@ -356,7 +362,7 @@ impl<'a> PlayerCtx<'a> {
             pitch: player.pitch(),
             main_arm_is_right: player.main_hand() == 1,
             eyes,
-            known_movement: vitals.known_movement,
+            known_movement,
             inventory: (0..INVENTORY_SLOTS)
                 .map(|slot| player.inventory().items.client_view(slot))
                 .collect(),

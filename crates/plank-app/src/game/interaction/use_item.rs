@@ -450,11 +450,12 @@ impl ServerState {
 
     /// What a throw reads about the player (M10b B11, B30): the known movement, on the
     /// ground, gliding.
-    fn shooter_motion(&self, connection: ConnectionId) -> ShooterMotion {
+    fn shooter_motion(&mut self, connection: ConnectionId) -> ShooterMotion {
+        let known_movement = self.known_movement_of(connection);
         self.players
             .get(&connection)
             .map_or_else(ShooterMotion::default, |player| ShooterMotion {
-                known_movement: player.vitals().known_movement,
+                known_movement,
                 on_ground: player.on_ground(),
                 fall_flying: player.is_fall_flying(),
                 // `Entity.getY(0.5)`: half the pose's bounding-box height (an ender

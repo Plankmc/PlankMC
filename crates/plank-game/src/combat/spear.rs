@@ -61,6 +61,8 @@ pub struct StabAttacker {
     pub look: Vec3,
     /// The known movement (the ray's extension along the look; the kinetic speed).
     pub known_movement: Vec3,
+    /// `getKnownSpeed`, blocks per tick: what the kinetic charge's speed reads.
+    pub known_speed: Vec3,
     /// A creative player (`attack_range`'s creative reach).
     pub creative: bool,
     /// Pitch (Lunge's impulse).
@@ -354,6 +356,7 @@ fn user_facts(attacker: &StabAttacker) -> EntityFacts {
         food_level: attacker.food_level,
         saturation: 0.0,
         experience_level: 0,
+        input: crate::entity::riding::RideInput::default(),
     });
     facts
 }
@@ -596,7 +599,7 @@ pub fn kinetic_hits(
             Vec3::new(movement.x * 20.0, movement.y * 20.0, movement.z * 20.0),
         )
     };
-    let attacker_speed = speed(attacker.stab.known_movement);
+    let attacker_speed = speed(attacker.stab.known_speed);
     let mut out = Vec::new();
     for (target, target_box) in targets(world, &attacker.stab, stack) {
         if memory.was_recently_stabbed(target, now, kinetic.contact_cooldown_ticks) {

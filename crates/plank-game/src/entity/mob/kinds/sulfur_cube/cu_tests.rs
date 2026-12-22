@@ -1232,3 +1232,39 @@ fn cold_archetype_freezes_water_below_in_26_4() {
         )
     );
 }
+
+/// `playerPush`: the speed is the player's known speed, not its server motion; a rider pushes
+/// from its root vehicle's position, at 0.16 instead of 0.3, with the vehicle's known speed
+/// when it does not steer it.
+#[test]
+fn a_sulfur_cube_is_pushed_by_the_known_speed_of_a_player_or_its_vehicle() {
+    for ridden in [false, true] {
+        let mut world = MemoryWorld::new();
+        let cube = sulfur_holding(&mut world, "minecraft:oak_planks");
+        let mut facts = PlayerFacts::standing(7, Vec3::new(AT.x - 0.5, AT.y, AT.z));
+        if ridden {
+            let horse = world.add_mob("minecraft:horse", Vec3::new(AT.x - 1.0, AT.y, AT.z));
+            let base = &mut world.context().entities.get_mut(horse).unwrap().base;
+            base.compute_speed();
+            base.pos.x += 0.2;
+            base.compute_speed();
+            facts.vehicle = Some(horse);
+        } else {
+            facts.known_movement = Vec3::new(0.2, 0.0, 0.0);
+        }
+        world.add_player(facts);
+        // The archetype's knockback resistance scales the push (it may be negative).
+        let resistance = run(&mut world, cube, |cx| {
+            cx.attribute(crate::attribute::definitions::names::KNOCKBACK_RESISTANCE)
+        });
+        run(&mut world, cube, ai_step);
+        let pushed = world.context_ref().entities.get(cube).unwrap().base.motion;
+        let scale = f64::from(if ridden { 0.16_f32 } else { 0.3_f32 });
+        let expected = 0.2 * 2.0 * scale * (1.0 - resistance).max(0.0);
+        assert!(expected > 0.0, "{resistance}");
+        assert!(
+            (pushed.x - expected).abs() < 1e-7,
+            "{ridden} {pushed:?} {expected}"
+        );
+    }
+}

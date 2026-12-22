@@ -21,8 +21,9 @@
 //! * Step 6b ([`ServerState::tick_entity_phase`]): the players' `commonTick` part, the store's
 //!   lifecycle on the application side (records of unloaded chunks leave the store, records of
 //!   loaded chunks join it and pair at once), the domain entity phase over the store
-//!   (`plank_game::world::level::entities`, items included), then drain 2b (the phase's world
-//!   side effects and the entity outbox, [`ServerState::drain_entity_events`]).
+//!   (`plank_game::world::level::entities`, items included; while `/tick freeze` holds the
+//!   game only what carries a player, `level::ridden_entities`), then drain 2b (the phase's
+//!   world side effects and the entity outbox, [`ServerState::drain_entity_events`]).
 //! * Step 6b″: the player's touch of items ([`ServerState::touch_items`]); the picked-up items'
 //!   `remove_entities` go out after the next menu step ([`ServerState::sync_items`]).
 //! * The entity outbox: spawns pair at once (`add_entity` bundle inside the spawning tick),
@@ -996,9 +997,22 @@ impl ServerState {
         self.entity_lifecycle();
         // The creative drop throttles (M7).
         self.tick_items();
-        // (b)–(d) The domain entity phase over the store, while the game runs normally.
+        // (b)–(d) The domain entity phase over the store: all of it while the game runs
+        // normally, else only what carries a player.
+        let runs = self.tick_rate.runs_normally();
+        let riders: Vec<(i32, i32)> = if runs {
+            Vec::new()
+        } else {
+            self.players
+                .values()
+                .filter(|p| !p.is_disconnected())
+                .filter_map(|p| Some((p.entity_id(), p.vehicle()?)))
+                .collect()
+        };
         let mut held = Vec::new();
-        if self.tick_rate.runs_normally() {
+        // The entities that tick in a frozen game; `None` while all of them do.
+        let mut ridden = (!runs).then(BTreeSet::new);
+        if runs || !riders.is_empty() {
             // Portal journeys waiting in this level hold their traveller unticked in the
             // source (see `portal::Journeys::held_travellers`).
             let held_travellers = self.levels.journeys.held_travellers(self.world.level);
@@ -1008,12 +1022,16 @@ impl ServerState {
                 .set_frozen(held_travellers);
             // M10b (B9): the players' port beside the level's blocks.
             let (mut world, mut players) = self.entity_phase_parts();
-            level::entities(&mut world, &mut players);
+            if runs {
+                level::entities(&mut world, &mut players);
+            } else {
+                ridden = Some(level::ridden_entities(&mut world, &mut players, &riders));
+            }
             // M11c2 WD: the darkness pulses block rules queued (the shrieker), applied while
             // the player port is held.
             plank_game::entity::mob::kinds::warden::drain_darkness_pulses(&mut world, &mut players);
-            // The frozen set is replaced at the next phase's start (a frozen game tick
-            // runs no entity phase, so a stale set is inert meanwhile).
+            // The frozen set is replaced at the next phase's start (without a rider a
+            // frozen game tick runs no entity phase, so a stale set is inert meanwhile).
             held = std::mem::take(&mut players.held);
         }
         // The port held the events behind a shield-blocked hurt's flush marker: the
@@ -1029,19 +1047,20 @@ impl ServerState {
         self.drain_phase_outbox(mark);
         self.drain_entity_events();
         // M11a: the mobs' `detectEquipmentUpdates` of their living tick.
-        if self.tick_rate.runs_normally() {
-            self.detect_mob_equipment();
-            self.detect_stand_equipment();
+        if ridden.as_ref().is_none_or(|ids| !ids.is_empty()) {
+            self.detect_mob_equipment(ridden.as_ref());
+            self.detect_stand_equipment(ridden.as_ref());
         }
     }
 
     /// v1.0: `detectEquipmentUpdates` of every ticking armor stand.
-    fn detect_stand_equipment(&mut self) {
+    fn detect_stand_equipment(&mut self, only: Option<&BTreeSet<i32>>) {
         let store = &self.block_changes.context.entities;
         let ids: Vec<i32> = store
             .iter()
             .filter(|e| matches!(e.kind, EntityKind::Static(_)))
             .map(Entity::id)
+            .filter(|id| only.is_none_or(|ids| ids.contains(id)))
             .filter(|id| store.visibility(*id) == Some(Visibility::Ticking))
             .collect();
         for id in ids {
@@ -1068,12 +1087,13 @@ impl ServerState {
 
     /// M11a: `detectEquipmentUpdates` of every ticking mob, in entity id order: the slots that
     /// changed since the last stacks sent go to its viewers ([`mob_view::equipment_changes`]).
-    fn detect_mob_equipment(&mut self) {
+    fn detect_mob_equipment(&mut self, only: Option<&BTreeSet<i32>>) {
         let store = &self.block_changes.context.entities;
         let ids: Vec<i32> = store
             .iter()
             .filter(|e| matches!(e.kind, EntityKind::Mob(_)))
             .map(Entity::id)
+            .filter(|id| only.is_none_or(|ids| ids.contains(id)))
             .filter(|id| store.visibility(*id) == Some(Visibility::Ticking))
             .collect();
         for id in ids {
@@ -1130,6 +1150,15 @@ impl ServerState {
             }
             false
         });
+    }
+
+    /// A player passenger whose vehicle left the level, ejected it or split dismounts
+    /// ([`plank_game::entity::mount::release_player`]): the packets of
+    /// `ServerPlayer.removeVehicle`, then the dismount's teleport.
+    fn release_rider(&mut self, release: &plank_game::entity::mount::RiderRelease) {
+        let (mut world, mut players) = self.entity_phase_parts();
+        plank_game::entity::mount::release_player(&mut world, &mut players, release);
+        self.refresh_store_records();
     }
 
     /// Applies the conversions' queued team moves to the board (`convertCommon`): the
@@ -1545,6 +1574,7 @@ impl ServerState {
                     silent,
                 } => self.port_death(target, &source, silent),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
+                EntityEvent::RiderRelease(release) => self.release_rider(&release),
                 EntityEvent::CommandBlock {
                     id,
                     command,
@@ -1933,6 +1963,11 @@ impl ServerState {
                 self.push_chunk_levels();
                 self.pair_store_entity(*id);
             }
+            EntityEvent::RiderEffect {
+                vehicle,
+                riders,
+                change,
+            } => player_port::send_rider_effect(&mut self.players, *vehicle, riders, *change),
             EntityEvent::Removed { id, .. } => {
                 self.entities.store_tracked.swap_remove(id);
                 self.tracking.remove_entity(*id, &mut self.players);
@@ -2131,6 +2166,7 @@ impl ServerState {
             | EntityEvent::PlayerEffect { .. }
             // The drain refreshes the merchant's prices before this tracker pass.
             | EntityEvent::MerchantPrices { .. }
+            | EntityEvent::RiderRelease(_)
             | EntityEvent::Explode(_) => {}
         }
     }
@@ -2309,6 +2345,8 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_frozen;
+#[cfg(test)]
 mod tests_leash;
 #[cfg(test)]
 mod tests_m10;
@@ -2316,3 +2354,5 @@ mod tests_m10;
 mod tests_m11a;
 #[cfg(test)]
 mod tests_mount;
+#[cfg(test)]
+mod tests_steered;

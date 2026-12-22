@@ -25,8 +25,9 @@ use plank_game::attribute::definitions::names;
 use plank_game::combat::attack::{COMBAT_EXHAUSTION, StabHit, mid_height, sound_id, sounds};
 use plank_game::combat::spear::{self, KineticAttacker, STAB_KNOCKBACK, StabAttacker};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, StrengthEvent};
+use plank_game::entity::mob::push;
 use plank_game::entity::projectile::deflect::{Deflector, deflect_by_attack};
-use plank_game::entity::{EntityKind, EntityRef};
+use plank_game::entity::{EntityKind, EntityRef, riding};
 use plank_game::interaction::clip::view_vector;
 use plank_game::world::BlockWorld;
 use plank_items::components::equippable::EquipmentSlot;
@@ -73,6 +74,8 @@ impl ServerState {
     /// What the jab reads about `connection`'s player with attack strength `strength`.
     fn stab_attacker(&mut self, connection: ConnectionId, strength: f32) -> Option<StabAttacker> {
         let attacker = self.attacker_snapshot(connection, strength)?;
+        let known_movement = self.known_movement_of(connection);
+        let known_speed = self.known_speed_of(connection);
         let player = self.players.get(&connection)?;
         let eyes = self.eye_position(connection, player);
         let living = player.living();
@@ -81,7 +84,8 @@ impl ServerState {
             attacker,
             eyes,
             look: view_vector(player.pitch(), player.yaw()),
-            known_movement: player.vitals().known_movement,
+            known_movement,
+            known_speed,
             creative: player.game_mode() == GameMode::Creative,
             pitch: player.pitch(),
             interaction_range: living.attributes.value(names::ENTITY_INTERACTION_RANGE),
@@ -116,10 +120,10 @@ impl ServerState {
             slot,
             base_attack_damage,
         };
-        let moves: Vec<(i32, Vec3)> = self
+        let moves: Vec<(i32, Option<i32>, Vec3)> = self
             .players
             .values()
-            .map(|p| (p.entity_id(), p.vitals().known_movement))
+            .map(|p| (p.entity_id(), p.vehicle(), p.vitals().known_movement))
             .collect();
         let now = self.game_time();
         let facts = self.player_facts();
@@ -128,13 +132,17 @@ impl ServerState {
             let speed = |target: EntityRef| match target {
                 EntityRef::Player(id) => moves
                     .iter()
-                    .find(|(entity, _)| *entity == id)
-                    .map_or(Vec3::ZERO, |(_, movement)| *movement),
-                EntityRef::Stored(id) => world
-                    .context_ref()
-                    .entities
-                    .get(id)
-                    .map_or(Vec3::ZERO, |entity| entity.base.motion),
+                    .find(|(entity, _, _)| *entity == id)
+                    .map_or(Vec3::ZERO, |&(_, vehicle, own)| {
+                        riding::player_known_speed(&world, id, vehicle, own)
+                    }),
+                // `KineticWeapon.getMotion`: a passenger that is no player has its root
+                // vehicle's speed; a dragon part stands for its parent.
+                EntityRef::Stored(id) => {
+                    let part = world.context_ref().entities.part(id);
+                    let id = part.map_or(id, |part| part.parent);
+                    riding::known_speed(&world, push::root_vehicle(&world, id))
+                }
             };
             spear::kinetic_hits(&world, &attacker, &mut memory, ticks_used, now, &speed)
         };
@@ -343,6 +351,7 @@ impl ServerState {
     /// `projectile.deflect(AIM_DEFLECT, attacker, attacker, true, 1.0)` of record `id` by
     /// `connection`'s player (its look, its known movement, its UUID as the new owner).
     fn deflect_projectile(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let motion = self.known_movement_of(connection);
         let Some(player) = self.players.get(&connection) else {
             return false;
         };
@@ -350,7 +359,7 @@ impl ServerState {
             entity: EntityRef::Player(player.entity_id()),
             uuid: player.uuid().as_u128(),
             look: view_vector(player.pitch(), player.yaw()),
-            motion: player.vitals().known_movement,
+            motion,
         };
         let facts = self.player_facts();
         let deflected = {

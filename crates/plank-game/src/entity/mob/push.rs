@@ -153,24 +153,36 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
     if max_cramming <= 0 && MAX_ENTITY_COLLISIONS <= 0 {
         return;
     }
-    // Vanilla never pushes an entity that shares the mob's vehicle stack (its rider).
-    let others: Vec<Pushable> = pushable_entities(cx.world.as_dyn(), id)
-        .into_iter()
-        .filter(|other| !rides(other.entity, cx, id))
-        .collect();
+    let mut others = pushable_entities(cx.world.as_dyn(), id);
     if others.is_empty() {
         return;
     }
+    // Every entity found counts towards the roll; then only those that ride nothing do.
     let count = i32::try_from(others.len()).unwrap_or(i32::MAX);
-    // On the roll, vanilla counts the non-passengers again; no record rides another, so that
-    // count is the same and passes the same threshold.
-    if max_cramming > 0 && count > max_cramming - 1 && cx.e().next_int(4) == 0 {
+    if max_cramming > 0
+        && count > max_cramming - 1
+        && cx.e().next_int(4) == 0
+        && others
+            .iter()
+            .filter(|other| vehicle_of(other.entity, cx).is_none())
+            .count()
+            >= usize::try_from(max_cramming).unwrap_or(usize::MAX)
+    {
         cx.hurt(
             EntityRef::Stored(id),
             &DamageSource::of("minecraft:cramming"),
             6.0,
         );
     }
+    // `Entity.push` does nothing inside one vehicle stack (`isPassengerOfSameVehicle`).
+    let root = root_vehicle(cx.world.as_dyn(), id);
+    others.retain(|other| {
+        let top = vehicle_of(other.entity, cx).unwrap_or(match other.entity {
+            EntityRef::Player(player) => player,
+            EntityRef::Stored(stored) => stored,
+        });
+        root_vehicle(cx.world.as_dyn(), top) != root
+    });
     let activation = &mut cx.world.context().entities.activation;
     let mut own = (activation.collisions(id) - MAX_ENTITY_COLLISIONS).max(0);
     let mut pushed = Vec::new();
@@ -191,16 +203,16 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// `Entity.isPassengerOfSameVehicle(this)`: whether `other` directly rides the mob `id`.
-fn rides(other: EntityRef, cx: &MobCtx<'_>, id: i32) -> bool {
+/// The vehicle `other` rides directly.
+fn vehicle_of(other: EntityRef, cx: &MobCtx<'_>) -> Option<i32> {
     match other {
-        EntityRef::Player(player) => cx.players.vehicle(player) == Some(id),
+        EntityRef::Player(player) => cx.players.vehicle(player),
         EntityRef::Stored(stored) => cx
             .world
             .context_ref()
             .entities
             .get(stored)
-            .is_some_and(|entity| entity.base.vehicle == Some(id)),
+            .and_then(|entity| entity.base.vehicle),
     }
 }
 
@@ -277,12 +289,15 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
 /// player's own share is left alone (the client owns its motion); the cramming roll draws from
 /// the player's random and hurts only the player, so it is not modelled here.
 /// `pusher_team` is the pushing player's scoreboard team: a `never` collision rule there
-/// selects no target (`EntitySelector.pushableBy`). Returns whether a mob was pushed.
+/// selects no target (`EntitySelector.pushableBy`). `vehicle` is what the player rides:
+/// nothing of the same vehicle stack is pushed (`isPassengerOfSameVehicle`). Returns
+/// whether a mob was pushed.
 pub fn pushed_by_player(
     world: &mut dyn BlockWorld,
     feet: Vec3,
     aabb: &plank_data::shapes::Aabb,
     pusher_team: Option<u16>,
+    vehicle: Option<i32>,
 ) -> bool {
     let mut targets = Vec::new();
     {
@@ -292,10 +307,12 @@ pub fn pushed_by_player(
         if !view.context_ref().teams.can_collide_ids(pusher_team, None) {
             return false;
         }
+        let own_root = vehicle.map(|vehicle| root_vehicle(view, vehicle));
         view.context_ref()
             .entities
             .query_each(aabb, |entry, record| {
                 if let (IndexEntry::Entity(id), Some(record)) = (entry, record)
+                    && own_root.is_none_or(|own| own != root_vehicle(view, id))
                     && let Some(pos) = record_pushable(view, record)
                 {
                     targets.push((id, pos));
@@ -318,6 +335,19 @@ pub fn pushed_by_player(
         }
     }
     own > 0
+}
+
+/// The bottom of the stored entity `id`'s vehicle stack (`getRootVehicle`).
+pub fn root_vehicle(world: &dyn BlockWorld, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        let store = &world.context_ref().entities;
+        match store.get(root).and_then(|e| e.base.vehicle) {
+            Some(vehicle) => root = vehicle,
+            None => break,
+        }
+    }
+    root
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use plank_game::world::BlockWorld;
 use plank_items::components::predicate::to_snbt;
 use plank_nbt::{Compound, Tag};
 use plank_types::text::{TextComponent, TranslationArg};
-use plank_types::{BlockPos, Identifier};
+use plank_types::{BlockPos, Identifier, Vec3};
 
 use super::setblock::loaded_block_pos;
 use crate::game::commands::arguments::{
@@ -782,9 +782,35 @@ fn entity_data(
                 .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
             // `saveWithoutId` never writes the type id.
             data.remove("id");
+            if let Some(vehicle) = entity.base.vehicle {
+                insert_rider_pos(&mut data, state_pos(&world, vehicle), entity.base.pos);
+            }
             Ok(data)
         }
     }
+}
+
+/// The position of the stored entity `vehicle`.
+fn state_pos(world: &dyn BlockWorld, vehicle: i32) -> Option<Vec3> {
+    world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .map(|entity| entity.base.pos)
+}
+
+/// `Entity.saveWithoutId` of a passenger: `Pos` is the vehicle's x and z with the rider's own
+/// y.
+fn insert_rider_pos(data: &mut Compound, vehicle: Option<Vec3>, own: Vec3) {
+    let at = vehicle.unwrap_or(own);
+    data.insert(
+        "Pos",
+        Tag::List(vec![
+            Tag::Double(at.x),
+            Tag::Double(own.y),
+            Tag::Double(at.z),
+        ]),
+    );
 }
 
 pub(crate) fn player_data(
@@ -809,15 +835,11 @@ pub(crate) fn player_data(
         );
     }
     player.write_sleeping(&mut data);
-    let pos = player.pos();
-    data.insert(
-        "Pos",
-        Tag::List(vec![
-            Tag::Double(pos.x),
-            Tag::Double(pos.y),
-            Tag::Double(pos.z),
-        ]),
-    );
+    let vehicle = player
+        .vehicle()
+        .and_then(|id| state.block_changes.context.entities.get(id))
+        .map(|entity| entity.base.pos);
+    insert_rider_pos(&mut data, vehicle, player.pos());
     data.insert(
         "Rotation",
         Tag::List(vec![Tag::Float(player.yaw()), Tag::Float(player.pitch())]),
