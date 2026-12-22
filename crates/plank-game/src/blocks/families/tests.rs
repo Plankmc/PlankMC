@@ -1877,3 +1877,79 @@ fn a_banner_clone_stack_keeps_its_block_entity_components() {
     super::block_entity::apply_implicit_components(&chest, &mut picked);
     assert_eq!(picked, chest_item);
 }
+
+/// `WitherWallSkullBlock.setPlacedBy`: the last skull of a wither lying flat may be a wall
+/// skull on the side of the soul sand; a skeleton's wall skull builds nothing.
+#[test]
+fn a_wall_wither_skull_completes_the_wither() {
+    use crate::blocks::families::state::{with_dir, with_int};
+
+    let wither = crate::entity::types::type_id("minecraft:wither").unwrap();
+    let block = |name: &str| default_state(name).unwrap();
+    for (last, built) in [
+        ("minecraft:wither_skeleton_wall_skull", true),
+        ("minecraft:skeleton_wall_skull", false),
+    ] {
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 2;
+        // Stem at z 0, arms at z 1, skulls at z 2.
+        let sand = [(0, 0), (-1, 1), (0, 1), (1, 1)];
+        for (x, z) in sand {
+            world.put(BlockPos::new(x, 64, z), block("minecraft:soul_sand"));
+        }
+        let skull = block("minecraft:wither_skeleton_skull");
+        world.put(BlockPos::new(-1, 64, 2), with_int(skull, "rotation", 0));
+        world.put(BlockPos::new(1, 64, 2), with_int(skull, "rotation", 0));
+        let at = BlockPos::new(0, 64, 2);
+        let state = with_dir(block(last), "facing", Direction::South);
+        world.put(at, state);
+        let behaviour = world.behaviour();
+        behaviour.set_placed_by(&mut world, state, at, None, None);
+        let withers = world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| entity.base.type_id == wither)
+            .count();
+        assert_eq!(withers, usize::from(built), "{last}");
+        for (x, z) in sand {
+            assert_eq!(world.state(BlockPos::new(x, 64, z)) == 0, built, "{last}");
+        }
+    }
+}
+
+/// A geyser whose ground changes from lava to magma turns dormant through the shape update
+/// and draws its countdown afresh; its block event goes to the clients.
+#[test]
+fn a_potent_sulfur_shape_update_resets_the_countdown() {
+    use crate::blocks::families::state::get;
+    use plank_nbt::Tag;
+
+    let pos = BlockPos::new(0, 64, 0);
+    let below = BlockPos::new(0, 63, 0);
+    let block = |name: &str| default_state(name).unwrap();
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 65, 0), block("minecraft:water"));
+    world.set_block_default(pos, block("minecraft:potent_sulfur"), UpdateFlags::ALL);
+    world.set_block_default(below, block("minecraft:lava"), UpdateFlags::ALL);
+    assert_eq!(
+        get(world.state(pos), "potent_sulfur_state"),
+        Some("continuous")
+    );
+    let countdown = |world: &MemoryWorld| {
+        world
+            .block_entity(pos)
+            .and_then(|entity| entity.nbt.get("countdown").cloned())
+    };
+    world
+        .block_entity_quiet_mut(pos)
+        .unwrap()
+        .nbt
+        .insert("countdown", Tag::Int(5));
+    world.set_block_default(below, block("minecraft:magma_block"), UpdateFlags::ALL);
+    let state = world.state(pos);
+    assert_eq!(get(state, "potent_sulfur_state"), Some("dormant"));
+    assert_eq!(countdown(&world), Some(Tag::Int(-1)));
+    let behaviour = world.behaviour();
+    assert!(behaviour.trigger_event(&mut world, state, pos, 0, 0));
+}
