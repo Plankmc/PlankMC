@@ -2,11 +2,15 @@
 //! `LivingEntity.getDimensions`'s `getScale` (the `minecraft:scale` attribute).
 
 use plank_nbt::{Compound, Tag};
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
-use super::{apply_dimensions, eye_height};
-use crate::entity::EntityBase;
+use super::{apply_dimensions, eye_height, tick};
 use crate::entity::static_entity::{StaticEntity, decode};
+use crate::entity::vehicle::minecart;
+use crate::entity::vehicle::record::MinecartKind;
+use crate::entity::{Entity, EntityBase, EntityKind};
+use crate::world::BlockWorld;
+use crate::world::memory::MemoryWorld;
 
 fn type_of(name: &str) -> i32 {
     crate::entity::types::type_id(name).unwrap()
@@ -93,4 +97,76 @@ fn the_eye_height_is_the_default_dimensions_eye_times_the_scale() {
         0.0,
         "a marker's fixed dimensions ignore the scale"
     );
+}
+
+/// A stand on a stone floor and a minecart of `kind` `offset` blocks east of it.
+fn stand_beside_cart(
+    extra: &[(&str, Tag)],
+    no_gravity: bool,
+    kind: MinecartKind,
+    offset: f64,
+) -> (MemoryWorld, i32, i32) {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let id = world.context().entity_ids.next();
+    let stored = stand(extra);
+    let mut base = EntityBase::new(
+        id,
+        u128::from(id.unsigned_abs()),
+        type_of("minecraft:armor_stand"),
+        Vec3::new(0.5, 64.0, 0.5),
+        0.5,
+        1.975,
+    );
+    base.no_gravity = no_gravity;
+    apply_dimensions(&mut base, &stored);
+    world.context().entities.add(Entity {
+        base,
+        kind: EntityKind::Static(stored),
+    });
+    let cart = minecart::spawn(
+        &mut world,
+        kind,
+        Vec3::new(0.5 + offset, 64.0, 0.5),
+        Vec3::default(),
+    )
+    .unwrap();
+    (world, id, cart)
+}
+
+fn motion_of(world: &MemoryWorld, id: i32) -> Vec3 {
+    world.context_ref().entities.get(id).unwrap().base.motion
+}
+
+#[test]
+fn a_stand_pushes_the_rideable_cart_it_stands_in() {
+    let (mut world, id, cart) = stand_beside_cart(&[], false, MinecartKind::Rideable, 0.3);
+    tick(&mut world, id);
+    let shove = f64::from(0.1_f32) * 0.5;
+    let pushed = motion_of(&world, cart);
+    assert!((pushed.x - shove).abs() < 1.0e-12, "{}", pushed.x);
+    assert_eq!(pushed.z, 0.0);
+    let back = motion_of(&world, id);
+    assert!((back.x + shove / 4.0).abs() < 1.0e-12, "{}", back.x);
+}
+
+#[test]
+fn a_stand_leaves_other_carts_and_distant_ones_alone() {
+    for (extra, no_gravity, kind, offset) in [
+        (None, false, MinecartKind::Chest, 0.3),
+        (Some("Marker"), false, MinecartKind::Rideable, 0.3),
+        (None, true, MinecartKind::Rideable, 0.3),
+        (None, false, MinecartKind::Rideable, 0.5),
+    ] {
+        let extra: Vec<(&str, Tag)> = extra.map(|key| (key, Tag::Byte(1))).into_iter().collect();
+        let (mut world, id, cart) = stand_beside_cart(&extra, no_gravity, kind, offset);
+        tick(&mut world, id);
+        assert_eq!(motion_of(&world, cart).x, 0.0, "{kind:?} {offset}");
+        assert_eq!(motion_of(&world, id).x, 0.0, "{kind:?} {offset}");
+    }
 }

@@ -32,6 +32,7 @@ use crate::entity::events::EntityEvent;
 use crate::entity::item;
 use crate::entity::physics::movement::{self, MoverType};
 use crate::entity::physics::support;
+use crate::entity::vehicle::record::{MinecartKind, VehicleKind};
 use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
@@ -693,6 +694,35 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
         if let EntityKind::Static(stored) = &mut entity.kind {
             stored.write_base(&base, None);
         }
+    }
+    push_minecarts(world, id);
+}
+
+/// How close, squared, a stand's position must be to a cart's for the stand to push it.
+const PUSH_DISTANCE_SQUARED: f64 = 0.2;
+
+/// `ArmorStand.pushEntities`: at the end of its tick a stand shoves the rideable minecarts it
+/// stands in, and is shoved back.
+fn push_minecarts(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let (area, pos) = (entity.base.bounding_box(), entity.base.pos);
+    let mut carts = Vec::new();
+    world.context_ref().entities.query_each(&area, |_, other| {
+        let Some(other) = other else {
+            return;
+        };
+        let rideable = matches!(&other.kind, EntityKind::Vehicle(vehicle)
+            if matches!(vehicle.kind, VehicleKind::Minecart(MinecartKind::Rideable)));
+        let at = other.base.pos;
+        let (dx, dy, dz) = (at.x - pos.x, at.y - pos.y, at.z - pos.z);
+        if rideable && dx * dx + dy * dy + dz * dz <= PUSH_DISTANCE_SQUARED {
+            carts.push(other.id());
+        }
+    });
+    for cart in carts {
+        crate::entity::vehicle::minecart::pushed_by_mob(world, cart, id);
     }
 }
 
