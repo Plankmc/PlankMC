@@ -289,6 +289,8 @@ async fn horse_body(lab: &mut Lab<'_>) -> Result<()> {
     horse_nbt.push_str(",equipment:{saddle:{id:\"minecraft:saddle\",count:1}}");
     horse_nbt.push_str(",attributes:[{id:\"minecraft:jump_strength\",base:1.0}]");
     horse_nbt.push('}');
+    // No grass below: a grazing draw of either server alone would resend the flags byte.
+    no_graze_floor(lab, "horse", [2.5, -60.0, 0.5]).await?;
     let horse = lab
         .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
         .await?;
@@ -430,6 +432,12 @@ async fn camel_grazing_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.interact("mount", &camel).await?;
     lab.steps("mounted", 3).await?;
+    // Two traces without the flags byte would agree and prove nothing.
+    lab.require_lines(from, "the camel's flags byte at the mount", |l| {
+        l.starts_with("entity_data ")
+            && l.split(' ').nth(1) == Some(camel.as_str())
+            && (l.contains("[18=") || l.contains(" 18="))
+    })?;
     lab.window("a grazing camel mounted", from, Style::QUIET, &camel_line);
     Ok(())
 }
