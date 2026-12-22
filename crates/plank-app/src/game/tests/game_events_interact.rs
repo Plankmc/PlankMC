@@ -43,8 +43,8 @@ impl Scene {
         }
     }
 
-    fn alex(&self) -> Option<EntityRef> {
-        Some(EntityRef::Player(self.state.players[&1].entity_id()))
+    fn alex(&self) -> EntityRef {
+        EntityRef::Player(self.state.players[&1].entity_id())
     }
 
     /// An entity of `name` within reach, and where it is.
@@ -115,7 +115,7 @@ impl Scene {
     /// Asserts that exactly one `event` was captured, at `at` and caused by Alex.
     #[track_caller]
     fn assert_one(&mut self, event: GameEvent, at: Vec3, what: &str) {
-        let source = self.alex();
+        let source = Some(self.alex());
         let posts = self.posts(&[event]);
         assert_eq!(posts.len(), 1, "{what}: {posts:?}");
         assert_eq!(posts[0].origin, at, "{what}");
