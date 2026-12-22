@@ -213,3 +213,30 @@ fn a_ghast_and_a_phantom_in_a_vine_are_pushed() {
         assert!(motion(&world, id).x > 0.0, "{kind}");
     }
 }
+
+/// `Entity.push`'s `isVehicle` test and `AbstractHorse.isPushable`: a player moves neither a
+/// ridden pig nor a ridden horse, a ridden pig still pushes its neighbour and a ridden horse
+/// pushes nothing.
+#[test]
+fn a_ridden_mob_is_not_pushed() {
+    for (kind, pushes) in [("minecraft:pig", true), ("minecraft:horse", false)] {
+        let mut world = MemoryWorld::new();
+        let mount = world.add_mob(kind, Vec3::new(0.5, 64.0, 0.5));
+        let rider = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, 0.5));
+        assert!(crate::entity::mount::mount(&mut world, rider, mount));
+        let cow = cow_at(&mut world, 0.9);
+        let aabb = world
+            .context_ref()
+            .entities
+            .get(mount)
+            .unwrap()
+            .base
+            .bounding_box();
+        pushed_by_player(&mut world, Vec3::new(0.1, 64.0, 0.5), &aabb, None, None);
+        assert_eq!(motion(&world, mount), Vec3::ZERO, "{kind}");
+        let before = motion(&world, cow);
+        push(&mut world, mount);
+        assert_eq!(motion(&world, mount), Vec3::ZERO, "{kind}");
+        assert_eq!(motion(&world, cow).x > before.x, pushes, "{kind}");
+    }
+}

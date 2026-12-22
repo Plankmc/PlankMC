@@ -15,6 +15,9 @@
 //!    cap, then each push (while it is below the cap) counts one on both entities, and
 //!    `other.push(mob)` moves both apart (`Entity.push`).
 //!
+//! An entity that carries a rider is not moved (`Entity.push`'s `isVehicle` test), and a
+//! ridden horse is not pushable at all (`AbstractHorse.isPushable`), so it pushes nothing.
+//!
 //! A player pushed by a mob is left alone: the client owns its motion and a push sets no
 //! `hurtMarked` (only the mob's own share applies). A player's own `pushEntities` pushes the mobs
 //! it overlaps ([`pushed_by_player`]).
@@ -57,6 +60,14 @@ fn record_pushable(world: &dyn BlockWorld, entity: &crate::entity::Entity) -> Op
     if !super::kinds::creaking::is_pushable(mob)
         || matches!(mob.species, super::species::Species::EnderDragon(_))
     {
+        return None;
+    }
+    // `AbstractHorse.isPushable`: not while ridden (the camels are horses too).
+    let horse = matches!(
+        mob.species,
+        super::species::Species::Camel(_) | super::species::Species::CamelHusk(_)
+    ) || super::kinds::abstract_horse::with_horse(mob, |_| ()).is_some();
+    if horse && !entity.base.passenger_ids.is_empty() {
         return None;
     }
     let alive = entity.base.is_alive() && mob.living.health > 0.0;
@@ -144,7 +155,7 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
     if max_cramming <= 0 && MAX_ENTITY_COLLISIONS <= 0 {
         return;
     }
-    let mut others = pushable_entities(cx.world.as_dyn(), id);
+    let others = pushable_entities(cx.world.as_dyn(), id);
     if others.is_empty() {
         return;
     }
@@ -165,15 +176,6 @@ pub fn push_entities(cx: &mut MobCtx<'_>) {
             6.0,
         );
     }
-    // `Entity.push` does nothing inside one vehicle stack (`isPassengerOfSameVehicle`).
-    let root = root_vehicle(cx.world.as_dyn(), id);
-    others.retain(|other| {
-        let top = vehicle_of(other.entity, cx).unwrap_or(match other.entity {
-            EntityRef::Player(player) => player,
-            EntityRef::Stored(stored) => stored,
-        });
-        root_vehicle(cx.world.as_dyn(), top) != root
-    });
     let activation = &mut cx.world.context().entities.activation;
     let mut own = (activation.collisions(id) - MAX_ENTITY_COLLISIONS).max(0);
     let mut pushed = Vec::new();
@@ -223,6 +225,13 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     let Some(pos) = cx.entity().map(|entity| entity.base.pos) else {
         return;
     };
+    // `Entity.push` does nothing inside one vehicle stack (`isPassengerOfSameVehicle`);
+    // what the pusher's own `doPush` adds still runs.
+    let top = vehicle_of(other.entity, cx).unwrap_or(other.entity.id());
+    if root_vehicle(cx.world.as_dyn(), top) == root_vehicle(cx.world.as_dyn(), id) {
+        after_push(cx, other.entity);
+        return;
+    }
     // A minecart's own rule moves it and the mob (`AbstractMinecart.push`).
     if let EntityRef::Stored(other_id) = other.entity
         && crate::entity::vehicle::minecart::pushed_by_mob(cx.world, other_id, id)
@@ -248,20 +257,35 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     }
     if let EntityRef::Stored(other_id) = other.entity
         && mob_pushable(cx.world.as_dyn(), other_id).is_some()
+        && !is_vehicle(cx.world.as_dyn(), other_id)
     {
         add_push(cx.world, other_id, Vec3::new(-share.x, 0.0, -share.z));
     }
-    if mob_pushable(cx.world.as_dyn(), id).is_some() {
+    if mob_pushable(cx.world.as_dyn(), id).is_some() && !is_vehicle(cx.world.as_dyn(), id) {
         add_push(cx.world, id, share);
     }
+    after_push(cx, other.entity);
+}
+
+/// `Entity.isVehicle` of the stored entity `id`: something rides it.
+fn is_vehicle(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| !entity.base.passenger_ids.is_empty())
+}
+
+/// What a mob's `doPush` adds to `Entity.push`.
+fn after_push(cx: &mut MobCtx<'_>, other: EntityRef) {
     // CU: `SulfurCube.doPush` applies its archetype's contact damage to what it pushed.
-    super::kinds::sulfur_cube::contact_damage(cx, other.entity);
+    super::kinds::sulfur_cube::contact_damage(cx, other);
     // M11c2 WD: `Warden.doPush` raises anger at what it pushed (a touch cooldown).
     if matches!(
         cx.mob().species,
         crate::entity::mob::species::Species::Warden(_)
     ) {
-        super::kinds::warden::do_push(cx, other.entity);
+        super::kinds::warden::do_push(cx, other);
     }
 }
 
@@ -311,7 +335,9 @@ pub fn pushed_by_player(
         let theirs = activation.collisions(id);
         activation.set_collisions(id, theirs + 1);
         own += 1;
-        if let Some(share) = push_share(feet, pos) {
+        if let Some(share) = push_share(feet, pos)
+            && !is_vehicle(world.as_dyn(), id)
+        {
             add_push(world, id, share);
         }
     }
