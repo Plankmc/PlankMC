@@ -671,3 +671,231 @@ fn fall_on_table() {
         "no fall damage is called for a sneaking landing on slime"
     );
 }
+
+/// What one recorded-effects pass of a mob standing at `pos` did to the world.
+fn pass(world: &mut MemoryWorld, id: i32) {
+    crate::entity::physics::inside::apply_recorded_effects(world, id);
+}
+
+/// The positions and breakers of the drops asked for, draining the outbox.
+fn drops(world: &mut MemoryWorld) -> Vec<(BlockPos, Option<i32>)> {
+    world
+        .context()
+        .events
+        .drain()
+        .filter_map(|event| match event {
+            crate::world::events::WorldEvent::DropResources { pos, breaker, .. } => {
+                Some((pos, breaker))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn hooked(world: &mut MemoryWorld) -> std::sync::Arc<crate::hooks::recording::RecordingHooks> {
+    let hooks = std::sync::Arc::new(crate::hooks::recording::RecordingHooks::new());
+    world.context().hooks = hooks.clone();
+    hooks
+}
+
+const CROPS: [&str; 6] = [
+    "minecraft:wheat",
+    "minecraft:carrots",
+    "minecraft:potatoes",
+    "minecraft:beetroots",
+    "minecraft:torchflower_crop",
+    "minecraft:pitcher_crop",
+];
+
+/// A `crop` at the origin (the pitcher crop double, fully grown) touched once by `mob`.
+fn crop_world(crop: &str, mob: &str, griefing: bool) -> (MemoryWorld, i32) {
+    let mut world = MemoryWorld::new();
+    world.context().rules.mob_griefing = griefing;
+    let at = BlockPos::new(0, 0, 0);
+    if crop == "minecraft:pitcher_crop" {
+        world.put(at, state_with(crop, &[("age", "4"), ("half", "lower")]));
+        world.put(
+            BlockPos::new(0, 1, 0),
+            state_with(crop, &[("age", "4"), ("half", "upper")]),
+        );
+    } else {
+        world.put(at, st(crop));
+    }
+    let id = world.add_mob(mob, Vec3::new(0.5, 0.0, 0.5));
+    drops(&mut world);
+    (world, id)
+}
+
+#[test]
+fn a_ravager_tramples_crops() {
+    let at = BlockPos::new(0, 0, 0);
+    for crop in CROPS {
+        let (mut world, ravager) = crop_world(crop, "minecraft:ravager", true);
+        pass(&mut world, ravager);
+        assert_eq!(world.state(at), st("minecraft:air"), "{crop}");
+        assert!(
+            drops(&mut world).contains(&(at, Some(ravager))),
+            "{crop} drops"
+        );
+        // Without the rule, and for any other mob, the crop stays.
+        for (mob, griefing) in [("minecraft:ravager", false), ("minecraft:pig", true)] {
+            let (mut world, id) = crop_world(crop, mob, griefing);
+            pass(&mut world, id);
+            assert_ne!(world.state(at), st("minecraft:air"), "{crop} {mob}");
+            assert!(drops(&mut world).is_empty(), "{crop} {mob}");
+        }
+    }
+}
+
+#[test]
+fn the_change_block_hook_guards_the_trampled_crop() {
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, Call};
+
+    let at = BlockPos::new(0, 0, 0);
+    let (mut world, ravager) = crop_world("minecraft:wheat", "minecraft:ravager", true);
+    let hooks = hooked(&mut world);
+    hooks.answer(HookId::EntityChangeBlock, Answer::Cancel);
+    pass(&mut world, ravager);
+    assert_eq!(world.state(at), st("minecraft:wheat"));
+    // Without the rule the event starts cancelled and still fires.
+    let (mut world, ravager) = crop_world("minecraft:wheat", "minecraft:ravager", false);
+    let hooks = hooked(&mut world);
+    pass(&mut world, ravager);
+    let calls = hooks.calls_of(HookId::EntityChangeBlock);
+    assert!(
+        matches!(
+            calls.first(),
+            Some(Call::EntityChangeBlock(_, event)) if event.cancelled && event.entity == ravager
+        ),
+        "{calls:?}"
+    );
+    // The pitcher crop only reads the rule.
+    let (mut world, ravager) = crop_world("minecraft:pitcher_crop", "minecraft:ravager", true);
+    let hooks = hooked(&mut world);
+    hooks.answer(HookId::EntityChangeBlock, Answer::Cancel);
+    pass(&mut world, ravager);
+    assert_eq!(world.state(at), st("minecraft:air"));
+    assert!(hooks.calls_of(HookId::EntityChangeBlock).is_empty());
+}
+
+fn has_effect(world: &MemoryWorld, id: i32, name: &str) -> Option<i32> {
+    let effect = u32::from(plank_data::effects::mob_effect_id(name).unwrap());
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        crate::entity::EntityKind::Mob(mob) => mob.living.effects.get(effect).map(|e| e.duration),
+        _ => None,
+    }
+}
+
+#[test]
+fn an_open_eyeblossom_poisons_a_bee_once() {
+    let touched = |flower: &str, mob: &str, difficulty: i32| {
+        let mut world = MemoryWorld::new();
+        let mut environment = world.context_ref().environment;
+        environment.difficulty = difficulty;
+        world.set_environment(environment);
+        world.put(BlockPos::new(0, 0, 0), st(flower));
+        let id = world.add_mob(mob, Vec3::new(0.5, 0.0, 0.5));
+        pass(&mut world, id);
+        (world, id)
+    };
+    let (world, bee) = touched("minecraft:open_eyeblossom", "minecraft:bee", 2);
+    assert_eq!(has_effect(&world, bee, "minecraft:poison"), Some(25));
+    for (flower, mob, difficulty) in [
+        ("minecraft:open_eyeblossom", "minecraft:bee", 0),
+        ("minecraft:closed_eyeblossom", "minecraft:bee", 2),
+        ("minecraft:open_eyeblossom", "minecraft:pig", 2),
+    ] {
+        let (world, id) = touched(flower, mob, difficulty);
+        assert_eq!(
+            has_effect(&world, id, "minecraft:poison"),
+            None,
+            "{flower} {mob} {difficulty}"
+        );
+    }
+    // An active poison is left alone, not refreshed.
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), st("minecraft:open_eyeblossom"));
+    let bee = world.add_mob("minecraft:bee", Vec3::new(0.5, 0.0, 0.5));
+    let poison = u32::from(plank_data::effects::mob_effect_id("minecraft:poison").unwrap());
+    crate::entity::mob::living::give_effect(
+        &mut world,
+        bee,
+        crate::living::effects::MobEffectInstance::new(poison, 10, 0),
+    );
+    pass(&mut world, bee);
+    assert_eq!(has_effect(&world, bee, "minecraft:poison"), Some(10));
+}
+
+#[test]
+fn a_wither_rose_withers_a_stored_mob() {
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), st("minecraft:wither_rose"));
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 0.0, 0.5));
+    pass(&mut world, cow);
+    assert_eq!(has_effect(&world, cow, "minecraft:wither"), Some(40));
+}
+
+#[test]
+fn a_falling_block_destroys_frogspawn() {
+    let at = BlockPos::new(0, 0, 0);
+    let spawn = st("minecraft:frogspawn");
+    let run = |name: &str| {
+        let mut host = world_with(spawn);
+        host.world
+            .put(BlockPos::new(0, -1, 0), st("minecraft:water"));
+        let mut body = item_at(&mut host, Vec3::new(0.5, 0.0, 0.5));
+        body.type_id = type_id(name);
+        tick(&mut host, &mut body);
+        host.world
+    };
+    let mut world = run("minecraft:falling_block");
+    assert_eq!(world.state(at), st("minecraft:air"));
+    let events: Vec<_> = world.context().events.drain().collect();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::world::events::WorldEvent::LevelEvent { event: 2001, pos, data, .. }
+                if *pos == at && *data == i32::from(spawn)
+        )),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, crate::world::events::WorldEvent::DropResources { .. }))
+    );
+    for name in ["minecraft:item", "minecraft:pig"] {
+        assert_eq!(run(name).state(at), spawn, "{name}");
+    }
+}
+
+#[test]
+fn a_boat_breaks_a_lily_pad() {
+    use crate::hooks::HookId;
+    use crate::hooks::recording::Answer;
+
+    let at = BlockPos::new(0, 0, 0);
+    let pad = st("minecraft:lily_pad");
+    let mut host = world_with(pad);
+    let mut boat = boat_at(&mut host, Vec3::new(0.5, 0.0, 0.5));
+    tick(&mut host, &mut boat);
+    assert_eq!(host.world.state(at), st("minecraft:air"));
+    assert_eq!(drops(&mut host.world), [(at, Some(boat.entity.id()))]);
+    // Other entities leave it.
+    let mut host = world_with(pad);
+    let mut item = item_at(&mut host, Vec3::new(0.5, 0.0, 0.5));
+    tick(&mut host, &mut item);
+    for mob in ["minecraft:pig", "minecraft:ravager"] {
+        let id = host.world.add_mob(mob, Vec3::new(0.5, 0.0, 0.5));
+        pass(&mut host.world, id);
+    }
+    assert_eq!(host.world.state(at), pad);
+    assert!(drops(&mut host.world).is_empty());
+    // A plugin cancels the change.
+    let mut host = world_with(pad);
+    hooked(&mut host.world).answer(HookId::EntityChangeBlock, Answer::Cancel);
+    let mut boat = boat_at(&mut host, Vec3::new(0.5, 0.0, 0.5));
+    tick(&mut host, &mut boat);
+    assert_eq!(host.world.state(at), pad);
+}

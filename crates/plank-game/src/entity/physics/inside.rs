@@ -964,6 +964,17 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
             );
         }
     }
+    // The effects the blocks gave (wither rose, open eyeblossom): `addEffect` on a mob, with
+    // its immunities.
+    for &(name, duration) in &body.added_effects {
+        if let Some(effect) = plank_data::effects::mob_effect_id(name) {
+            crate::entity::mob::living::give_effect(
+                world,
+                id,
+                crate::living::effects::MobEffectInstance::new(u32::from(effect), duration, 0),
+            );
+        }
+    }
 }
 
 /// `applyEffectsFromBlocks` on `body` (see the module documentation), with `host` for the
