@@ -1013,6 +1013,8 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
     let primed = matches!(&mob.species, Species::SulfurCube(sulfur) if sulfur.fuse >= 0);
     let type_id = entity.base.type_id;
     let parent = entity.base.clone();
+    // The split's `ConversionParams` team, captured once for every child.
+    let parent_team = super::super::convert::captured_team(world, parent.uuid);
     let parent_mob = (**mob).clone();
     let offset = parent.width / 2.0;
     let half = size / 2;
@@ -1083,8 +1085,57 @@ pub fn split_on_remove(world: &mut dyn BlockWorld, id: i32) {
     if matches!(decision, Decision::Cancel) {
         return;
     }
+    detach_rider_and_drop_lead(world, id, &parent);
+    add_split_children(world, parent.uuid, parent_team.as_deref(), children);
+}
+
+/// `SPLIT_ON_DEATH.convert`'s rider and leash: the first rider is detached and the
+/// lead drops. A player first rider cannot be detached here (this path has no
+/// player port): the detach finds no stored record for it, the parent is removed
+/// with the player's link still pointing at it (removal does not unlink player
+/// riders either), and the player keeps a stale vehicle link where the source
+/// dismounts it onto the slime during the split.
+fn detach_rider_and_drop_lead(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    parent: &crate::entity::EntityBase,
+) {
+    if let Some(rider) = parent.passenger_ids.first().copied() {
+        crate::entity::mount::dismount(world, rider);
+    }
+    crate::entity::mob::leash::drop_leash(
+        world,
+        id,
+        true,
+        crate::hooks::UnleashReason::LeashedGone,
+    );
+}
+
+/// Adds the split children and moves the parent's team to each added child
+/// (`convertCommon` on every `SPLIT_ON_DEATH` conversion).
+fn add_split_children(
+    world: &mut dyn BlockWorld,
+    parent_uuid: u128,
+    team: Option<&str>,
+    children: Vec<Entity>,
+) {
+    let mut added = Vec::new();
     for child in children {
-        spawn::add_mob(world, child, SpawnReason::SlimeSplit);
+        if let Some(id) = spawn::add_mob(world, child, SpawnReason::SlimeSplit) {
+            added.push(id);
+        }
+    }
+    if let Some(team) = team {
+        for child in added {
+            if let Some(uuid) = world
+                .context_ref()
+                .entities
+                .get(child)
+                .map(|entity| entity.base.uuid)
+            {
+                super::super::convert::transfer_team(world, parent_uuid, uuid, team);
+            }
+        }
     }
 }
 
@@ -1101,6 +1152,8 @@ fn convert_common(parent: &crate::entity::EntityBase, from: &Mob, child: &mut En
     }
     to.mob.left_handed = from.mob.left_handed;
     to.mob.no_ai = from.mob.no_ai;
+    // Paper's `SPLIT_ON_DEATH` addition: the child's awareness follows the parent's.
+    to.mob.aware = from.mob.aware;
     to.mob.persistence_required |= from.mob.persistence_required;
     let base = &mut child.base;
     base.custom_name.clone_from(&parent.custom_name);

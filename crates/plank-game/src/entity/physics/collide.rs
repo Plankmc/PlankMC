@@ -678,6 +678,71 @@ pub fn find_free_position(
     best.map(|(_, p)| Vec3::new(p[0], p[1], p[2]))
 }
 
+/// `Entity.fudgePositionAfterSizeChange(previousDimensions)`: moves `entity` (already
+/// at its new size) to the free position nearest its old centre (its position plus
+/// half the previous height) within the size growth, and resets the position from
+/// the found centre, so a mob growing beside a wall does not start inside it — and
+/// one growing in the open drops by half the height growth. When both dimensions
+/// grew and no free position exists at the new height, the search retries at the
+/// old height on the centre plane. Whether it moved.
+pub fn fudge_position_after_size_change(
+    world: &dyn BlockWorld,
+    entity: &mut crate::entity::Entity,
+    previous_width: f32,
+    previous_height: f32,
+) -> bool {
+    let (new_width64, new_height64) = (f64::from(entity.base.width), f64::from(entity.base.height));
+    let (prev_width64, prev_height64) = (f64::from(previous_width), f64::from(previous_height));
+    let context = CollisionContext::of_entity(
+        crate::entity::EntityRef::Stored(entity.base.id),
+        &entity.base,
+        false,
+    );
+    let centre = Vec3::new(
+        entity.base.pos.x,
+        entity.base.pos.y + prev_height64 / 2.0,
+        entity.base.pos.z,
+    );
+    // The deltas are f32 differences (the source's `Math.max(0.0F, new - previous)`)
+    // widened to f64 for the epsilon addition.
+    let width_delta = f64::from((entity.base.width - previous_width).max(0.0)) + 1.0e-6;
+    let height_delta = f64::from((entity.base.height - previous_height).max(0.0)) + 1.0e-6;
+    let allowed = |dx: f64, dy: f64| -> Aabb {
+        [
+            centre.x - dx / 2.0,
+            centre.y - dy / 2.0,
+            centre.z - dx / 2.0,
+            centre.x + dx / 2.0,
+            centre.y + dy / 2.0,
+            centre.z + dx / 2.0,
+        ]
+    };
+    if let Some(free) = find_free_position(
+        world,
+        &context,
+        &allowed(width_delta, height_delta),
+        centre,
+        [new_width64, new_height64, new_width64],
+    ) {
+        entity.base.pos = Vec3::new(free.x, free.y - new_height64 / 2.0, free.z);
+        return true;
+    }
+    if new_width64 > prev_width64
+        && new_height64 > prev_height64
+        && let Some(free) = find_free_position(
+            world,
+            &context,
+            &allowed(width_delta, 1.0e-6),
+            centre,
+            [new_width64, prev_height64, new_width64],
+        )
+    {
+        entity.base.pos = Vec3::new(free.x, free.y - prev_height64 / 2.0 + 1.0e-6, free.z);
+        return true;
+    }
+    false
+}
+
 /// Paper's `COLLISION_FLAG_CHECK_BORDER` part of `hasNewCollision`: whether `new_box`
 /// meets the world border's collision shape (everything outside the border column, for a
 /// box inside and close to the border) and `old_box` did not meet it.

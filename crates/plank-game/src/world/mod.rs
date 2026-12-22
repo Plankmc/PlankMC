@@ -179,6 +179,9 @@ pub struct WorldContext {
     pub entities: EntityStore,
     /// Mob IDs whose last player attacker still needs its persistent UUID.
     pub pending_hurt_by_player: std::collections::BTreeSet<i32>,
+    /// Team moves queued by conversions for the application's board (see
+    /// [`crate::scoreboard::TeamTransfer`]).
+    pub pending_team_transfers: Vec<crate::scoreboard::TeamTransfer>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -414,6 +417,7 @@ impl WorldContext {
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
+            pending_team_transfers: Vec::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),
