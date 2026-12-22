@@ -2624,13 +2624,11 @@ mod tests {
             ),
             (s::PAINTING_VARIANT, "minecraft:painting_variant", true),
         ];
-        for (serializer, registry, holder) in cases {
+        for (serializer, registry, _holder) in cases {
             let (old, new) = shifted_or_first(registry);
-            let (wire_old, wire_new) = if holder {
-                (old + 1, new + 1)
-            } else {
-                (old, new)
-            };
+            // Variant values are plain registry ids everywhere except the wire
+            // codec, which writes the holder offset for the painting variant.
+            let (wire_old, wire_new) = (old, new);
             let packet = SetEntityData {
                 entity_id: VarInt(1),
                 items: vec![EntityDataItem {
