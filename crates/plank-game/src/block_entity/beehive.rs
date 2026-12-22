@@ -333,10 +333,15 @@ fn release_occupant(
         entity.base.pos = at;
         entity.base.old_pos = at;
     }
+    // Paper keeps the reason a bee was loaded with: `BEEHIVE` names the spawn event only.
+    let loaded_reason = entity.base.spawn_reason;
     // Paper adds the bee before the hive changes: a refused spawn leaves all of it as it was.
     let Some(id) = spawn::add_mob(world, entity, SpawnReason::Beehive) else {
         return false;
     };
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.spawn_reason = loaded_reason.or(entity.base.spawn_reason);
+    }
     if let Some(flowerless) = released_bee(world, id).map(|bee| bee.flower_pos.is_none()) {
         // The flower draw comes before the honey's.
         let flower =
@@ -566,7 +571,8 @@ pub fn empty_all_living(
     release_all(world, pos, state, occupants, player, status, flower)
 }
 
-/// Releases `occupants` in order, returning the spawned bee ids.
+/// Releases `occupants` (taken out of the live hive) in order, returning the spawned bee
+/// ids; a refused one goes back.
 fn release_all(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -577,8 +583,9 @@ fn release_all(
     saved_flower_pos: Option<BlockPos>,
 ) -> Vec<i32> {
     let mut spawned = Vec::new();
+    let mut refused = Vec::new();
     for occupant in occupants {
-        release_occupant(
+        if !release_occupant(
             world,
             pos,
             state,
@@ -586,7 +593,17 @@ fn release_all(
             Some(&mut spawned),
             status,
             saved_flower_pos,
-        );
+        ) {
+            refused.push(occupant);
+        }
+    }
+    // Only the bees that left are taken out of the hive: the rest stay stored, in order.
+    if !refused.is_empty() {
+        super::with_live(world, pos, |_, live| {
+            if let LiveState::Beehive(hive) = &mut live.state {
+                hive.stored.splice(0..0, refused);
+            }
+        });
     }
     if spawned.is_empty() {
         return spawned;
