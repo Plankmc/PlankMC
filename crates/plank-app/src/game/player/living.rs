@@ -1100,6 +1100,9 @@ impl ServerState {
         // its move left the player (M10b FX2, `ServerState::players_server_travel`); the
         // report's pushes from the unmoved box are not used.
         self.apply_living_events(connection, events);
+        if report.leaves_vehicle {
+            crate::game::riding::stop_riding(self, connection);
+        }
         // M10b (B46): the spear's kinetic charge marked due by this tick's use tick.
         self.kinetic_charge(connection);
         // M10b (B31): `updateFallFlying` (gliding's flag and the elytra's wear).

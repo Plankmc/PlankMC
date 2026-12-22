@@ -931,6 +931,9 @@ fn tick_air(world: &mut dyn BlockWorld, id: i32, eyes: Vec3) {
             });
         hurt_self(world, id, "minecraft:drown", 2.0);
     }
+    if under_water {
+        crate::entity::mount::dismount_submerged(world, id);
+    }
 }
 
 /// The attacker memories of the base tick: `lastHurtByPlayer` counts down its memory and is

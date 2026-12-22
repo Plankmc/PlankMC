@@ -34,6 +34,7 @@ use crate::enchant::location::{
     run_location_changed_slot, run_tick_effects, stop_location_based_effects, with_level_random,
 };
 use crate::entity::EntityRef;
+use crate::entity::mount;
 use crate::entity::physics::fluid;
 use crate::entity::physics::inside::{self, ContactBody, ContactHost};
 use crate::entity::physics::movement::{FallDamage, Movement};
@@ -314,6 +315,9 @@ pub struct TickReport {
     pub expired_cooldowns: Vec<String>,
     /// The death time reached 20: the body is due for removal (D31).
     pub body_removal_due: bool,
+    /// The eyes are under water and the ridden vehicle throws its rider off
+    /// ([`mount::dismounts_underwater`]).
+    pub leaves_vehicle: bool,
     /// The portal blocks the contact pass found the player inside (M12 Q2), in call order:
     /// the application marks the player's portal process with them.
     pub portals: Vec<(
@@ -798,6 +802,14 @@ fn tick_air(
         {
             state.air = (state.air + 4).min(MAX_AIR);
         }
+        let id = ctx.entity_id();
+        let world = ctx.world();
+        report.leaves_vehicle = world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id)
+            .and_then(|player| player.vehicle)
+            .is_some_and(|vehicle| mount::dismounts_underwater(world.as_dyn(), vehicle));
     } else if state.air < MAX_AIR {
         state.air = (state.air + 4).min(MAX_AIR);
     }

@@ -292,6 +292,35 @@ pub fn dismount(world: &mut dyn BlockWorld, passenger: i32) -> bool {
     dismount_with(world, passenger, false)
 }
 
+/// Whether `vehicle` throws off a passenger whose eyes are under water
+/// (`#dismounts_underwater`).
+#[must_use]
+pub fn dismounts_underwater(world: &dyn BlockWorld, vehicle: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(vehicle)
+        .is_some_and(|entity| {
+            crate::entity::mob::tick::type_tagged(
+                entity.base.type_id,
+                "minecraft:dismounts_underwater",
+            )
+        })
+}
+
+/// `LivingEntity.baseTick` of the stored living entity `rider`, its eyes under water outside
+/// a bubble column: a vehicle that [`dismounts_underwater`] throws it off.
+pub(crate) fn dismount_submerged(world: &mut dyn BlockWorld, rider: i32) {
+    let vehicle = world
+        .context_ref()
+        .entities
+        .get(rider)
+        .and_then(|entity| entity.base.vehicle);
+    if vehicle.is_some_and(|vehicle| dismounts_underwater(world.as_dyn(), vehicle)) {
+        dismount(world, rider);
+    }
+}
+
 /// Stops the player `player` riding (M11d SK-R): fires Paper's exit events, clears both
 /// sides, the vehicle's passenger list (when the vehicle is still in the level) and the
 /// player's [`PlayerPort`] link, then places the player at the vehicle's dismount location.
