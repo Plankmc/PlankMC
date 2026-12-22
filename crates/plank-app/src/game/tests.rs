@@ -365,7 +365,11 @@ pub(super) fn state_full(
 
 /// A new server over what `storage` holds, as after a kill: nothing in memory is kept. Its
 /// completions still arrive on the channel `storage` was made with.
-pub(super) fn restarted(storage: &Arc<MemoryStorage>, world: WorldInfo) -> ServerState {
+pub(super) fn restarted(
+    storage: &Arc<MemoryStorage>,
+    world: WorldInfo,
+    others: &[plank_ports::LevelId],
+) -> ServerState {
     let settings = Arc::new(ServerSettings {
         view_distance: 2,
         storage: StorageTuning {
@@ -379,7 +383,10 @@ pub(super) fn restarted(storage: &Arc<MemoryStorage>, world: WorldInfo) -> Serve
     let setup = WorldSetup {
         info: world,
         generator: Arc::new(TestGenerator),
-        other_levels: Vec::new(),
+        other_levels: others
+            .iter()
+            .map(|level| (*level, Arc::new(TestGenerator) as Arc<dyn ChunkGenerator>))
+            .collect(),
         storage: storage.clone(),
         features: None,
     };
@@ -2628,7 +2635,7 @@ fn the_rolling_save_and_save_all_keep_a_ridden_vehicle_with_the_rider() {
         pump(&mut state, &storage, &rx);
     }
     drop(state);
-    let mut state = restarted(&storage, info());
+    let mut state = restarted(&storage, info(), &[]);
     join(&mut state, &storage, &rx, 1, "Alex");
     for _ in 0..3 {
         state.tick(Instant::now());
