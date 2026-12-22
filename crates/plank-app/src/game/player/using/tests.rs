@@ -293,6 +293,7 @@ fn eating_matches_s15() {
         shown,
         [visible(&stack("bread", 4)), visible(&stack("bread", 3))]
     );
+    assert!(decoded::<ContainerSetSlot>(alpha31).is_empty());
     let (alpha32, bravo32) = &ticks[32];
     assert!(decoded::<SetEquipment>(bravo32).is_empty());
     assert_eq!(flags(alpha32), [0]);

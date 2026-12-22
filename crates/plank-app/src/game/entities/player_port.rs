@@ -294,10 +294,9 @@ impl PlayerPort for GamePlayers<'_> {
                 connection
             });
         if let Some(connection) = found {
-            // `setPosRaw` of the rider placement: the waypoint updates reach their
-            // receivers now.
-            self.tracking
-                .player_position_changed(connection, self.players);
+            // The seat teleport: the rider's packets first, then its waypoint relay
+            // (`setPosRaw` of the rider placement).
+            self.tracking.relay_player_now(connection, self.players);
         }
     }
 

@@ -290,6 +290,7 @@ fn a_player_rider_gets_the_direct_set_passengers() {
         ));
     }
     let sent = set_passengers(&recorder);
+    assert_eq!(sent.len(), 1, "one direct packet: {sent:?}");
     assert!(
         sent.iter()
             .any(|p| p.vehicle.0 == chicken && p.passengers.iter().map(|v| v.0).eq([player_id])),
@@ -301,6 +302,7 @@ fn a_player_rider_gets_the_direct_set_passengers() {
         assert!(mount::dismount_player(&mut world, &mut players, player_id));
     }
     let sent = set_passengers(&recorder);
+    assert_eq!(sent.len(), 1, "one direct packet: {sent:?}");
     assert!(
         sent.iter()
             .any(|p| p.vehicle.0 == chicken && p.passengers.is_empty()),

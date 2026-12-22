@@ -211,12 +211,18 @@ fn block_of(pos: Vec3) -> BlockPos {
 }
 
 /// `ChunkMap.TrackedEntity.updatePlayer`'s visibility test (Paper: Spigot range, sent chunks).
-pub(super) fn can_see(viewer: &Player, entity: &Player, percentage: i32) -> bool {
+pub(super) fn can_see(
+    viewer: &Player,
+    entity: &Player,
+    percentage: i32,
+    server_view_distance: i32,
+) -> bool {
     // M12: players only see the players of their own level.
     if viewer.connection_id() == entity.connection_id() || viewer.level() != entity.level() {
         return false;
     }
-    let range = scaled_range(PLAYER_TRACKING_RANGE, percentage).min(viewer.view().radius * 16);
+    let range = scaled_range(PLAYER_TRACKING_RANGE, percentage)
+        .min(viewer.send_view_distance(server_view_distance) * 16);
     let dx = viewer.pos().x - entity.pos().x;
     let dz = viewer.pos().z - entity.pos().z;
     let range = f64::from(range);
@@ -243,6 +249,10 @@ pub(crate) struct Tracking {
     waypoints: Waypoints,
     /// `entity-broadcast-range-percentage`: tracking ranges scale by this percent.
     broadcast_range_percentage: i32,
+    /// The server view distance (`view-distance` setting): with each
+    /// viewer's asked distance it gives the send distance visibility is
+    /// capped by (see `Player::send_view_distance`).
+    server_view_distance: i32,
     /// The team color override per player name (`Waypoint.Icon.cloneAndAssignStyle`:
     /// a black team's color is `0x303030`, any other team's its `rgb()`), refreshed
     /// from the scoreboard by the state before the passes that send waypoints.
@@ -265,6 +275,7 @@ impl Default for Tracking {
             tracked: FxHashMap::default(),
             waypoints: Waypoints::default(),
             broadcast_range_percentage: BROADCAST_RANGE_PERCENTAGE,
+            server_view_distance: 10,
             team_rgb: FxHashMap::default(),
             team_state: FxHashMap::default(),
             entities: FxHashMap::default(),
@@ -277,6 +288,12 @@ impl Tracking {
     /// Sets the broadcast range percentage from `entity-broadcast-range-percentage`.
     pub(in crate::game) fn set_broadcast_range_percentage(&mut self, percentage: i32) {
         self.broadcast_range_percentage = percentage;
+    }
+
+    /// Sets the server view distance from `view-distance` (the send-distance
+    /// cap's server side; see `Player::send_view_distance`).
+    pub(in crate::game) fn set_server_view_distance(&mut self, view_distance: i32) {
+        self.server_view_distance = view_distance;
     }
 
     /// The game now works on `level` (`ServerState::enter_level`).
@@ -546,12 +563,16 @@ impl Tracking {
     }
 
     /// One tracker tick for every player, then their entity ticks (see the module docs).
+    /// With `defer_sends` (26.4) the per-player `sendChanges` runs later, in
+    /// `send_player_changes` (vanilla's `sendEntityChanges` after the entity
+    /// tick, beside the store entities' there).
     pub(super) fn tick(
         &mut self,
         players: &mut FxHashMap<ConnectionId, Player>,
         chunks: &crate::game::chunks::ChunkManager,
         mobs: &[MobWaypointView],
         vehicle_passengers: &FxHashMap<i32, Vec<i32>>,
+        defer_sends: bool,
     ) {
         let mut order: Vec<(i32, ConnectionId)> = self
             .tracked
@@ -565,7 +586,9 @@ impl Tracking {
             self.sync_client_options(connection, players);
             self.update_viewers(connection, &order, players, vehicle_passengers);
             self.end_spin_pose(connection, players, chunks);
-            self.send_changes(connection, players);
+            if !defer_sends {
+                self.send_changes(connection, players);
+            }
         }
         for &(_, connection) in &order {
             self.entity_tick(connection, players, chunks);
@@ -581,8 +604,11 @@ impl Tracking {
             else {
                 continue;
             };
-            if tracked.waypoint_pos != player.pos() {
+            if tracked.waypoint_pos != player.pos()
+                || tracked.waypoint_spectator != player.is_spectator()
+            {
                 tracked.waypoint_pos = player.pos();
+                tracked.waypoint_spectator = player.is_spectator();
                 moved.push(connection);
             }
         }
@@ -601,6 +627,24 @@ impl Tracking {
         let mut out = Vec::new();
         self.waypoints.update_mobs(&views, mobs, &mut out);
         send_waypoints(players, out);
+    }
+
+    /// 26.4's deferred per-player `sendChanges` (see `tick`'s `defer_sends`):
+    /// every player's changes, in entity id order.
+    pub(in crate::game) fn send_player_changes(
+        &mut self,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let mut order: Vec<(i32, ConnectionId)> = self
+            .tracked
+            .iter()
+            .filter(|(connection, _)| players.contains_key(connection))
+            .map(|(connection, tracked)| (tracked.entity_id, *connection))
+            .collect();
+        order.sort_unstable();
+        for &(_, connection) in &order {
+            self.send_changes(connection, players);
+        }
     }
 
     /// A mob transmitter's links remade after its icon changed
@@ -725,6 +769,31 @@ impl Tracking {
             .filter(|(connection, _)| self.tracked.contains_key(connection))
             .map(|(connection, player)| (*connection, self.waypoint_view(player)))
             .collect()
+    }
+
+    /// Relays one player's waypoint links now (a seat teleport's
+    /// `setPosRaw`, as vanilla relays on the move itself), updating its
+    /// last-relayed position so the pass does not relay it again.
+    pub(in crate::game) fn relay_player_now(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some((pos, spectator)) = players
+            .get(&connection)
+            .map(|p| (p.pos(), p.is_spectator()))
+        else {
+            return;
+        };
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.update_waypoint(&views, connection, &mut out);
+        self.waypoints.update_player(&views, connection, &mut out);
+        send_waypoints(players, out);
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.waypoint_pos = pos;
+            tracked.waypoint_spectator = spectator;
+        }
     }
 
     /// The viewers of a player (tests).

@@ -1110,7 +1110,7 @@ impl ServerState {
             let after = &player.living.use_state.after_use;
             after.iter().any(|w| matches!(w, AfterUse::Teleport { .. }))
         }) {
-            self.drain_phase_outbox(mark);
+            self.drain_living_outbox(mark);
         }
         self.after_item_use(connection);
         // D31: the death time reached 20: the body is removed (DR).
@@ -1130,7 +1130,7 @@ impl ServerState {
         for (slot, amount) in report.item_damage {
             self.damage_equipment(connection, slot, amount);
         }
-        self.drain_phase_outbox(mark);
+        self.drain_living_outbox(mark);
         self.drain_entity_events();
     }
 

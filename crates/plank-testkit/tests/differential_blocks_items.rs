@@ -3,11 +3,12 @@
 //! bookshelf / decorated pot (hand use, hoppers, comparators).
 //!
 //! * [`archaeology_brushing`]: a seeded suspicious sand is brushed from the
-//!   `use_item_on` on, all inside one stepped run: the first attempt (elapsed tick
-//!   5) rolls the loot table and shows the item, the third and sixth attempts
-//!   advance the dusted stage, and after the release the count retracts to zero.
-//!   The tenth attempt (completion) stays out: its packets come in a different
-//!   order on Paper and Plank (see the script).
+//!   `use_item_on` on, each held use inside one stepped run: the first attempt
+//!   (elapsed tick 5) rolls the loot table and shows the item, stages advance, the
+//!   tenth attempt drops the item (pickup delay 0), fires level event 3008 and
+//!   turns the block to sand, and later attempts sound generic; a pig on the view
+//!   ray and a range attribute of 1 both keep the brush from starting, and no dust
+//!   particle packets are sent.
 //! * [`bookshelf_and_pot`]: a book goes into the hit slot by hand and comes back
 //!   out, a hopper below pulls it to a chest, a comparator reads the bookshelf's
 //!   last slot, stones go into the pot by hand (positive wobble, fill pitch) and by
@@ -186,15 +187,38 @@ async fn archaeology_script(server: &TickServer) -> Result<Report> {
     // The use and the ticks it lives through stay in ONE stepped run: inside
     // `tick step n` the player ticks exactly once per game tick, while between
     // steps the frozen server keeps ticking it and the brush would advance by
-    // wall time (see `TickScript::use_run`). Ninety ticks hold nine attempts
-    // (elapsed 5, 15, … 85): the first rolls the loot, the third and sixth show
-    // the next dusted stages. The tenth attempt would complete the block, whose
-    // packets Plank sends in another order than Paper (players and their item
-    // use tick after the chunk broadcast there), so completion stays out of an
-    // exact comparison.
-    s.use_run("brush nine", ALPHA, SAND, SOUTH, 90).await?;
-    // Release the use; the count then retracts to zero, two per four ticks,
-    // once the 40-tick reset time after the last accepted brush has passed.
+    // wall time (see `TickScript::use_run`). The first attempt lands at elapsed
+    // tick 5; the use is then released for the saved check below, and a fresh
+    // use brushes the remaining nine attempts to completion (the tenth accepted
+    // brush drops the item, fires level event 3008 and turns the block to sand;
+    // later attempts in the same run brush plain sand, the generic sound).
+    s.use_run("brush first", ALPHA, SAND, SOUTH, 10).await?;
+    // The release and its ticks in one stepped run (see `release_run`): no
+    // further brush attempt fires between the run and the release.
+    s.release_run("release first", ALPHA, SAND, 2).await?;
+    // The saved block entity now holds the rolled item and no loot table.
+    {
+        let records = s.saved(&chunks_of(&[SAND])).await?;
+        let entity = saved_block_entity(&records, SAND).expect("a brushable block entity");
+        ensure!(
+            entity.compound("item").is_some(),
+            "the first brush rolled the item: {entity:?}"
+        );
+        ensure!(
+            entity.string("LootTable").is_none(),
+            "the loot table is forgotten: {entity:?}"
+        );
+        report.put(
+            "saved brushable after first brush".to_owned(),
+            block_entity_text(entity),
+        );
+    }
+    // Let the first brush's cooldown expire well before the next use (its
+    // reset time is 40 ticks after it, the count still held): the first
+    // attempt of the next use then never sits on the cooldown boundary.
+    s.steps("brush cooldown", 15).await?;
+    s.use_run("brush complete", ALPHA, SAND, SOUTH, 120).await?;
+    // Release the use.
     let marks = s.begin();
     s.session(ALPHA)?
         .send(&PlayerAction {

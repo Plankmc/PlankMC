@@ -297,6 +297,11 @@ pub(super) struct Tracked {
     /// client packet path already relayed re-relays nothing: the connection state
     /// suppresses the duplicate).
     pub(super) waypoint_pos: Vec3,
+    /// The spectator state at the last waypoint relay: vanilla re-evaluates
+    /// a player's links on every `setPosRaw` (every connection tick), so a
+    /// spectator toggle untracks it while it stands still; Plank relays on
+    /// a move or on this changing.
+    pub(super) waypoint_spectator: bool,
 }
 
 impl Tracked {
@@ -332,6 +337,7 @@ impl Tracked {
             swing: SwingState::default(),
             first_tick: true,
             waypoint_pos: player.pos(),
+            waypoint_spectator: player.is_spectator(),
         }
     }
 
@@ -469,7 +475,12 @@ impl Tracking {
             let Some(viewer_player) = players.get(&viewer) else {
                 continue;
             };
-            let visible = can_see(viewer_player, entity, self.broadcast_range_percentage);
+            let visible = can_see(
+                viewer_player,
+                entity,
+                self.broadcast_range_percentage,
+                self.server_view_distance,
+            );
             let seen = tracked.seen_by.contains(&viewer);
             if visible && !seen {
                 added.push(viewer);
