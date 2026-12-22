@@ -195,43 +195,60 @@ fn spread_delay(
 /// `getNewLiquid(level, pos, state)`: what the cell at `pos` (in `state`) holds of `kind`
 /// given its neighbours (FL §1.6).
 pub fn new_liquid(world: &dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16) -> FluidState {
-    let mut highest = 0u8;
-    let mut sources = 0;
-    for direction in HORIZONTAL {
-        let neighbour = relative(pos, direction);
-        let Some(neighbour_state) = world.state_if_loaded(neighbour) else {
-            continue;
-        };
-        let neighbour_fluid = fluid_state(neighbour_state);
-        if neighbour_fluid.is_same(kind.source())
-            && wall::can_pass_through_wall(direction, world, pos, state, neighbour_state)
-        {
-            if neighbour_fluid.is_source() {
-                sources += 1;
-            }
-            highest = highest.max(neighbour_fluid.amount);
-        }
-    }
-    if sources >= 2 && can_convert_to_source(world, kind) {
-        let below = world.state(relative(pos, Direction::Down));
-        if blocks::families::state::is_solid(below) || kind.is_source_of(fluid_state(below)) {
+    let feed = side_feed(world, kind, pos, state);
+    // Two sources beside it can make a source; this wins over falling water from above.
+    if feed.sources >= 2 && can_convert_to_source(world, kind) {
+        let under = world.state(relative(pos, Direction::Down));
+        if blocks::families::state::is_solid(under) || kind.is_source_of(fluid_state(under)) {
             return FluidState::source(kind.source());
         }
     }
-    let above = relative(pos, Direction::Up);
-    let above_state = world.state(above);
-    let above_fluid = fluid_state(above_state);
-    if !above_fluid.is_empty()
-        && above_fluid.is_same(kind.source())
-        && wall::can_pass_through_wall(Direction::Up, world, pos, state, above_state)
+    let over_state = world.state(relative(pos, Direction::Up));
+    let over = fluid_state(over_state);
+    if !over.is_empty()
+        && over.is_same(kind.source())
+        && wall::can_pass_through_wall(Direction::Up, world, pos, state, over_state)
     {
         return FluidState::flowing(kind.flowing(), 8, true);
     }
-    let amount = i32::from(highest) - params(world, kind).drop_off;
-    match u8::try_from(amount) {
-        Ok(amount) if amount > 0 => FluidState::flowing(kind.flowing(), amount, false),
-        _ => FluidState::NONE,
+    let weakened = i32::from(feed.strongest) - params(world, kind).drop_off;
+    u8::try_from(weakened)
+        .ok()
+        .filter(|&amount| amount > 0)
+        .map_or(FluidState::NONE, |amount| {
+            FluidState::flowing(kind.flowing(), amount, false)
+        })
+}
+
+/// What the four sides of a cell push into it.
+#[derive(Default)]
+struct SideFeed {
+    /// The largest amount among the sides that reach the cell.
+    strongest: u8,
+    /// How many of those sides are sources.
+    sources: u32,
+}
+
+/// The sides holding the fluid of `kind` with an open wall towards `pos`; unloaded ones are
+/// skipped.
+fn side_feed(world: &dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16) -> SideFeed {
+    let mut feed = SideFeed::default();
+    for side in HORIZONTAL {
+        let Some(beside_state) = world.state_if_loaded(relative(pos, side)) else {
+            continue;
+        };
+        let held = fluid_state(beside_state);
+        if !held.is_same(kind.source())
+            || !wall::can_pass_through_wall(side, world, pos, state, beside_state)
+        {
+            continue;
+        }
+        if held.is_source() {
+            feed.sources += 1;
+        }
+        feed.strongest = feed.strongest.max(held.amount);
     }
+    feed
 }
 
 /// `spread(level, pos, state, fluid)`: down first, then sideways when the rules allow it.
@@ -239,33 +256,48 @@ fn spread(world: &mut dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16, flu
     if fluid.is_empty() {
         return;
     }
-    let below = relative(pos, Direction::Down);
-    let below_state = world.state(below);
-    let below_fluid = fluid_state(below_state);
-    if can_maybe_pass_through(
-        world.as_dyn(),
+    let under = relative(pos, Direction::Down);
+    let under_state = world.state(under);
+    if let Some(poured) = downward_flow(world.as_dyn(), kind, pos, state, under, under_state) {
+        spread_to(world, kind, under, under_state, Direction::Down, poured);
+        // Counted after the write below, which the count may see.
+        if source_neighbour_count(world.as_dyn(), kind, pos) < 3 {
+            return;
+        }
+    } else if !fluid.is_source() && is_hole(world.as_dyn(), kind, pos, state, under, under_state) {
+        return;
+    }
+    spread_to_sides(world, kind, pos, fluid, state);
+}
+
+/// What the cell `under` (in `under_state`) receives from the fluid above it at `pos`, `None`
+/// when nothing can go down.
+fn downward_flow(
+    world: &dyn BlockWorld,
+    kind: Kind,
+    pos: BlockPos,
+    state: u16,
+    under: BlockPos,
+    under_state: u16,
+) -> Option<FluidState> {
+    let held = fluid_state(under_state);
+    if !can_maybe_pass_through(
+        world,
         kind,
         pos,
         state,
         Direction::Down,
-        below,
-        below_state,
-        below_fluid,
+        under,
+        under_state,
+        held,
     ) {
-        let new = new_liquid(world.as_dyn(), kind, below, below_state);
-        if below_fluid.can_be_replaced_with(world.as_dyn(), below, new.fluid, Direction::Down)
-            && hold::can_hold_fluid(world.as_dyn(), below, below_state, new)
-        {
-            spread_to(world, kind, below, below_state, Direction::Down, new);
-            if source_neighbour_count(world.as_dyn(), kind, pos) >= 3 {
-                spread_to_sides(world, kind, pos, fluid, state);
-            }
-            return;
-        }
+        return None;
     }
-    if fluid.is_source() || !is_hole(world.as_dyn(), kind, pos, state, below, below_state) {
-        spread_to_sides(world, kind, pos, fluid, state);
-    }
+    // The new fluid is worked out first: both tests below ask about it, in this order.
+    let poured = new_liquid(world, kind, under, under_state);
+    let accepted = held.can_be_replaced_with(world, under, poured.fluid, Direction::Down)
+        && hold::can_hold_fluid(world, under, under_state, poured);
+    if accepted { Some(poured) } else { None }
 }
 
 /// `spreadToSides(level, pos, fluid, state)`: the targets of [`spread_targets`], written in
@@ -375,43 +407,34 @@ fn slope_distance(
     world: &dyn BlockWorld,
     kind: Kind,
     pos: BlockPos,
-    pass: i32,
-    from: Direction,
+    steps: i32,
+    back: Direction,
     state: u16,
     context: &mut SpreadContext,
 ) -> i32 {
-    let mut lowest = NO_HOLE;
-    for direction in HORIZONTAL {
-        if direction == from {
-            continue;
-        }
-        let next = relative(pos, direction);
-        let Some(next_state) = context.state(world, next) else {
+    let mut shortest = NO_HOLE;
+    for ahead in HORIZONTAL.into_iter().filter(|&side| side != back) {
+        let Some((next, next_state)) = context.open_neighbour(world, kind, pos, state, ahead)
+        else {
             continue;
         };
-        let next_fluid = fluid_state(next_state);
-        if !can_pass_through(
-            world, kind, pos, state, direction, next, next_state, next_fluid,
-        ) {
-            continue;
-        }
+        // The first hole in side order ends the search at this depth.
         if context.is_hole(world, kind, next) {
-            return pass;
+            return steps;
         }
-        if pass < params(world, kind).slope_distance {
-            let distance = slope_distance(
+        if steps < params(world, kind).slope_distance {
+            shortest = shortest.min(slope_distance(
                 world,
                 kind,
                 next,
-                pass + 1,
-                direction.opposite(),
+                steps + 1,
+                ahead.opposite(),
                 next_state,
                 context,
-            );
-            lowest = lowest.min(distance);
+            ));
         }
     }
-    lowest
+    shortest
 }
 
 /// `canMaybePassThrough`: the target is not a source of this fluid, may hold fluid, and the
@@ -611,6 +634,25 @@ impl SpreadContext {
         }
     }
 
+    /// The cell `side` of `pos` (in `state`) that this fluid could flow on into, with its state.
+    fn open_neighbour(
+        &mut self,
+        world: &dyn BlockWorld,
+        kind: Kind,
+        pos: BlockPos,
+        state: u16,
+        side: Direction,
+    ) -> Option<(BlockPos, u16)> {
+        let next = relative(pos, side);
+        let next_state = self.state(world, next)?;
+        let held = fluid_state(next_state);
+        if can_pass_through(world, kind, pos, state, side, next, next_state, held) {
+            Some((next, next_state))
+        } else {
+            None
+        }
+    }
+
     /// `isHole(pos)`: [`is_hole`] of the cell at `pos` over the cell below it.
     fn is_hole(&mut self, world: &dyn BlockWorld, kind: Kind, pos: BlockPos) -> bool {
         let key = self.key(pos);
@@ -641,56 +683,57 @@ pub fn flow_vector(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> Vec3 {
     if fluid.is_empty() {
         return Vec3::ZERO;
     }
-    let affects = |side: FluidState| side.is_empty() || side.is_same(fluid.fluid);
-    let own = fluid.own_height();
+    let surface = fluid.own_height();
     let (mut x, mut z) = (0.0_f64, 0.0_f64);
-    for direction in HORIZONTAL {
-        let side_pos = relative(pos, direction);
-        let side_state = world.state(side_pos);
-        let side = fluid_state(side_state);
-        if !affects(side) {
-            continue;
-        }
-        let mut height = side.own_height();
-        let mut difference = 0.0_f32;
-        if height == 0.0 {
-            if !blocks_motion(side_state) {
-                let below = fluid_state(world.state(relative(side_pos, Direction::Down)));
-                if affects(below) {
-                    height = below.own_height();
-                    if height > 0.0 {
-                        difference = own - (height - 0.888_888_9);
-                    }
-                }
-            }
-        } else if height > 0.0 {
-            difference = own - height;
-        }
-        if difference != 0.0 {
-            let (step_x, step_z) = step(direction);
-            x += f64::from(step_x * difference);
-            z += f64::from(step_z * difference);
+    for side in HORIZONTAL {
+        let pull = surface_drop(world, fluid.fluid, surface, relative(pos, side));
+        if pull != 0.0 {
+            let (step_x, step_z) = step(side);
+            // Each product is taken in floats and summed in doubles, side by side.
+            x += f64::from(step_x * pull);
+            z += f64::from(step_z * pull);
         }
     }
     let mut flow = Vec3::new(x, 0.0, z);
-    if fluid.falling {
-        for direction in HORIZONTAL {
-            let side_pos = relative(pos, direction);
-            if is_solid_face(world, fluid.fluid, side_pos, direction)
-                || is_solid_face(
-                    world,
-                    fluid.fluid,
-                    relative(side_pos, Direction::Up),
-                    direction,
-                )
-            {
-                let n = normalize(flow);
-                flow = Vec3::new(n.x, n.y - 6.0, n.z);
-                break;
-            }
-        }
+    if fluid.falling && beside_solid_face(world, fluid.fluid, pos) {
+        let level = normalize(flow);
+        flow = Vec3::new(level.x, level.y - 6.0, level.z);
     }
     normalize(flow)
+}
+
+/// How far the surface of `fluid`, `surface` high, drops towards the side cell `beside`: zero
+/// where that side does not pull.
+fn surface_drop(world: &dyn BlockWorld, fluid: u32, surface: f32, beside: BlockPos) -> f32 {
+    let counts = |other: FluidState| other.is_empty() || other.is_same(fluid);
+    let beside_state = world.state(beside);
+    let held = fluid_state(beside_state);
+    if !counts(held) {
+        return 0.0;
+    }
+    let level = held.own_height();
+    if level > 0.0 {
+        return surface - level;
+    }
+    if blocks_motion(beside_state) {
+        return 0.0;
+    }
+    // Nothing there: the fluid one lower still pulls, measured over the ledge.
+    let under = fluid_state(world.state(relative(beside, Direction::Down)));
+    if counts(under) && under.own_height() > 0.0 {
+        surface - (under.own_height() - 0.888_888_9)
+    } else {
+        0.0
+    }
+}
+
+/// Whether any side of `pos`, at its level or one above, shows a solid face to `fluid`.
+fn beside_solid_face(world: &dyn BlockWorld, fluid: u32, pos: BlockPos) -> bool {
+    HORIZONTAL.into_iter().any(|side| {
+        let beside = relative(pos, side);
+        is_solid_face(world, fluid, beside, side)
+            || is_solid_face(world, fluid, relative(beside, Direction::Up), side)
+    })
 }
 
 /// `Direction.getStepX`, `getStepZ` of a lateral direction, as the floats they multiply.
@@ -1622,5 +1665,37 @@ mod tests {
                 assert_eq!(flow.y < 0.0, pulls, "{name}: {flow:?}");
             }
         });
+    }
+
+    #[test]
+    fn falling_with_two_side_sources_stays_narrow() {
+        let mut world = MemoryWorld::new();
+        for (x, z) in [(-1, 0), (1, 0), (0, 0)] {
+            world.put(BlockPos::new(x, Y + 6, z), water(0));
+        }
+        let c = BlockPos::new(0, Y + 6, 0);
+        tick(&mut world, c, water(0), WATER);
+        assert_eq!(world.state(BlockPos::new(0, Y + 5, 0)), water(8));
+        assert_eq!(world.state(BlockPos::new(0, Y + 6, 1)), 0);
+        assert_eq!(world.state(BlockPos::new(0, Y + 6, -1)), 0);
+    }
+
+    #[test]
+    fn flow_vector_solid_face_above_and_blocked_ledge() {
+        // A solid face one level up is enough to pull a falling fluid down.
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0), water(8));
+        world.put(BlockPos::new(1, Y + 1, 0), s("stone"));
+        assert_eq!(
+            flow_vector(&world, p(0, 0), water(8)),
+            Vec3::new(0.0, -1.0, 0.0)
+        );
+        // A side that blocks motion does not look at the fluid under it.
+        let mut world = MemoryWorld::new();
+        floor(&mut world, 0, 0, 3);
+        world.put(p(0, 0), water(0));
+        world.put(p(0, -1), s("stone"));
+        world.put(BlockPos::new(0, Y - 1, -1), water(0));
+        assert_eq!(flow_vector(&world, p(0, 0), water(0)), Vec3::ZERO);
     }
 }
