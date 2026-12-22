@@ -384,6 +384,16 @@ pub fn check_spawn_rules(
             || crate::world::light::raw_brightness(world, pos, 0) > 8)
 }
 
+/// A copy of one of the `item` stack the player holds in `hand`, with its components.
+fn one_of_held(cx: &MobCtx<'_>, player: i32, hand: Hand, item: ItemId) -> ItemStack {
+    cx.players
+        .equipment(player)
+        .into_iter()
+        .nth(usize::from(hand == Hand::Off))
+        .filter(|held| held.item() == item)
+        .map_or_else(|| ItemStack::of(item, 1), |held| held.copy_with_count(1))
+}
+
 /// `Wolf.mobInteract`: see the module documentation.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     use crate::interaction::use_on::SwingSource;
@@ -408,7 +418,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
         // Wolf armour: equip into an empty body slot, or repair a damaged one while sitting.
         if equippable_in_body(item) && body.is_empty() && owned && !cx.mob().is_baby() {
-            let armor = ItemStack::of(item, 1);
+            let armor = one_of_held(cx, player, hand, item);
             set_item_slot(cx, EquipmentSlot::Body, &ItemStack::EMPTY, armor);
             return InteractionResult::Success(SwingSource::Client);
         }
