@@ -1,23 +1,31 @@
 //! Game events posted by pistons, growth and other block behaviour.
 
-use plank_data::blocks::default_state;
+use plank_data::blocks::{block, default_state};
 use plank_items::{ItemId, ItemStack};
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::blocks::sign::SignEditors;
 use crate::entity::EntityRef;
+use crate::entity::push_up::turtle_egg_fall_on;
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::interaction::use_on::UseContext;
 use crate::loot::random::LegacyRandom;
 use crate::world::game_event::{GameEvent, block_center};
 use crate::world::memory::{GameEventPost, MemoryWorld};
-use crate::world::{BlockWorld, Direction};
+use crate::world::{BlockWorld, Direction, PlayerFacts};
 
 const AT: BlockPos = BlockPos::new(8, 64, 8);
 const PLAYER: i32 = 9;
 
 fn s(name: &str) -> u16 {
     default_state(&format!("minecraft:{name}")).unwrap()
+}
+
+fn sw(name: &str, properties: &[(&str, &str)]) -> u16 {
+    block(&format!("minecraft:{name}"))
+        .unwrap()
+        .state_with(properties)
+        .unwrap()
 }
 
 /// One post at the centre of [`AT`] with these facts.
@@ -104,5 +112,31 @@ fn posing_a_golem_statue_posts_block_change() {
         } else {
             assert!(posts.is_empty(), "{statue} {item}: {posts:?}");
         }
+    }
+}
+
+/// Trampling one egg off a clutch posts `BLOCK_DESTROY` with the old state and no source; the
+/// last egg posts it once, through the block's destruction.
+#[test]
+fn trampled_turtle_eggs_post_block_destroy() {
+    for eggs in ["3", "2", "1"] {
+        let mut world = MemoryWorld::new();
+        let old = sw("turtle_egg", &[("eggs", eggs)]);
+        world.put(AT, old);
+        world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(8.5, 64.4375, 8.5)));
+        world.listen(AT, 16);
+        for _ in 0..200 {
+            if world.state(AT) != old {
+                break;
+            }
+            turtle_egg_fall_on(&mut world, old, AT, EntityRef::Player(PLAYER));
+        }
+        assert_ne!(world.state(AT), old);
+        assert_post(
+            &world.take_game_events(),
+            GameEvent::BLOCK_DESTROY,
+            None,
+            Some(old),
+        );
     }
 }
