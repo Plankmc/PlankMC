@@ -900,4 +900,74 @@ mod tests {
             [0, 0, 0, 4, 1, 2]
         );
     }
+
+    #[test]
+    fn box_fill_classifies_every_face_and_reaches_both_corners() {
+        with_level(|level, piece| {
+            let (dirt, sand) = (state("minecraft:dirt"), state("minecraft:sand"));
+            piece.generate_box(
+                level,
+                &chunk_box(),
+                (8, 8, 8),
+                (12, 11, 10),
+                dirt,
+                sand,
+                false,
+            );
+            for x in 7..=13 {
+                for y in 7..=12 {
+                    for z in 7..=11 {
+                        let inside_box =
+                            (8..=12).contains(&x) && (8..=11).contains(&y) && (8..=10).contains(&z);
+                        let inner =
+                            (9..=11).contains(&x) && (9..=10).contains(&y) && (9..=9).contains(&z);
+                        let want = match (inside_box, inner) {
+                            (false, _) => 0,
+                            (true, true) => sand,
+                            (true, false) => dirt,
+                        };
+                        assert_eq!(level.block(BlockPos::new(x, y, z)), want, "{x} {y} {z}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// Both filters of the maybe box: air is left alone, and only cells with the ocean
+    /// floor more than one block above them count as inside.
+    #[test]
+    fn maybe_box_filters_air_and_exposed_cells() {
+        with_level(|level, piece| {
+            let (stone, dirt) = (state("minecraft:stone"), state("minecraft:dirt"));
+            fill_cube(level, stone, 8, 10);
+            level.set_block(BlockPos::new(9, 8, 9), 0, UPDATE_CLIENTS);
+            let mut random = Random::worldgen(3);
+            piece.generate_maybe_box(
+                level,
+                &chunk_box(),
+                &mut random,
+                1.0,
+                (8, 8, 8),
+                (10, 10, 10),
+                dirt,
+                dirt,
+                true,
+                true,
+            );
+            for x in 8..=10 {
+                for y in 8..=10 {
+                    for z in 8..=10 {
+                        let want = if (x, y, z) == (9, 8, 9) {
+                            0
+                        } else if y == 10 {
+                            stone
+                        } else {
+                            dirt
+                        };
+                        assert_eq!(level.block(BlockPos::new(x, y, z)), want, "{x} {y} {z}");
+                    }
+                }
+            }
+        });
+    }
 }
