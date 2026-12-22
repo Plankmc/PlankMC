@@ -1219,3 +1219,68 @@ fn cold_archetype_freezes_water_below_in_26_4() {
         )
     );
 }
+
+/// What the cube posted: event and source.
+fn posted(
+    world: &mut MemoryWorld,
+) -> Vec<(crate::world::game_event::GameEvent, Option<EntityRef>)> {
+    world
+        .take_game_events()
+        .into_iter()
+        .map(|post| (post.event, post.context.source))
+        .collect()
+}
+
+/// Swallowing posts the body slot's change and the cube's own `entity_interact`; priming
+/// posts `prime_fuse`; shearing posts `unequip`, then the player's `shear`.
+#[test]
+fn swallowing_priming_and_shearing_post_game_events() {
+    use crate::world::game_event::GameEvent;
+
+    let listen = |world: &mut MemoryWorld, id: i32| {
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .tick_count = 1;
+        world.listen(BlockPos::new(0, 64, 0), 16);
+        world.take_game_events();
+    };
+    let cube = |id| Some(EntityRef::Stored(id));
+
+    let mut world = MemoryWorld::new();
+    player_holding(&mut world, "minecraft:tnt");
+    let id = add_sulfur(&mut world);
+    listen(&mut world, id);
+    run(&mut world, id, |cx| interact(cx, 7, Hand::Main));
+    assert_eq!(
+        posted(&mut world),
+        [
+            (GameEvent::UNEQUIP, cube(id)),
+            (GameEvent::ENTITY_INTERACT, cube(id)),
+        ]
+    );
+
+    let mut world = MemoryWorld::new();
+    world.context().rules.tnt_explodes = true;
+    let lit = sulfur_holding(&mut world, "minecraft:tnt");
+    listen(&mut world, lit);
+    assert!(run(&mut world, lit, |cx| prime_time(cx, false)));
+    assert!(!run(&mut world, lit, |cx| prime_time(cx, false)));
+    assert_eq!(posted(&mut world), [(GameEvent::PRIME_FUSE, cube(lit))]);
+
+    let mut world = MemoryWorld::new();
+    player_holding(&mut world, "minecraft:shears");
+    let sheared = sulfur_holding(&mut world, "minecraft:white_wool");
+    listen(&mut world, sheared);
+    run(&mut world, sheared, |cx| interact(cx, 7, Hand::Main));
+    assert_eq!(
+        posted(&mut world),
+        [
+            (GameEvent::UNEQUIP, cube(sheared)),
+            (GameEvent::SHEAR, Some(EntityRef::Player(7))),
+        ]
+    );
+}
