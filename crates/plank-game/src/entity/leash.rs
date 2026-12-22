@@ -95,6 +95,11 @@ pub struct LeashData {
     /// `delayedLeashInfo` being replaced by a live holder): runtime only, never saved, so a
     /// load starts unresolved and restores its holder.
     resolved: bool,
+    /// The player who held it left the server, died or stopped being able to interact with
+    /// the level while this entity was loaded: the next leash tick cuts the leash, even when
+    /// a player of the same UUID is back (vanilla keeps the removed player object as the
+    /// holder). Runtime only, never saved: a saved entity relinks by UUID.
+    holder_gone: bool,
 }
 
 impl LeashData {
@@ -105,7 +110,18 @@ impl LeashData {
             raw: None,
             angular_momentum: 0.0,
             resolved: true,
+            holder_gone: false,
         }
+    }
+
+    /// Whether the live holder is gone for good (see [`mark_holder_gone`](Self::mark_holder_gone)).
+    pub const fn is_holder_gone(&self) -> bool {
+        self.holder_gone
+    }
+
+    /// Records that the live holder is gone; the next leash tick cuts the leash.
+    pub fn mark_holder_gone(&mut self) {
+        self.holder_gone = true;
     }
 
     /// Whether the holder was resolved since the data was read (`delayedLeashInfo` is gone).
@@ -141,6 +157,7 @@ impl LeashData {
             raw: Some(tag.clone()),
             angular_momentum: 0.0,
             resolved: false,
+            holder_gone: false,
         }
     }
 
@@ -189,6 +206,7 @@ impl LeashData {
     pub fn set_holder(&mut self, holder: Option<Holder>) {
         self.holder = holder;
         self.resolved = holder.is_some();
+        self.holder_gone = false;
     }
 
     /// The tag to store: the stored tag when the holder did not change, the canonical

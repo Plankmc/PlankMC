@@ -10,6 +10,7 @@
 //!   its collar is dyed, food heals it, wolf armour equips; a cat sits; a parrot sits by an
 //!   item; a tamed horse takes its armour.
 //! * [`leash_fence`]: a lead on a wolf, then on a fence (the knot and the re-link).
+//! * [`leash_holder_quit`]: a player leaves the server holding a cow on a leash.
 //! * [`breeding_wolf`]: two tamed wolves fed until a pup (variant masked).
 //!
 //! ```text
@@ -31,8 +32,8 @@ use anyhow::{Result, ensure};
 use plank_types::offline_uuid;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, clear_victims, differential, differential_with, is_pickup, mask,
-    no_graze_floor, setup, shape_only, uuid_ints,
+    ALPHA, BRAVO, Lab, Style, clear_victims, differential, differential_two_players,
+    differential_with, is_pickup, mask, no_graze_floor, norm_labels, setup, shape_only, uuid_ints,
 };
 
 /// The pet kinds of the summon grid. The axolotl stands in a pool (it dries out on land).
@@ -379,6 +380,65 @@ async fn leash_body(lab: &mut Lab<'_>) -> Result<()> {
         .count();
     lab.out.push(format!("knots {knot}"));
     lab.out.push(format!("wolves {leashed}"));
+    Ok(())
+}
+
+/// Bravo holds a cow on a leash and leaves the server: at which step Alpha sees the link
+/// cut and the lead item, and where the item appears.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn leash_holder_quit() {
+    differential_two_players("pets_leash_holder_quit", |lab| {
+        Box::pin(holder_quit_body(lab))
+    });
+}
+
+async fn holder_quit_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "gamemode creative Bravo",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 2.5 -60 2.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let ints = uuid_ints(offline_uuid(BRAVO));
+    let from_summon = lab.s.records().len();
+    lab.summon(
+        "cow",
+        "cow",
+        [3.5, -60.0, 0.5],
+        &format!("{{PersistenceRequired:1b,NoAI:1b,Silent:1b,leash:{{UUID:{ints}}}}}"),
+    )
+    .await?;
+    lab.steps("leashed", 3).await?;
+    // The scene is only worth its name when the leash was on before the quit.
+    lab.require_lines(from_summon, "the cow leashed to Bravo", |l| {
+        l.starts_with("leash ") && !l.ends_with(" -> none")
+    })?;
+    let from = lab.s.records().len();
+    lab.s.leave(BRAVO).await?;
+    lab.steps("gone", 3).await?;
+    let mut lines = Vec::new();
+    for (step, index) in (from..lab.s.records().len()).enumerate() {
+        for line in lab.record_lines_of(ALPHA, index, Style::QUIET) {
+            if line.starts_with("leash ")
+                || (line.starts_with("add_entity ") && line.contains(" item "))
+            {
+                // The item's drawn velocity and data differ; its position is the cow's.
+                let line = line.split(" data ").next().unwrap_or_default();
+                lines.push(format!("record {step}: {}", norm_labels(line, "<none>")));
+            }
+        }
+    }
+    ensure!(
+        lines.iter().any(|line| line.contains("add_entity ")),
+        "no lead item appeared: {lines:?}"
+    );
+    lab.out.push("## the holder quit".to_owned());
+    lab.out.extend(lines);
     Ok(())
 }
 

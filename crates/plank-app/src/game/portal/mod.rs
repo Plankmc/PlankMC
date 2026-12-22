@@ -368,6 +368,9 @@ impl ServerState {
     /// respawn (`client_command` `PERFORM_RESPAWN`, `game::player::respawn`).
     fn show_end_credits(&mut self, connection: ConnectionId) {
         self.leave_level(connection);
+        if let Some(uuid) = self.players.get(&connection).map(Player::uuid) {
+            self.leash_holder_gone(uuid);
+        }
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

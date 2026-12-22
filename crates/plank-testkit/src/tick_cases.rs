@@ -3025,6 +3025,22 @@ impl<'a> TickScript<'a> {
         report
     }
 
+    /// `name` quits cleanly in the middle of the script, then the others settle. Later records
+    /// have no lines of theirs; the script's first player must stay.
+    pub async fn leave(&mut self, name: &str) -> Result<()> {
+        let index = self
+            .players
+            .iter()
+            .position(|player| player.name == name)
+            .with_context(|| format!("no player {name}"))?;
+        anyhow::ensure!(
+            index != 0,
+            "{name} runs the script's commands and cannot leave"
+        );
+        self.players.remove(index).session.disconnect().await?;
+        self.settle().await
+    }
+
     /// Every player quits cleanly; returns the report with each player's lines passed through
     /// `keep` first (see [`TickScript::report_with`]).
     pub async fn finish_with(self, keep: impl Fn(&[String]) -> Vec<String>) -> Result<Report> {

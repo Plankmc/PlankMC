@@ -28,6 +28,8 @@ mod end;
 mod generation_spawn;
 /// The `set_jigsaw_block` packet (jigsaw blocks).
 mod jigsaw_blocks;
+/// A leash whose holder leaves, dies or changes dimension.
+mod leash_holder;
 /// The nether and the end beside the overworld (M12).
 pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).

@@ -216,6 +216,18 @@ impl ServerState {
         all
     }
 
+    /// The player object holding leashes is gone or can no longer interact with its level
+    /// (quit, death, respawn, end credits, spectator): the mobs and vehicles it held in any
+    /// level drop their leads at their next leash tick (`Leashable.tickLeash`).
+    pub(crate) fn leash_holder_gone(&mut self, uuid: Uuid) {
+        for changes in self.all_block_changes_mut() {
+            plank_game::entity::mob::leash::player_holder_gone(
+                &mut changes.context.entities,
+                uuid.as_u128(),
+            );
+        }
+    }
+
     /// `/save-on` and `/save-off` (vanilla's `noSave` of every level): whether any level's
     /// chunk autosave changed.
     pub(crate) fn set_autosave(&mut self, on: bool) -> bool {

@@ -56,6 +56,7 @@ use crate::entity::leash::{
 };
 use crate::entity::players::PlayerPort;
 use crate::entity::static_entity::{StaticEntity, StaticKind};
+use crate::entity::store::EntityStore;
 use crate::entity::{self, EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use crate::hooks::{Decision, Leash, PlayerRef, Unleash};
 use crate::world::events::SoundSource;
@@ -357,6 +358,42 @@ fn saved_holder_of(entity: &entity::Entity) -> Option<Holder> {
 /// Whether the mob `id`'s leash holder was resolved since its data was read.
 fn holder_resolved(world: &dyn BlockWorld, id: i32) -> bool {
     leash_of(world, id).is_some_and(|data| data.is_resolved())
+}
+
+/// The cut of a leash whose holder or leashed entity can no longer interact with the level:
+/// the lead drops unless `entity_drops` is off.
+fn cut_holder_gone(world: &mut dyn BlockWorld, id: i32) {
+    let reason = if leashee_alive(world.as_dyn(), id) {
+        UnleashReason::HolderGone
+    } else {
+        UnleashReason::LeashedGone
+    };
+    let drop = world.context_ref().rules.entity_drops;
+    drop_leash(world, id, drop, reason);
+}
+
+/// The player `uuid` stops being a holder (quit, death, respawn, end credits, spectator):
+/// every loaded entity of `entities` whose live holder it is cuts its leash at its next
+/// leash tick. A saved, not yet resolved leash is left to relink or time out. Called for
+/// every level, since the holder may be in another one.
+pub fn player_holder_gone(entities: &mut EntityStore, uuid: u128) {
+    let held: Vec<i32> = entities
+        .iter()
+        .filter(|entity| {
+            saved_holder_of(entity).is_some_and(|saved| same_holder(saved, Holder::Entity(uuid)))
+        })
+        .map(|entity| entity.base.id)
+        .collect();
+    for id in held {
+        let data = match entities.get_mut(id).map(|entity| &mut entity.kind) {
+            Some(EntityKind::Mob(mob)) => mob.mob.leash.as_mut(),
+            Some(EntityKind::Vehicle(vehicle)) => vehicle.leash.as_mut(),
+            _ => None,
+        };
+        if let Some(data) = data.filter(|data| data.is_resolved()) {
+            data.mark_holder_gone();
+        }
+    }
 }
 
 /// Marks the leashable `id`'s leash holder resolved (a live attachment).
@@ -865,6 +902,13 @@ pub fn tick(
         }
     }
 
+    // A player holder that left, died or turned spectator, wherever it was: the leash is
+    // cut here, before a player of the same UUID can be taken for the holder again.
+    if leash_of(world.as_dyn(), id).is_some_and(|data| data.is_holder_gone()) {
+        cut_holder_gone(world, id);
+        return;
+    }
+
     let Some(mut view) = resolve_holder(world.as_dyn(), holder) else {
         // Identity kept while the holder is unloaded; once the mob's tick count passes 100
         // the saved link times out (vanilla's `restoreLeashFromSave`): the lead drops here
@@ -888,13 +932,7 @@ pub fn tick(
     }
     mark_resolved(world, id);
     if !view.alive {
-        let reason = if leashee_alive(world.as_dyn(), id) {
-            UnleashReason::HolderGone
-        } else {
-            UnleashReason::LeashedGone
-        };
-        let drop = world.context_ref().rules.entity_drops;
-        drop_leash(world, id, drop, reason);
+        cut_holder_gone(world, id);
         return;
     }
 
@@ -1956,6 +1994,45 @@ mod tests {
         world.step(1);
         assert!(leash_of(&world, mob).is_some());
         assert!(entity_mob(&world, mob).unwrap().mob.home.is_some());
+        assert_eq!(dropped_leads(&world), 0);
+    }
+
+    /// Vanilla keeps the removed player object as the holder: a player of the same UUID who
+    /// is back before the mob ticks again is not that holder.
+    #[test]
+    fn a_holder_that_was_gone_is_not_relinked_to_its_return() {
+        let mut world = flat();
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let uuid = world.players()[0].uuid;
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        store_leash(&mut world, mob, Some(LeashData::new(Holder::Entity(uuid))));
+        world.step(1);
+        assert!(leash_of(&world, mob).is_some());
+
+        player_holder_gone(&mut world.context().entities, uuid);
+        world.step(1);
+
+        assert!(leash_of(&world, mob).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+    }
+
+    /// A leash read from a save has no live holder yet: it relinks by UUID.
+    #[test]
+    fn an_unresolved_leash_outlives_its_holders_quit() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let tag = LeashData::new(Holder::Entity(42)).to_tag().unwrap();
+        store_leash(&mut world, mob, Some(LeashData::from_tag(&tag)));
+
+        player_holder_gone(&mut world.context().entities, 42);
+        world.step(1);
+
+        assert!(leash_of(&world, mob).is_some());
         assert_eq!(dropped_leads(&world), 0);
     }
 

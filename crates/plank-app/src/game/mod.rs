@@ -1786,6 +1786,8 @@ impl ServerState {
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
+        // The mobs it held drop their leads; a saved mob keeps the UUID and relinks.
+        self.leash_holder_gone(player.uuid());
         // `onTrackingEnd`: the level's sleeping player list loses the player.
         self.update_sleeping_player_list();
         info!("{} lost connection: {reason}", player.name());
