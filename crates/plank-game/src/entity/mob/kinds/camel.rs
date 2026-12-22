@@ -762,6 +762,10 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
         }
         if state.dashing && state.dash_cooldown < 50 && (on_ground || in_liquid || riding) {
             state.dashing = false;
+            // `onSyncedDataUpdated` of the flag: a cooldown that ran out starts again.
+            if state.dash_cooldown == 0 {
+                state.dash_cooldown = DASH_COOLDOWN_TICKS;
+            }
         }
         if state.dash_cooldown > 0 {
             state.dash_cooldown -= 1;
@@ -970,8 +974,9 @@ pub fn player_controls(mob: &Mob) -> bool {
     super::super::saddle::is_saddled(mob)
 }
 
-/// `tickRidden`: stand up when the rider pushes forward, the rider's rotation unless it
-/// refuses to move, then a pending jump on the ground.
+/// `tickRidden`: the rider's rotation unless it refuses to move. The official method also
+/// stands a sitting camel up on the controller's `zza`, which only the rider's client sets,
+/// so a server never does (measured against Paper 26.3 and 26.4).
 pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
     let Some(rider_living) = cx.players.living(rider) else {
         return;
@@ -980,10 +985,6 @@ pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
         return;
     };
     let time = cx.game_time();
-    let forward = cx.players.ride_input(rider).zza() > 0.0;
-    if forward && camel.sitting() && !camel.in_pose_transition(time) {
-        stand_up(cx);
-    }
     let (yaw, pitch) = if camel.refuses_to_move(time) {
         (cx.base().yaw, cx.base().pitch)
     } else {
@@ -1613,5 +1614,34 @@ mod tests {
             .count();
         assert_eq!(heard, 1, "the dash-ready sound plays once");
         assert_eq!(state(cx.mob()).unwrap().dash_cooldown, 0);
+    }
+
+    /// `setDashing(false)` passes `onSyncedDataUpdated`, which starts the cooldown anew when
+    /// it has already run out (a dash that stayed airborne past its cooldown).
+    #[test]
+    fn m11d_rd_camel_dash_ending_after_its_cooldown_starts_it_again() {
+        let (mut world, camel) = m11d_ridden("minecraft:camel");
+        {
+            let camel_state = state_mut(m11d_mob_mut(&mut world, camel)).unwrap();
+            camel_state.dash_cooldown = 0;
+            camel_state.dashing = true;
+        }
+        world
+            .context()
+            .entities
+            .get_mut(camel)
+            .unwrap()
+            .base
+            .on_ground = true;
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: camel,
+        };
+        post_tick(&mut cx);
+        let after = state(cx.mob()).unwrap();
+        assert!(!after.dashing);
+        assert_eq!(after.dash_cooldown, 54);
     }
 }

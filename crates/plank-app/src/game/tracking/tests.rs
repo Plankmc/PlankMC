@@ -1014,7 +1014,11 @@ fn riding_jump_command_stores_and_clears_the_charge() {
 fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
     let (mut game, _alpha, bravo) = settled_pair();
     let at = game.player(2).pos();
-    let pig = game.state.summon_entity("minecraft:pig", at, None).unwrap();
+    // A boat: its first player passenger steers it.
+    let boat = game
+        .state
+        .summon_entity("minecraft:oak_boat", at, None)
+        .unwrap();
     let player_id = game.player(2).entity_id();
     {
         let (mut world, mut players) = game.state.entity_phase_parts();
@@ -1022,7 +1026,7 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
             &mut world,
             &mut players,
             player_id,
-            pig
+            boat
         ));
     }
     // Mounting teleported the rider's client; its confirmation lets the vehicle moves in.
@@ -1056,7 +1060,7 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
         .block_changes
         .context
         .entities
-        .get(pig)
+        .get(boat)
         .unwrap()
         .base
         .pos;
@@ -1068,7 +1072,7 @@ fn m11d_seam_riding_a_vehicle_move_is_applied_or_corrected() {
         .block_changes
         .context
         .entities
-        .get(pig)
+        .get(boat)
         .unwrap()
         .base
         .pos;

@@ -15,6 +15,8 @@
 //! * A mob a player steers is simulated by that player's client: [`super::mob::tick`] runs
 //!   only the kind's `tickRidden` for it (no AI, no travel, no motion).
 
+use plank_types::Vec3;
+
 use super::EntityKind;
 use super::mob::{MobCtx, kinds};
 use super::players::PlayerPort;
@@ -112,6 +114,51 @@ pub fn controlling_player_in(world: &dyn BlockWorld, vehicle: i32) -> Option<i32
     let first = *entity.base.passenger_ids.first()?;
     super::mob::steer::player_facts(world, first)?;
     player_controller(world, entity, first)
+}
+
+/// `onClimbable` of the stored mob `id` (`false` for any other entity).
+pub fn on_climbable(world: &dyn BlockWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind, EntityKind::Mob(mob)
+            if super::mob::kinds::spider::climbable_override(mob)
+                .unwrap_or_else(|| crate::living::travel::on_climbable(world, entity.base.pos)))
+    })
+}
+
+/// `Entity.getKnownMovement` of the stored entity `id`: the movement the client of the
+/// player that steers it reported, else its delta movement; a minecart's is held to 0.4 a
+/// horizontal axis (`OldMinecartBehavior.getKnownMovement`).
+pub fn known_movement(world: &dyn BlockWorld, id: i32) -> Vec3 {
+    let rider = controlling_player_in(world, id)
+        .and_then(|player| super::mob::steer::player_facts(world, player));
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return Vec3::ZERO;
+    };
+    let movement = rider.map_or(entity.base.motion, |facts| facts.known_movement);
+    match &entity.kind {
+        EntityKind::Vehicle(vehicle) if vehicle.minecart().is_some() => Vec3::new(
+            movement.x.clamp(-0.4, 0.4),
+            movement.y,
+            movement.z.clamp(-0.4, 0.4),
+        ),
+        _ => movement,
+    }
+}
+
+/// `ServerPlayer.getKnownMovement` of `player`, riding `vehicle`, whose own client movement
+/// is `own`: a passenger that does not steer its vehicle moves as the vehicle does.
+pub fn player_known_movement(
+    world: &dyn BlockWorld,
+    player: i32,
+    vehicle: Option<i32>,
+    own: Vec3,
+) -> Vec3 {
+    match vehicle {
+        Some(vehicle) if controlling_player_in(world, vehicle) != Some(player) => {
+            known_movement(world, vehicle)
+        }
+        _ => own,
+    }
 }
 
 /// The class part of `getControllingPassenger` once `first` is known to be a player: a boat

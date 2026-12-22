@@ -1123,6 +1123,10 @@ async fn frozen_mobs_body(lab: &mut Lab<'_>) -> Result<()> {
 }
 
 fn differential_26_4(test: &str, body: crate::differential_mobs::Body) {
+    differential_26_4_with(test, body, &[ALPHA]);
+}
+
+fn differential_26_4_with(test: &str, body: crate::differential_mobs::Body, names: &[&str]) {
     plank_testkit::harness::ensure_paper_26_4().expect("the Paper 26.4 reference container");
     differential_with_players(
         &plank_testkit::tick_cases::TickSetup {
@@ -1131,7 +1135,7 @@ fn differential_26_4(test: &str, body: crate::differential_mobs::Body) {
         },
         test,
         body,
-        &[ALPHA],
+        names,
     );
 }
 
@@ -1215,4 +1219,146 @@ fn steered_horse_stays_26_4() {
     differential_26_4("mounts_steered_horse_26_4", |lab| {
         Box::pin(steered_horse_body(lab))
     });
+}
+
+// =============================================================================================
+// A sitting camel under a rider
+// =============================================================================================
+
+/// Alpha mounts a sitting camel and holds forward: what the server makes of its pose.
+async fn sitting_camel_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let camel = lab
+        .summon(
+            "camel",
+            "camel",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b,LastPoseTick:-1L,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &camel).await?;
+    lab.steps("mounted", 2).await?;
+    lab.input(input_flags::FORWARD).await?;
+    lab.steps("forward held", 8).await?;
+    let pose = lab
+        .cmd("data get entity @e[type=camel,tag=m,limit=1] LastPoseTick")
+        .await?;
+    let sitting = pose
+        .rsplit(' ')
+        .next()
+        .is_some_and(|tick| tick.starts_with('-'));
+    lab.out.push(format!("camel still sitting: {sitting}"));
+    let seated = lab
+        .cmd("data get entity @e[type=camel,tag=m,limit=1] Passengers[0].id")
+        .await?;
+    lab.out.push(seated);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sitting_camel_forward() {
+    differential("mounts_sitting_camel", |lab| {
+        Box::pin(sitting_camel_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sitting_camel_forward_26_4() {
+    differential_26_4("mounts_sitting_camel_26_4", |lab| {
+        Box::pin(sitting_camel_body(lab))
+    });
+}
+
+// =============================================================================================
+// A ridden horse is heard by a second player
+// =============================================================================================
+
+fn horse_move_sound(line: &str) -> Option<String> {
+    let line = mount_line_raw(line)?;
+    let sound = line.starts_with("sound ")
+        && (line.contains("entity.horse.step") || line.contains("entity.horse.gallop"));
+    sound.then_some(line)
+}
+
+/// Alpha walks its saddled horse over flat ground in vehicle moves, with and without the
+/// forward key; Bravo hears its steps and gallop.
+async fn horse_sounds_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "gamemode creative Bravo",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "tp Bravo 10.5 -60 4.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let horse = lab
+        .summon(
+            "horse",
+            "horse",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,Tame:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.steps("settle", 2).await?;
+    lab.interact("mount", &horse).await?;
+    lab.steps("mounted", 2).await?;
+    let mut x = 2.5;
+    // Out with the forward key, back without it.
+    for (title, keys, stride) in [
+        ("forward held", input_flags::FORWARD, 0.5),
+        ("no key", 0, -0.5),
+    ] {
+        lab.input(keys).await?;
+        lab.steps("keys", 2).await?;
+        let from = lab.s.records().len();
+        for _ in 0..30 {
+            x += stride;
+            move_vehicle(lab, "walk", [x, -60.0, 0.5], true).await?;
+        }
+        lab.steps("heard", 2).await?;
+        let mut counts = std::collections::BTreeMap::new();
+        for index in from..lab.s.records().len() {
+            for line in lab.record_lines_of(BRAVO, index, Style::QUIET) {
+                if let Some(line) = horse_move_sound(&line) {
+                    *counts.entry(line).or_insert(0) += 1;
+                }
+            }
+        }
+        anyhow::ensure!(!counts.is_empty(), "{title}: Bravo heard nothing");
+        lab.out.push(format!("## {title}"));
+        for (line, count) in counts {
+            lab.out.push(format!("  {count} x {line}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, two players"]
+fn ridden_horse_sounds() {
+    differential_two_players("mounts_ridden_horse_sounds", |lab| {
+        Box::pin(horse_sounds_body(lab))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank, two players"]
+fn ridden_horse_sounds_26_4() {
+    differential_26_4_with(
+        "mounts_ridden_horse_sounds_26_4",
+        |lab| Box::pin(horse_sounds_body(lab)),
+        &[ALPHA, BRAVO],
+    );
 }

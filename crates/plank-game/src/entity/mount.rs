@@ -1352,17 +1352,15 @@ pub fn on_removing_with_players(
         .get(id)
         .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
     for rider in riders {
-        if players.living(rider).is_some() {
-            if unlink_player(world, players, id, rider) {
-                // `ServerPlayer.removeVehicle`: the vehicle's passenger list, now without
-                // the rider, goes to the rider's own client.
-                let passengers = world
-                    .context_ref()
-                    .entities
-                    .get(id)
-                    .map_or_else(Vec::new, |ridden| ridden.base.passenger_ids.clone());
-                players.send_passengers(rider, id, &passengers);
-            }
+        if players.living(rider).is_some() && unlink_player(world, players, id, rider) {
+            // `ServerPlayer.removeVehicle`: the vehicle's passenger list, now without the
+            // rider, goes to the rider's own client.
+            let passengers = world
+                .context_ref()
+                .entities
+                .get(id)
+                .map_or_else(Vec::new, |ridden| ridden.base.passenger_ids.clone());
+            players.send_passengers(rider, id, &passengers);
         }
     }
     on_removing(world, id, destroy);

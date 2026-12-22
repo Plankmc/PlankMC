@@ -167,7 +167,7 @@ fn try_to_setup_siege(world: &mut dyn BlockWorld, siege: &mut Siege) -> bool {
         if player.spectator {
             continue;
         }
-        let at = player_block(player);
+        let at = player_block(&player);
         // The biome is only consulted for a player standing in a village.
         if !is_village(world, at) {
             continue;
@@ -267,7 +267,7 @@ fn biome_in_tag(world: &dyn BlockWorld, pos: BlockPos, tag: &str) -> bool {
 }
 
 /// The player's `blockPosition`.
-fn player_block(player: crate::world::PlayerFacts) -> BlockPos {
+fn player_block(player: &crate::world::PlayerFacts) -> BlockPos {
     #[allow(
         clippy::cast_possible_truncation,
         reason = "Mth.floor of the coordinate"

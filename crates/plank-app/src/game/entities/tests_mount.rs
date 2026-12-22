@@ -1414,7 +1414,11 @@ fn a_living_mounts_effects_reach_its_rider_and_leave_with_it() {
     board(&mut state, horse);
     assert_eq!(
         dismount_packets(&alex, horse),
-        [Sent::Position, Sent::Effect(wire(speed))]
+        [
+            Sent::Position,
+            Sent::Effect(wire(speed)),
+            Sent::Passengers(vec![alex_id]),
+        ]
     );
     state.tick(Instant::now());
     clear(&alex);

@@ -1961,22 +1961,20 @@ fn sprint_counter_only_advances_in_26_3() {
     }
 }
 
-/// `AbstractHorse.tickRidden`: the ridden input's forward axis never resets the gallop
-/// counter on the server (the authoritative branch is the client's); 26.4 resets from the
-/// rider's last client input only (not forward, or backward).
+/// `AbstractHorse.tickRidden` on a server: 26.3 never resets the gallop counter (that
+/// branch is the client's); 26.4 resets it from the rider's last client input (not
+/// forward, or backward).
 #[test]
 fn gallop_counter_reset_reads_only_the_client_input_in_26_4() {
     use plank_data::{GameVersion, game_data};
 
-    // Version, ridden forward axis, client forward, client backward, resets.
-    for (version, ridden_forward, forward, backward, resets) in [
-        (GameVersion::V26_3, 0.0, true, false, false),
-        (GameVersion::V26_3, -1.0, true, false, false),
-        (GameVersion::V26_3, 1.0, true, false, false),
-        (GameVersion::V26_4, 0.0, true, false, false),
-        (GameVersion::V26_4, 1.0, true, false, false),
-        (GameVersion::V26_4, 1.0, false, false, true),
-        (GameVersion::V26_4, 1.0, true, true, true),
+    // Version, client forward, client backward, resets.
+    for (version, forward, backward, resets) in [
+        (GameVersion::V26_3, true, false, false),
+        (GameVersion::V26_3, false, true, false),
+        (GameVersion::V26_4, true, false, false),
+        (GameVersion::V26_4, false, false, true),
+        (GameVersion::V26_4, true, true, true),
     ] {
         game_data::with_version(version, || {
             let mut world = MemoryWorld::new();
@@ -1997,11 +1995,11 @@ fn gallop_counter_reset_reads_only_the_client_input_in_26_4() {
                 players: &mut players,
                 id,
             };
-            tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, ridden_forward));
+            tick_ridden(&mut cx, PLAYER);
             assert_eq!(
                 horse_of(cx.world, id).gallop_sound_counter,
                 if resets { 0 } else { 7 },
-                "{version:?} ridden={ridden_forward} forward={forward} backward={backward}"
+                "{version:?} forward={forward} backward={backward}"
             );
         });
     }

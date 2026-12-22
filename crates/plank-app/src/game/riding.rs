@@ -14,6 +14,7 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, input_flags};
+use plank_types::Vec3;
 
 use super::ServerState;
 use super::player::Player;
@@ -73,6 +74,27 @@ pub(crate) fn on_open_inventory(state: &mut ServerState, connection: ConnectionI
         });
     if opens {
         super::containers::open_mount_screen(state, connection, vehicle);
+    }
+}
+
+impl ServerState {
+    /// `ServerPlayer.getKnownMovement` of `connection`'s player
+    /// ([`plank_game::entity::riding::player_known_movement`]).
+    pub(in crate::game) fn known_movement_of(&mut self, connection: ConnectionId) -> Vec3 {
+        let Some(player) = self.players.get(&connection) else {
+            return Vec3::ZERO;
+        };
+        let (id, vehicle, own) = (
+            player.entity_id(),
+            player.vehicle(),
+            player.vitals().known_movement,
+        );
+        if vehicle.is_none() {
+            return own;
+        }
+        let facts = self.player_facts();
+        let world = self.level_blocks().with_players(facts);
+        plank_game::entity::riding::player_known_movement(&world, id, vehicle, own)
     }
 }
 

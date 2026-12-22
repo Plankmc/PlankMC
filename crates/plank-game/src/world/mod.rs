@@ -851,6 +851,10 @@ pub struct PlayerFacts {
     pub explosion_knockback_resistance: f64,
     /// `minecraft:block_interaction_range` (the brush's view ray reads it).
     pub block_interaction_range: f64,
+    /// The movement the player's client last reported (`lastKnownClientMovement`): of the
+    /// player, or of the vehicle it steers ([`crate::entity::riding::player_known_movement`]
+    /// for `getKnownMovement`).
+    pub known_movement: Vec3,
 }
 
 impl PlayerFacts {
@@ -895,6 +899,7 @@ impl PlayerFacts {
             knockback_resistance: 0.0,
             explosion_knockback_resistance: 0.0,
             block_interaction_range: 4.5,
+            known_movement: Vec3::ZERO,
         }
     }
 }

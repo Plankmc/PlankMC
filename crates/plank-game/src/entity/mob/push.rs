@@ -260,12 +260,15 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
 /// player's own share is left alone (the client owns its motion); the cramming roll draws from
 /// the player's random and hurts only the player, so it is not modelled here.
 /// `pusher_team` is the pushing player's scoreboard team: a `never` collision rule there
-/// selects no target (`EntitySelector.pushableBy`). Returns whether a mob was pushed.
+/// selects no target (`EntitySelector.pushableBy`). `vehicle` is what the player rides:
+/// nothing of the same vehicle stack is pushed (`isPassengerOfSameVehicle`). Returns
+/// whether a mob was pushed.
 pub fn pushed_by_player(
     world: &mut dyn BlockWorld,
     feet: Vec3,
     aabb: &plank_data::shapes::Aabb,
     pusher_team: Option<u16>,
+    vehicle: Option<i32>,
 ) -> bool {
     let mut targets = Vec::new();
     {
@@ -275,10 +278,12 @@ pub fn pushed_by_player(
         if !view.context_ref().teams.can_collide_ids(pusher_team, None) {
             return false;
         }
+        let own_root = vehicle.map(|vehicle| root_vehicle(view, vehicle));
         view.context_ref()
             .entities
             .query_each(aabb, |entry, record| {
                 if let (IndexEntry::Entity(id), Some(record)) = (entry, record)
+                    && own_root.is_none_or(|own| own != root_vehicle(view, id))
                     && let Some(pos) = record_pushable(view, record)
                 {
                     targets.push((id, pos));
@@ -299,6 +304,19 @@ pub fn pushed_by_player(
         }
     }
     own > 0
+}
+
+/// The bottom of the stored entity `id`'s vehicle stack (`getRootVehicle`).
+fn root_vehicle(world: &dyn BlockWorld, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        let store = &world.context_ref().entities;
+        match store.get(root).and_then(|e| e.base.vehicle) {
+            Some(vehicle) => root = vehicle,
+            None => break,
+        }
+    }
+    root
 }
 
 #[cfg(test)]

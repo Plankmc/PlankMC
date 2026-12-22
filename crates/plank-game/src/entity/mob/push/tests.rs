@@ -122,7 +122,7 @@ fn a_player_pushes_the_mobs_it_overlaps() {
     let cow = cow_at(&mut world, 0.5);
     let feet = Vec3::new(0.0, 64.0, 0.5);
     let player_box = [-0.3, 64.0, 0.2, 0.3, 65.8, 0.8];
-    pushed_by_player(&mut world, feet, &player_box, None);
+    pushed_by_player(&mut world, feet, &player_box, None, None);
     let pushed = motion(&world, cow);
     assert_eq!(
         pushed,
@@ -131,7 +131,7 @@ fn a_player_pushes_the_mobs_it_overlaps() {
     assert!(pushed.x > 0.0);
     // Out of the box: nothing.
     let far = cow_at(&mut world, 5.0);
-    pushed_by_player(&mut world, feet, &player_box, None);
+    pushed_by_player(&mut world, feet, &player_box, None, None);
     assert_eq!(motion(&world, far), Vec3::new(0.0, 0.0, 0.0));
 }
 
@@ -152,7 +152,7 @@ fn a_player_on_a_never_team_pushes_nothing() {
     let rules = TeamRules::from_scoreboard(&board);
     let team = rules.member_id("Alex");
     world.context().teams = rules;
-    assert!(!pushed_by_player(&mut world, feet, &player_box, team));
+    assert!(!pushed_by_player(&mut world, feet, &player_box, team, None));
     assert_eq!(motion(&world, cow), Vec3::new(0.0, 0.0, 0.0));
 }
 

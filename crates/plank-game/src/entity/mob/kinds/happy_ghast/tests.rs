@@ -235,35 +235,6 @@ fn m11d_hg_takes_four_riders() {
 }
 
 #[test]
-fn m11d_hg_a_ridden_ghast_has_no_travel_input() {
-    let (mut world, ghast) = world_with_ghast();
-    world.add_player(PlayerFacts::standing(PLAYER, AT));
-    let mut players = world.memory_players().clone();
-    players.get_mut(PLAYER).unwrap().yaw = 0.0;
-    players.get_mut(PLAYER).unwrap().pitch = 0.0;
-    let start = AT;
-    {
-        let mut cx = MobCtx {
-            world: &mut world,
-            players: &mut players,
-            id: ghast,
-        };
-        cx.mob_mut().mob.equipment.set(
-            EquipmentSlot::Body,
-            plank_items::ItemStack::of(harness_item(), 1),
-        );
-        assert!(crate::entity::mount::mount_player(
-            cx.world, cx.players, PLAYER, ghast
-        ));
-        tick_ridden(&mut cx, PLAYER);
-    }
-    travel(&mut world, ghast);
-    let end = world.context_ref().entities.get(ghast).unwrap().base.pos;
-    // The travel has no input of its own: a ghast at rest stays.
-    assert_eq!(end, start);
-}
-
-#[test]
 fn m11d_hg_unharnessed_ghast_is_not_ridden() {
     let (mut world, ghast) = world_with_ghast();
     world.add_player(PlayerFacts::standing(PLAYER, AT));

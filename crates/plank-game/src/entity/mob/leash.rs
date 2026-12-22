@@ -194,7 +194,7 @@ fn stored_view(world: &dyn BlockWorld, id: i32) -> Option<HolderView> {
     let mut view = HolderView {
         holder: EntityRef::Stored(id),
         pos: base.pos,
-        motion: base.motion,
+        motion: crate::entity::riding::known_movement(world, id),
         yaw: base.yaw,
         width: base.width,
         height: base.height,
@@ -222,14 +222,19 @@ fn stored_view(world: &dyn BlockWorld, id: i32) -> Option<HolderView> {
 }
 
 /// A player holder from the level's facts (the game crate does not know the player's yaw).
-fn player_view(facts: &PlayerFacts) -> HolderView {
+fn player_view(world: &dyn BlockWorld, facts: &PlayerFacts) -> HolderView {
     let b = facts.bounding_box;
     #[allow(clippy::cast_possible_truncation, reason = "the box extents are small")]
     let (width, height) = ((b[3] - b[0]) as f32, (b[4] - b[1]) as f32);
     HolderView {
         holder: EntityRef::Player(facts.entity_id),
         pos: facts.feet,
-        motion: Vec3::ZERO,
+        motion: crate::entity::riding::player_known_movement(
+            world,
+            facts.entity_id,
+            facts.vehicle,
+            facts.known_movement,
+        ),
         yaw: 0.0,
         width,
         height,
@@ -307,7 +312,7 @@ pub fn resolve_holder(world: &dyn BlockWorld, holder: Holder) -> Option<HolderVi
                     .players()
                     .iter()
                     .find(|player| player.uuid == uuid)
-                    .map(player_view)
+                    .map(|facts| player_view(world, facts))
             }
         }
         Holder::Knot(pos) => find_knot(world, pos).and_then(|id| stored_view(world, id)),
@@ -1035,7 +1040,7 @@ fn check_elastic(
         return false;
     };
     let base = &entity.base;
-    let current_movement = base.motion;
+    let current_movement = crate::entity::riding::known_movement(world.as_dyn(), id);
     let entity_y_rot = base.yaw * DEG_TO_RAD;
     let entity_dimensions = Vec3::new(
         f64::from(base.width),
@@ -1372,7 +1377,7 @@ pub fn interact(
         .players()
         .iter()
         .find(|facts| facts.entity_id == player.id())
-        .map(player_view)
+        .map(|facts| player_view(world.as_dyn(), facts))
     else {
         return Some(LeashOutcome::plain(InteractionResult::Pass));
     };
@@ -1448,7 +1453,7 @@ pub fn interact_knot(
             .players()
             .iter()
             .find(|facts| facts.entity_id == player.id())
-            .map(player_view)
+            .map(|facts| player_view(world.as_dyn(), facts))
         else {
             return false;
         };
