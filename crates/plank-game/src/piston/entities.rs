@@ -5,7 +5,8 @@
 //! * **Collided entities.** The moving block's collision shape (the piston head for a
 //!   retracting base's own part) at the current progress, swept by the progress delta along
 //!   the movement direction, finds the entities in the index's order. Each entity whose push
-//!   reaction is not "ignore" (flying or spectating players, static entities) is moved by the
+//!   reaction is not "ignore" (flying or spectating players, armor stands, end crystals,
+//!   fixed frames, displays, interactions, markers) is moved by the
 //!   largest overlap of its box with a swept box (at most the delta) plus 0.01; a moving slime
 //!   block first sets the entity's motion on the movement axis to the direction's step
 //!   (players skip slime: their client launches them). A retracting base's own part then pulls
@@ -13,6 +14,8 @@
 //! * **Stuck entities.** A moving honey block moving sideways drags the entities on the ground
 //!   standing on it (supported by the moving block, or with their position inside the box
 //!   above it, up to 1.5 blocks) by the progress delta.
+//! * **Block-attached entities** (cushions, frames, paintings, leash knots) do not move:
+//!   `BlockAttachedEntity.move` breaks them with their drop.
 //! * **One move** (`moveEntityByPiston`): `Entity.move` with the piston mover (the ±0.51 clamp
 //!   per tick, [`crate::entity::physics::movement`]) while the moving pistons of the movement
 //!   direction lose their moved shape (vanilla's `NOCLIP`, read by
@@ -34,7 +37,9 @@ use crate::entity::index::IndexEntry;
 use crate::entity::physics::collide::strict_intersects;
 use crate::entity::physics::movement::{MoverType, move_entity};
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
+use crate::entity::static_entity::{self, StaticEntity, StaticKind, cushion, hanging};
 use crate::entity::{EntityKind, EntityRef};
+use crate::world::events::SoundSource;
 use crate::world::{BlockWorld, Direction};
 
 thread_local! {
@@ -196,23 +201,70 @@ fn player_facts(world: &dyn BlockWorld, id: i32) -> Option<crate::world::PlayerF
     world.players().iter().find(|f| f.entity_id == id).copied()
 }
 
-/// `getPistonPushReaction() == IGNORE`: flying or spectating players and static entities;
-/// every other stored kind is pushed normally. A gone entity is ignored.
+/// `getPistonPushReaction() == IGNORE`: flying or spectating players, armor stands, end
+/// crystals, fixed frames, displays, interactions and markers; every other stored kind is
+/// pushed normally. A gone entity is ignored.
 pub fn ignores_push(world: &dyn BlockWorld, entry: IndexEntry) -> bool {
     match entry {
         IndexEntry::Player(id) => {
             player_facts(world, id).is_none_or(|f| f.creative_flying || f.spectator)
         }
         IndexEntry::Entity(id) => world.context_ref().entities.get(id).is_none_or(|e| {
-            matches!(
-                e.kind,
-                EntityKind::Static(_)
-                    | EntityKind::Display(_)
-                    | EntityKind::Interaction(_)
-                    | EntityKind::Marker
-            ) || !e.base.is_alive()
+            let ignored = match &e.kind {
+                EntityKind::Static(stored) => !breaks_when_moved(stored),
+                EntityKind::Display(_) | EntityKind::Interaction(_) | EntityKind::Marker => true,
+                _ => false,
+            };
+            ignored || !e.base.is_alive()
         }),
     }
+}
+
+/// The block-attached kinds, which `BlockAttachedEntity.move` breaks instead of moving; a
+/// fixed frame does not move either.
+fn breaks_when_moved(stored: &StaticEntity) -> bool {
+    match stored.kind() {
+        Some(StaticKind::Cushion | StaticKind::Painting | StaticKind::LeashKnot) => true,
+        Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame) => !stored.is_fixed(),
+        _ => false,
+    }
+}
+
+/// `BlockAttachedEntity.move` of the entity `id`: killed, then its drop (a leash knot only
+/// sounds; the mobs it held drop their leads with their own next tick). Whether `id` is
+/// block-attached.
+fn break_attached(world: &mut dyn BlockWorld, id: i32) -> bool {
+    let Some(snapshot) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let EntityKind::Static(stored) = &snapshot.kind else {
+        return false;
+    };
+    if !breaks_when_moved(stored) {
+        return false;
+    }
+    let kind = stored.kind();
+    let snapshot = snapshot.clone();
+    hanging::kill(world, id, None);
+    match kind {
+        Some(StaticKind::Cushion) => {
+            cushion::drop_item(world, &snapshot, None);
+        }
+        Some(StaticKind::LeashKnot) => {
+            if !snapshot.base.silent {
+                static_entity::play_sound(
+                    world,
+                    snapshot.base.pos,
+                    "minecraft:item.lead.untied",
+                    SoundSource::Neutral,
+                    1.0,
+                    1.0,
+                );
+            }
+        }
+        _ => hanging::drop_item(world, &snapshot, None),
+    }
+    true
 }
 
 /// The entry's current box (a player's from its facts).
@@ -232,6 +284,9 @@ pub fn box_of(world: &dyn BlockWorld, entry: IndexEntry) -> Option<Aabb> {
 pub fn move_entry(world: &mut dyn BlockWorld, entry: IndexEntry, mover: MoverType, delta: Vec3) {
     match entry {
         IndexEntry::Entity(id) => {
+            if delta != Vec3::default() && break_attached(world, id) {
+                return;
+            }
             if mover == MoverType::Piston {
                 world.context().entities.activation.keep_alive(id);
             }
@@ -685,5 +740,87 @@ mod tests {
         item_at(&mut world, Vec3::new(1.225, 64.0, 0.5));
         move_collided_entities(&mut world, pos, 0.5, &piston);
         assert_eq!(no_clip(), None);
+    }
+
+    /// The block-attached entity of `name` in the cell `(1, 64, 0)`.
+    fn attached_at_the_cell(world: &mut MemoryWorld, name: &str, fixed: bool) -> i32 {
+        use crate::entity::static_entity::{StaticKind, hanging, place};
+        use plank_nbt::{Compound, Tag};
+
+        let cell = p(1, 64, 0);
+        match name {
+            "minecraft:leash_knot" => {
+                crate::entity::mob::leash::get_or_create_knot(world, cell).unwrap()
+            }
+            "minecraft:cushion" => {
+                let raw = Compound::new()
+                    .with("id", name)
+                    .with(
+                        "Pos",
+                        Tag::List(vec![Tag::Double(1.5), Tag::Double(64.0), Tag::Double(0.5)]),
+                    )
+                    .with("block_pos", Tag::IntArray(vec![cell.x, cell.y, cell.z]))
+                    .with("color", "red");
+                place::spawn(world, raw).unwrap()
+            }
+            _ => {
+                let painting = name == "minecraft:painting";
+                let spec = hanging::Spec {
+                    kind: if painting {
+                        StaticKind::Painting
+                    } else {
+                        StaticKind::ItemFrame
+                    },
+                    block: cell,
+                    // A painting faces south, a frame up.
+                    direction: if painting { 3 } else { 1 },
+                    width: i32::from(painting),
+                    height: i32::from(painting),
+                    has_map: false,
+                    fixed,
+                };
+                let mut raw = hanging::new_raw(name, &spec, None);
+                if fixed {
+                    raw.insert("Fixed", true);
+                }
+                place::spawn(world, raw).unwrap()
+            }
+        }
+    }
+
+    /// `BlockAttachedEntity.move`: a piston that would move a cushion, frame, painting or
+    /// leash knot breaks it instead, with its drop; a fixed frame stays as it is.
+    #[test]
+    fn a_piston_breaks_block_attached_entities() {
+        for (name, drop, fixed) in [
+            ("minecraft:cushion", Some("minecraft:red_cushion"), false),
+            ("minecraft:item_frame", Some("minecraft:item_frame"), false),
+            ("minecraft:painting", Some("minecraft:painting"), false),
+            ("minecraft:leash_knot", None, false),
+            ("minecraft:item_frame", None, true),
+        ] {
+            let mut world = MemoryWorld::new();
+            world.context().rules.entity_drops = true;
+            let id = attached_at_the_cell(&mut world, name, fixed);
+            let start = pos_of(&world, id);
+            let (pos, piston) = moving(&mut world, s("stone"), Direction::East);
+            move_collided_entities(&mut world, pos, 0.5, &piston);
+            let kept = world.context_ref().entities.get(id);
+            if fixed {
+                assert_eq!(kept.expect("a fixed frame stays").base.pos, start);
+                continue;
+            }
+            assert!(kept.is_none(), "{name}");
+            let dropped: Vec<&str> = world
+                .context_ref()
+                .entities
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::Item(item) => Some(item.stack().item().name()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dropped, drop.into_iter().collect::<Vec<_>>(), "{name}");
+        }
     }
 }
