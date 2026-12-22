@@ -888,6 +888,9 @@ mod tests {
                 "e5aa501a30924f037c26d0ee1ce7647ece977305",
             ),
         ];
+        // The template selection comes from the worldgen tables, which are read
+        // from the jar.
+        crate::testing::install_registries().expect("official server jar");
         for (id, pinned_table, pinned_cache) in PINNED {
             let release = crate::version::game_version(id).expect("a listed release");
             let version = plank_data::game_version::ALL
