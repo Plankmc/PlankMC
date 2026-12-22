@@ -5,6 +5,8 @@
 //! the killing hurt's `damage_event` (the totem was already tried there); the living events'
 //! dispatch calls [`ServerState::player_died_from`], which runs, in one burst:
 //!
+//! 0. the `entity_die` game event at the player (Paper moves it below its death-event
+//!    cancellation check, Plank's `ask_death`);
 //! 1. the death sound `entity.player.death` to the other players near the body (not to the
 //!    dead player; none for Paper's `silentDeath`);
 //! 2. unless `keep_inventory` (or for a spectator): every inventory stack in slot order (the
@@ -53,7 +55,7 @@ use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, GameMode, TextComponent};
 
 use super::super::ServerState;
-use super::Player;
+use super::{Player, QueuedLevelWork};
 
 /// Entity event 3 (`LivingEntity` death).
 const DEATH_EVENT: i8 = 3;
@@ -95,6 +97,14 @@ pub(in crate::game) fn death_experience(level: i32, keep_inventory: bool, specta
     }
 }
 
+/// A player's kill of another player, taken at the death for `awardKillScore`.
+#[derive(Debug, Clone)]
+pub(in crate::game) struct PlayerKill {
+    pub(in crate::game) killer: ConnectionId,
+    victim_name: String,
+    trigger: crate::game::advancements::TriggerEvent,
+}
+
 impl ServerState {
     /// `ServerPlayer.die(source)` for `connection`.
     #[allow(
@@ -118,34 +128,33 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let show_messages = rules.get_bool("show_death_messages");
         let game_time = self.world.level_state.game_time();
-        // `ServerPlayer.die` reads `getKillCredit()`: the remembered player first, then the
-        // remembered mob, not the final damage source (a lava death after a hit).
-        // `getKillCredit`: the player memory, then `lastHurtByMob`, each resolved in
-        // the level as it stands now (a gone entity gives no killer).
-        let killer = self.players.get(&connection).and_then(|player| {
-            player
-                .living
-                .kill_credit_at(game_time)
-                .map(plank_game::entity::EntityRef::Player)
-                .filter(|entity| self.players.values().any(|p| p.entity_id() == entity.id()))
-                .or_else(|| {
-                    player
-                        .living
-                        .last_hurt_by_mob
-                        .filter(|(_, stamp)| game_time - stamp <= 100)
-                        .map(|(entity, _)| entity)
-                        .filter(|entity| match entity {
-                            plank_game::entity::EntityRef::Player(id) => {
-                                self.players.values().any(|p| p.entity_id() == *id)
-                            }
-                            plank_game::entity::EntityRef::Stored(id) => {
-                                self.block_changes.context.entities.get(*id).is_some()
-                            }
-                        })
-                })
-        });
+        // `ServerPlayer.die` reads `getKillCredit()`, not the final damage source (a lava
+        // death after a hit). While the player memory lasts it names that player, or nobody
+        // once they left; otherwise `lastHurtByMob`. Either is looked up in every level.
+        let killer = self
+            .players
+            .get(&connection)
+            .and_then(|player| match player.living.kill_credit_at(game_time) {
+                Some(id) => Some(plank_game::entity::EntityRef::Player(id)),
+                None => player
+                    .living
+                    .last_hurt_by_mob
+                    .filter(|(_, stamp)| game_time - stamp <= 100)
+                    .map(|(entity, _)| entity),
+            })
+            .filter(|entity| self.is_loaded_anywhere(*entity));
         let killer_type = killer.and_then(|entity| self.entity_type_name(entity));
         let killer_id = killer.map(plank_game::entity::EntityRef::id);
+        // The killing blow was recorded without the players of other levels.
+        let away_killer = match killer {
+            Some(plank_game::entity::EntityRef::Player(id)) => self
+                .levels
+                .away
+                .values()
+                .find(|player| player.entity_id() == id)
+                .map(|player| crate::game::chat::display_name(player.name(), player.uuid())),
+            _ => None,
+        };
         // M11d SK-R3: a dying player leaves its vehicle first.
         crate::game::riding::dismount_now(self, connection);
         {
@@ -182,6 +191,11 @@ impl ServerState {
         player.living.attributes.touch(names::MAX_HEALTH);
         let pos = player.pos();
         let victim = crate::game::chat::display_name(player.name(), player.uuid());
+        if let Some(name) = away_killer
+            && let Some(blow) = player.living.combat.entries.last_mut()
+        {
+            blow.kill_credit.get_or_insert(name);
+        }
         let message = death_message(&player.living.combat, victim);
         let experience =
             death_experience(player.living.experience.level, keep_inventory, spectator);
@@ -198,6 +212,20 @@ impl ServerState {
         );
         if !self.players.contains_key(&connection) {
             return;
+        }
+        // `ServerPlayer.die`'s `entity_die` at the player, itself the source: Paper
+        // moves it below its (cancellable) death event, which is Plank's `ask_death`.
+        {
+            use plank_game::world::BlockWorld as _;
+
+            let mut world = self.level_blocks();
+            world.post_game_event(
+                plank_game::world::game_event::GameEvent::ENTITY_DIE,
+                pos,
+                &plank_game::world::game_event::GameEventContext::of(
+                    plank_game::entity::EntityRef::Player(who.entity_id),
+                ),
+            );
         }
         // 1. The death sound, to the others only. A player's voice pitch is fixed at one
         // (`Player.getVoicePitch`, no draw).
@@ -292,9 +320,7 @@ impl ServerState {
                 connection,
                 crate::game::advancements::TriggerEvent::KilledByEntity(killer.clone()),
             );
-            let killer_connection = killer_id
-                .and_then(|id| self.players.iter().find(|(_, p)| p.entity_id() == id))
-                .map(|(c, _)| *c);
+            let killer_connection = killer_id.and_then(|id| self.connection_in_any_level(id));
             if let Some(killer_connection) = killer_connection
                 && killer_connection != connection
             {
@@ -304,9 +330,10 @@ impl ServerState {
                 let source_entity_type = source
                     .causing
                     .and_then(|entity| self.entity_type_name(entity));
-                self.trigger(
-                    killer_connection,
-                    crate::game::advancements::TriggerEvent::KilledEntity {
+                let kill = PlayerKill {
+                    killer: killer_connection,
+                    victim_name,
+                    trigger: crate::game::advancements::TriggerEvent::KilledEntity {
                         entity_type: "minecraft:player".to_owned(),
                         entity_fact: None,
                         killing_blow: Some(source.kind.clone()),
@@ -315,41 +342,49 @@ impl ServerState {
                         is_direct: source.causing == source.direct,
                         weapon: None,
                     },
-                );
-                self.award_stat(killer_connection, StatKey::custom(custom::PLAYER_KILLS), 1);
-                // `ServerPlayer.awardKillScore`'s criteria: total and player kills for the
-                // killer, the team-kill counts by the victim's and the killer's team colors.
-                if let Some(killer_name) = self
-                    .players
-                    .get(&killer_connection)
-                    .map(|p| p.name().to_owned())
-                {
-                    self.increment_criteria_score("totalKillCount", &killer_name);
-                    self.increment_criteria_score("playerKillCount", &killer_name);
-                    if let Some(color) = self
-                        .scoreboard
-                        .board
-                        .player_team(&victim_name)
-                        .and_then(|team| team.color)
-                    {
-                        self.increment_criteria_score(
-                            &format!("teamkill.{}", color.name()),
-                            &killer_name,
-                        );
-                    }
-                    if let Some(color) = self
-                        .scoreboard
-                        .board
-                        .player_team(&killer_name)
-                        .and_then(|team| team.color)
-                    {
-                        self.increment_criteria_score(
-                            &format!("killedByTeam.{}", color.name()),
-                            &victim_name,
-                        );
-                    }
+                };
+                // A killer in another level is credited once that level can be worked on.
+                if self.is_parked(killer_connection) {
+                    self.queue_level_work(QueuedLevelWork::PlayerKill(Box::new(kill)));
+                } else {
+                    self.award_player_kill(kill);
                 }
             }
+        }
+    }
+
+    /// `awardKillScore` of a player who killed a player: the trigger, the statistic and the
+    /// scoreboard criteria.
+    pub(in crate::game) fn award_player_kill(&mut self, kill: PlayerKill) {
+        let PlayerKill {
+            killer,
+            victim_name,
+            trigger,
+        } = kill;
+        self.trigger(killer, trigger);
+        self.award_stat(killer, StatKey::custom(custom::PLAYER_KILLS), 1);
+        // `ServerPlayer.awardKillScore`'s criteria: total and player kills for the killer, the
+        // team-kill counts by the victim's and the killer's team colors.
+        let Some(killer_name) = self.players.get(&killer).map(|p| p.name().to_owned()) else {
+            return;
+        };
+        self.increment_criteria_score("totalKillCount", &killer_name);
+        self.increment_criteria_score("playerKillCount", &killer_name);
+        if let Some(color) = self
+            .scoreboard
+            .board
+            .player_team(&victim_name)
+            .and_then(|team| team.color)
+        {
+            self.increment_criteria_score(&format!("teamkill.{}", color.name()), &killer_name);
+        }
+        if let Some(color) = self
+            .scoreboard
+            .board
+            .player_team(&killer_name)
+            .and_then(|team| team.color)
+        {
+            self.increment_criteria_score(&format!("killedByTeam.{}", color.name()), &victim_name);
         }
     }
 

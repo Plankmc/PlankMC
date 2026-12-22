@@ -287,10 +287,7 @@ fn start_drinking(cx: &mut MobCtx<'_>, potion: ItemStack) {
         potion
     };
     let duration = crate::interaction::consume::use_duration(&stack).unwrap_or(0);
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, stack);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, stack);
     update(cx, |witch| {
         witch.using_time = duration;
         witch.drinking = true;
@@ -314,10 +311,7 @@ fn start_drinking(cx: &mut MobCtx<'_>, potion: ItemStack) {
 fn finish_drinking(cx: &mut MobCtx<'_>) {
     update(cx, |witch| witch.drinking = false);
     let stack = cx.mob().mob.equipment.get(EquipmentSlot::Mainhand).clone();
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, ItemStack::EMPTY);
     if stack.item().name() == "minecraft:potion" {
         let event = WitchPotion {
             entity: cx.id,

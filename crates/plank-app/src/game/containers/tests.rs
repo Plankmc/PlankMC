@@ -230,12 +230,16 @@ impl Game {
     }
 
     fn shift_click(&mut self, connection: ConnectionId, slot: i16) {
+        self.click(connection, slot, 0, ClickType::QuickMove);
+    }
+
+    fn click(&mut self, connection: ConnectionId, slot: i16, button: i8, input: ClickType) {
         let packet = ContainerClick {
             container_id: VarInt(self.open_id(connection).unwrap()),
             state_id: VarInt(self.state_id(connection)),
             slot,
-            button: 0,
-            input: ClickType::QuickMove,
+            button,
+            input,
             changed_slots: Vec::new(),
             carried: HashedStack::EMPTY,
         };
@@ -1885,6 +1889,66 @@ fn the_inventory_key_opens_a_tamed_horses_mount_screen() {
     );
     game.close(ALEX);
     assert_eq!(game.open_id(ALEX), None);
+}
+
+/// The mount screen announces a change as the official slot does. Putting a saddle in posts
+/// `equip` twice (the slot, then the mount's equipment). Taking it out posts `unequip` once by
+/// a plain click, twice by a number key, and not at all by a shift click, which empties the
+/// worn stack in place before either of them looks.
+#[test]
+fn a_mount_screen_change_posts_equip_and_unequip() {
+    use plank_game::entity::EntityRef;
+    use plank_game::world::game_event::GameEvent;
+
+    fn equipment_posts(game: &mut Game) -> Vec<(GameEvent, Option<EntityRef>)> {
+        game.state
+            .take_captured_game_events()
+            .into_iter()
+            .filter(|post| [GameEvent::EQUIP, GameEvent::UNEQUIP].contains(&post.event))
+            .map(|post| (post.event, post.context.source))
+            .collect()
+    }
+
+    let mut game = Game::new();
+    let feet = game.state.players[&ALEX].pos();
+    let horse = add_mob(&mut game, "minecraft:horse", feet);
+    mount(&mut game, ALEX, horse);
+    let entity = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap();
+    entity.base.tick_count = 1;
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind
+        && let plank_game::entity::mob::species::Species::Horse(data) = &mut mob.species
+    {
+        data.tame.tame = true;
+    }
+    game.state.capture_game_events(feet);
+    open_inventory(&mut game, ALEX);
+    assert!(game.open_id(ALEX).is_some());
+    game.set_item(ALEX, 9, stack("minecraft:saddle", 1));
+    equipment_posts(&mut game);
+    let source = Some(EntityRef::Stored(horse));
+    let equip = (GameEvent::EQUIP, source);
+    let unequip = (GameEvent::UNEQUIP, source);
+    game.shift_click(ALEX, 2);
+    assert_eq!(equipment_posts(&mut game), [equip, equip]);
+    game.shift_click(ALEX, 0);
+    assert_eq!(equipment_posts(&mut game), []);
+
+    // The shift click out left the saddle in the last hotbar slot (menu slot 37).
+    game.shift_click(ALEX, 37);
+    assert_eq!(equipment_posts(&mut game), [equip, equip]);
+    game.click(ALEX, 0, 0, ClickType::Pickup);
+    assert_eq!(equipment_posts(&mut game), [unequip]);
+    game.click(ALEX, 0, 0, ClickType::Pickup);
+    assert_eq!(equipment_posts(&mut game), [equip, equip]);
+    // Number key 1 moves the saddle to an empty hotbar slot.
+    game.click(ALEX, 0, 0, ClickType::Swap);
+    assert_eq!(equipment_posts(&mut game), [unequip, unequip]);
 }
 
 #[test]

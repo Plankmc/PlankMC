@@ -40,6 +40,7 @@ pub mod goals;
 use crate::entity::ai::control::{MoveControl, MoveOperation, rotlerp};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// The sea level offset of the turtle spawn rule (`getSeaLevel() + 4`).
 const SPAWN_SEA_LEVEL_MARGIN: i32 = 4;
@@ -111,6 +112,10 @@ impl TurtleData {
 pub struct Hooks;
 
 impl d1::Hooks for Hooks {
+    fn ai_step(&self, cx: &mut MobCtx<'_>) {
+        throw_up_sand(cx);
+    }
+
     fn register_goals(&self, ai: &mut crate::entity::ai::MobAi, type_id: i32) {
         super::super::kinds::turtle::goals::register_goals(ai, type_id);
     }
@@ -187,6 +192,27 @@ impl d1::Hooks for Hooks {
         move_control(cx, moves, nav_done);
         true
     }
+}
+
+/// `Turtle.aiStep`: every fifth tick of laying on sand, the sand's break particles and an
+/// entity action.
+fn throw_up_sand(cx: &mut MobCtx<'_>) {
+    let digging = matches!(
+        &cx.mob().species,
+        super::super::species::Species::Turtle(turtle)
+            if turtle.laying_egg && turtle.lay_egg_counter >= 1 && turtle.lay_egg_counter % 5 == 0
+    );
+    if !digging || !cx.is_alive() {
+        return;
+    }
+    let pos = cx.base().block_pos();
+    if !on_sand(cx.world.as_dyn(), pos) {
+        return;
+    }
+    let sand = cx.world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
+    let silent = cx.base().silent;
+    crate::world::destroy_particles_event(&mut *cx.world, silent, pos, sand);
+    cx.game_event(GameEvent::ENTITY_ACTION);
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).

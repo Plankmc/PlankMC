@@ -203,6 +203,7 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
     let Some(entity) = world.context().entities.get_mut(id) else {
         return AppliedLoad::Invalid;
     };
+    let cube_size = super::mob::kinds::slime::size_in(entity);
     entity.base.apply_load(&loaded_base);
     match &mut entity.kind {
         EntityKind::Mob(mob) => {
@@ -222,6 +223,7 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
         }
         kind => *kind = loaded_kind,
     }
+    let resized = super::mob::kinds::slime::size_in(entity) != cube_size;
     if matches!(&entity.kind, EntityKind::Mob(_)) {
         // The dimensions follow the loaded species state (`getDimensions`).
         let EntityKind::Mob(mob) = &entity.kind else {
@@ -245,6 +247,9 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
         }
     }
     world.context().entities.moved(id);
+    if resized {
+        super::physics::fluid::splash_after_resize(world, id);
+    }
     AppliedLoad::Kept
 }
 

@@ -129,6 +129,9 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
     else {
         return;
     };
+    // `ThrownEnderpearl.onHit` calls `super.onHit` first: the landing post precedes the
+    // teleport.
+    super::hurting::land_event(world, id, hit);
     let owner_uuid = get(world.as_dyn(), id).and_then(|p| p.common.owner);
     let owner = super::owner(world.as_dyn(), players, id);
     match owner {

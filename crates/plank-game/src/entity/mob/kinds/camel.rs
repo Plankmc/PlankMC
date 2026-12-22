@@ -51,6 +51,7 @@ use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 /// `SITDOWN_DURATION_TICKS`.
 pub const SIT_DOWN_TICKS: i64 = 40;
@@ -308,22 +309,24 @@ fn set_pose_tick(cx: &mut MobCtx<'_>, tick: i64) {
     refresh(cx);
 }
 
-/// `sitDown`: the sit sound (`makeSound`), the pose and the tick `−time`.
+/// `sitDown`: the sit sound (`makeSound`), the entity action, the pose and the tick `−time`.
 pub fn sit_down(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_none_or(CamelState::sitting) {
         return;
     }
     make_sound(cx, sit_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, -time);
 }
 
-/// `standUp`: the stand sound, the pose and the tick `time`.
+/// `standUp`: the stand sound, the entity action, the pose and the tick `time`.
 pub fn stand_up(cx: &mut MobCtx<'_>) {
     if !state(cx.mob()).is_some_and(CamelState::sitting) {
         return;
     }
     make_sound(cx, stand_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, time);
 }
@@ -333,6 +336,7 @@ pub fn stand_up_instantly(cx: &mut MobCtx<'_>) {
     if state(cx.mob()).is_none() {
         return;
     }
+    cx.game_event(GameEvent::ENTITY_ACTION);
     let time = cx.game_time();
     set_pose_tick(cx, full_stand_tick(time));
 }
@@ -843,9 +847,12 @@ pub fn look_control_frozen(world: &dyn BlockWorld, id: i32) -> bool {
     camel && crate::entity::mount::controlling_passenger(world, id).is_some()
 }
 
-/// `actuallyHurt`: the camel stands up at once.
-pub fn on_hurt(cx: &mut MobCtx<'_>) {
-    stand_up_instantly(cx);
+/// `actuallyHurt`: a hurt that goes through stands the camel up at once; a refused hit
+/// (cooldown, invulnerability, death) does nothing.
+pub fn on_hurt(cx: &mut MobCtx<'_>, outcome: &crate::living::damage::HurtOutcome) {
+    if outcome.hurt {
+        stand_up_instantly(cx);
+    }
 }
 
 /// `CamelBodyRotationControl`: the body does not turn while the camel refuses to move (it
@@ -1014,6 +1021,7 @@ pub fn can_jump(mob: &Mob) -> bool {
 /// change starts the cooldown (`onSyncedDataUpdated`). The dash itself is the client's.
 pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
     make_sound(cx, dash_sound(cx.mob()));
+    cx.game_event(GameEvent::ENTITY_ACTION);
     if let Some(state) = state_mut(cx.mob_mut()) {
         if !state.dashing && state.dash_cooldown == 0 {
             state.dash_cooldown = DASH_COOLDOWN_TICKS;
@@ -1116,6 +1124,7 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32) -> bool {
         return false;
     }
     play_eating_sound(cx);
+    cx.game_event(GameEvent::EAT);
     true
 }
 

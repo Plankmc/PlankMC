@@ -17,6 +17,7 @@ use plank_brigadier::{
     ArgumentType, CommandSyntaxError, Requirement, argument, arguments::double_arg,
     arguments::get_double, arguments::get_integer, arguments::integer, literal,
 };
+use plank_game::blocks::shelf;
 use plank_game::entity::nbt as entity_nbt;
 use plank_game::world::BlockWorld;
 use plank_items::components::predicate::to_snbt;
@@ -583,6 +584,7 @@ impl Target {
                 // `BlockDataAccessor.setData`: `loadWithComponents(tag)` on the live entity;
                 // its save then writes only what the type reads back.
                 entity.nbt = block_data(kind, &data, *pos);
+                shelf::data_changed(&mut world, *pos);
                 world.block_changed(*pos);
                 Ok(())
             }

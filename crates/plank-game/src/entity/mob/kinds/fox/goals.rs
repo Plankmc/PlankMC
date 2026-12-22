@@ -36,6 +36,7 @@ use crate::entity::mob::MobCtx;
 use crate::hooks::TargetReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The fox fields of `cx`, cloned.
 fn fox(cx: &MobCtx<'_>) -> Option<FoxData> {
@@ -1560,11 +1561,8 @@ impl EatBerriesGoal {
             .clone();
         let berries = ItemId::from_name("minecraft:sweet_berries").unwrap_or(ItemId::AIR);
         if mouth.is_empty() {
-            cx.mob
-                .mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Mainhand, ItemStack::of(berries, 1));
+            let one = ItemStack::of(berries, 1);
+            crate::entity::mob::pickup::replace_item_slot(cx.mob, EquipmentSlot::Mainhand, one);
             count -= 1;
         }
         if count > 0 {
@@ -1588,6 +1586,10 @@ impl EatBerriesGoal {
         let pos = self.block_pos;
         cx.mob
             .set_block(pos, new, crate::world::flags::UpdateFlags::CLIENTS);
+        let context = GameEventContext::of(EntityRef::Stored(cx.mob.id));
+        cx.mob
+            .world
+            .post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
     }
 
     /// `pickGlowBerry` (`CaveVines.use`): the vine loses its berries, the loot drops, the
@@ -1616,6 +1618,10 @@ impl EatBerriesGoal {
         let new = crate::blocks::families::state::with(block, "berries", "false");
         cx.mob
             .set_block(pos, new, crate::world::flags::UpdateFlags::CLIENTS);
+        let context = GameEventContext::of_entity_and_state(EntityRef::Stored(cx.mob.id), new);
+        cx.mob
+            .world
+            .post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
     }
 }
 

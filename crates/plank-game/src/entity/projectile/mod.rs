@@ -701,8 +701,8 @@ fn stack_touches(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32, area
             .any(|rider| stack_touches(world, players, *rider, area))
 }
 
-/// The start of `Projectile.tick` for projectile `id`: `hasBeenShot` latches (the
-/// `projectile_shoot` game event is not modelled), then [`check_left_owner`]. The kind's tick
+/// The start of `Projectile.tick` for projectile `id`: its first tick posts
+/// `projectile_shoot` and latches `hasBeenShot`, then [`check_left_owner`]. The kind's tick
 /// runs the entity base tick after it, then [`end_tick`].
 pub fn begin_tick(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
     let first = get(world, id).is_some_and(|projectile| !projectile.common.has_been_shot);

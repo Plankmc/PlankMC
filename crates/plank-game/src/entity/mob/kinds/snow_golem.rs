@@ -29,12 +29,13 @@ use crate::entity::ai::goal::ranged::RangedAttackGoal;
 use crate::entity::ai::goal::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
-use crate::hooks::SpawnReason;
+use crate::hooks::{ItemRef, ShearEntity, SpawnReason};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::GameEvent;
 
 /// `SnowGolem.PUMPKIN_FLAG`: bit 4 of `DATA_PUMPKIN_ID`.
 pub const PUMPKIN_FLAG: u8 = 16;
@@ -314,8 +315,31 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if item.name() != "minecraft:shears" || !has_pumpkin(cx.mob()) {
         return InteractionResult::Pass;
     }
+    if !player_may_shear(cx, player, hand) {
+        return InteractionResult::Pass;
+    }
     shear(cx, crate::world::events::SoundSource::Players);
+    cx.game_event_by(GameEvent::SHEAR, EntityRef::Player(player));
     InteractionResult::Success(SwingSource::Server)
+}
+
+/// Paper's `player.shear_entity` hook for the golem in `cx`: whether the shears held by
+/// `player` in `hand` may take effect.
+pub(super) fn player_may_shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
+    let event = ShearEntity {
+        player: super::cow::player_ref(cx, player),
+        entity: cx.id,
+        item: ItemRef {
+            item: "minecraft:shears",
+            count: 1,
+        },
+        main_hand: hand == Hand::Main,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    !hooks
+        .ask(|hooks| hooks.shear_entity(scope, &event))
+        .is_cancelled()
 }
 
 /// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the

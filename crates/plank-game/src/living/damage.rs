@@ -1741,18 +1741,16 @@ fn record_damage(
     entry.fall_location = fall_location(state, ctx);
     entry.causing = entities.causing.as_ref().map(named);
     entry.direct = entities.direct.as_ref().map(named);
-    // `getKillCredit`: the player memory first, then `lastHurtByMob` itself,
-    // resolved in the level at this moment (a removed entity gives no killer).
-    entry.kill_credit = state
-        .kill_credit_at(game_time)
-        .and_then(|id| ctx.source_entity(EntityRef::Player(id)))
-        .or_else(|| {
-            state
-                .last_hurt_by_mob
-                .filter(|(_, stamp)| game_time - stamp <= crate::living::state::KILL_CREDIT_TICKS)
-                .and_then(|(entity, _)| ctx.source_entity(entity))
-        })
-        .map(|killer| killer.name);
+    // `getKillCredit`: while the player memory lasts it names that player or nobody,
+    // otherwise `lastHurtByMob`; either is resolved in the level at this moment.
+    entry.kill_credit = match state.kill_credit_at(game_time) {
+        Some(id) => ctx.source_entity(EntityRef::Player(id)),
+        None => state
+            .last_hurt_by_mob
+            .filter(|(_, stamp)| game_time - stamp <= crate::living::state::KILL_CREDIT_TICKS)
+            .and_then(|(entity, _)| ctx.source_entity(entity)),
+    }
+    .map(|killer| killer.name);
     state.combat.record(entry, game_time);
     let living_cause = entities.causing.as_ref().is_some_and(|c| c.living);
     let alive = !state.is_dead_or_dying();
@@ -1854,11 +1852,6 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
         let protection_item = stack.clone();
         stack.shrink(1);
         ctx.set_equipment(slot, stack);
-        // `ItemStack.causeUseVibration`: the item's use effects gate the event.
-        let vibrates = matches!(
-            protection_item.get(ComponentType::USE_EFFECTS),
-            Some(ComponentValue::UseEffects(effects)) if effects.interact_vibrations
-        );
         if ctx.is_player() {
             let player = ctx.entity_id();
             let award = &mut ctx.world().context().award;
@@ -1870,13 +1863,20 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
             );
             award.trigger_item(player, crate::award::trigger::USED_TOTEM, &protection_item);
         }
-        if ctx.is_player() && vibrates {
+        if ctx.is_player() {
+            // `protectionItem.causeUseVibration` on the pre-shrink copy (vanilla copies
+            // it before shrinking, so even the last totem vibrates), with the player's
+            // sneaking flag.
             let reference = EntityRef::Player(ctx.entity_id());
-            crate::world::game_event::post_entity_game_event(
+            let (pos, spectator, sneaking) = (ctx.position(), ctx.is_spectator(), ctx.sneaking());
+            crate::inventory::use_state::cause_use_vibration(
                 ctx.world(),
-                crate::world::game_event::GameEvent::ITEM_INTERACT_FINISH,
                 reference,
-                crate::world::game_event::GameEventContext::of(reference),
+                pos,
+                spectator,
+                sneaking,
+                &protection_item,
+                crate::world::game_event::GameEvent::ITEM_INTERACT_FINISH,
             );
         }
         set_health(state, ctx, 1.0);
@@ -2813,6 +2813,22 @@ mod tests {
         );
         let last = state.combat.entries.last().expect("the cactus entry");
         assert_eq!(last.kill_credit, Some(TextComponent::text("Zombie")));
+
+        // A remembered player who is gone leaves no credit, not the zombie's.
+        state.kill_credit = Some((999, 0));
+        state.damage_cooldown = 0;
+        hurt(
+            &mut state,
+            &mut ctx,
+            &DamageSource::of("minecraft:cactus"),
+            4.0,
+        );
+        let last = state
+            .combat
+            .entries
+            .last()
+            .expect("the second cactus entry");
+        assert_eq!(last.kill_credit, None);
     }
 
     /// D23: the food exhaustion of a hurt comes from the damage type.
@@ -3273,6 +3289,7 @@ mod tests {
             VICTIM,
             Vec3::new(3.5, 0.5, 0.5),
         ));
+        ctx.position = Vec3::new(3.5, 0.5, 0.5);
         assert_eq!(
             crate::blocks::sculk::sensor::back_signal(&ctx.world, pos, sensor),
             3,

@@ -197,12 +197,14 @@ pub(crate) enum LevelChange {
 }
 
 /// Level work that waits until no player is set aside.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) enum QueuedLevelWork {
     /// A [`ServerState::change_level`].
     Change(ConnectionId, LevelTransition),
     /// A [`ServerState::respawn_player`].
     Respawn(ConnectionId),
+    /// A [`ServerState::award_player_kill`] for a killer in another level.
+    PlayerKill(Box<super::death::PlayerKill>),
 }
 
 impl ServerState {
@@ -503,6 +505,11 @@ impl ServerState {
                         self.change_level(connection, transition);
                     }
                     QueuedLevelWork::Respawn(connection) => self.respawn_player(connection),
+                    QueuedLevelWork::PlayerKill(kill) => {
+                        if let Some(level) = self.player_level(kill.killer) {
+                            self.in_level(level, false, |state| state.award_player_kill(*kill));
+                        }
+                    }
                 }
             }
         }

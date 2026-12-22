@@ -45,8 +45,9 @@
 //!
 //! M11a (design §4, §5 TK): on a mob, Paper's `PlayerInteractEntityEvent` comes first
 //! (`player.interact_entity`; a cancel resends the mob's data and equipment to the player and
-//! nothing happens); a spawn egg of the mob's own type then spawns a baby
-//! (`spawnOffspringFromSpawnEgg`); otherwise the species' use runs
+//! nothing happens); then a named name tag names the mob and a spawn egg of its own type
+//! spawns a baby (`spawnOffspringFromSpawnEgg`); then the leash rules; otherwise the
+//! species' use runs
 //! (`plank_game::entity::mob::kinds::interact`: milking, brushing, else the breeding core). A
 //! success the server swings for swings the hand for the player and its viewers; its events
 //! go out at once.
@@ -75,6 +76,7 @@ use plank_game::interaction::rules::{distance_to_box_squared, within_world_borde
 use plank_game::interaction::use_on::{InteractionResult, SwingSource};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
+use plank_game::world::game_event::GameEvent;
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::creative::is_item_enabled;
@@ -580,11 +582,10 @@ impl ServerState {
         let spectator = player.is_spectator();
         if spectator {
             if target.kind == TargetKind::Vehicle {
-                let _ = super::super::containers::open_entity_container(
-                    self,
-                    connection,
-                    target.entity.id(),
-                );
+                let id = target.entity.id();
+                // Each opener passes for the other family of vehicle.
+                super::super::containers::open_chest_boat(self, connection, id);
+                let _ = super::super::containers::open_entity_container(self, connection, id);
             }
             return;
         }
@@ -730,6 +731,8 @@ impl ServerState {
             && names
             && self.name_tag_on(connection, id, place_hand, stack)
         {
+            // The item's own use of the stand (`interactLivingEntity`).
+            self.post_entity_interact(connection, id);
             // `sidedSuccess`: the client already swung its arm.
             return;
         }
@@ -851,7 +854,9 @@ impl ServerState {
             Use::Pass => {}
             Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
             Use::OpenContainer => {
-                super::super::containers::open_entity_container(self, connection, id);
+                super::super::containers::open_and_announce(self, connection, id, |state| {
+                    super::super::containers::open_entity_container(state, connection, id);
+                });
                 self.swing_for_server(connection, hand);
             }
             // The command block cart's editor is the client's, opened from the cart's
@@ -904,7 +909,9 @@ impl ServerState {
         if !sneaking && can_board {
             return false;
         }
-        super::super::containers::open_chest_boat(self, connection, id);
+        super::super::containers::open_and_announce(self, connection, id, |state| {
+            super::super::containers::open_chest_boat(state, connection, id);
+        });
         true
     }
 
@@ -948,6 +955,11 @@ impl ServerState {
             self.resend_mob(connection, id);
             return;
         }
+        // `Mob.checkAndHandleImportantInteractions`: before the leash rules and the mob's own
+        // interaction.
+        if self.important_mob_interaction(connection, id, hand, stack) {
+            return;
+        }
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
         // M11d LD: `Entity.interact`'s leash branches, before the mob's own interaction.
         if self.interact_mob_leash(connection, id, hand, stack, sneaking) {
@@ -956,6 +968,8 @@ impl ServerState {
         // M11d HA: a sneaking player opens an adult mount's screen (`HasCustomInventoryScreen`)
         // instead of using the item on it.
         if sneaking && self.open_mount_screen_on_use(connection, id) {
+            // Vanilla opens it from `mobInteract`, so the click was consumed.
+            self.post_entity_interact(connection, id);
             self.swing_for_server(connection, hand);
             return;
         }
@@ -967,19 +981,8 @@ impl ServerState {
             .entities
             .get(id)
             .map(plank_game::entity::mob::tame::fact_of);
-        let mut interact_item = stack.clone();
-        let egg = spawn_egg_type(stack);
-        let result = if egg.is_some() && egg == self.store_type(id) {
-            // `Mob.interact`'s spawn egg branch: a baby of its own type.
-            if self
-                .spawn_egg_offspring(connection, id, place_hand)
-                .is_some()
-            {
-                InteractionResult::Success(SwingSource::Server)
-            } else {
-                InteractionResult::Pass
-            }
-        } else {
+        let interact_item;
+        let result = {
             let before = self.hand_stack_of(connection, place_hand);
             interact_item = before.clone();
             let age_locked = self.age_locked(id);
@@ -1057,17 +1060,6 @@ impl ServerState {
                 };
                 kinds::interact(&mut cx, player_id, place_hand)
             };
-            // `NameTagItem.interactLivingEntity` after the mob's own interaction did
-            // not consume the action (`interactOn` tries the item on the entity after
-            // a `Pass` or a `Fail` alike).
-            let result = if matches!(result, InteractionResult::Pass | InteractionResult::Fail)
-                && self.name_tag_on(connection, id, place_hand, stack)
-            {
-                // `sidedSuccess`: the client already swung, nothing is sent to it.
-                InteractionResult::Success(SwingSource::Client)
-            } else {
-                result
-            };
             // The game side only answers; the hand's stack changes here (TK).
             if result.consumes_action()
                 && let Some(mob_type) = mob_type
@@ -1109,17 +1101,7 @@ impl ServerState {
             result
         };
         if result.consumes_action() {
-            self.trigger_now(
-                connection,
-                super::super::advancements::TriggerEvent::Facts {
-                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
-                    facts: Box::new(plank_game::award::TriggerFacts {
-                        item: Some(interact_item),
-                        entity: interact_fact,
-                        ..plank_game::award::TriggerFacts::default()
-                    }),
-                },
-            );
+            self.trigger_interacted_with(connection, interact_item, interact_fact);
         }
         self.drain_entity_events();
         // M11e ME: the interaction started a trade (the villager or trader set its trading
@@ -1136,6 +1118,68 @@ impl ServerState {
             // to the actor too (vanilla's `sendToSelf`).
             self.swing_for_server_and_self(connection, hand);
         }
+    }
+
+    /// A name tag, or a spawn egg of the mob's own type, used on the mob `id`; whether it
+    /// took the click. A tag without a name, and a mob that has no baby, leave the click to
+    /// the rest.
+    fn important_mob_interaction(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: i32,
+        stack: &ItemStack,
+    ) -> bool {
+        let names = stack.item().name() == "minecraft:name_tag";
+        let egg = spawn_egg_type(stack);
+        if !names && (egg.is_none() || egg != self.store_type(id)) {
+            return false;
+        }
+        let fact = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(plank_game::entity::mob::tame::fact_of);
+        let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+        let taken = if names {
+            self.name_tag_on(connection, id, place_hand, stack)
+        } else {
+            self.spawn_egg_offspring(connection, id, place_hand)
+                .is_some()
+        };
+        if !taken {
+            return false;
+        }
+        self.post_entity_interact(connection, id);
+        self.trigger_interacted_with(connection, stack.clone(), fact);
+        self.drain_entity_events();
+        // The client predicts the swing of a name tag, not of an egg.
+        if !names {
+            self.swing_for_server_and_self(connection, hand);
+        }
+        true
+    }
+
+    /// `CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY` with the used stack and the entity as
+    /// it was.
+    fn trigger_interacted_with(
+        &mut self,
+        connection: ConnectionId,
+        item: ItemStack,
+        entity: Option<plank_game::award::EntityFact>,
+    ) {
+        self.trigger_now(
+            connection,
+            super::super::advancements::TriggerEvent::Facts {
+                trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
+                facts: Box::new(plank_game::award::TriggerFacts {
+                    item: Some(item),
+                    entity,
+                    ..plank_game::award::TriggerFacts::default()
+                }),
+            },
+        );
     }
 
     /// M11d LD: the leash branches of `Entity.interact` (attach, detach, shears) and the hand's
@@ -1182,23 +1226,28 @@ impl ServerState {
                 .entities
                 .get(id)
                 .map(plank_game::entity::mob::tame::fact_of);
-            self.trigger_now(
-                connection,
-                super::super::advancements::TriggerEvent::Facts {
-                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
-                    facts: Box::new(plank_game::award::TriggerFacts {
-                        item: Some(stack.clone()),
-                        entity: fact,
-                        ..plank_game::award::TriggerFacts::default()
-                    }),
-                },
-            );
+            self.trigger_interacted_with(connection, stack.clone(), fact);
         }
         self.drain_entity_events();
         if let InteractionResult::Success(SwingSource::Server) = outcome.result {
             self.swing_for_server(connection, hand);
         }
         true
+    }
+
+    /// `entity_interact` at the entity `id`, for a click that consumed outside the species'
+    /// use: a name tag or spawn egg, a mount screen.
+    fn post_entity_interact(&mut self, connection: ConnectionId, id: i32) {
+        let Some(at) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(|entity| entity.base.pos)
+        else {
+            return;
+        };
+        self.post_player_game_event(connection, GameEvent::ENTITY_INTERACT, at, None);
     }
 
     /// The stack in `hand` of the player on `connection`.

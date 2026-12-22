@@ -102,7 +102,7 @@ use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
-use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center, post_equip_event};
 use crate::world::{OmenUpdate, PlayerFacts};
 
 /// `DEFAULT_TARGET_COOLDOWN_LENGTH`.
@@ -1308,9 +1308,16 @@ fn drop_preserved_equipment(world: &mut dyn BlockWorld, id: i32) {
             continue;
         }
         mob.mob.equipment.set(slot, plank_items::ItemStack::EMPTY);
-        dropped.push(stack);
+        dropped.push((slot, stack));
     }
-    for stack in dropped {
+    for (slot, stack) in dropped {
+        post_equip_event(
+            world,
+            EntityRef::Stored(id),
+            slot,
+            &stack,
+            &plank_items::ItemStack::EMPTY,
+        );
         let motion = crate::entity::item::default_motion(&mut world.context().entity_random);
         world
             .context()

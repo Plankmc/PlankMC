@@ -15,10 +15,11 @@ use plank_types::{BlockPos, Vec3};
 use super::families::state::{self, get, get_dir, in_tag};
 use crate::entity::events::EntityEvent;
 use crate::entity::falling_block::{self, FallingBlockEntity};
-use crate::entity::{Entity, EntityKind};
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::interaction::place_context::{Hand, Hit, PlaceContext, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext};
 use crate::world::{BlockWorld, Direction, relative, remove_block};
 
 /// `FallingBlock.getDelayAfterPlace`.
@@ -241,7 +242,8 @@ fn touches_water(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 }
 
 /// The `onBrokenAfterFall` of each block: anvils 1029, speleothems 1045 (unless silent);
-/// brushable blocks 2001 with the state's id at the cell of the entity's box centre.
+/// brushable blocks 2001 with the state's id at the cell of the entity's box centre, then
+/// `block_destroy` from the entity.
 fn broken_effects(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -268,11 +270,12 @@ fn broken_effects(
         && let Some(entity) = entity
     {
         let b = entity.bounding_box();
-        let centre = BlockPos::new(
-            floor(f64::midpoint(b[0], b[3])),
-            floor(f64::midpoint(b[1], b[4])),
-            floor(f64::midpoint(b[2], b[5])),
+        let exact = Vec3::new(
+            f64::midpoint(b[0], b[3]),
+            f64::midpoint(b[1], b[4]),
+            f64::midpoint(b[2], b[5]),
         );
+        let centre = BlockPos::new(floor(exact.x), floor(exact.y), floor(exact.z));
         // `LevelEvent.playParticlesAndSoundDestroyBlock` in the entity outbox.
         let event = if silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4
         {
@@ -281,6 +284,9 @@ fn broken_effects(
             2001
         };
         level_event(world, event, centre, i32::from(state));
+        // At the box centre itself, not a block's.
+        let context = GameEventContext::of(EntityRef::Stored(entity.id()));
+        world.post_game_event(GameEvent::BLOCK_DESTROY, exact, &context);
     }
 }
 

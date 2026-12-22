@@ -67,6 +67,11 @@ impl Tilt {
         }
     }
 
+    /// `Tilt.causesVibration`: every tilt but unstable vibrates when it is entered.
+    pub const fn causes_vibration(self) -> bool {
+        !matches!(self, Self::Unstable)
+    }
+
     /// `DELAY_UNTIL_NEXT_TILT_STATE`: the ticks before the next step (`None` for flat).
     pub const fn delay(self) -> Option<i32> {
         match self {
@@ -260,10 +265,19 @@ fn reset_tilt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     }
 }
 
-/// `setTilt`: written with flags 2 (the vibration game event has no listener in Plank).
+/// `setTilt`: written with flags 2; a vibrating tilt that actually changed posts
+/// `block_change` at the leaf centre with no actor and no state.
 fn set_tilt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, tilt: Tilt) -> u16 {
+    let previous = Tilt::of(state);
     let tilted = crate::blocks::families::state::with(state, "tilt", tilt.value());
     world.set_block_default(pos, tilted, UpdateFlags::CLIENTS);
+    if tilt.causes_vibration() && tilt != previous {
+        world.post_game_event(
+            crate::world::game_event::GameEvent::BLOCK_CHANGE,
+            crate::world::game_event::block_center(pos),
+            &crate::world::game_event::GameEventContext::default(),
+        );
+    }
     tilted
 }
 
@@ -368,6 +382,66 @@ mod tests {
         let state = world.state(leaf);
         neighbor_changed(&mut world, state, leaf);
         assert_eq!(tilt(&world, leaf), Tilt::None);
+    }
+
+    /// `setTilt` posts `block_change` (no actor, no state) when the new tilt causes
+    /// vibration and actually changed: unstable is silent; partial, full and the reset
+    /// to flat each post once at the leaf centre.
+    #[test]
+    fn dripleaf_tilt_posts_block_change() {
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = MemoryWorld::new();
+        let leaf = p(0, 64, 0);
+        world.put(p(0, 63, 0), s("clay"));
+        world.put(leaf, s("big_dripleaf"));
+        world.listen(leaf, 16);
+        world.add_player(PlayerFacts::standing(5, Vec3::new(0.5, 64.9375, 0.5)));
+        let mut collector = InsideEffectCollector::new();
+        let state = world.state(leaf);
+        entity_inside(
+            &mut world,
+            state,
+            leaf,
+            EntityRef::Player(5),
+            false,
+            &mut collector,
+        );
+        assert_eq!(tilt(&world, leaf), Tilt::Unstable);
+        assert!(
+            world.take_game_events().is_empty(),
+            "the unstable tilt causes no vibration"
+        );
+        world.step(10);
+        assert_eq!(tilt(&world, leaf), Tilt::Partial);
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE]
+        );
+        assert_eq!(posts[0].origin, block_center(leaf));
+        assert_eq!(posts[0].context.source, None);
+        world.step(10);
+        assert_eq!(tilt(&world, leaf), Tilt::Full);
+        assert_eq!(
+            world
+                .take_game_events()
+                .iter()
+                .map(|post| post.event)
+                .collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE]
+        );
+        world.step(100);
+        assert_eq!(tilt(&world, leaf), Tilt::None);
+        assert_eq!(
+            world
+                .take_game_events()
+                .iter()
+                .map(|post| post.event)
+                .collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE],
+            "the reset to flat posts too"
+        );
     }
 
     /// The leaf's support: a dripleaf, a stem or `#supports_big_dripleaf`.
