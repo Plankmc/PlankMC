@@ -1217,6 +1217,7 @@ dependencies = [
  "plank-data",
  "plank-game",
  "plank-mojang",
+ "plank-nbt",
  "plank-net",
  "plank-ports",
  "plank-protocol",

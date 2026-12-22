@@ -9,7 +9,8 @@
 //! and enchantment providers, the resolved tags, the villager trades, the worldgen
 //! registries, the recipes and the advancements. The jar is
 //! downloaded from Mojang's launcher manifest into `cache/mojang_<version>.jar` next to the
-//! server, verified against the release's pinned SHA-1, and read with a zip reader (no
+//! server and verified against the release's pinned SHA-1; the server jar inside it is
+//! extracted, checked against its own pin at every start, and read with a zip reader (no
 //! Java); see [`cache`]. [`lang`] filters the translations, [`templates`] converts the
 //! templates into the dense-grid JSON the world generation layers use, and [`registry_data`]
 //! reads the registry entries, the worldgen registries, the derived biome generation

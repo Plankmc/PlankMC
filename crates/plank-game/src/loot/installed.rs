@@ -10,7 +10,7 @@
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use plank_data::GameVersion;
-use plank_data::loot::{BLOCK_TABLES, OTHER_TABLES, PackedTables, TRIAL_SPAWNERS};
+use plank_data::loot::{BLOCK_TABLES, OTHER_TABLES, PackedTables, Slot, TRIAL_SPAWNERS};
 use plank_data::packed::unpack_entries;
 use serde_json::{Map, Value};
 
@@ -59,43 +59,94 @@ pub(crate) fn not_installed(version: GameVersion) -> String {
     )
 }
 
-/// The block tables of `version`, built on first use from the installed block,
-/// which is freed once the map stands.
-pub(super) fn block_tables(version: GameVersion) -> &'static BlockTables {
-    let slot = block_slot(version);
-    if let Some(tables) = slot.get() {
-        return tables;
-    }
-    let _guard = build_lock(version);
-    if let Some(tables) = slot.get() {
-        return tables;
-    }
-    #[cfg(test)]
-    plank_mojang::testing::install_registries().expect("official server jar");
-    let packed = BLOCK_TABLES
-        .take(version)
-        .unwrap_or_else(|| panic!("{}", not_installed(version)));
-    let built = plank_data::game_data::with_version(version, || build_block_tables(&packed));
-    slot.get_or_init(|| built)
+/// Why the build of one group of tables of `version` failed, once it has: the block
+/// is gone then, and every later caller is told the first cause.
+fn block_failure(version: GameVersion) -> &'static OnceLock<String> {
+    static FAILURES: [OnceLock<String>; 2] = [OnceLock::new(), OnceLock::new()];
+    &FAILURES[index(version)]
 }
 
-/// Every other table of `version`, built on first use as [`block_tables`] is.
-pub(super) fn entity_tables(version: GameVersion) -> &'static EntityTables {
-    let slot = entity_slot(version);
-    if let Some(tables) = slot.get() {
-        return tables;
+/// [`block_failure`] of the other tables.
+fn entity_failure(version: GameVersion) -> &'static OnceLock<String> {
+    static FAILURES: [OnceLock<String>; 2] = [OnceLock::new(), OnceLock::new()];
+    &FAILURES[index(version)]
+}
+
+/// The map in `slot`, built under `version`'s build lock from the installed block on
+/// first use; the block is freed with the build. A failed build is kept in `failure`
+/// and returned to this and every later caller. A block that was never installed is
+/// an error too, but is not kept.
+fn first_use<B, T>(
+    version: GameVersion,
+    slot: &'static OnceLock<T>,
+    failure: &'static OnceLock<String>,
+    installed: &Slot<B>,
+    build: impl FnOnce(&B) -> Result<T, String>,
+) -> Result<&'static T, String> {
+    if let Some(built) = slot.get() {
+        return Ok(built);
     }
     let _guard = build_lock(version);
-    if let Some(tables) = slot.get() {
-        return tables;
+    if let Some(built) = slot.get() {
+        return Ok(built);
+    }
+    if let Some(error) = failure.get() {
+        return Err(error.clone());
     }
     #[cfg(test)]
     plank_mojang::testing::install_registries().expect("official server jar");
-    let packed = OTHER_TABLES
+    let block = installed
         .take(version)
-        .unwrap_or_else(|| panic!("{}", not_installed(version)));
-    let built = plank_data::game_data::with_version(version, || build_entity_tables(&packed));
-    slot.get_or_init(|| built)
+        .ok_or_else(|| not_installed(version))?;
+    let built = plank_data::game_data::with_version(version, || build(&block))
+        .map_err(|error| failure.get_or_init(|| error).clone())?;
+    Ok(slot.get_or_init(|| built))
+}
+
+/// The block tables of `version`, built on first use, with the failure returned.
+///
+/// # Errors
+///
+/// Naming the first table that does not decode, or when nothing was installed.
+pub fn try_block_tables(version: GameVersion) -> Result<&'static BlockTables, String> {
+    first_use(
+        version,
+        block_slot(version),
+        block_failure(version),
+        &BLOCK_TABLES,
+        |packed| {
+            let built = build_block_tables(packed);
+            built.errors.first().cloned().map_or(Ok(built), Err)
+        },
+    )
+}
+
+/// Every other table of `version`, built on first use, with the failure returned.
+///
+/// # Errors
+///
+/// As [`try_block_tables`].
+pub fn try_entity_tables(version: GameVersion) -> Result<&'static EntityTables, String> {
+    first_use(
+        version,
+        entity_slot(version),
+        entity_failure(version),
+        &OTHER_TABLES,
+        |packed| {
+            let built = build_entity_tables(packed);
+            built.errors.first().cloned().map_or(Ok(built), Err)
+        },
+    )
+}
+
+/// [`try_block_tables`] for the lookups, which have no way to report a failure.
+pub(super) fn block_tables(version: GameVersion) -> &'static BlockTables {
+    try_block_tables(version).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// [`try_entity_tables`] for the lookups.
+pub(super) fn entity_tables(version: GameVersion) -> &'static EntityTables {
+    try_entity_tables(version).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// The predicates of one packed block, by id.
@@ -180,11 +231,6 @@ fn validate_group(
     Ok(())
 }
 
-/// The first failure of an already built map.
-fn built_result(errors: &[String]) -> Result<(), String> {
-    errors.first().map_or(Ok(()), |error| Err(error.clone()))
-}
-
 /// Validates every installed loot table and trial spawner config of `version`
 /// without building or keeping a map: each is streamed out of its block, decoded and
 /// dropped. The server start proves that everything decodes (before the world
@@ -200,19 +246,23 @@ pub fn validate_installed(version: GameVersion) -> Result<(), String> {
     let _guard = build_lock(version);
     let missing = || Err(not_installed(version));
     plank_data::game_data::with_version(version, || {
-        match block_slot(version).get() {
-            Some(tables) => built_result(&tables.errors)?,
-            None => BLOCK_TABLES
+        if block_slot(version).get().is_none() {
+            if let Some(error) = block_failure(version).get() {
+                return Err(error.clone());
+            }
+            BLOCK_TABLES
                 .with(version, |packed| {
                     validate_group(packed, |id, value, predicates| {
                         decode_block(id, value, predicates).map(drop)
                     })
                 })
-                .unwrap_or_else(missing)?,
+                .unwrap_or_else(missing)?;
         }
-        match entity_slot(version).get() {
-            Some(tables) => built_result(&tables.errors)?,
-            None => OTHER_TABLES
+        if entity_slot(version).get().is_none() {
+            if let Some(error) = entity_failure(version).get() {
+                return Err(error.clone());
+            }
+            OTHER_TABLES
                 .with(version, |packed| {
                     validate_group(packed, |id, value, predicates| {
                         decode_entity_table(value, predicates)
@@ -220,10 +270,13 @@ pub fn validate_installed(version: GameVersion) -> Result<(), String> {
                             .map_err(|e| format!("{id}: {e}"))
                     })
                 })
-                .unwrap_or_else(missing)?,
+                .unwrap_or_else(missing)?;
         }
         if registry::is_built(version) {
             return Ok(());
+        }
+        if let Some(error) = registry::failure(version).get() {
+            return Err(error.clone());
         }
         TRIAL_SPAWNERS
             .with(version, |block| registry::build(block).map(drop))

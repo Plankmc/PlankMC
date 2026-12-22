@@ -44,25 +44,42 @@ pub(crate) fn is_built(version: GameVersion) -> bool {
     slot(version).get().is_some()
 }
 
+/// Why the build of the registry of `version` failed, once it has.
+pub(crate) fn failure(version: GameVersion) -> &'static OnceLock<String> {
+    static FAILURES: [OnceLock<String>; 2] = [OnceLock::new(), OnceLock::new()];
+    match version {
+        GameVersion::V26_3 => &FAILURES[0],
+        GameVersion::V26_4 => &FAILURES[1],
+    }
+}
+
 /// The registry of `version`, built on first use from the installed block, which is
-/// freed once the registry stands.
-pub(crate) fn configs(version: GameVersion) -> &'static Configs {
+/// freed with the build. A failed build is kept and returned to every later caller;
+/// a block that was never installed is not.
+pub(crate) fn try_configs(version: GameVersion) -> Result<&'static Configs, String> {
     let slot = slot(version);
     if let Some(configs) = slot.get() {
-        return configs;
+        return Ok(configs);
     }
     let _guard = crate::loot::installed::build_lock(version);
     if let Some(configs) = slot.get() {
-        return configs;
+        return Ok(configs);
+    }
+    if let Some(error) = failure(version).get() {
+        return Err(error.clone());
     }
     #[cfg(test)]
     plank_mojang::testing::install_registries().expect("official server jar");
     let block = TRIAL_SPAWNERS
         .take(version)
-        .unwrap_or_else(|| panic!("{}", crate::loot::installed::not_installed(version)));
-    // The start-up validation decoded this very block.
-    let built = build(&block).unwrap_or_else(|error| panic!("{error}"));
-    slot.get_or_init(|| built)
+        .ok_or_else(|| crate::loot::installed::not_installed(version))?;
+    let built = build(&block).map_err(|error| failure(version).get_or_init(|| error).clone())?;
+    Ok(slot.get_or_init(|| built))
+}
+
+/// [`try_configs`] for the lookups, which have no way to report a failure.
+pub(crate) fn configs(version: GameVersion) -> &'static Configs {
+    try_configs(version).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// Decodes one packed block of configs.

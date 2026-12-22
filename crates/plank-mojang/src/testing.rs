@@ -7,7 +7,7 @@
 //! it; it is idempotent, so any number of tests may call it.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow};
 
@@ -39,9 +39,21 @@ pub fn assets_for(version: &'static GameVersion) -> Result<Assets> {
 
 /// [`Assets::ensure`] while holding the cache's cross-process lock: one test process
 /// downloads the jar, the others wait and then find it verified in the cache.
+///
+/// The installers below ask for the same releases again and again, and every
+/// [`Assets::ensure`] hashes the jar, so each release is opened once per process.
 fn ensure_locked(version: &'static GameVersion) -> Result<Assets> {
+    static OPENED: Mutex<Vec<Assets>> = Mutex::new(Vec::new());
+    let mut opened = OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(assets) = opened.iter().find(|a| a.version().id == version.id) {
+        return Ok(assets.clone());
+    }
     let dir = cache_dir();
-    with_lock(&dir, || Assets::ensure(version, &dir))?
+    let assets = with_lock(&dir, || Assets::ensure(version, &dir))??;
+    opened.push(assets.clone());
+    Ok(assets)
 }
 
 /// The cache's lock file, held by a test process while it fetches a jar.
@@ -53,7 +65,7 @@ const LOCK_FILE: &str = ".fetch.lock";
 /// link; the download has a 30 s budget for the whole response, so under that load it times
 /// out while a single download finishes. The lock is advisory (the file is never written)
 /// and released when the holder finishes or exits.
-fn with_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> Result<T> {
+pub(crate) fn with_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> Result<T> {
     use std::fs::OpenOptions;
 
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;

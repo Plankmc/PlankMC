@@ -383,3 +383,20 @@ fn entity_loot_tables_are_well_formed() {
         }
     }
 }
+
+#[test]
+fn a_failed_config_build_is_kept_and_names_the_config() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let version = GameVersion::V26_3;
+    drop(TRIAL_SPAWNERS.take(version));
+    let block = pack_entries([(
+        "minecraft:invented".to_owned(),
+        r#"{"spawn_range":0}"#.to_owned(),
+    )])
+    .unwrap();
+    TRIAL_SPAWNERS.install(version, block);
+    let first = registry::try_configs(version).unwrap_err();
+    assert!(first.contains("minecraft:invented"), "{first}");
+    assert_eq!(registry::try_configs(version).unwrap_err(), first);
+    assert_eq!(installed::validate_installed(version).unwrap_err(), first);
+}

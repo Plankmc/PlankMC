@@ -1610,12 +1610,39 @@ impl ServerState {
         now: Instant,
         previous_name: Option<&str>,
     ) {
+        if !self.game_data_built(&request) {
+            return;
+        }
         if !self.has_level(spawn.level) {
             spawn.level = LevelId::OVERWORLD;
         }
         self.in_level(spawn.level, false, |state| {
             state.place_player_in_level(request, spawn, now, previous_name);
         });
+    }
+
+    /// Whether the running release's recipes and advancements stand; the first join builds
+    /// them, and placing a player needs both. When one cannot be built the data is unusable:
+    /// the joining client is told why and the server is asked to stop, so nothing of this
+    /// player is loaded or saved.
+    fn game_data_built(&mut self, request: &JoinRequest) -> bool {
+        let version = plank_data::game_data::current();
+        let built = plank_game::recipe::try_manager_of(version)
+            .map(drop)
+            .and_then(|()| plank_game::advancement::AdvancementManager::try_of(version).map(drop));
+        let Err(error) = built else {
+            return true;
+        };
+        error!(
+            "Cannot place {}: {error}; stopping the server",
+            request.profile.name
+        );
+        kick_request(
+            request,
+            TextComponent::text(format!("The server cannot load its game data: {error}")),
+        );
+        self.request_stop();
+        false
     }
 
     /// [`Self::place_player`] once the game works on the player's level.

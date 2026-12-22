@@ -78,7 +78,10 @@ fn copy_jar_cache(into: &Path, version: plank_data::GameVersion) {
         format!("mojang_{}.jar", version.id),
         format!("mojang_{}.server.jar", version.id),
     ] {
-        fs::copy(cache.join(&name), target.join(&name)).unwrap();
+        // The outer jar is not needed when the inner one is right, so it may be absent.
+        if cache.join(&name).exists() {
+            fs::copy(cache.join(&name), target.join(&name)).unwrap();
+        }
     }
 }
 
