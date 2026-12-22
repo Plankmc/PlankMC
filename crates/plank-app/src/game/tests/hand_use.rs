@@ -23,6 +23,7 @@ use plank_types::{BlockPos, Difficulty, GameMode, Vec3};
 use super::super::{Inbound, ServerState};
 use super::{Channel, Recorder, join, pump, state_full, test_ports};
 
+mod adventure;
 mod food;
 mod scaffolding;
 mod sneak;

@@ -769,9 +769,12 @@ impl ServerState {
             self.store_hand_stack(connection, hand, stack);
         }
         // M11a: `SpawnEggItem.useOn` when nothing before it took the click.
+        // `ItemStack.useOn` passes before any item's rule for a player who may not build.
+        let may_use = placer.mode != GameMode::Spectator
+            && (placer.may_build() || self.may_use_item_on(&before, hit.pos));
         if !on_cooldown
             && outcome.result == InteractionResult::Pass
-            && placer.mode != GameMode::Spectator
+            && may_use
             && let Some(type_id) = spawn_egg_type(&before)
         {
             let operator = self
@@ -791,7 +794,7 @@ impl ServerState {
         // M11c2 DF: `EndCrystalItem.useOn` when nothing before it took the click.
         if !on_cooldown
             && outcome.result == InteractionResult::Pass
-            && placer.mode != GameMode::Spectator
+            && may_use
             && is_end_crystal_item(&before)
         {
             outcome.result = self.use_end_crystal(connection, hand, hit.pos);
@@ -861,6 +864,11 @@ impl ServerState {
             .context()
             .award
             .item_used_on_block(id, pos, state, stack);
+    }
+
+    /// `ItemStack.canPlaceOnBlockInAdventureMode` of the block at `pos`.
+    fn may_use_item_on(&mut self, stack: &ItemStack, pos: BlockPos) -> bool {
+        use_on::can_place_on(stack, &self.level_blocks(), pos)
     }
 
     /// M11a: `SpawnEggItem.useOn` of an egg of `type_id` clicked on `pos`'s `face`: a type
