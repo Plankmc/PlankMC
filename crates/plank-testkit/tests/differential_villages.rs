@@ -448,10 +448,27 @@ async fn poi_professions_body(lab: &mut Lab<'_>) -> Result<()> {
 // Villages outside the activation range
 // =============================================================================================
 
-/// The z centres of the four farms, at x 42: all 39 blocks or more from the player.
-const FARMS: [i32; 4] = [-24, -8, 8, 24];
+/// The centres `(x, z)` of the eight farms: all 39 blocks or more from the player.
+const FARMS: [(i32, i32); 8] = [
+    (42, -24),
+    (42, -8),
+    (42, 8),
+    (42, 24),
+    (-42, -24),
+    (-42, -8),
+    (-42, 8),
+    (-42, 24),
+];
 /// The x centres of the two villager pens with a zombie, at z 42.
 const SCARES: [i32; 2] = [-22, 22];
+/// The ticks the farmers work and the villagers are frightened.
+const WORK_TICKS: u32 = 4800;
+/// The crops the farms must have harvested together by then. Both limits come from the
+/// official server's own spread alone: over three runs it harvested 58, 21 and 37 crops and
+/// 8, 5 and 7 farmers still held their job site.
+const LEAST_HARVEST: u32 = 10;
+/// The farmers that must still hold their job site by then.
+const LEAST_HOLDING: u32 = 4;
 
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
@@ -490,21 +507,29 @@ fn answered_count(answer: &str) -> u32 {
 }
 
 async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
+    // Many walking villagers: their moves must not keep a settle going.
+    lab.s.set_movement_quiet(true);
     preamble(lab).await?;
     // Work hours for the whole scenario.
     lab.cmd("time set 2000").await?;
-    for z in FARMS {
-        for command in pen(42, z) {
+    for (x, z) in FARMS {
+        for command in pen(x, z) {
             lab.cmd(&command).await?;
         }
         lab.cmd(&format!(
-            "fill 40 -61 {} 44 -61 {} minecraft:farmland",
+            "fill {} -61 {} {} -61 {} minecraft:farmland",
+            x - 2,
             z - 2,
+            x + 2,
             z + 2
         ))
         .await?;
-        lab.cmd(&format!("setblock 40 -60 {} minecraft:composter", z - 2))
-            .await?;
+        lab.cmd(&format!(
+            "setblock {} -60 {} minecraft:composter",
+            x - 2,
+            z - 2
+        ))
+        .await?;
     }
     for x in SCARES {
         for command in pen(x, 42) {
@@ -514,9 +539,9 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
     let answer = lab.cmd("time query gametime").await?;
     let slept = plank_testkit::tick_cases::parse_game_time(&answer)?;
     let common = "PersistenceRequired:1b,Silent:1b,VillagerDataFinalized:1b";
-    for (i, z) in FARMS.into_iter().enumerate() {
+    for (i, (x, z)) in FARMS.into_iter().enumerate() {
         lab.cmd(&format!(
-            "summon minecraft:villager 42.5 -60 {z}.5 {{Tags:[\"farm{i}\"],{common},VillagerData:{{type:\"minecraft:plains\",profession:\"minecraft:farmer\",level:2}}}}"
+            "summon minecraft:villager {x}.5 -60 {z}.5 {{Tags:[\"farm{i}\"],{common},VillagerData:{{type:\"minecraft:plains\",profession:\"minecraft:farmer\",level:2}}}}"
         ))
         .await?;
     }
@@ -531,10 +556,12 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     // Past the 200 ticks in which a new entity is always active.
     lab.s.run_ticks("past the first ticks", 240).await?;
-    for z in FARMS {
+    for (x, z) in FARMS {
         lab.cmd(&format!(
-            "fill 40 -60 {} 44 -60 {} minecraft:wheat[age=7] replace minecraft:air",
+            "fill {} -60 {} {} -60 {} minecraft:wheat[age=7] replace minecraft:air",
+            x - 2,
             z - 2,
+            x + 2,
             z + 2
         ))
         .await?;
@@ -545,31 +572,43 @@ async fn outside_body(lab: &mut Lab<'_>) -> Result<()> {
         ))
         .await?;
     }
-    lab.s.run_ticks("work and fright", 2400).await?;
+    lab.s.run_ticks("work and fright", WORK_TICKS).await?;
 
     let mut lines = Vec::new();
-    for (i, z) in FARMS.into_iter().enumerate() {
-        let worked = lab
+    let mut total = 0;
+    let mut holding = 0;
+    for (i, (x, z)) in FARMS.into_iter().enumerate() {
+        let job_site = lab
             .cmd(&format!(
-                "data get entity @e[tag=farm{i},limit=1] Brain.memories.\"minecraft:last_worked_at_poi\""
+                "data get entity @e[tag=farm{i},limit=1] Brain.memories.\"minecraft:job_site\""
             ))
             .await?;
+        holding += u32::from(job_site.contains("[I; "));
         let ripe = lab
             .cmd(&format!(
-                "fill 40 -60 {} 44 -60 {} minecraft:air replace minecraft:wheat[age=7]",
+                "fill {} -60 {} {} -60 {} minecraft:air replace minecraft:wheat[age=7]",
+                x - 2,
                 z - 2,
+                x + 2,
                 z + 2
             ))
             .await?;
         let harvested = 24_u32.saturating_sub(answered_count(&ripe));
+        total += harvested;
         lab.out
             .push(format!("{NOTE}farm {i}: {harvested} of 24 crops harvested"));
-        lines.push(format!(
-            "farm {i} worked at its composter: {}",
-            worked.contains('L')
-        ));
-        lines.push(format!("farm {i} harvested: {}", harvested > 0));
     }
+    lab.out.push(format!(
+        "{NOTE}{total} crops harvested, {holding} farmers hold their job site"
+    ));
+    lines.push(format!(
+        "at least {LEAST_HARVEST} crops harvested on the farms: {}",
+        total >= LEAST_HARVEST
+    ));
+    lines.push(format!(
+        "at least {LEAST_HOLDING} farmers hold their job site: {}",
+        holding >= LEAST_HOLDING
+    ));
     let golems = lab
         .cmd("execute if entity @e[type=minecraft:iron_golem]")
         .await?;
