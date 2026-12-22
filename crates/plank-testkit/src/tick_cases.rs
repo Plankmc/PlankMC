@@ -1400,6 +1400,30 @@ fn sync_text(m: &EntityPositionSync, labels: &EntityLabels) -> String {
     )
 }
 
+/// An `add_entity` as a line, giving the entity its label.
+fn spawn_text(add: &AddEntity, entities: EntityRender, labels: &mut EntityLabels) -> String {
+    let label = labels.spawned(add.entity_id.0);
+    let motion = if entities.motion {
+        format!(" motion {}", motion3(add.velocity.0))
+    } else {
+        String::new()
+    };
+    let owner = if entities.projectiles && add.data.0 != 0 {
+        labels
+            .known(add.data.0)
+            .map_or_else(String::new, |owner| format!(" (owner {owner})"))
+    } else {
+        String::new()
+    };
+    let kind = entry("minecraft:entity_type", add.entity_type.0);
+    format!(
+        "add_entity {label} {kind} at {} data {}{owner}{motion}{}",
+        exact3(add.x, add.y, add.z),
+        add.data.0,
+        spawn_rotation(&kind, add)
+    )
+}
+
 /// An entity packet as a line (`None`: not an entity packet, or `entities` is off).
 fn entity_line(
     packet: &Captured,
@@ -1413,28 +1437,7 @@ fn entity_line(
     let body = packet.body.as_slice();
     let text = match packet.id {
         cb::BUNDLE_DELIMITER => Ok("bundle".to_owned()),
-        cb::ADD_ENTITY => decoded::<AddEntity>(body).map(|add| {
-            let label = labels.spawned(add.entity_id.0);
-            let motion = if entities.motion {
-                format!(" motion {}", motion3(add.velocity.0))
-            } else {
-                String::new()
-            };
-            let owner = if entities.projectiles && add.data.0 != 0 {
-                labels
-                    .known(add.data.0)
-                    .map_or_else(String::new, |owner| format!(" (owner {owner})"))
-            } else {
-                String::new()
-            };
-            let kind = entry("minecraft:entity_type", add.entity_type.0);
-            format!(
-                "add_entity {label} {kind} at {} data {}{owner}{motion}{}",
-                exact3(add.x, add.y, add.z),
-                add.data.0,
-                spawn_rotation(&kind, &add)
-            )
-        }),
+        cb::ADD_ENTITY => decoded::<AddEntity>(body).map(|add| spawn_text(&add, entities, labels)),
         cb::SET_ENTITY_DATA => Ok(match decode_exact::<SetEntityData>(body) {
             Ok(data) => {
                 let values: Vec<String> = data
