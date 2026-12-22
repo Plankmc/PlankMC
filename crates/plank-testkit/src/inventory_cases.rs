@@ -8,13 +8,14 @@
 //! * [`Script`] drives named players ([`Session`]s) and RCON on one server and records what
 //!   each player received after every step as `(label, value)` rows of a [`Report`].
 //! * [`events`] renders the packets a step produced as normalised lines: entity ids become
-//!   player names and `E1`, `E2`, ... per row; sound seeds and pitches, item velocities and
-//!   motion are left out; Paper's hash-ordered collections (attribute lists, the initial
+//!   player names and `E1`, `E2`, ... per row; sound seeds, item velocities and motion are left
+//!   out, and so are the pitches the server draws at random ([`random_pitch`]) and the spawn
+//!   rotation of the entities whose yaw is random (items, experience orbs); Paper's hash-ordered collections (attribute lists, the initial
 //!   `recipe_book_add`, consecutive unlock packets) are sorted; the chest lid `block_event`
 //!   Paper repeats every 5 ticks (spike S4) is shown only when it changes; `stateId`s and
 //!   stacks (decoded with `plank-items`, patch as a map) are compared exactly.
 //! * [`compare`] matches the rows of both servers by label; [`Known`] pins a deliberate
-//!   difference (both sides and the reason), M6 style.
+//!   difference (both sides and the reason), M6 style, and fails a pin whose rows are all equal.
 //! * [`side_by_side`] runs a suite's Paper and Plank halves at the same time; a [`Script`]
 //!   reads all its players at the same time, each until its own quiet period.
 //!
@@ -36,9 +37,9 @@ use plank_net::RconSettings;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, Animate, BlockChangedAck, BlockEvent, BlockUpdate, ClickType, ContainerClose,
-    ContainerSetData, EntityDataValue, EntityEvent, OpenScreen, PlaceGhostRecipe, RecipeBookAdd,
-    RecipeBookRemove, RecipeBookSettings, RemoveEntities, SetEntityData, SetHeldSlot, Sound,
-    SoundEventRef, SwingAnimation, TakeItemEntity, UpdateAttributes,
+    ContainerSetData, EntityDataValue, EntityEvent, MountScreenOpen, OpenScreen, PlaceGhostRecipe,
+    RecipeBookAdd, RecipeBookRemove, RecipeBookSettings, RemoveEntities, SetEntityData,
+    SetHeldSlot, Sound, SoundEventRef, SwingAnimation, TakeItemEntity, UpdateAttributes,
 };
 use plank_protocol::types::{EncodedStack, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
@@ -361,8 +362,16 @@ impl Expect {
     }
 }
 
+/// The start of [`Known::why`] for a pin that may find its rows equal: it is needed in one of
+/// the two game versions only, or only in some runs. The rest of the reason says which and why.
+pub const SOMETIMES_EQUAL: &str = "sometimes equal: ";
+
 /// A recorded difference between Paper and Plank: the row label, what each side shows and
 /// why. A label ending in `*` pins every row whose label starts with the rest.
+///
+/// A pin whose rows are all equal on both sides is stale and fails, unless it says that its
+/// difference varies: a side pinned as [`Expect::OneOf`] or [`Expect::Between`], or a reason
+/// that starts with [`SOMETIMES_EQUAL`].
 #[derive(Debug, Clone, Copy)]
 pub struct Known {
     /// The row label (or a prefix followed by `*`).
@@ -376,6 +385,11 @@ pub struct Known {
 }
 
 impl Known {
+    fn may_be_equal(&self) -> bool {
+        let varies = |side| matches!(side, Expect::OneOf(_) | Expect::Between(..));
+        varies(self.paper) || varies(self.plank) || self.why.starts_with(SOMETIMES_EQUAL)
+    }
+
     fn covers(&self, label: &str) -> bool {
         match self.label.strip_suffix('*') {
             Some(prefix) => label.starts_with(prefix),
@@ -385,14 +399,19 @@ impl Known {
 }
 
 /// Compares the rows: equal values pass; a row covered by `known` must show the pinned value
-/// on each side, and every pin must cover at least one row. Returns every problem found.
+/// on each side, every pin must cover at least one row and (see [`Known`]) at least one of its
+/// rows must differ. Returns every problem found.
 pub fn compare(rows: &[Row], known: &[Known]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
+    let mut differing = BTreeSet::new();
     for row in rows {
         match known.iter().find(|k| k.covers(&row.label)) {
             Some(k) => {
                 used.insert(k.label);
+                if row.paper != row.plank {
+                    differing.insert(k.label);
+                }
                 if !(k.paper.matches(&row.paper) && k.plank.matches(&row.plank)) {
                     failures.push(format!(
                         "KNOWN DIFFERENCE CHANGED {}\n  Paper: {}\n  Plank: {}",
@@ -410,6 +429,11 @@ pub fn compare(rows: &[Row], known: &[Known]) -> Vec<String> {
     for k in known {
         if !used.contains(k.label) {
             failures.push(format!("KNOWN DIFFERENCE WITHOUT A ROW {}", k.label));
+        } else if !differing.contains(k.label) && !k.may_be_equal() {
+            failures.push(format!(
+                "pin no longer needed: both sides are equal in {}",
+                k.label
+            ));
         }
     }
     failures
@@ -582,6 +606,7 @@ fn is_signal(packet: &Captured) -> bool {
                 | cb::SYSTEM_CHAT
                 | cb::SET_ACTION_BAR_TEXT
                 | cb::DISCONNECT
+                | cb::MOUNT_SCREEN_OPEN
                 | cb::RECIPE_BOOK_ADD
                 | cb::RECIPE_BOOK_REMOVE
                 | cb::RECIPE_BOOK_SETTINGS
@@ -697,6 +722,15 @@ fn render(
                 open.container_id.0, open.menu_type.0, open.title
             ))
         }
+        cb::MOUNT_SCREEN_OPEN => {
+            let open: MountScreenOpen = body_of(packet)?;
+            format!(
+                "mount_screen_open w{} columns {} entity {}",
+                open.container_id.0,
+                open.inventory_columns.0,
+                state.who(open.entity_id, names)
+            )
+        }
         cb::CONTAINER_SET_CONTENT => {
             let mut input = body;
             let id = VarInt::decode(&mut input)?.0;
@@ -809,14 +843,22 @@ fn render(
             if !emit {
                 return Ok(None);
             }
-            format!(
+            let mut line = format!(
                 "add_entity {} type {} at ({:.2}, {:.2}, {:.2})",
                 state.who(add.entity_id.0, names),
                 add.entity_type.0,
                 add.x,
                 add.y,
                 add.z
-            )
+            );
+            if !random_spawn_rotation(add.entity_type.0) {
+                let _ = write!(
+                    line,
+                    " rot (yaw {}, pitch {}, head {})",
+                    add.yaw, add.pitch, add.head_yaw
+                );
+            }
+            line
         }
         cb::SET_ENTITY_DATA => {
             let data: SetEntityData = match body_of(packet) {
@@ -874,14 +916,23 @@ fn render(
         }
         cb::SOUND => {
             let sound: Sound = body_of(packet)?;
-            let id = match sound.sound {
-                SoundEventRef::Registry(id) => id.to_string(),
-                SoundEventRef::Direct { location, .. } => location.to_string(),
+            let (id, name) = match sound.sound {
+                SoundEventRef::Registry(id) => {
+                    let name = entry_name("minecraft:sound_event", id);
+                    (id.to_string(), name.to_owned())
+                }
+                SoundEventRef::Direct { location, .. } => {
+                    (location.to_string(), location.to_string())
+                }
             };
-            format!(
+            let mut line = format!(
                 "sound {id} source {} at ({}, {}, {}) volume {}",
                 sound.source.0, sound.x, sound.y, sound.z, sound.volume
-            )
+            );
+            if !random_pitch(&name) {
+                let _ = write!(line, " pitch {}", sound.pitch);
+            }
+            line
         }
         cb::BLOCK_EVENT => {
             let event: BlockEvent = body_of(packet)?;
@@ -983,6 +1034,61 @@ fn render(
         cb::UPDATE_RECIPES if options.recipes => "update_recipes".to_owned(),
         _ => return Ok(None),
     }))
+}
+
+/// The name of entry `id` of `registry` in a captured packet (empty when unknown). The client
+/// translates what it reads to the canonical ids, whatever version its session speaks.
+fn entry_name(registry: &str, id: i32) -> &'static str {
+    let version = plank_data::translation::canonical_version();
+    u32::try_from(id)
+        .ok()
+        .and_then(|id| plank_data::registry::static_registry_for(version, registry)?.entry(id))
+        .unwrap_or_default()
+}
+
+/// Whether the server draws the pitch of the sound `name` (a full identifier) from a random
+/// source, so that two runs of one server differ. Only sounds checked in the official sources
+/// are listed; every other pitch is compared. The draws: a lid or door of a chest (any kind),
+/// shulker box or barrel opening or closing, the enchanting table's use, a bundle taking or
+/// dropping items, a living entity's voice (hurt, death and ambient sounds), lighting with
+/// flint and steel or a fire charge, eating, drinking and the burp after food, an arrow's shot
+/// and hit, and picking up experience.
+pub fn random_pitch(name: &str) -> bool {
+    let name = name.trim_start_matches("minecraft:");
+    let lid = name.starts_with("block.")
+        && matches!(name.rsplit_once('.'), Some((_, "open" | "close")))
+        && ["chest", "shulker_box", "barrel"]
+            .iter()
+            .any(|kind| name.contains(kind));
+    let voice = name.starts_with("entity.")
+        && [".hurt", ".death", ".ambient"]
+            .iter()
+            .any(|kind| name.ends_with(kind));
+    lid || voice
+        || [
+            "block.enchantment_table.use",
+            "item.bundle.insert",
+            "item.bundle.remove_one",
+            "item.bundle.drop_contents",
+            "item.flintandsteel.use",
+            "item.firecharge.use",
+            "entity.generic.eat",
+            "entity.generic.drink",
+            "entity.player.burp",
+            "entity.arrow.shoot",
+            "entity.arrow.hit",
+            "entity.experience_orb.pickup",
+        ]
+        .contains(&name)
+}
+
+/// Whether entities of type `id` spawn with a yaw the server draws at random: an item entity
+/// and an experience orb turn their new entity to a random angle.
+fn random_spawn_rotation(id: i32) -> bool {
+    matches!(
+        entry_name("minecraft:entity_type", id),
+        "minecraft:item" | "minecraft:experience_orb"
+    )
 }
 
 /// The number of `update_advancements` packets `trace` received at or after `from`.
@@ -1459,6 +1565,132 @@ mod tests {
         assert_eq!(failures.len(), 2, "{failures:?}");
         let failures = compare(&[Row::new("d", "1", "2")], &[]);
         assert!(failures[0].starts_with("DIFFERENT d"));
+    }
+
+    fn pin(paper: Expect, plank: Expect, why: &'static str) -> Known {
+        Known {
+            label: "row*",
+            paper,
+            plank,
+            why,
+        }
+    }
+
+    #[test]
+    fn a_pin_whose_rows_are_all_equal_is_reported() {
+        let equal = [Row::new("row 1", "7", "7")];
+        let stale = pin(Expect::Has("7"), Expect::Has("7"), "was different once");
+        let failures = compare(&equal, &[stale]);
+        assert_eq!(
+            failures,
+            ["pin no longer needed: both sides are equal in row*"]
+        );
+        // One differing row among those a prefix pin covers keeps it.
+        let mixed = [Row::new("row 1", "7", "7"), Row::new("row 2", "7a", "7b")];
+        assert!(compare(&mixed, &[pin(Expect::Has("7"), Expect::Has("7"), "w")]).is_empty());
+        // A pin that says its difference varies may find the rows equal.
+        for known in [
+            pin(Expect::Between(1, 9), Expect::Is("7"), "w"),
+            pin(Expect::Is("7"), Expect::OneOf(&["7", "8"]), "w"),
+            pin(Expect::Is("7"), Expect::Is("7"), "sometimes equal: a timer"),
+        ] {
+            assert!(compare(&equal, &[known]).is_empty(), "{known:?}");
+        }
+    }
+
+    #[test]
+    fn mount_screens_are_shown() {
+        let open = captured(
+            cb::MOUNT_SCREEN_OPEN,
+            enc(&MountScreenOpen {
+                container_id: VarInt(2),
+                inventory_columns: VarInt(5),
+                entity_id: 40,
+            }),
+        );
+        assert!(is_signal(&open));
+        let trace = JoinTrace {
+            packets: vec![open],
+            ..JoinTrace::default()
+        };
+        assert_eq!(
+            events(&trace, 0, &BTreeMap::new(), Options::default()),
+            ["mount_screen_open w2 columns 5 entity E1"]
+        );
+    }
+
+    fn type_id(registry: &str, name: &str) -> i32 {
+        let found = plank_data::registry::static_registry_for(
+            plank_data::translation::canonical_version(),
+            registry,
+        )
+        .unwrap();
+        (0..4096)
+            .find(|&id| found.entry(id) == Some(name))
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn fixed_pitches_are_shown_and_random_ones_are_not() {
+        let sound = |name: &str| {
+            captured(
+                cb::SOUND,
+                enc(&Sound {
+                    sound: SoundEventRef::Registry(type_id("minecraft:sound_event", name)),
+                    source: VarInt(4),
+                    x: 8,
+                    y: 16,
+                    z: 24,
+                    volume: 0.5,
+                    pitch: 0.75,
+                    seed: 1,
+                }),
+            )
+        };
+        let trace = JoinTrace {
+            packets: vec![
+                sound("minecraft:ui.loom.take_result"),
+                sound("minecraft:block.chest.open"),
+                sound("minecraft:block.chest.locked"),
+            ],
+            ..JoinTrace::default()
+        };
+        let lines = events(&trace, 0, &BTreeMap::new(), Options::default());
+        let ends: Vec<bool> = lines.iter().map(|l| l.ends_with(" pitch 0.75")).collect();
+        assert_eq!(ends, [true, false, true], "{lines:?}");
+    }
+
+    #[test]
+    fn spawn_rotation_is_shown_unless_random() {
+        let add = |id: i32, name: &str| {
+            captured(
+                cb::ADD_ENTITY,
+                enc(&AddEntity {
+                    entity_id: VarInt(id),
+                    uuid: plank_types::offline_uuid("x"),
+                    entity_type: VarInt(type_id("minecraft:entity_type", name)),
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    velocity: plank_protocol::types::LpVec3(plank_types::Vec3::ZERO),
+                    pitch: 1,
+                    yaw: 2,
+                    head_yaw: 3,
+                    data: VarInt(0),
+                }),
+            )
+        };
+        let trace = JoinTrace {
+            packets: vec![add(1, "minecraft:item"), add(2, "minecraft:armor_stand")],
+            ..JoinTrace::default()
+        };
+        let lines = events(&trace, 0, &BTreeMap::new(), Options::default());
+        assert!(!lines[0].contains("rot "), "{lines:?}");
+        assert!(
+            lines[1].ends_with(" rot (yaw 2, pitch 1, head 3)"),
+            "{lines:?}"
+        );
     }
 
     #[test]

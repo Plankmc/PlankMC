@@ -33,6 +33,8 @@
 //!   loads them and must send the same join and open packets, Plank saves after changing
 //!   them and Paper must read back what Plank showed; undecodable ("locked", D19) stacks stay
 //!   byte-identical on disk and in Paper's packets.
+//! * [`mount_screens_differential`]: a sneaking use of a tame horse and of a tame nautilus
+//!   opens their inventory screens.
 //!
 //! Drags (`QUICK_CRAFT`) are not scripted: the vanilla client's packet sequence for them is
 //! open item O1 (a real-client capture), and the scripted client does not invent one.
@@ -56,11 +58,15 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
-use plank_protocol::packets::play::{ClickType, ContainerButtonClick, InteractionHand};
-use plank_protocol::types::{VarInt, direction};
+use plank_protocol::ids_26_3::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    AddEntity, ClickType, ContainerButtonClick, Interact, InteractionHand, MountScreenOpen,
+};
+use plank_protocol::types::{LpVec3, VarInt, direction};
+use plank_protocol::{State, decode_exact};
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
     Expect, Kind, Known, Marks, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server,
@@ -68,7 +74,7 @@ use plank_testkit::inventory_cases::{
 };
 use plank_testkit::stacks::stack;
 use plank_testkit::world_scan;
-use plank_types::{BlockPos, offline_uuid};
+use plank_types::{BlockPos, Vec3, offline_uuid};
 
 /// Player feet height on the classic flat world (grass top at -61).
 const FLOOR: i32 = -60;
@@ -570,10 +576,99 @@ async fn window0_report(server: &Server) -> Report {
     s.finish().await.unwrap()
 }
 
+// =============================================================================================
+// Test: the screens of mounts
+// =============================================================================================
+
+/// The network id of the last entity of type `name` that `who` saw spawn.
+fn last_spawned(s: &mut Script<'_>, who: &str, name: &str) -> Result<i32> {
+    // The client translates what it reads to the canonical ids.
+    let entity_types = plank_data::registry::static_registry_for(
+        plank_data::translation::canonical_version(),
+        "minecraft:entity_type",
+    )
+    .context("the entity types")?;
+    let trace = s.session(who)?.trace();
+    trace
+        .packets
+        .iter()
+        .rev()
+        .filter(|p| p.state == State::Play && p.id == cb::ADD_ENTITY)
+        .filter_map(|p| decode_exact::<AddEntity>(&p.body).ok())
+        .find(|add| {
+            u32::try_from(add.entity_type.0)
+                .ok()
+                .and_then(|id| entity_types.entry(id))
+                == Some(name)
+        })
+        .map(|add| add.entity_id.0)
+        .with_context(|| format!("{who} saw no {name} spawn"))
+}
+
+/// The window of the last `mount_screen_open` that `who` received.
+fn mount_window(s: &mut Script<'_>, who: &str) -> Result<i32> {
+    let trace = s.session(who)?.trace();
+    trace
+        .packets
+        .iter()
+        .rev()
+        .find(|p| p.state == State::Play && p.id == cb::MOUNT_SCREEN_OPEN)
+        .map(|p| decode_exact::<MountScreenOpen>(&p.body))
+        .transpose()?
+        .map(|open| open.container_id.0)
+        .with_context(|| format!("{who} got no mount screen"))
+}
+
+/// A sneaking use of a tame horse and of a tame nautilus opens their inventory screens (the
+/// mount screen packet, the menu's contents); closing them again.
+async fn mount_screens(s: &mut Script<'_>) -> Result<()> {
+    s.join("Alpha").await?;
+    s.quietly("gamemode creative Alpha").await?;
+    s.quietly("clear Alpha").await?;
+    s.quietly("tp Alpha 0.5 -60 0.5 0 0").await?;
+    let owner = crate::differential_mobs::uuid_ints(offline_uuid("Alpha"));
+    let still = "NoAI:1b,Silent:1b,PersistenceRequired:1b";
+    for (kind, at, extra) in [
+        ("horse", "2.5 -60 0.5", "Tame:1b,Variant:0".to_owned()),
+        ("nautilus", "0.5 -60 2.5", format!("Owner:{owner}")),
+    ] {
+        s.quietly(&format!("summon minecraft:{kind} {at} {{{still},{extra}}}"))
+            .await?;
+        let entity = last_spawned(s, "Alpha", &format!("minecraft:{kind}"))?;
+        step!(s, &format!("open the {kind}'s inventory"), "Alpha", |p| p
+            .send(&Interact {
+                entity_id: VarInt(entity),
+                hand: InteractionHand::MainHand,
+                location: LpVec3(Vec3::new(0.0, 0.5, 0.0)),
+                using_secondary_action: true,
+            }));
+        let window = mount_window(s, "Alpha")?;
+        step!(s, &format!("close the {kind}'s inventory"), "Alpha", |p| p
+            .close(window));
+        s.quietly(&format!("kill @e[type=minecraft:{kind}]"))
+            .await?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn mount_screens_differential() {
+    log_to_stdout();
+    let (paper, plank) = on_both(|server| {
+        runtime().block_on(async {
+            let mut s = container_script(server, &["Alpha"]);
+            run_script(&mut s, "mount screens", async |s| mount_screens(s).await).await;
+            s.finish().await.unwrap()
+        })
+    });
+    assert_rows("mount_screens_differential", &rows(&paper, &plank), &[]);
+}
+
 /// A spear dropped and picked up again.
-const WHY_SPEAR_SEEN: &str = "Where the attack-speed update_attributes of the emptied and \
-    refilled hand falls among the item entity's packets depends on the tick the tracker runs \
-    on, so both sides are pinned by content";
+const WHY_SPEAR_SEEN: &str = "sometimes equal: where the attack-speed update_attributes of \
+    the emptied and refilled hand falls among the item entity's packets depends on the tick the \
+    tracker runs on, so both sides are pinned by content";
 
 /// Paper and Plank differences of [`inventory_differential`].
 const KNOWN_ITEMS: &[Known] = &[
@@ -1451,14 +1546,53 @@ const WHY_LOCKED_REFUSED: &str = "Plank refuses every click touching a locked sl
 /// The ender chest after the two refusals.
 const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and window 0's \
     state id is two ahead on Plank after the two refusal resyncs of WHY_LOCKED_REFUSED";
-/// The death rows: the drops spawn at the same spot on both, but Plank respawns faster, so
-/// its re-pairing of the still-falling items catches them mid-fall where Paper's catches
-/// them on the ground, and Plank re-sends the respawned player's shared flags with the
-/// health update where Paper sends health alone.
-const WHY_DIE_PACKETS: &str = "The carried diamonds and the grid log drop at the same spot \
-    on both; around them, Plank's faster respawn re-pairs the falling items mid-fall (Paper \
-    on the ground) and Plank re-sends the shared flags with the health update (Paper sends \
-    health alone)";
+/// The one line of the death rows that differs for a known reason: after the respawn Plank
+/// re-sends entity data index 16, the player's skin parts (127, every part shown), along with
+/// the health, where Paper sends the health alone. It draws nothing new on the client. No row
+/// of `docs/known-differences.md` records it yet.
+const PLANK_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0), 16=Byte(127)]";
+/// Paper's line for [`PLANK_RESPAWN_HEALTH`].
+const PAPER_RESPAWN_HEALTH: &str = "entity_data Alpha [9=Float(20.0)]";
+/// The row Bravo sees Alpha's death in.
+const DEATH_SEEN: &str = "die with a crafting table open @Bravo";
+
+/// Writes Plank's [`PLANK_RESPAWN_HEALTH`] line as Paper's, when Paper has that line. Returns
+/// whether it did: `false` means the pin is no longer needed.
+fn without_respawn_skin_parts(paper: &str, plank: &mut String) -> bool {
+    if !paper.split(" | ").any(|line| line == PAPER_RESPAWN_HEALTH) {
+        return false;
+    }
+    let mut found = false;
+    let lines: Vec<&str> = plank
+        .split(" | ")
+        .map(|line| {
+            if line == PLANK_RESPAWN_HEALTH {
+                found = true;
+                PAPER_RESPAWN_HEALTH
+            } else {
+                line
+            }
+        })
+        .collect();
+    *plank = lines.join(" | ");
+    found
+}
+
+#[test]
+fn only_the_respawn_skin_parts_are_folded() {
+    let paper = format!("sound 1 | {PAPER_RESPAWN_HEALTH} | remove [E1]");
+    let mut plank = format!("sound 1 | {PLANK_RESPAWN_HEALTH} | remove [E1]");
+    assert!(without_respawn_skin_parts(&paper, &mut plank));
+    assert_eq!(plank, paper);
+    // Anything else of the row stays compared, and so does another value of the same line.
+    let other = "sound 2 | entity_data Alpha [9=Float(19.0), 16=Byte(127)]";
+    let mut plank = other.to_owned();
+    assert!(!without_respawn_skin_parts(&paper, &mut plank));
+    assert_eq!(plank, other);
+    // Equal sides: nothing to fold.
+    let mut plank = paper.clone();
+    assert!(!without_respawn_skin_parts(&paper, &mut plank));
+}
 
 /// Paper and Plank differences of [`containers_differential`].
 const KNOWN_CONTAINERS: &[Known] = &[
@@ -1519,18 +1653,6 @@ const KNOWN_CONTAINERS: &[Known] = &[
             r#"sound 416 source 4 at (20, -476, -12) volume 0.5 | open_screen w3 type 2 TextComponent { content: Translatable { key: "container.enderchest", args: [], fallback: None } } | content w3 s1 n63 [0=1 stone, 1=4 dirt, 54=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 56=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 57=1 shield, 58=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 59=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 60=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}] carried - | slot w0 s7 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | block (2, -60, -2) 11731 | block (2, -59, -2) 0 | block_event (2, -60, -2) 1 1 block 455 | ack 3"#,
         ),
         why: WHY_LOCKED_BARE,
-    },
-    Known {
-        label: "die with a crafting table open @Alpha",
-        paper: Expect::Has("add_entity E1 type 74 at (20.50, -58.68, 20.50)"),
-        plank: Expect::Has("add_entity E1 type 74 at (20.50, -58.68, 20.50)"),
-        why: WHY_DIE_PACKETS,
-    },
-    Known {
-        label: "die with a crafting table open @Bravo",
-        paper: Expect::Has("entity_data Alpha [9=Float(20.0)]"),
-        plank: Expect::Has("entity_data Alpha [9=Float(20.0), 16=Byte(127)]"),
-        why: WHY_DIE_PACKETS,
     },
 ];
 
@@ -1632,6 +1754,15 @@ fn containers_differential() {
     for ((label, p), (_, k)) in disk_p.iter().zip(&disk_k) {
         all.push(Row::new(label.clone(), p.clone(), k.clone()));
     }
+    let mut folded = false;
+    for row in all.iter_mut().filter(|row| row.label == DEATH_SEEN) {
+        folded = without_respawn_skin_parts(&row.paper, &mut row.plank);
+    }
+    all.push(Row::new(
+        "pin still needed: the respawn's skin parts",
+        "true",
+        folded.to_string(),
+    ));
     assert_rows("containers_differential", &all, KNOWN_CONTAINERS);
 }
 
