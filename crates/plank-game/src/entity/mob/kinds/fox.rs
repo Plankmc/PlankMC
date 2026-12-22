@@ -33,6 +33,7 @@
 //! `GoalKind::Fox`; the mouth item is the main-hand equipment (pickup and death drop here),
 //! and the avoid goals carry the fox's own predicates.
 
+use plank_items::components::consume::ItemUseAnimation;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
@@ -52,6 +53,7 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::mob::anger::{uuid_from_ints, uuid_to_ints};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 use goals::{
     ClimbOnTopOfPowderSnowGoal, DefendTrustedTargetGoal, EatBerriesGoal, FaceplantGoal,
     FoxBreedGoal, FoxFloatGoal, FoxFollowParentGoal, FoxGoal, FoxLookAtPlayerGoal,
@@ -841,6 +843,17 @@ fn finish_eating(cx: &mut MobCtx<'_>, stack: &ItemStack) {
             cx.base_mut().data.set(slot, DataValue::Float(health));
         }
     }
+    // `Consumable.onConsume`: `drink` or `eat`, by the animation.
+    let drinks = matches!(
+        stack.get(ComponentType::CONSUMABLE),
+        Some(ComponentValue::Consumable(consumable))
+            if consumable.animation == ItemUseAnimation::Drink
+    );
+    cx.game_event(if drinks {
+        GameEvent::DRINK
+    } else {
+        GameEvent::EAT
+    });
     let mut stack = stack.clone();
     stack.shrink(1);
     cx.mob_mut()

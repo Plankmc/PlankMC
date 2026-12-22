@@ -1419,3 +1419,37 @@ fn the_melee_bite_plays_and_the_pounce_is_silent() {
     h.run(|cx| pounce.tick(cx));
     assert_eq!(bites(&mut h), 0, "the pounce is silent");
 }
+
+/// `Consumable.onConsume`: the fox that finishes the food in its mouth posts `eat`.
+#[test]
+fn an_eating_fox_posts_the_eat_event() {
+    use crate::world::game_event::GameEvent;
+
+    let mut h = harness();
+    edit(&mut h, |data| data.ticks_since_eaten = 600);
+    let apple = ItemId::from_name("minecraft:apple").unwrap();
+    mob(&mut h)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, ItemStack::of(apple, 1));
+    h.world
+        .context()
+        .entities
+        .get_mut(h.id)
+        .unwrap()
+        .base
+        .on_ground = true;
+    h.world.listen(BlockPos::new(0, 64, 0), 16);
+    crate::entity::mob::kinds::pre_ai_step(&mut MobCtx {
+        world: &mut h.world,
+        players: &mut crate::entity::players::NoPlayers,
+        id: h.id,
+    });
+    let posts: Vec<_> = h
+        .world
+        .take_game_events()
+        .into_iter()
+        .map(|post| (post.event, post.context.source))
+        .collect();
+    assert_eq!(posts, [(GameEvent::EAT, Some(EntityRef::Stored(h.id)))]);
+}
