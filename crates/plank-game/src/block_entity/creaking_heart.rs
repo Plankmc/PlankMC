@@ -762,6 +762,7 @@ fn spawn_protector(
         };
         // The home position is synched home_pos data: the client needs it.
         creaking::sync_cx(&mut cx);
+        cx.game_event(GameEvent::ENTITY_PLACE);
         cx.entity_event(60);
         return Some(id);
     }
@@ -1094,6 +1095,23 @@ mod tests {
         )]
         let expected = 15 - (d.clamp(0.0, 32.0) / 32.0 * 15.0).floor() as i32;
         assert_eq!(output_signal(&mut world, pos), expected);
+    }
+
+    /// The spawned protector is told to the game as `entity_place` at its own position.
+    #[test]
+    fn a_spawned_creaking_posts_entity_place() {
+        let (mut world, _) = world_with_heart(true);
+        world.listen(BlockPos::new(3, 64, 3), 32);
+        tick(&mut world, 3);
+        let id = creakings(&world)[0];
+        let at = world.context_ref().entities.get(id).unwrap().base.pos;
+        let posts: Vec<_> = world
+            .take_game_events()
+            .into_iter()
+            .filter(|post| post.event == GameEvent::ENTITY_PLACE)
+            .map(|post| (post.origin, post.context))
+            .collect();
+        assert_eq!(posts, [(at, GameEventContext::of(EntityRef::Stored(id)))]);
     }
 
     #[test]

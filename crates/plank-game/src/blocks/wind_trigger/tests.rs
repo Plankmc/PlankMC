@@ -289,6 +289,28 @@ fn trigger_extinguishes_candles() {
     }
 }
 
+/// A candle put out by a burst posts `block_change` without a source.
+#[test]
+fn trigger_posts_block_change_for_candles() {
+    let mut world = floor();
+    world.listen(p(0, 0, 0), 16);
+    world.put(p(0, 0, 0), sw("candle", &[("lit", "true")]));
+    world.put(p(1, 0, 0), sw("candle_cake", &[("lit", "true")]));
+    world.put(p(-1, 0, 0), s("white_candle"));
+    burst(&mut world, 0.25);
+    let mut posts: Vec<(Vec3, GameEventContext)> = world
+        .take_game_events()
+        .into_iter()
+        .filter(|post| post.event == GameEvent::BLOCK_CHANGE)
+        .map(|post| (post.origin, post.context))
+        .collect();
+    posts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    assert_eq!(
+        posts,
+        [p(0, 0, 0), p(1, 0, 0)].map(|pos| (block_center(pos), GameEventContext::default()))
+    );
+}
+
 #[test]
 fn trigger_skips_iron_doors_and_copper_bulbs() {
     let mut world = floor();

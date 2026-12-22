@@ -53,6 +53,7 @@ use crate::living::effects::MobEffectInstance;
 use crate::living::effects::behaviour::is_instantaneous;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// `PotionContents.BASE_POTION_COLOR`: the colour of contents without a visible effect.
@@ -65,8 +66,6 @@ pub const INSTANT_SPLASH_SOUND_EVENT: i32 = 1054;
 pub const DOUSE_EVENT: i32 = 1009;
 /// The sound of a burning entity put out.
 pub const EXTINGUISH_SOUND: &str = "minecraft:entity.generic.extinguish_fire";
-/// The sound of a candle put out.
-pub const CANDLE_EXTINGUISH_SOUND: &str = "minecraft:block.candle.extinguish";
 /// The splash's reach: the squared distance below which an entity is affected.
 pub const SPLASH_RANGE_SQR: f64 = 16.0;
 /// A splashed effect lasting this many ticks or fewer is not applied (`endsWithin(20)`).
@@ -358,7 +357,7 @@ fn affect_entities_around(
     if let MoveHit::Block(block) = hit
         && is_tagged(contents, DOUSES_FIRE)
     {
-        douse_fires(world, block);
+        douse_fires(world, block, splash.owner);
     }
     let potion = EntityRef::Stored(splash.id);
     for candidate in java_hash_order(to_hurt) {
@@ -406,45 +405,33 @@ fn affect_entities_around(
 
 /// The dousing of a water splash on a block (`douseFire` on the face block, the hit block and
 /// the face block's four side neighbours, north, east, south, west).
-fn douse_fires(world: &mut dyn BlockWorld, block: &ColliderHit) {
+fn douse_fires(world: &mut dyn BlockWorld, block: &ColliderHit, owner: Option<EntityRef>) {
     let face = block.hit.face;
     let effect = relative(block.hit.pos, face);
-    douse_fire(world, effect);
-    douse_fire(world, relative(effect, face.opposite()));
+    douse_fire(world, effect, owner);
+    douse_fire(world, relative(effect, face.opposite()), owner);
     for side in [
         Direction::North,
         Direction::East,
         Direction::South,
         Direction::West,
     ] {
-        douse_fire(world, relative(effect, side));
+        douse_fire(world, relative(effect, side), owner);
     }
 }
 
 /// `douseFire(pos)`: fire destroyed (no particles for fire), a lit candle or candle cake put
 /// out (flags 11, then `block.candle.extinguish`), a lit campfire doused (level event 1009,
-/// then unlit with flags 3).
-fn douse_fire(world: &mut dyn BlockWorld, pos: BlockPos) {
+/// then unlit with flags 3). The candle's `block_change` has no source; the campfire's is
+/// blamed on `owner`, the thrower, and comes before its write.
+fn douse_fire(world: &mut dyn BlockWorld, pos: BlockPos, owner: Option<EntityRef>) {
     let state = world.state(pos);
     let lit = property(state, "lit") == Some("true");
     if in_tag(state, "minecraft:fire") {
         crate::world::destroy_block(world, pos, false, None, UPDATE_LIMIT);
     } else if lit && (in_tag(state, "minecraft:candles") || in_tag(state, "minecraft:candle_cakes"))
     {
-        world.set_block_default(
-            pos,
-            with_bool(state, "lit", false),
-            UpdateFlags::ALL_IMMEDIATE,
-        );
-        crate::redstone::interact::play_sound(
-            world,
-            pos,
-            CANDLE_EXTINGUISH_SOUND,
-            SoundSource::Blocks,
-            1.0,
-            1.0,
-            None,
-        );
+        crate::blocks::candle::extinguish(world, None, state, pos);
     } else if lit && in_tag(state, "minecraft:campfires") {
         world.context().events.push(WorldEvent::LevelEvent {
             event: DOUSE_EVENT,
@@ -453,8 +440,23 @@ fn douse_fire(world: &mut dyn BlockWorld, pos: BlockPos) {
             global: false,
             except: None,
         });
+        let context = thrower_context(world.as_dyn(), owner);
+        world.post_game_event(GameEvent::BLOCK_CHANGE, block_center(pos), &context);
         world.set_block_default(pos, with_bool(state, "lit", false), UpdateFlags::ALL);
     }
+}
+
+/// The context of an event the thrower caused: no source without one, and a player's
+/// spectator and sneaking facts.
+fn thrower_context(world: &dyn BlockWorld, owner: Option<EntityRef>) -> GameEventContext {
+    let mut context = owner.map_or_else(GameEventContext::default, GameEventContext::of);
+    if let Some(EntityRef::Player(id)) = owner
+        && let Some(player) = world.players().iter().find(|p| p.entity_id == id)
+    {
+        context.source_flags.spectator = player.spectator;
+        context.source_flags.stepping_carefully = player.sneaking;
+    }
+    context
 }
 
 /// `ThrownSplashPotion.onHitAsPotion` (step 2 of the module documentation).

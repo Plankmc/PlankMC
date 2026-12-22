@@ -23,7 +23,8 @@
 //! [`add_occupant`]: below the capacity of three, the bee stops riding, ejects its
 //! passengers and drops its leash; its saved data is stored and, when the hive has no flower
 //! position yet or the level random says so, the bee's flower position becomes the hive's.
-//! The bee is discarded and `setChanged` counted.
+//! The bee is discarded and `setChanged` counted. Entering and leaving post `block_change` of the hive with
+//! the bee as the source.
 //!
 //! `release_occupant` restores the stored entity without the ignored keys, at the front
 //! side of the hive (half a block plus the bee's half width, or the block centre when the
@@ -41,11 +42,12 @@ use crate::blocks::families::state::{get_dir, get_int, has, in_tag, with_int};
 use crate::blocks::sign::play_block_sound;
 use crate::blocks::support::collision_shape;
 use crate::entity::mob::species::Species;
-use crate::entity::{EntityKind, nbt as entity_nbt};
+use crate::entity::{EntityKind, EntityRef, nbt as entity_nbt};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::Direction;
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `BeehiveBlockEntity.MAX_OCCUPANTS`.
 pub const MAX_OCCUPANTS: usize = 3;
@@ -365,7 +367,23 @@ fn release_occupant(
     if let Some(spawned) = spawned {
         spawned.push(entity.base.id);
     }
-    crate::entity::add_fresh_entity(world, entity) > 0
+    let id = crate::entity::add_fresh_entity(world, entity);
+    if id <= 0 {
+        return false;
+    }
+    // The released bee is the source, so this follows its arrival in the level.
+    post_occupant_change(world, pos, id);
+    true
+}
+
+/// `block_change` of the hive at `pos`, with its state now and the bee `bee_id` as the source.
+fn post_occupant_change(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
+    let state = world.state(pos);
+    world.post_game_event(
+        GameEvent::BLOCK_CHANGE,
+        block_center(pos),
+        &GameEventContext::of_entity_and_state(EntityRef::Stored(bee_id), state),
+    );
 }
 
 /// `Occupant.createEntity`: the stored data without the ignored keys and with a position to
@@ -673,6 +691,7 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
         return;
     }
     play_block_sound(world, pos, "minecraft:block.beehive.enter");
+    post_occupant_change(world, pos, bee_id);
     // `addOccupant`: `dropLeash` before the discard (the removal itself stops the
     // bee riding and ejects its passengers, as `stopRiding`/`ejectPassengers` do).
     crate::entity::mob::leash::drop_leash(
