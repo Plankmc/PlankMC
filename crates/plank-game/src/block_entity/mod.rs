@@ -86,8 +86,9 @@ use std::collections::HashMap;
 
 use plank_items::ItemSlot;
 use plank_nbt::{Compound, Tag};
-use plank_types::{BlockPos, ChunkPos};
-use plank_world::LocalPos;
+use plank_types::{BlockPos, ChunkPos, Identifier};
+use plank_world::{Chunk, LocalPos};
+use tracing::warn;
 
 use self::beehive::BeehiveLive;
 use self::brewing::BrewingLive;
@@ -660,6 +661,57 @@ fn decode(kind: u32, nbt: &Compound, pos: BlockPos) -> Option<(LiveState, usize)
         _ => LiveState::Container(container),
     };
     Some((state, locked))
+}
+
+/// Creates the block entities a loaded chunk holds packed (`LevelChunk
+/// .promotePendingBlockEntity`): a `DUMMY` one fresh from its block, any other from its stored
+/// compound. One whose block has no block entity of its type is dropped with a warning; one
+/// of an unknown type stays as stored. The chunk is not marked unsaved, as in vanilla.
+pub fn promote_pending(chunk: &mut Chunk) {
+    if chunk.block_entities().pending().is_empty() {
+        return;
+    }
+    let chunk_pos = chunk.pos();
+    for nbt in chunk.block_entities_quiet_mut().take_pending() {
+        let local = LocalPos::from_block(
+            nbt.int("x").unwrap_or(0),
+            nbt.int("y").unwrap_or(0),
+            nbt.int("z").unwrap_or(0),
+        );
+        let pos = BlockPos::new(
+            chunk_pos.min_block_x() + i32::from(local.x),
+            local.y,
+            chunk_pos.min_block_z() + i32::from(local.z),
+        );
+        let state = chunk.block(usize::from(local.x), local.y, usize::from(local.z));
+        let expected = plank_world::expected_block_entity(state);
+        let id = nbt.string("id").unwrap_or("").to_owned();
+        let entity = if id == "DUMMY" {
+            expected.and_then(|kind| {
+                crate::blocks::families::block_entity::new_for_block(kind, state, pos)
+            })
+        } else {
+            let kind = Identifier::parse(&id).ok().and_then(|id| {
+                plank_data::registry::id_in_version("minecraft:block_entity_type", &id.to_string())
+            });
+            let Some(kind) = kind else {
+                chunk.block_entities_quiet_mut().push_pending(nbt);
+                continue;
+            };
+            (expected == Some(kind)).then_some(plank_world::BlockEntity { kind, nbt })
+        };
+        match entity {
+            // A block entity already there wins.
+            Some(entity) if chunk.block_entities().get(local).is_none() => {
+                chunk.block_entities_quiet_mut().insert(local, entity);
+            }
+            Some(_) => {}
+            None => warn!(
+                "Dropping the packed block entity '{id}' at {pos:?}: the block there has no \
+                 block entity of that type"
+            ),
+        }
+    }
 }
 
 /// Decodes the block entity at `pos` into the store unless it is live already, when its type
