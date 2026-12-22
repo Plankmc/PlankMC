@@ -72,7 +72,15 @@ fn the_compound_form_is_kept_as_given_with_rotations_normalised() {
         1.0e-7,
     );
     assert_eq!(t.right_rotation, Quaternion::new(1.0, 0.0, 0.0, 0.0));
-    assert_eq!(Transformation::decode(&t.encode()), Some(t));
+    // Saved rotations are normalised again on the next read, which may move the last bit.
+    let again = Transformation::decode(&t.encode()).unwrap();
+    assert_eq!((again.translation, again.scale), (t.translation, t.scale));
+    close(
+        &again.left_rotation.to_array(),
+        &t.left_rotation.to_array(),
+        1.0e-7,
+    );
+    assert_eq!(again.right_rotation, t.right_rotation);
 }
 
 #[test]
