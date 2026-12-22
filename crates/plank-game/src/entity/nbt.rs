@@ -196,20 +196,55 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
     {
         super::mob::kinds::ender_dragon::record::set_phase(world, id, new);
     }
-    let Entity {
-        base: loaded_base,
-        kind: loaded_kind,
-    } = *decoded;
     let Some(entity) = world.context().entities.get_mut(id) else {
         return AppliedLoad::Invalid;
     };
+    load_record(entity, *decoded, &document);
+    world.context().entities.moved(id);
+    AppliedLoad::Kept
+}
+
+/// `TypedEntityData.loadInto(Entity)` (the `entity_data` of a spawn egg): `data` merged over
+/// the entity's saved form and loaded back onto it, its type and UUID kept. Data holding
+/// nothing but an `id` changes nothing.
+pub fn apply_entity_data(entity: &mut Entity, data: &Compound) -> AppliedLoad {
+    if data.iter().all(|(key, _)| key == "id") {
+        return AppliedLoad::Kept;
+    }
+    let (Some(mut document), Some(name)) = (encode(entity), types::type_name(entity.base.type_id))
+    else {
+        return AppliedLoad::Invalid;
+    };
+    crate::block_entity::spawner::merge(&mut document, data);
+    document.insert("id", name);
+    if prepare_load_document(&mut document).is_err() {
+        return AppliedLoad::Invalid;
+    }
+    let decoded = match decode_record_mode(&document, &mut JavaRandom::new(0), true) {
+        DecodedRecord::Record(record) => record,
+        DecodedRecord::Discarded => return AppliedLoad::Discarded,
+        DecodedRecord::Failed => return AppliedLoad::Invalid,
+    };
+    let uuid = entity.base.uuid;
+    load_record(entity, *decoded, &document);
+    entity.base.uuid = uuid;
+    AppliedLoad::Kept
+}
+
+/// Reads the decoded form of `document` onto the live `entity` (see [`load_into`]).
+fn load_record(entity: &mut Entity, decoded: Entity, document: &Compound) {
+    let Entity {
+        base: loaded_base,
+        kind: loaded_kind,
+    } = decoded;
+    let type_id = entity.base.type_id;
     entity.base.apply_load(&loaded_base);
     match &mut entity.kind {
         EntityKind::Mob(mob) => {
             super::mob::nbt::load_live(
                 &mut entity.base,
                 mob,
-                &document,
+                document,
                 type_id,
                 &mut JavaRandom::new(0),
             );
@@ -237,8 +272,6 @@ pub fn load_into(world: &mut dyn BlockWorld, id: i32, stored: &Compound) -> Appl
         entity.base.height = height;
         entity.base.needs_sync = true;
     }
-    world.context().entities.moved(id);
-    AppliedLoad::Kept
 }
 
 /// The ender dragon's current phase, `None` for another entity.
@@ -1342,5 +1375,42 @@ mod tests {
             assert!(back.base.passengers.is_empty(), "{id}");
             assert!(back.base.passenger_ids.is_empty(), "{id}");
         }
+    }
+
+    /// `TypedEntityData.loadInto`: the data's keys land on the live record, the rest of it
+    /// and the UUID stay.
+    #[test]
+    fn entity_data_merges_into_a_live_record_and_keeps_its_uuid() {
+        let pos = Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]);
+        let stored = Compound::new()
+            .with("id", "minecraft:pig")
+            .with("Pos", pos)
+            .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+            .with("Silent", Tag::Byte(1));
+        let Decoded::Record(mut record) = decode(&stored) else {
+            panic!("expected a record");
+        };
+        let uuid = record.base.uuid;
+        let before = encode(&record);
+
+        let id_only = Compound::new().with("id", "minecraft:cow");
+        assert!(matches!(
+            apply_entity_data(&mut record, &id_only),
+            AppliedLoad::Kept
+        ));
+        assert_eq!(encode(&record), before, "an id alone changes nothing");
+
+        let data = Compound::new()
+            .with("id", "minecraft:cow")
+            .with("NoGravity", Tag::Byte(1))
+            .with("UUID", Tag::IntArray(vec![5, 6, 7, 8]));
+        assert!(matches!(
+            apply_entity_data(&mut record, &data),
+            AppliedLoad::Kept
+        ));
+        assert!(record.base.no_gravity);
+        assert!(record.base.silent, "a key the data lacks stays");
+        assert_eq!(record.base.uuid, uuid);
+        assert_eq!(types::type_name(record.base.type_id), Some("minecraft:pig"));
     }
 }

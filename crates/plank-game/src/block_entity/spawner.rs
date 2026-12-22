@@ -827,7 +827,7 @@ pub(crate) fn load_entity_data(entity: &mut Compound, name: &str, data: Option<&
 }
 
 /// `CompoundTag.merge`: compounds merge recursively, anything else is replaced by a copy.
-fn merge(into: &mut Compound, from: &Compound) {
+pub(crate) fn merge(into: &mut Compound, from: &Compound) {
     for (key, value) in from.iter() {
         if let Tag::Compound(from) = value
             && let Some(nested) = into.compound_mut(key)
