@@ -890,6 +890,15 @@ impl ServerState {
         self.refresh_difficulty();
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
+        // `PlayerList.getPlayer` finds a player in any level, parked ones too.
+        let online = &mut self.block_changes.context.online_players;
+        online.clear();
+        online.extend(
+            self.players
+                .values()
+                .chain(self.levels.away.values())
+                .map(|player| player.uuid().as_u128()),
+        );
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
         let players = if rebuild_players {
             self.refresh_spawn_protections_cache();

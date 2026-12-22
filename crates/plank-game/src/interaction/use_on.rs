@@ -2221,7 +2221,9 @@ mod tests {
             (at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] + 0.15).abs() < 1e-9,
             "{at:?}"
         );
-        assert_eq!(drops[0].3, 10);
+        // `PumpkinBlock.useItemOn` adds a plain item entity: `setDefaultPickUpDelay` is never
+        // called.
+        assert_eq!(drops[0].3, 0);
         let motion = drops[0].2.expect("a thrown item");
         assert_eq!(motion[1], 0.05);
         assert!((0.0..0.02).contains(&motion[0]), "{motion:?}");

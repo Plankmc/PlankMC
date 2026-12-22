@@ -270,11 +270,18 @@ pub fn capture(
         return out;
     };
     let (attacker, direct) = source_entities(world.as_dyn(), source, killer_weapon);
-    // `lastHurtByPlayerMemoryTime > 0` decides the player's kill. The player object, when
-    // the level has it, is `LAST_DAMAGE_PLAYER` and gives the roll its luck.
-    let killed_by_player = dying.recent_player;
+    // `lastHurtByPlayerMemoryTime > 0` decides the player's kill for the equipment and the
+    // experience. The loot table also needs the player itself (`getLastHurtByPlayer`, from the
+    // server's player list): one who left is no killer. One in this level is
+    // `attacking_player` and gives the roll its luck.
+    let player_killed = dying.recent_player;
     let last_player = last_damage_player(world.as_dyn(), &dying);
     let luck = last_player.as_ref().map_or(0.0, |(_, luck)| *luck);
+    let killed_by_player = player_killed
+        && (last_player.is_some()
+            || dying
+                .hurt_by
+                .is_some_and(|(uuid, _)| world.context_ref().online_players.contains(&uuid)));
 
     // The loot table (its own random sequence, or the death seed).
     let (table_id, seed) = match &dying.table {
@@ -301,7 +308,7 @@ pub fn capture(
             continue;
         }
         let preserved = base_chance > 1.0;
-        if stack.is_empty() || prevents_equipment_drop(stack) || !(killed_by_player || preserved) {
+        if stack.is_empty() || prevents_equipment_drop(stack) || !(player_killed || preserved) {
             continue;
         }
         let chance = process_equipment_drop_chance(
@@ -460,8 +467,9 @@ mod tests {
         }
     }
 
-    /// Marks the mob as hurt by player 1 within the last 100 ticks.
+    /// Marks the mob as hurt by player 1, who is in the level, within the last 100 ticks.
     fn hurt_by_player(world: &mut MemoryWorld, id: i32) {
+        world.add_player(crate::world::PlayerFacts::standing(1, AT));
         mob(world, id).mob.last_hurt_by_player = Some((0, 1, 100));
     }
 
@@ -1103,5 +1111,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `dropFromLootTable` passes `killed_by_player` only with a `getLastHurtByPlayer` on the
+    /// server: a player who left gives a blaze no rod, one in another level does.
+    #[test]
+    fn a_player_who_left_the_server_is_no_killer() {
+        let rods = |online: bool| {
+            (0..40)
+                .map(|seed| {
+                    let mut world = world(seed);
+                    let id = world.add_mob("minecraft:blaze", AT);
+                    mob(&mut world, id).mob.last_hurt_by_player = Some((7, 9, 100));
+                    if online {
+                        world.context().online_players = vec![7];
+                    }
+                    let drops = capture(&mut world, id, &DamageSource::of("minecraft:fall"), None);
+                    count_of(&drops.items, "minecraft:blaze_rod")
+                })
+                .sum::<i32>()
+        };
+        assert_eq!(rods(false), 0);
+        assert!(rods(true) > 0);
     }
 }

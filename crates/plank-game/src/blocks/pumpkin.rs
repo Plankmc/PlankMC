@@ -24,8 +24,6 @@ const CARVED: &str = "minecraft:carved_pumpkin";
 const CARVE_TABLE: &str = "minecraft:carve/pumpkin";
 /// `SoundEvents.PUMPKIN_CARVE`.
 const CARVE_SOUND: &str = "minecraft:block.pumpkin.carve";
-/// `ItemEntity`'s default pickup delay.
-const PICKUP_DELAY: i32 = 10;
 
 /// `PumpkinBlock.useItemOn`: shears on a pumpkin carve it; `None` for another item or
 /// block (the click goes on to the empty hand and the item).
@@ -70,7 +68,8 @@ pub fn use_item_on(
             ],
             stack: drop,
             motion: Some(motion),
-            pickup_delay: PICKUP_DELAY,
+            // A plain new item entity: no pickup delay.
+            pickup_delay: 0,
             thrower: None,
             owner: None,
         });

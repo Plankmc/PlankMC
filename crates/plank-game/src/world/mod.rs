@@ -179,6 +179,9 @@ pub struct WorldContext {
     pub entities: EntityStore,
     /// Mob IDs whose last player attacker still needs its persistent UUID.
     pub pending_hurt_by_player: std::collections::BTreeSet<i32>,
+    /// The UUIDs of the server's players, in every level, as of the last world view
+    /// (`PlayerList.getPlayer`): [`crate::world::BlockWorld::players`] lists this level's only.
+    pub online_players: Vec<u128>,
     /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
     /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
     pub entity_random: JavaRandom,
@@ -414,6 +417,7 @@ impl WorldContext {
             redstone: RedstoneState::default(),
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
+            online_players: Vec::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
             entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),

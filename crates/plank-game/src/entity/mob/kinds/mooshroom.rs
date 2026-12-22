@@ -272,7 +272,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
     // `itemStack.is(Items.SHEARS) && readyForShearing()`.
     if name == "minecraft:shears" && !baby {
-        shear(cx, SoundSource::Players);
+        // Paper rolls the table (`generateDefaultDrops`), then asks the hook.
+        let drops = shearing_drops(cx);
+        if !super::cow::may_shear(cx, player, hand) {
+            return InteractionResult::Pass;
+        }
+        shear_with(cx, SoundSource::Players, &drops);
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
 
@@ -363,13 +368,20 @@ pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
 /// mushrooms, then the shear sound on the cow and the explosion particle (the sound is queued
 /// after the conversion because the mooshroom is gone by the drain).
 pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
+    // Paper rolls the table before the conversion (`generateDefaultDrops`).
+    let drops = shearing_drops(cx);
+    shear_with(cx, source, &drops);
+}
+
+fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<plank_items::ItemStack> {
+    crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/mooshroom", cx.id)
+}
+
+fn shear_with(cx: &mut MobCtx<'_>, source: SoundSource, drops: &[plank_items::ItemStack]) {
     let Some(cow_type) = crate::entity::types::type_id("minecraft:cow") else {
         return;
     };
-    // Paper rolls the table before the conversion (`generateDefaultDrops`); the drops
-    // appear at `getY(1.0)`, the mooshroom's height.
-    let drops =
-        crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/mooshroom", cx.id);
+    // The drops appear at `getY(1.0)`, the mooshroom's height.
     let height = f64::from(cx.base().height);
     let pos = cx.base().pos;
     let cow = convert::convert_to_with(
@@ -378,7 +390,7 @@ pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
         TransformReason::Unknown,
         ConversionParams::single(false, false),
         |cx, _cow| {
-            for stack in &drops {
+            for stack in drops {
                 let spawned = super::sheep::spawn_with_offset(cx, stack.clone(), height);
                 // A plain new item entity: no pickup delay.
                 if let Some(entity) = spawned.and_then(|id| cx.world.context().entities.get_mut(id))

@@ -823,3 +823,24 @@ fn shorn_mushrooms_can_be_picked_up_at_once() {
         .collect();
     assert_eq!(delays, vec![0; 5]);
 }
+
+/// Paper asks `PlayerShearEntityEvent` after `generateDefaultDrops`; a cancel passes, so the
+/// mooshroom stays one and nothing drops.
+#[test]
+fn a_cancelled_shear_leaves_the_mooshroom() {
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+
+    let mut h = harness();
+    let hooks = std::sync::Arc::new(RecordingHooks::new());
+    h.world.context().hooks = hooks.clone();
+    hooks.answer(HookId::ShearEntity, Answer::Cancel);
+    give(&mut h, "minecraft:shears");
+    assert_eq!(
+        h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
+        InteractionResult::Pass
+    );
+    assert_eq!(hooks.calls_of(HookId::ShearEntity).len(), 1);
+    assert!(matches!(mob(&mut h).species, Species::Mooshroom(_)));
+    assert_eq!(h.world.context_ref().entities.iter().count(), 1);
+}

@@ -313,7 +313,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     if item.name() != "minecraft:shears" || !has_pumpkin(cx.mob()) {
         return InteractionResult::Pass;
     }
-    shear(cx, crate::world::events::SoundSource::Players);
+    // Paper rolls the table (`generateDefaultDrops`), then asks the hook.
+    let drops = shearing_drops(cx);
+    if !super::cow::may_shear(cx, player, hand) {
+        return InteractionResult::Pass;
+    }
+    shear_with(cx, crate::world::events::SoundSource::Players, drops);
     InteractionResult::Success(SwingSource::Server)
 }
 
@@ -331,8 +336,19 @@ pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
 /// dropped at the eye height.
 pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
     // Paper rolls the table before the golem changes (`generateDefaultDrops`).
-    let drops =
-        crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/snow_golem", cx.id);
+    let drops = shearing_drops(cx);
+    shear_with(cx, source, drops);
+}
+
+fn shearing_drops(cx: &mut MobCtx<'_>) -> Vec<plank_items::ItemStack> {
+    crate::loot::interact::roll_shearing(cx.world, "minecraft:shearing/snow_golem", cx.id)
+}
+
+fn shear_with(
+    cx: &mut MobCtx<'_>,
+    source: crate::world::events::SoundSource,
+    drops: Vec<plank_items::ItemStack>,
+) {
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.snow_golem.shear") {
         let entity = cx.id;
         cx.world
@@ -478,5 +494,31 @@ mod tests {
             assert_eq!(second.get(name), Some(value), "{name}");
         }
         assert_eq!(second.get("minecraft:ice_caves"), Some(&false));
+    }
+
+    /// Paper asks `PlayerShearEntityEvent` after `generateDefaultDrops`; a cancel passes, so
+    /// the pumpkin stays on and nothing drops.
+    #[test]
+    fn a_cancelled_shear_leaves_the_pumpkin_on() {
+        use crate::entity::ai::test_support::Harness;
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+        use crate::world::{BlockWorld as _, PlayerFacts};
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        let mut h = Harness::new("minecraft:snow_golem", Vec3::new(0.5, 64.0, 0.5));
+        let hooks = std::sync::Arc::new(RecordingHooks::new());
+        h.world.context().hooks = hooks.clone();
+        hooks.answer(HookId::ShearEntity, Answer::Cancel);
+        let mut facts = PlayerFacts::standing(900, Vec3::new(2.5, 64.0, 0.5));
+        facts.hands[0] = plank_items::ItemId::from_name("minecraft:shears").unwrap();
+        h.world.set_players(vec![facts]);
+        assert_eq!(
+            h.mob(|cx| interact(cx, 900, Hand::Main)),
+            InteractionResult::Pass
+        );
+        assert_eq!(hooks.calls_of(HookId::ShearEntity).len(), 1);
+        assert!(h.mob(|cx| has_pumpkin(cx.mob())));
+        assert_eq!(h.world.context_ref().entities.iter().count(), 1);
     }
 }

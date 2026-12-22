@@ -29,7 +29,7 @@ use crate::entity::ai::goal::movement::{FloatGoal, RandomStrollGoal};
 use crate::entity::ai::goal::target::EntityClass;
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::events::EntityEvent;
-use crate::hooks::{BucketFill, Decision, ItemRef, PlayerRef};
+use crate::hooks::{BucketFill, Decision, ItemRef, PlayerRef, ShearEntity};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::world::events::SoundSource;
@@ -82,6 +82,25 @@ pub(crate) fn player_ref(cx: &MobCtx<'_>, player: i32) -> PlayerRef {
         entity_id: player,
         uuid: cx.players.living(player).map_or(0, |living| living.uuid),
     }
+}
+
+/// Paper's `player.shear_entity` hook (`PlayerShearEntityEvent`) for the shears `player`
+/// holds in `hand`: `false` when it is cancelled, and the shearing is then passed.
+pub(crate) fn may_shear(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> bool {
+    let event = ShearEntity {
+        player: player_ref(cx, player),
+        entity: cx.id,
+        item: ItemRef {
+            item: "minecraft:shears",
+            count: 1,
+        },
+        main_hand: hand == Hand::Main,
+    };
+    let hooks = cx.hooks();
+    let scope = cx.world.context_ref().hook_scope();
+    !hooks
+        .ask(|hooks| hooks.shear_entity(scope, &event))
+        .is_cancelled()
 }
 
 /// Whether `item` is in the item tag `tag`.
