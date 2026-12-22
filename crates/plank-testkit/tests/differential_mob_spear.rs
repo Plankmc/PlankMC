@@ -37,7 +37,8 @@ async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
         "gamerule spawn_mobs false",
     ] {
         let answer = lab.cmd(rule).await?;
-        anyhow::ensure!(answer.contains("is now set to"), "{rule}: {answer}");
+        // "now set to false", or "already" where the lab's world had it off.
+        anyhow::ensure!(answer.ends_with("set to false"), "{rule}: {answer}");
     }
     lab.cmds(&[
         "gamemode survival Alpha",
