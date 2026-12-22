@@ -630,25 +630,22 @@ fn cow_beside(state: &mut ServerState, offset: Vec3) -> i32 {
         .unwrap()
 }
 
-/// `Player.canCriticalAttack` refuses a passenger, `LivingEntity.rideTick` resets its fall
-/// distance and `Player.tick` takes it off the ground.
+/// `Player.canCriticalAttack` refuses a passenger.
 #[test]
-fn a_rider_lands_no_critical_hit_and_falls_from_nothing() {
+fn a_rider_lands_no_critical_hit() {
     let (mut ridden, id) = scene("minecraft:horse", &saddled(), None, 0.0, false);
     floor(&mut ridden.state, id);
     run(&mut ridden.state, 70);
     confirm_teleports(&mut ridden.state, &ridden.recorder);
     let cow = cow_beside(&mut ridden.state, Vec3::new(0.0, -1.0, 1.5));
-    let fall = |state: &mut ServerState| {
-        state
-            .players
-            .get_mut(&1)
-            .unwrap()
-            .living_mut()
-            .fall_distance = 5.0;
-    };
     let before = health(&ridden.state, cow);
-    fall(&mut ridden.state);
+    ridden
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living_mut()
+        .fall_distance = 5.0;
     packet(
         &mut ridden.state,
         play::Serverbound::Attack(play::Attack {
@@ -656,7 +653,23 @@ fn a_rider_lands_no_critical_hit_and_falls_from_nothing() {
         }),
     );
     assert_eq!(before - health(&ridden.state, cow), 1.0);
-    fall(&mut ridden.state);
+}
+
+/// `LivingEntity.rideTick` resets the fall distance and `Player.tick` takes a passenger off
+/// the ground.
+#[test]
+fn a_ride_tick_resets_the_fall_and_leaves_the_ground() {
+    let (mut ridden, id) = scene("minecraft:horse", &saddled(), None, 0.0, false);
+    floor(&mut ridden.state, id);
+    run(&mut ridden.state, 2);
+    confirm_teleports(&mut ridden.state, &ridden.recorder);
+    ridden
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living_mut()
+        .fall_distance = 5.0;
     run(&mut ridden.state, 1);
     let player = &ridden.state.players[&1];
     assert_eq!(player.living().fall_distance, 0.0);
