@@ -659,3 +659,31 @@ fn mv_b2_the_fall_step_runs_exactly_once_for_every_controlling_case() {
         }
     }
 }
+
+/// `LivingEntity.maxUpStep`: a mob a player steers walks up a whole block (the client's
+/// vehicle move is replayed with that step); a pig on its own has its 0.6.
+#[test]
+fn a_player_steered_mob_steps_up_a_full_block() {
+    use crate::entity::physics::movement::{MoverType, move_entity};
+
+    for steered in [true, false] {
+        let (mut world, pig) = ridden_world("minecraft:pig");
+        if !steered {
+            world.add_player(PlayerFacts::standing(PLAYER, AT));
+        }
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let ahead = plank_types::BlockPos::new(8, 64, 9);
+        world.put(ahead, stone);
+        world.context().entities.get_mut(pig).unwrap().base.pos = AT;
+        world
+            .context()
+            .entities
+            .get_mut(pig)
+            .unwrap()
+            .base
+            .on_ground = true;
+        move_entity(&mut world, pig, MoverType::Player, Vec3::new(0.0, 0.0, 0.5));
+        let y = entity(&world, pig).base.pos.y;
+        assert_eq!(y > AT.y + 0.5, steered, "steered {steered}: {y}");
+    }
+}
