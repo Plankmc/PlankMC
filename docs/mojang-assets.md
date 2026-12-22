@@ -69,9 +69,16 @@ precedent as Paper:
    destination.
 6. If the inner jar cannot be made right (no verified outer jar and no download, or the file
    cannot be replaced), startup fails before the world opens with a message naming the file,
-   the expected and found SHA-1, and where the official jar belongs.
+   the expected SHA-1, what was found and the cause. When the cause is the outer jar, it
+   also says where that one belongs.
 
 Entries are read with a zip reader, no Java is needed.
+
+The structure templates are converted once and cached as
+`cache/mojang_<version>-<inner pin>-f<format>.templates.json`, with a checksum of the content.
+A damaged file is converted again from the inner jar. Older builds wrote
+`cache/mojang_<version>-<outer pin>.templates.json`; those files are not read any more and may
+be deleted.
 Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula), and both
 vanilla and Paper gate the start on it: they read `eula.txt` in the server directory (writing
 it with `eula=false` when it is missing or unreadable) and stop with "You need to agree to the
