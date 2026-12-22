@@ -9,8 +9,8 @@
 //!   each player received after every step as `(label, value)` rows of a [`Report`].
 //! * [`events`] renders the packets a step produced as normalised lines: entity ids become
 //!   player names and `E1`, `E2`, ... per row; sound seeds, item velocities and motion are left
-//!   out, and so are the pitches the server draws at random ([`random_pitch`]) and the spawn
-//!   rotation of the entities whose yaw is random (items, experience orbs); Paper's hash-ordered collections (attribute lists, the initial
+//!   out, and so are the pitches the server draws at random ([`random_pitch`]) and players'
+//!   spawns; spawn rotations show as [`spawn_rotation`]; Paper's hash-ordered collections (attribute lists, the initial
 //!   `recipe_book_add`, consecutive unlock packets) are sorted; the chest lid `block_event`
 //!   Paper repeats every 5 ticks (spike S4) is shown only when it changes; `stateId`s and
 //!   stacks (decoded with `plank-items`, patch as a map) are compared exactly.
@@ -47,6 +47,7 @@ use plank_protocol::{Decode, State, decode_exact};
 use crate::client::{
     Captured, JoinTrace, Kicked, KnownPacks, LoginOptions, Session, SystemMessage, plain_text,
 };
+use crate::comparison_rules::{random_pitch, spawn_rotation};
 use crate::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch,
@@ -69,8 +70,6 @@ pub const PICKUP_WAIT: Duration = Duration::from_millis(2800);
 /// grass turn it into dirt and dirt next to grass turns into grass on random ticks, which
 /// would add block updates at random steps ([`Server::prepare`] also turns random ticks off).
 pub const STONE_FLOOR: &str = "fill -8 -61 -8 8 -61 8 minecraft:smooth_stone";
-/// `minecraft:entity_type` id of `minecraft:player` (26.3).
-const PLAYER_TYPE: i32 = 159;
 
 // =============================================================================================
 // Servers
@@ -836,11 +835,10 @@ fn render(
         }
         cb::ADD_ENTITY => {
             let add: AddEntity = body_of(packet)?;
-            if add.entity_type.0 == PLAYER_TYPE {
-                return Ok(None);
-            }
+            let kind = entry_name("minecraft:entity_type", add.entity_type.0);
             state.things.insert(add.entity_id.0, add.entity_type.0);
-            if !emit {
+            // A player's spawn is not shown; its synched data and removal are.
+            if !emit || kind == "minecraft:player" {
                 return Ok(None);
             }
             let mut line = format!(
@@ -851,13 +849,7 @@ fn render(
                 add.y,
                 add.z
             );
-            if !random_spawn_rotation(add.entity_type.0) {
-                let _ = write!(
-                    line,
-                    " rot (yaw {}, pitch {}, head {})",
-                    add.yaw, add.pitch, add.head_yaw
-                );
-            }
+            line.push_str(&spawn_rotation(kind.trim_start_matches("minecraft:"), &add));
             line
         }
         cb::SET_ENTITY_DATA => {
@@ -929,7 +921,7 @@ fn render(
                 "sound {id} source {} at ({}, {}, {}) volume {}",
                 sound.source.0, sound.x, sound.y, sound.z, sound.volume
             );
-            if !random_pitch(&name) {
+            if !random_pitch(&name, sound.pitch) {
                 let _ = write!(line, " pitch {}", sound.pitch);
             }
             line
@@ -1044,51 +1036,6 @@ fn entry_name(registry: &str, id: i32) -> &'static str {
         .ok()
         .and_then(|id| plank_data::registry::static_registry_for(version, registry)?.entry(id))
         .unwrap_or_default()
-}
-
-/// Whether the server draws the pitch of the sound `name` (a full identifier) from a random
-/// source, so that two runs of one server differ. Only sounds checked in the official sources
-/// are listed; every other pitch is compared. The draws: a lid or door of a chest (any kind),
-/// shulker box or barrel opening or closing, the enchanting table's use, a bundle taking or
-/// dropping items, a living entity's voice (hurt, death and ambient sounds), lighting with
-/// flint and steel or a fire charge, eating, drinking and the burp after food, an arrow's shot
-/// and hit, and picking up experience.
-pub fn random_pitch(name: &str) -> bool {
-    let name = name.trim_start_matches("minecraft:");
-    let lid = name.starts_with("block.")
-        && matches!(name.rsplit_once('.'), Some((_, "open" | "close")))
-        && ["chest", "shulker_box", "barrel"]
-            .iter()
-            .any(|kind| name.contains(kind));
-    let voice = name.starts_with("entity.")
-        && [".hurt", ".death", ".ambient"]
-            .iter()
-            .any(|kind| name.ends_with(kind));
-    lid || voice
-        || [
-            "block.enchantment_table.use",
-            "item.bundle.insert",
-            "item.bundle.remove_one",
-            "item.bundle.drop_contents",
-            "item.flintandsteel.use",
-            "item.firecharge.use",
-            "entity.generic.eat",
-            "entity.generic.drink",
-            "entity.player.burp",
-            "entity.arrow.shoot",
-            "entity.arrow.hit",
-            "entity.experience_orb.pickup",
-        ]
-        .contains(&name)
-}
-
-/// Whether entities of type `id` spawn with a yaw the server draws at random: an item entity
-/// and an experience orb turn their new entity to a random angle.
-fn random_spawn_rotation(id: i32) -> bool {
-    matches!(
-        entry_name("minecraft:entity_type", id),
-        "minecraft:item" | "minecraft:experience_orb"
-    )
 }
 
 /// The number of `update_advancements` packets `trace` received at or after `from`.
@@ -1686,11 +1633,47 @@ mod tests {
             ..JoinTrace::default()
         };
         let lines = events(&trace, 0, &BTreeMap::new(), Options::default());
-        assert!(!lines[0].contains("rot "), "{lines:?}");
+        // The item's yaw is drawn; its pitch and head yaw are not.
         assert!(
-            lines[1].ends_with(" rot (yaw 2, pitch 1, head 3)"),
+            lines[0].ends_with(" rot ~ 1.40625 head 4.21875"),
             "{lines:?}"
         );
+        assert!(
+            lines[1].ends_with(" rot 2.8125 1.40625 head 4.21875"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn players_are_known_by_name_among_the_canonical_types() {
+        let add = |id: i32, name: &str| {
+            captured(
+                cb::ADD_ENTITY,
+                enc(&AddEntity {
+                    entity_id: VarInt(id),
+                    uuid: plank_types::offline_uuid("x"),
+                    entity_type: VarInt(type_id("minecraft:entity_type", name)),
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    velocity: plank_protocol::types::LpVec3(plank_types::Vec3::ZERO),
+                    pitch: 0,
+                    yaw: 0,
+                    head_yaw: 0,
+                    data: VarInt(0),
+                }),
+            )
+        };
+        let trace = JoinTrace {
+            packets: vec![
+                add(1, "minecraft:player"),
+                add(2, "minecraft:zombie_villager"),
+            ],
+            ..JoinTrace::default()
+        };
+        let lines = events(&trace, 0, &BTreeMap::new(), Options::default());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("add_entity E1 type "), "{lines:?}");
     }
 
     #[test]
