@@ -2,23 +2,26 @@
 
 #![allow(clippy::unwrap_used, reason = "test data")]
 
-use plank_items::ItemId;
 use plank_items::ItemStack;
+use plank_items::components::potion::PotionContents;
+use plank_items::registry::Ref;
+use plank_items::{ComponentType, ComponentValue, ItemId};
 use plank_nbt::Compound;
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::block_entity::beehive::{Occupant, add_occupant, ticker};
 use crate::block_entity::{LiveState, with_live};
 use crate::blocks::sign::SignEditors;
-use crate::entity::{Entity, EntityRef, types};
+use crate::entity::projectile::{Projectile, ProjectileKind, get_mut};
+use crate::entity::{Entity, EntityBase, EntityKind, EntityRef, add_fresh_entity, types};
 use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::interaction::use_on::{ContainerUse, UseContext};
 use crate::loot::random::LegacyRandom;
-use crate::redstone::interact::testing::{p, sw};
+use crate::redstone::interact::testing::{p, s, sw};
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, SourceFlags, block_center};
 use crate::world::memory::{GameEventPost, MemoryWorld};
-use crate::world::{BlockWorld, Direction};
+use crate::world::{BlockWorld, Direction, PlayerFacts};
 
 const PLAYER: i32 = 7;
 
@@ -205,4 +208,104 @@ fn a_released_bee_posts_block_change_with_the_new_honey() {
     world.context().environment.day_time = 18_000;
     ticker(&mut world, pos);
     assert!(of_event(&world.take_game_events(), GameEvent::BLOCK_CHANGE).is_empty());
+}
+
+/// A splash water bottle thrown down beside a lit candle and a lit campfire.
+fn throw_water(world: &mut MemoryWorld, owner: Option<u128>) {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    for x in -3..=3 {
+        for z in -3..=3 {
+            world.put(p(x, 63, z), s("stone"));
+        }
+    }
+    world.put(p(0, 64, 0), sw("candle", &[("lit", "true")]));
+    world.put(p(2, 64, 0), sw("campfire", &[("lit", "true")]));
+    let name = "minecraft:splash_potion";
+    let type_id = types::type_id(name).unwrap();
+    let info = types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let mut base = EntityBase::new(
+        id,
+        0x7000,
+        type_id,
+        Vec3::new(1.5, 66.0, 0.5),
+        info.width,
+        info.height,
+    );
+    base.motion = Vec3::new(0.0, -0.5, 0.0);
+    let mut projectile = Projectile::for_type(name).unwrap();
+    projectile.common.owner = owner;
+    add_fresh_entity(
+        world,
+        Entity {
+            base,
+            kind: EntityKind::Projectile(Box::new(projectile)),
+        },
+    );
+    let mut water = item("splash_potion");
+    water.set(
+        ComponentType::POTION_CONTENTS,
+        ComponentValue::PotionContents(std::sync::Arc::new(PotionContents {
+            potion: Some(Ref::from_name("minecraft:water").unwrap()),
+            ..PotionContents::default()
+        })),
+    );
+    let ProjectileKind::SplashPotion(thrown) = &mut get_mut(world, id).unwrap().kind else {
+        panic!("not a splash potion");
+    };
+    thrown.stack = water;
+    for _ in 0..20 {
+        world.step(1);
+    }
+    assert!(world.context_ref().entities.get(id).is_none());
+}
+
+/// The doused campfire is blamed on the thrower, the candle on nobody.
+#[test]
+fn a_water_splash_posts_block_change_for_candle_and_campfire() {
+    let mut world = listening();
+    let mut thrower = PlayerFacts::standing(5, Vec3::new(10.5, 64.0, 0.5));
+    thrower.sneaking = true;
+    world.add_player(thrower);
+    throw_water(&mut world, Some(thrower.uuid));
+    let sneaking = GameEventContext::of(EntityRef::Player(5)).with_flags(SourceFlags {
+        stepping_carefully: true,
+        ..SourceFlags::default()
+    });
+    assert_eq!(
+        of_event(&world.take_game_events(), GameEvent::BLOCK_CHANGE),
+        [
+            (block_center(p(2, 64, 0)), sneaking),
+            (block_center(p(0, 64, 0)), GameEventContext::default()),
+        ]
+    );
+
+    let mut world = listening();
+    throw_water(&mut world, None);
+    assert_eq!(
+        of_event(&world.take_game_events(), GameEvent::BLOCK_CHANGE),
+        [
+            (block_center(p(2, 64, 0)), GameEventContext::default()),
+            (block_center(p(0, 64, 0)), GameEventContext::default()),
+        ]
+    );
+}
+
+#[test]
+fn water_into_a_lit_candle_posts_block_change() {
+    let mut world = listening();
+    let pos = p(0, 64, 0);
+    let candle = sw("candle", &[("lit", "true")]);
+    world.put(pos, candle);
+    let water = crate::fluids::state::fluid_state(s("water"));
+    assert!(crate::fluids::hold::place_liquid(
+        &mut world, pos, candle, water
+    ));
+    assert_eq!(world.state(pos), sw("candle", &[("waterlogged", "true")]));
+    assert_eq!(
+        of_event(&world.take_game_events(), GameEvent::BLOCK_CHANGE),
+        [(block_center(pos), GameEventContext::default())]
+    );
 }

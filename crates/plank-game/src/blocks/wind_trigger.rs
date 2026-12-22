@@ -14,8 +14,9 @@
 //! * Levers: pulled ([`crate::redstone::lever::pull`]).
 //! * Bells: rung towards their facing ([`crate::redstone::bell::attempt_to_ring`]:
 //!   `block.bell.use`, volume 2).
-//! * Lit candles and candle cakes: `lit` cleared with flags 11, then
-//!   `block.candle.extinguish` (volume 1, pitch 1; the smoke particles are client-side).
+//! * Lit candles and candle cakes: put out ([`crate::blocks::candle::extinguish`]: flags
+//!   11, `block.candle.extinguish`, `block_change` without a source; the smoke particles are
+//!   client-side).
 //!
 //! The open and close sounds go to everyone (no player), volume 1, pitch `0.9 + 0.1 ×
 //! nextFloat()` from the level random. Copper bulbs are not routed here and never react;
@@ -39,9 +40,6 @@ use crate::world::explosion::{
 };
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
-
-/// The sound of a candle going out.
-pub const EXTINGUISH_SOUND: &str = "minecraft:block.candle.extinguish";
 
 /// Whether the block of `state` is routed here for a TRIGGER explosion: doors, trapdoors,
 /// fence gates, buttons, levers, bells, candles and candle cakes (iron ones included; the
@@ -138,20 +136,7 @@ fn react(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         }
         _ => {
             if is_candle(state) && get_bool(state, "lit") {
-                world.set_block_default(
-                    pos,
-                    with_bool(state, "lit", false),
-                    UpdateFlags::ALL_IMMEDIATE,
-                );
-                play_sound(
-                    world,
-                    pos,
-                    EXTINGUISH_SOUND,
-                    SoundSource::Blocks,
-                    1.0,
-                    1.0,
-                    None,
-                );
+                super::candle::extinguish(world, None, state, pos);
             }
         }
     }

@@ -161,13 +161,7 @@ pub fn place_liquid(
             world.set_block_default(pos, with_bool(wet, "lit", false), UpdateFlags::ALL);
         }
         Holder::Candle if lit => {
-            // `AbstractCandleBlock.extinguish`: `lit = false` with flags 11, then the sound.
-            world.set_block_default(
-                pos,
-                with_bool(wet, "lit", false),
-                UpdateFlags::ALL_IMMEDIATE,
-            );
-            play_block_sound(world, pos, "minecraft:block.candle.extinguish");
+            crate::blocks::candle::extinguish(world, None, wet, pos);
         }
         _ => {
             world.set_block_default(pos, wet, UpdateFlags::ALL);
