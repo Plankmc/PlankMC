@@ -1846,7 +1846,9 @@ fn execute(
                 return (stack, Outcome::Success);
             }
             let target = source.target();
-            let Some(waxed) = waxed(world.state(target)) else {
+            let Some(waxed) =
+                crate::blocks::families::tier2_tools::waxed_state(world.state(target))
+            else {
                 return (default_execute(world, source, stack), Outcome::Success);
             };
             world.set_block_default(target, waxed, UpdateFlags::ALL);
@@ -2598,20 +2600,6 @@ fn potion(
             }
         }
     }
-}
-
-/// `HoneycombItem.getWaxed`: the waxed form of a copper block (`waxed_` + its name) with the
-/// same properties; `None` for a block without one.
-fn waxed(block: u16) -> Option<u16> {
-    let name = state::name(block).strip_prefix("minecraft:")?;
-    if name.starts_with("waxed_") {
-        return None;
-    }
-    let mut waxed = state::default_of(&format!("minecraft:waxed_{name}"))?;
-    for (property, value) in state::block(block)?.property_values(block)? {
-        waxed = state::with(waxed, property, value);
-    }
-    Some(waxed)
 }
 
 /// The egg as a dispenser uses it: for no player.
@@ -4616,6 +4604,8 @@ mod tests {
 
     #[test]
     fn honeycomb_waxes_copper() {
+        use crate::blocks::families::tier2_tools::waxed_state;
+
         let mut world = MemoryWorld::new();
         let front = BlockPos::new(0, 64, -1);
         world.put(
@@ -4652,10 +4642,10 @@ mod tests {
                     name.contains("copper") || name.contains("lightning_rod"),
                     "{name}"
                 );
-                assert_eq!(waxed(unwaxed).map(state::name), Some(block.name));
+                assert_eq!(waxed_state(unwaxed).map(state::name), Some(block.name));
             }
         }
-        assert_eq!(waxed(sw("stone", &[])), None);
+        assert_eq!(waxed_state(sw("stone", &[])), None);
     }
 
     #[test]
