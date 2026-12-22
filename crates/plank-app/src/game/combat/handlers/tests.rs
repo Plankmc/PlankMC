@@ -1284,3 +1284,59 @@ fn a_display_is_not_picked_and_an_attack_on_it_is_harmless() {
         }]
     );
 }
+
+/// `Cushion.hurtServer` refuses a player who may not build, so `Player.attack` goes on: the
+/// cooldown restarts and everyone hears the harmless hit.
+#[test]
+fn an_adventure_player_hitting_a_cushion_only_makes_the_harmless_hit() {
+    let mut scene = Scene::new(8.5);
+    scene.console("gamemode adventure Alpha");
+    let id = summoned(&mut scene, "summon minecraft:cushion 2.5 -60 0.5");
+    scene.charge(30);
+    scene.clear();
+    scene.attack(id);
+    assert!(scene.state.block_changes.context.entities.get(id).is_some());
+    assert_eq!(scene.ticker(), 0);
+    let harmless = sound_named("minecraft:entity.player.attack.nodamage");
+    assert_eq!(sounds_heard(&scene.alpha), std::slice::from_ref(&harmless));
+    assert_eq!(sounds_heard(&scene.bravo), [harmless]);
+}
+
+/// `Wolf.mobInteract` equips a copy of one held armour: its components go with it.
+#[test]
+fn wolf_armor_keeps_the_components_of_the_held_stack() {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::components::text::Text;
+
+    let mut scene = Scene::new(8.5);
+    let uuid = GameProfile::offline("Alpha").id.as_u128();
+    let ints: Vec<String> = (0..4)
+        .rev()
+        .map(|word| {
+            #[allow(clippy::cast_possible_truncation, reason = "one word of the uuid")]
+            let word = (uuid >> (32 * word)) as u32;
+            word.cast_signed().to_string()
+        })
+        .collect();
+    let id = summoned(
+        &mut scene,
+        &format!(
+            "summon minecraft:wolf 2.5 -60 0.5 {{NoAI:1b,NoGravity:1b,Owner:[I;{}]}}",
+            ints.join(",")
+        ),
+    );
+    let mut armor = stack("minecraft:wolf_armor");
+    armor.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(Text::literal("Plate"))),
+    );
+    scene.hold(1, armor.clone());
+    scene.interact(1, id, false);
+    let entity = scene.state.block_changes.context.entities.get(id).unwrap();
+    let EntityKind::Mob(mob) = &entity.kind else {
+        panic!("a wolf");
+    };
+    let body = mob.mob.equipment.get(EquipmentSlot::Body);
+    assert_eq!(*body, armor);
+    assert!(scene.state.players[&1].main_hand_stack().is_empty());
+}

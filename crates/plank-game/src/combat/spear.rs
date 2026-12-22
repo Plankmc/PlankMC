@@ -139,7 +139,8 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 
 /// `PiercingWeapon.canHitEntity` for the jabbing player `attacker`: not invulnerable to the
-/// piercing weapon ([`invulnerable_to_piercing_weapon`]), alive, pickable (players not
+/// piercing weapon ([`invulnerable_to_piercing_weapon`]); then any live interaction, else
+/// alive, pickable (players not
 /// spectating, primed TNT, falling blocks, redirectable projectiles), never the attacker;
 /// teams always allow the hit (M10 D4); nothing sharing the attacker's root vehicle (26.3,
 /// `isPassengerOfSameVehicle`) or entity graph (26.4, `isPartOfSameEntityGraph`: a dragon
@@ -147,6 +148,13 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool {
     if invulnerable_to_piercing_weapon(world, target) {
         return false;
+    }
+    if let EntityRef::Stored(id) = target
+        && world.context_ref().entities.get(id).is_some_and(|entity| {
+            entity.base.is_alive() && matches!(entity.kind, EntityKind::Interaction(_))
+        })
+    {
+        return true;
     }
     let hit = match target {
         EntityRef::Player(id) => {

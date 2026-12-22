@@ -73,7 +73,7 @@ use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InteractEntity, PlayerRef};
 use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::{distance_to_box_squared, within_world_border};
-use plank_game::interaction::use_on::{InteractionResult, SwingSource};
+use plank_game::interaction::use_on::{InteractionResult, SwingSource, may_interact};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
 use plank_game::world::game_event::GameEvent;
@@ -355,10 +355,16 @@ impl ServerState {
                     self.apply_attack(connection, vec![AttackEffect::Sound { sound }]);
                 }
             }
-            // v1.0: `skipAttackInteraction`: the hit hurts the frame or painting (no attack
-            // cooldown is spent). A cushion takes the same path.
+            // v1.0: `skipAttackInteraction`: where the player may interact, the hit hurts
+            // the frame, painting or cushion and the attack ends (no cooldown is spent); one
+            // that refuses the hurt lets the attack go on against it.
             TargetKind::Hanging | TargetKind::Cushion => {
-                self.hurt_static(connection, target.entity.id());
+                let id = target.entity.id();
+                if self.may_interact_with_static(connection, id)
+                    && !self.hurt_static(connection, id)
+                {
+                    self.attack_harmless(connection, target, strength);
+                }
             }
             // M11d SK-V: the vehicle damage rules (`VehicleEntity.hurtServer`); the item
             // drop and the removal are the game's.
@@ -425,7 +431,27 @@ impl ServerState {
         }
     }
 
-    /// `Player.attack` of an entity whose hurt always fails: the cooldown restarts, then the
+    /// `ServerLevel.mayInteract` of the block the static entity `id` belongs to; `false` for a
+    /// record that names no block, which no rule can hurt.
+    fn may_interact_with_static(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let Some(block) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .and_then(|entity| match &entity.kind {
+                EntityKind::Static(stored) => stored.block_pos(),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let protection = self.spawn_protection_of(connection);
+        let world = self.level_blocks();
+        may_interact(protection.as_ref(), &world.world_border(), block)
+    }
+
+    /// `Player.attack` of an entity whose hurt fails: the cooldown restarts, then the
     /// sprint knockback sound of a charged sprinter and the sound of a harmless hit. An
     /// interaction without a response stops the attack before any of it
     /// (`skipAttackInteraction`).
@@ -467,7 +493,7 @@ impl ServerState {
 
     /// `Interaction.skipAttackInteraction`: records the attack and fires
     /// `player_hurt_entity`; whether the interaction answers it.
-    fn record_interaction_attack(&mut self, connection: ConnectionId, id: i32) -> bool {
+    pub(super) fn record_interaction_attack(&mut self, connection: ConnectionId, id: i32) -> bool {
         let Some(player) = self.players.get(&connection) else {
             return false;
         };
