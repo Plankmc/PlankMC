@@ -874,6 +874,40 @@ fn a_raider_in_an_active_raid_is_no_patrol_companion() {
     }
 }
 
+/// `Raider.pickUpItem`: a raider of an active raid that walks over the ominous banner leads
+/// its wave when the wave has no leader, and only picks it up as any mob would when it has.
+#[test]
+fn a_raider_that_picks_up_the_banner_leads_a_leaderless_wave() {
+    use crate::entity::add_fresh_entity;
+    use crate::entity::item::{SpawnSpec, new_entity};
+    use crate::village::raid_raider::{set_wave_leader, wave_leader};
+
+    for leader_before in [None, Some(99_u128)] {
+        let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
+        if let Some(leader) = leader_before {
+            let _ = set_wave_leader(&mut harness.world, 2, 1, leader);
+        }
+        let id = harness.world.context().entity_ids.next();
+        let spawn = SpawnSpec {
+            pos: [0.5, 64.0, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 0,
+            thrower: None,
+        };
+        let banner = crate::entity::mob::kinds::illager::ominous_banner();
+        let item = add_fresh_entity(&mut harness.world, new_entity(id, 7, banner, &spawn, 0.0));
+        harness.mob(|mob| crate::entity::mob::pickup::pick_up_item(mob, item));
+        let uuid = harness.mob(|mob| mob.base().uuid);
+        let leads = leader_before.is_none();
+        assert_eq!(
+            wave_leader(&mut harness.world, 2, 1),
+            Some(leader_before.unwrap_or(uuid))
+        );
+        let flag = harness.mob(|mob| mob.mob().species.raider().unwrap().patrol_leader);
+        assert_eq!(flag, leads, "leader before: {leader_before:?}");
+    }
+}
+
 #[test]
 fn m11e_rv_banner_goal_finds_takes_and_leads() {
     use crate::entity::add_fresh_entity;

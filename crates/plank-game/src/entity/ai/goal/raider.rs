@@ -820,39 +820,68 @@ fn closer_than(cx: &AiCx<'_, '_>, id: i32, distance: f64) -> bool {
 
 /// `Raider.pickUpItem` for the ominous banner: Paper's pickup event, the old head item's drop
 /// chance, the banner on the head with a guaranteed drop, then the take animation.
-fn pick_up_banner(cx: &mut AiCx<'_, '_>, item_entity: i32, stack: &ItemStack) -> bool {
+fn pick_up_banner(mob: &mut MobCtx<'_>, item_entity: i32, stack: &ItemStack) -> bool {
     let event = EntityPickupItem {
-        entity: cx.mob.id,
+        entity: mob.id,
         item_entity,
         item: ItemRef::of(stack),
         remaining: 0,
     };
-    let hooks = cx.mob.hooks();
-    let scope = cx.mob.world.context_ref().hook_scope();
+    let hooks = mob.hooks();
+    let scope = mob.world.context_ref().hook_scope();
     if matches!(
         hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
         Decision::Cancel
     ) {
         return false;
     }
-    let head = cx.mob.mob().mob.equipment.get(EquipmentSlot::Head).clone();
-    let chance = cx.mob.mob().mob.drop_chances.get(EquipmentSlot::Head);
-    if !head.is_empty() && (cx.mob.e().next_float() - 0.1).max(0.0) < chance {
-        crate::entity::mob::pickup::drop_at_mob(cx.mob, head);
+    let head = mob.mob().mob.equipment.get(EquipmentSlot::Head).clone();
+    let chance = mob.mob().mob.drop_chances.get(EquipmentSlot::Head);
+    if !head.is_empty() && (mob.e().next_float() - 0.1).max(0.0) < chance {
+        crate::entity::mob::pickup::drop_at_mob(mob, head);
     }
-    crate::entity::mob::pickup::replace_item_slot(cx.mob, EquipmentSlot::Head, stack.clone());
-    cx.mob
-        .mob_mut()
-        .mob
-        .drop_chances
-        .set(EquipmentSlot::Head, 2.0);
-    crate::entity::mob::pickup::finish_take(cx.mob, item_entity, stack, stack.count());
+    crate::entity::mob::pickup::replace_item_slot(mob, EquipmentSlot::Head, stack.clone());
+    mob.mob_mut().mob.drop_chances.set(EquipmentSlot::Head, 2.0);
+    crate::entity::mob::pickup::finish_take(mob, item_entity, stack, stack.count());
+    true
+}
+
+/// `Raider.pickUpItem`'s own branch, for the pickup goal and the mob's item pickup alike: a
+/// raider of an active raid whose wave has no leader takes the ominous banner and leads
+/// (`setLeader`, `setPatrolLeader`). `false` when this is not that case, so the kind's own
+/// pickup applies; `true` also when the pickup event kept the item on the ground.
+pub(crate) fn take_leader_banner(
+    mob: &mut MobCtx<'_>,
+    item_entity: i32,
+    stack: &ItemStack,
+) -> bool {
+    if mob.mob().species.raider().is_none() || !is_ominous_banner(stack) {
+        return false;
+    }
+    let uuid = mob.base().uuid;
+    let Some(current) = current_raid(mob.world, uuid).filter(|current| current.raid.active) else {
+        return false;
+    };
+    if wave_leader(mob.world, current.raid.id, current.wave).is_some() {
+        return false;
+    }
+    if pick_up_banner(mob, item_entity, stack) {
+        let _ = crate::village::raid_raider::set_wave_leader(
+            mob.world,
+            current.raid.id,
+            current.wave,
+            uuid,
+        );
+        let me = mob.id;
+        if let Some(data) = raider_data(mob.world, me) {
+            data.patrol_leader = true;
+        }
+    }
     true
 }
 
 /// `ObtainRaidLeaderBannerGoal.tick`: within 1.414 blocks of the pursued banner, take it.
-/// With an active raid that has no wave leader the taker becomes the leader (the head banner,
-/// a guaranteed drop, `setLeader` and `setPatrolLeader`); otherwise it is the normal equip.
+/// [`take_leader_banner`], otherwise the normal equip.
 fn obtain_banner_tick(cx: &mut AiCx<'_, '_>, goal: &mut ObtainBanner) {
     let Some(pursued) = goal.pursued_banner else {
         return;
@@ -863,24 +892,9 @@ fn obtain_banner_tick(cx: &mut AiCx<'_, '_>, goal: &mut ObtainBanner) {
     let Some(stack) = item_stack(cx, pursued) else {
         return;
     };
-    let current = current(cx);
-    let has_leader = current
-        .is_some_and(|current| wave_leader(cx.mob.world, current.raid.id, current.wave).is_some());
-    if let Some(current) = current.filter(|_| !has_leader) {
-        if pick_up_banner(cx, pursued, &stack) {
-            let uuid = uuid(cx);
-            let _ = crate::village::raid_raider::set_wave_leader(
-                cx.mob.world,
-                current.raid.id,
-                current.wave,
-                uuid,
-            );
-            let me = cx.mob.id;
-            if let Some(data) = raider_data(cx.mob.world, me) {
-                data.patrol_leader = true;
-            }
-        }
-    } else if crate::entity::mob::pickup::equip_item_if_possible(cx.mob, pursued) {
+    if !take_leader_banner(cx.mob, pursued, &stack)
+        && crate::entity::mob::pickup::equip_item_if_possible(cx.mob, pursued)
+    {
         crate::entity::mob::pickup::finish_take(cx.mob, pursued, &stack, stack.count());
     }
 }
