@@ -1151,7 +1151,10 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
     // the last hurt), and worth 2 after 700 ms (the cooldown over). The `/damage` comes from a
     // position west of the Victim, so its knockback (now dealt, M10b FX2) is not the random
     // one. Never in the `/damage`'s own tick: whether two RCON commands share a tick is up to
-    // the wall clock, and the victim's motion goes before or after the arrow's spawn with it.
+    // the wall clock, and no single command does both. The same-tick order (the arrow's spawn,
+    // then the victim's motion) is Plank's unit test
+    // `a_summon_in_the_tick_of_a_hit_spawns_before_the_victims_motion`; the health of a
+    // `/damage` whose arrow lands in its tick is not compared.
     for (label, between, speed) in [
         (
             "q3 arrow 2 two ticks after damage 10",
