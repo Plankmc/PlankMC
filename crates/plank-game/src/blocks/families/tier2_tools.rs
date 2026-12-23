@@ -647,6 +647,52 @@ pub fn transform_block_named(
     })
 }
 
+/// `HoneycombItem.useOn` of the block at `pos`: a copper block with a waxed counterpart takes
+/// the wax, keeping its properties; one comb is used, with the wax particle, the sound and
+/// `block_change` (for both halves of a double chest). `None` for every other block.
+pub fn wax_block(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    stack: &mut ItemStack,
+    pos: BlockPos,
+) -> Option<UseOutcome> {
+    let old = world.state(pos);
+    let waxed = state::name(old)
+        .strip_prefix("minecraft:")
+        .and_then(|name| plank_data::blocks::default_state(&format!("minecraft:waxed_{name}")))?;
+    let waxed = with_properties_of(waxed, old);
+    stack.shrink(1);
+    let mut capture = Capture::new();
+    capture.set_block(world, pos, waxed, UpdateFlags::ALL_IMMEDIATE);
+    capture.replay(world);
+    let player = crate::entity::EntityRef::Player(placer.entity_id);
+    let waxed_at = |world: &mut dyn BlockWorld, at: BlockPos| {
+        let state = world.state(at);
+        world.post_game_event(
+            GameEvent::BLOCK_CHANGE,
+            block_center(at),
+            &GameEventContext::of_entity_and_state(player, state),
+        );
+        level_event(world, 3003, at, Some(placer.entity_id));
+        play_sound_except(
+            world,
+            pos,
+            "minecraft:item.honeycomb.wax_on",
+            placer.entity_id,
+        );
+    };
+    waxed_at(world, pos);
+    if is_copper_chest(old)
+        && state::get(old, "type").is_some_and(|t| t != "single")
+        && let Some(connected) = super::facing::chest_connected_direction(old)
+    {
+        waxed_at(world, relative(pos, connected));
+    }
+    Some(UseOutcome::of(InteractionResult::Success(
+        SwingSource::Client,
+    )))
+}
+
 /// Whether `state` is a copper chest (`CopperChestBlock.chestCanConnectTo`).
 pub fn is_copper_chest(state: u16) -> bool {
     in_tag(state, "minecraft:copper_chests") && state::has(state, "type")

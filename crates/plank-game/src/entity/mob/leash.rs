@@ -1256,6 +1256,10 @@ pub fn bind_player_mobs(world: &mut dyn BlockWorld, player_uuid: u128, pos: Bloc
     }
     if any {
         play_sound_at(world, "minecraft:item.lead.tied", centre);
+        let context = player_ref.map_or_else(GameEventContext::default, |player| {
+            GameEventContext::of(EntityRef::Player(player.entity_id))
+        });
+        world.post_game_event(GameEvent::BLOCK_ATTACH, centre, &context);
     } else if existing.is_none() {
         remove_entity(world, knot, RemovalReason::Discarded);
     }

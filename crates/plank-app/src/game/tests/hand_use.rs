@@ -27,10 +27,13 @@ mod adventure;
 mod anchor;
 mod eggs;
 mod food;
+/// The table of the other items.
+mod items;
 mod obstruction;
 mod reach;
 mod scaffolding;
 mod sneak;
+
 /// Where the user stands: on a stone floor whose top is at y = -59.
 const FEET: Vec3 = Vec3::new(0.5, -59.0, 0.5);
 /// The floor's block layer.

@@ -437,6 +437,7 @@ impl ServerState {
         let egg = self.hand_stack(connection, hand).item().name();
         self.award_stat(connection, StatKey::new(StatKind::Used, egg), 1);
         self.consume_hand_item(connection, hand);
+        self.post_entity_place(connection, hit.pos);
         InteractionResult::Success(SwingSource::Client)
     }
 

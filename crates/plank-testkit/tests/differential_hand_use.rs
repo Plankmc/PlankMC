@@ -7,6 +7,8 @@
 //!
 //! * `boats_by_hand`: boats and rafts on the ground, on water, at the edge of reach and
 //!   where there is no room.
+//! * `items_by_hand`: every minecart on a rail and a slope, buckets filled and emptied, fish
+//!   buckets, and the block uses of a few tools.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -183,6 +185,95 @@ async fn boats(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
+const CARTS: [&str; 7] = [
+    "minecart",
+    "chest_minecart",
+    "furnace_minecart",
+    "hopper_minecart",
+    "tnt_minecart",
+    "command_block_minecart",
+    "spawner_minecart",
+];
+
+async fn items(lab: &mut Lab<'_>) -> Result<()> {
+    let mut from = preamble(lab).await?;
+    let rail = BlockPos::new(10, -60, 8);
+    lab.cmd("setblock 10 -60 8 minecraft:rail[shape=east_west]")
+        .await?;
+    for cart in CARTS {
+        hold(lab, cart).await?;
+        use_on(lab, cart, rail, UP).await?;
+        from = part(lab, cart, from).await?;
+    }
+    answer(lab, "scoreboard players get Alpha carts").await?;
+    lab.cmd("setblock 10 -60 9 minecraft:stone").await?;
+    lab.cmd("setblock 10 -60 8 minecraft:rail[shape=ascending_south]")
+        .await?;
+    hold(lab, "minecart").await?;
+    use_on(lab, "on a slope", rail, UP).await?;
+    answer(lab, "data get entity @e[type=minecart,limit=1] Pos").await?;
+    from = part(lab, "slope", from).await?;
+    lab.cmd("fill 10 -60 8 10 -60 9 minecraft:air").await?;
+
+    // A hole in the floor: the ray ends on its far side.
+    lab.cmd("setblock 10 -61 8 minecraft:air").await?;
+    let wall = BlockPos::new(10, -61, 9);
+    for bucket in [
+        "water_bucket",
+        "lava_bucket",
+        "cod_bucket",
+        "axolotl_bucket",
+        "tadpole_bucket",
+    ] {
+        hold(lab, bucket).await?;
+        click(lab, "pour", wall, NORTH, 35.0).await?;
+        lab.cmd("kill @e[type=!minecraft:player]").await?;
+        hold(lab, "bucket").await?;
+        use_air(lab, "take back", 35.0).await?;
+        lab.cmd("setblock 10 -61 8 minecraft:air").await?;
+        from = part(lab, bucket, from).await?;
+    }
+    answer(lab, "scoreboard players get Alpha buckets").await?;
+    hold(lab, "powder_snow_bucket").await?;
+    use_on(lab, "powder snow", wall, NORTH).await?;
+    hold(lab, "bucket").await?;
+    use_air(lab, "take the snow", 35.0).await?;
+    from = part(lab, "powder snow", from).await?;
+    hold(lab, "water_bucket").await?;
+    click(lab, "water again", wall, NORTH, 35.0).await?;
+    hold(lab, "glass_bottle").await?;
+    use_air(lab, "a bottle", 35.0).await?;
+    hold(lab, "lily_pad").await?;
+    use_air(lab, "a lily pad", 35.0).await?;
+    from = part(lab, "bottle and lily pad", from).await?;
+    lab.cmd("fill 10 -61 8 10 -60 8 minecraft:air").await?;
+    lab.cmd("setblock 10 -61 8 minecraft:grass_block").await?;
+
+    for (item, block) in [
+        ("flint_and_steel", "air"),
+        ("fire_charge", "air"),
+        ("honeycomb", "copper_block"),
+        ("iron_axe", "oak_log"),
+        ("bone_meal", "farmland"),
+        ("iron_hoe", "dirt"),
+        ("iron_shovel", "dirt"),
+    ] {
+        let above = BlockPos::new(10, -60, 8);
+        let target = if block == "air" {
+            GROUND
+        } else {
+            lab.cmd(&format!("setblock 10 -60 8 minecraft:{block}"))
+                .await?;
+            above
+        };
+        hold(lab, item).await?;
+        use_on(lab, item, target, UP).await?;
+        lab.cmd("setblock 10 -60 8 minecraft:air").await?;
+        from = part(lab, item, from).await?;
+    }
+    Ok(())
+}
+
 type Script = for<'l, 'a> fn(&'l mut Lab<'a>) -> Pin<Box<dyn Future<Output = Result<()>> + 'l>>;
 
 fn on_26_4(test: &str, script: Script) {
@@ -202,4 +293,16 @@ fn boats_by_hand() {
 #[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
 fn boats_by_hand_26_4() {
     on_26_4("hand_boats_26_4", |lab| Box::pin(boats(lab)));
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn items_by_hand() {
+    differential("hand_items", |lab| Box::pin(items(lab)));
+}
+
+#[test]
+#[ignore = "Docker: Paper 26.4 beside an in-process Plank in 26.4 mode"]
+fn items_by_hand_26_4() {
+    on_26_4("hand_items_26_4", |lab| Box::pin(items(lab)));
 }

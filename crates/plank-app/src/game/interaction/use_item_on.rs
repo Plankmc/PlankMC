@@ -1005,6 +1005,7 @@ impl ServerState {
             return InteractionResult::Fail;
         }
         self.consume_hand_item(connection, hand);
+        self.post_entity_place(connection, above);
         self.try_respawn_end_dragon();
         self.award_stat(
             connection,

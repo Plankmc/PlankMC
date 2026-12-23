@@ -376,6 +376,12 @@ fn item_use_on(
     if let Some(outcome) = m9b_item_use_on(world, context, hand, stack, hit) {
         return outcome;
     }
+    // `HoneycombItem.useOn`: waxes a copper block.
+    if stack.item().name() == "minecraft:honeycomb"
+        && let Some(outcome) = tier2_tools::wax_block(world, placer, stack, hit.pos)
+    {
+        return outcome;
+    }
     // M11d LD: a lead on a fence ties the player's mobs to a knot there.
     if super::lead::is_lead(stack)
         && let Some(outcome) = super::lead::use_on(world, placer, hit.pos)
@@ -500,7 +506,7 @@ fn m9b_item_use_on(
         _ if crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
             .is_some() =>
         {
-            minecart_item_use_on(world, stack, hit)
+            minecart_item_use_on(world, context.placer, stack, hit)
         }
         _ => None,
     }
@@ -515,6 +521,7 @@ fn m9b_item_use_on(
 )]
 fn minecart_item_use_on(
     world: &mut dyn BlockWorld,
+    placer: &Placer,
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
@@ -542,6 +549,12 @@ fn minecart_item_use_on(
         pos,
         plank_types::Vec3::ZERO,
         stack,
+    );
+    let below = world.state(relative(hit.pos, Direction::Down));
+    world.post_game_event(
+        GameEvent::ENTITY_PLACE,
+        block_center(hit.pos),
+        &GameEventContext::of_entity_and_state(EntityRef::Player(placer.entity_id), below),
     );
     stack.shrink(1);
     Some(UseOutcome::of(InteractionResult::Success(
@@ -836,6 +849,11 @@ fn block_use_without_item(
         }
         Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
         _ => {
+            // `FenceBlock.useWithoutItem`: the player's leashed mobs are tied to the fence,
+            // whatever the hand holds.
+            if let Some(outcome) = super::lead::use_on(world, placer, pos) {
+                return outcome;
+            }
             if let Some(outcome) =
                 crate::blocks::flower_pot::use_without_item(world, context, state, hit)
             {
