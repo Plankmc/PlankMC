@@ -138,7 +138,7 @@ const KNOWN_PROJECTILES: &[(&str, Known)] = &[(
 
 /// What the rejoin shows Alpha on both servers, in this order: the owner's equipment (before
 /// its add), the owner with its own data and equipment, then its pearl.
-const RELOG_SHAPE: &str = "| bundle | add_entity E2 player at (1.1107531751182584, -60, 0.5) data 0 | entity_data E2 [9=20f, 16=b127] | equipment E2 0=1 ender_pearl | bundle | bundle | add_entity E3 ender_pearl at (";
+const RELOG_SHAPE: &str = "| bundle | add_entity E2 player at (1.1107531751182584, -60, 0.5) data 0 rot -90 0 head -90 | entity_data E2 [9=20f, 16=b127] | equipment E2 0=1 ender_pearl | bundle | bundle | add_entity E3 ender_pearl at (";
 
 /// The pearl's spawn position (the throw's random spread, which the `check:` row of the same
 /// script holds to the saved pearl) and the raw ids of entities Alpha has not seen yet differ
