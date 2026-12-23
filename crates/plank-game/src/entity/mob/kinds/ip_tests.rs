@@ -1095,11 +1095,12 @@ fn no_patrolling_monster_spawns_in_peaceful() {
         plank_types::BlockPos::new(0, 63, 0),
         plank_data::blocks::default_state("minecraft:stone").unwrap(),
     );
-    let allowed = |world: &MemoryWorld| {
-        crate::entity::mob::kinds::illager::patrolling_spawn_rule(world, SpawnReason::Patrol, pos)
+    let spawns = |world: &mut MemoryWorld| {
+        crate::entity::mob::kinds::pillager::spawn_patrol_member(world, pos, false)
     };
-    world.context().environment.difficulty = 2;
-    assert!(allowed(&world));
     world.context().environment.difficulty = 0;
-    assert!(!allowed(&world));
+    assert!(!spawns(&mut world));
+    assert_eq!(world.context_ref().entities.len(), 0);
+    world.context().environment.difficulty = 2;
+    assert!(spawns(&mut world));
 }

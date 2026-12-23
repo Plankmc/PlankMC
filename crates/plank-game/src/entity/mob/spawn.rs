@@ -1509,6 +1509,13 @@ pub fn spawn_from_egg(
     )
 }
 
+/// `EntityType.create`'s `canSpawn` refusal: `difficulty == PEACEFUL` for a type that is not
+/// `isAllowedInPeaceful()`. The spawn paths that ask it make nothing, with no draws.
+pub fn refused_in_peaceful(world: &dyn BlockWorld, type_id: i32) -> bool {
+    world.context_ref().environment.difficulty == 0
+        && Species::for_type(type_id).despawns_in_peaceful()
+}
+
 /// [`spawn_from_egg`] of `egg`: its components and `entity_data` configure the mob
 /// after its `finalizeSpawn` ([`super::egg_config::apply_stack_config`]).
 pub fn spawn_from_egg_with_stack(
@@ -1520,11 +1527,8 @@ pub fn spawn_from_egg_with_stack(
     reason: SpawnReason,
     egg: super::egg_config::Egg<'_>,
 ) -> Option<i32> {
-    // `EntityType.create`'s `canSpawn`: `isAllowedInPeaceful() || difficulty != PEACEFUL`, so
-    // a monster is not made in peaceful and a dispenser keeps its egg.
-    if world.context_ref().environment.difficulty == 0
-        && Species::for_type(type_id).despawns_in_peaceful()
-    {
+    // A monster is not made in peaceful, so a dispenser keeps its egg.
+    if refused_in_peaceful(world, type_id) {
         return None;
     }
     let center = Vec3::new(

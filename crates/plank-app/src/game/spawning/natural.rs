@@ -125,7 +125,7 @@ impl SpawnScheduler {
             && !players.is_empty()
             && world.context_ref().environment.dimension == OVERWORLD
         {
-            // The level's stored flag; peaceful is left to each spawner's own rules.
+            // The level's stored flag; peaceful is refused where each mob is created.
             let spawn_enemies = world.context_ref().spawning_monsters;
             let _ = self.custom.tick(&mut world, players, spawn_enemies);
         }
