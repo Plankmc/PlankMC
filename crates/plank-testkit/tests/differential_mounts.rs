@@ -652,6 +652,20 @@ fn join_passengers(script: &TickScript<'_>) -> Vec<String> {
     out
 }
 
+/// The pigs a save writes into [`chunks`], and the pigs in the level.
+async fn saved_and_live_pigs(script: &mut TickScript<'_>) -> (usize, String) {
+    let saved = script.saved_entity_list(&chunks()).await.unwrap();
+    let saved = saved
+        .iter()
+        .filter(|e| e.string("id") == Some("minecraft:pig"))
+        .count();
+    let live = script
+        .command("execute if entity @e[type=minecraft:pig]")
+        .await
+        .unwrap();
+    (saved, live)
+}
+
 #[test]
 #[ignore = "Docker: Paper-origin and Plank-origin player data"]
 fn rootvehicle_round_trip() {
@@ -660,7 +674,7 @@ fn rootvehicle_round_trip() {
 
     // 1. Paper: Alpha rides a saddled pig and logs out.
     let server = TickServer::start(Kind::Paper, &base).unwrap();
-    rt.block_on(async {
+    let paper_pigs = rt.block_on(async {
         let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
         script
             .commands(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
@@ -679,8 +693,12 @@ fn rootvehicle_round_trip() {
         let id = script.labels().id_of(&pig).unwrap();
         interact(&mut script, id).await.unwrap();
         script.steps("mounted", 3).await.unwrap();
+        let pigs = saved_and_live_pigs(&mut script).await;
         script.finish().await.unwrap();
+        pigs
     });
+    // A vehicle with exactly one player rider goes with the rider's data, not with its chunk.
+    assert_eq!(paper_pigs.0, 0, "Paper's saved ridden pig");
     let world = server.stop().unwrap();
     let paper = read_nbt(&player_file(world.path()));
     let root = RootVehicle::from_document(&paper).expect("Paper saved no RootVehicle");
@@ -705,11 +723,7 @@ fn rootvehicle_round_trip() {
         let mut script = TickScript::start(&server, &[ALPHA]).await.unwrap();
         script.steps("settle", 5).await.unwrap();
         let trace = join_passengers(&script);
-        let saved = script.saved_entity_list(&chunks()).await.unwrap();
-        let pigs = saved
-            .iter()
-            .filter(|e| e.string("id") == Some("minecraft:pig"))
-            .count();
+        let pigs = saved_and_live_pigs(&mut script).await;
         script.finish().await.unwrap();
         (trace, pigs)
     });
@@ -718,7 +732,8 @@ fn rootvehicle_round_trip() {
         trace.iter().any(|l| l.contains("ridden true")),
         "Plank never put Alpha on the pig"
     );
-    assert_eq!(pigs, 1, "Plank's pig count in the world");
+    assert_eq!(pigs, paper_pigs, "saved and live pigs, Plank against Paper");
+    assert!(pigs.1.contains('1'), "one pig in the level: {}", pigs.1);
     let world = server.stop().unwrap();
 
     // 3. Plank's save has the same Attach, and the pig left the world with it.
