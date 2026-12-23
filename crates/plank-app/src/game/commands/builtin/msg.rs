@@ -7,9 +7,9 @@
 //! text (`commands.message.display.outgoing`, grey italic) as a system message. The result is
 //! the number of targets. Nothing is logged.
 //!
-//! How the message travels (see [`CommandMessage`]): from `chat_command_signed` it is the
-//! sender's `player_chat` (relayed without its signature: Plank does not verify argument
-//! signatures yet), otherwise `disguised_chat`, like vanilla's `resolveChatMessage`. Chat
+//! How the message travels (see [`CommandMessage`]): an argument of a player's
+//! `chat_command_signed` is that player's `player_chat`, signed when the player has a chat
+//! session, otherwise `disguised_chat`, like vanilla's `resolveChatMessage`. Chat
 //! filtering (`chat.filtered_full`) is not modelled.
 
 use plank_brigadier::{CommandSyntaxError, argument, literal};
@@ -38,8 +38,8 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 }
 
 /// The `message` argument `name` as vanilla's `MessageArgument.resolveChatMessage` hands it
-/// on: selectors resolved for the content; the sender's message for a signed command, a
-/// system message otherwise.
+/// on: selectors resolved for the content; the sender's message when the signed command
+/// carried this argument, a system message otherwise.
 pub(super) fn command_message(
     context: &Context,
     exec: &mut Exec<'_>,
@@ -49,19 +49,14 @@ pub(super) fn command_message(
     let source = exec.source().clone();
     let state = exec.state();
     let content = parsed.resolve(&source, &StateWorld::new(state))?;
-    let sender = if source.signed_command {
-        source
-            .entity
-            .and_then(|connection| state.players.get(&connection))
-            .map(crate::game::player::Player::uuid)
-    } else {
-        None
-    };
+    let signed = source
+        .signed_command
+        .as_ref()
+        .and_then(|arguments| arguments.argument(name));
     Ok(CommandMessage {
-        sender,
+        signed,
         text: parsed.text().to_owned(),
         content,
-        timestamp: crate::game::now_ms(),
     })
 }
 

@@ -835,51 +835,6 @@ fn the_pending_cap_kicks_after_4097_tracked_messages() {
 }
 
 #[test]
-fn a_signed_command_advances_the_chain_for_the_next_chat() {
-    let authority = Arc::new(TestAuthority::new(true));
-    let cache = Arc::new(RecordingCache::default());
-    let (mut state, storage, channel) = signed_state(&authority, &cache, |_| {});
-    let alpha = join(&mut state, &storage, &channel, 1, "Alpha");
-    let player = uuid_of("Alpha");
-    let session_id = Uuid::from_u128(12);
-    let time = now_ms();
-    send_session(
-        &mut state,
-        1,
-        session(player, session_id, time + 60_000, true),
-    );
-    send(
-        &mut state,
-        1,
-        play::Serverbound::ChatCommandSigned(ChatCommandSigned {
-            command: BoundedString("msg Alex hi".to_owned()),
-            timestamp: time,
-            salt: 3,
-            argument_signatures: ArgumentSignatures(vec![ArgumentSignature {
-                name: BoundedString("Alex".to_owned()),
-                signature: signature(9),
-            }]),
-            last_seen: LastSeenUpdate::default(),
-        }),
-    );
-    send_chat(
-        &mut state,
-        1,
-        chat(
-            player,
-            session_id,
-            1,
-            "after command",
-            time + 1,
-            &[],
-            LastSeenUpdate::default(),
-        ),
-    );
-    assert_eq!(chats(&alpha).len(), 1);
-    assert_eq!(chats(&alpha)[0].body.content, "after command");
-}
-
-#[test]
 fn a_rename_is_announced_and_only_recorded_after_the_join_is_accepted() {
     let authority = Arc::new(TestAuthority::new(true));
     let uuid = uuid_of("Alpha");

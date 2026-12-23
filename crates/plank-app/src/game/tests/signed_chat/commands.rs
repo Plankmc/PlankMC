@@ -219,7 +219,7 @@ impl Table {
             bravo: Client::new(bravo),
         };
         table.console("team add red");
-        table.console("team join red Alpha Bravo");
+        table.console("team join red @a");
         if setup.sessions {
             for (connection, name) in [(ALPHA, "Alpha"), (BRAVO, "Bravo")] {
                 send_session(

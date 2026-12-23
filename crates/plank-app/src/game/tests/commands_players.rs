@@ -742,44 +742,6 @@ fn msg_relays_disguised_chat_for_unsigned_commands() {
 }
 
 #[test]
-fn msg_from_a_signed_command_is_the_senders_player_chat() {
-    let (mut state, alpha, bravo) = two_ops();
-    signed_command(&mut state, 1, "msg Bravo hi @s");
-    let alpha_uuid = GameProfile::offline("Alpha").id;
-    let to_bravo = sent::<PlayerChat>(&bravo);
-    assert_eq!(to_bravo.len(), 1);
-    let chat = &to_bravo[0];
-    assert_eq!(chat.sender, alpha_uuid);
-    assert_eq!(chat.index.0, 0);
-    assert_eq!(chat.signature, None);
-    assert_eq!(chat.body.content, "hi @s");
-    assert_eq!(chat.body.salt, 0);
-    assert!(chat.body.last_seen.is_empty());
-    // The selector is resolved in the unsigned content.
-    assert_eq!(
-        chat.unsigned_content,
-        Some(TextComponent::text("hi ").append(display("Alpha")))
-    );
-    assert_eq!(
-        chat.chat_type,
-        bound("minecraft:msg_command_incoming", "Alpha", None)
-    );
-    let to_alpha = sent::<PlayerChat>(&alpha);
-    assert_eq!(to_alpha.len(), 1);
-    assert_eq!(
-        to_alpha[0].chat_type,
-        bound("minecraft:msg_command_outgoing", "Alpha", Some("Bravo"))
-    );
-    // Each receiver counts its own chat messages.
-    signed_command(&mut state, 1, "msg Bravo again");
-    let indexes: Vec<i32> = sent::<PlayerChat>(&bravo)
-        .iter()
-        .map(|chat| chat.global_index.0)
-        .collect();
-    assert_eq!(indexes, [0, 1]);
-}
-
-#[test]
 fn msg_from_the_console_echoes_the_decorated_text() {
     let (mut state, _alpha, bravo) = two_ops();
     let logs = with_logs(|| console(&mut state, "msg Bravo psst"));

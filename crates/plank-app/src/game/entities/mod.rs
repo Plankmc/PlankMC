@@ -1737,7 +1737,7 @@ impl ServerState {
             store_entity: Some(id),
             silent: false,
             anchor: Anchor::Feet,
-            signed_command: false,
+            signed_command: None,
             callback: crate::game::commands::ResultCallback::default(),
         };
         let source = source.with_callback(move |state, success, _result| {
@@ -1880,7 +1880,7 @@ impl ServerState {
                 store_entity: None,
                 silent: false,
                 anchor: Anchor::Feet,
-                signed_command: false,
+                signed_command: None,
                 callback: crate::game::commands::ResultCallback::default(),
             };
             let source = source.with_callback(move |state, success, _result| {

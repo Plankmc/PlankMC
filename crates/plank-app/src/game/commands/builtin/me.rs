@@ -1,8 +1,8 @@
 //! `/me <action>` (everyone; vanilla `EmoteCommands`).
 //!
 //! Broadcasts the action to every player as `emote_command` bound to the source's display
-//! name (`* name action`) and logs it tagged `Not Secure` (`[Not Secure] * Alpha waves`). A
-//! signed command's action is the sender's `player_chat`, any other `disguised_chat` (see
+//! name (`* name action`) and logs it, tagged `Not Secure` when unsigned
+//! (`[Not Secure] * Alpha waves`). A signed command's action is the sender's `player_chat`, any other `disguised_chat` (see
 //! [`CommandMessage`](crate::game::chat::CommandMessage)). The result is 1.
 
 use plank_brigadier::{argument, literal};

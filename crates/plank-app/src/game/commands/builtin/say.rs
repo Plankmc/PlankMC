@@ -1,8 +1,8 @@
 //! `/say <message>` (level 2; vanilla `SayCommand`).
 //!
 //! Broadcasts the message to every player as `say_command` bound to the source's display name
-//! (`[name] message`) and logs it tagged `Not Secure` (`[Not Secure] [Server] hello`). A
-//! signed command's message is the sender's `player_chat`, any other `disguised_chat` (see
+//! (`[name] message`) and logs it, tagged `Not Secure` when unsigned
+//! (`[Not Secure] [Server] hello`). A signed command's message is the sender's `player_chat`, any other `disguised_chat` (see
 //! [`CommandMessage`](crate::game::chat::CommandMessage)). The result is 1.
 
 use plank_brigadier::{Requirement, argument, literal};
