@@ -316,8 +316,8 @@ fn workstations_anvil() {
 // What a take records
 // =============================================================================================
 
-const SMITHING: BlockPos = p(3, -60, 6);
-const CUTTER: BlockPos = p(5, -60, 6);
+const SMITHING: BlockPos = p(2, -60, 1);
+const CUTTER: BlockPos = p(2, -60, 3);
 
 fn recipe_takes(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
     Box::pin(recipe_takes_script(server))
@@ -328,8 +328,8 @@ async fn recipe_takes_script(server: &TickServer) -> Result<Report> {
     build(
         &mut s,
         &[
-            "setblock 3 -60 6 minecraft:smithing_table",
-            "setblock 5 -60 6 minecraft:stonecutter[facing=north]",
+            "setblock 2 -60 1 minecraft:smithing_table",
+            "setblock 2 -60 3 minecraft:stonecutter[facing=north]",
             "scoreboard objectives add trimmed minecraft.crafted:minecraft.iron_chestplate",
             "give Alpha minecraft:silence_armor_trim_smithing_template",
             "give Alpha minecraft:iron_chestplate",
