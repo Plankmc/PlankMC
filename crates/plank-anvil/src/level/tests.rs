@@ -2818,3 +2818,138 @@ fn a_26_4_world_reads_the_older_saved_data_it_carries() {
         );
     });
 }
+
+// --- a world spawn outside the overworld ----------------------------------------------------
+
+fn level_data_of(world: &World) -> Compound {
+    doc(&world.paths.level_dat())
+        .compound("Data")
+        .unwrap()
+        .clone()
+}
+
+fn dimension_spawn(dimension: &str, x: i32) -> Compound {
+    Compound::new()
+        .with("dimension", dimension)
+        .with("pos", vec![x, 70, x])
+        .with("yaw", 90.0f32)
+        .with("pitch", 10.0f32)
+}
+
+/// A vanilla world keeps the dimension of its spawn only in `level.dat`: it must be read,
+/// kept by a save that did not change the spawn, and written where Paper looks for it.
+#[test]
+fn a_vanilla_world_keeps_its_spawn_dimension() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = vanilla_layout();
+    world.edit_level_dat(|data| {
+        data.remove("paperSpawnDimension");
+        data.insert("spawn", dimension_spawn("minecraft:the_nether", 40));
+    });
+    let spawn = SpawnPoint {
+        level: LevelId::NETHER,
+        pos: BlockPos::new(40, 70, 40),
+        yaw: 90.0,
+        pitch: 10.0,
+    };
+    let (mut documents, info) = world.read();
+    assert_eq!(info.spawn, spawn);
+
+    let mut level_save = save(10);
+    level_save.spawn = Some(info.spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+
+    let data = level_data_of(&world);
+    assert_eq!(
+        data.compound("spawn"),
+        Some(&dimension_spawn("minecraft:the_nether", 40))
+    );
+    assert_eq!(
+        data.string("paperSpawnDimension"),
+        Some("minecraft:the_nether")
+    );
+    // Paper reads the nether's own overrides: a complete document, initialised, so that it
+    // neither rejects it nor searches a new spawn there.
+    let nether = data_of(&level_file(
+        &world,
+        LevelId::NETHER,
+        saved_data::LEVEL_OVERRIDES,
+    ));
+    assert_eq!(
+        nether.compound("spawn").cloned(),
+        Some(saved_data::spawn_compound(spawn))
+    );
+    assert_eq!(nether.boolean("initialized"), Some(true));
+    for key in ["game_time", "game_type", "difficulty_settings"] {
+        assert!(nether.contains_key(key), "{key}");
+    }
+    assert_eq!(world.read().1.spawn, spawn);
+}
+
+/// Paper keeps `level.dat`'s spawn in step with the respawn level's, dimension included.
+#[test]
+fn level_dat_follows_a_world_spawn_set_in_another_level_and_back() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let world = World::copy_of("flat");
+    let (mut documents, before) = world.read();
+    let spawn = SpawnPoint {
+        level: LevelId::NETHER,
+        pos: BlockPos::new(40, 70, 40),
+        yaw: 90.0,
+        pitch: 10.0,
+    };
+    let mut level_save = save(10);
+    level_save.spawn = Some(spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    assert_eq!(
+        level_data_of(&world).compound("spawn"),
+        Some(&dimension_spawn("minecraft:the_nether", 40))
+    );
+
+    let mut level_save = save(20);
+    level_save.spawn = Some(before.spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    let data = level_data_of(&world);
+    assert_eq!(
+        data.compound("spawn").and_then(|s| s.string("dimension")),
+        Some("minecraft:overworld")
+    );
+    assert_eq!(world.read().1.spawn, before.spawn);
+}
+
+/// A spawn dimension this server does not have: the players use the overworld's spawn, and
+/// saves that leave the spawn alone keep what the world stored.
+#[test]
+fn an_unknown_spawn_dimension_survives_saves() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    for explicit in [true, false] {
+        let world = World::copy_of("flat");
+        let stored = dimension_spawn("mod:elsewhere", 7);
+        world.edit_level_dat(|data| {
+            data.insert("spawn", stored.clone());
+            if explicit {
+                data.insert("paperSpawnDimension", "mod:elsewhere");
+            } else {
+                data.remove("paperSpawnDimension");
+            }
+        });
+        let (mut documents, info) = world.read();
+        assert_eq!(info.spawn.level, LevelId::OVERWORLD);
+        for game_time in [10, 20] {
+            let mut level_save = save(game_time);
+            level_save.spawn = Some(info.spawn);
+            documents.apply_save(&level_save, 0);
+            documents.write().unwrap();
+        }
+        let data = level_data_of(&world);
+        assert_eq!(data.compound("spawn"), Some(&stored), "{explicit}");
+        assert_eq!(
+            data.string("paperSpawnDimension"),
+            Some("mod:elsewhere"),
+            "{explicit}"
+        );
+    }
+}
