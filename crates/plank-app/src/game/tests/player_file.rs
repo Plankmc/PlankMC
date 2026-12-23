@@ -527,3 +527,32 @@ fn a_held_stack_alone_writes_an_empty_equipment() {
         Some(&Compound::new())
     );
 }
+
+/// The ground flag of a player who never sent a move is what the server's own travel found
+/// (`Entity.move` writes the same `onGround` a client's move does), for a command's data and
+/// for the save.
+#[test]
+fn a_still_player_on_a_floor_is_on_the_ground() {
+    let (mut state, storage, rx) = state(2);
+    join_with_raw(&mut state, &storage, &rx, 1, "Alex", Compound::new());
+    // The player's chunks arrive before the floor can be placed.
+    for _ in 0..5 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    console(&mut state, "fill 99 69 -32 102 69 -29 minecraft:stone");
+    // The stored player of the test stands on the ground already: clear the flag, so that
+    // only the server's travel can set it.
+    state.players.get_mut(&1).unwrap().ride_tick();
+    assert!(!state.players[&1].on_ground());
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    console(
+        &mut state,
+        "execute as @a[nbt={OnGround:1b}] run tag @s add grounded",
+    );
+    assert_eq!(state.players[&1].tags(), ["grounded"]);
+    assert_eq!(saved(&state, 1, "Alex").boolean("OnGround"), Some(true));
+}
