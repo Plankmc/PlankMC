@@ -149,7 +149,7 @@ pub(super) fn validate(chunk: &mut Chunk, ctx: &CodecContext<'_>) {
 /// `saveWithoutMetadata` always writes them), `id` (the registry name of its type), absolute
 /// `x`/`y`/`z` in this chunk and `keepPacked:0b`, as vanilla's `saveWithFullMetadata` plus
 /// `getBlockEntityNbtForSaving` write them; then the pending compounds, verbatim, in the order
-/// they were loaded.
+/// they were loaded, except that a `DUMMY` of a chunk written as full is packed.
 pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
     let entities = chunk.block_entities();
     let registry = types();
@@ -173,7 +173,14 @@ pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
         nbt.insert("keepPacked", false);
         list.push(Tag::Compound(nbt));
     }
-    list.extend(entities.pending().iter().cloned().map(Tag::Compound));
+    for nbt in entities.pending() {
+        let mut nbt = nbt.clone();
+        // A full chunk keeps a `DUMMY` only when it is packed.
+        if !chunk.creature_pass_pending() && nbt.string("id") == Some("DUMMY") {
+            nbt.insert("keepPacked", true);
+        }
+        list.push(Tag::Compound(nbt));
+    }
     Ok(Tag::List(list))
 }
 
