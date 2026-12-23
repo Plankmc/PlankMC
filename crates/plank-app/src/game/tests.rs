@@ -32,6 +32,8 @@ mod game_events_interact;
 mod game_events_items;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
+/// Items used by hand through the real use packets.
+mod hand_use;
 /// The `set_jigsaw_block` packet (jigsaw blocks).
 mod jigsaw_blocks;
 /// A leash whose holder leaves, dies or changes dimension.

@@ -193,6 +193,12 @@ pub enum UseReply {
         /// The hand that holds the item.
         hand: Hand,
     },
+    /// A block item that is also food placed nothing: `BlockItem.useOn` starts `Item.use`.
+    /// The application starts eating when the player can, and the click is then consumed.
+    EatHeld {
+        /// The hand that holds the item.
+        hand: Hand,
+    },
 }
 
 /// What a use did.
@@ -312,7 +318,13 @@ pub fn use_item_on_with(
     let original = stack.clone();
     let suppress_block = placer.secondary_use && something_in_hands;
     if !suppress_block {
-        let outcome = block_use_item_on(world, context, hand, stack, state, hit);
+        let outcome = if hand == Hand::Main
+            && crate::blocks::respawn_anchor::leaves_to_off_hand(state, other_hand)
+        {
+            UseOutcome::of(InteractionResult::Pass)
+        } else {
+            block_use_item_on(world, context, hand, stack, state, hit)
+        };
         let result = outcome.result;
         if result.consumes_action() {
             world
@@ -374,6 +386,12 @@ fn item_use_on(
     if let Some(outcome) = m9b_item_use_on(world, context, hand, stack, hit) {
         return outcome;
     }
+    // `HoneycombItem.useOn`: waxes a copper block.
+    if stack.item().name() == "minecraft:honeycomb"
+        && let Some(outcome) = tier2_tools::wax_block(world, placer, stack, hit.pos)
+    {
+        return outcome;
+    }
     // M11d LD: a lead on a fence ties the player's mobs to a knot there.
     if super::lead::is_lead(stack)
         && let Some(outcome) = super::lead::use_on(world, placer, hit.pos)
@@ -386,8 +404,11 @@ fn item_use_on(
     }
     let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
     let events_before = world.context_ref().events.events().len();
-    let Placed { result, replies } =
-        place_block_item(world, placer, hand, stack, hit, context.signs, true);
+    let Placed {
+        result,
+        replies,
+        refused,
+    } = place_block_item(world, placer, hand, stack, hit, context.signs, true);
     if result.consumes_action() {
         if powder_snow_bucket {
             solid_bucket_placed(world, placer, stack, events_before);
@@ -398,6 +419,15 @@ fn item_use_on(
         tier2_tools::transform_block(world, placer, context.random, hand, stack, other_hand, hit)
     {
         return transformed;
+    }
+    // `BlockItem.useOn`: nothing placed by the block rules and nothing else done, a
+    // consumable is used. A placement `block.place` refused had succeeded there.
+    let mut replies = replies;
+    if !refused
+        && super::place::block_of_item(stack).is_some()
+        && super::consume::consumable(stack).is_some()
+    {
+        replies.push(UseReply::EatHeld { hand });
     }
     UseOutcome { result, replies }
 }
@@ -852,6 +882,11 @@ fn block_use_without_item(
         }
         Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
         _ => {
+            // `FenceBlock.useWithoutItem`: the player's leashed mobs are tied to the fence,
+            // whatever the hand holds.
+            if let Some(outcome) = super::lead::use_on(world, placer, pos) {
+                return outcome;
+            }
             if let Some(outcome) =
                 crate::blocks::flower_pot::use_without_item(world, context, state, hit)
             {

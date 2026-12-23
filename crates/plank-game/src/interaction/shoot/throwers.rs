@@ -12,6 +12,7 @@
 use plank_items::ItemStack;
 
 use super::{Archer, EYE_OFFSET, fresh_projectile, kind_mut, sound_at};
+use crate::entity::events::EntityEvent;
 use crate::entity::projectile::ProjectileKind;
 use crate::entity::projectile::firework;
 use crate::entity::projectile::shoot::{shoot_from_rotation, spawn_projectile};
@@ -203,6 +204,28 @@ pub(super) fn firework_while_gliding(
         rocket.spawning_entity = Some(archer.uuid);
     }
     spawn_projectile(world, entity, None, Some(&*stack));
+    // Paper's order: the rocket, the statistic, then the leads the glider holds are cut.
+    let cut = !archer.mob
+        && crate::entity::mob::leash::drop_player_leash_connections(
+            world,
+            archer.entity_id,
+            archer.uuid,
+            archer.feet,
+        );
+    if cut && let Some(sound) = crate::blocks::sign::sound_id("minecraft:item.lead.break") {
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::SoundEntity {
+                sound,
+                source: SoundSource::Neutral,
+                entity: archer.entity_id,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
     // `FireworkRocketItem.use` awards the item's use.
     if !archer.mob {
         world.context().award.award(

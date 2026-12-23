@@ -1343,19 +1343,10 @@ pub fn bind_player_mobs(world: &mut dyn BlockWorld, player_uuid: u128, pos: Bloc
     }
     if any {
         play_sound_at(world, "minecraft:item.lead.tied", centre);
-        // `bindPlayerMobs` after the placement sound: `block_attach` at the fence centre
-        // with the player as the source.
-        let context = match player_ref {
-            Some(player) => {
-                crate::world::game_event::GameEventContext::of(EntityRef::Player(player.entity_id))
-            }
-            None => crate::world::game_event::GameEventContext::default(),
-        };
-        world.post_game_event(
-            crate::world::game_event::GameEvent::BLOCK_ATTACH,
-            centre,
-            &context,
-        );
+        let context = player_ref.map_or_else(GameEventContext::default, |player| {
+            GameEventContext::of(EntityRef::Player(player.entity_id))
+        });
+        world.post_game_event(GameEvent::BLOCK_ATTACH, centre, &context);
     } else if existing.is_none() {
         remove_entity(world, knot, RemovalReason::Discarded);
     }
@@ -1702,21 +1693,44 @@ pub fn shear_off_player_leash_connections(
     uuid: u128,
     pos: Vec3,
 ) -> bool {
-    let held = leashables_held_by(world.as_dyn(), Holder::Entity(uuid));
-    if held.is_empty() {
+    if !cut_held_by_player(world, uuid) {
         return false;
-    }
-    for mob in held {
-        drop_leash(world, mob, true, UnleashReason::Unknown);
     }
     let block_pos = crate::entity::ai::goal::target::block_of(pos);
     play_snip(world, block_pos, SoundSource::Neutral);
+    post_player_shear(world, player, pos);
+    true
+}
+
+/// `Entity.dropAllLeashConnections` of a player: every mob leashed to the player drops its
+/// lead, and `shear` posts at the player. Whether one was cut; the caller plays its sound.
+pub fn drop_player_leash_connections(
+    world: &mut dyn BlockWorld,
+    player: i32,
+    uuid: u128,
+    pos: Vec3,
+) -> bool {
+    let cut = cut_held_by_player(world, uuid);
+    if cut {
+        post_player_shear(world, player, pos);
+    }
+    cut
+}
+
+fn cut_held_by_player(world: &mut dyn BlockWorld, uuid: u128) -> bool {
+    let mut cut = false;
+    for mob in leashables_held_by(world.as_dyn(), Holder::Entity(uuid)) {
+        cut |= drop_leash(world, mob, true, UnleashReason::Unknown);
+    }
+    cut
+}
+
+fn post_player_shear(world: &mut dyn BlockWorld, player: i32, pos: Vec3) {
     world.post_game_event(
         GameEvent::SHEAR,
         pos,
         &GameEventContext::of(EntityRef::Player(player)),
     );
-    true
 }
 
 /// `level.playSound(null, blockPosition, SHEARS_SNIP, source)` at the centre of

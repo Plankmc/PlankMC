@@ -46,6 +46,7 @@
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
 use plank_game::hooks::InteractAction;
+use plank_game::interaction::consume;
 use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
@@ -74,18 +75,13 @@ use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
 use super::super::containers::{self, Containers};
 use super::super::entities::spawn_egg_type;
+use super::super::player::Player;
 use super::super::recipes::{self, is_crafting_table};
 use super::super::workstations;
 use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
 use plank_game::block_entity::spawner::EggOnSpawner;
 
-/// Half the width of a player's bounding box.
-const PLAYER_HALF_WIDTH: f64 = 0.3;
-/// Height of a standing player's bounding box.
-const STANDING_HEIGHT: f64 = 1.8;
-/// Height of a crouching player's bounding box.
-const CROUCHING_HEIGHT: f64 = 1.5;
 /// `ServerGamePacketListenerImpl`'s hit-location tolerance around the clicked block's centre.
 const MAX_HIT_DISTANCE_FROM_CENTER: f64 = 1.000_000_1;
 /// Duration of the default arm swing.
@@ -230,6 +226,18 @@ impl ServerState {
         true
     }
 
+    /// `Player.blockInteractionRange`: the attribute, the creative mode modifier included.
+    pub(super) fn block_range_of(&self, connection: ConnectionId) -> f64 {
+        self.players
+            .get(&connection)
+            .map_or(DEFAULT_BLOCK_INTERACTION_RANGE, |player| {
+                player
+                    .living()
+                    .attributes
+                    .value("minecraft:block_interaction_range")
+            })
+    }
+
     /// The rules' view of a player using an item, looking at `yaw`/`pitch`.
     pub(super) fn placer_of(
         &self,
@@ -239,7 +247,6 @@ impl ServerState {
     ) -> Option<Placer> {
         let player = self.players.get(&connection)?;
         let feet = player.pos();
-        let crouching = self.tracking.is_crouching(connection);
         // `getEyePosition`: every pose's eye height (crouching, swimming, sleeping),
         // scaled by the scale attribute.
         let eye_height = player.eye_height();
@@ -252,8 +259,8 @@ impl ServerState {
             pitch,
             eyes: Vec3::new(feet.x, feet.y + eye_height, feet.z),
             feet,
-            // `isShiftKeyDown`, read from the crouching pose (a flying player does not crouch).
-            secondary_use: crouching,
+            // `isSecondaryUseActive`: the shift key, whatever the pose.
+            secondary_use: self.tracking.is_holding_shift(connection),
             op_level: self.op_level(uuid),
         })
     }
@@ -291,7 +298,8 @@ impl ServerState {
         }
     }
 
-    /// Bounding boxes of the players that block building (not spectators), then of the
+    /// Bounding boxes, in their pose and scale, of the players that block building (not
+    /// spectators, nor a dead body already removed), then of the
     /// entities with `blocksBuilding` (alive): mobs (M11a), boats and minecarts, armor stands,
     /// end crystals, primed TNT and falling blocks (v1.0). Items, experience orbs, projectiles,
     /// frames, paintings and clouds do not block.
@@ -301,23 +309,8 @@ impl ServerState {
         let mut boxes: Vec<Aabb> = self
             .players
             .values()
-            .filter(|p| !p.is_spectator())
-            .map(|p| {
-                let pos = p.pos();
-                let height = if self.tracking.is_crouching(p.connection_id()) {
-                    CROUCHING_HEIGHT
-                } else {
-                    STANDING_HEIGHT
-                };
-                [
-                    pos.x - PLAYER_HALF_WIDTH,
-                    pos.y,
-                    pos.z - PLAYER_HALF_WIDTH,
-                    pos.x + PLAYER_HALF_WIDTH,
-                    pos.y + height,
-                    pos.z + PLAYER_HALF_WIDTH,
-                ]
-            })
+            .filter(|p| !p.is_spectator() && !p.body_removed())
+            .map(|p| p.pose_box(p.pos()))
             .collect();
         boxes.extend(mobs);
         boxes
@@ -530,6 +523,8 @@ impl ServerState {
                     self.send_overlay(connection, too_high_message(*limit));
                 }
                 UseReply::StartUsing { hand } => self.start_brushing(connection, *hand),
+                // Read by the click itself ([`ServerState::eat_after_placement`]).
+                UseReply::EatHeld { .. } => {}
                 // A stack the use hands to the player (`createFilledResult`'s inventory
                 // part, a book taken out of a chiseled bookshelf): into the inventory, or
                 // dropped from the player when it does not fit; `unless_present` skips an
@@ -635,7 +630,7 @@ impl ServerState {
         let Some(placer) = self.placer_of(connection, player.yaw(), player.pitch()) else {
             return;
         };
-        if !within_block_interaction_range(placer.eyes, pos, DEFAULT_BLOCK_INTERACTION_RANGE, 1.0) {
+        if !within_block_interaction_range(placer.eyes, pos, self.block_range_of(connection), 1.0) {
             return;
         }
         let center = [
@@ -767,9 +762,12 @@ impl ServerState {
             self.store_hand_stack(connection, hand, stack);
         }
         // M11a: `SpawnEggItem.useOn` when nothing before it took the click.
+        // `ItemStack.useOn` passes before any item's rule for a player who may not build.
+        let may_use = placer.mode != GameMode::Spectator
+            && (placer.may_build() || self.may_use_item_on(&before, hit.pos));
         if !on_cooldown
             && outcome.result == InteractionResult::Pass
-            && placer.mode != GameMode::Spectator
+            && may_use
             && let Some(type_id) = spawn_egg_type(&before)
         {
             let operator = self
@@ -789,10 +787,17 @@ impl ServerState {
         // M11c2 DF: `EndCrystalItem.useOn` when nothing before it took the click.
         if !on_cooldown
             && outcome.result == InteractionResult::Pass
-            && placer.mode != GameMode::Spectator
+            && may_use
             && is_end_crystal_item(&before)
         {
             outcome.result = self.use_end_crystal(connection, hand, hit.pos);
+        }
+        let eats = outcome
+            .replies
+            .iter()
+            .any(|reply| matches!(reply, UseReply::EatHeld { .. }));
+        if eats {
+            outcome.result = self.eat_after_placement(connection, hand, &before, hit.pos);
         }
         // M12: a working anchor that is already the spawn answers `CONSUME`.
         self.anchor_use_result(connection, &mut outcome);
@@ -815,6 +820,50 @@ impl ServerState {
 }
 
 impl ServerState {
+    /// `Item.use` of the food in `hand` after its block was not placed: `CONSUME` when the
+    /// player may eat it now, which counts the item's use and the click on the block, else
+    /// `FAIL`.
+    fn eat_after_placement(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        before: &ItemStack,
+        pos: BlockPos,
+    ) -> InteractionResult {
+        let hungry = self.players.get(&connection).is_some_and(|player| {
+            consume::can_consume(player.living(), before, player.is_invulnerable())
+        });
+        if !hungry {
+            return InteractionResult::Fail;
+        }
+        self.start_consuming(connection, hand, before);
+        self.item_used_on_block(connection, pos, before);
+        InteractionResult::Consume
+    }
+
+    /// The statistic and the `item_used_on_block` criterion of an item that consumed a click
+    /// outside the block rules.
+    fn item_used_on_block(&mut self, connection: ConnectionId, pos: BlockPos, stack: &ItemStack) {
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(plank_game::stat::StatKind::Used, stack.item().name()),
+            1,
+        );
+        let Some(id) = self.players.get(&connection).map(Player::entity_id) else {
+            return;
+        };
+        let state = self.block_state_or_void(pos);
+        self.level_blocks()
+            .context()
+            .award
+            .item_used_on_block(id, pos, state, stack);
+    }
+
+    /// `ItemStack.canPlaceOnBlockInAdventureMode` of the block at `pos`.
+    fn may_use_item_on(&mut self, stack: &ItemStack, pos: BlockPos) -> bool {
+        use_on::can_place_on(stack, &self.level_blocks(), pos)
+    }
+
     /// M11a: `SpawnEggItem.useOn` of an egg of `type_id` clicked on `pos`'s `face`: a type
     /// that may not spawn here (a monster on peaceful) fails; the mob spawns in the clicked
     /// block when its collision shape is empty, else in the block next to the clicked face
@@ -861,6 +910,7 @@ impl ServerState {
                 return InteractionResult::Fail;
             }
             EggOnSpawner::Configured => {
+                self.egg_used(connection, hand, pos);
                 let center = block_center(pos);
                 self.post_player_game_event(connection, GameEvent::BLOCK_CHANGE, center, None);
                 self.consume_hand_item(connection, hand);
@@ -888,10 +938,17 @@ impl ServerState {
         {
             return InteractionResult::Fail;
         }
+        self.egg_used(connection, hand, pos);
         self.consume_hand_item(connection, hand);
         let center = block_center(spawn_pos);
         self.post_player_game_event(connection, GameEvent::ENTITY_PLACE, center, None);
         InteractionResult::Success(SwingSource::Client)
+    }
+
+    /// `ItemStack.useOn`'s bookkeeping of a spawn egg that took the click on `pos`.
+    fn egg_used(&mut self, connection: ConnectionId, hand: Hand, pos: BlockPos) {
+        let egg = self.hand_stack(connection, hand);
+        self.item_used_on_block(connection, pos, &egg);
     }
 
     /// `EndCrystalItem.useOn` at `pos`: on obsidian or bedrock with an empty block above and

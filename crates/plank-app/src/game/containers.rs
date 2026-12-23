@@ -97,9 +97,7 @@ use plank_game::entity::mob::pickup::announce_screen_change;
 use plank_game::entity::vehicle::record::{ContainerData, MinecartKind, VehicleData, VehicleKind};
 use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::hooks::{InventoryOpen, PlayerRef};
-use plank_game::interaction::rules::{
-    DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, distance_to_box_squared,
-};
+use plank_game::interaction::rules::{STANDING_EYE_HEIGHT, distance_to_box_squared};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
@@ -131,8 +129,6 @@ use super::block_world::BlockChanges;
 use super::inventory::{deliver_now, deliver_to, player_state};
 use super::player::Player;
 
-/// The creative mode bonus of `block_interaction_range`.
-const CREATIVE_RANGE_BONUS: f64 = 0.5;
 /// `SoundSource.BLOCKS`.
 const BLOCKS_SOUND_SOURCE: i32 = 4;
 /// The sound of a locked container.
@@ -310,13 +306,12 @@ impl Storage for Lent<'_> {
     }
 }
 
-/// `block_interaction_range` of a player (4.5, 5 in creative mode).
+/// `Player.blockInteractionRange`: the attribute, the creative mode modifier included.
 fn interaction_range(player: &Player) -> f64 {
-    if player.game_mode() == GameMode::Creative {
-        DEFAULT_BLOCK_INTERACTION_RANGE + CREATIVE_RANGE_BONUS
-    } else {
-        DEFAULT_BLOCK_INTERACTION_RANGE
-    }
+    player
+        .living()
+        .attributes
+        .value("minecraft:block_interaction_range")
 }
 
 fn eyes(player: &Player) -> Vec3 {
