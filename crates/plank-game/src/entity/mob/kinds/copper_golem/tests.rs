@@ -1283,3 +1283,31 @@ fn a_walled_in_chest_is_marked_unreachable() {
     assert_eq!(behavior.target, None);
     assert!(memories.has(MemoryId::TransportItemsCooldownTicks));
 }
+
+/// The sorting behavior never times out (`timedOut` is false): a trip and its 60 ticks at
+/// the chest outlast the default duration of a behavior.
+#[test]
+fn the_sorting_behavior_outlasts_the_default_duration() {
+    use crate::entity::ai::brain::behavior::BehaviorStatus;
+    use crate::entity::ai::brain::behaviors::copper_golem::TransportItemsBetweenContainers;
+    use crate::entity::ai::brain::memory::{Memories, MemoryId};
+    let mut h = harness();
+    let mut memories = Memories::default();
+    for memory in [
+        MemoryId::WalkTarget,
+        MemoryId::LookTarget,
+        MemoryId::TransportItemsCooldownTicks,
+        MemoryId::IsPanicking,
+        MemoryId::VisitedBlockPositions,
+        MemoryId::UnreachableTransportBlockPositions,
+    ] {
+        memories.register(memory);
+    }
+    let mut node = TransportItemsBetweenContainers::node();
+    assert!(h.run(|cx| node.try_start(cx, &mut memories, 0)));
+    memories.erase(MemoryId::TransportItemsCooldownTicks);
+    h.run(|cx| node.tick_or_stop(cx, &mut memories, 1000));
+    // With no chest the tick rests the golem; only that stops the behavior, not the time.
+    assert!(memories.has(MemoryId::TransportItemsCooldownTicks));
+    assert_eq!(node.status(), BehaviorStatus::Running);
+}

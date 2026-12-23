@@ -141,15 +141,15 @@ impl TransportItemsBetweenContainers {
         Self::default()
     }
 
-    /// The node: a leaf lasting the default 60 ticks (its `timedOut` is always false, so it
-    /// ends only when it stops; the start draws one `L` value like any leaf).
+    /// The node: a leaf that never times out (`timedOut` is always false, so it ends only
+    /// when it stops; the start draws one `L` value like any leaf).
     pub fn node() -> crate::entity::ai::brain::behavior::BehaviorNode {
         crate::entity::ai::brain::behavior::BehaviorNode::leaf(
             crate::entity::ai::brain::behavior::BehaviorKind::CopperGolemTransport(
                 Self::copper_golem(),
             ),
-            crate::entity::ai::brain::behavior::DEFAULT_DURATION,
-            crate::entity::ai::brain::behavior::DEFAULT_DURATION,
+            super::NO_TIMEOUT,
+            super::NO_TIMEOUT,
         )
     }
 
