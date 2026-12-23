@@ -402,7 +402,8 @@ fn skeleton_turns_into_a_stray() {
 }
 
 /// Runs the inside pass over the mob's current box (a still mob: one zero-length move), the
-/// pass that sets `isInPowderSnow` for any touched powder snow.
+/// pass that sets `isInPowderSnow` for any touched powder snow, for a mob that stood there the
+/// tick before too: the flag the base tick keeps as `wasInPowderSnow` is the same.
 fn powder_pass(h: &mut Harness) {
     let pos = h.world.context_ref().entities.get(h.id).unwrap().base.pos;
     crate::entity::physics::inside::apply_effects_from_blocks(
@@ -410,6 +411,8 @@ fn powder_pass(h: &mut Harness) {
         crate::entity::EntityRef::Stored(h.id),
         &[(pos, pos)],
     );
+    let base = &mut h.world.context().entities.get_mut(h.id).unwrap().base;
+    base.was_in_powder_snow = base.in_powder_snow;
 }
 
 /// A skeleton waist-deep in powder snow over a step turns into a stray: the tracker reads
