@@ -961,6 +961,7 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
 /// Lines of one section of one scene that differ by an open difference of Plank: each must be
 /// there, on its side and with its value, and is then left out. A line that is no longer there
 /// is a problem (the pin is stale); every other difference stays.
+#[derive(Clone, Copy)]
 pub(crate) struct OpenLines {
     /// The scene.
     test: &'static str,
@@ -1038,6 +1039,7 @@ const WITHER_DEFAULTS: &str = "Wither values sent at their default";
 const OLD_EQUIPMENT: &str = "Equipment of a summoned mob sent again";
 const STRAY_TIME: &str = "Skeleton freezing time";
 const WARDEN_POSES: &str = "Poses of the warden";
+const VILLAGES: &str = "Village cats, zombie sieges and patrols";
 
 const SHEARED: &str = "level_particles explosion at (2.5000, -59.3000, 2.5000) dist (0, 0, 0) \
     speed (0, 0, 0) count 1";
@@ -1065,8 +1067,38 @@ const fn stray_time(test: &'static str) -> OpenLines {
     )
 }
 
+const fn no_village_cat(test: &'static str) -> OpenLines {
+    open_lines(
+        test,
+        VILLAGES,
+        "village cats",
+        Some("cats with five claimed beds: 1"),
+        Some("cats with five claimed beds: 0"),
+    )
+}
+
+/// Plank's siege brings no zombie at all: that any came, and that 12 to 20 did.
+const fn no_siege(test: &'static str) -> [OpenLines; 2] {
+    [
+        open_lines(
+            test,
+            VILLAGES,
+            "night siege",
+            Some("any zombie: true"),
+            Some("any zombie: false"),
+        ),
+        open_lines(
+            test,
+            VILLAGES,
+            "night siege",
+            Some("12 to 20 zombies: true"),
+            Some("12 to 20 zombies: false"),
+        ),
+    ]
+}
+
 /// The open differences of the scenes that compare lines.
-const OPEN_LINES: &[OpenLines] = &[
+pub(crate) const OPEN_LINES: &[OpenLines] = &[
     open_lines(
         "statics_armor_stand",
         ARMOR_STAND,
@@ -1159,6 +1191,12 @@ const OPEN_LINES: &[OpenLines] = &[
     old_equipment("conversions_skeleton_26_4"),
     stray_time("conversions_skeleton"),
     stray_time("conversions_skeleton_26_4"),
+    no_village_cat("custom_spawners_cats"),
+    no_village_cat("custom_spawners_cats_26_4"),
+    no_siege("custom_spawners_siege")[0],
+    no_siege("custom_spawners_siege")[1],
+    no_siege("custom_spawners_siege_26_4")[0],
+    no_siege("custom_spawners_siege_26_4")[1],
 ];
 
 #[test]
@@ -1199,7 +1237,8 @@ fn every_open_line_has_its_row() {
 /// husk's loaded movement speed (its `setBaby` creates the instance) goes out in its pairing
 /// on both servers; Paper sends it again with the armour's modifiers in the first update after
 /// the mob's first tick, where Plank's update after the pairing has already drained it. Drops
-/// that entry from the armour line of the first two summons.
+/// that entry from the armour line of the first two summons. Used on Paper's lines only, which
+/// must have it ([`summons`]): a Plank that repeats the speed, or a Paper that stops, fails.
 pub(crate) fn without_repeated_speed(l: &str) -> String {
     if (l.starts_with("attributes E1 [armor") || l.starts_with("attributes E2 [armor"))
         && l.ends_with("; movement_speed=0.23000000417232513 []]")
@@ -1325,9 +1364,26 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lab.steps("nbt tick", 3).await?;
     // The spawn action and the ticks after it as one set.
+    let paper = lab.s.kind() == Kind::Paper;
+    let repeated = std::cell::RefCell::new(std::collections::BTreeSet::new());
     lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
-        Some(without_repeated_speed(l))
+        if !paper {
+            return Some(l.to_owned());
+        }
+        let without = without_repeated_speed(l);
+        if without != l {
+            repeated
+                .borrow_mut()
+                .insert(l.split(' ').nth(1).unwrap_or("").to_owned());
+        }
+        Some(without)
     });
+    let repeated = repeated.into_inner();
+    anyhow::ensure!(
+        !paper || repeated.len() == 2,
+        "pin no longer needed (Mob tracker and trace details): Paper repeats movement_speed \
+         only for {repeated:?}"
+    );
 
     // The same with AI: the packet kinds of the spawn only.
     lab.cmd("kill @e[tag=m]").await?;

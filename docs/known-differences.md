@@ -83,7 +83,8 @@ handled and not listed here.
 ## Open differences the differential suites pin
 
 Older differences of Plank that the suites show since they compare these packets. Each is pinned
-in its scene with the exact line, so any other difference still fails the suite.
+in its scene with the exact line, so any other difference still fails the suite, unless its row
+says that it has no pin.
 
 | Area | Paper | Plank | Status |
 |---|---|---|---|
@@ -92,19 +93,22 @@ in its scene with the exact line, so any other difference still fails the suite.
 | Wild wolf loaded from NBT | Loading sets the max health of an untamed wolf to 8, so its spawn sends the attribute | The attribute is not created by loading and the spawn sends none; a player sees nothing | Open |
 | Air of a loaded axolotl or dolphin | A saved mob without `Air` loads with the air of its kind (6000 for an axolotl, 4800 for a dolphin) | It loads with 300, so such an axolotl out of water right after loading dries out much sooner | Open |
 | Furnace minecart fuel flag | A furnace minecart with fuel sends the flag, and the client draws it lit and smoking | The flag is never sent: the cart never looks lit | Open |
-| Creaking health sent to the client | Nothing at the spawn; a health of 0 when its heart is removed | Sends the health of 1 at the spawn and nothing at the removal; a player sees nothing | Open |
+| Creaking health sent to the client | Nothing at the spawn; a health of 0 when its heart is removed | Sends the health of 1 at the spawn and nothing at the removal: a player who breaks the heart sees Paper's creaking play its death animation, and Plank's stand until it vanishes | Open |
 | Wither values sent at their default | Head targets and the no-gravity flag are not sent while they hold their default | Each is sent once with its default; a player sees nothing | Open |
 | Equipment of a summoned mob sent again | A summoned mob's equipment goes out twice with its spawn and not again in its first tick | The second time comes with the first tick; a player sees nothing | Open |
 | Skeleton freezing time | A skeleton in powder snow turns into a stray after 443 ticks | After 441 ticks | Open |
 | Silverfish out of infested stone | The silverfish spawns with yaw and head yaw 0 | Both are one angle step (1.40625 degrees) off; not noticeable | Open |
 | Health before entity data of a hit player | 26.3 sends the player's `set_health` before the synched health of the hit players: the tracker pass runs before the entities | The synched health goes out first; nothing noticeable | Open |
 | Poses of the warden | An emerging warden is sent its pose with its health, and the standing pose when it has emerged | No pose is sent: the client does not play the emerge animation | Open |
+| Village cats, zombie sieges and patrols | Cats spawn in a village with more than four claimed beds, sieges attack villages at night and patrols do not spawn inside a village | The spawners see no village: no village cat and no zombie siege ever, and patrols can spawn inside villages (the patrols have no scene) | Open |
+| Monster spawning after `gamerule spawn_mobs` | A level keeps its "monsters may spawn" flag (`spawn_mobs` and `spawn_monsters`) as it stood when `spawn_monsters` or the difficulty was last set, or when it was loaded | The two rules are read every tick. After `spawn_monsters true` and then `spawn_mobs true`, with `spawn_mobs` off before, Paper spawns no monsters, phantoms, patrols or sieges until `spawn_monsters` or the difficulty is set again or the server restarts; Plank spawns them at once. No pin: only the natural and custom spawners read the flag, all by random draws, so a certain case takes a scene of minutes; the repair brings its own unit test | Open |
+| Head yaw of split slime children | A child of a split slime or magma cube has its head turned like its body (the drawn yaw) | The head keeps the yaw the new mob's constructor drew; a player sees at most a head turned another way for a moment. No pin: the head is a random draw, and the slime split scene hides it | Open |
 | Team created by command | A new team is sent as an add packet and then once more as a change with the same values | One add packet | Open |
 | `/rotate` with a pitch beyond 90 | The pitch is clamped to 90 before it is wrapped: a mob rotated to 400 looks straight down (and a player who spectated it keeps 90) | It is wrapped first: 40 | Open |
 | Name of an empty stack in a feedback | The feedback of `/item replace` and `/item modify` names an empty stack `block.minecraft.air` | The name is empty | Open |
 | Error text of an inline loot table | The text behind `argument.resource_or_id.failed_to_parse` is the official decoder's | The key is the same, the text behind it is Plank's own | Open |
 | Players in an OnGround selector | A player who never moved is on the ground for `@e[nbt={OnGround:1b}]`: the server's own movement writes the flag too | It is not: only the client's moves set the value the selector reads | Open |
-| Locator bar after a teleport onto a slab | The viewer also gets the removal of the player's waypoint | No removal is sent | Open |
+| Locator bar after a teleport onto a slab | The viewer also gets the removal of the player's waypoint | No removal is sent: the viewer keeps seeing that player's marker on the locator bar, which Paper takes away | Open |
 
 ## Commands
 

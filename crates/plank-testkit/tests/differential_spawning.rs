@@ -156,8 +156,9 @@ fn is_own(l: &str) -> bool {
 ///   (`BaseSpawner.serverTick`, `TrialSpawner.spawnMob`), and Paper's `Entity.snapTo` copies
 ///   that yaw to the head (its "Update head rotation" change).
 /// * A spawn egg and a mob bucket draw the yaw and copy it to the head (`EntityType.create`).
-/// * A slime split draws the yaw (`AbstractCubeMob.setUpSplitCube`); the head stays hidden,
-///   being the one the new mob's constructor drew in vanilla.
+/// * A slime split draws the yaw (`AbstractCubeMob.setUpSplitCube`). Paper's `snapTo` copies
+///   it to the head, Plank keeps the yaw the new mob's constructor drew: an open difference
+///   (known-differences: `Head yaw of split slime children`), so the head stays hidden.
 pub(crate) fn drawn_yaw(line: &str, head_drawn: bool) -> String {
     let (spawn, rotation) = line.split_once(" rot ").unwrap_or((line, "0 0 head 0"));
     let words: Vec<&str> = rotation.split(' ').collect();
