@@ -2526,9 +2526,10 @@ mod tests {
         running.shutdown();
     }
 
-    /// An imported world whose administrator moves the spawn before the second start. The
-    /// flag is still false in `paper/level_overrides`; Paper would have searched at its
-    /// first load only and keeps a later `/setworldspawn`, and so does Plank.
+    /// An imported world whose administrator moves the spawn to the overworld before the
+    /// second start; the console's own level is the spawn's, so the command names the
+    /// overworld. The save marks the overworld initialised: Paper would otherwise search it
+    /// when it opens the world and replace the place just set.
     /// One version per test: a launched server fixes the process's game version.
     fn assert_setworldspawn_is_kept(version: plank_data::GameVersion) {
         plank_mojang::testing::install_templates().expect("official server jar");
@@ -2540,12 +2541,14 @@ mod tests {
                 stop_before_search(&config);
                 make_vanilla(&config, "minecraft:the_nether", [10, 70, 10], true);
                 let [x, y, z] = admin;
-                run_server_command(fresh(), &format!("setworldspawn {x} {y} {z}"));
-                assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
+                let command =
+                    format!("execute in minecraft:overworld run setworldspawn {x} {y} {z}");
+                run_server_command(fresh(), &command);
+                assert_eq!(overrides_mark(&config), (true, admin.to_vec()));
 
                 let spawn = open_world_info(&config).spawn.pos;
                 assert_eq!([spawn.x, spawn.y, spawn.z], admin);
-                assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
+                assert_eq!(overrides_mark(&config), (true, admin.to_vec()));
             });
         }
     }
