@@ -147,6 +147,10 @@ impl ServerState {
         if won && let Some(player) = self.players.get_mut(&connection) {
             player.won_game = false;
         }
+        // Vanilla respawns into a new player object: the old one holds nothing any more.
+        if let Some(uuid) = self.players.get(&connection).map(Player::uuid) {
+            self.leash_holder_gone(uuid);
+        }
         self.in_level(old_level, true, |state| {
             if state
                 .players

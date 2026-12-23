@@ -168,6 +168,9 @@ impl ServerState {
             // `ServerPlayer.die` resets TIME_SINCE_REST.
             player.rest.reset();
         }
+        if let Some(uuid) = self.players.get(&connection).map(Player::uuid) {
+            self.leash_holder_gone(uuid);
+        }
         self.reset_stat(connection, StatKey::custom(custom::TIME_SINCE_REST));
         self.reset_stat(connection, StatKey::custom(custom::TIME_SINCE_DEATH));
         self.award_stat(connection, StatKey::custom(custom::DEATHS), 1);

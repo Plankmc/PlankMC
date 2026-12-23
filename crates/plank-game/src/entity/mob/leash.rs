@@ -8,9 +8,11 @@
 //!
 //! A leash is data on the leashed mob ([`LeashData`], SK-V): the holder is an entity UUID or a
 //! knot block position. It is resolved every tick through the entity store's UUID map or a
-//! spatial query for the knot at that block, so a holder that unloads keeps its identity and
-//! relinks when it loads again (the task's ruling). A holder that is removed for good takes
-//! the [`UnleashReason::HolderGone`] path (see [`holder_removed`]).
+//! spatial query for the knot at that block. A saved leash whose holder is not loaded yet
+//! keeps the identity and links when the holder loads. A holder that was linked and leaves
+//! the level (destroyed, see [`holder_removed`]; quit, death, unload or change of dimension,
+//! see [`holders_gone`]) takes the [`UnleashReason::HolderGone`] path, as does a spectator
+//! player (see [`holder_spectator`]).
 //!
 //! # The tick
 //!
@@ -44,6 +46,9 @@
 //! `entity.unleash` (a player's tie/unleash; the holder-gone and distance reasons ignore a
 //! cancel, as Paper does).
 
+use std::collections::HashSet;
+use std::hash::BuildHasher;
+
 use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
 
@@ -56,6 +61,7 @@ use crate::entity::leash::{
 };
 use crate::entity::players::PlayerPort;
 use crate::entity::static_entity::{StaticEntity, StaticKind};
+use crate::entity::store::EntityStore;
 use crate::entity::{self, EntityKind, EntityRef, RemovalReason, add_fresh_entity, remove_entity};
 use crate::hooks::{Decision, Leash, PlayerRef, Unleash};
 use crate::world::events::SoundSource;
@@ -359,6 +365,65 @@ fn holder_resolved(world: &dyn BlockWorld, id: i32) -> bool {
     leash_of(world, id).is_some_and(|data| data.is_resolved())
 }
 
+/// The cut of a leash whose holder or leashed entity can no longer interact with the level:
+/// the lead drops unless `entity_drops` is off.
+fn cut_holder_gone(world: &mut dyn BlockWorld, id: i32) {
+    let reason = if leashee_alive(world.as_dyn(), id) {
+        UnleashReason::HolderGone
+    } else {
+        UnleashReason::LeashedGone
+    };
+    let drop = world.context_ref().rules.entity_drops;
+    drop_leash(world, id, drop, reason);
+}
+
+/// The entities `uuids` leave their level for good as holders: players that quit, die,
+/// respawn or see the end credits, mobs that unload or change dimension. Every loaded entity
+/// of `entities` whose live holder is one of them cuts its leash at its next leash tick. A
+/// saved, not yet resolved leash is left to relink or time out.
+pub fn holders_gone<S: BuildHasher>(entities: &mut EntityStore, uuids: &HashSet<u128, S>) {
+    for_each_held(
+        entities,
+        |holder| uuids.contains(&holder),
+        LeashData::mark_holder_gone,
+    );
+}
+
+/// The player `uuid` became a spectator, or stopped being one before the leash tick of what
+/// it holds. Called for every level, since the holder may be in another one.
+pub fn holder_spectator(entities: &mut EntityStore, uuid: u128, spectator: bool) {
+    for_each_held(
+        entities,
+        |holder| holder == uuid,
+        |data| data.set_holder_spectator(spectator),
+    );
+}
+
+/// Runs `mark` on the live leash of every loaded entity held by an entity `holds` accepts.
+fn for_each_held(
+    entities: &mut EntityStore,
+    holds: impl Fn(u128) -> bool,
+    mark: impl Fn(&mut LeashData),
+) {
+    let held: Vec<i32> = entities
+        .iter()
+        .filter(
+            |entity| matches!(saved_holder_of(entity), Some(Holder::Entity(uuid)) if holds(uuid)),
+        )
+        .map(|entity| entity.base.id)
+        .collect();
+    for id in held {
+        let data = match entities.get_mut(id).map(|entity| &mut entity.kind) {
+            Some(EntityKind::Mob(mob)) => mob.mob.leash.as_mut(),
+            Some(EntityKind::Vehicle(vehicle)) => vehicle.leash.as_mut(),
+            _ => None,
+        };
+        if let Some(data) = data.filter(|data| data.is_resolved()) {
+            mark(data);
+        }
+    }
+}
+
 /// Marks the leashable `id`'s leash holder resolved (a live attachment).
 fn mark_resolved(world: &mut dyn BlockWorld, id: i32) {
     if holder_resolved(world.as_dyn(), id) {
@@ -612,7 +677,6 @@ pub fn drop_leash(
         return false;
     };
     store_leash(world, id, None);
-    queue_link(world, id, None);
     if let Some(entity) = world.context().entities.get_mut(id)
         && let EntityKind::Mob(mob) = &mut entity.kind
     {
@@ -627,6 +691,8 @@ pub fn drop_leash(
     {
         entity::mob::death::spawn_at_location(world, [pos.x, pos.y, pos.z], lead_stack());
     }
+    // `dropLeash`: the lead's spawn goes out before the cut link.
+    queue_link(world, id, None);
     notify_holder_removed(world, holder, reason);
     true
 }
@@ -865,6 +931,13 @@ pub fn tick(
         }
     }
 
+    // A holder that left its level for good, or a spectator one, wherever it was: the leash
+    // is cut here, before an entity of the same UUID can be taken for the holder again.
+    if leash_of(world.as_dyn(), id).is_some_and(|data| data.is_holder_lost()) {
+        cut_holder_gone(world, id);
+        return;
+    }
+
     let Some(mut view) = resolve_holder(world.as_dyn(), holder) else {
         // Identity kept while the holder is unloaded; once the mob's tick count passes 100
         // the saved link times out (vanilla's `restoreLeashFromSave`): the lead drops here
@@ -888,13 +961,7 @@ pub fn tick(
     }
     mark_resolved(world, id);
     if !view.alive {
-        let reason = if leashee_alive(world.as_dyn(), id) {
-            UnleashReason::HolderGone
-        } else {
-            UnleashReason::LeashedGone
-        };
-        let drop = world.context_ref().rules.entity_drops;
-        drop_leash(world, id, drop, reason);
+        cut_holder_gone(world, id);
         return;
     }
 
@@ -1680,6 +1747,7 @@ mod digest;
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::default_state;
+    use rustc_hash::FxHashSet;
 
     use super::*;
     use crate::entity::{EntityBase, EntityKind};
@@ -1993,21 +2061,23 @@ mod tests {
         assert_eq!(dropped_leads(&world), 1);
     }
 
+    /// A leash read from a save whose holder is not loaded: the identity is kept.
     #[test]
-    fn an_unloaded_holder_keeps_identity_and_relinks() {
+    fn a_holder_not_loaded_yet_keeps_identity_and_links() {
         let mut world = flat();
         let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
         drop_goals(&mut world, mob);
         let holder = holder_at(&mut world, "minecraft:chicken", Vec3::new(3.5, 64.0, 0.5));
-        assert!(set_leashed_to(&mut world, mob, EntityRef::Stored(holder)));
+        let uuid = world.context_ref().entities.get(holder).unwrap().base.uuid;
+        let tag = LeashData::new(Holder::Entity(uuid)).to_tag().unwrap();
+        store_leash(&mut world, mob, Some(LeashData::from_tag(&tag)));
 
-        // The holder unloads with its chunk: the leash is kept, not dropped.
         let removed = remove_entity(&mut world, holder, RemovalReason::UnloadedToChunk).unwrap();
         world.step(2);
         assert!(leash_of(&world, mob).is_some());
         assert_eq!(dropped_leads(&world), 0);
 
-        // It loads again under the same id and UUID: the leash resolves.
+        // The holder loads under the same id and UUID: the leash resolves.
         let mut record = removed;
         record.base.removal = None;
         add_fresh_entity(&mut world, record);
@@ -2078,6 +2148,62 @@ mod tests {
         world.step(1);
         assert!(leash_of(&world, mob).is_some());
         assert!(entity_mob(&world, mob).unwrap().mob.home.is_some());
+        assert_eq!(dropped_leads(&world), 0);
+    }
+
+    /// Vanilla keeps the removed player object as the holder: a player of the same UUID who
+    /// is back before the mob ticks again is not that holder.
+    #[test]
+    fn a_holder_that_was_gone_is_not_relinked_to_its_return() {
+        let mut world = flat();
+        world.add_player(crate::world::PlayerFacts::standing(
+            7,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let uuid = world.players()[0].uuid;
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        store_leash(&mut world, mob, Some(LeashData::new(Holder::Entity(uuid))));
+        world.step(1);
+        assert!(leash_of(&world, mob).is_some());
+
+        holders_gone(&mut world.context().entities, &FxHashSet::from_iter([uuid]));
+        // Leaving spectator does not bring back a holder that is gone for good.
+        holder_spectator(&mut world.context().entities, uuid, false);
+        world.context().events.entities.take();
+        world.step(1);
+
+        assert!(leash_of(&world, mob).is_none());
+        assert_eq!(dropped_leads(&world), 1);
+        let events = world.context_ref().events.entities.events();
+        let lead = events
+            .iter()
+            .position(|event| matches!(event, entity::events::EntityEvent::Spawned { .. }));
+        let cut = events.iter().position(|event| {
+            matches!(
+                event,
+                entity::events::EntityEvent::LeashLink { holder: 0, .. }
+            )
+        });
+        assert!(
+            lead.is_some() && lead < cut,
+            "the lead goes out first: {events:?}"
+        );
+    }
+
+    /// A leash read from a save has no live holder yet: it relinks by UUID.
+    #[test]
+    fn an_unresolved_leash_outlives_its_holders_quit() {
+        let mut world = flat();
+        let mob = spawn(&mut world, "minecraft:cow", 0.5, 0.5);
+        drop_goals(&mut world, mob);
+        let tag = LeashData::new(Holder::Entity(42)).to_tag().unwrap();
+        store_leash(&mut world, mob, Some(LeashData::from_tag(&tag)));
+
+        holders_gone(&mut world.context().entities, &FxHashSet::from_iter([42]));
+        world.step(1);
+
+        assert!(leash_of(&world, mob).is_some());
         assert_eq!(dropped_leads(&world), 0);
     }
 

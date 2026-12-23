@@ -1043,8 +1043,8 @@ pub fn jump_cooldown(mob: &Mob) -> i32 {
 
 /// `Camel.mobInteract`: the held item (saddle equips), food, else a ride when fewer than two
 /// passengers; a sneaking player would open the horse screen, which the menu package owns.
-/// Uneaten food returns `fedFood`'s result directly (the no-super `Pass`); anything else
-/// that cannot ride fails outright, except a baby holding a golden dandelion, which alone
+/// Uneaten food returns `fedFood`'s result directly (the no-super `Pass`); a ride consumes
+/// even when the mount is refused; anything else that cannot ride fails outright, except a baby holding a golden dandelion, which alone
 /// reaches the `Animal` super (the age lock).
 pub fn interact(
     cx: &mut MobCtx<'_>,
@@ -1067,10 +1067,14 @@ pub fn interact(
     }
     let passengers = cx.base().passenger_ids.len();
     let baby = cx.mob().is_baby();
-    if passengers < 2
-        && !baby
-        && crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id)
-    {
+    if passengers < 2 && !baby {
+        // `AbstractHorse.doPlayerRide`: the grazing ends before the player sits down.
+        if let Some(camel) = state_mut(cx.mob_mut()) {
+            camel.eating = false;
+        }
+        refresh(cx);
+        // Consumed whether or not the mount is allowed.
+        crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
         return InteractionResult::Consume;
     }
     let golden_holding =
@@ -1311,6 +1315,69 @@ mod tests {
         ));
         *world.memory_players_mut() = players;
         (world, mob)
+    }
+
+    /// Mounting a grazing camel ends the meal (`doPlayerRide`'s `setEating(false)`).
+    #[test]
+    fn mounting_a_grazing_camel_ends_the_meal() {
+        use crate::world::PlayerFacts;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        world.add_player(PlayerFacts::standing(
+            M11D_PLAYER,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let id = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        state_mut(m11d_mob_mut(&mut world, id)).unwrap().eating = true;
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+
+        interact(
+            &mut cx,
+            M11D_PLAYER,
+            crate::interaction::place_context::Hand::Main,
+        );
+
+        assert!(!state(m11d_mob(&world, id)).unwrap().eating);
+    }
+
+    /// A mount that is refused still consumes the click (`mobInteract` answers `CONSUME`
+    /// whatever `startRiding` said).
+    #[test]
+    fn a_refused_camel_mount_still_consumes() {
+        use crate::entity::players::PlayerPort;
+        use crate::interaction::use_on::InteractionResult;
+        use crate::world::PlayerFacts;
+        let mut world = crate::world::memory::MemoryWorld::new();
+        world.set_game_time(1000);
+        world.add_player(PlayerFacts::standing(
+            M11D_PLAYER,
+            plank_types::Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let id = world.add_mob("minecraft:camel", plank_types::Vec3::new(0.5, 64.0, 0.5));
+        let mut players = world.memory_players().clone();
+        players.set_boarding_cooldown(M11D_PLAYER, 20);
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+
+        let result = interact(
+            &mut cx,
+            M11D_PLAYER,
+            crate::interaction::place_context::Hand::Main,
+        );
+
+        assert_eq!(result, InteractionResult::Consume);
+        assert!(
+            players.vehicle(M11D_PLAYER).is_none(),
+            "the mount was refused"
+        );
     }
 
     #[test]
