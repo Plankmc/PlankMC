@@ -2275,30 +2275,35 @@ mod tests {
     /// An imported world whose administrator moves the spawn before the second start. The
     /// flag is still false in `paper/level_overrides`; Paper would have searched at its
     /// first load only and keeps a later `/setworldspawn`, and so does Plank.
-    #[test]
-    fn a_spawn_moved_by_setworldspawn_is_kept_by_the_next_start() {
+    /// One version per test: a launched server fixes the process's game version.
+    fn assert_setworldspawn_is_kept(version: plank_data::GameVersion) {
         plank_mojang::testing::install_templates().expect("official server jar");
-        for version in [
-            plank_data::GameVersion::V26_3,
-            plank_data::GameVersion::V26_4,
-        ] {
-            for admin in [[100, 80, 100], [0, 80, 0]] {
-                plank_data::game_data::with_version(version, || {
-                    let dir = tempfile::tempdir().unwrap();
-                    let fresh = || spawn_config(dir.path(), version, "minecraft:flat", 1);
-                    let config = fresh();
-                    stop_before_search(&config);
-                    make_vanilla(&config, "minecraft:the_nether", [10, 70, 10], true);
-                    let [x, y, z] = admin;
-                    run_server_command(fresh(), &format!("setworldspawn {x} {y} {z}"));
-                    assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
+        for admin in [[100, 80, 100], [0, 80, 0]] {
+            plank_data::game_data::with_version(version, || {
+                let dir = tempfile::tempdir().unwrap();
+                let fresh = || spawn_config(dir.path(), version, "minecraft:flat", 1);
+                let config = fresh();
+                stop_before_search(&config);
+                make_vanilla(&config, "minecraft:the_nether", [10, 70, 10], true);
+                let [x, y, z] = admin;
+                run_server_command(fresh(), &format!("setworldspawn {x} {y} {z}"));
+                assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
 
-                    let spawn = open_world_info(&config).spawn.pos;
-                    assert_eq!([spawn.x, spawn.y, spawn.z], admin);
-                    assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
-                });
-            }
+                let spawn = open_world_info(&config).spawn.pos;
+                assert_eq!([spawn.x, spawn.y, spawn.z], admin);
+                assert_eq!(overrides_mark(&config), (false, admin.to_vec()));
+            });
         }
+    }
+
+    #[test]
+    fn a_spawn_moved_by_setworldspawn_is_kept_by_the_next_start_in_26_3() {
+        assert_setworldspawn_is_kept(plank_data::GameVersion::V26_3);
+    }
+
+    #[test]
+    fn a_spawn_moved_by_setworldspawn_is_kept_by_the_next_start_in_26_4() {
+        assert_setworldspawn_is_kept(plank_data::GameVersion::V26_4);
     }
 
     /// A world that arrives not initialised but with a real spawn. The official server and
