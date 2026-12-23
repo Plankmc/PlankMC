@@ -836,20 +836,20 @@ async fn horse_fall_body(lab: &mut Lab<'_>) -> Result<()> {
         (lifted_pos[1] + 51.0).abs() < 0.01,
         "the lift did not put the horse at y -51: {lifted:?}"
     );
-    let before_drop = horse_state(lab).await?;
     move_vehicle(lab, "drop", [2.5, -60.0, 0.5], true).await?;
-    let after_drop = horse_state(lab).await?;
     lab.steps("landed", 4).await?;
     let after = lab
         .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:horse,tag=m,distance=..15,limit=1] Health")
         .await?;
     let health_after = answer_number(&after)
         .with_context(|| format!("the horse health after the fall: {after:?}"))?;
-    anyhow::ensure!(
-        health_after < health_before,
-        "the horse took no fall damage: {health_before} -> {health_after}; after the lift: \
-         {before_drop}; after the drop: {after_drop}"
-    );
+    if health_after >= health_before {
+        // Asked only now: a green run has no command between the drop and the landing.
+        let state = horse_state(lab).await?;
+        anyhow::bail!(
+            "the horse took no fall damage: {health_before} -> {health_after}; afterwards: {state}"
+        );
+    }
     lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
     lab.require_lines(from, "the horse's fall damage", |l| {
         l.starts_with(&format!("damage_event {horse} "))
