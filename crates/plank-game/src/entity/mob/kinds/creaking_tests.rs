@@ -393,3 +393,22 @@ fn a_frozen_creaking_takes_no_knockback() {
         assert_eq!(pushed, Some(can_move));
     }
 }
+
+/// The knockback of a hurt asks the same rule as every other knockback.
+#[test]
+fn a_frozen_creaking_is_not_pushed_by_a_hurt() {
+    for can_move in [false, true] {
+        let (mut world, id) = watch_world(Vec3::new(0.5, 64.0, -5.5), 0.0);
+        if let Species::Creaking(data) = &mut mob_mut(&mut world, id).species {
+            data.can_move = can_move;
+        }
+        let motion =
+            |world: &MemoryWorld| world.context_ref().entities.get(id).unwrap().base.motion;
+        let before = motion(&world);
+        let mut source = crate::living::damage::DamageSource::of("minecraft:mob_attack");
+        source.position = Some(Vec3::new(-2.0, 64.0, 0.5));
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 1.0);
+        assert!(outcome.hurt);
+        assert_eq!(motion(&world) != before, can_move);
+    }
+}
