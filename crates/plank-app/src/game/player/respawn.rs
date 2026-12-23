@@ -19,10 +19,11 @@
 //!    (`removePlayerImmediately`, `game::player::dimension`). The respawn first waits, on the
 //!    death screen, until the chunks it reads are loaded (M12 SP, `player::respawn_hold`:
 //!    vanilla loads them on the spot; an exit from the end waits out of the level);
-//! 3. `restoreFrom`: a fresh living state (full health, new food, no effects) keeping the
-//!    attribute base values, the respawn data and last death location and the enchantment
-//!    seed; the inventory, experience and score only with `keep_inventory` (or for a
-//!    spectator); the ender chest and the recipe book stay with the player;
+//! 3. `restoreFrom` and `reset`: the player is the same, and only what
+//!    [`plank_game::living::restore`] lists is reset (health, food, effects, air, fire and
+//!    so on); the inventory and experience stay with `keep_inventory` (or for a spectator),
+//!    everything else — score, attributes and their modifiers, cooldowns, the ender chest,
+//!    the recipe book — stays in any case;
 //! 4. the packets of S9: abilities, Paper's `max_health` snapshot, `respawn` (keep nothing,
 //!    the last death location), the position, the default spawn position (always the world
 //!    spawn), difficulty, experience, the level info (border, time, spawn, weather, chunk
@@ -47,12 +48,12 @@
 use crate::game::levels::holding_player;
 use plank_data::registry::{static_registry, synced_registry};
 use plank_game::attribute::definitions::names;
-use plank_game::living::LivingState;
 use plank_game::living::respawn::{
     RespawnConfig, RespawnTarget, find_respawn_with, fixup_spawn_height, spawn_radius_for_border,
     world_spawn_position,
 };
-use plank_game::living::tick::{HealthSync, PlayerBody};
+use plank_game::living::restore;
+use plank_game::living::tick::HealthSync;
 use plank_game::loot::random::RandomSource;
 use plank_game::world::events::SoundSource;
 use plank_items::ItemStack;
@@ -71,6 +72,7 @@ use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
 
 use super::super::ServerState;
 use super::super::chunk_view::ChunkTracker;
+use super::super::inventory::equipment::forget_worn;
 use super::super::world::World;
 use super::dimension::QueuedLevelWork;
 use super::living::max_health_snapshot;
@@ -619,59 +621,22 @@ impl ServerState {
 }
 
 impl Player {
-    /// `restoreFrom(old, keepEverything = false)` on the same player: see the module
-    /// documentation. `keep` is `keep_inventory` or a spectator.
+    /// The respawn after a death, on the same player: everything stays but what
+    /// [`restore`] resets. `keep` is `keep_inventory` or a spectator.
     fn restore_after_death(&mut self, keep: bool) {
-        let old = std::mem::take(&mut self.living);
-        let mut living = LivingState::new_player();
-        let bases: Vec<(&'static str, f64)> = old
-            .attributes
-            .instances()
-            .map(|(name, instance)| (name, instance.base))
-            .collect();
-        for (name, base) in bases {
-            // Paper reuses the player: every instance it had stays (so the full attribute
-            // list of the respawn and the observers' pairing list them all).
-            living.attributes.touch(name);
-            #[allow(clippy::float_cmp, reason = "the base value is copied exactly")]
-            let differs = living.attributes.base(name) != base;
-            if living.attributes.has_attribute(name) && differs {
-                living.attributes.set_base(name, base);
-            }
-        }
-        // Nothing is dirty after the rebuild: the respawn sends the whole list itself.
-        living.attributes.take_dirty();
-        living.attributes.take_changed();
-        living.respawn = old.respawn.clone();
-        living.impulse = old.impulse.clone();
-        living.cooldowns = old.cooldowns.clone();
-        // `restoreFrom` copies the position where the nether was entered (the
-        // `nether_travel` trigger of a later return trip).
-        living.entered_nether_position = old.entered_nether_position;
-        if keep {
-            living.experience = old.experience.clone();
-            // `restoreFrom` resets `lastSentExp`: the player tick sends the kept experience
-            // again (S11: twice with `keep_inventory`).
-            living.experience.force_sync();
-        } else {
-            living.experience.seed = old.experience.seed;
-            living.experience.score = old.experience.score;
+        if !keep {
+            // The dropped items give nothing any more; the same items worn again count as new.
+            forget_worn(self);
             let items = &mut self.inventory.items;
             for index in INVENTORY_SLOTS {
                 items.set_stack(index, ItemStack::EMPTY);
             }
             // Paper reuses the player: the selected hotbar slot stays.
         }
-        living.health = living.max_health();
-        self.living = living;
+        restore::reset_after_death(&mut self.living, keep);
         self.saved_dead = false;
         let vitals = &mut self.movement.vitals;
-        // Paper reuses the entity: a pending motion sync (the killing hurt's) survives and
-        // sends the reset motion, zero (`reset`: SPIGOT-6948).
-        let hurt_marked = vitals.body.hurt_marked;
-        vitals.body = PlayerBody::new_player();
-        vitals.body.motion = Vec3::new(0.0, 0.0, 0.0);
-        vitals.body.hurt_marked = hurt_marked;
+        restore::reset_body_after_death(&mut vitals.body);
         vitals.health_sync = HealthSync::new();
         vitals.movements.clear();
         vitals.fall_moves.clear();
