@@ -956,6 +956,36 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
     }
 }
 
+/// A known gap (known-differences: `Mob tracker and trace details`): an NBT zombie's or
+/// husk's loaded movement speed (its `setBaby` creates the instance) goes out in its pairing
+/// on both servers; Paper sends it again with the armour's modifiers in the first update after
+/// the mob's first tick, where Plank's update after the pairing has already drained it. Drops
+/// that entry from the armour line of the first two summons.
+pub(crate) fn without_repeated_speed(l: &str) -> String {
+    if (l.starts_with("attributes E1 [armor") || l.starts_with("attributes E2 [armor"))
+        && l.ends_with("; movement_speed=0.23000000417232513 []]")
+    {
+        return l.replace("; movement_speed=0.23000000417232513 []]", "]");
+    }
+    l.to_owned()
+}
+
+#[test]
+fn only_the_repeated_speed_of_the_first_two_armour_lines_is_dropped() {
+    let speed = "movement_speed=0.23000000417232513 []";
+    assert_eq!(
+        without_repeated_speed(&format!("attributes E1 [armor=0 []; {speed}]")),
+        "attributes E1 [armor=0 []]"
+    );
+    for kept in [
+        format!("attributes E3 [armor=0 []; {speed}]"),
+        format!("attributes E1 [{speed}]"),
+        "attributes E2 [armor=0 []; movement_speed=0.25 []]".to_owned(),
+    ] {
+        assert_eq!(without_repeated_speed(&kept), kept);
+    }
+}
+
 /// The standing preamble: Alpha in creative at the origin, a dark night, normal difficulty.
 pub(crate) async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
@@ -1057,7 +1087,7 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("nbt tick", 3).await?;
     // The spawn action and the ticks after it as one set.
     lab.window("nbt summons (no AI)", from, Style::QUIET, &|l| {
-        Some(l.to_owned())
+        Some(without_repeated_speed(l))
     });
 
     // The same with AI: the packet kinds of the spawn only.
