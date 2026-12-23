@@ -16,7 +16,7 @@ use plank_protocol::packets::play::{
     PlayerInfoRemove, PlayerInfoUpdate, SignedMessageBody, SystemChat, player_info_action,
 };
 use plank_protocol::types::VarInt;
-use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
+use plank_types::text::{ClickEvent, Content, HoverEvent, NamedColor, TextColor, TranslationArg};
 use plank_types::{Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
@@ -135,6 +135,38 @@ pub(crate) fn display_name(name: &str, uuid: Uuid) -> TextComponent {
 
 fn player_type() -> Identifier {
     Identifier::minecraft("player").unwrap_or_else(|e| panic!("static identifier: {e}"))
+}
+
+/// `message` as the server's events hand it back: Paper gives the death, join, quit and
+/// advancement lines to its events as Adventure components, which hold no child that is
+/// empty altogether (empty text, no style, no children), at any depth. A styled empty child
+/// stays, and so does an empty translation argument. Lines the server sends without an
+/// event (commands, `/list`, `/team`) keep their empty children.
+pub(crate) fn event_form(mut message: TextComponent) -> TextComponent {
+    message.extra = std::mem::take(&mut message.extra)
+        .into_iter()
+        .map(event_form)
+        .filter(|child| *child != TextComponent::text(""))
+        .collect();
+    if let Content::Translatable { args, .. } = &mut message.content {
+        for arg in args {
+            if let TranslationArg::Component(component) = arg {
+                *component = event_form(std::mem::take(component));
+            }
+        }
+    }
+    match &mut message.style.hover_event {
+        Some(
+            HoverEvent::ShowText(text)
+            | HoverEvent::ShowEntity {
+                name: Some(text), ..
+            },
+        ) => {
+            **text = event_form(std::mem::take(&mut **text));
+        }
+        _ => {}
+    }
+    message
 }
 
 /// The yellow `multiplayer.player.joined` message.
@@ -273,6 +305,7 @@ pub(crate) fn broadcast_advancement(
     players: &mut FxHashMap<ConnectionId, Player>,
     message: TextComponent,
 ) {
+    let message = event_form(message);
     let console = message.to_plain_string();
     broadcast_system(players, message, &console);
 }
@@ -329,7 +362,7 @@ pub(crate) fn announce_join(
         }
         _ => joined_message(&name, uuid),
     };
-    let message = with_team_name(board, message);
+    let message = event_form(with_team_name(board, message));
     let decision = hooks.ask(|hooks| {
         let event = hooks::Join {
             player: who,
@@ -399,7 +432,10 @@ pub(crate) fn announce_quit(
         )
         .color(TextColor::Named(NamedColor::Yellow))
     } else {
-        with_team_name(board, left_message(leaver.name(), leaver.uuid()))
+        event_form(with_team_name(
+            board,
+            left_message(leaver.name(), leaver.uuid()),
+        ))
     };
     let decision = hooks.ask(|hooks| {
         let event = hooks::Quit {

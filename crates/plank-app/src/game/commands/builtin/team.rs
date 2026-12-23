@@ -972,6 +972,69 @@ mod tests {
         );
     }
 
+    /// The join line comes from Paper's join event, so its name holds no empty part for a
+    /// prefix or suffix the team does not have; a styled empty one stays. `/list` sends no
+    /// event and keeps the empty parts (`PlayerTeam.formatNameForTeam`).
+    #[test]
+    fn event_lines_drop_only_the_altogether_empty_team_parts() {
+        use plank_protocol::packets::play::SystemChat;
+        use plank_types::TextComponent;
+        use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
+
+        use super::super::kill::tests::{clear, decoded};
+        use super::super::setblock::test_support::join;
+
+        let styled_empty = TextComponent::text("").color(TextColor::Named(NamedColor::Red));
+        let name = || TextComponent::text("Charlie");
+        let text = TextComponent::text;
+        let cases: [(&str, &str, &str, Vec<TextComponent>); 5] = [
+            ("\"\"", "\"\"", "reset", vec![name()]),
+            ("\"\"", "\"\"", "blue", vec![name()]),
+            ("\"[P] \"", "\"\"", "reset", vec![text("[P] "), name()]),
+            ("\"\"", "\" *\"", "blue", vec![name(), text(" *")]),
+            (
+                "{text:\"\",color:\"red\"}",
+                "\" *\"",
+                "reset",
+                vec![styled_empty, name(), text(" *")],
+            ),
+        ];
+
+        let (mut server, _bravo) = two();
+        server.run("team add red");
+        server.run("team join red Charlie");
+        for (connection, (prefix, suffix, color, expected)) in (3..).zip(cases) {
+            server.run(&format!("team modify red prefix {prefix}"));
+            server.run(&format!("team modify red suffix {suffix}"));
+            server.run(&format!("team modify red color {color}"));
+            clear(&server.alex);
+            join(
+                &mut server.state,
+                &server.storage,
+                &server.channel,
+                connection,
+                "Charlie",
+            );
+            let names: Vec<TextComponent> = decoded::<SystemChat>(&server.alex)
+                .into_iter()
+                .filter_map(|chat| match chat.content.content {
+                    Content::Translatable { key, args, .. }
+                        if key == "multiplayer.player.joined" =>
+                    {
+                        args.first().and_then(TranslationArg::as_component).cloned()
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(names.len(), 1);
+            assert_eq!(names[0].extra, expected, "{prefix} {suffix} {color}");
+            server.state.handle(
+                crate::game::Inbound::Leave { connection },
+                std::time::Instant::now(),
+            );
+        }
+    }
+
     /// `/team empty` removes every member through the scoreboard, so each member gets its
     /// own team-leave packet (`ServerScoreboard.removePlayerFromTeam`), in both versions.
     #[test]

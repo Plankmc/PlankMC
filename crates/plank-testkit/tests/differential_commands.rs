@@ -49,11 +49,11 @@ use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::{
-    AddEntity, ChunksBiomes, CommandNodeKind, Commands, DisguisedChat, EntityEvent, Interact,
-    LevelChunkWithLight, LevelParticles, NumberFormat, PlayerChat, PlayerInput, PlayerLookAt,
-    PlayerPosition, PlayerRotation, ResetScore, SetCamera, SetDisplayObjective, SetObjective,
-    SetPassengers, SetPlayerTeam, SetScore, ShowDialog, SwingAnimation, TickingState, TickingStep,
-    Waypoint, input_flags,
+    AddEntity, ChunksBiomes, ClientCommand, ClientCommandAction, CommandNodeKind, Commands,
+    DisguisedChat, EntityEvent, Interact, LevelChunkWithLight, LevelParticles, NumberFormat,
+    PlayerChat, PlayerInput, PlayerLookAt, PlayerPosition, PlayerRotation, ResetScore, SetCamera,
+    SetDisplayObjective, SetObjective, SetPassengers, SetPlayerTeam, SetScore, ShowDialog,
+    SwingAnimation, TickingState, TickingStep, Waypoint, input_flags,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, decode_exact};
@@ -4247,6 +4247,9 @@ async fn scoreboard_script(server: &Server) -> Report {
     s.finish().await
 }
 
+/// The death message of Alpha killed by Bravo, both in their team's colour, as both send it.
+const DEATH_BY_BRAVO: &str = r#"system {translate: "death.attack.generic", with: [{click_event: {action: "suggest_command", command: "/tell Alpha "}, color: "red", extra: ["Alpha"], hover_event: {action: "show_entity", id: "minecraft:player", name: "Alpha", uuid: IntArray([-722440118, 978075440, -2132448932, 485658594])}, insertion: "Alpha", text: ""}, {click_event: {action: "suggest_command", command: "/tell Bravo "}, color: "blue", extra: ["Bravo"], hover_event: {action: "show_entity", id: "minecraft:player", name: "Bravo", uuid: IntArray([743612312, 1992048000, -1359440332, -1270157749])}, insertion: "Bravo", text: ""}]}"#;
+
 /// Paper and Plank differences of [`scoreboard_differential`].
 const KNOWN_SB: &[Known] = &[
     Known {
@@ -4297,6 +4300,18 @@ const KNOWN_SB: &[Known] = &[
         paper: Expect::Has("hello"),
         plank: Expect::Has("hello"),
         why: "as above, on Bravo",
+    },
+    Known {
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Alpha",
+        paper: Expect::Has(DEATH_BY_BRAVO),
+        plank: Expect::Has(DEATH_BY_BRAVO),
+        why: "the death message is equal; the locator bar packets of the respawn differ: Paper also takes Bravo's waypoint away from Alpha before it tracks it again",
+    },
+    Known {
+        label: "rcon: damage Alpha 9999 minecraft:generic by Bravo @Bravo",
+        paper: Expect::Has(DEATH_BY_BRAVO),
+        plank: Expect::Has(DEATH_BY_BRAVO),
+        why: "the death message is equal; Paper tracks the respawned Alpha's waypoint three times, Plank once",
     },
     Known {
         label: "rcon: execute as @a[team=red] run say team-red @Alpha",
@@ -4426,6 +4441,98 @@ fn scoreboard_differential() {
         );
     }
     compare("scoreboard_differential", &all, KNOWN_SB);
+}
+
+/// The chat lines Alpha received since `mark`, as one row.
+fn chat_row(s: &mut Script<'_>, label: String, mark: usize) {
+    let lines: Vec<String> = events(s.session("Alpha").trace(), mark)
+        .into_iter()
+        .filter(|line| {
+            ["system", "player_chat", "disguised_chat"]
+                .iter()
+                .any(|kind| line.starts_with(kind))
+        })
+        .collect();
+    s.report.put(label, lines.join(" | "));
+}
+
+fn chat_mark(s: &mut Script<'_>) -> usize {
+    s.session("Alpha").mark()
+}
+
+/// Every line that shows a team member's name, for every shape of the team's format: the
+/// join, quit, advancement and death lines (from Paper's events) and `/list`, `/team list`
+/// and `/say` (no event).
+async fn team_lines_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+    s.join("Alpha").await;
+    s.join("Bravo").await;
+    s.quietly("team add red");
+    s.quietly("team join red Bravo");
+    let formats = [
+        ("none", "\"\"", "\"\""),
+        ("prefix", "\"[P] \"", "\"\""),
+        ("suffix", "\"\"", "\" *\""),
+        ("both", "\"[P] \"", "\" *\""),
+        ("styled empty prefix", "{text:\"\",color:\"red\"}", "\" *\""),
+    ];
+    for (format, prefix, suffix) in formats {
+        for color in ["reset", "blue"] {
+            let case = format!("{format}, color {color}");
+            s.quietly(&format!("team modify red prefix {prefix}"));
+            s.quietly(&format!("team modify red suffix {suffix}"));
+            s.quietly(&format!("team modify red color {color}"));
+            s.quietly("advancement revoke Bravo only minecraft:story/mine_stone");
+            s.settle().await;
+
+            let mark = chat_mark(&mut s);
+            s.quit("Bravo").await;
+            chat_row(&mut s, format!("{case}: quit"), mark);
+            let mark = chat_mark(&mut s);
+            s.join("Bravo").await;
+            chat_row(&mut s, format!("{case}: join"), mark);
+
+            for command in [
+                "advancement grant Bravo only minecraft:story/mine_stone",
+                "list",
+                "team list red",
+                "execute as Bravo run say hi",
+                "kill Bravo",
+            ] {
+                let mark = chat_mark(&mut s);
+                s.quietly(command);
+                s.settle().await;
+                chat_row(&mut s, format!("{case}: {command}"), mark);
+            }
+            s.session("Bravo")
+                .send(&ClientCommand {
+                    action: ClientCommandAction::PerformRespawn,
+                })
+                .await
+                .unwrap();
+            s.settle().await;
+        }
+    }
+    s.finish().await
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn team_lines_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(team_lines_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("team_lines_differential", &all, &[]);
 }
 
 // ---------------------------------------------------------------------------------------------

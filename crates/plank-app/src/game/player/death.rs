@@ -197,7 +197,10 @@ impl ServerState {
         {
             blow.kill_credit.get_or_insert(name);
         }
-        let message = death_message(&in_team_formats(board, &player.living.combat), victim);
+        let message = crate::game::chat::event_form(death_message(
+            &in_team_formats(board, &player.living.combat),
+            victim,
+        ));
         let experience =
             death_experience(player.living.experience.level, keep_inventory, spectator);
         let who = PlayerRef {
