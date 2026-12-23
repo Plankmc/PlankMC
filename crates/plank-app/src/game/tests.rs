@@ -48,6 +48,8 @@ mod plugins;
 mod portal;
 /// The tag queries of the F3+I debug screen.
 mod query;
+/// Server-wide messages reach the players of every level.
+mod server_wide;
 /// Joins held until their spawn area exists, respawns held until their chunks load (M12 SP).
 mod sleep_wake;
 mod spawn_prep;
