@@ -757,6 +757,15 @@ struct EndFightDocument {
 }
 
 impl LevelDocuments {
+    /// The world spawn of an overworld save in `level.dat`.
+    fn apply_spawn(&mut self, spawn: Option<SpawnPoint>) {
+        if let Some(spawn) = spawn {
+            let changed = spawn != self.spawn;
+            level_dat::apply_spawn(self.level_dat.compound_entry("Data"), spawn, changed);
+            self.spawn = spawn;
+        }
+    }
+
     /// The stopwatches and the loot random sequences: server-wide root documents a save carries whole.
     fn apply_global_saves(&mut self, save: &LevelSave) {
         self.stopwatches.apply_save(save.stopwatches.as_deref());
@@ -770,8 +779,8 @@ impl LevelDocuments {
     /// weather, the difficulty settings and the spawn. `now_ms` becomes `LastPlayed`.
     ///
     /// Like Paper for the overworld, the difficulty settings go to both `level_overrides` and
-    /// `level.dat` (hardcore stays as stored); the spawn goes to `level_overrides` and, while
-    /// `level.dat`'s spawn is in the overworld (or does not decode), to `level.dat` too.
+    /// `level.dat` (hardcore stays as stored); the spawn goes to `level_overrides` and to
+    /// `level.dat` with its dimension.
     ///
     /// A save of another level merges `game_time`, the difficulty settings and the spawn into
     /// that level's `paper/level_overrides` only; a save of a level the world does not have
@@ -887,15 +896,6 @@ impl LevelDocuments {
             document.insert("DataVersion", gate::current_data_version());
             saved_data::write_weather(document.compound_entry("data"), weather);
             self.weather_saved = true;
-        }
-    }
-
-    /// The world spawn of an overworld save in `level.dat`.
-    fn apply_spawn(&mut self, spawn: Option<SpawnPoint>) {
-        if let Some(spawn) = spawn {
-            let changed = spawn != self.spawn;
-            level_dat::apply_spawn(self.level_dat.compound_entry("Data"), spawn, changed);
-            self.spawn = spawn;
         }
     }
 
