@@ -1735,6 +1735,44 @@ impl ChunkManager {
         }
     }
 
+    /// Reads the chunk at `pos` on this thread. A load already in flight is read again, and
+    /// its own completion is dropped when it arrives; a queued or absent position starts one
+    /// here.
+    fn load_now(
+        &mut self,
+        pos: ChunkPos,
+        storage: &dyn WorldStorage,
+        now: u64,
+        mob_griefing: bool,
+    ) {
+        let was_loading = matches!(
+            self.holders.get(&pos).map(|holder| &holder.state),
+            Some(HolderState::Loading { .. })
+        );
+        if !was_loading {
+            let epoch = self.epoch();
+            let holder = self
+                .holders
+                .entry(pos)
+                .or_insert_with(|| ChunkHolder::queued(epoch));
+            holder.state = HolderState::Loading { doomed: false };
+            self.in_flight += 1;
+        }
+        // A read for stray records must not drop what is now asked for.
+        if self.strays.contains_key(&pos)
+            && let Some(holder) = self.holders.get_mut(&pos)
+        {
+            holder.probe = false;
+        }
+        let key = ChunkKey::new(self.level, pos);
+        let (result, entities, poi) = storage.load_chunk_blocking(key);
+        self.on_loaded_with_records(pos, result, entities, poi, now, mob_griefing);
+        if was_loading {
+            // The in-flight load's completion arrives later with this result.
+            self.consumed_loads.insert(pos);
+        }
+    }
+
     /// Loads or generates the chunk at `pos` on the spot, for a command that must
     /// read its terrain now (official `ServerLevel.getBlockState` loads or
     /// generates the chunk it reads and blocks until it has it): `true` when the
@@ -1834,34 +1872,7 @@ impl ChunkManager {
         };
         match step {
             EnsureStep::Load => {
-                // A load already in flight is read again synchronously; its own completion
-                // is dropped when it arrives. A queued or absent position starts one here.
-                let was_loading = matches!(
-                    self.holders.get(&pos).map(|holder| &holder.state),
-                    Some(HolderState::Loading { .. })
-                );
-                if !was_loading {
-                    let epoch = self.epoch();
-                    let holder = self
-                        .holders
-                        .entry(pos)
-                        .or_insert_with(|| ChunkHolder::queued(epoch));
-                    holder.state = HolderState::Loading { doomed: false };
-                    self.in_flight += 1;
-                }
-                // A read for stray records must not drop what is now asked for.
-                if self.strays.contains_key(&pos)
-                    && let Some(holder) = self.holders.get_mut(&pos)
-                {
-                    holder.probe = false;
-                }
-                let key = ChunkKey::new(self.level, pos);
-                let (result, entities, poi) = storage.load_chunk_blocking(key);
-                self.on_loaded_with_records(pos, result, entities, poi, now, mob_griefing);
-                if was_loading {
-                    // The in-flight load's completion arrives later with this result.
-                    self.consumed_loads.insert(pos);
-                }
+                self.load_now(pos, storage, now, mob_griefing);
                 self.get(pos).is_some()
             }
             EnsureStep::Generate {

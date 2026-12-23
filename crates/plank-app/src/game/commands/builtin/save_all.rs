@@ -59,6 +59,12 @@ pub(crate) fn save_everything(state: &mut ServerState) {
     for (_, connection) in connections {
         state.save_in_place(connection);
     }
+    // Records where no chunk is loaded are in no holder: they are written here.
+    for level in state.level_ids() {
+        if state.has_strays(level) {
+            state.in_level(level, true, ServerState::flush_strays);
+        }
+    }
     // M12: every loaded level's dirty chunks, in vanilla's order.
     let storage = std::sync::Arc::clone(&state.storage);
     let game_time = state.game_time();

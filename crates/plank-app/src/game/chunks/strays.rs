@@ -1,12 +1,12 @@
 //! Entities that moved or spawned into a chunk nothing loads (Paper's transient entity
 //! chunk): the chunk's entity slot is read once, the records join what it holds, and they
-//! leave memory. No terrain is generated for them. The server stop does the same at once for
-//! every such chunk.
+//! leave memory. No terrain is generated for them. A save and the server stop do the same at
+//! once for every such chunk.
 
 use plank_game::entity::nbt;
 use plank_game::entity::store::EntityStore;
 use plank_nbt::{Compound, Tag};
-use plank_ports::{EntityLoadResult, EntitySave, WorldStorage};
+use plank_ports::{ChunkGenerator, EntityLoadResult, EntitySave, WorldStorage};
 use plank_types::ChunkPos;
 use tracing::warn;
 
@@ -66,6 +66,44 @@ impl ChunkManager {
                 self.holders.insert(pos, holder);
             }
             self.issue_load(pos, storage);
+        }
+        read
+    }
+
+    /// [`ChunkManager::poll_strays`] for a save, which cannot wait: every chunk still
+    /// waiting is read on this thread. A chunk somebody wants and that is on its way is
+    /// brought in instead, so that its records are saved with it.
+    pub(in crate::game) fn read_strays_now(
+        &mut self,
+        storage: &dyn WorldStorage,
+        generator: &dyn ChunkGenerator,
+        now: u64,
+        mob_griefing: bool,
+    ) -> Vec<(ChunkPos, Vec<ChunkPos>, EntityLoadResult)> {
+        // Older than what this save writes.
+        self.stray_reads.clear();
+        let mut read = Vec::new();
+        for (pos, sources) in std::mem::take(&mut self.strays) {
+            if let Some(holder) = self.holders.get(&pos) {
+                let unwanted = (holder.probe && holder.refs == 0)
+                    || holder.state == (HolderState::Loading { doomed: true });
+                match holder.state {
+                    HolderState::Ready { .. } => continue,
+                    // Its load reads what is written here.
+                    HolderState::Queued => {}
+                    // The load in flight would answer with the slot as it was before.
+                    HolderState::Loading { .. } if unwanted => {
+                        self.load_now(pos, storage, now, mob_griefing);
+                    }
+                    _ => {
+                        if self.ensure_ready(pos, storage, generator, now, mob_griefing) {
+                            continue;
+                        }
+                    }
+                }
+            }
+            let (_, stored, _) = storage.load_chunk_blocking(self.key(pos));
+            read.push((pos, sources, stored));
         }
         read
     }

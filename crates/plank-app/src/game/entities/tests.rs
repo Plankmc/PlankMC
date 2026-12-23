@@ -2094,6 +2094,79 @@ fn a_stop_right_after_a_move_saves_the_entity_where_it_went() {
     );
 }
 
+/// What `/save-all` reports saved is on disk: an entity moved just before into a chunk
+/// nothing loads is there once, also with no tick in between (a paused server).
+#[test]
+fn save_all_right_after_a_move_saves_the_entity_where_it_went() {
+    let (mut state, storage, channel) = pig_at_home();
+    console(&mut state, &format!("tp @e[type=minecraft:pig] {AWAY}"));
+    console(&mut state, "save-all flush");
+    pump(&mut state, &storage, &channel);
+    assert!(on_disk(&storage, home()).is_empty());
+    assert_eq!(
+        on_disk(&storage, away()),
+        ["minecraft:elsewhere", "minecraft:pig"]
+    );
+    assert_eq!(state.block_changes.context.entities.iter().count(), 0);
+}
+
+/// The same while the destination is on its way: being read for the pig, or wanted and not
+/// read, being read, or being generated. No state ends with a second pig or none.
+#[test]
+fn save_all_while_the_destination_loads_keeps_one_entity() {
+    // Whether the chunk is force loaded, whether its load was issued, and delivered.
+    for case @ (wanted, issued, delivered) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let (mut state, storage, channel) = pig_at_home();
+        let teleport = format!("tp @e[type=minecraft:pig] {AWAY}");
+        console(
+            &mut state,
+            if wanted {
+                "forceload add 100 -30"
+            } else {
+                &teleport
+            },
+        );
+        if issued {
+            state.tick(Instant::now());
+        }
+        if delivered {
+            pump(&mut state, &storage, &channel);
+        }
+        if wanted {
+            console(&mut state, &teleport);
+        }
+        console(&mut state, "save-all");
+        // Storage writes, and answers the load that was in flight.
+        pump(&mut state, &storage, &channel);
+        assert!(on_disk(&storage, home()).is_empty(), "{case:?}");
+        assert_eq!(
+            on_disk(&storage, away()),
+            ["minecraft:elsewhere", "minecraft:pig"],
+            "{case:?}"
+        );
+
+        settle(&mut state, &storage, &channel);
+        console(&mut state, "save-all");
+        pump(&mut state, &storage, &channel);
+        assert!(on_disk(&storage, home()).is_empty(), "{case:?}");
+        assert_eq!(
+            on_disk(&storage, away()),
+            ["minecraft:elsewhere", "minecraft:pig"],
+            "{case:?}"
+        );
+        assert_eq!(
+            state.block_changes.context.entities.iter().count(),
+            usize::from(wanted),
+            "{case:?}"
+        );
+    }
+}
+
 /// An entity summoned where nothing loads is saved there, also in a level with no player.
 #[test]
 fn an_entity_summoned_into_an_unloaded_chunk_is_saved() {
