@@ -284,6 +284,48 @@ fn a_tick_panic_saves_and_disconnects_the_players_of_every_level() {
     }
 }
 
+/// A panic inside a command block's command, which reaches the players of every level, stops
+/// the server like any tick panic: nobody is lost, every player is saved in their level.
+#[test]
+fn a_panic_in_a_command_block_command_saves_every_player() {
+    use plank_game::world::BlockWorld as _;
+    use plank_game::world::flags::UpdateFlags;
+
+    let players = [
+        who(1, "Alex", LevelId::NETHER),
+        who(2, "Bea", LevelId::OVERWORLD),
+    ];
+    let mut setup = setup(&players);
+    let positions: Vec<[f64; 3]> = players
+        .iter()
+        .map(|who| position(&setup.game.state, *who))
+        .collect();
+    install_panicking_hooks(&mut setup.game.state);
+    let pos = plank_types::BlockPos::new(4, -50, 4);
+    let mut world = setup.game.state.level_blocks();
+    let block = plank_data::blocks::default_state("minecraft:command_block").unwrap();
+    assert!(world.set_block_default(pos, block, UpdateFlags::ALL));
+    world
+        .block_entity_mut(pos)
+        .unwrap()
+        .nbt
+        .insert("Command", plank_nbt::Tag::String("kill @a".into()));
+    let power = plank_data::blocks::default_state("minecraft:redstone_block").unwrap();
+    assert!(world.set_block_default(
+        plank_types::BlockPos::new(4, -49, 4),
+        power,
+        UpdateFlags::ALL
+    ));
+    drop(world);
+
+    setup.game.run();
+
+    for ((who, client), pos) in setup.clients.iter().zip(positions) {
+        assert_saved(&setup.storage, *who, pos);
+        assert!(client.recorder.packet_ids().contains(&cb::DISCONNECT));
+    }
+}
+
 /// After a recovered panic: the suspect is gone and saved, every other player is still there,
 /// saved in their level, ticked and able to move, and the game is on the overworld.
 fn assert_recovered(setup: &mut Setup, suspect: Option<Who>, half_moved: Option<ConnectionId>) {
