@@ -988,6 +988,7 @@ dependencies = [
  "libdeflater",
  "lz4_flex",
  "plank-data",
+ "plank-mojang",
  "plank-nbt",
  "plank-ports",
  "plank-types",
@@ -1039,6 +1040,7 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "hmac",
+ "jiff",
  "plank-ports",
  "plank-protocol",
  "plank-types",
@@ -1062,6 +1064,8 @@ dependencies = [
 name = "plank-config"
 version = "0.0.1"
 dependencies = [
+ "getrandom 0.4.3",
+ "md-5",
  "plank-data",
  "plank-ports",
  "plank-types",
@@ -1070,12 +1074,14 @@ dependencies = [
  "thiserror",
  "toml",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
 name = "plank-data"
 version = "0.0.1"
 dependencies = [
+ "flate2",
  "plank-mojang",
  "serde_json",
 ]
@@ -1086,6 +1092,7 @@ version = "0.0.1"
 dependencies = [
  "plank-data",
  "plank-items",
+ "plank-mojang",
  "plank-nbt",
  "plank-types",
  "plank-world",
@@ -1100,6 +1107,7 @@ name = "plank-items"
 version = "0.0.1"
 dependencies = [
  "plank-data",
+ "plank-mojang",
  "plank-nbt",
  "plank-types",
  "serde_json",
@@ -1167,6 +1175,7 @@ dependencies = [
  "bytes",
  "flume",
  "plank-data",
+ "plank-mojang",
  "plank-nbt",
  "plank-protocol",
  "plank-types",
@@ -1190,6 +1199,7 @@ dependencies = [
  "plank-data",
  "plank-items",
  "plank-macros",
+ "plank-mojang",
  "plank-nbt",
  "plank-types",
  "proptest",
@@ -1210,6 +1220,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "flate2",
  "plank-anvil",
  "plank-app",
  "plank-auth",
@@ -1296,6 +1307,7 @@ name = "plank-world"
 version = "0.0.1"
 dependencies = [
  "plank-data",
+ "plank-mojang",
  "plank-nbt",
  "plank-types",
  "proptest",
