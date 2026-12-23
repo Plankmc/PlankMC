@@ -234,15 +234,15 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     if out.refused_locked {
         debug!("{name}: a click touched a locked stack and was refused");
     }
+    let announce = state
+        .world
+        .level_state
+        .rules()
+        .get_bool("show_advancement_messages");
     let awards = if let Some(player) = state.players.get_mut(&connection) {
         // The craft's award, then the inventory trigger of the broadcast (both before the
         // click's slot updates, like vanilla).
-        let awards = recipes::flush_crafted(player);
-        let announce = state
-            .world
-            .level_state
-            .rules()
-            .get_bool("show_advancement_messages");
+        let awards = recipes::flush_crafted(player, announce);
         recipes::inventory_changed(player, announce);
         awards
     } else {

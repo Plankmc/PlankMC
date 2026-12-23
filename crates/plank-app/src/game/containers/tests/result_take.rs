@@ -114,3 +114,46 @@ fn a_stonecutter_take_learns_its_recipe() {
         &format!("minecraft:{short}_from_stone_stonecutting")
     ));
 }
+
+#[test]
+fn a_craft_announces_its_advancement_only_under_the_game_rule() {
+    use plank_types::text::Content;
+
+    for (rule, announced) in [("true", true), ("false", false)] {
+        let mut game = Game::new();
+        game.state
+            .console_command(&format!("gamerule show_advancement_messages {rule}"));
+        for (slot, item) in [
+            "minecraft:silence_armor_trim_smithing_template",
+            "minecraft:iron_chestplate",
+            "minecraft:redstone",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            game.set_item(ALEX, slot, stack(item, 1));
+        }
+        open_station(&mut game, "minecraft:smithing_table");
+        for index in 0..3 {
+            game.shift_click(ALEX, hotbar(4) + index);
+        }
+        game.ticks(2);
+        game.take(ALEX);
+        game.shift_click(ALEX, 3);
+        game.ticks(2);
+        let chats =
+            decode::<plank_protocol::packets::play::SystemChat>(&game.take(ALEX), cb::SYSTEM_CHAT);
+        let announcements = chats
+            .iter()
+            .filter(|chat| {
+                matches!(&chat.content.content, Content::Translatable { key, .. }
+                    if key.starts_with("chat.type.advancement."))
+            })
+            .count();
+        assert_eq!(
+            announcements > 0,
+            announced,
+            "show_advancement_messages {rule}"
+        );
+    }
+}
