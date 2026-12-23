@@ -5908,8 +5908,14 @@ noise from a duplicate base:
 | RSS 8 s later | 98.9 MiB | -2.33 % (noise 0.12 %) | 99.8 MiB | -1.68 % (noise 0.30 %) |
 
 The gain is CPU and memory; the wall time does not change. Every finished start stores the
-same spawn as before. With one pregeneration thread the pregenerated chunks are identical
-with and without the removed work; with several threads they already vary from run to run.
-A start killed before the spawn search has finished now keeps (0, 64, 0) instead of the
-surface height at (0, 0), and until the next level save `level.dat_old` holds that value
-too.
+same spawn as before.
+
+Stored chunks were compared between the base and the final code, with one pregeneration
+thread (the server on 2 CPUs) and pregeneration radius 16, normal terrain of seed
+1234567890 and amplified terrain of seed -777, in 26.3 and 26.4: all 1089 chunk records
+of each of the four worlds are the same bytes, by position, with the two play-time fields
+zeroed. A second copy of the base gave the same. With several pregeneration threads the
+chunks already vary from run to run.
+
+A new world is stored as not initialised until the spawn search's result is saved, so a
+first start killed before that searches again on the next start and gets the same spawn.
