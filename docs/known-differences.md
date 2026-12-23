@@ -441,7 +441,6 @@ differently.
 
 | Area | Paper | Plank | Status |
 |---|---|---|---|
-| Dolphin treasure | A fed dolphin locates and leads a player toward a suitable structure | The locator returns none, so the treasure goal cannot lead to one | Later (structure locator) |
 | Dolphin following a ridden vehicle | A dolphin can follow a player riding a boat or nautilus | The goal cannot start without the player movement fact | Later |
 | Dolphin and mooshroom details | Dolphin ambient sound depends on water; mooshroom effects produce particles | The dolphin sound hook lacks the water fact; mooshroom effect particles and their draws are missing | Later |
 | Animal rotation traces | Rotation uses the reference floating-point calculation | Some fox, frog and llama traces retain a one-ulp rotation difference; the exact traces are parked | Later |

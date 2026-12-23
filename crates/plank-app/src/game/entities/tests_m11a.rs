@@ -1234,3 +1234,57 @@ fn an_idle_zombie_walks_to_a_village_at_night() {
     }
     assert!(closest < 6.0, "the zombie came no closer than {closest}");
 }
+
+/// A level looks for a fed dolphin's treasure with the generator: the nearest structure of
+/// `#minecraft:dolphin_located` within 50 chunks, without claiming it.
+#[test]
+fn the_dolphin_treasure_is_the_nearest_dolphin_located_structure() {
+    struct Treasure;
+
+    impl plank_ports::ChunkGenerator for Treasure {
+        fn generate(
+            &self,
+            _pos: plank_types::ChunkPos,
+            _dimension: &'static plank_data::dimension::DimensionType,
+        ) -> plank_world::Chunk {
+            panic!("the search generates no chunks")
+        }
+
+        fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
+            64
+        }
+
+        fn sea_level(&self) -> i32 {
+            63
+        }
+
+        fn locate_map_structure(
+            &self,
+            structures: &[plank_types::Identifier],
+            origin: BlockPos,
+            radius: i32,
+            create_reference: bool,
+        ) -> Option<BlockPos> {
+            let names: Vec<String> = structures.iter().map(ToString::to_string).collect();
+            assert!(
+                names.iter().any(|name| name == "minecraft:shipwreck"),
+                "{names:?}"
+            );
+            assert!(
+                names
+                    .iter()
+                    .all(|name| name.contains("shipwreck") || name.contains("ocean_ruin")),
+                "{names:?}"
+            );
+            assert_eq!((radius, create_reference), (50, false));
+            Some(BlockPos::new(origin.x + 400, 0, origin.z))
+        }
+    }
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.generator = std::sync::Arc::new(Treasure);
+    let found = state
+        .level_blocks()
+        .find_nearest_dolphin_structure(BlockPos::new(1, 2, 3));
+    assert_eq!(found, Some(BlockPos::new(401, 0, 3)));
+}

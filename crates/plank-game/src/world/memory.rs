@@ -109,6 +109,8 @@ pub struct MemoryWorld {
     /// The nearest eye-located structure a test plants for an ender-eye throw
     /// (`find_nearest_eye_structure`); `None` by default, as a level without one.
     eye_structure: Option<BlockPos>,
+    /// The nearest dolphin-located structure a test plants for a fed dolphin.
+    dolphin_structure: Option<BlockPos>,
 }
 
 impl Default for MemoryWorld {
@@ -156,6 +158,7 @@ impl MemoryWorld {
             border: super::border::WorldBorder::new(),
             exploration_maps: None,
             eye_structure: None,
+            dolphin_structure: None,
         }
     }
 
@@ -174,6 +177,11 @@ impl MemoryWorld {
     /// answers with, for ender-eye throw tests.
     pub fn set_eye_structure(&mut self, pos: Option<BlockPos>) {
         self.eye_structure = pos;
+    }
+
+    /// Plants (or clears) the structure `find_nearest_dolphin_structure` answers with.
+    pub fn set_dolphin_structure(&mut self, pos: Option<BlockPos>) {
+        self.dolphin_structure = pos;
     }
 
     /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
@@ -1557,6 +1565,10 @@ impl BlockWorld for MemoryWorld {
 
     fn find_nearest_eye_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
         self.eye_structure
+    }
+
+    fn find_nearest_dolphin_structure(&self, _pos: BlockPos) -> Option<BlockPos> {
+        self.dolphin_structure
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {

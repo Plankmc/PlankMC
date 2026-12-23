@@ -23,8 +23,7 @@
 //! or sets `GotFish`.
 //!
 //! Out of scope, recorded as known differences: the item-playing goals, following a ridden
-//! boat or nautilus, the dolphin's own `travelInWater`, and the treasure search's structure
-//! locator (M11e): [`TreasureLocator`] is the seam and always answers none today.
+//! boat or nautilus, and the dolphin's own `travelInWater`.
 
 use plank_items::ItemId;
 use plank_nbt::Compound;
@@ -36,8 +35,12 @@ use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use super::d1;
-use crate::entity::ai::goal::{Flags, GoalKind, JUMP, LOOK, MOVE, combat, look, movement, target};
-use crate::entity::ai::{AiCx, MobAi};
+use crate::entity::ai::goal::{
+    Flags, GoalKind, JUMP, LOOK, MOVE, combat, look, movement, reduced_tick_delay, target,
+};
+use crate::entity::ai::navigation::{closer_to_center_than, water_at};
+use crate::entity::ai::path::types::{PathMode, is_pathfindable};
+use crate::entity::ai::{AiCx, MobAi, random_pos};
 use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::players::PlayerChange;
 use crate::hooks::SpawnReason;
@@ -519,7 +522,7 @@ impl DolphinGoal {
                 *stuck = false;
                 cx.nav.stop();
                 let pos = cx.mob.base().block_pos();
-                let treasure = treasure_locator().find_nearest(cx.mob.world.as_dyn(), pos);
+                let treasure = cx.mob.world.find_nearest_dolphin_structure(pos);
                 if treasure.is_some() {
                     let type_id = cx.mob.type_id();
                     let id = cx.mob.id;
@@ -613,9 +616,15 @@ impl DolphinGoal {
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
         match self {
             Self::BreathAir => find_air_position(cx),
-            // The treasure body is unreachable: the locator answers none today, so the goal
-            // is always stuck; M11e fills the locator.
-            Self::TryFindLiquid | Self::SwimToTreasure { .. } | Self::FollowRidden { .. } => {}
+            Self::SwimToTreasure { stuck } => {
+                let treasure = dolphin(&cx.mob.mob().species).and_then(|data| data.treasure_pos);
+                if let Some(treasure) = treasure
+                    && swim_towards_treasure(cx, treasure)
+                {
+                    *stuck = true;
+                }
+            }
+            Self::TryFindLiquid | Self::FollowRidden { .. } => {}
             Self::SwimWithPlayer { player, speed } => {
                 let Some(player) = *player else {
                     return;
@@ -921,10 +930,56 @@ fn player_distance_sqr(mob: &MobCtx<'_>, id: i32) -> f64 {
 
 /// `BlockPos.containing(x, mob.getY(), z).closerToCenterThan(mob.position(), d)`.
 fn closer_than_center(treasure: BlockPos, pos: Vec3, distance: f64) -> bool {
-    let x = f64::from(treasure.x) + 0.5 - pos.x;
-    let y = f64::from(treasure.y) - pos.y;
-    let z = f64::from(treasure.z) + 0.5 - pos.z;
-    x * x + y * y + z * z < distance * distance
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a coordinate")]
+    let level = BlockPos::new(treasure.x, pos.y.floor() as i32, treasure.z);
+    closer_to_center_than(level, pos, distance)
+}
+
+/// The treasure goal's step: once close to the last target or done, a swim towards the
+/// treasure; `true` when no step is found (the goal is stuck).
+fn swim_towards_treasure(cx: &mut AiCx<'_, '_>, treasure: BlockPos) -> bool {
+    let here = cx.mob.base().pos;
+    let close_to_next = cx
+        .nav
+        .target_pos()
+        .is_some_and(|target| closer_to_center_than(target, here, 12.0));
+    if !close_to_next && !cx.nav.is_done() {
+        return false;
+    }
+    let goal = Vec3::new(
+        f64::from(treasure.x) + 0.5,
+        f64::from(treasure.y) + 0.5,
+        f64::from(treasure.z) + 0.5,
+    );
+    let towards = |cx: &mut AiCx<'_, '_>, h, v, angle: f32| {
+        random_pos::default_pos_towards(cx.mob, &*cx.nav, h, v, goal, f64::from(angle))
+    };
+    let mut next = towards(cx, 16, 1, std::f32::consts::FRAC_PI_8)
+        .or_else(|| towards(cx, 8, 4, std::f32::consts::FRAC_PI_2));
+    if let Some(found) = next {
+        #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a coordinate")]
+        let block = BlockPos::new(
+            found.x.floor() as i32,
+            found.y.floor() as i32,
+            found.z.floor() as i32,
+        );
+        let world = cx.mob.world.as_dyn();
+        if !water_at(world, block) || !is_pathfindable(world.state(block), PathMode::Water) {
+            next = towards(cx, 8, 5, std::f32::consts::FRAC_PI_2);
+        }
+    }
+    let Some(next) = next else {
+        return true;
+    };
+    let yaw = crate::entity::mob::kinds::max_head_yaw(cx.mob.mob());
+    cx.look
+        .set_look_at(next.x, next.y, next.z, yaw + 20.0, MAX_HEAD_ROT);
+    cx.nav.move_to_pos(cx.mob, next.x, next.y, next.z, 1.3);
+    // `adjustedTickDelay(80)`: the goal ticks every other tick.
+    if cx.mob.l().next_int_bounded(reduced_tick_delay(80)) == 0 {
+        cx.mob.entity_event(38);
+    }
+    false
 }
 
 /// `Direction.getNearest`'s horizontal step.
@@ -1016,32 +1071,6 @@ fn jump_path_is_clear(cx: &mut AiCx<'_, '_>) -> bool {
         }
     }
     true
-}
-
-// =============================================================================================
-// Treasure locator seam
-// =============================================================================================
-
-/// The structure locator the treasure goal needs: M11e's map code implements it.
-pub trait TreasureLocator {
-    /// `findNearestMapStructure(#minecraft:dolphin_located, pos, 50, false)`.
-    fn find_nearest(&self, world: &dyn BlockWorld, pos: BlockPos) -> Option<BlockPos>;
-}
-
-/// Today's locator: the repo has no structure locator, so it answers none (a known
-/// difference).
-pub struct NoTreasureLocator;
-
-impl TreasureLocator for NoTreasureLocator {
-    fn find_nearest(&self, _world: &dyn BlockWorld, _pos: BlockPos) -> Option<BlockPos> {
-        None
-    }
-}
-
-/// The installed locator.
-fn treasure_locator() -> &'static dyn TreasureLocator {
-    static LOCATOR: NoTreasureLocator = NoTreasureLocator;
-    &LOCATOR
 }
 
 #[cfg(test)]
