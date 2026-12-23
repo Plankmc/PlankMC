@@ -766,6 +766,16 @@ impl LevelDocuments {
         }
     }
 
+    /// The overworld's `paper/level_overrides` with all the fields Paper requires.
+    fn complete_overworld_overrides(&mut self) {
+        let empty = Compound::new();
+        let level_data = self.level_dat.compound("Data").unwrap_or(&empty);
+        if let Some(overrides) = &mut self.level_overrides {
+            let data = overrides.compound_entry("data");
+            OtherLevelDocuments::complete_level_overrides(data, LevelId::OVERWORLD, level_data);
+        }
+    }
+
     /// The stopwatches and the loot random sequences: server-wide root documents a save carries whole.
     fn apply_global_saves(&mut self, save: &LevelSave) {
         self.stopwatches.apply_save(save.stopwatches.as_deref());
@@ -818,7 +828,7 @@ impl LevelDocuments {
         {
             let empty = Compound::new();
             let level_data = self.level_dat.compound("Data").unwrap_or(&empty);
-            other.set_spawn(spawn, save.game_time, level_data);
+            other.set_spawn(spawn, level_data);
         }
         if save.level != LevelId::OVERWORLD {
             let level_data = self.level_dat.compound("Data").cloned().unwrap_or_default();
@@ -887,6 +897,7 @@ impl LevelDocuments {
             stored_difficulty,
         );
         self.apply_spawn(spawn);
+        self.complete_overworld_overrides();
         if let (Some(rules), Some(document)) = (&save.game_rules, &mut self.game_rules) {
             document.insert("DataVersion", gate::current_data_version());
             saved_data::write_game_rules(document.compound_entry("data"), rules);
@@ -1071,10 +1082,9 @@ impl OtherLevelDocuments {
         ))
     }
 
-    /// Stores the world spawn in this level's `paper/level_overrides`. Paper rejects a
-    /// document without all its fields and searches a new spawn in a level that is not
-    /// initialised, either of which would lose this spawn: missing fields are filled.
-    fn set_spawn(&mut self, spawn: SpawnPoint, game_time: i64, level_data: &Compound) {
+    /// Stores the world spawn in this level's `paper/level_overrides`, initialised: Paper
+    /// would search a new spawn in a level that is not, and lose this one.
+    fn set_spawn(&mut self, spawn: SpawnPoint, level_data: &Compound) {
         self.saved = true;
         let Some(overrides) = &mut self.level_overrides else {
             return;
@@ -1083,16 +1093,7 @@ impl OtherLevelDocuments {
         let data = overrides.compound_entry("data");
         data.insert("spawn", saved_data::spawn_compound(spawn));
         data.insert("initialized", true);
-        if !data.contains_key("game_time") {
-            data.insert("game_time", game_time);
-        }
-        if !data.contains_key("game_type") {
-            data.insert("game_type", level_data.int("GameType").unwrap_or(0));
-        }
-        if !data.contains_key("difficulty_settings") {
-            let difficulty = level_dat::difficulty(level_data);
-            data.insert("difficulty_settings", difficulty.to_compound());
-        }
+        Self::complete_level_overrides(data, self.level, level_data);
     }
 
     /// Merges a save into `paper/level_overrides`: `game_time`, and the difficulty settings
@@ -1118,10 +1119,7 @@ impl OtherLevelDocuments {
         let stored_difficulty = difficulty(overrides.compound("data"), level_data);
         overrides.insert("DataVersion", gate::current_data_version());
         let data = overrides.compound_entry("data");
-        // Paper 26.4 reads these fields as required; a document that lost them (for
-        // example one created by a merge into an absent file) is completed from level.dat.
-        // 26.3 mode keeps its old output byte for byte (see the helper).
-        Self::complete_level_overrides(data, level_data);
+        Self::complete_level_overrides(data, self.level, level_data);
         data.insert("game_time", save.game_time);
         if let Some(setting) = save.difficulty {
             let settings = DifficultySettings {
@@ -1136,23 +1134,20 @@ impl OtherLevelDocuments {
         }
     }
 
-    /// Fills the fields Paper 26.4 requires in `paper/level_overrides` when the document
-    /// does not have them yet, from `level.dat`.
-    fn complete_level_overrides(data: &mut Compound, level_data: &Compound) {
-        // 26.3 mode keeps its output byte for byte: Paper 26.3 does not require these.
-        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
-            return;
-        }
-        if !data.contains_key("game_type") {
-            data.insert("game_type", level_data.int("GameType").unwrap_or(0));
-        }
-        if !data.contains_key("initialized") {
-            data.insert("initialized", true);
-        }
-        if !data.contains_key("spawn")
-            && let Some(spawn) = level_data.compound("spawn")
-        {
-            data.insert("spawn", spawn.clone());
+    /// Fills the fields a level's `paper/level_overrides` lacks with what Paper's import of
+    /// this world puts there: Paper (26.3 and 26.4) rejects a document without all of them.
+    /// Only the level the world spawn is in is initialised; Paper searches a spawn in the
+    /// others. Fields already there stay.
+    fn complete_level_overrides(data: &mut Compound, level: LevelId, level_data: &Compound) {
+        let respawn = respawn_dimension(level_data);
+        let respawn = respawn.as_deref().or(LevelId::OVERWORLD.name());
+        let mut imported = import::level_overrides_from(level_data);
+        let initialized = level_data.boolean("initialized").unwrap_or(true);
+        imported.insert("initialized", initialized && level.name() == respawn);
+        for (key, value) in imported.iter() {
+            if !data.contains_key(key) {
+                data.insert(key, value.clone());
+            }
         }
     }
 
@@ -1480,6 +1475,19 @@ fn writable(found: SavedDoc) -> Option<Compound> {
     }
 }
 
+/// Paper's respawn dimension: `level.dat`'s `paperSpawnDimension`, else the dimension of its
+/// `spawn`.
+fn respawn_dimension(level_data: &Compound) -> Option<String> {
+    level_data
+        .string("paperSpawnDimension")
+        .map(str::to_owned)
+        .or_else(|| {
+            level_data
+                .compound("spawn")
+                .and_then(saved_data::spawn_dimension)
+        })
+}
+
 /// The spawn (R53): `level_overrides.spawn`, else `level.dat`'s `spawn`, else the origin.
 ///
 /// Paper's respawn dimension (`level.dat`'s `paperSpawnDimension`, else the dimension of its
@@ -1491,14 +1499,7 @@ fn spawn(
     level_data: &Compound,
     others: &[OtherLevelDocuments],
 ) -> SpawnPoint {
-    let respawn_level = level_data
-        .string("paperSpawnDimension")
-        .map(str::to_owned)
-        .or_else(|| {
-            level_data
-                .compound("spawn")
-                .and_then(saved_data::spawn_dimension)
-        })
+    let respawn_level = respawn_dimension(level_data)
         .and_then(|name| LevelId::from_name(&name))
         .filter(|level| *level != LevelId::OVERWORLD);
     if let Some(level) = respawn_level
