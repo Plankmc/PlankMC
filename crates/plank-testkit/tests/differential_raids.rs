@@ -13,7 +13,12 @@
 //!   during a raid joins it, walks out through the door (the raider open-door goal opens it,
 //!   so the break goal cannot finish) and leaves it shut and whole.
 //! * [`raiders_join_a_running_raid`] and its 26.4 run: every raider kind summoned near a
-//!   running raid joins it, and the raid's bar follows the joins, hits and deaths.
+//!   running raid joins it, a rider too, and the raid's bar follows the hits, a fire and
+//!   the deaths.
+//! * [`raid_survives_a_restart`]: a raid saved and loaded again, Paper's world also opened by
+//!   Plank and back.
+//! * [`zombie_breaks_a_door`]: the crack stages and the break of a zombie with
+//!   `CanBreakDoors`.
 //!
 //! The raid itself (bad omen converting to raid omen in a village, the raid's start, its
 //! waves, the boss bar, victory and hero rewards) has no Paper differential here: wave spawn
@@ -31,12 +36,15 @@
 // Linear scripts.
 #![allow(clippy::too_many_lines)]
 
-use anyhow::Result;
-use plank_testkit::tick_cases::TickSetup;
+use anyhow::{Context, Result};
+use plank_protocol::packets::play::{BlockDestruction, BossEvent, BossEventOperation, LevelEvent};
+use plank_testkit::client::{Captured, decode_in};
+use plank_testkit::harness::TempWorld;
+use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
 use plank_types::{BlockPos, ChunkPos};
 
 use crate::differential_mobs::{
-    ALPHA, Lab, NOTE, Style, differential, differential_with, preamble, setup,
+    ALPHA, Body, Lab, NOTE, Style, diff, differential, differential_with, preamble, runtime, setup,
 };
 use crate::differential_villages::{saved_with_tag, square};
 
@@ -277,24 +285,34 @@ fn show(lab: &Lab<'_>) {
 
 /// How many packets Alpha has received.
 fn received(lab: &Lab<'_>) -> usize {
-    lab.s
-        .players()
-        .iter()
-        .filter(|player| player.name == ALPHA)
-        .map(|player| player.session.trace().packets.len())
-        .sum()
+    alpha_packets(lab).len()
 }
 
-/// How many boss bar packets Alpha received after its first `mark` packets.
-fn bar_packets(lab: &Lab<'_>, mark: usize) -> usize {
-    let version = lab.s.version();
+/// Everything Alpha received.
+fn alpha_packets<'a>(lab: &'a Lab<'_>) -> &'a [Captured] {
     lab.s
         .players()
         .iter()
-        .filter(|player| player.name == ALPHA)
-        .flat_map(|player| player.session.trace().packets.iter().skip(mark))
+        .find(|player| player.name == ALPHA)
+        .map_or(&[], |player| player.session.trace().packets.as_slice())
+}
+
+/// The progress the raid bar last got from the server, after Alpha's first `mark` packets
+/// (`unchanged` without a packet).
+fn bar_value(lab: &Lab<'_>, mark: usize) -> String {
+    let version = lab.s.version();
+    alpha_packets(lab)
+        .iter()
+        .skip(mark)
         .filter(|packet| packet.name_for(version) == "minecraft:boss_event")
-        .count()
+        .filter_map(|packet| decode_in::<BossEvent>(version, packet).ok())
+        .filter_map(|event| match event.operation {
+            BossEventOperation::Add { progress, .. }
+            | BossEventOperation::UpdateProgress(progress) => Some(format!("{progress:.4}")),
+            _ => None,
+        })
+        .last()
+        .unwrap_or_else(|| "unchanged".to_owned())
 }
 
 /// Beside a running raid, a one-wide corridor whose only exit is a closed wooden door, and a
@@ -306,8 +324,10 @@ fn bar_packets(lab: &Lab<'_>, mark: usize) -> usize {
 /// shut door does not count as beyond).
 async fn vindicator_door_body(lab: &mut Lab<'_>) -> Result<()> {
     running_raid(lab).await?;
-    lab.out
-        .push(format!("raid boss bar: {}", bar_packets(lab, 0) > 0));
+    lab.out.push(format!(
+        "raid boss bar: {}",
+        bar_value(lab, 0) != "unchanged"
+    ));
     lab.cmds(&[
         "fill 40 -60 -1 44 -58 -1 minecraft:stone",
         "fill 40 -60 1 44 -58 1 minecraft:stone",
@@ -375,7 +395,7 @@ fn raiders_join_a_running_raid_26_4() {
     });
 }
 
-/// The raider kinds the scene summons.
+/// The raider kinds the scene summons; the ravager carries a pillager (`rider`).
 const JOINERS: [&str; 6] = [
     "pillager",
     "vindicator",
@@ -385,56 +405,298 @@ const JOINERS: [&str; 6] = [
     "witch",
 ];
 
-/// One raider of each kind summoned (without AI) near a running raid joins it in its latest
-/// wave; one that may not join stays out. The bar, lowered by a hit on a raider of the wave,
-/// moves at every join, at a joiner's second hit (the bar reads the health before the hit) and
-/// at every death.
-async fn joining_raiders_body(lab: &mut Lab<'_>) -> Result<()> {
-    running_raid(lab).await?;
-    lab.cmd("damage @e[type=minecraft:pillager,limit=1] 10")
-        .await?;
-    let mark = received(lab);
+/// The NBT of a raider without AI, tagged `tag`.
+fn raider_nbt(tag: &str, more: &str) -> String {
+    format!(
+        "{{Tags:[\"ours\",\"{tag}\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:1b{more}}}"
+    )
+}
+
+/// Summons one raider of each kind of [`JOINERS`] near the raid, without AI.
+async fn summon_joiners(lab: &mut Lab<'_>) -> Result<()> {
     for (index, kind) in JOINERS.iter().enumerate() {
+        let rider = if *kind == "ravager" {
+            format!(
+                ",Passengers:[{{id:\"minecraft:pillager\",Tags:[\"ours\",\"rider\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:1b}}]"
+            )
+        } else {
+            String::new()
+        };
+        let nbt = raider_nbt(kind, &rider);
         lab.cmd(&format!(
-            "summon minecraft:{kind} {}.5 -60 12.5 {{Tags:[\"joiner\",\"{kind}\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:1b}}",
-            index * 2
+            "summon minecraft:{kind} {}.5 -60 12.5 {nbt}",
+            index * 3
         ))
         .await?;
     }
-    lab.cmd(
-        "summon minecraft:pillager 14.5 -60 12.5 {Tags:[\"outsider\"],PersistenceRequired:1b,NoAI:1b,Silent:1b,CanJoinRaid:0b}",
-    )
-    .await?;
-    lab.s.run_ticks("join", 40).await?;
-    lab.out.push(format!(
-        "bar packets at the joins: {}",
-        bar_packets(lab, mark)
-    ));
-    for tag in JOINERS.iter().chain(&["outsider"]) {
+    Ok(())
+}
+
+/// Takes every other raider out of the raid: far above it, where the raid's cleanup drops it
+/// with its health, so the raid's total health is that of the summoned ones on both servers.
+async fn remove_the_wave(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmd("tp @e[tag=!ours,type=!minecraft:player,type=!minecraft:villager] 0.5 300 0.5")
+        .await?;
+    lab.s.run_ticks("the wave leaves", 40).await?;
+    Ok(())
+}
+
+/// The raid id, wave and health of each of `tags`.
+async fn membership(lab: &mut Lab<'_>, tags: &[&str]) -> Result<()> {
+    for tag in tags {
         let raid = entity_data(lab, tag, "RaidId").await?;
         let wave = entity_data(lab, tag, "Wave").await?;
-        lab.out.push(format!("{tag}: raid {raid} wave {wave}"));
+        let health = entity_data(lab, tag, "Health").await?;
+        lab.out
+            .push(format!("{tag}: raid {raid} wave {wave} health {health}"));
     }
+    Ok(())
+}
+
+/// Runs `n` ticks and notes the bar's value after them.
+async fn bar_after(lab: &mut Lab<'_>, what: &str, mark: usize, n: u32) -> Result<()> {
+    lab.s.run_ticks(what, n).await?;
+    let value = bar_value(lab, mark);
+    lab.out.push(format!("bar after {what}: {value}"));
+    Ok(())
+}
+
+/// One raider of each kind summoned near a running raid joins it in its latest wave, a rider
+/// too; one that may not join stays out. The wave's own raiders then leave, and the bar's
+/// values follow: two hits (the bar reads the health before a hit), a fire, and the deaths.
+async fn joining_raiders_body(lab: &mut Lab<'_>) -> Result<()> {
+    running_raid(lab).await?;
+    let mark = received(lab);
+    summon_joiners(lab).await?;
+    lab.cmd(&format!(
+        "summon minecraft:pillager 20.5 -60 12.5 {}",
+        raider_nbt("outsider", "").replace("CanJoinRaid:1b", "CanJoinRaid:0b")
+    ))
+    .await?;
+    lab.s.run_ticks("join", 40).await?;
+    let tags: Vec<&str> = JOINERS
+        .iter()
+        .copied()
+        .chain(["rider", "outsider"])
+        .collect();
+    membership(lab, &tags).await?;
     anyhow::ensure!(
         entity_data(lab, "vindicator", "RaidId").await? != "none",
         "the summoned vindicator never joined the raid"
     );
-    for hit in ["first", "second"] {
+    remove_the_wave(lab).await?;
+    let value = bar_value(lab, mark);
+    lab.out.push(format!("bar after the wave left: {value}"));
+    for (hit, amount) in [("the first hit", 10), ("the second hit", 2)] {
         let mark = received(lab);
-        lab.cmd("damage @e[tag=vindicator,limit=1] 2").await?;
-        lab.s.run_ticks(hit, 20).await?;
-        lab.out.push(format!(
-            "bar packets at the {hit} hit: {}",
-            bar_packets(lab, mark)
-        ));
+        lab.cmd(&format!("damage @e[tag=vindicator,limit=1] {amount}"))
+            .await?;
+        bar_after(lab, hit, mark, 20).await?;
     }
     let mark = received(lab);
-    lab.cmd("kill @e[tag=joiner]").await?;
-    lab.s.run_ticks("deaths", 30).await?;
-    lab.out.push(format!(
-        "bar packets at the deaths: {}",
-        bar_packets(lab, mark)
-    ));
+    lab.cmd("data merge entity @e[tag=evoker,limit=1] {Fire:60s}")
+        .await?;
+    bar_after(lab, "the fire", mark, 100).await?;
+    membership(lab, &["evoker"]).await?;
+    for tag in [
+        "pillager",
+        "vindicator",
+        "evoker",
+        "illusioner",
+        "witch",
+        "rider",
+    ] {
+        let mark = received(lab);
+        lab.cmd(&format!("kill @e[tag={tag}]")).await?;
+        bar_after(lab, &format!("the death of the {tag}"), mark, 5).await?;
+    }
+    show(lab);
+    Ok(())
+}
+
+// =============================================================================================
+// A raid saved and loaded again
+// =============================================================================================
+
+/// The raiders of the restart scene.
+const KEPT: [&str; 4] = ["vindicator", "ravager", "rider", "pillager"];
+
+/// Phase one: a raid whose only raiders are the summoned ones, a ravager with its rider among
+/// them, one of them hurt.
+async fn restart_prepare_body(lab: &mut Lab<'_>) -> Result<()> {
+    running_raid(lab).await?;
+    summon_joiners(lab).await?;
+    lab.s.run_ticks("join", 40).await?;
+    remove_the_wave(lab).await?;
+    for tag in ["evoker", "illusioner", "witch"] {
+        lab.cmd(&format!("kill @e[tag={tag}]")).await?;
+    }
+    lab.cmd("damage @e[tag=vindicator,limit=1] 10").await?;
+    lab.s.run_ticks("settle", 40).await?;
+    membership(lab, &KEPT).await?;
+    lab.s.save().await?;
+    Ok(())
+}
+
+/// Phase two, on a saved world: the raiders load, rejoin and the bar shows their health; a hit
+/// moves it. The raid is saved again.
+async fn restart_observe_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+        .await?;
+    lab.s.run_ticks("loading", 80).await?;
+    membership(lab, &KEPT).await?;
+    let value = bar_value(lab, 0);
+    lab.out.push(format!("bar after the load: {value}"));
+    for (hit, amount) in [("a first hit", 4), ("a second hit", 1)] {
+        let mark = received(lab);
+        lab.cmd(&format!("damage @e[tag=rider,limit=1] {amount}"))
+            .await?;
+        bar_after(lab, hit, mark, 20).await?;
+    }
+    lab.s.save().await?;
+    show(lab);
+    Ok(())
+}
+
+/// Runs `body` on a `kind` server started on `world` (a new flat one for `None`) and returns
+/// its lines and the world it left.
+fn run_on(kind: Kind, world: Option<&TempWorld>, body: Body) -> (Vec<String>, TempWorld) {
+    let mut tick_setup = setup();
+    tick_setup.world = world.map(|world| world.path().to_path_buf());
+    tick_setup.keep_entities = world.is_some();
+    let server =
+        TickServer::start(kind, &tick_setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    let out = runtime().block_on(async {
+        let script = TickScript::start(&server, &[ALPHA]).await?;
+        let mut lab = Lab::new(script);
+        let result = body(&mut lab).await;
+        let Lab { s, out } = lab;
+        let _ = s.finish().await;
+        result.map(|()| out)
+    });
+    let out = out.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    let world = server
+        .stop()
+        .unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}"));
+    (out, world)
+}
+
+fn equal(what: &str, expected: &[String], got: &[String]) {
+    let problems = diff(expected, got);
+    println!(
+        "{what}: {} lines, {} differences",
+        expected.len(),
+        problems.len()
+    );
+    assert!(problems.is_empty(), "{what}: {}", problems.join("\n"));
+}
+
+#[test]
+#[ignore = "Docker: throwaway Papers beside in-process Planks"]
+fn raid_survives_a_restart() {
+    let (paper_world, plank_world) = {
+        let (paper, plank) = std::thread::scope(|scope| {
+            let paper = scope
+                .spawn(|| run_on(Kind::Paper, None, |lab| Box::pin(restart_prepare_body(lab))));
+            let plank = run_on(Kind::Plank, None, |lab| Box::pin(restart_prepare_body(lab)));
+            (paper.join().expect("the Paper run"), plank)
+        });
+        equal("before the restart", &paper.0, &plank.0);
+        (paper.1, plank.1)
+    };
+    let observe: Body = |lab| Box::pin(restart_observe_body(lab));
+    // Each server on the world it saved.
+    let (paper, paper_saved) = run_on(Kind::Paper, Some(&paper_world), observe);
+    let (own, _) = run_on(Kind::Plank, Some(&plank_world), observe);
+    equal("after the restart", &paper, &own);
+    // Paper's world opened by Plank, and what Plank then saved opened by Paper again.
+    let (crossed, plank_saved) = run_on(Kind::Plank, Some(&paper_world), observe);
+    equal("Paper's world in Plank", &paper, &crossed);
+    let (back_from_paper, _) = run_on(Kind::Paper, Some(&paper_saved), observe);
+    let (back_from_plank, _) = run_on(Kind::Paper, Some(&plank_saved), observe);
+    equal("Plank's save in Paper", &back_from_paper, &back_from_plank);
+}
+
+// =============================================================================================
+// A zombie that breaks a door
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn zombie_breaks_a_door() {
+    differential("raids_zombie_breaks_a_door", |lab| {
+        Box::pin(zombie_door_body(lab))
+    });
+}
+
+/// A zombie with `CanBreakDoors` behind a closed wooden door on hard, angry at the player
+/// behind it: it has no goal that opens a door, so it breaks it. Compared are the crack
+/// stages and the break, each as ticks after the first crack.
+async fn zombie_door_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    preamble(lab).await?;
+    lab.cmds(&[
+        "difficulty hard",
+        "fill 40 -60 -1 44 -58 -1 minecraft:stone",
+        "fill 40 -60 1 44 -58 1 minecraft:stone",
+        "fill 44 -60 -1 44 -58 1 minecraft:stone",
+        "fill 40 -58 -1 44 -58 1 minecraft:stone",
+        "setblock 40 -60 0 minecraft:oak_door[facing=east,half=lower,open=false,hinge=left]",
+        "setblock 40 -59 0 minecraft:oak_door[facing=east,half=upper,open=false,hinge=left]",
+        "gamemode survival Alpha",
+        "tp Alpha 36.5 -60 0.5 -90 0",
+        "effect give Alpha minecraft:resistance 1000000 4",
+        "summon minecraft:zombie 42.5 -60 0.5 {Tags:[\"probe\"],PersistenceRequired:1b,Silent:1b,CanBreakDoors:1b}",
+    ])
+    .await?;
+    lab.cmd("damage @e[tag=probe,limit=1] 1 minecraft:player_attack by Alpha")
+        .await?;
+    let version = lab.s.version();
+    let mut first = None;
+    let mut broken = None;
+    for tick in 0..700 {
+        let mark = received(lab);
+        lab.s.step(&format!("tick {tick}")).await?;
+        let mut stages = Vec::new();
+        let mut breaks = false;
+        for packet in alpha_packets(lab).iter().skip(mark) {
+            match packet.name_for(version).as_ref() {
+                "minecraft:block_destruction" => {
+                    if let Ok(crack) = decode_in::<BlockDestruction>(version, packet) {
+                        stages.push(crack.progress);
+                    }
+                }
+                "minecraft:level_event" => {
+                    breaks |= decode_in::<LevelEvent>(version, packet)
+                        .is_ok_and(|event| event.event == 1021);
+                }
+                _ => {}
+            }
+        }
+        if first.is_none() && !stages.is_empty() {
+            first = Some(tick);
+            println!("{:?} first crack after {tick} ticks", lab.s.server().kind());
+            lab.out
+                .push(format!("{NOTE}first crack after {tick} ticks"));
+        }
+        if tick % 50 == 49 {
+            let pos = entity_data(lab, "probe", "Pos").await?;
+            println!("{:?} tick {tick}: zombie at {pos}", lab.s.server().kind());
+        }
+        for stage in stages {
+            let after = tick - first.unwrap_or(tick);
+            lab.out.push(format!("crack stage {stage} at +{after}"));
+        }
+        if breaks {
+            broken = Some(tick - first.context("broken without a crack")?);
+            break;
+        }
+    }
+    let after = broken.context("the zombie never broke the door")?;
+    lab.out.push(format!("broken at +{after}"));
+    let air = passed(lab, "execute if block 40 -60 0 minecraft:air").await?;
+    lab.out.push(format!("door gone: {air}"));
     show(lab);
     Ok(())
 }
