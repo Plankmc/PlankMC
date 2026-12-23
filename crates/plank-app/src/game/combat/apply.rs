@@ -632,8 +632,8 @@ impl ServerState {
             return;
         };
         let facts = self.player_facts();
-        if let Some((_, events)) = self.with_player_living(victim, &facts, |state, _, ctx| {
-            apply_knockback(state, ctx, strength, x, z)
+        if let Some(((), events)) = self.with_player_living(victim, &facts, |state, _, ctx| {
+            apply_knockback(state, ctx, strength, x, z);
         }) {
             self.apply_living_events(victim, events);
         }

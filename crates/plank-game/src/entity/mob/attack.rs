@@ -207,7 +207,7 @@ pub(crate) fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, 
         }
         EntityRef::Stored(id) => {
             living::with_living(&mut *cx.world, id, |state, ctx| {
-                apply_knockback(state, ctx, strength, x, z)
+                apply_knockback(state, ctx, strength, x, z);
             });
         }
     }
