@@ -1065,9 +1065,9 @@ impl NoiseChunkGenerator {
             self.seed,
             pos,
             sections.clone(),
-            &mut |index, values| {
+            &mut |index, biomes| {
                 if let Some(section) = chunk.section_mut(index) {
-                    section.set_block_biomes(values);
+                    section.set_block_biome_container(biomes.to_container());
                 }
             },
         );

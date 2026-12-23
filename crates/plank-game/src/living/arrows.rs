@@ -24,6 +24,24 @@ pub fn tick(state: &mut LivingState) -> bool {
     false
 }
 
+/// The decay of the stuck stingers, the arrows' rule with their own timer. Returns whether
+/// the count changed.
+pub fn tick_stingers(state: &mut LivingState) -> bool {
+    let count = state.stinger_count;
+    if count <= 0 {
+        return false;
+    }
+    if state.remove_stinger_time <= 0 {
+        state.remove_stinger_time = 20 * (30 - count);
+    }
+    state.remove_stinger_time -= 1;
+    if state.remove_stinger_time <= 0 {
+        state.stinger_count = count - 1;
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,5 +65,18 @@ mod tests {
         }
         assert_eq!(ticks, 20 * 29);
         assert_eq!(state.arrow_count, 0);
+    }
+
+    /// The stingers go by the same rule, one every `20 × (30 − count)` ticks.
+    #[test]
+    fn stinger_count_decay_timer() {
+        let mut state = LivingState::new_player();
+        assert!(!tick_stingers(&mut state));
+        state.stinger_count = 2;
+        let mut ticks = 1;
+        while !tick_stingers(&mut state) {
+            ticks += 1;
+        }
+        assert_eq!((ticks, state.stinger_count), (20 * 28, 1));
     }
 }

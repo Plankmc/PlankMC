@@ -321,23 +321,32 @@ pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out
                     );
                 }
             }
-            Effect::Drop(drop) => {
-                // `LivingEntity.drop`: the swing, then the item (to self unless predicted).
-                let send_to_self = !drop.predicted;
-                state
-                    .tracking
-                    .swing_drop(connection, send_to_self, &mut state.players);
-                let Some(player) = state.players.get_mut(&connection) else {
-                    return;
-                };
-                let event = drop_event(player, drop);
-                state.spawn_from_events(vec![event]);
-            }
+            Effect::Drop(drop) => menu_drop(state, connection, drop),
             Effect::Award(award) => deliver_award(state, connection, award),
         }
     }
     if let Some(player) = state.players.get_mut(&connection) {
         send_packets(player, packets.collect());
+    }
+}
+
+/// One drop of a packet handler's menu operation (`LivingEntity.drop`): the swing (to self
+/// too unless predicted), the item at once, then the statistics of a throw from the hand.
+fn menu_drop(state: &mut ServerState, connection: ConnectionId, drop: ItemDrop) {
+    let send_to_self = !drop.predicted;
+    state
+        .tracking
+        .swing_drop(connection, send_to_self, &mut state.players);
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let thrown = drop
+        .thrown_from_hand
+        .then(|| (drop.stack.item().name(), drop.stack.count()));
+    let event = drop_event(player, drop);
+    state.spawn_from_events(vec![event]);
+    if let Some((item, count)) = thrown {
+        state.award_drop(connection, item, count);
     }
 }
 

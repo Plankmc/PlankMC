@@ -417,6 +417,7 @@ fn port_teleport_and_effects() {
             },
         );
         players.apply(&mut world, alex, PlayerChange::AddArrow);
+        players.apply(&mut world, alex, PlayerChange::AddStinger);
         players.apply(&mut world, alex, PlayerChange::Ignite { seconds: 5.0 });
         players.apply(
             &mut world,
@@ -432,6 +433,7 @@ fn port_teleport_and_effects() {
     let living = player.living();
     assert_eq!(living.fall_distance, 0.0);
     assert_eq!(living.arrow_count, 1);
+    assert_eq!(living.stinger_count, 1);
     assert!(living.fire_ticks >= 100);
     assert_eq!(living.impulse.impact, Some(Vec3::new(1.0, 2.0, 3.0)));
     assert!(living.effects.get(strength).is_some());

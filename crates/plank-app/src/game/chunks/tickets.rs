@@ -649,6 +649,9 @@ impl ChunkManager {
 
     /// One player fewer needs `pos` (1→0 removes a queued holder or schedules an unload).
     fn remove_ref(&mut self, pos: ChunkPos, now: u64) {
+        let due = self
+            .unload_time(now)
+            .saturating_add(self.tuning.chunk_unload_delay_ticks);
         let Some(holder) = self.holders.get_mut(&pos) else {
             return;
         };
@@ -660,7 +663,7 @@ impl ChunkManager {
             self.holders.remove(&pos);
         } else {
             let entry = Scheduled {
-                due: now.saturating_add(self.tuning.chunk_unload_delay_ticks),
+                due,
                 pos,
                 epoch: holder.unload_epoch,
             };

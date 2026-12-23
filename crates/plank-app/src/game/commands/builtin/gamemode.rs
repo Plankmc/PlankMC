@@ -146,7 +146,7 @@ impl ServerState {
             self.leash_holder_spectator(uuid, mode == GameMode::Spectator);
         }
         if mode == GameMode::Spectator {
-            self.drop_shoulders_now(connection);
+            self.release_shoulders(connection);
             crate::game::riding::dismount_now(self, connection);
             self.stop_using_item(connection);
             self.stop_location_effects(connection);

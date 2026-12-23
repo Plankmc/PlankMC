@@ -107,6 +107,10 @@ pub trait LivingCtx {
     fn is_silent(&self) -> bool {
         false
     }
+    /// Whether a player carries an entity on a shoulder. False by default.
+    fn has_shoulder_entities(&self) -> bool {
+        false
+    }
     /// Whether the living entity is sneaking (`Entity.isSteppingCarefully`, the shift
     /// key for a player): game events in `#ignore_vibrations_sneaking` carry it so
     /// listeners do not hear them.
@@ -320,6 +324,9 @@ pub enum LivingEvent {
     },
     /// `entity_event` for the entity (2 hurt, 3 death, 35 totem, 67 drowning, ...).
     EntityEvent(i8),
+    /// `removeEntitiesOnShoulder`: a player with shoulder entities was hurt or launched
+    /// itself with Riptide; they come off unless they only just landed.
+    ReleaseShoulders,
     /// A sound at the entity (hurt, death, eating, burp, level-up, ...).
     Sound {
         /// `minecraft:sound_event` registry id.

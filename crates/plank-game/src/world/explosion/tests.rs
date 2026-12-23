@@ -1673,3 +1673,32 @@ fn far_player_is_in_reach_but_out_of_the_explode_packet() {
         }
     });
 }
+
+/// An explosion leaves a container holding a stack Plank cannot decode.
+#[test]
+fn an_explosion_leaves_a_container_with_an_undecodable_stack() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let at = BlockPos::new(2, 64, 0);
+    let after = |id: &str| {
+        let mut world = seeded(1);
+        world.set_block_default(at, s("chest"), crate::world::flags::UpdateFlags::ALL);
+        let item = plank_nbt::Compound::new()
+            .with("id", id)
+            .with("count", 1)
+            .with("Slot", 0i8);
+        let entity = world.block_entity_mut(at).unwrap();
+        entity.nbt.insert(
+            "Items",
+            plank_nbt::Tag::List(vec![plank_nbt::Tag::Compound(item)]),
+        );
+        let center = Vec3::new(0.5, 64.5, 0.5);
+        explode(&mut world, params(center, 4.0, BlockInteraction::Destroy));
+        world.state(at)
+    };
+    assert_eq!(
+        after("minecraft:stone"),
+        0,
+        "the control chest is destroyed"
+    );
+    assert_eq!(after("mymod:thing"), s("chest"));
+}

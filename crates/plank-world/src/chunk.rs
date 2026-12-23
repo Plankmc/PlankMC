@@ -227,6 +227,17 @@ impl Section {
         self.biomes = PalettedContainer::from_values(ContainerKind::BlockBiomes, biomes);
     }
 
+    /// Replaces the biomes of a block-grid section with `biomes`, a
+    /// [`ContainerKind::BlockBiomes`] container built by the caller.
+    pub fn set_block_biome_container(&mut self, biomes: PalettedContainer) {
+        debug_assert_eq!(
+            biomes.kind(),
+            ContainerKind::BlockBiomes,
+            "a block biome container"
+        );
+        self.biomes = biomes;
+    }
+
     /// Number of non-air blocks.
     pub fn non_air_count(&self) -> u16 {
         self.non_air

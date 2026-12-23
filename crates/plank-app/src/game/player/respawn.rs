@@ -254,9 +254,7 @@ impl ServerState {
                         entries: vec![player.info_entry()],
                     };
                     player.send(&update);
-                    for other in s.players.values_mut() {
-                        other.send(&update);
-                    }
+                    s.send_to_everyone_if(&update, |_| true);
                     player.finish_game_mode_change();
                 }
                 s.tracking.add_player(player, &s.players);
@@ -646,6 +644,10 @@ impl Player {
         // `restoreFrom` copies the position where the nether was entered (the
         // `nether_travel` trigger of a later return trip).
         living.entered_nether_position = old.entered_nether_position;
+        // It copies the last explosion (its position and cause) and the locator-bar icon too.
+        living.current_explosion_impact_pos = old.current_explosion_impact_pos;
+        living.current_explosion_cause = old.current_explosion_cause;
+        living.waypoint_icon = old.waypoint_icon;
         if keep {
             living.experience = old.experience.clone();
             // `restoreFrom` resets `lastSentExp`: the player tick sends the kept experience

@@ -5871,3 +5871,40 @@ so the drop from 1.35 to 0.99 ms is smaller than it looks and is not a claim of 
 By reading (not measured), the old code was not cheap outside the range because its
 temporarily active ticks moved the villager, and a moving entity is then active for 100
 ticks.
+
+## 2026-12-22 - 26.4 biome upscale shortcut for one-biome sections
+
+In the 26.4 biomes step about 61 % of the sections have one biome in all 216
+corner cells, and 74 % of the corner groups inside the other sections do. A
+count run put the ceiling at 0.18 ms/chunk (bulk) and 0.19 (view). Such a
+section is now stored as a single-value container without writing and scanning
+4096 values, corner jitters are hashed only for mixed groups and their per-axis
+squares are computed once per group. Three blocks on a 6-vCPU cloud VM (server
+pinned to 4 CPUs, seed 1234567, rotated arm order, cold builds, a duplicate
+baseline). CPU ms/chunk, paired candidate/base medians [range] with the
+duplicate-baseline noise band (the largest deviation of a pair):
+
+| cell | candidate / base | noise band | median ms/chunk, base to candidate |
+|---|---|---|---|
+| bulk r32 w1 (26.4) | 0.980 [0.978-0.984] | 0.7 % | 12.75 to 12.50 |
+| bulk r32 w4 (26.4) | 0.985 [0.983-0.996] | 1.6 % | 18.39 to 18.25 |
+| view r32 (26.4) | 0.986 [0.983-0.986] | 0.3 % | 16.58 to 16.35 |
+| bulk r32 w1 (26.3, control) | 1.005 [1.001-1.008] | 0.2 % | 12.76 to 12.83 |
+
+The gains of the one-worker bulk cell and of the view cell are beyond their
+noise bands. The 1.5 % of the four-worker bulk cell lies inside its own band of
+1.6 % and does not count as a measured gain.
+
+The 26.3 control, which does not run the changed code, was slower than its band
+in all three blocks. It was measured once more on its own, with a rule fixed
+beforehand: keep if the median candidate/base of the new pairs is at most
++0.3 % and within the band, the band being the median duplicate-baseline
+deviation or 0.3 %, whichever is larger. Two fresh VMs, four rotated rounds
+each, every server binary written anew in one step after the builds: median
++0.15 % [-0.17 to +0.92] over 8 pairs, median duplicate-baseline deviation
+0.26 %. The change was kept.
+
+Peak RSS did not rise beyond its band in any cell, and the decompressed chunk
+payloads by position were identical to the base in every one-worker run of both
+measurements. A test compares the upscale with a plain block-by-block reference
+over hand-made and random cell grids.

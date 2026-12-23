@@ -54,6 +54,8 @@ use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// `BeehiveBlockEntity.MAX_OCCUPANTS`.
 pub const MAX_OCCUPANTS: usize = 3;
+/// [`MAX_OCCUPANTS`] as a hive's stored capacity.
+const DEFAULT_MAX_BEES: i32 = 3;
 /// `MIN_TICKS_BEFORE_REENTERING_HIVE`: the stay-out countdown of a bee scared by a harvest.
 pub const MIN_TICKS_BEFORE_REENTERING_HIVE: i32 = 400;
 /// `MIN_OCCUPATION_TICKS_NECTAR`.
@@ -160,13 +162,28 @@ impl Occupant {
     }
 }
 
+/// Paper's per-hive capacity (`Bukkit.MaxEntities`, which plugins set).
+const MAX_ENTITIES: &str = "Bukkit.MaxEntities";
+
 /// A beehive's or bee nest's own live keys.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BeehiveLive {
     /// The stored occupants, oldest first.
     pub stored: Vec<Occupant>,
     /// The saved flower position (`flower_pos`).
     pub saved_flower_pos: Option<BlockPos>,
+    /// The hive's capacity; the block entity keeps the saved key itself.
+    pub max_bees: i32,
+}
+
+impl Default for BeehiveLive {
+    fn default() -> Self {
+        Self {
+            stored: Vec::new(),
+            saved_flower_pos: None,
+            max_bees: DEFAULT_MAX_BEES,
+        }
+    }
 }
 
 impl BeehiveLive {
@@ -175,6 +192,7 @@ impl BeehiveLive {
         Self {
             stored: Occupant::list_from(nbt),
             saved_flower_pos: block_pos(nbt.int_array(FLOWER_POS)),
+            max_bees: nbt.int(MAX_ENTITIES).unwrap_or(DEFAULT_MAX_BEES),
         }
     }
 
@@ -197,9 +215,14 @@ impl BeehiveLive {
         self.stored.is_empty()
     }
 
-    /// `BeehiveBlockEntity.isFull`.
+    /// `BeehiveBlockEntity.isFull` as Paper has it: exactly the capacity.
     pub fn is_full(&self) -> bool {
-        self.stored.len() == MAX_OCCUPANTS
+        i64::try_from(self.stored.len()).is_ok_and(|count| count == i64::from(self.max_bees))
+    }
+
+    /// Whether another bee fits (`addOccupant`).
+    pub fn has_room(&self) -> bool {
+        i64::try_from(self.stored.len()).is_ok_and(|count| count < i64::from(self.max_bees))
     }
 }
 
@@ -667,7 +690,7 @@ pub fn set_stay_out(mob: &mut crate::entity::mob::Mob, ticks: i32) {
 /// `BeehiveBlockEntity.addOccupant`: a bee enters when there is room.
 pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
     let has_room = super::with_live(world, pos, |_, live| match &live.state {
-        LiveState::Beehive(hive) => !hive.is_full(),
+        LiveState::Beehive(hive) => hive.has_room(),
         _ => false,
     })
     .unwrap_or(false);
@@ -705,7 +728,7 @@ pub fn add_occupant(world: &mut dyn BlockWorld, pos: BlockPos, bee_id: i32) {
         let LiveState::Beehive(hive) = &mut live.state else {
             return false;
         };
-        if hive.stored.len() >= MAX_OCCUPANTS {
+        if !hive.has_room() {
             return false;
         }
         if let Some(flower) = flower

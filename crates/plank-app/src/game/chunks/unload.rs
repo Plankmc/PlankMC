@@ -95,7 +95,9 @@ impl ChunkManager {
         // chunk's items leave the store.
         let key = self.key(pos);
         save_holder_entities(&mut holder, &mut self.items, key, ctx);
-        self.items.unload_chunk(pos);
+        if holder.is_ready() {
+            self.items.unload_chunk(pos);
+        }
         let persistent = holder.is_persistent();
         if needs_save(&holder.state, ctx.game_time) {
             stats.saved_on_unload += 1;

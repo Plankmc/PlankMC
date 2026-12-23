@@ -228,20 +228,7 @@ impl ServerState {
         if stack.is_empty() {
             return None;
         }
-        // `ServerPlayer.drop`: the dropped item's statistic and the `drop` statistic.
-        self.award_stat(
-            connection,
-            plank_game::stat::StatKey::new(
-                plank_game::stat::StatKind::Dropped,
-                stack.item().name(),
-            ),
-            stack.count(),
-        );
-        self.award_stat(
-            connection,
-            plank_game::stat::StatKey::custom(plank_game::stat::custom::DROP),
-            1,
-        );
+        let (name, count) = (stack.item().name(), stack.count());
         let crouching = self.tracking.is_crouching(connection);
         let player = self.players.get(&connection)?;
         let pos = player.pos();
@@ -270,11 +257,7 @@ impl ServerState {
         let scope = self.hook_scope();
         let item = ItemRef::of(&stack);
         let hooks = Arc::clone(&self.ports.hooks);
-        let decision = hooks.ask(|hooks| {
-            let event = hooks::DropItem { player: who, item };
-            hooks.drop_item(scope, &event)
-        });
-        if decision.is_cancelled() {
+        if self.drop_refused(who, item) {
             self.put_back(connection, stack, thrown_from_hand);
             return None;
         }
@@ -285,13 +268,48 @@ impl ServerState {
                 item_entity,
                 item,
             });
+            if thrown_from_hand {
+                self.award_drop(connection, name, count);
+            }
         }
         id
     }
 
+    /// Whether `player.drop_item` cancels `player`'s drop of `item`.
+    pub(crate) fn drop_refused(&mut self, player: PlayerRef, item: ItemRef) -> bool {
+        let scope = self.hook_scope();
+        self.ports
+            .hooks
+            .ask(|hooks| {
+                let event = hooks::DropItem { player, item };
+                hooks.drop_item(scope, &event)
+            })
+            .is_cancelled()
+    }
+
+    /// `ServerPlayer.drop` of a stack thrown from the hand (the drop key, a creative drop, a
+    /// menu throw): the item's `dropped` statistic and the `drop` statistic.
+    pub(crate) fn award_drop(&mut self, connection: ConnectionId, item: &str, count: i32) {
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::new(plank_game::stat::StatKind::Dropped, item),
+            count,
+        );
+        self.award_stat(
+            connection,
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::DROP),
+            1,
+        );
+    }
+
     /// Paper's return of a cancelled drop: into the empty main hand, onto a similar main-hand
     /// stack when one item was thrown from the hand and it has room, else wherever it fits.
-    fn put_back(&mut self, connection: ConnectionId, stack: ItemStack, thrown_from_hand: bool) {
+    pub(crate) fn put_back(
+        &mut self,
+        connection: ConnectionId,
+        stack: ItemStack,
+        thrown_from_hand: bool,
+    ) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

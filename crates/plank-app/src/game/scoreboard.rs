@@ -244,6 +244,21 @@ pub(crate) fn team_for_holder(board: &Scoreboard, holder: &str) -> Option<Team> 
         .cloned()
 }
 
+/// A decorated display name (`Entity.getDisplayName` without its team) in its team's format.
+/// The holder is the name's insertion: a player's name, another entity's UUID. Not for a
+/// name already formatted.
+pub(crate) fn in_team_format(board: &Scoreboard, name: &TextComponent) -> TextComponent {
+    let holder = name.style.insertion.as_deref();
+    let Some(team) = holder.and_then(|holder| team_for_holder(board, holder)) else {
+        return name.clone();
+    };
+    let mut inner = name.clone();
+    inner.style.insertion = None;
+    inner.style.hover_event = None;
+    inner.style.click_event = None;
+    apply_team_format(name, inner, &team)
+}
+
 /// `PlayerTeam.getFormattedDisplayName`: the display name in square brackets, in the
 /// team's colour, carrying the insertion and hover of the display style.
 pub(crate) fn formatted_team_name(team: &Team) -> TextComponent {
@@ -1118,16 +1133,14 @@ impl ServerState {
         }
     }
 
-    /// Sends a scoreboard packet to every player.
+    /// Sends a scoreboard packet to every player of every level.
     pub(in crate::game) fn broadcast_scoreboard<
         P: plank_protocol::Packet + plank_protocol::Encode,
     >(
         &mut self,
         packet: &P,
     ) {
-        for player in self.players.values_mut() {
-            player.send(packet);
-        }
+        self.send_to_everyone_if(packet, |_| true);
     }
 }
 

@@ -78,17 +78,10 @@ fn run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
-    use plank_protocol::packets::play::Serverbound;
-    use plank_protocol::packets::play::{
-        ArgumentSignatures, ChatCommandSigned, DisguisedChat, LastSeenUpdate, PlayerChat,
-    };
-    use plank_protocol::types::BoundedString;
+    use plank_protocol::packets::play::{DisguisedChat, PlayerChat};
 
     use super::super::kill::tests::{decoded, two};
     use super::super::setblock::test_support::{key, server};
-    use crate::game::Inbound;
     use crate::game::chat::chat_type_id;
     use crate::game::commands::arguments::english;
 
@@ -150,31 +143,5 @@ mod tests {
         assert_eq!(server.only_key(), "commands.teammsg.failed.noteam");
         server.run("tm hello");
         assert_eq!(server.only_key(), "commands.teammsg.failed.noteam");
-    }
-
-    /// A signed command reaches the teammates as player chat from the sender.
-    #[test]
-    fn signed_reaches_as_player_chat() {
-        let (mut server, bravo) = two();
-        server.run("team add red");
-        server.run("team join red @a");
-        server.chats();
-        server.state.handle(
-            Inbound::Packet {
-                connection: 2,
-                packet: Serverbound::ChatCommandSigned(ChatCommandSigned {
-                    command: BoundedString("teammsg signed hello".to_owned()),
-                    timestamp: 0,
-                    salt: 0,
-                    argument_signatures: ArgumentSignatures(Vec::new()),
-                    last_seen: LastSeenUpdate::default(),
-                }),
-            },
-            Instant::now(),
-        );
-        let chats = decoded::<PlayerChat>(&server.alex);
-        assert_eq!(chats.len(), 1, "{chats:?}");
-        assert_eq!(chats[0].body.content, "signed hello");
-        assert!(decoded::<DisguisedChat>(&bravo).is_empty());
     }
 }

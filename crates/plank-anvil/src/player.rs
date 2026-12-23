@@ -193,9 +193,6 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
 ///   time, only if absent), `Paper.LastLogin` (the login time) and `Paper.LastSeen` (`now_ms`),
 ///   as Paper's `CraftPlayer` writes them;
 /// * `Health 20f` and `DeathTime 0s` when the player was reset to full health (D12);
-/// * `RootVehicle.Entity.Pos`, set to the saved position when it differs from the loaded one.
-///   Paper respawns the vehicle from its stored position and remounts the player, which would
-///   otherwise teleport the player back to where the vehicle was left;
 /// * only when `fields.items` is `Some` (M7 D19): `Inventory` and `EnderItems` (written even
 ///   when empty, as vanilla does) and `equipment` (removed when absent or empty, as vanilla
 ///   omits it). With `None` the three loaded keys are kept unchanged;
@@ -207,8 +204,6 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
 pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
     let fields = &save.fields;
     let mut doc = save.raw.as_deref().cloned().unwrap_or_default();
-    let loaded_pos: Option<[f64; 3]> = exactly(doc.numbers("Pos"));
-
     doc.insert("Pos", doubles(fields.pos));
     doc.insert("Motion", doubles(fields.motion));
     doc.insert(
@@ -269,10 +264,6 @@ pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
     let paper = doc.compound_entry("Paper");
     paper.insert("LastLogin", save.login_ms);
     paper.insert("LastSeen", now_ms);
-
-    if !loaded_pos.is_some_and(|loaded| same_position(loaded, fields.pos)) {
-        move_root_vehicle(&mut doc, fields.pos);
-    }
     doc
 }
 
@@ -646,24 +637,6 @@ fn write_abilities(target: &mut Compound, abilities: &StoredAbilities) {
     target.insert("mayBuild", abilities.may_build);
     target.insert("flySpeed", abilities.fly_speed);
     target.insert("walkSpeed", abilities.walk_speed);
-}
-
-/// Sets the stored vehicle's position to the player's (R64). Only an existing
-/// `RootVehicle.Entity` compound is changed; nothing is created.
-fn move_root_vehicle(doc: &mut Compound, pos: [f64; 3]) {
-    if let Some(vehicle) = doc
-        .compound_mut("RootVehicle")
-        .and_then(|root| root.compound_mut("Entity"))
-    {
-        vehicle.insert("Pos", doubles(pos));
-    }
-}
-
-/// Whether two positions are bit-for-bit equal (a `NaN` never matches).
-fn same_position(a: [f64; 3], b: [f64; 3]) -> bool {
-    a.iter()
-        .zip(b.iter())
-        .all(|(x, y)| x.to_bits() == y.to_bits() && !x.is_nan())
 }
 
 /// A `List<Double>` (vanilla's `Vec3` codec).
@@ -1207,56 +1180,29 @@ mod tests {
         assert_eq!(back.equipment, fresh.fields.items.unwrap().equipment);
     }
 
+    /// `saveParentVehicle` stores the root vehicle at its own position; the player's `Pos` is
+    /// the seat, so it never overwrites the vehicle's.
     #[test]
-    fn a_vehicle_is_moved_only_when_the_player_moved() {
+    fn a_saved_vehicle_keeps_its_own_position() {
         let vehicle = Compound::new()
             .with("Attach", Tag::IntArray(vec![1, 2, 3, 4]))
             .with(
                 "Entity",
                 Compound::new()
-                    .with("id", "minecraft:horse")
-                    .with("Pos", doubles([1.5, 64.0, -2.5]))
-                    .with("Motion", doubles([0.0, -0.1, 0.0])),
+                    .with("id", "minecraft:happy_ghast")
+                    .with("Pos", doubles([1.5, 64.0, -2.5])),
             );
         let raw = Compound::new()
-            .with("Pos", doubles([1.5, 64.0, -2.5]))
+            .with("Pos", doubles([100.0, 64.0, 100.0]))
             .with("RootVehicle", vehicle.clone());
         let mut save = new_player_save();
         save.raw = Some(Arc::new(raw));
-        let uuid = Uuid::nil();
+        save.fields.pos = [3.2, 67.4, -2.5];
 
-        let unmoved = merge_player(&save, uuid, 0);
-        assert_eq!(unmoved.compound("RootVehicle"), Some(&vehicle));
-
-        save.fields.pos = [10.5, 70.0, 3.5];
-        let moved = merge_player(&save, uuid, 0);
-        let root = moved.compound("RootVehicle").unwrap();
-        assert_eq!(root.get("Attach"), vehicle.get("Attach"));
-        let entity = root.compound("Entity").unwrap();
-        assert_eq!(entity.get("Pos"), Some(&doubles([10.5, 70.0, 3.5])));
-        assert_eq!(entity.string("id"), Some("minecraft:horse"));
-        assert_eq!(entity.get("Motion"), Some(&doubles([0.0, -0.1, 0.0])));
-        let keys: Vec<&str> = entity.iter().map(|(k, _)| k).collect();
-        assert_eq!(keys, ["id", "Pos", "Motion"]);
-
-        // A vehicle without an `Entity` compound is left alone; none is created.
-        let mut odd = new_player_save();
-        odd.raw = Some(Arc::new(
-            Compound::new().with("RootVehicle", Compound::new().with("Attach", 1i32)),
-        ));
-        let doc = merge_player(&odd, uuid, 0);
-        assert_eq!(
-            doc.compound("RootVehicle"),
-            Some(&Compound::new().with("Attach", 1i32))
-        );
-        assert!(!merge_player(&new_player_save(), uuid, 0).contains_key("RootVehicle"));
-    }
-
-    #[test]
-    fn a_nan_position_never_counts_as_unchanged() {
-        assert!(same_position([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]));
-        assert!(!same_position([1.0, 2.0, 3.0], [1.0, 2.0, 3.5]));
-        assert!(!same_position([f64::NAN, 2.0, 3.0], [f64::NAN, 2.0, 3.0]));
+        let doc = merge_player(&save, Uuid::nil(), 0);
+        assert_eq!(doc.compound("RootVehicle"), Some(&vehicle));
+        assert_eq!(doc.get("Pos"), Some(&doubles([3.2, 67.4, -2.5])));
+        assert!(!merge_player(&new_player_save(), Uuid::nil(), 0).contains_key("RootVehicle"));
     }
 
     #[test]

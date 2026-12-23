@@ -354,6 +354,9 @@ pub enum TakeCraft {
     /// The take came through `Slot.remove` (`tryRemove`): the taken stack's count.
     #[default]
     Removed,
+    /// The take came through `Slot.remove` of a result slot, which gives the whole stack
+    /// but adds only the amount asked for to `removeCount`.
+    Asked(i32),
     /// A number-key swap take: `onSwapCraft(count)` (only the empty-source branch passes the
     /// target's count; the other swap branches pass 0).
     Swap(i32),
@@ -376,6 +379,9 @@ pub struct Access<'a> {
     /// and explicit `Slot.setChanged`): menus that send their whole state on each notification
     /// repeat it that many times.
     pub local_notifications: u32,
+    /// The mount equipment slots (a bit per local index) that the operation set
+    /// (`Slot.set`, as opposed to a change in place).
+    pub equipment_sets: u32,
     /// How the next result `onTake` counts its `crafted` statistic (see [`TakeCraft`]); the
     /// click engine sets it for swap takes, a menu's quick move for its own, and a result
     /// menu that counts spends it (`std::mem::take`).
@@ -425,6 +431,9 @@ impl Access<'_> {
                 if let Some(target) = self.local.get_mut(slot.index) {
                     *target = value;
                     self.local_changed = true;
+                    if matches!(slot.kind, SlotKind::MountArmor(..)) {
+                        self.equipment_sets |= 1 << slot.index;
+                    }
                     // `setItem` and `Slot.set`'s own `setChanged`.
                     self.notify_local(slot, 2);
                 }
@@ -734,6 +743,8 @@ pub struct MenuCore {
     remote_data: Vec<i32>,
     /// The stack on the cursor.
     pub carried: ItemStack,
+    /// [`Access::equipment_sets`] of the clicks since the owner of the mount cleared it.
+    pub equipment_sets: u32,
     state_id: i32,
     pub(crate) quickcraft_status: i32,
     pub(crate) quickcraft_type: i32,
@@ -752,6 +763,7 @@ impl MenuCore {
             remote_carried: RemoteSlot::default(),
             remote_data: Vec::new(),
             carried: ItemStack::EMPTY,
+            equipment_sets: 0,
             state_id: 0,
             quickcraft_status: 0,
             quickcraft_type: 0,
@@ -1025,6 +1037,7 @@ macro_rules! split {
                 external: $crate::menu::shorten($external),
                 local_changed: false,
                 local_notifications: 0,
+                equipment_sets: 0,
                 take_craft: $crate::menu::TakeCraft::Removed,
                 random: $random,
             },
@@ -1321,6 +1334,14 @@ impl PlayerMenus {
             let (core, logic, mut access) = split!(&mut self.inventory, inventory, None);
             removed(core, logic.as_mut(), &mut access, player, out);
         }
+    }
+
+    /// `inventoryMenu.sendAllDataToRemote()` with Paper's off-hand slot after it: window 0,
+    /// also while another menu is open.
+    pub fn send_inventory_data(&mut self, inventory: &mut PlayerInventory, out: &mut MenuOutput) {
+        let (core, logic, access) = split!(&mut self.inventory, inventory, None);
+        core.send_all_data(logic.as_ref(), &access, out);
+        self.send_off_hand(inventory, out);
     }
 
     /// Server-side close (`closeContainer`): `container_close` for the open menu, then

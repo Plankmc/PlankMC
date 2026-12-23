@@ -51,7 +51,7 @@ use crate::game::commands::arguments::{
     RotationArgument, Vec3Argument, wrap_degrees,
 };
 use crate::game::commands::level_change::{
-    change_entity_level, change_level, source_target, target_level, with_level,
+    change_entity_level, change_level, reset_target_camera, source_target, target_level, with_level,
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
@@ -337,6 +337,7 @@ fn perform(
             vec![],
         ));
     }
+    reset_target_camera(exec, target);
     if target_level(target) != level {
         return move_to_level(exec, target, level, pos, relatives, angles);
     }

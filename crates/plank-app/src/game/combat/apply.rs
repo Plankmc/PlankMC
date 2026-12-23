@@ -194,19 +194,17 @@ impl ServerState {
             ),
             AttackEffect::SweepParticle { dx, dz } => self.sweep_particle(connection, dx, dz),
             AttackEffect::PostAttack { target, source } => {
-                self.post_attack(connection, target, &source);
+                let player = self.players.get(&connection);
+                if let Some(weapon) = player.map(super::super::player::Player::weapon_stack) {
+                    self.post_attack(connection, target, &source, &weapon);
+                }
             }
             AttackEffect::WeaponDamage { amount } => {
                 // `ItemStack.hurtEnemy`: the weapon's use, then its durability.
-                let used = self.players.get(&connection).map(|player| {
-                    player
-                        .inventory()
-                        .items
-                        .main_hand_stack()
-                        .item()
-                        .name()
-                        .to_owned()
-                });
+                let used = self
+                    .players
+                    .get(&connection)
+                    .map(|player| player.weapon_stack().item().name().to_owned());
                 if let Some(item) = used {
                     self.award_stat(
                         connection,
@@ -214,7 +212,7 @@ impl ServerState {
                         1,
                     );
                 }
-                self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
+                self.wear_weapon(connection, amount);
             }
             AttackEffect::DamageIndicators { pos, .. } => match hit {
                 Hurt::Through(hit) => self.damage_indicators(connection, hit, pos),
@@ -311,6 +309,53 @@ impl ServerState {
             AttackEffect::Impulse(impulse) => self.attacker_impulse(connection, impulse),
             AttackEffect::StabSwing => self.tracking.swing_attack(connection, &mut self.players),
         }
+    }
+
+    /// `itemAttackInteraction`'s wear of the attack's weapon: the main hand, or a Riptide
+    /// spin's trident wherever it is now. The spin keeps the worn trident as its weapon.
+    fn wear_weapon(&mut self, connection: ConnectionId, amount: i32) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if !player.is_auto_spin_attack() {
+            self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
+            return;
+        }
+        let weapon = player.weapon_stack();
+        let hand = if weapon == player.main_hand_stack() {
+            Some(EquipmentSlot::Mainhand)
+        } else if weapon == player.off_hand_stack() {
+            Some(EquipmentSlot::Offhand)
+        } else {
+            None
+        };
+        if let Some(slot) = hand {
+            self.damage_equipment(connection, slot, amount);
+            if let Some(player) = self.players.get_mut(&connection) {
+                let worn = if slot == EquipmentSlot::Offhand {
+                    player.off_hand_stack()
+                } else {
+                    player.main_hand_stack()
+                };
+                player.living_mut().spin_attack_item = worn;
+            }
+            return;
+        }
+        // The trident left both hands during the spin.
+        let infinite = player.game_mode() == GameMode::Creative;
+        let random = self.interaction.level_random();
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let items = &mut player.inventory_mut().items;
+        let Some(index) = (0..36).find(|&i| items.stack(i).is_some_and(|stack| stack == weapon))
+        else {
+            return;
+        };
+        let mut worn = weapon;
+        plank_game::inventory::durability::hurt_and_break(&mut worn, amount, infinite, random);
+        items.set_stack(index, worn.clone());
+        player.living_mut().spin_attack_item = worn;
     }
 
     /// `animate` of `target` (1 critical, 2 magic) to the attacker and its trackers.
@@ -632,8 +677,8 @@ impl ServerState {
             return;
         };
         let facts = self.player_facts();
-        if let Some((_, events)) = self.with_player_living(victim, &facts, |state, _, ctx| {
-            apply_knockback(state, ctx, strength, x, z)
+        if let Some(((), events)) = self.with_player_living(victim, &facts, |state, _, ctx| {
+            apply_knockback(state, ctx, strength, x, z);
         }) {
             self.apply_living_events(victim, events);
         }
@@ -748,7 +793,7 @@ impl ServerState {
             return;
         };
         let attacker_id = attacker.entity_id();
-        let weapon = attacker.main_hand_stack();
+        let weapon = attacker.weapon_stack();
         #[allow(
             clippy::cast_possible_truncation,
             reason = "vanilla reads the ratio as a float"
@@ -792,7 +837,7 @@ impl ServerState {
                     let victim_ref = EntityRef::Stored(id);
                     if self.hurt_mob(id, source, enchanted * strength).hurt {
                         self.knock_back(victim_ref, SWEEP_KNOCKBACK, x, z);
-                        self.post_attack(connection, victim_ref, source);
+                        self.post_attack(connection, victim_ref, source, &weapon);
                     }
                     continue;
                 }
@@ -817,7 +862,7 @@ impl ServerState {
             let outcome = self.hurt_with_outcome(victim_connection, source, enchanted * strength);
             if outcome.hurt {
                 self.knock_back(victim_ref, SWEEP_KNOCKBACK, x, z);
-                self.post_attack(connection, victim_ref, source);
+                self.post_attack(connection, victim_ref, source, &weapon);
             }
         }
     }
@@ -977,8 +1022,9 @@ impl ServerState {
     }
 
     /// `doPostAttackEffects` for `target` hurt by `connection`'s attack: the victim's
-    /// equipment first (Thorns: damage to the attacker, the armor's durability), then the
-    /// attacker's weapon (Fire Aspect: the victim burns).
+    /// equipment first (Thorns: damage to the attacker, the armor's durability), then
+    /// `weapon`'s (Fire Aspect: the victim burns): `getWeaponItem` for an attack, the
+    /// stabbing hand's stack for a stab.
     #[allow(
         clippy::too_many_lines,
         reason = "one arm per post-attack effect, players and mobs"
@@ -988,6 +1034,7 @@ impl ServerState {
         connection: ConnectionId,
         target: EntityRef,
         source: &DamageSource,
+        weapon: &plank_items::ItemStack,
     ) {
         let (facts, equipment) = match target {
             EntityRef::Player(id) => {
@@ -1014,7 +1061,6 @@ impl ServerState {
             return;
         };
         let attacker_id = attacker.entity_id();
-        let weapon = attacker.main_hand_stack();
         let victim_pos = facts.pos;
         // M10b B44: Wind Burst reads the attacker's fall distance and flight.
         let mut attacker_facts = EntityFacts::at(EntityRef::Player(attacker_id), attacker.pos());
@@ -1145,7 +1191,7 @@ impl ServerState {
                 );
             };
         plank_game::enchant::post_attack_streaming(
-            &weapon,
+            weapon,
             &equipment,
             Some(&facts),
             Some(&attacker_facts),

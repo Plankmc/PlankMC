@@ -22,6 +22,7 @@ use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
 use super::{deliver_now, player_state};
+use crate::game::village::merchant::TradeAnswer;
 use crate::game::{ServerState, containers, recipes};
 
 /// Standing eye height.
@@ -212,6 +213,7 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     let name = player.name().to_owned();
     let mut out = MenuOutput::default();
     let mark = state.outbox_len();
+    let before = crate::game::village::merchant::before_take(state, connection);
     // A container menu lends its storage and validity (M7 W4-M).
     containers::with_menus_random(
         state,
@@ -234,15 +236,32 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     if out.refused_locked {
         debug!("{name}: a click touched a locked stack and was refused");
     }
+    // M11e ME: the trade event of a take from a merchant's result slot, inside the click
+    // like Paper's.
+    let mut answer = crate::game::village::merchant::ask_pending_trade(state, connection);
+    if matches!(answer, Some(TradeAnswer::Refused)) {
+        answer = None;
+        crate::game::village::merchant::refuse_trade(state, connection, before.as_ref());
+        // Nothing of the refused take is sent or thrown.
+        out = MenuOutput::default();
+    }
+    // A thrown trade result leaves after its trade.
+    let thrown =
+        if matches!(answer, Some(TradeAnswer::Allowed(_))) && click.input == ClickInput::Throw {
+            out.drop_marks.clear();
+            std::mem::take(&mut out.drops)
+        } else {
+            Vec::new()
+        };
+    let announce = state
+        .world
+        .level_state
+        .rules()
+        .get_bool("show_advancement_messages");
     let awards = if let Some(player) = state.players.get_mut(&connection) {
         // The craft's award, then the inventory trigger of the broadcast (both before the
         // click's slot updates, like vanilla).
-        let awards = recipes::flush_crafted(player);
-        let announce = state
-            .world
-            .level_state
-            .rules()
-            .get_bool("show_advancement_messages");
+        let awards = recipes::flush_crafted(player, announce);
         recipes::inventory_changed(player, announce);
         awards
     } else {
@@ -255,9 +274,22 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     containers::announce_mount_equipment(state, click.input);
     deliver_now(state, connection, out);
     state.detect_equipment_updates(connection);
-    // M11e ME: a take from a merchant's result slot waits for the trade event and the
-    // merchant's own bookkeeping.
-    crate::game::village::merchant::process_pending_trade(state, connection);
+    // The merchant's own bookkeeping of the trade.
+    let trade = crate::game::village::merchant::finish_pending_trade(
+        state,
+        connection,
+        answer,
+        before.as_ref(),
+    );
+    if let Some(trade) = trade {
+        // The first throw of a Ctrl+Q goes on, also when the drop is refused.
+        for drop in thrown {
+            crate::game::village::merchant::drop_result(state, connection, drop.stack);
+        }
+        if click.input == ClickInput::Throw && click.button == 1 {
+            crate::game::village::merchant::repeat_throw(state, connection, &trade);
+        }
+    }
 }
 
 /// `handleBundleItemSelectedPacket`: the entry of a bundle the player scrolled to, toggled on

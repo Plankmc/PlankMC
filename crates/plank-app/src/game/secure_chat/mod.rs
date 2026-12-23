@@ -26,6 +26,12 @@ pub(crate) use payload::{SignedBody, profile_key_payload, signed_payload};
 /// A signed chat message may be this old before the server only logs a warning.
 const MESSAGE_EXPIRES_AFTER_SERVER_MS: i64 = 5 * 60 * 1000;
 
+/// Whether a message of `timestamp` is older than the server's five minutes (vanilla's
+/// `PlayerChatMessage.hasExpiredServer`).
+pub(crate) fn is_expired(timestamp: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(timestamp) > MESSAGE_EXPIRES_AFTER_SERVER_MS
+}
+
 /// A validated chat session and its decoder chain.
 #[derive(Debug)]
 struct ChatSession {
@@ -93,6 +99,8 @@ pub(crate) enum DecodeFailure {
     OutOfOrderChat,
     /// The signature does not verify for the expected link.
     InvalidSignature,
+    /// A signed command's argument names are not the ones the command takes.
+    InvalidCommandSignature,
 }
 
 impl DecodeFailure {
@@ -104,6 +112,7 @@ impl DecodeFailure {
             Self::ChainBroken => "chat.disabled.chain_broken",
             Self::OutOfOrderChat => "chat.disabled.out_of_order_chat",
             Self::InvalidSignature => "chat.disabled.invalid_signature",
+            Self::InvalidCommandSignature => "chat.disabled.invalid_command_signature",
         }
     }
 }
@@ -173,18 +182,11 @@ impl PlayerChatState {
         self.last_seen.apply_offset(offset)
     }
 
-    /// Consumes one chat-chain index per signed command argument without verifying it (the
-    /// arguments are relayed unsigned). Keeping the counter in step avoids breaking a later
-    /// chat.
-    pub fn advance_unverified(&mut self, count: usize) {
-        let Some(decoder) = self.decoder.as_mut() else {
-            return;
-        };
-        let mut link = decoder.next_link;
-        for _ in 0..count {
-            link = link.and_then(SignedLink::advance);
+    /// Ends the chain: every later message of this session is refused.
+    pub fn break_chain(&mut self) {
+        if let Some(decoder) = self.decoder.as_mut() {
+            decoder.next_link = None;
         }
-        decoder.next_link = link;
     }
 
     /// Decodes a chat packet in vanilla's order.
@@ -198,6 +200,24 @@ impl PlayerChatState {
         now_ms: i64,
         enforce: bool,
     ) -> Result<Decoded, DecodeFailure> {
+        let body = SignedBody {
+            content: packet.message.0.as_str(),
+            timestamp: packet.timestamp,
+            salt: packet.salt,
+            last_seen,
+        };
+        self.unpack(packet.signature.as_ref(), &body, now_ms, enforce)
+    }
+
+    /// Decodes one signed body, a chat message or a command argument, on the sender's chain
+    /// (vanilla's `SignedMessageChain.Decoder.unpack`).
+    pub fn unpack(
+        &mut self,
+        signature: Option<&MessageSignature>,
+        body: &SignedBody<'_>,
+        now_ms: i64,
+        enforce: bool,
+    ) -> Result<Decoded, DecodeFailure> {
         let Some(session) = self.session.as_ref() else {
             return if enforce {
                 Err(DecodeFailure::MissingProfileKey)
@@ -205,7 +225,7 @@ impl PlayerChatState {
                 Ok(Decoded::Unsigned)
             };
         };
-        let Some(signature) = packet.signature.as_ref() else {
+        let Some(signature) = signature else {
             return Err(DecodeFailure::MissingProfileKey);
         };
         if session.data.public_key.expires_at < now_ms {
@@ -217,21 +237,15 @@ impl PlayerChatState {
         let Some(link) = decoder.next_link else {
             return Err(DecodeFailure::ChainBroken);
         };
-        if packet.timestamp < decoder.last_timestamp {
+        if body.timestamp < decoder.last_timestamp {
             decoder.next_link = None;
             return Err(DecodeFailure::OutOfOrderChat);
         }
         // Vanilla records the timestamp before verifying the signature.
-        decoder.last_timestamp = packet.timestamp;
-        let body = SignedBody {
-            content: packet.message.0.as_str(),
-            timestamp: packet.timestamp,
-            salt: packet.salt,
-            last_seen,
-        };
+        decoder.last_timestamp = body.timestamp;
         if !session
             .key
-            .verify_sha256(&signed_payload(link, &body), signature.0.as_slice())
+            .verify_sha256(&signed_payload(link, body), signature.0.as_slice())
         {
             decoder.next_link = None;
             return Err(DecodeFailure::InvalidSignature);
@@ -240,8 +254,7 @@ impl PlayerChatState {
         Ok(Decoded::Signed {
             link,
             signature: signature.clone(),
-            older_than_five_minutes: now_ms.saturating_sub(packet.timestamp)
-                > MESSAGE_EXPIRES_AFTER_SERVER_MS,
+            older_than_five_minutes: is_expired(body.timestamp, now_ms),
         })
     }
 
@@ -624,8 +637,9 @@ mod tests {
         );
     }
 
+    /// A command argument takes its link like a chat message and only with its own signature.
     #[test]
-    fn a_signed_command_advances_the_chain_without_verifying() {
+    fn a_command_argument_verifies_on_the_same_chain_as_chat() {
         let session_id = Uuid::from_u128(1);
         let (mut state, player, _) = signed_state(session_id);
         state
@@ -636,17 +650,32 @@ mod tests {
                 false,
             )
             .unwrap();
-        state.advance_unverified(2);
+        let argument = chat(player, session_id, 1, "argument", 1_000, &[]);
+        let body = SignedBody {
+            content: "argument",
+            timestamp: 1_000,
+            salt: 5,
+            last_seen: &[],
+        };
+        assert!(matches!(
+            state.unpack(argument.signature.as_ref(), &body, 1_000, false),
+            Ok(Decoded::Signed { link, .. }) if link.index == 1
+        ));
+        assert_eq!(
+            state.unpack(None, &body, 1_000, false),
+            Err(DecodeFailure::MissingProfileKey)
+        );
         assert!(
             state
                 .decode(
-                    &chat(player, session_id, 3, "b", 1_000, &[]),
+                    &chat(player, session_id, 2, "b", 1_000, &[]),
                     &[],
                     1_000,
                     false
                 )
                 .is_ok()
         );
+        state.break_chain();
         assert_eq!(
             state.decode(
                 &chat(player, session_id, 3, "c", 1_000, &[]),
@@ -654,7 +683,7 @@ mod tests {
                 1_000,
                 false
             ),
-            Err(DecodeFailure::InvalidSignature)
+            Err(DecodeFailure::ChainBroken)
         );
     }
 

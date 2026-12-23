@@ -255,6 +255,16 @@ pub fn step(world: &mut dyn BlockWorld, kind: TickKind) -> bool {
     true
 }
 
+/// Whether the next [`step`] of the block kind runs a command block's tick.
+pub fn next_is_command_block(world: &mut dyn BlockWorld) -> bool {
+    let Some(tick) = runner(world.context(), TickKind::Block).to_run.front() else {
+        return false;
+    };
+    let (kind, pos) = (tick.kind, tick.pos);
+    let state = world.state(pos);
+    block_id(state) == kind && crate::blocks::command_block::is_command_block(state)
+}
+
 /// `cleanupAfterTick`: forget the run list (ticks that did not run are gone, as vanilla).
 pub fn finish(world: &mut dyn BlockWorld, kind: TickKind) {
     runner(world.context(), kind).cleanup();

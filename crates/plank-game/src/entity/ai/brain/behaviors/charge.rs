@@ -6,6 +6,7 @@
 //! the target. It stops when the target is gone, the mob is tamed, it charged far enough, the
 //! target escaped, the line of sight is lost or a cooldown appeared.
 
+use plank_items::components::equippable::EquipmentSlot;
 use plank_types::Vec3;
 
 use crate::entity::EntityRef;
@@ -200,12 +201,17 @@ impl ChargeAttack {
         self.stop(cx, memories, time);
     }
 
-    /// `dealDamageToTarget`: the attack damage attribute through the hurt pipeline.
+    /// `dealDamageToTarget`: the attack damage attribute through the hurt pipeline, then the
+    /// post-attack effects (Thorns) of a hit.
     fn deal_damage_to_target(cx: &mut AiCx<'_, '_>, victim: EntityRef) {
         let source = Self::damage_source(cx);
         #[allow(clippy::cast_possible_truncation, reason = "vanilla casts to float")]
         let damage = cx.mob.attribute("minecraft:attack_damage") as f32;
-        cx.mob.hurt(victim, &source, damage);
+        if cx.mob.hurt(victim, &source, damage).hurt {
+            let weapon = cx.mob.mob().mob.equipment.get(EquipmentSlot::Mainhand);
+            let weapon = weapon.clone();
+            crate::entity::mob::attack::post_attack(cx.mob, victim, &weapon, &source);
+        }
     }
 
     /// `dealKnockBack`: the speed factor from the charge speed and the speed effects,

@@ -75,6 +75,8 @@ pub struct TravelState {
     pub emission_motion: Vec3,
     /// The last move bounced (`restituteMovementAfterCollisions`).
     pub bounced: bool,
+    /// `horizontalCollision` as the travel's last move leaves it.
+    pub horizontal: bool,
 }
 
 /// What one move step did.
@@ -394,6 +396,7 @@ fn travel_move(
     state.below = result.below(state.below);
     state.emission_motion = state.motion;
     state.bounced = result.bounced;
+    state.horizontal = result.horizontal;
     state.moved = Vec3::new(
         state.moved.x + result.movement.x,
         state.moved.y + result.movement.y,

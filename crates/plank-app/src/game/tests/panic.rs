@@ -284,6 +284,48 @@ fn a_tick_panic_saves_and_disconnects_the_players_of_every_level() {
     }
 }
 
+/// A panic inside a command block's command, which reaches the players of every level, stops
+/// the server like any tick panic: nobody is lost, every player is saved in their level.
+#[test]
+fn a_panic_in_a_command_block_command_saves_every_player() {
+    use plank_game::world::BlockWorld as _;
+    use plank_game::world::flags::UpdateFlags;
+
+    let players = [
+        who(1, "Alex", LevelId::NETHER),
+        who(2, "Bea", LevelId::OVERWORLD),
+    ];
+    let mut setup = setup(&players);
+    let positions: Vec<[f64; 3]> = players
+        .iter()
+        .map(|who| position(&setup.game.state, *who))
+        .collect();
+    install_panicking_hooks(&mut setup.game.state);
+    let pos = plank_types::BlockPos::new(4, -50, 4);
+    let mut world = setup.game.state.level_blocks();
+    let block = plank_data::blocks::default_state("minecraft:command_block").unwrap();
+    assert!(world.set_block_default(pos, block, UpdateFlags::ALL));
+    world
+        .block_entity_mut(pos)
+        .unwrap()
+        .nbt
+        .insert("Command", plank_nbt::Tag::String("kill @a".into()));
+    let power = plank_data::blocks::default_state("minecraft:redstone_block").unwrap();
+    assert!(world.set_block_default(
+        plank_types::BlockPos::new(4, -49, 4),
+        power,
+        UpdateFlags::ALL
+    ));
+    drop(world);
+
+    setup.game.run();
+
+    for ((who, client), pos) in setup.clients.iter().zip(positions) {
+        assert_saved(&setup.storage, *who, pos);
+        assert!(client.recorder.packet_ids().contains(&cb::DISCONNECT));
+    }
+}
+
 /// After a recovered panic: the suspect is gone and saved, every other player is still there,
 /// saved in their level, ticked and able to move, and the game is on the overworld.
 fn assert_recovered(setup: &mut Setup, suspect: Option<Who>, half_moved: Option<ConnectionId>) {
@@ -470,4 +512,62 @@ fn a_panic_in_a_console_command_in_another_level_goes_back_to_the_overworld() {
     assert_eq!(setup.game.state.world.level, LevelId::OVERWORLD);
     assert!(!setup.game.state.players_parked());
     assert_eq!(setup.game.state.player_level(2), Some(LevelId::OVERWORLD));
+}
+
+/// Runs a real game loop over `generator` on `MemoryStorage`; the receiver gets, for each
+/// stop request, whether storage had already been shut down.
+fn run_loop(
+    generator: Arc<dyn ChunkGenerator>,
+) -> (
+    Server,
+    std::thread::JoinHandle<()>,
+    std::sync::mpsc::Receiver<bool>,
+) {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let inbox = GameInbox::new();
+    let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
+    let world = WorldSetup {
+        info: info(),
+        generator,
+        other_levels: Vec::new(),
+        storage: storage.clone(),
+        features: None,
+    };
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_stop_request(move || {
+        let _ = tx.send(storage.requests().contains(&Request::Shutdown));
+    });
+    (server, std::thread::spawn(move || game.run()), rx)
+}
+
+/// A panic in a tick ends the process: the world is saved first, then the stop is asked for
+/// with the failure flag set.
+#[test]
+fn a_tick_panic_saves_then_asks_for_a_failed_stop() {
+    let (server, thread, asked) = run_loop(Arc::new(PanickingTick));
+    let saved_first = asked
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the loop asks to stop");
+    assert!(saved_first, "storage was shut down before the request");
+    assert!(server.failure_flag().load(Ordering::SeqCst));
+    server.shutdown();
+    thread.join().unwrap();
+
+    // A handler installed after the failure still hears of it.
+    let (tx, late) = std::sync::mpsc::channel();
+    server.on_stop_request(move || {
+        let _ = tx.send(());
+    });
+    assert!(late.try_recv().is_ok());
+}
+
+/// An ordinary stop is no failure and asks for nothing.
+#[test]
+fn an_ordinary_stop_is_not_a_failure() {
+    let (server, thread, asked) = run_loop(Arc::new(TestGenerator));
+    server.shutdown();
+    thread.join().unwrap();
+    assert!(!server.failure_flag().load(Ordering::SeqCst));
+    assert!(asked.try_recv().is_err());
 }

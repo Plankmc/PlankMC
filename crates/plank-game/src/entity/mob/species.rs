@@ -1249,6 +1249,7 @@ pub const SPECIES_KEYS: &[&str] = &[
     "Patrolling",
     "Wave",
     "CanJoinRaid",
+    "RaidId",
     "Sheared",
     "Color",
     // M11c2 WD: the warden (its anger table and its vibration listener state).
