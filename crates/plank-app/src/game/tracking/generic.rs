@@ -135,9 +135,6 @@ pub(in crate::game) struct Pairing {
     pub kind_values: Option<Vec<EntityDataItem>>,
     /// M11a: a living entity's head yaw (`getYHeadRot`): the pairing's `add_entity` carries
     /// the last one sent, and an update sends `rotate_head` when its packed value moved by at
-    /// `detectEquipmentUpdates` run by the pairing (Paper, SPIGOT-3789): the stacks not yet
-    /// sent, which go to a new viewer ahead of its bundle.
-    pub detected_equipment: Option<Bytes>,
     /// least one step. `None` for entities without a head (0 in `add_entity`).
     pub head_yaw: Option<f32>,
     /// M11b (design D11): the vehicle the entity rides: its updates send only the rotation
@@ -249,8 +246,6 @@ pub(in crate::game) struct EntityTracker {
     /// before the first update.
     pub(super) kind_values: Option<Vec<EntityDataItem>>,
     /// M11a: `lastSentYHeadRot` ([`Pairing::head_yaw`]).
-    /// A pairing sent [`Pairing::detected_equipment`] and nobody has recorded it yet.
-    equipment_detected: bool,
     pub(super) last_head_yaw: i8,
     /// M11b: `lastPassengers` (empty at first, so a vehicle's first pass sends its passengers
     /// again).
@@ -373,7 +368,6 @@ impl EntityTracker {
             loaded_dirty: view.pairing.dirty_on_add,
             kind_values: None,
             last_head_yaw: view.pairing.head_yaw.map_or(0, pack_degrees),
-            equipment_detected: false,
             last_passengers: Vec::new(),
             was_riding: false,
         }
@@ -522,13 +516,9 @@ impl EntityTracker {
                 .leash_holder
                 .and_then(|holder| leash_dest_of(holder, players, owner_of, knot_of));
             let bundle = self.pairing_bundle(view, spawn_data, leash_dest);
-            self.equipment_detected |= view.pairing.detected_equipment.is_some();
             for id in added {
                 self.seen_by.insert(id);
                 self.force_resync = true;
-                if let Some(packet) = &view.pairing.detected_equipment {
-                    send_to(players, id, packet);
-                }
                 for packet in &bundle {
                     send_to(players, id, packet);
                 }
@@ -881,14 +871,6 @@ impl Tracking {
         self.entities.get(&id).map_or_else(Vec::new, |tracker| {
             tracker.seen_by.iter().copied().collect()
         })
-    }
-
-    /// Whether a pairing of `id` since the last call sent its
-    /// [`Pairing::detected_equipment`]: the caller records those stacks as sent.
-    pub(in crate::game) fn take_equipment_detected(&mut self, id: i32) -> bool {
-        self.entities
-            .get_mut(&id)
-            .is_some_and(|tracker| std::mem::take(&mut tracker.equipment_detected))
     }
 
     /// `ChunkMap.removeEntity`: every viewer gets `remove_entities`.

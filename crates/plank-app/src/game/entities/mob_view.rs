@@ -87,8 +87,6 @@ pub(super) fn view(entity: &Entity, mob: &Mob, range: i32) -> Option<EntityView>
     if let Some(packet) = equipment_packet(base.id, &equipped) {
         pairing.packets.push(packet);
     }
-    pairing.detected_equipment =
-        unsent_equipment(mob).and_then(|changed| changes_packet(base.id, &changed));
     // M11b (design D11): `set_passengers` of the mob as a vehicle in its pairing; the
     // packet of its vehicle carries that vehicle's full passenger list and is added by
     // the tracker at pairing time.
@@ -249,25 +247,18 @@ pub(super) fn equipment_changes(entity: &mut Entity) -> Option<Bytes> {
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return None;
     };
-    let changed = unsent_equipment(mob)?;
-    for (slot, current) in &changed {
-        mob.mob.last_sent_equipment.set(*slot, current.clone());
+    let state = &mut mob.mob;
+    let mut changed = Vec::new();
+    for slot in SLOTS {
+        let current = state.equipment.get(slot);
+        if current != state.last_sent_equipment.get(slot) {
+            changed.push((slot, current.clone()));
+            state.last_sent_equipment.set(slot, current.clone());
+        }
     }
-    changes_packet(id, &changed)
-}
-
-/// The slots of `mob` that differ from the last stacks sent, `None` when none does.
-fn unsent_equipment(mob: &Mob) -> Option<Vec<(EquipmentSlot, ItemStack)>> {
-    let changed: Vec<_> = SLOTS
-        .iter()
-        .filter(|slot| mob.mob.equipment.get(**slot) != mob.mob.last_sent_equipment.get(**slot))
-        .map(|slot| (*slot, mob.mob.equipment.get(*slot).clone()))
-        .collect();
-    (!changed.is_empty()).then_some(changed)
-}
-
-/// `set_equipment` of the changed slots, the emptied ones included.
-fn changes_packet(id: i32, changed: &[(EquipmentSlot, ItemStack)]) -> Option<Bytes> {
+    if changed.is_empty() {
+        return None;
+    }
     encode(&SetEquipment {
         entity_id: VarInt(id),
         entries: changed

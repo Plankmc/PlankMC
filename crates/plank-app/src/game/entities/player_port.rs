@@ -1301,11 +1301,6 @@ impl GamePlayers<'_> {
                         &knot_of,
                     );
                 }
-                if self.tracking.take_equipment_detected(id)
-                    && let Some(entity) = world.context().entities.get_mut(id)
-                {
-                    let _ = super::mob_view::equipment_changes(entity);
-                }
             }
             EntityEvent::RiderEffect {
                 vehicle,
