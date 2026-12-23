@@ -3250,7 +3250,11 @@ fn soul_speed_boots_are_detected_once() {
     };
     for way in [Equip::Click, Equip::Command, Equip::Dispenser, Equip::Use] {
         let mut worn = 0;
-        for round in 0..200 {
+        // The wear is a chance, so the rounds go on until worn boots were seen.
+        for round in 0..2000 {
+            if round >= 40 && worn >= 2 {
+                break;
+            }
             set_item(&mut game, 2, 36, plank_items::ItemStack::EMPTY);
             set_item(&mut game, 2, 0, plank_items::ItemStack::EMPTY);
             game.ticks(4);

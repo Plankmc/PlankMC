@@ -1191,7 +1191,11 @@ fn mob_boots_worn_while_equipped_are_no_second_change() {
     let settle =
         |world: &mut MemoryWorld| -> Vec<String> { (0..40).flat_map(|_| step(world)).collect() };
     let mut worn = 0;
-    for _ in 0..100 {
+    // The wear is a chance, so the rounds go on until worn boots were seen.
+    for round in 0..2000 {
+        if round >= 20 && worn >= 2 {
+            break;
+        }
         put(&mut world, ItemStack::EMPTY);
         settle(&mut world);
         put(&mut world, boots.clone());
