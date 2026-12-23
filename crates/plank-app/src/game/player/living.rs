@@ -238,7 +238,11 @@ fn apply_saved_values(living: &mut LivingState, raw: &Compound, walk_speed: f32)
     }
     if let Some(max) = raw.double("Bukkit.MaxHealth") {
         living.attributes.set_base("minecraft:max_health", max);
-        let health = raw.float("Health").unwrap_or_else(|| living.max_health());
+        // A health that is no number reads as the maximum.
+        let health = raw
+            .float("Health")
+            .filter(|health| !health.is_nan())
+            .unwrap_or_else(|| living.max_health());
         living.health = health.clamp(0.0, living.max_health());
     }
     living.fall_flying = raw.boolean("FallFlying").unwrap_or(false);
@@ -465,7 +469,7 @@ impl LivingCtx for PlayerCtx<'_> {
         self.invulnerable
     }
 
-    fn silent(&self) -> bool {
+    fn is_silent(&self) -> bool {
         self.silent
     }
 

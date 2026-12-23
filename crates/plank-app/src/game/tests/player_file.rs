@@ -1,10 +1,10 @@
 //! The player file's flags on the live player, the data a command reads of a player, and the
 //! keys and attributes a save writes (`differential_player_file` compares them with Paper).
 
+use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
 use plank_protocol::packets::play::{ChatCommand, SetCarriedItem, SetEntityData};
 use plank_protocol::types::BoundedString;
-use plank_data::GameVersion;
 use plank_types::GameProfile;
 
 use super::*;
@@ -263,10 +263,15 @@ fn die_and_respawn(state: &mut ServerState, storage: &MemoryStorage, channel: &C
         },
         Instant::now(),
     );
-    for _ in 0..3 {
-        pump(state, storage, channel);
+    // The respawn waits for the chunks of its place.
+    for _ in 0..100 {
+        if !state.players[&1].is_dead() {
+            break;
+        }
         state.tick(Instant::now());
+        pump(state, storage, channel);
     }
+    assert!(!state.players[&1].is_dead(), "respawned");
 }
 
 /// `resetPlayerState`: the air after a respawn is the player's own maximum.
@@ -278,7 +283,6 @@ fn a_respawn_keeps_the_maximum_air() {
         join_with_raw(&mut state, &storage, &rx, 1, "Alex", raw);
         die_and_respawn(&mut state, &storage, &rx);
         let living = state.players[&1].living();
-        assert!(living.health > 0.0, "respawned");
         assert_eq!(living.air, maximum);
     }
 }
@@ -395,7 +399,7 @@ fn a_load_reads_the_glide_the_sleep_counter_and_the_post_effects() {
     assert_eq!(saved(&state, 1, "Alex").short("SleepTimer"), Some(50));
     let effects: Vec<Vec<String>> = decoded::<play::PostEffects>(&client)
         .into_iter()
-        .map(|packet| packet.effects.iter().map(|id| id.to_string()).collect())
+        .map(|packet| packet.effects.iter().map(ToString::to_string).collect())
         .collect();
     assert_eq!(effects, [vec!["minecraft:creeper".to_owned()]]);
 }

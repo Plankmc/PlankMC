@@ -676,6 +676,7 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
                 player.game_mode,
                 player.input,
             );
+            facts.silent = player.silent;
             facts.known_movement = crate::entity::riding::player_known_movement(
                 world,
                 player.entity_id,

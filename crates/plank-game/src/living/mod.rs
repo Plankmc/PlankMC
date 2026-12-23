@@ -58,6 +58,13 @@ pub struct Abilities {
     pub instabuild: bool,
 }
 
+/// Whether the flag mutes a sound an entity plays with `Entity.playSound(sound)`. 26.4 calls
+/// it where 26.3 calls `playSound(sound, volume, pitch)`, which a player overrides without
+/// reading the flag.
+pub fn mutes_own_sound(silent: bool) -> bool {
+    silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+}
+
 /// What the living rules read and use around the entity (D22): the port the application
 /// implements for a player (and M11 for mobs).
 pub trait LivingCtx {
@@ -102,8 +109,8 @@ pub trait LivingCtx {
     fn is_sleeping(&self) -> bool {
         false
     }
-    /// Whether the living entity is silent (`Entity.isSilent`): the 26.4 effect-added and
-    /// food consume sounds are skipped for a silent entity.
+    /// Whether the living entity is silent (`Entity.isSilent`). Not every sound reads it: a
+    /// player's `playSound(sound, volume, pitch)` does not ([`mutes_own_sound`]).
     fn is_silent(&self) -> bool {
         false
     }
@@ -153,10 +160,6 @@ pub trait LivingCtx {
     }
     /// The permanent `Invulnerable` flag.
     fn invulnerable(&self) -> bool {
-        false
-    }
-    /// `isSilent`: no sound is made for the entity.
-    fn silent(&self) -> bool {
         false
     }
     /// `hasClientLoaded` (players: the join and respawn windows refuse every hurt).

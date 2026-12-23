@@ -1811,6 +1811,7 @@ impl Player {
             alive: !self.living.is_dead_or_dying(),
             invulnerable_time: self.living.invulnerable_time,
             invulnerable: self.flags.invulnerable,
+            silent: self.flags.silent,
             // `isShiftKeyDown`, whatever the pose or flight.
             sneaking: self.movement.shift_key_down,
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,

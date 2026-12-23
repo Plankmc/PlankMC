@@ -1147,6 +1147,7 @@ fn player_snapshot(
                     alive: !player.is_dead(),
                     invulnerable_time: player.living().invulnerable_time,
                     invulnerable: player.flags().invulnerable,
+                    silent: player.flags().silent,
                     sneaking: tracking.is_holding_shift(connection),
                     creative_flying: game_mode == plank_types::GameMode::Creative
                         && player.is_flying(),
@@ -1240,6 +1241,7 @@ pub(crate) fn player_snapshot_full(
                 alive: !player.is_dead(),
                 invulnerable_time: player.living().invulnerable_time,
                 invulnerable: player.flags().invulnerable,
+                silent: player.flags().silent,
                 sneaking: tracking.is_holding_shift(connection),
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),

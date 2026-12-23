@@ -864,6 +864,8 @@ pub struct PlayerFacts {
     pub invulnerable_time: i32,
     /// The permanent `Invulnerable` flag.
     pub invulnerable: bool,
+    /// `isSilent()`.
+    pub silent: bool,
     /// Sneaking (the shift key is down).
     pub sneaking: bool,
     /// Flying in creative (`abilities.flying`).
@@ -948,6 +950,7 @@ impl PlayerFacts {
             alive: true,
             invulnerable_time: 0,
             invulnerable: false,
+            silent: false,
             sneaking: false,
             creative_flying: false,
             spectator: false,

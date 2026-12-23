@@ -178,7 +178,14 @@ pub fn hurt_enemy(
     target_on_ground: bool,
 ) -> Vec<AttackEffect> {
     let mut out = vec![AttackEffect::SmashAttacker];
-    if let Some(sound) = sound_id(smash_sound(target_on_ground, smash.fall_distance)) {
+    // 26.4's `MaceItem` asks a silent attacker; 26.3's does not.
+    let silent = world
+        .players()
+        .iter()
+        .any(|facts| facts.entity_id == smash.attacker && facts.silent);
+    if !crate::living::mutes_own_sound(silent)
+        && let Some(sound) = sound_id(smash_sound(target_on_ground, smash.fall_distance))
+    {
         out.push(AttackEffect::LevelSound {
             sound,
             except_attacker: false,

@@ -334,9 +334,10 @@ fn stop_spyglass(ctx: &mut dyn LivingCtx) {
     );
 }
 
-/// `Entity.playSound` (a player's own sound to everyone nearby, itself included).
+/// The spyglass's sounds (to everyone nearby, the user included); 26.3 plays them through
+/// `Player.playSound`, which does not read the silent flag.
 fn play_use_sound(ctx: &mut dyn LivingCtx, name: &str, source: SoundSource) {
-    if ctx.is_silent() {
+    if ctx.is_silent() && (!ctx.is_player() || crate::living::mutes_own_sound(true)) {
         return;
     }
     if let Some(sound) = consume::named_sound(name) {

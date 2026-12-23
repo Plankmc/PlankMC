@@ -1455,7 +1455,9 @@ pub fn cause_player_fall(
     }
     state.impulse.reset();
     let pos = ctx.position();
-    if let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage)) {
+    if !super::mutes_own_sound(ctx.is_silent())
+        && let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage))
+    {
         ctx.events().push(LivingEvent::OthersSound {
             sound,
             source: SoundSource::Players,
@@ -1468,7 +1470,7 @@ pub fn cause_player_fall(
     let below = block_containing(Vec3::new(pos.x, pos.y - f64::from(0.2_f32), pos.z));
     let block = ctx.world().state(below);
     if !plank_data::blocks::is_air(block)
-        && !ctx.silent()
+        && !ctx.is_silent()
         && let Some(physics) = plank_data::physics::state(block)
     {
         let sound_type = physics.sound_type();

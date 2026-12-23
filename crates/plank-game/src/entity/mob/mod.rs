@@ -610,7 +610,7 @@ pub fn player_facts(player: &PlayerFacts) -> LivingFacts {
         in_water: false,
         sprinting: player.sprinting,
         invisible: player.invisible,
-        silent: false,
+        silent: player.silent,
         sneaking: player.sneaking,
         head: player.head,
         hands: player.hands,

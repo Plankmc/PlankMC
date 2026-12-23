@@ -1045,7 +1045,7 @@ fn inline_consumable_sound_keeps_its_range() {
 
 /// An inline food sound keeps its event's source and position under the registry rule:
 /// 26.3 plays it through the level (neutral, even for a silent user), 26.4 through the user
-/// (its own source, nothing when silent).
+/// (its own source; a player is heard even when silent).
 #[test]
 fn inline_food_sound_follows_the_registry_rule() {
     use crate::world::events::SoundSource;
@@ -1097,10 +1097,12 @@ fn inline_food_sound_follows_the_registry_rule() {
         direct(&run(GameVersion::V26_3, true)),
         Some((location.clone(), SoundSource::Neutral, Vec3::ZERO, true))
     );
-    // 26.4: the user plays it, nothing when silent.
-    assert_eq!(direct(&run(GameVersion::V26_4, true)), None);
-    assert_eq!(
-        direct(&run(GameVersion::V26_4, false)),
-        Some((location, SoundSource::Players, Vec3::ZERO, false))
-    );
+    // 26.4: the user plays it; a player's `playSound` does not read the silent flag.
+    for silent in [true, false] {
+        assert_eq!(
+            direct(&run(GameVersion::V26_4, silent)),
+            Some((location.clone(), SoundSource::Players, Vec3::ZERO, false)),
+            "silent {silent}"
+        );
+    }
 }
