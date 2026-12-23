@@ -1037,6 +1037,7 @@ const CREAKING_HEALTH: &str = "Creaking health sent to the client";
 const WITHER_DEFAULTS: &str = "Wither values sent at their default";
 const OLD_EQUIPMENT: &str = "Equipment of a summoned mob sent again";
 const STRAY_TIME: &str = "Skeleton freezing time";
+const WARDEN_POSES: &str = "Poses of the warden";
 
 const SHEARED: &str = "level_particles explosion at (2.5000, -59.3000, 2.5000) dist (0, 0, 0) \
     speed (0, 0, 0) count 1";
@@ -1135,6 +1136,20 @@ const OPEN_LINES: &[OpenLines] = &[
         "wither built and charging",
         None,
         Some("entity_data E1 [9=100f, 16=0, 17=0, 18=0, 19=220]"),
+    ),
+    open_lines(
+        "sculk_shrieker_warden",
+        WARDEN_POSES,
+        "shrieks and the warden",
+        Some("entity_data E1 [6=pose 13, 9=500f]"),
+        Some("entity_data E1 [9=500f]"),
+    ),
+    open_lines(
+        "sculk_shrieker_warden",
+        WARDEN_POSES,
+        "shrieks and the warden",
+        Some("entity_data E1 [6=pose 0]"),
+        None,
     ),
     old_equipment("conversions_zombie"),
     old_equipment("conversions_zombie_26_4"),
@@ -1544,6 +1559,13 @@ pub(crate) async fn clear_victims(lab: &mut Lab<'_>) -> Result<()> {
     .await
 }
 
+/// Alpha's attributes once he picked up the golden sword a mob dropped. Whether he does so
+/// within the death's ticks is drawn: the motion of a dropped item (`ItemEntity`'s
+/// constructor) decides whether it comes within reach, like the pickup lines
+/// [`without_pickup`] drops.
+const PICKED_SWORD: &str = "attributes @Alpha [attack_speed=4 \
+    [minecraft:base_attack_speed:-2.4000000953674316:0]]";
+
 async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     for kind in SPECIES {
@@ -1572,7 +1594,7 @@ async fn hit_death_body(lab: &mut Lab<'_>) -> Result<()> {
             &format!("{kind}: killing hit and death"),
             from,
             Style::QUIET,
-            &|l| hit_line(l, &v, &seen),
+            &|l| hit_line(l, &v, &seen).filter(|l| l != PICKED_SWORD),
         );
         clear_victims(lab).await?;
         lab.steps("clear", 2).await?;
