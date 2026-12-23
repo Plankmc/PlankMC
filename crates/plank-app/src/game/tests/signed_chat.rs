@@ -33,6 +33,8 @@ use super::super::secure_chat::{
 use super::{Channel, Recorder, info, pump, state_full};
 use crate::Inbound;
 
+mod commands;
+
 const PLAYER_PRIV: &[u8] = include_bytes!("../../../tests/fixtures/m5/keys/player_priv.der");
 const PLAYER_PUB: &[u8] = include_bytes!("../../../tests/fixtures/m5/keys/player_pub.der");
 const MOJANG_PRIV: &[u8] = include_bytes!("../../../tests/fixtures/m5/keys/mojang_priv.der");
