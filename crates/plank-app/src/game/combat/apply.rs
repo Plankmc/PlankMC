@@ -28,6 +28,8 @@
 //! directly); the damage indicators read its health; the post-attack effects use its
 //! equipment, and Fire Aspect sets its fire ticks.
 
+use std::cell::RefCell;
+
 use bytes::Bytes;
 use plank_data::shapes::Aabb;
 use plank_game::attribute::definitions::names;
@@ -38,7 +40,7 @@ use plank_game::combat::strength::StrengthEvent;
 use plank_game::combat::{mace, sweep};
 use plank_game::enchant::condition::EntityFacts;
 use plank_game::enchant::effects::{PostAttackEffect, PostAttackTarget};
-use plank_game::enchant::value::SourceRandom;
+use plank_game::enchant::value::{SharedRandom, SourceRandom};
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::index::IndexEntry;
 use plank_game::entity::mob::living::{hurt_stored, with_living};
@@ -1303,13 +1305,15 @@ impl ServerState {
             &mut self.block_changes.context.entity_random,
             plank_game::util::java_random::JavaRandom::new(0),
         );
-        let mut level_random = self.interaction.level_random().clone();
+        // One level random for the requirements and for what the effects draw from it.
+        let level_random = RefCell::new(self.interaction.level_random().clone());
         let mut apply_effect =
             |effect: PostAttackEffect,
              random: &mut plank_game::util::java_random::JavaRandom,
              _world: &mut Option<&mut dyn plank_game::world::BlockWorld>| {
                 self.block_changes.context.entity_random =
                     std::mem::replace(random, plank_game::util::java_random::JavaRandom::new(0));
+                *self.interaction.level_random() = level_random.borrow().clone();
                 let entity_of = |who: PostAttackTarget| match who {
                     PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
                         EntityRef::Player(attacker_id)
@@ -1410,6 +1414,7 @@ impl ServerState {
                     &mut self.block_changes.context.entity_random,
                     plank_game::util::java_random::JavaRandom::new(0),
                 );
+                level_random.replace(self.interaction.level_random().clone());
             };
         plank_game::enchant::post_attack_streaming(
             weapon,
@@ -1417,12 +1422,12 @@ impl ServerState {
             Some(&facts),
             Some(&attacker_facts),
             source,
-            &mut SourceRandom(&mut level_random),
+            &mut SharedRandom(&level_random),
             None,
             &mut entity_random,
             &mut apply_effect,
         );
-        *self.interaction.level_random() = level_random;
+        *self.interaction.level_random() = level_random.into_inner();
         self.block_changes.context.entity_random = entity_random;
     }
 
