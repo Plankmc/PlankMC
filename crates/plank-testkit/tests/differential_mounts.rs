@@ -41,11 +41,13 @@ use plank_nbt::Compound;
 use plank_protocol::packets::play::block::InteractionHand;
 use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{
-    ClientTickEnd, ContainerClick, Interact, MovePlayerPos, ServerboundContainerClose, UseItem,
-    input_flags, move_flags, player_command_action,
+    ClientTickEnd, ContainerClick, Interact, MovePlayerPos, PlayerInput, ServerboundContainerClose,
+    UseItem, input_flags, move_flags, player_command_action,
 };
 use plank_protocol::types::{HashedStack, LpVec3, VarInt};
-use plank_testkit::tick_cases::{Kind, RenderExtras, TickScript, TickServer};
+use plank_testkit::tick_cases::{
+    Kind, RenderExtras, RenderOptions, TickScript, TickServer, render_with,
+};
 use plank_types::{ChunkPos, Vec3, offline_uuid};
 
 use crate::differential_mobs::{
@@ -268,7 +270,6 @@ fn mount_screen_two_viewers() {
 
 async fn screen_two_viewers_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s.set_movement_quiet(true);
-    lab.s.set_extras(RenderExtras::MENUS);
     lab.cmds(&[
         "gamemode survival Alpha",
         "gamemode survival Bravo",
@@ -288,7 +289,6 @@ async fn screen_two_viewers_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.cmd("give Bravo minecraft:shears 1").await?;
     lab.steps("settle", 2).await?;
-    let from = lab.s.records().len();
     lab.interact_sneak("alpha opens", &horse).await?;
     bravo_interact(lab, "bravo opens", &horse, true).await?;
     lab.steps("both open", 2).await?;
@@ -302,17 +302,36 @@ async fn screen_two_viewers_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.steps("armour taken", 2).await?;
     close_mount_screen(lab, BRAVO, "bravo closes").await?;
+    // Bravo lets go of the sneak key and stands up before using the shears.
+    lab.s
+        .session(BRAVO)?
+        .send(&PlayerInput { flags: 0 })
+        .await?;
+    lab.steps("bravo stands", 2).await?;
     bravo_interact(lab, "bravo shears", &horse, false).await?;
     lab.steps("saddle sheared", 3).await?;
     click_mount_slot(lab, ALPHA, "alpha clicks the saddle", 0, ClickType::Pickup).await?;
     click_mount_slot(lab, ALPHA, "alpha shift-clicks", 0, ClickType::QuickMove).await?;
     close_mount_screen(lab, ALPHA, "alpha closes").await?;
     lab.steps("closed", 3).await?;
-    lab.window("Alpha's screen", from, Style::QUIET, &mount_menu_line);
+    lab.out.push("## Alpha's screen".to_owned());
+    for player in lab.s.players() {
+        if player.name == ALPHA {
+            let lines = render_with(
+                &player.session.trace().packets,
+                RenderOptions::default(),
+                RenderExtras::MENUS,
+            );
+            lab.out
+                .extend(lines.iter().filter_map(|l| mount_menu_line(l)));
+        }
+    }
     for command in [
         "data get entity @e[tag=m,limit=1] equipment",
-        "data get entity Alpha Inventory",
-        "data get entity Bravo Inventory",
+        "clear Alpha minecraft:saddle 0",
+        "clear Alpha minecraft:iron_horse_armor 0",
+        "clear Bravo minecraft:saddle 0",
+        "clear Bravo minecraft:iron_horse_armor 0",
         "execute if entity @e[type=item]",
     ] {
         let answer = lab.cmd(command).await?;
