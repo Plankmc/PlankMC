@@ -139,8 +139,35 @@ fn stored(world: &Path) -> Vec<(String, String)> {
             format!("{} overrides spawn", short(id)),
             spawn_text(data.and_then(|data| data.compound("spawn"))),
         ));
+        let state = data.map_or_else(
+            || "-".to_owned(),
+            |data| {
+                format!(
+                    "initialized {:?} game_type {:?}",
+                    data.boolean("initialized"),
+                    data.int("game_type")
+                )
+            },
+        );
+        rows.push((format!("{} overrides state", short(id)), state));
     }
     rows
+}
+
+/// Prints every level's `paper/level_overrides` as stored.
+fn dump(label: &str, world: &Path) {
+    for id in DIMENSIONS {
+        let path = world
+            .join("dimensions/minecraft")
+            .join(short(id))
+            .join("data/paper/level_overrides.dat");
+        let overrides = read_gzip_nbt(&path).unwrap();
+        println!(
+            "DOC [{label}] {}: {:?}",
+            short(id),
+            overrides.as_ref().and_then(|root| root.compound("data"))
+        );
+    }
 }
 
 /// The rows of what a client received about levels and the spawn from `from` on: the last of
@@ -161,7 +188,10 @@ fn seen(session: &Session, from: usize) -> Vec<(String, String)> {
             }
             "respawn" => {
                 let p: Respawn = packet.decode_spawn_form().unwrap();
-                login = Some(("respawn level", p.spawn.dimension.to_string()));
+                // A join is told by its `login`, whatever follows it.
+                if !matches!(login, Some(("login level", _))) {
+                    login = Some(("respawn level", p.spawn.dimension.to_string()));
+                }
             }
             "player_position" if position.is_none() => {
                 let p: PlayerPosition = decode(packet).unwrap();
@@ -291,6 +321,20 @@ fn run(
             });
             std::thread::sleep(Duration::from_secs(1));
             paper.save_all().unwrap();
+            let failures: Vec<String> = paper
+                .log()
+                .unwrap()
+                .lines()
+                .filter(|line| line.contains("Failed to parse saved data"))
+                .map(|line| {
+                    line.split_once("]: ")
+                        .map_or(line, |(_, text)| text)
+                        .to_owned()
+                })
+                .collect();
+            if !failures.is_empty() {
+                rows.push(("log parse failures".to_owned(), failures.join("; ")));
+            }
             paper.stop_and_copy_world(&dest).unwrap();
         }
         Kind::Plank => {
@@ -336,14 +380,11 @@ const KNOWN: &[(&str, &str)] = &[
     // The success message's text is another package's (fix/client-state-2).
     ("setworldspawn", "reply to execute"),
     // On its import of a vanilla world, Paper searches a spawn for the levels the world
-    // spawn is not in; Plank leaves that to Paper.
-    ("vanilla nether: open", "stored overworld overrides spawn"),
-    ("vanilla nether: open", "stored the_end overrides spawn"),
-    // Plank 26.4 completes the end's overrides from `level.dat`; Paper then keeps them.
-    (
-        "upgraded vanilla nether: Paper after",
-        "stored the_end overrides spawn",
-    ),
+    // spawn is not in; Plank writes them not initialised and leaves the search to Paper.
+    ("vanilla nether: open", "stored overworld overrides"),
+    ("vanilla nether: open", "stored the_end overrides"),
+    ("vanilla overworld: open", "stored the_nether overrides"),
+    ("vanilla overworld: open", "stored the_end overrides"),
 ];
 
 /// Prints both columns of a step and records the differences.
@@ -397,6 +438,11 @@ fn hand_over(
     let (paper, paper_world) = run(Kind::Paper, &props, version, Some(world), &[], first);
     let (plank, result) = run(Kind::Plank, &props, version, Some(plank_world), &[], first);
     compare(&format!("{label}: open"), &paper, &plank, failures);
+    dump(
+        &format!("{label}: Paper"),
+        &paper_world.path().join("world"),
+    );
+    dump(&format!("{label}: Plank"), &result.path().join("world"));
     let again = Some(("Cara", &[] as &[String], false));
     let (paper, _a) = run(
         Kind::Paper,
@@ -471,6 +517,11 @@ fn make_vanilla_world(version: GameVersion, dimension: &str) -> tempfile::TempDi
     make_world(&props, &[set_spawn(dimension)])
 }
 
+/// `vanilla nether` or `vanilla overworld`.
+fn vanilla_label(dimension: &str) -> String {
+    format!("vanilla {}", short(dimension).trim_start_matches("the_"))
+}
+
 fn finish(failures: &[String]) {
     assert!(
         failures.is_empty(),
@@ -505,19 +556,15 @@ fn spawn_dimension_26_3() {
         &[set_spawn("minecraft:the_nether")],
         &mut failures,
     );
-    let world = make_vanilla_world(version, "minecraft:the_nether");
-    let world = world.path().join("world");
-    for (k, v) in stored(&world) {
-        println!("TABLE made [vanilla nether] {k}: {v}");
+    for dimension in ["minecraft:the_nether", "minecraft:overworld"] {
+        let label = vanilla_label(dimension);
+        let world = make_vanilla_world(version, dimension);
+        let world = world.path().join("world");
+        for (k, v) in stored(&world) {
+            println!("TABLE made [{label}] {k}: {v}");
+        }
+        hand_over(&label, version, &world, &world, &[], &mut failures);
     }
-    hand_over(
-        "vanilla nether",
-        version,
-        &world,
-        &world,
-        &[],
-        &mut failures,
-    );
     finish(&failures);
 }
 
@@ -556,16 +603,12 @@ fn spawn_dimension_26_4() {
         &[],
         &mut failures,
     );
-    let old = make_vanilla_world(GameVersion::V26_3, "minecraft:the_nether");
-    let old = old.path().join("world");
-    let plank = upgraded(&old);
-    hand_over(
-        "upgraded vanilla nether",
-        version,
-        &old,
-        plank.path(),
-        &[],
-        &mut failures,
-    );
+    for dimension in ["minecraft:the_nether", "minecraft:overworld"] {
+        let label = format!("upgraded {}", vanilla_label(dimension));
+        let old = make_vanilla_world(GameVersion::V26_3, dimension);
+        let old = old.path().join("world");
+        let plank = upgraded(&old);
+        hand_over(&label, version, &old, plank.path(), &[], &mut failures);
+    }
     finish(&failures);
 }
