@@ -69,6 +69,7 @@ thread_local! {
 /// providers made by [`suggest_from`].
 pub(crate) fn with_suggestion_data<R>(
     state: &ServerState,
+    command: &str,
     entity_views: Vec<EntityTargetView>,
     compute: impl FnOnce() -> R,
 ) -> R {
@@ -109,12 +110,16 @@ pub(crate) fn with_suggestion_data<R>(
             .map(|id| id.to_string())
             .collect(),
         stopwatches: state.stopwatches.ids(),
-        // The snapshot outlives the borrow of the state, so it holds each player's data.
+        // The snapshot outlives the borrow of the state, so it holds each player's data,
+        // built only for a command that can hold an `nbt=` selector option: the option's
+        // name is in the text as written, quoted or not.
         player_views: {
             let world = StateWorld::new(state);
             let mut views = world.players();
-            for view in &mut views {
-                view.nbt = world.player_nbt(view);
+            if command.contains("nbt") {
+                for view in &mut views {
+                    view.nbt = world.player_nbt(view);
+                }
             }
             views
         },
