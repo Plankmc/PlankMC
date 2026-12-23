@@ -7,12 +7,13 @@ use plank_types::Vec3;
 use super::effects::behaviour::remove_attribute_modifiers;
 use super::state::LivingState;
 use super::tick::PlayerBody;
+use crate::interaction::shoot::SPIN_FLAG;
 
 /// The reset of a respawn after a death (Paper's `ServerPlayer.reset`, `die` and the effects
-/// of the death screen). `keep_inventory` also holds for a spectator. The modifiers of items
+/// of the death screen). `keep_level` is what the death decided. The modifiers of items
 /// the player no longer has must already be gone, as the health is filled to the maximum
 /// left.
-pub fn reset_after_death(state: &mut LivingState, keep_inventory: bool) {
+pub fn reset_after_death(state: &mut LivingState, keep_level: bool) {
     let effects: Vec<u32> = state.effects.active.keys().copied().collect();
     for effect in effects {
         remove_attribute_modifiers(&mut state.attributes, effect);
@@ -21,7 +22,10 @@ pub fn reset_after_death(state: &mut LivingState, keep_inventory: bool) {
     state.effects = fresh.effects;
     state.absorption = fresh.absorption;
     state.food = fresh.food;
+    // Only the item use ends: a Riptide spin keeps its flag with its ticks and trident.
+    let spin = state.use_state.flags & SPIN_FLAG;
     state.use_state = fresh.use_state;
+    state.use_state.flags |= spin;
     state.air = fresh.air;
     state.fire_ticks = fresh.fire_ticks;
     state.ticks_frozen = fresh.ticks_frozen;
@@ -41,7 +45,7 @@ pub fn reset_after_death(state: &mut LivingState, keep_inventory: bool) {
     state.death_time = 0;
     state.dead = false;
     state.skip_drop_experience = false;
-    if !keep_inventory {
+    if !keep_level {
         state.experience.level = 0;
         state.experience.progress = 0.0;
         state.experience.total = 0;
@@ -76,7 +80,6 @@ pub fn reset_body_after_death(body: &mut PlayerBody) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interaction::shoot::SPIN_FLAG;
 
     /// Paper's reset only ends the item use: a Riptide spin keeps its flag with its ticks.
     #[test]

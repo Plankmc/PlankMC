@@ -21,7 +21,8 @@
 //!    vanilla loads them on the spot; an exit from the end waits out of the level);
 //! 3. `restoreFrom` and `reset`: the player is the same, and only what
 //!    [`plank_game::living::restore`] lists is reset (health, food, effects, air, fire and
-//!    so on); the inventory and experience stay with `keep_inventory` (or for a spectator),
+//!    so on). Whether the inventory dropped and whether the level stays were decided at the
+//!    death (`player::death`): the respawn reads no rule and empties nothing;
 //!    everything else — score, attributes and their modifiers, cooldowns, the ender chest,
 //!    the recipe book — stays in any case;
 //! 4. the packets of S9: abilities, Paper's `max_health` snapshot, `respawn` (keep nothing,
@@ -86,10 +87,6 @@ const NO_RESPAWN_BLOCK_AVAILABLE: u8 = 0;
 const REDUCED_DEBUG_INFO_ON: i8 = 22;
 /// Entity event 23: reduced debug info off.
 const REDUCED_DEBUG_INFO_OFF: i8 = 23;
-/// The inventory indices a respawn without `keep_inventory` empties (the 36 slots and the
-/// equipment).
-const INVENTORY_SLOTS: std::ops::RangeInclusive<usize> = 0..=42;
-
 /// How the world-spawn respawn finds its position (`PlayerSpawnFinder.findSpawn`): with an
 /// adventure default game type there is no walk, only the height fix-up at the spawn; with
 /// a spectator default game type there is none since 26.4 either — the spawn block's bottom
@@ -108,8 +105,8 @@ pub(super) enum SpawnWalk {
 /// What a respawn keeps of the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Keep {
-    /// A respawn after death: the inventory, experience and score with `keep_inventory`.
-    Inventory(bool),
+    /// A respawn after death: what the death left.
+    Death,
     /// The respawn after the end credits (`keepAllPlayerData`): everything.
     All,
 }
@@ -163,7 +160,6 @@ impl ServerState {
             }
         });
         let rules = self.world.level_state.rules();
-        let keep_inventory = rules.get_bool("keep_inventory");
         let immediate = rules.get_bool("immediate_respawn");
         let radius = rules.get_int("respawn_radius").unwrap_or(10);
         let destination = self.respawn_destination(connection, radius, !won, first);
@@ -173,11 +169,7 @@ impl ServerState {
                 player.set_level(destination.level);
             }
         }
-        let keep = if won {
-            Keep::All
-        } else {
-            Keep::Inventory(keep_inventory)
-        };
+        let keep = if won { Keep::All } else { Keep::Death };
         self.in_level(destination.level, true, |state| {
             state.finish_respawn(connection, &destination, keep, immediate);
         });
@@ -220,9 +212,8 @@ impl ServerState {
             player,
             |s, player| {
                 match keep {
-                    Keep::Inventory(keep_inventory) => {
-                        let keep = keep_inventory || player.is_spectator();
-                        player.restore_after_death(keep);
+                    Keep::Death => {
+                        player.restore_after_death();
                     }
                     Keep::All => {
                         // Paper reuses the player and `restoreFrom(itself, true)` keeps everything;
@@ -620,18 +611,15 @@ impl ServerState {
 
 impl Player {
     /// The respawn after a death, on the same player: everything stays but what
-    /// [`restore`] resets. `keep` is `keep_inventory` or a spectator.
-    fn restore_after_death(&mut self, keep: bool) {
-        if !keep {
-            // The dropped items give nothing any more; the same items worn again count as new.
+    /// [`restore`] resets.
+    fn restore_after_death(&mut self) {
+        // The items left the inventory at the death: what they gave goes now, and the same
+        // items worn again count as new.
+        if std::mem::take(&mut self.inventory_dropped) {
             forget_worn(self);
-            let items = &mut self.inventory.items;
-            for index in INVENTORY_SLOTS {
-                items.set_stack(index, ItemStack::EMPTY);
-            }
-            // Paper reuses the player: the selected hotbar slot stays.
         }
-        restore::reset_after_death(&mut self.living, keep);
+        let keep_level = std::mem::take(&mut self.keep_level);
+        restore::reset_after_death(&mut self.living, keep_level);
         self.saved_dead = false;
         let vitals = &mut self.movement.vitals;
         restore::reset_body_after_death(&mut vitals.body);

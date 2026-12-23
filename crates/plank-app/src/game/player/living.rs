@@ -144,6 +144,11 @@ impl Player {
             && let Some(raw) = self.raw.as_deref()
         {
             self.living = LivingState::from_nbt(raw);
+            // `CraftPlayer.readExtraData`: a file without it keeps no level.
+            self.keep_level = raw
+                .compound("bukkit")
+                .and_then(|bukkit| bukkit.boolean("keepLevel"))
+                .unwrap_or(false);
             // `Player.readAdditionalSaveData`: a saved player without a seed draws one (a
             // player without a save keeps seed 0 until the first enchantment).
             if self.living.experience.seed == 0 {

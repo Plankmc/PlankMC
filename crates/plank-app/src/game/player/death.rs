@@ -216,9 +216,13 @@ impl ServerState {
             keep_inventory || spectator,
             experience,
         );
-        if !self.players.contains_key(&connection) {
+        let Some(player) = self.players.get_mut(&connection) else {
             return;
-        }
+        };
+        // Paper's `keepLevel`: the rule or a spectator, whatever the death event answers about
+        // the inventory. The respawn goes by these two, not by the rule as it is then.
+        player.keep_level = keep_inventory || spectator;
+        player.inventory_dropped = drops;
         // `ServerPlayer.die`'s `entity_die` at the player, itself the source: Paper
         // moves it below its (cancellable) death event, which is Plank's `ask_death`.
         {
