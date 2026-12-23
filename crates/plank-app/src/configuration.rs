@@ -401,6 +401,33 @@ mod tests {
     }
 
     #[test]
+    fn each_26_4_client_is_offered_the_core_pack_of_its_own_release() {
+        let plan = build_plan("Plank", GameVersion::V26_4, None, None).unwrap();
+        let offered = |packet: &Bytes| {
+            let (id, body) = split_packet_id(packet).unwrap();
+            assert_eq!(id, cb::SELECT_KNOWN_PACKS);
+            decode_exact::<SelectKnownPacksRequest>(body).unwrap().packs
+        };
+        // A 26.4.1 client (779) and a 26.4 one (778) each skip the registry contents because
+        // the pack they are offered is the one they know.
+        let (new, new_packs) = plan.opening(779);
+        assert_eq!(offered(new.last().unwrap()), vec![core_pack("26.4.1")]);
+        assert_eq!(new_packs, [core_pack("26.4.1")]);
+        let (old, old_packs) = plan.opening(778);
+        assert_eq!(offered(old.last().unwrap()), vec![core_pack("26.4")]);
+        assert_eq!(old_packs, [core_pack("26.4")]);
+        // Everything before the request is the same packets.
+        assert_eq!(new.len(), old.len());
+        assert_eq!(new[..new.len() - 1], old[..old.len() - 1]);
+        // A protocol the mode does not accept never gets here; it falls back to the canonical.
+        assert_eq!(plan.opening(1).1, [core_pack("26.4.1")]);
+        // 26.3 has one release and no other offer.
+        let plan = build_plan("Plank", GameVersion::V26_3, None, None).unwrap();
+        assert!(plan.alternate_offers.is_empty());
+        assert_eq!(plan.opening(777).1, [core_pack("26.3")]);
+    }
+
+    #[test]
     fn brand_payload_is_a_string() {
         let plan = build_plan("Plank", GameVersion::V26_3, None, None).unwrap();
         let (id, body) = split_packet_id(&plan.initial[0]).unwrap();

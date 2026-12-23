@@ -2026,12 +2026,12 @@ fn decode_as_at(root: Compound, pos: ChunkPos) -> ChunkLoadResult {
 
 // --- 26.4 mode: the same chunk in the 26.4 stored form ---------------------------------------
 
-/// The 26.4 stored form of the flat fixture: `status` instead of `Status`, `DataVersion` 5136.
+/// The 26.4 stored form of the flat fixture: `status` instead of `Status`, `DataVersion` 5141.
 fn flat_root_26_4() -> Compound {
     let mut root = flat_root();
     root.remove("Status");
     root.insert("status", Tag::from("minecraft:full"));
-    root.insert("DataVersion", 5136i32);
+    root.insert("DataVersion", 5141i32);
     root
 }
 
@@ -2052,7 +2052,7 @@ fn version_26_4_reads_and_writes_the_26_4_chunk_form() {
         );
         let chunk = loaded(decode_flat(root));
         let encoded = encode(&chunk, 1, overworld());
-        assert_eq!(encoded.int("DataVersion"), Some(5136));
+        assert_eq!(encoded.int("DataVersion"), Some(5141));
         assert_eq!(encoded.string("status"), Some("minecraft:full"));
         assert!(!encoded.contains_key("Status"));
         assert_eq!(

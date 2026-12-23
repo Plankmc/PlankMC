@@ -100,3 +100,125 @@ pub fn to_registry_ids(body: &[u8]) -> Result<Vec<u8>, EncodeError> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::VersionAdapter;
+    use crate::{State, encode_packet};
+
+    fn entry(rule: &str, value: &str) -> GameRuleEntry {
+        GameRuleEntry {
+            game_rule: Identifier::parse(rule).unwrap(),
+            value: value.to_owned(),
+        }
+    }
+
+    fn rule_id(rule: &str) -> i32 {
+        i32::try_from(rules().unwrap().id_of(rule).expect("a game rule")).unwrap()
+    }
+
+    /// A 26.4.1 body written by hand: the count, then a plain registry id and a string.
+    fn id_body(entries: &[(i32, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        VarInt(i32::try_from(entries.len()).unwrap())
+            .encode(&mut out)
+            .unwrap();
+        for (id, value) in entries {
+            VarInt(*id).encode(&mut out).unwrap();
+            value.encode(&mut out).unwrap();
+        }
+        out
+    }
+
+    fn name_body(entries: &[GameRuleEntry]) -> Vec<u8> {
+        let mut out = Vec::new();
+        SetGameRule {
+            entries: entries.to_vec(),
+        }
+        .encode(&mut out)
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn the_two_forms_carry_the_same_rules() {
+        let keep = rule_id("minecraft:keep_inventory");
+        let tick = rule_id("minecraft:random_tick_speed");
+        let by_id = id_body(&[(keep, "true"), (tick, "5")]);
+        let by_name = name_body(&[
+            entry("minecraft:keep_inventory", "true"),
+            entry("minecraft:random_tick_speed", "5"),
+        ]);
+        assert_eq!(from_registry_ids(&by_id).unwrap(), by_name);
+        assert_eq!(to_registry_ids(&by_name).unwrap(), by_id);
+        // The id is a plain VarInt with no offset: the first byte after the count.
+        assert_eq!(i32::from(by_id[1]), keep);
+    }
+
+    #[test]
+    fn the_entry_and_value_limits_hold() {
+        let keep = rule_id("minecraft:keep_inventory");
+        // 256 entries and a 64 character value are the largest packet.
+        let value = "x".repeat(MAX_VALUE_CHARS);
+        let largest: Vec<(i32, &str)> = (0..MAX_ENTRIES).map(|_| (keep, value.as_str())).collect();
+        let body = id_body(&largest);
+        let names = from_registry_ids(&body).unwrap();
+        assert_eq!(to_registry_ids(&names).unwrap(), body);
+        // One entry more, or one character more, is refused in both directions.
+        let too_many: Vec<(i32, &str)> =
+            (0..=MAX_ENTRIES).map(|_| (keep, value.as_str())).collect();
+        assert!(from_registry_ids(&id_body(&too_many)).is_err());
+        let long = "x".repeat(MAX_VALUE_CHARS + 1);
+        assert!(from_registry_ids(&id_body(&[(keep, long.as_str())])).is_err());
+        let entries = vec![entry("minecraft:keep_inventory", "x"); MAX_ENTRIES + 1];
+        assert!(to_registry_ids(&name_body(&entries)).is_err());
+        let entries = [entry("minecraft:keep_inventory", &long)];
+        assert!(to_registry_ids(&name_body(&entries)).is_err());
+    }
+
+    #[test]
+    fn a_bad_body_is_refused() {
+        let keep = rule_id("minecraft:keep_inventory");
+        let count = i32::try_from(rules().unwrap().len()).unwrap();
+        // An id outside the registry, a negative one and trailing bytes.
+        assert!(from_registry_ids(&id_body(&[(count, "true")])).is_err());
+        assert!(from_registry_ids(&id_body(&[(-1, "true")])).is_err());
+        let mut trailing = id_body(&[(keep, "true")]);
+        trailing.push(0);
+        assert!(from_registry_ids(&trailing).is_err());
+        // A cut body.
+        let cut = id_body(&[(keep, "true")]);
+        assert!(from_registry_ids(&cut[..cut.len() - 1]).is_err());
+        // A rule the registry does not have cannot be written as an id.
+        assert!(to_registry_ids(&name_body(&[entry("minecraft:no_such_rule", "1")])).is_err());
+    }
+
+    #[test]
+    fn the_session_translates_by_the_clients_protocol() {
+        let packet = encode_packet(&SetGameRule {
+            entries: vec![entry("minecraft:keep_inventory", "true")],
+        })
+        .unwrap();
+        let canonical = GameVersion::V26_4;
+        let old = VersionAdapter::new(canonical).with_client_protocol(778);
+        let new = VersionAdapter::new(canonical).with_client_protocol(779);
+        // A 26.4 client writes the identifier form, which the engine reads as it is.
+        assert_eq!(old.serverbound(State::Play, &packet).unwrap(), packet);
+        assert_eq!(
+            old.serverbound_to_session(State::Play, &packet).unwrap(),
+            packet
+        );
+        // A 26.4.1 client writes the registry id; the engine gets the identifier form.
+        let wire = new.serverbound_to_session(State::Play, &packet).unwrap();
+        assert_ne!(wire, packet);
+        assert_eq!(new.serverbound(State::Play, &wire).unwrap(), packet);
+        // The other packets and the other states are untouched.
+        let keep_alive = [0x7e, 1, 2, 3];
+        assert_eq!(
+            new.serverbound(State::Play, &keep_alive).unwrap(),
+            keep_alive
+        );
+        assert!(uses_registry_ids(779) && !uses_registry_ids(778));
+    }
+}

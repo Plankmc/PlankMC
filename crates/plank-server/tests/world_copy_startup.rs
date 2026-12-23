@@ -335,7 +335,7 @@ fn stored_data_version(world: &Path) -> Option<i32> {
 fn a_26_4_world_is_refused_in_26_3_mode() {
     let dir = server_dir();
     create_world(dir.path());
-    set_data_version(&dir.path().join("world"), 5136);
+    set_data_version(&dir.path().join("world"), 5141);
     let before = snapshot(&dir.path().join("world"));
 
     let output = run(
@@ -375,7 +375,7 @@ fn a_26_3_world_upgrades_on_a_copy_in_26_4_mode() {
     assert_eq!(stored_data_version(&dir.path().join("world")), Some(5023));
     assert_eq!(
         stored_data_version(&dir.path().join("world_v2")),
-        Some(5136)
+        Some(5141)
     );
     assert!(!dir.path().join("world_v2/.plank-upgrade").exists());
     let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
@@ -444,7 +444,7 @@ fn gates_a_26_3_snapshot_world_upgrades_on_a_copy_in_26_4_mode() {
     assert!(output.status.success(), "{}", text_of(&output));
     assert_eq!(
         stored_data_version(&dir.path().join("world_v2")),
-        Some(5136)
+        Some(5141)
     );
 }
 
@@ -498,4 +498,40 @@ fn gates_the_upgrade_names_the_data_packs_it_leaves_out() {
     let packs = fs::read_dir(dir.path().join("world_v2/datapacks")).unwrap();
     assert_eq!(packs.count(), 0);
     assert!(text.contains("MyPack"), "{text}");
+}
+
+/// A world saved by 26.4 (`DataVersion` 5136) is upgraded on a numbered copy in 26.4 mode and
+/// the original is left as it was.
+#[test]
+fn a_26_4_world_upgrades_on_a_copy_in_26_4_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5136);
+    let before = snapshot(&dir.path().join("world"));
+
+    let args = ["--game-version", "26.4.1", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert_eq!(stored_data_version(&dir.path().join("world")), Some(5136));
+    assert_eq!(
+        stored_data_version(&dir.path().join("world_v2")),
+        Some(5141)
+    );
+    assert!(!dir.path().join("world_v2/.plank-upgrade").exists());
+}
+
+/// A world newer than 26.4.1 is refused in 26.4 mode, whatever the copy policy says.
+#[test]
+fn a_world_newer_than_26_4_1_is_refused() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5142);
+    let before = snapshot(&dir.path().join("world"));
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, false);
+    assert!(!output.status.success(), "the server must not start");
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert!(!dir.path().join("world_v2").exists());
 }

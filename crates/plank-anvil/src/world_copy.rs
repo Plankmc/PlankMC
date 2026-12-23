@@ -995,7 +995,7 @@ mod upgrade_tests {
         let target = dir.path().join("world_v2");
         let reason = Incompatibility::GameVersion(GameVersion {
             stored: 5023,
-            supported: 5136,
+            supported: 5141,
         });
         copy_world(&world, &target, &reason).unwrap();
 
@@ -1008,7 +1008,7 @@ mod upgrade_tests {
             .unwrap();
         assert_eq!(
             level.compound("Data").unwrap().int("DataVersion"),
-            Some(5136)
+            Some(5141)
         );
         let mut region = RegionFile::open(&target.join("region/r.0.0.mca"), OpenMode::ReadOnly)
             .unwrap()
@@ -1016,7 +1016,7 @@ mod upgrade_tests {
         let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
         let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
         let (_, chunk, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
-        assert_eq!(chunk.int("DataVersion"), Some(5136));
+        assert_eq!(chunk.int("DataVersion"), Some(5141));
         assert_eq!(chunk.string("status"), Some("minecraft:noise_biomes"));
     }
 }

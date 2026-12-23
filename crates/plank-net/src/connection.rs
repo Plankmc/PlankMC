@@ -2259,3 +2259,43 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+    use plank_data::GameVersion;
+
+    /// The text of a refusal, flattened.
+    fn refusal(protocol: i32, version: GameVersion) -> Option<String> {
+        protocol_mismatch(protocol, version).map(|reason| format!("{reason:?}"))
+    }
+
+    #[test]
+    fn the_26_4_mode_accepts_both_releases_and_refuses_their_neighbours() {
+        for protocol in [778, 779] {
+            assert_eq!(refusal(protocol, GameVersion::V26_4), None, "{protocol}");
+        }
+        // Older clients are outdated, newer ones outdated servers: 777 is 26.3, 780 is next.
+        let older = refusal(777, GameVersion::V26_4).unwrap();
+        let newer = refusal(780, GameVersion::V26_4).unwrap();
+        assert!(older.contains("outdated_client"), "{older}");
+        assert!(newer.contains("outdated_server"), "{newer}");
+        assert!(older.contains("26.4.1"), "{older}");
+        // The 26.3 mode still takes its one protocol and refuses 26.4 clients.
+        assert_eq!(refusal(777, GameVersion::V26_3), None);
+        assert!(refusal(778, GameVersion::V26_3).unwrap().contains("still on"));
+        assert!(refusal(776, GameVersion::V26_3).unwrap().contains("Outdated client"));
+    }
+
+    #[test]
+    fn the_status_answers_an_accepted_client_with_its_own_protocol() {
+        assert_eq!(status_protocol(GameVersion::V26_4, 778), 778);
+        assert_eq!(status_protocol(GameVersion::V26_4, 779), 779);
+        // Everyone else sees the canonical protocol, so their list shows the mismatch.
+        for client in [777, 780, 0, -1] {
+            assert_eq!(status_protocol(GameVersion::V26_4, client), 779, "{client}");
+        }
+        assert_eq!(status_protocol(GameVersion::V26_3, 777), 777);
+        assert_eq!(status_protocol(GameVersion::V26_3, 778), 777);
+    }
+}

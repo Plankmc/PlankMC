@@ -496,7 +496,7 @@ fn upgraded_chunk_26_4(pos: ChunkPos) -> Compound {
     if let Some(record) = root.remove("below_zero_retrogen") {
         root.insert("retrogen", record);
     }
-    root.insert("DataVersion", 5136i32);
+    root.insert("DataVersion", 5141i32);
     if let Some(Tag::List(sections)) = root.get_mut("sections")
         && let Some(Tag::Compound(section)) = sections
             .iter_mut()
@@ -570,7 +570,7 @@ fn a_full_chunk_with_64_cell_biomes_survives_autosave_and_stop() {
 /// The POI record of that chunk, at the 26.4 data version.
 fn upgraded_poi_26_4(pos: ChunkPos) -> Compound {
     let mut root = upgraded_poi(pos);
-    root.insert("DataVersion", 5136i32);
+    root.insert("DataVersion", 5141i32);
     root
 }
 
