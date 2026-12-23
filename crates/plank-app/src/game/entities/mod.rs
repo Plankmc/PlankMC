@@ -1603,7 +1603,17 @@ impl ServerState {
         self.fill_last_hurt_by_player();
         // Conversions since the last drain move their team membership to the new UUIDs.
         self.drain_team_transfers();
+        // Consecutive commands share one view of every player; no other event sees it.
+        let mut view = false;
         for event in self.block_changes.context.events.entities.take() {
+            if matches!(
+                event,
+                EntityEvent::CommandBlock { .. } | EntityEvent::CommandBlockRun { .. }
+            ) {
+                view |= self.open_command_view();
+            } else if std::mem::take(&mut view) {
+                self.close_command_view();
+            }
             match event {
                 EntityEvent::PlayerHurt {
                     target,
@@ -1676,6 +1686,9 @@ impl ServerState {
                 ),
                 other => self.apply_entity_event(&other),
             }
+        }
+        if view {
+            self.close_command_view();
         }
         self.refresh_store_records();
     }
@@ -1763,6 +1776,7 @@ impl ServerState {
     /// Runs every queued command-block execution now, in queue order, leaving the other
     /// queued side effects for the phase drain. Called between scheduled block ticks so a
     /// run lands where vanilla's inline `execute` lands: before the next scheduled tick.
+    /// The command view it opens stays open for the caller to close.
     pub(super) fn drain_command_block_runs(&mut self) {
         loop {
             let runs = self
@@ -1774,6 +1788,7 @@ impl ServerState {
             if runs.is_empty() {
                 break;
             }
+            self.open_command_view();
             for event in runs {
                 let EntityEvent::CommandBlockRun { pos } = event else {
                     unreachable!("take_matching kept only command block runs");

@@ -474,6 +474,8 @@ impl ServerState {
         input: &str,
         reply: Option<flume::Sender<String>>,
     ) {
+        // A command raised inside a level tick runs at its place, with every player there.
+        let opened_view = self.open_command_view();
         // `Commands.executeCommandInContext`: a nested dispatch (a command that runs another
         // one) shares the running execution's quota; a top-level one starts it.
         let top = self.command_quota.is_none();
@@ -506,6 +508,9 @@ impl ServerState {
         exec.finish(reply);
         if top {
             self.command_quota = None;
+        }
+        if opened_view {
+            self.close_command_view();
         }
     }
 

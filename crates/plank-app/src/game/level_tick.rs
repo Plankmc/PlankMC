@@ -60,6 +60,8 @@ impl ServerState {
         context.fluid_ticks.set_cap(self.settings.max_fluid_ticks);
         let mut prepared = false;
         loop {
+            // A command view stays open only from one command block's tick to the next.
+            let view = self.command_view;
             let done =
                 {
                     let mut world = self.level_blocks();
@@ -80,7 +82,8 @@ impl ServerState {
                                 )
                             },
                         );
-                        if queued {
+                        if queued || (view && !level::next_block_tick_is_command_block(&mut world))
+                        {
                             done = false;
                             break;
                         }
@@ -95,6 +98,12 @@ impl ServerState {
                 break;
             }
             self.drain_command_block_runs();
+            if self.command_view {
+                let next = level::next_block_tick_is_command_block(&mut self.level_blocks());
+                if !next {
+                    self.close_command_view();
+                }
+            }
         }
         #[cfg(test)]
         self.phase_ran(Phase::Scheduled);

@@ -488,6 +488,13 @@ pub(crate) struct ServerState {
     world: World,
     /// The other loaded levels, and the players set aside while the game works on one level.
     levels: levels::Levels,
+    /// Set while a level ticks with the other levels' players set aside.
+    in_level_tick: bool,
+    /// Set while a command's view has every player back (`commands::level_change`).
+    command_view: bool,
+    /// How many command views were opened (tests).
+    #[cfg(test)]
+    command_views: u32,
     storage: Arc<dyn WorldStorage>,
     /// The auth adapters (profile-key set and name cache) and the plugin host's hooks.
     ports: AppPorts,
@@ -657,6 +664,10 @@ impl ServerState {
         let mut state = Self {
             world,
             levels: levels::Levels::default(),
+            in_level_tick: false,
+            command_view: false,
+            #[cfg(test)]
+            command_views: 0,
             player_saves: PlayerSaveSchedule::new(
                 tuning.autosave_period_ticks,
                 tuning.max_player_saves_per_tick,
@@ -1990,7 +2001,11 @@ impl ServerState {
             if idle {
                 continue;
             }
-            self.in_level(level, true, |state| state.tick_level(now));
+            self.in_level(level, true, |state| {
+                state.in_level_tick = true;
+                state.tick_level(now);
+                state.in_level_tick = false;
+            });
             // Level changes the level's tick asked for (portals), before the next level.
             self.run_queued_level_work();
         }
@@ -2504,6 +2519,14 @@ impl ServerState {
         );
     }
 
+    /// The level and player state a panic may have left half way: every player back, the
+    /// overworld worked on, no level tick or command view open.
+    fn restore_after_panic(&mut self) {
+        self.in_level_tick = false;
+        self.command_view = false;
+        self.restore_levels_after_panic();
+    }
+
     /// Recovers after a panic while handling one inbound message: the player behind it is
     /// disconnected (their quit path saves them) and everything is saved, so the loop can
     /// continue. The full save runs at most once per [`PANIC_SAVE_INTERVAL`]; a panic
@@ -2519,7 +2542,7 @@ impl ServerState {
             panic_text(payload)
         );
         let recovered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.restore_levels_after_panic();
+            self.restore_after_panic();
             if let Some(connection) = suspect {
                 if let Some(player) = self.players.get_mut(&connection) {
                     warn!("Disconnecting {} after the panic", player.name());
@@ -2540,7 +2563,7 @@ impl ServerState {
         }));
         if recovered.is_err() {
             // The recovery itself may have panicked inside a level (the quit path).
-            self.restore_levels_after_panic();
+            self.restore_after_panic();
             error!(
                 "The recovery after the panic failed as well; the shutdown sequence will save \
                  what it can"
@@ -2557,7 +2580,7 @@ impl ServerState {
             panic_text(payload)
         );
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.restore_levels_after_panic();
+            self.restore_after_panic();
             self.shutdown();
         }));
         if stopped.is_err() {
