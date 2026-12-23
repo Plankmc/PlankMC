@@ -215,6 +215,8 @@ impl Player {
                 }
             }
         }
+        // A key no version writes any more: Paper drops it when it saves the player again.
+        doc.remove("ignore_fall_damage_from_current_explosion");
         // M10b (B22): the player's ender pearls.
         super::pearls::write_pearls(&self.pearls, &mut doc);
         // M11c2 SC: the warden spawn tracker (its compound, as ServerPlayer saves it).
