@@ -404,8 +404,11 @@ fn item_use_on(
     }
     let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
     let events_before = world.context_ref().events.events().len();
-    let Placed { result, replies } =
-        place_block_item(world, placer, hand, stack, hit, context.signs, true);
+    let Placed {
+        result,
+        replies,
+        refused,
+    } = place_block_item(world, placer, hand, stack, hit, context.signs, true);
     if result.consumes_action() {
         if powder_snow_bucket {
             solid_bucket_placed(world, placer, stack, events_before);
@@ -417,9 +420,13 @@ fn item_use_on(
     {
         return transformed;
     }
-    // `BlockItem.useOn`: nothing placed and nothing else done, a consumable is used.
+    // `BlockItem.useOn`: nothing placed by the block rules and nothing else done, a
+    // consumable is used. A placement `block.place` refused had succeeded there.
     let mut replies = replies;
-    if super::place::block_of_item(stack).is_some() && super::consume::consumable(stack).is_some() {
+    if !refused
+        && super::place::block_of_item(stack).is_some()
+        && super::consume::consumable(stack).is_some()
+    {
         replies.push(UseReply::EatHeld { hand });
     }
     UseOutcome { result, replies }

@@ -343,6 +343,7 @@ fn failed_placement(limit: Option<i32>) -> Placed {
             .map(|limit| UseReply::TooHigh { limit })
             .into_iter()
             .collect(),
+        refused: false,
     }
 }
 
@@ -353,6 +354,9 @@ pub struct Placed {
     pub result: InteractionResult,
     /// Replies for the placer (the sign editor).
     pub replies: Vec<UseReply>,
+    /// The block was placed by the block rules and refused afterwards by `block.place`
+    /// (Paper asks its event once `useOn` has succeeded).
+    pub refused: bool,
 }
 
 impl Placed {
@@ -360,6 +364,7 @@ impl Placed {
         Self {
             result,
             replies: Vec::new(),
+            refused: false,
         }
     }
 }
@@ -427,6 +432,7 @@ pub fn place_block_item(
         return Placed {
             result: InteractionResult::Fail,
             replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
+            refused: true,
         };
     }
 
@@ -475,6 +481,7 @@ pub fn place_block_item(
     Placed {
         result: InteractionResult::Success(SwingSource::Client),
         replies,
+        refused: false,
     }
 }
 

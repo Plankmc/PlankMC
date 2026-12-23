@@ -1,11 +1,16 @@
 //! Food that is also a block item, clicked on a block (`BlockItem.useOn`): when nothing is
 //! placed, the click starts eating.
 
+use std::sync::Arc;
+
+use plank_game::hooks::HookId;
+use plank_game::hooks::recording::{Answer, RecordingHooks};
 use plank_game::world::BlockWorld;
 use plank_protocol::packets::play::{self, InteractionHand, UseItem, UseItemOn};
 use plank_protocol::types::BlockHitResult;
 use plank_types::{BlockPos, GameMode};
 
+use super::super::install_hooks;
 use super::{FLOOR, Scene, block, in_both_versions, stack};
 
 const TARGET: BlockPos = BlockPos::new(0, FLOOR, 2);
@@ -174,5 +179,32 @@ fn a_food_that_is_no_block_is_eaten_by_the_use_after_the_click() {
         }));
         assert!(eating(&scene), "{version}");
         assert_eq!(finish(&mut scene), 1, "{version}");
+    });
+}
+
+/// Paper asks `block.place` once `useOn` has succeeded: a refused planting starts no meal.
+#[test]
+fn a_cancelled_planting_is_not_eaten() {
+    in_both_versions(|version| {
+        for (item, soil) in [
+            ("minecraft:carrot", "minecraft:farmland"),
+            ("minecraft:potato", "minecraft:farmland"),
+            ("minecraft:sweet_berries", "minecraft:grass_block"),
+        ] {
+            let case = format!("{version} {item}");
+            let mut scene = hungry(item);
+            scene.set(TARGET, soil);
+            let hooks = Arc::new(RecordingHooks::new());
+            install_hooks(&mut scene.state, hooks.clone());
+            hooks.answer(HookId::BlockPlace, Answer::Cancel);
+            scene.use_item_on(TARGET, 1, [0.5, 1.0, 0.5]);
+            assert_eq!(
+                scene.state.level_blocks().state(ABOVE),
+                block("minecraft:air"),
+                "{case}"
+            );
+            assert!(!eating(&scene), "{case}");
+            assert_eq!((finish(&mut scene), scene.used(item)), (2, 0), "{case}");
+        }
     });
 }
