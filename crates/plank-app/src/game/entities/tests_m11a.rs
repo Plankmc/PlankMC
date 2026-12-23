@@ -1484,6 +1484,16 @@ fn an_emerging_warden_pairs_as_emerging() {
         (view.pairing.spawn_data, entity.base.data.get(pose).cloned())
     };
     assert_eq!(spawn_data(&state), (Some(1), Some(DataValue::Int(13))));
+    // A dying warden's pose has changed: `hasPose(EMERGING)` is false by then.
+    {
+        let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+        entity.base.data.set(pose, DataValue::Int(7));
+    }
+    assert_eq!(spawn_data(&state).0, Some(0), "dying");
+    {
+        let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+        entity.base.data.set(pose, DataValue::Int(13));
+    }
     {
         let mut world = state.level_blocks();
         let mut players = plank_game::entity::players::NoPlayers;
