@@ -107,6 +107,7 @@ fn mark(dir: &Path) -> (bool, Vec<i32>) {
     (data.boolean("initialized").unwrap(), pos.unwrap().to_vec())
 }
 
+#[allow(clippy::print_stderr, reason = "says when a run had nothing to resume")]
 fn killed_start_is_searched_again(version: plank_data::GameVersion) {
     let dir = server_dir(version);
     let mut first = Server::start(dir.path(), version);

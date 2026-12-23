@@ -2198,6 +2198,8 @@ mod tests {
             .unwrap()
             .unwrap();
         let data = root.compound_entry("Data");
+        // A vanilla world has no key of Paper's; a created Plank world does.
+        data.remove("paperSpawnDimension");
         data.insert("initialized", initialized);
         let spawn = data.compound_entry("spawn");
         spawn.insert("dimension", dimension);
