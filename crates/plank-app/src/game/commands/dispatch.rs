@@ -21,11 +21,14 @@ use std::sync::Arc;
 
 use plank_brigadier::{CommandSyntaxError, ContextChain, ParseResults, Stage, built_in, java};
 use plank_ports::ConnectionId;
+use plank_protocol::packets::play::{MessageSignature, SystemChat};
 use plank_types::TextComponent;
 use plank_types::text::{ClickEvent, NamedColor, TextColor, TranslationArg};
 use rustc_hash::FxHashMap;
-use tracing::{debug, info};
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
+use super::signing::{self, SignedArguments};
 use super::{
     CommandRegistry, CommandResult, CommandSource, Context, Feedback, PendingToken, RconId,
     command_error_key, command_error_key_with, error_component,
@@ -471,6 +474,8 @@ impl ServerState {
         input: &str,
         reply: Option<flume::Sender<String>>,
     ) {
+        // A command raised inside a level tick runs at its place, with every player there.
+        let opened_view = self.open_command_view();
         // `Commands.executeCommandInContext`: a nested dispatch (a command that runs another
         // one) shares the running execution's quota; a top-level one starts it.
         let top = self.command_quota.is_none();
@@ -504,6 +509,9 @@ impl ServerState {
         if top {
             self.command_quota = None;
         }
+        if opened_view {
+            self.close_command_view();
+        }
     }
 
     /// Finishes a pending command (D18) with the value its completion produced. Unknown
@@ -533,16 +541,23 @@ impl ServerState {
         self.command_quota = saved;
     }
 
-    /// A command typed by a player (`chat_command`, and `chat_command_signed` after its
-    /// checks): illegal characters disconnect, Paper's `issued server command` log line, the
-    /// command itself, then the command spam throttle (M6 D8, D9).
+    /// A command typed by a player (`chat_command`).
     pub(crate) fn player_command(&mut self, connection: ConnectionId, command: &str) {
-        self.run_player_command(connection, command, false);
+        self.run_player_command(connection, command, None);
     }
 
-    /// [`ServerState::player_command`]; `signed` marks the source as a signed command's
-    /// (`CommandSource::signed_command`).
-    fn run_player_command(&mut self, connection: ConnectionId, command: &str, signed: bool) {
+    /// A player's command, signed or not, in Paper's order: illegal characters disconnect;
+    /// the `issued server command` log line and the command hook, both with the line as the
+    /// client sent it; for a `chat_command_signed` the signatures of that line; then the
+    /// hook's cancel or rewrite; the command; the command spam throttle (M6 D8, D9).
+    /// Under enforced secure chat an unsigned command with a `message` argument is refused:
+    /// it has to arrive signed.
+    fn run_player_command(
+        &mut self,
+        connection: ConnectionId,
+        command: &str,
+        signed: Option<SignedPacket<'_>>,
+    ) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -561,8 +576,8 @@ impl ServerState {
             entity_id: player.entity_id(),
             uuid: uuid.as_u128(),
         };
-        // ADR 0022: `player.command`, where Paper fires `PlayerCommandPreprocessEvent` (before
-        // the log line). A cancel runs nothing; the spam counter below still counts the line.
+        info!("{} issued server command: /{command}", player.name());
+        // ADR 0022: `player.command`, where Paper fires `PlayerCommandPreprocessEvent`.
         let scope = self.hook_scope();
         let hooks = Arc::clone(&self.ports.hooks);
         let decision = hooks.ask(|hooks| {
@@ -572,24 +587,101 @@ impl ServerState {
             };
             hooks.command(scope, &event)
         });
-        let command: Option<std::borrow::Cow<'_, str>> = match decision {
+        // `None`: the signatures were refused, so nothing runs.
+        let signed = match signed {
+            Some(packet) => match self.verify_arguments(connection, command, &packet) {
+                Some(arguments) => Some(arguments),
+                None => return self.count_command(connection, uuid),
+            },
+            None => None,
+        };
+        let changed = match decision {
             plank_game::hooks::Decision::Cancel => None,
             plank_game::hooks::Decision::Allow => Some(command.into()),
-            plank_game::hooks::Decision::Modify(changed) => Some(changed.into()),
+            plank_game::hooks::Decision::Modify(changed) => {
+                Some(std::borrow::Cow::<str>::from(changed))
+            }
         };
-        if let Some(command) = command.as_deref() {
-            if let Some(player) = self.players.get(&connection) {
-                info!("{} issued server command: /{command}", player.name());
-            }
-            if let Some(mut source) = self.player_source(connection) {
-                source.signed_command = signed;
-                self.dispatch_command(source, command, None);
-            }
+        if let Some(line) = changed.as_deref()
+            && self.dispatch_player_command(connection, line, signed, line != command)
+        {
             hooks.tell(scope, || plank_game::hooks::Observed::CommandRun {
                 player: who,
-                command: command.to_owned(),
+                command: line.to_owned(),
             });
         }
+        self.count_command(connection, uuid);
+    }
+
+    /// Runs a player's command line with its verified arguments; `false` when it was refused
+    /// or there is no source to run it.
+    fn dispatch_player_command(
+        &mut self,
+        connection: ConnectionId,
+        command: &str,
+        signed: Option<SignedArguments>,
+        rewritten: bool,
+    ) -> bool {
+        let Some(mut source) = self.player_source(connection) else {
+            return false;
+        };
+        if signed.is_none() && self.needs_signature(&source, command) {
+            self.refuse_unsigned_command(connection, command);
+            return false;
+        }
+        // Paper: a command a hook rewrote no longer is what the client signed.
+        source.signed_command = signed.map(|signed| {
+            Arc::new(if rewritten {
+                SignedArguments::default()
+            } else {
+                signed
+            })
+        });
+        self.dispatch_command(source, command, None);
+        true
+    }
+
+    /// `collectSignedArguments` for `command` as the client sent it: one signature per
+    /// `message` argument on the sender's chain. `None` after a failure, which is a red
+    /// message.
+    fn verify_arguments(
+        &mut self,
+        connection: ConnectionId,
+        command: &str,
+        signed: &SignedPacket<'_>,
+    ) -> Option<SignedArguments> {
+        let source = self.player_source(connection)?;
+        let parse = self.commands.dispatcher().parse(command, source);
+        let arguments = signing::signable_arguments(self.commands.dispatcher(), &parse);
+        let enforce = self.enforces_secure_chat();
+        let player = self.players.get_mut(&connection)?;
+        let uuid = player.uuid();
+        let verified = signing::verify(
+            player.signed_chat_mut(),
+            uuid,
+            &arguments,
+            signed.packet,
+            &signed.last_seen,
+            enforce,
+        );
+        verified
+            .map_err(|failure| {
+                let message = TextComponent::translatable(failure.component(), vec![]);
+                warn!(
+                    "Failed to update secure chat state for {}: '{}'",
+                    player.name(),
+                    message.to_plain_string()
+                );
+                player.send(&SystemChat {
+                    content: message.color(TextColor::Named(NamedColor::Red)),
+                    overlay: false,
+                });
+            })
+            .ok()
+    }
+
+    /// Paper's command spam throttle, after every command a player sends.
+    fn count_command(&mut self, connection: ConnectionId, uuid: Uuid) {
         let command_spam_threshold_seconds = self.settings.command_spam_threshold_seconds;
         let under = self
             .command_players
@@ -607,17 +699,43 @@ impl ServerState {
         }
     }
 
-    /// `chat_command_signed`: the signed chat state validates the acknowledgements and
-    /// consumes the argument signatures (M5; a failure kicks), then the command runs like an
-    /// unsigned one, its `message` arguments relayed as player chat (without signatures for
-    /// now).
+    /// Whether secure chat is enforced and `command` has a `message` argument for this source.
+    fn needs_signature(&self, source: &CommandSource, command: &str) -> bool {
+        if !self.enforces_secure_chat() {
+            return false;
+        }
+        let parse = self.commands.dispatcher().parse(command, source.clone());
+        !signing::signable_arguments(self.commands.dispatcher(), &parse).is_empty()
+    }
+
+    fn refuse_unsigned_command(&mut self, connection: ConnectionId, command: &str) {
+        if let Some(player) = self.players.get_mut(&connection) {
+            error!(
+                "Received unsigned command packet from {}, but the command requires signable \
+                 arguments: {command}",
+                player.name()
+            );
+            player.send(&SystemChat {
+                content: TextComponent::translatable(
+                    "chat.disabled.invalid_command_signature",
+                    vec![],
+                )
+                .color(TextColor::Named(NamedColor::Red)),
+                overlay: false,
+            });
+        }
+    }
+
+    /// `chat_command_signed` (vanilla's `handleSignedChatCommand`): the acknowledgements,
+    /// then the command like an unsigned one, its signatures checked on the way.
     pub(crate) fn player_signed_command(
         &mut self,
         connection: ConnectionId,
         packet: &plank_protocol::packets::play::ChatCommandSigned,
     ) {
-        if chat::handle_command_signed(&mut self.players, connection, packet) {
-            self.run_player_command(connection, &packet.command.0, true);
+        if let Some(last_seen) = chat::command_last_seen(&mut self.players, connection, packet) {
+            let signed = SignedPacket { packet, last_seen };
+            self.run_player_command(connection, &packet.command.0, Some(signed));
         }
     }
 
@@ -639,6 +757,12 @@ impl ServerState {
             debug!("stop requested, but no stop handler is installed");
         }
     }
+}
+
+/// A `chat_command_signed` with the messages its acknowledgements name.
+struct SignedPacket<'a> {
+    packet: &'a plank_protocol::packets::play::ChatCommandSigned,
+    last_seen: Vec<MessageSignature>,
 }
 
 impl Exec<'_> {

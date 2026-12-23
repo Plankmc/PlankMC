@@ -579,18 +579,13 @@ impl ServerState {
         for update in self.tick_rate.take_updates() {
             match update {
                 TickUpdate::State { tick_rate, frozen } => {
-                    super::world_state::broadcast(
-                        &mut self.players,
-                        &TickingState { tick_rate, frozen },
-                    );
+                    self.send_to_everyone_if(&TickingState { tick_rate, frozen }, |_| true);
                 }
                 TickUpdate::Step { steps } => {
-                    super::world_state::broadcast(
-                        &mut self.players,
-                        &TickingStep {
-                            steps: VarInt(steps),
-                        },
-                    );
+                    let step = TickingStep {
+                        steps: VarInt(steps),
+                    };
+                    self.send_to_everyone_if(&step, |_| true);
                 }
             }
         }

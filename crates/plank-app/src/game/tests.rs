@@ -18,6 +18,8 @@ use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
 /// The boss bar seam (M11c2 BB).
 mod boss;
+/// Commands run by a level's tick reach every level.
+mod command_views;
 /// The debug world: flags, fixed blocks, refused writes and no block ticks.
 mod debug_level;
 /// Changing level and respawning across levels (M12).
@@ -52,6 +54,8 @@ mod plugins;
 mod portal;
 /// The tag queries of the F3+I debug screen.
 mod query;
+/// Server-wide messages reach the players of every level.
+mod server_wide;
 /// Joins held until their spawn area exists, respawns held until their chunks load (M12 SP).
 mod sleep_wake;
 mod spawn_prep;

@@ -94,8 +94,8 @@ handled and not listed here.
 | Chat type registry | An extra `paper:raw` entry, so the network ids of later entries shift | Vanilla's entries only | Equivalent (each id matches its own registry) |
 | `/banlist` order | Java `HashMap` order | Insertion order | Equivalent (unordered in Paper) |
 | Parse errors | One red message (error, newline, context with `<--[HERE]`) | The same | Equivalent (vanilla sends two messages) |
-| Signed command arguments | `/msg`, `/say`, `/me` arguments are verified and relayed signed | Parsed; the signatures are not verified, so the messages are relayed unsigned (`disguised_chat`) | Later |
-| Unsigned commands that need signing | Refused under `enforce-secure-profile` | Run | Later |
+| Signed command arguments | The `message` arguments of a signed command (`/msg`, `/teammsg`, `/me`, `/say`, and the reasons of `/kick`, `/ban`, `/ban-ip`) are verified on the chat chain; chat ones are relayed signed | The same | Equivalent |
+| Unsigned commands that need signing | Refused under `enforce-secure-profile` | The same | Equivalent |
 | `/save-off` | Stops all world saving | Stops chunk autosave; chunks unloaded meanwhile are still saved | Intentional (never lose data) |
 | `/save-all flush` | Blocks the main thread until the flush ends | Answers when the storage reports the flush done; the game keeps ticking | Intentional |
 | `/setworldspawn` console text | `... [0.0, 0.0] in minecraft:overworld` | The packet sent to players is the same; the console/RCON text uses the older four-placeholder English string | Later (English table) |

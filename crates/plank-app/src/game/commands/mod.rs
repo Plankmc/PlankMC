@@ -66,6 +66,7 @@ pub mod builtin;
 pub mod dispatch;
 pub mod feedback;
 pub(crate) mod level_change;
+pub(crate) mod signing;
 pub mod source;
 pub mod suggest;
 pub mod throttle;
@@ -281,11 +282,10 @@ pub struct CommandSource {
     pub silent: bool,
     /// Origin of local coordinates.
     pub anchor: Anchor,
-    /// Whether the command arrived as `chat_command_signed` (vanilla's
-    /// `CommandSigningContext.SignedArguments`): its `message` arguments are then relayed as
-    /// player chat from the sender instead of disguised chat. Argument signatures are not
-    /// verified yet, so the relayed messages carry no signature.
-    pub signed_command: bool,
+    /// The `message` arguments of a `chat_command_signed` (vanilla's
+    /// `CommandSigningContext.SignedArguments`): those are relayed as the sender's player
+    /// chat. `None` for every other source.
+    pub signed_command: Option<Arc<signing::SignedArguments>>,
     /// Receives the result of the command that runs last in this source's chain
     /// (vanilla's `CommandSourceStack.resultCallback`, set by `execute store`).
     pub callback: ResultCallback,
@@ -326,7 +326,7 @@ impl CommandSource {
             store_entity: None,
             silent: false,
             anchor: Anchor::Feet,
-            signed_command: false,
+            signed_command: None,
             callback: ResultCallback::default(),
         }
     }
@@ -344,7 +344,7 @@ impl CommandSource {
             store_entity: None,
             silent: false,
             anchor: Anchor::Feet,
-            signed_command: false,
+            signed_command: None,
             callback: ResultCallback::default(),
         }
     }

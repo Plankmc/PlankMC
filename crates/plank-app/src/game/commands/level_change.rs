@@ -66,6 +66,33 @@ pub(crate) fn source_target(exec: &mut Exec<'_>) -> Result<SelectorTarget, Comma
 }
 
 impl ServerState {
+    /// Gives a command what vanilla's server-wide player list gives it: the players set
+    /// aside by a level tick (or a player's packet) come back until
+    /// [`ServerState::close_command_view`]. `true` when this call opened the view; a
+    /// command run inside an open one, or where nobody is set aside, opens none.
+    pub(crate) fn open_command_view(&mut self) -> bool {
+        if self.command_view || !(self.in_level_tick || self.players_parked()) {
+            return false;
+        }
+        self.unpark_players();
+        self.command_view = true;
+        #[cfg(test)]
+        {
+            self.command_views += 1;
+        }
+        // Level changes asked for earlier in this tick happen before the command's own.
+        self.run_queued_level_work();
+        true
+    }
+
+    /// Ends the command view: every player outside the level worked on is set aside again,
+    /// the ones the commands moved there included.
+    pub(crate) fn close_command_view(&mut self) {
+        if std::mem::take(&mut self.command_view) {
+            self.park_players();
+        }
+    }
+
     /// The non-player entities of every loaded level as entity selectors see them, in level
     /// order and entity id order within a level. Selectors that are not limited to the
     /// source's level (no `distance`, `x`/`y`/`z` or volume) match across all of them, as in
