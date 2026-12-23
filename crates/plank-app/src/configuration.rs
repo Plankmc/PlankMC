@@ -22,7 +22,7 @@ pub fn core_pack(game_version: GameVersion) -> KnownPack {
     KnownPack {
         namespace: "minecraft".into(),
         id: "core".into(),
-        version: game_version.name().into(),
+        version: game_version.family().into(),
     }
 }
 

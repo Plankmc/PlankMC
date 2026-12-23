@@ -50,6 +50,7 @@ pub fn run(
     strict: bool,
     mode: Mode,
 ) -> Result<()> {
+    let version = util::family_of(version);
     let serverbound = mode == Mode::Serverbound;
     let root = util::workspace_root();
     let frames = if frames.is_absolute() {
@@ -272,6 +273,7 @@ fn drop_control(root: &Path) -> Result<()> {
 /// decode, leaves bytes over, names another entry than Plank meant, re-encodes differently or was
 /// dropped by the server, and when a session does not get through.
 pub fn check(frames: &Path, version: &str) -> Result<()> {
+    let version = util::family_of(version);
     let root = util::workspace_root();
     drop_control(&root)?;
     let frames = root.join(frames).join(version);
@@ -310,7 +312,10 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
     if let Err(error) = session {
         problems.push(format!("the session did not get through: {error:#}"));
     }
-    let started = format!("Starting minecraft server version {version}");
+    let started = format!(
+        "Starting minecraft server version {}",
+        util::release_of(version)
+    );
     if !fs::read_to_string(&log)
         .unwrap_or_default()
         .contains(&started)

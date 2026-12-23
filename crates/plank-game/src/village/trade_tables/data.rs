@@ -513,7 +513,7 @@ pub fn decode_installed(version: plank_data::GameVersion) -> Result<TradeData, S
     let tables = plank_data::trades::installed_trades(version).ok_or_else(|| {
         format!(
             "the villager trade tables of {} are not installed",
-            version.name()
+            version.family()
         )
     })?;
     let registry = plank_data::tags::installed_tags(version)
@@ -525,7 +525,7 @@ pub fn decode_installed(version: plank_data::GameVersion) -> Result<TradeData, S
         .ok_or_else(|| {
             format!(
                 "the villager_trade tags of {} are not installed",
-                version.name()
+                version.family()
             )
         })?;
     plank_data::game_data::with_version(version, || {

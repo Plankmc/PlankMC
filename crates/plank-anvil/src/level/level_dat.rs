@@ -282,7 +282,7 @@ fn write_version_keys(data: &mut Compound) {
     data.insert(
         "Version",
         Compound::new()
-            .with("Name", plank_data::game_data::current().name())
+            .with("Name", plank_data::game_data::current().family())
             .with("Id", gate::current_data_version())
             .with("Snapshot", false)
             .with("Series", MAIN_SERIES),

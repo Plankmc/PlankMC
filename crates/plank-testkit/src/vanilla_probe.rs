@@ -163,12 +163,12 @@ fn mount(host: &Path, container: &str, read_only: bool) -> String {
 fn extract_inner_jar(dir: &Path, jar: &str, version: GameVersion) -> Result<PathBuf> {
     let inner_dir = dir.join("inner");
     fs::create_dir_all(&inner_dir)?;
-    let name = format!("server-{}.jar", version.name());
+    let name = format!("server-{}.jar", version.release_name());
     let inner = inner_dir.join(&name);
     if !inner.exists() {
         let bytes = read_jar_entry(
             &dir.join(jar),
-            &format!("META-INF/versions/{}/{name}", version.name()),
+            &format!("META-INF/versions/{}/{name}", version.release_name()),
         )?;
         // Several test processes share this cache: write aside, then rename; a rename that
         // loses the race leaves the winner's copy.

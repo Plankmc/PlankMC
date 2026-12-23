@@ -791,8 +791,8 @@ fn load_jar_and_registries(config: &LaunchConfig, download: bool) -> Result<plan
     // are not read: nobody decodes them in this mode.
     if running == plank_data::GameVersion::V26_3 {
         let canonical = plank_data::translation::canonical_version();
-        let release = plank_mojang::game_version(canonical.name())
-            .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
+        let release = plank_mojang::game_version(canonical.release_name())
+            .ok_or_else(|| anyhow!("{} is a listed release", canonical.release_name()))?;
         install_registries(&jar(release)?, canonical, false)?;
     }
     // The running release's recipes are validated now, after they and the tags
@@ -1049,7 +1049,7 @@ pub fn launch_cancellable(
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
-        config.settings.game_version.name()
+        config.settings.game_version.release_name()
     );
     info!(
         "Default game type: {}",

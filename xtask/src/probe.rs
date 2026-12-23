@@ -149,9 +149,10 @@ pub fn run(dir: &Path, version: &str, out: &Path, force: bool) -> Result<()> {
     let climate_text = fs::read_to_string(&climate_path)?;
     let summary = climate::parse(&climate_text).context("checking the climate cases")?;
     ensure!(
-        summary.version == version,
-        "the climate probe ran against version {}, expected {version}",
-        summary.version
+        summary.version == util::release_of(version),
+        "the climate probe ran against version {}, expected {}",
+        summary.version,
+        util::release_of(version)
     );
     let staged = workspace_root().join(CLIMATE_STAGING);
     if util::write_if_changed(&staged, &climate_text)? {
@@ -221,13 +222,13 @@ fn stage_probe_source(source: &Path, version: &str) -> Result<PathBuf> {
     let staged = workspace_root()
         .join("target")
         .join("probe-src")
-        .join(format!("{name}-{version}"));
+        .join(format!("{name}-{}", util::family_of(version)));
     if staged.exists() {
         fs::remove_dir_all(&staged)?;
     }
     fs::create_dir_all(&staged)?;
     fs::copy(source, staged.join(file_name))?;
-    let version_dir = parent.join("version").join(version).join(&*name);
+    let version_dir = parent.join("version").join(util::family_of(version)).join(&*name);
     if version_dir.is_dir() {
         for entry in fs::read_dir(&version_dir)? {
             let entry = entry?;
@@ -543,9 +544,10 @@ const FACES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
 )]
 fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static str, String)>> {
     ensure!(
-        raw["version"].as_str() == Some(version),
-        "probe ran against version {}, expected {version}",
-        raw["version"]
+        raw["version"].as_str() == Some(util::release_of(version)),
+        "probe ran against version {}, expected {}",
+        raw["version"],
+        util::release_of(version)
     );
     let raw_shapes = raw["shapes"].as_array().context("shapes")?;
     let sounds = sound_types(raw, data)?;

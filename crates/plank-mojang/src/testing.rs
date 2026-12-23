@@ -113,8 +113,8 @@ pub fn install_templates() -> Result<()> {
 fn install_templates_once() -> Result<()> {
     install_worldgen()?;
     for version in plank_data::game_version::ALL {
-        let release = game_version(version.name())
-            .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+        let release = game_version(version.release_name())
+            .ok_or_else(|| anyhow!("{} is a listed release", version.release_name()))?;
         let assets = ensure_locked(release)?;
         let tables = plank_data::worldgen::tables(version);
         let templates = assets.templates(&TemplateSelection {
@@ -142,8 +142,8 @@ pub fn install_registries() -> Result<()> {
 
 fn install_registries_once() -> Result<()> {
     for version in plank_data::game_version::ALL {
-        let release = game_version(version.name())
-            .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+        let release = game_version(version.release_name())
+            .ok_or_else(|| anyhow!("{} is a listed release", version.release_name()))?;
         let loaded = ensure_locked(release)?.registry_data()?;
         plank_data::registry::install_synced_registries(version, loaded.synced);
         plank_data::tags::install_tags(version, loaded.tags);
@@ -193,8 +193,8 @@ pub fn install_recipes() -> Result<()> {
         if plank_data::recipes::recipes_installed(version) {
             continue;
         }
-        let release = game_version(version.name())
-            .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+        let release = game_version(version.release_name())
+            .ok_or_else(|| anyhow!("{} is a listed release", version.release_name()))?;
         let loaded = ensure_locked(release)?.registry_data()?;
         plank_data::recipes::install_recipes(version, loaded.recipes);
     }
@@ -227,8 +227,8 @@ fn reinstall_advancements(version: plank_data::GameVersion) -> Result<()> {
     if plank_data::advancements::advancements_installed(version) {
         return Ok(());
     }
-    let release = game_version(version.name())
-        .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+    let release = game_version(version.release_name())
+        .ok_or_else(|| anyhow!("{} is a listed release", version.release_name()))?;
     let loaded = ensure_locked(release)?.registry_data()?;
     plank_data::advancements::install_advancements(version, loaded.advancements);
     Ok(())
@@ -238,7 +238,7 @@ fn install_loot_tables(
     version: plank_data::GameVersion,
     loot: Option<crate::registry_data::LoadedLoot>,
 ) -> Result<()> {
-    let loot = loot.ok_or_else(|| anyhow!("the loot of {} was not read", version.name()))?;
+    let loot = loot.ok_or_else(|| anyhow!("the loot of {} was not read", version.release_name()))?;
     plank_data::loot::BLOCK_TABLES.install(version, loot.block_tables);
     plank_data::loot::OTHER_TABLES.install(version, loot.other_tables);
     plank_data::loot::TRIAL_SPAWNERS.install(version, loot.trial_spawners);

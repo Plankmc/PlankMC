@@ -90,7 +90,7 @@ fn reader_id(version: plank_data::GameVersion, state: State, wire: i32) -> i32 {
         return wire;
     }
     let state = plank_protocol::version::state_name(state);
-    let Some(name) = version_ids::table(version.name(), state, "clientbound")
+    let Some(name) = version_ids::table(version.family(), state, "clientbound")
         .and_then(|table| table.name_of(wire))
     else {
         return UNLISTED.saturating_add(wire);
@@ -860,7 +860,7 @@ impl TestClient {
     /// Sends a packet by its vanilla name and raw body, using the session's id table.
     async fn send_named(&mut self, name: &str, body: &[u8]) -> Result<()> {
         let state = plank_protocol::version::state_name(self.state);
-        let id = version_ids::table(self.version.name(), state, "serverbound")
+        let id = version_ids::table(self.version.family(), state, "serverbound")
             .and_then(|table| table.id_of(name))
             .with_context(|| {
                 format!("{} has no serverbound {state} packet {name}", self.version)
@@ -3041,7 +3041,7 @@ mod tests {
         for version in VERSIONS {
             for state in [State::Login, State::Configuration, State::Play] {
                 let state_name = plank_protocol::version::state_name(state);
-                let wire = version_ids::table(version.name(), state_name, "clientbound").unwrap();
+                let wire = version_ids::table(version.family(), state_name, "clientbound").unwrap();
                 let old = version_ids::table("26.3", state_name, "clientbound").unwrap();
                 let packets = wire
                     .packets

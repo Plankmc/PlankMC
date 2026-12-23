@@ -66,6 +66,8 @@ pub fn run_datagen(version: &str, force: bool) -> Result<PathBuf> {
 /// Pure Rust (no Java, no Docker): reads the generator output tree and the jar from the cache
 /// directory and writes the compact, verified JSON files `cargo xtask codegen` consumes.
 pub fn transform(version: &str) -> Result<()> {
+    let family = util::family_of(version);
+    let version = util::release_of(version);
     let dir = util::cache_dir(&format!("mojang-{version}"))?;
     ensure!(
         dir.join("server.jar").exists(),
@@ -78,7 +80,7 @@ pub fn transform(version: &str) -> Result<()> {
         "no cached generator output in {}: run `cargo xtask datagen` first",
         generated.display()
     );
-    let out = workspace_root().join("data").join(version);
+    let out = workspace_root().join("data").join(family);
     fs::create_dir_all(&out)?;
 
     let version_json = read_jar_entry(&dir.join("server.jar"), "version.json")?;
@@ -134,6 +136,7 @@ pub fn transform(version: &str) -> Result<()> {
 
 /// Makes sure `server.jar` for `version` is cached and verified. Returns the cache directory.
 pub fn ensure_server_jar(version: &str) -> Result<PathBuf> {
+    let version = util::release_of(version);
     let dir = util::cache_dir(&format!("mojang-{version}"))?;
     let jar = dir.join("server.jar");
 
@@ -163,6 +166,7 @@ pub fn ensure_server_jar(version: &str) -> Result<PathBuf> {
 
 /// Extracts the real server jar from the bundler jar. Returns its path.
 pub fn extract_inner_jar(dir: &Path, version: &str) -> Result<PathBuf> {
+    let version = util::release_of(version);
     let inner_dir = dir.join("inner");
     fs::create_dir_all(&inner_dir)?;
     let inner = inner_dir.join(format!("server-{version}.jar"));

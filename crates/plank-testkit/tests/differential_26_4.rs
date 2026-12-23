@@ -1492,7 +1492,7 @@ fn full_26_4_session_matches_paper() {
     compare_facts(&paper_facts, &plank_facts, &paper_login, &plank_login);
     assert_eq!(
         plank_facts.status_name,
-        plank_data::GameVersion::V26_4.name(),
+        plank_data::GameVersion::V26_4.family(),
         "Plank's status advertises 26.4"
     );
     assert_eq!(

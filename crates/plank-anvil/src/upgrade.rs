@@ -449,7 +449,7 @@ fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
     data.insert(
         "Version",
         Compound::new()
-            .with("Name", GameVersion::V26_4.name())
+            .with("Name", GameVersion::V26_4.family())
             .with("Id", GameVersion::V26_4.data_version())
             .with("Snapshot", false)
             .with("Series", "main"),

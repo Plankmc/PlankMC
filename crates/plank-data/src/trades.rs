@@ -78,7 +78,7 @@ pub fn tables(version: GameVersion) -> &'static Tables {
     installed_trades(version).unwrap_or_else(|| {
         crate::registry::panic_not_installed(&format!(
             "the villager trade tables of {}",
-            version.name()
+            version.family()
         ))
     })
 }
@@ -114,7 +114,7 @@ mod tests {
     /// into is a different one, as in the provider tests).
     fn install() {
         for version in crate::game_version::ALL {
-            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let release = plank_mojang::game_version(version.release_name()).expect("a listed release");
             let loaded = plank_mojang::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()

@@ -830,7 +830,7 @@ mod tests {
             let release = crate::version::game_version(id).expect("a listed release");
             let version = plank_data::game_version::ALL
                 .iter()
-                .find(|version| version.name() == id)
+                .find(|version| version.release_name() == id)
                 .copied()
                 .expect("a supported version");
             let shared = crate::testing::assets_for(release).expect("official server jar");

@@ -32,8 +32,7 @@ fn status_ping_answers_like_vanilla() {
     assert!(status.pong_matches);
     let version = plank_data::GameVersion::default();
     assert_eq!(status.json["version"]["protocol"], version.protocol());
-    assert_eq!(status.json["version"]["name"], version.name());
-    assert_eq!(status.json["players"]["max"], 20);
+    assert_eq!(status.json["version"]["name"], version.release_name());    assert_eq!(status.json["players"]["max"], 20);
     assert_eq!(status.json["players"]["online"], 0);
     assert_eq!(status.json["description"], "A Minecraft Server");
     server.shutdown();

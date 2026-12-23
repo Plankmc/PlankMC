@@ -30,10 +30,10 @@ const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_m
 /// When `version` is missing from `plank-mojang`'s version list, the download fails, or the
 /// downloaded jar does not match Mojang's SHA-1.
 pub fn runtime(version: GameVersion) -> (PathBuf, String) {
-    let pinned = plank_mojang::version::game_version(version.name()).unwrap_or_else(|| {
+    let pinned = plank_mojang::version::game_version(version.release_name()).unwrap_or_else(|| {
         panic!(
             "Minecraft {} is not listed in plank-mojang's GAME_VERSIONS",
-            version.name()
+            version.release_name()
         )
     });
     if let Some(path) = std::env::var_os("PLANK_VANILLA_JAR").filter(|value| !value.is_empty()) {
@@ -53,12 +53,12 @@ pub fn runtime(version: GameVersion) -> (PathBuf, String) {
         }
         println!(
             "PLANK_VANILLA_JAR is not the Minecraft {} server jar; downloading that one instead",
-            version.name()
+            version.release_name()
         );
     }
     let dir = target_dir().join("plank-vanilla");
     std::fs::create_dir_all(&dir).unwrap();
-    let jar_name = format!("vanilla-{}.jar", version.name());
+    let jar_name = format!("vanilla-{}.jar", version.release_name());
     let jar = dir.join(&jar_name);
     let sha_file = dir.join(format!("{jar_name}.sha1"));
     // The cached copy is only trusted against its recorded digest.
@@ -73,8 +73,8 @@ pub fn runtime(version: GameVersion) -> (PathBuf, String) {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|candidate| candidate["id"].as_str() == Some(version.name()))
-        .unwrap_or_else(|| panic!("Mojang's manifest lists no version {}", version.name()));
+        .find(|candidate| candidate["id"].as_str() == Some(version.release_name()))
+        .unwrap_or_else(|| panic!("Mojang's manifest lists no version {}", version.release_name()));
     let details = get_json(entry["url"].as_str().expect("a version url"));
     let server = &details["downloads"]["server"];
     let url = server["url"].as_str().expect("a server download");

@@ -70,7 +70,7 @@ fn game_version(args: &[&str]) -> plank_data::GameVersion {
 /// folder's `cache/`, where the binary looks for it.
 fn copy_jar_cache(into: &Path, version: plank_data::GameVersion) {
     let cache = plank_mojang::testing::cache_dir();
-    let version = plank_mojang::version::game_version(version.name()).unwrap();
+    let version = plank_mojang::version::game_version(version.release_name()).unwrap();
     plank_mojang::cache::Assets::ensure(version, &cache).expect("official server jar");
     let target = into.join("cache");
     fs::create_dir_all(&target).unwrap();

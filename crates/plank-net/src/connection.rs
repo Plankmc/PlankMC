@@ -402,9 +402,9 @@ fn protocol_mismatch(
     let outdated = protocol < game_version.protocol();
     Some(match game_version {
         plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
-            format!("Outdated client! Please use {}", game_version.name())
+            format!("Outdated client! Please use {}", game_version.family())
         } else {
-            format!("Outdated server! I'm still on {}", game_version.name())
+            format!("Outdated server! I'm still on {}", game_version.family())
         }),
         plank_data::GameVersion::V26_4 => TextComponent::translatable(
             if outdated {
@@ -412,7 +412,7 @@ fn protocol_mismatch(
             } else {
                 "multiplayer.disconnect.outdated_server"
             },
-            vec![TextComponent::text(game_version.name())],
+            vec![TextComponent::text(game_version.family())],
         ),
     })
 }
@@ -642,12 +642,12 @@ async fn send_login<P: Packet + Encode>(
     if session == conn.adapter.canonical() {
         return conn.send(packet).await;
     }
-    let id = version_ids::table(session.name(), "login", "clientbound")
+    let id = version_ids::table(session.family(), "login", "clientbound")
         .and_then(|table| table.id_of(session_name))
         .ok_or_else(|| {
             ConnectionError::Disconnected(format!(
                 "{} has no login packet {session_name}",
-                session.name()
+                session.family()
             ))
         })?;
     conn.send_untranslated(id, packet).await
@@ -804,12 +804,12 @@ async fn send_login_named<P: Encode>(
     packet: &P,
 ) -> Result<()> {
     let session = conn.adapter.session();
-    let id = version_ids::table(session.name(), "login", "clientbound")
+    let id = version_ids::table(session.family(), "login", "clientbound")
         .and_then(|table| table.id_of(session_name))
         .ok_or_else(|| {
             ConnectionError::Disconnected(format!(
                 "{} has no login packet {session_name}",
-                session.name()
+                session.family()
             ))
         })?;
     conn.send_untranslated(id, packet).await
@@ -1579,7 +1579,7 @@ async fn play_phase(
     });
 
     let session = adapter.session();
-    let serverbound_ids = version_ids::table(session.name(), "play", "serverbound");
+    let serverbound_ids = version_ids::table(session.family(), "play", "serverbound");
     let mut limiter = PacketLimiter::all_packets();
     let mut read_cipher = read_cipher;
     let result = async {

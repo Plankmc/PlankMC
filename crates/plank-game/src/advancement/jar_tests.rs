@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 /// The plain advancements of `version` as the loader reads them from its jar.
 fn jar_entries(version: GameVersion) -> Vec<(String, String)> {
-    let release = plank_mojang::game_version(version.name()).expect("a listed release");
+    let release = plank_mojang::game_version(version.release_name()).expect("a listed release");
     plank_mojang::testing::assets_for(release)
         .expect("official server jar")
         .registry_data()

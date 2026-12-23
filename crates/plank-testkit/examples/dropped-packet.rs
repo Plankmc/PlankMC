@@ -39,7 +39,7 @@ struct Control {
 impl StatusProvider for Control {
     fn status(&self) -> ServerStatus {
         ServerStatus {
-            version_name: GameVersion::V26_3.name().to_owned(),
+            version_name: GameVersion::V26_3.release_name().to_owned(),
             protocol: GameVersion::V26_3.protocol(),
             max_players: 1,
             online_players: 0,

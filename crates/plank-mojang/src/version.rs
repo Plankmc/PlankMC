@@ -52,10 +52,10 @@ pub fn game_version(id: &str) -> Option<&'static GameVersion> {
 /// When the configured release is missing from [`GAME_VERSIONS`], which is a build error.
 pub fn current() -> &'static GameVersion {
     let version = plank_data::game_data::current();
-    game_version(version.name()).unwrap_or_else(|| {
+    game_version(version.release_name()).unwrap_or_else(|| {
         panic!(
             "Minecraft {} is not listed in plank-mojang's GAME_VERSIONS",
-            version.name()
+            version.release_name()
         )
     })
 }
@@ -67,7 +67,7 @@ mod tests {
     #[test]
     fn every_supported_release_is_listed_once() {
         for version in plank_data::game_version::ALL {
-            let entry = game_version(version.name()).expect("the supported release is listed");
+            let entry = game_version(version.release_name()).expect("the supported release is listed");
             assert_eq!(GAME_VERSIONS.iter().filter(|v| v.id == entry.id).count(), 1);
             for sha1 in [entry.server_sha1, entry.inner_sha1] {
                 assert_eq!(sha1.len(), 40);
@@ -81,7 +81,7 @@ mod tests {
                 format!("META-INF/versions/{0}/server-{0}.jar", entry.id)
             );
         }
-        assert_eq!(current().id, plank_data::game_data::current().name());
+        assert_eq!(current().id, plank_data::game_data::current().family());
         assert!(game_version("not.a.version").is_none());
     }
 }

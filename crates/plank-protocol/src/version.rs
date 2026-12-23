@@ -331,13 +331,13 @@ impl VersionAdapter {
     ) -> Result<i32, TranslateError> {
         let state = state_name(state);
         let name = Self::packet_name(self.canonical, state, direction, canonical_id)?;
-        version_ids::table(self.session.name(), state, direction)
+        version_ids::table(self.session.family(), state, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
                 direction,
                 state,
                 name,
-                version: self.session.name(),
+                version: self.session.family(),
             })
     }
 
@@ -350,13 +350,13 @@ impl VersionAdapter {
     ) -> Result<i32, TranslateError> {
         let state = state_name(state);
         let name = Self::packet_name(self.session, state, direction, session_id)?;
-        version_ids::table(self.canonical.name(), state, direction)
+        version_ids::table(self.canonical.family(), state, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
                 direction,
                 state,
                 name,
-                version: self.session.name(),
+                version: self.session.family(),
             })
     }
 
@@ -366,13 +366,13 @@ impl VersionAdapter {
         direction: &'static str,
         id: i32,
     ) -> Result<&'static str, TranslateError> {
-        version_ids::table(version.name(), state, direction)
+        version_ids::table(version.family(), state, direction)
             .and_then(|table| table.name_of(id))
             .ok_or(TranslateError::UnknownPacket {
                 direction,
                 state,
                 id,
-                version: version.name(),
+                version: version.family(),
             })
     }
 
@@ -1916,7 +1916,7 @@ mod tests {
             .unwrap()
             .name_of(P::ID)
             .unwrap();
-        let id = version_ids::table(version.name(), "play", "clientbound")
+        let id = version_ids::table(version.family(), "play", "clientbound")
             .unwrap()
             .id_of(canonical)
             .unwrap();
@@ -3725,7 +3725,7 @@ mod tests {
         name: &str,
         body: &[u8],
     ) -> Vec<u8> {
-        let id = version_ids::table(version.name(), state, direction)
+        let id = version_ids::table(version.family(), state, direction)
             .unwrap()
             .id_of(name)
             .unwrap();
