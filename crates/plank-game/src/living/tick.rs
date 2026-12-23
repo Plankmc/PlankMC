@@ -350,6 +350,7 @@ pub fn player_tick(
     detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
+    super::arrows::tick_stingers(state);
 
     if body.tick_count % 20 == 0 {
         report.steps.push(TickStep::CombatRecheck);

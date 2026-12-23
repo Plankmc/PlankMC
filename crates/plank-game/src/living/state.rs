@@ -118,6 +118,10 @@ pub struct LivingState {
     pub respawn: RespawnData,
     /// Arrows stuck in the entity (synched index 12; M10b B16).
     pub arrow_count: i32,
+    /// The stingers stuck in the body (living data index 13; not saved).
+    pub stinger_count: i32,
+    /// `removeStingerTime`: the stingers' decay timer.
+    pub remove_stinger_time: i32,
     /// `removeArrowTime`: the stuck arrows' decay timer (M10b B16, [`super::arrows`]).
     pub remove_arrow_time: i32,
     /// The impulse context (M10b B29; saved, [`super::impulse`]).
@@ -203,6 +207,8 @@ impl LivingState {
             remove_arrow_time: 0,
             impulse: ImpulseContext::default(),
             spin_attack_ticks: 0,
+            stinger_count: 0,
+            remove_stinger_time: 0,
             weapons: crate::combat::attack::WeaponMemory::default(),
             fall_flying: false,
             fall_fly_ticks: 0,

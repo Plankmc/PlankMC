@@ -1841,3 +1841,44 @@ fn m11d_be_random_step_reach_and_height_shift() {
         );
     }
 }
+
+/// `Bee.doHurtTarget`: the `sting` damage type, one more stinger in the victim, the stung
+/// flag; on a mob and on a player.
+#[test]
+fn a_sting_is_sting_damage_and_leaves_a_stinger() {
+    use crate::entity::EntityRef;
+    use crate::entity::mob::MobCtx;
+    use crate::entity::mob::attack::do_hurt_target;
+    use crate::world::PlayerFacts;
+    use crate::world::memory::MemoryPlayers;
+
+    let mut h = harness();
+    h.world.context().environment.difficulty = 2;
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(1.0, 64.0, 0.5));
+    assert!(h.mob(|cx| do_hurt_target(cx, EntityRef::Stored(cow))));
+    let EntityKind::Mob(mob) = &h.world.context_ref().entities.get(cow).unwrap().kind else {
+        unreachable!()
+    };
+    let (source, _) = mob.living.last_damage.as_ref().unwrap();
+    assert_eq!(source.kind, "minecraft:sting");
+    assert_eq!(mob.living.stinger_count, 1);
+
+    let mut h = harness();
+    h.world.context().environment.difficulty = 2;
+    let facts = PlayerFacts::standing(5, Vec3::new(1.0, 64.0, 0.5));
+    h.world.add_player(facts);
+    let mut players = MemoryPlayers::new();
+    players.add(facts);
+    let mut cx = MobCtx {
+        world: &mut h.world,
+        players: &mut players,
+        id: h.id,
+    };
+    assert!(do_hurt_target(&mut cx, EntityRef::Player(5)));
+    assert!(bee_data(&cx).unwrap().has_stung);
+    let victim = &players.get(5).unwrap().state;
+    let (source, _) = victim.last_damage.as_ref().unwrap();
+    assert_eq!(source.kind, "minecraft:sting");
+    assert_eq!(source.causing, Some(EntityRef::Stored(h.id)));
+    assert_eq!(victim.stinger_count, 1);
+}

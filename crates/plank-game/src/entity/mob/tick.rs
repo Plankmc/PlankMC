@@ -511,7 +511,15 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     super::living::with_living(world, id, |state, ctx| {
         crate::living::effects::tick_effects(state, ctx);
     });
-    let (_, mob) = mob_mut(world, id)?;
+    let (base, mob) = mob_mut(world, id)?;
+    if crate::living::arrows::tick_stingers(&mut mob.living)
+        && let Some(slot) = crate::entity::data::index(base.type_id, "DATA_STINGER_COUNT_ID")
+    {
+        base.data.set(
+            slot,
+            crate::entity::data::DataValue::Int(mob.living.stinger_count),
+        );
+    }
     let body = &mut mob.mob.body;
     body.old_head_yaw = body.head_yaw;
     body.old_body_yaw = body.body_yaw;

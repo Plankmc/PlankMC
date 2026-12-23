@@ -590,6 +590,14 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
         PlayerChange::SetFireTicks(ticks) => p.living_mut().fire_ticks = ticks,
         PlayerChange::Ignite { seconds } => {
             #[allow(
+            PlayerChange::AddStinger => {
+                if let Some(p) = self.players.get_mut(&connection) {
+                    let living = p.living_mut();
+                    living.stinger_count += 1;
+                    let count = living.stinger_count;
+                    self.tracking.sync_stinger_count(connection, count);
+                }
+            }
                 clippy::cast_possible_truncation,
                 reason = "`Mth.floor(seconds × 20)` of a few seconds"
             )]
@@ -650,6 +658,7 @@ enum Knockback {
 
 impl GamePlayers<'_> {
     /// The connection of the player with entity id `id` (in the level: connected).
+        | PlayerChange::AddStinger
     /// `change_item_damage` (Thorns): `hurtAndBreak` on the slot through the level
     /// random, the break event to the player and its viewers.
     fn damage_equipment(

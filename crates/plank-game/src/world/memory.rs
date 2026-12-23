@@ -985,6 +985,7 @@ impl PlayerPort for MemoryPlayers {
             } => {
                 let damage = source
                     .map(|direct| crate::entity::potion_targets::indirect_magic(direct, owner));
+    #[allow(clippy::too_many_lines, reason = "one arm per player change")]
                 let mut ctx = MemoryLivingCtx {
                     world,
                     id: player,
@@ -998,6 +999,7 @@ impl PlayerPort for MemoryPlayers {
                 };
                 crate::living::effects::behaviour::apply_instant_from(
                     &mut target.state,
+            PlayerChange::AddStinger => target.state.stinger_count += 1,
                     &mut ctx,
                     effect,
                     amplifier,

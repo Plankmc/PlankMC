@@ -652,6 +652,7 @@ impl Player {
         LivingData {
             arrow_count: self.living.arrow_count,
             health: self.living.health,
+            stinger_count: self.living.stinger_count,
             absorption: self.living.absorption,
             air: self.living.air,
             ticks_frozen: self.living.ticks_frozen,
