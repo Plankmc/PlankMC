@@ -1342,7 +1342,9 @@ pub fn bind_player_mobs(world: &mut dyn BlockWorld, player_uuid: u128, pos: Bloc
         }
     }
     if any {
-        play_sound_at(world, "minecraft:item.lead.tied", centre);
+        // `playPlacementSound`: at the knot, 0.375 above the block.
+        let knot_pos = Vec3::new(centre.x, f64::from(pos.y) + 0.375, centre.z);
+        play_sound_at(world, "minecraft:item.lead.tied", knot_pos);
         let context = player_ref.map_or_else(GameEventContext::default, |player| {
             GameEventContext::of(EntityRef::Player(player.entity_id))
         });
