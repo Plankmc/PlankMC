@@ -622,6 +622,9 @@ impl Player {
     fn restore_after_death(&mut self, keep: bool) {
         let old = std::mem::take(&mut self.living);
         let mut living = LivingState::new_player();
+        // `resetPlayerState`: the air is the player's own maximum.
+        living.max_air = old.max_air;
+        living.air = old.max_air;
         let bases: Vec<(&'static str, f64)> = old
             .attributes
             .instances()
