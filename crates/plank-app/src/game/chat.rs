@@ -21,7 +21,6 @@ use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use super::ServerState;
 use super::player::Player;
 use super::secure_chat::{Decoded, SessionFailure, SessionUpdate, TRACKED_CAP};
 
@@ -268,13 +267,12 @@ fn encode<P: plank_protocol::Packet + plank_protocol::Encode>(packet: &P) -> Opt
 }
 
 /// `PlayerList.broadcastSystemMessage(message, false)` for an advancement announcement.
-pub(crate) fn broadcast_advancement(state: &mut ServerState, message: TextComponent) {
-    info!("System chat: {}", message.to_plain_string());
-    let packet = SystemChat {
-        content: message,
-        overlay: false,
-    };
-    state.send_to_everyone_if(&packet, |player| player.chat().accepts_system_messages());
+pub(crate) fn broadcast_advancement(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    message: TextComponent,
+) {
+    let console = message.to_plain_string();
+    broadcast_system(players, message, &console);
 }
 
 /// `PlayerList.broadcastSystemMessage(message, false)`: logs `System chat: <text>` and sends

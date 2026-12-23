@@ -148,7 +148,7 @@ fn sample(
                 TranslationArg::Int(max),
             ],
         );
-        broadcast_advancement(exec.state(), message);
+        broadcast_advancement(&mut exec.state().players, message);
     } else {
         exec.success(
             TextComponent::translatable_with(
