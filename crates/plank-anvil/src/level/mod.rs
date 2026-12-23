@@ -847,30 +847,7 @@ impl LevelDocuments {
                 .and_then(|o| o.compound("data")),
             self.level_dat.compound("Data").unwrap_or(&empty),
         );
-        if let Some(overrides) = &mut self.level_overrides {
-            overrides.insert("DataVersion", gate::current_data_version());
-            let data = overrides.compound_entry("data");
-            data.insert("game_time", save.game_time);
-            if let Some(setting) = save.difficulty {
-                let settings = DifficultySettings {
-                    difficulty: setting.difficulty,
-                    locked: setting.locked,
-                    ..stored_difficulty
-                };
-                data.insert("difficulty_settings", settings.to_compound());
-            }
-            if let Some(spawn) = save.spawn {
-                data.insert("spawn", saved_data::spawn_compound(spawn));
-            }
-            if let Some(initialized) = save.initialized {
-                data.insert("initialized", initialized);
-            }
-        }
-        if let Some(initialized) = save.initialized {
-            self.level_dat
-                .compound_entry("Data")
-                .insert("initialized", initialized);
-        }
+        self.apply_overworld_overrides(save, stored_difficulty);
         level_dat::apply_world_values(
             self.level_dat.compound_entry("Data"),
             save,
@@ -891,6 +868,36 @@ impl LevelDocuments {
             document.insert("DataVersion", gate::current_data_version());
             saved_data::write_weather(document.compound_entry("data"), weather);
             self.weather_saved = true;
+        }
+    }
+
+    /// The overworld's part of a save in its `paper/level_overrides`, and the `initialized`
+    /// flag in `level.dat` too.
+    fn apply_overworld_overrides(&mut self, save: &LevelSave, stored: DifficultySettings) {
+        if let Some(initialized) = save.initialized {
+            self.level_dat
+                .compound_entry("Data")
+                .insert("initialized", initialized);
+        }
+        let Some(overrides) = &mut self.level_overrides else {
+            return;
+        };
+        overrides.insert("DataVersion", gate::current_data_version());
+        let data = overrides.compound_entry("data");
+        data.insert("game_time", save.game_time);
+        if let Some(setting) = save.difficulty {
+            let settings = DifficultySettings {
+                difficulty: setting.difficulty,
+                locked: setting.locked,
+                ..stored
+            };
+            data.insert("difficulty_settings", settings.to_compound());
+        }
+        if let Some(spawn) = save.spawn {
+            data.insert("spawn", saved_data::spawn_compound(spawn));
+        }
+        if let Some(initialized) = save.initialized {
+            data.insert("initialized", initialized);
         }
     }
 
