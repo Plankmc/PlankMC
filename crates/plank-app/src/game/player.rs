@@ -39,6 +39,8 @@ use super::secure_chat::PlayerChatState;
 use super::world::World;
 use crate::ServerSettings;
 
+/// The spectator camera.
+mod camera;
 mod movement;
 // M10 (design D45): the player's living tick, falls, item use, experience, death and respawn.
 mod death;
@@ -941,9 +943,9 @@ impl Player {
         self.send_abilities();
     }
 
-    /// `setCamera(this)` of the gamemode change: teleport to its own place, then the
+    /// `setCamera(this)`: teleport to its own place, then the
     /// `set_camera` packet with its own id — only when another entity was watched.
-    fn reset_camera_to_self(&mut self) {
+    pub(in crate::game) fn reset_camera_to_self(&mut self) {
         if self.camera.take().is_some() {
             let pos = self.pos;
             let (yaw, pitch) = (self.yaw, self.pitch);

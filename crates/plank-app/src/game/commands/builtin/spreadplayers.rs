@@ -17,7 +17,7 @@ use crate::game::ServerState;
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{Coordinates, EntityArgument, EntitySelector, Vec2Argument};
 use crate::game::commands::level_change::{
-    change_entity_level, change_level, target_level, with_level,
+    change_entity_level, change_level, reset_target_camera, target_level, with_level,
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
@@ -430,6 +430,7 @@ fn spread_positions(
 
 /// Teleports one target to its spread spot in the source level.
 fn teleport_target(exec: &mut Exec<'_>, target: &SelectorTarget, level: LevelId, dest: Vec3) {
+    reset_target_camera(exec, target);
     match target {
         SelectorTarget::Player(player) => {
             let _ = change_level(

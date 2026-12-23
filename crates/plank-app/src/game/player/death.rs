@@ -273,6 +273,8 @@ impl ServerState {
             }
             self.drain_entity_events();
         }
+        // Paper's `die`: a dead spectator watches nothing.
+        self.reset_camera(connection);
         // 6. Fire, frozen ticks, entity event 3, the combat recheck, the death location.
         let Some(player) = self.players.get_mut(&connection) else {
             return;

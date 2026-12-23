@@ -205,6 +205,8 @@ pub(crate) enum QueuedLevelWork {
     Respawn(ConnectionId),
     /// A [`ServerState::award_player_kill`] for a killer in another level.
     PlayerKill(Box<super::death::PlayerKill>),
+    /// A [`ServerState::teleport_spectators`] of a level's watchers.
+    Spectators(LevelId, i32, LevelTransition),
 }
 
 impl ServerState {
@@ -307,6 +309,9 @@ impl ServerState {
                 },
             );
             self.nether_travel_triggers(connection, from, to);
+        }
+        if let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) {
+            self.teleport_spectators(old_level, entity_id, transition);
         }
         LevelChange::Moved
     }
@@ -505,6 +510,9 @@ impl ServerState {
                         self.change_level(connection, transition);
                     }
                     QueuedLevelWork::Respawn(connection) => self.respawn_player(connection),
+                    QueuedLevelWork::Spectators(old_level, target, transition) => {
+                        self.teleport_spectators(old_level, target, transition);
+                    }
                     QueuedLevelWork::PlayerKill(kill) => {
                         if let Some(level) = self.player_level(kill.killer) {
                             self.in_level(level, false, |state| state.award_player_kill(*kill));

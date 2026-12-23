@@ -1883,7 +1883,7 @@ impl Player {
 
     /// Moves the client's chunk cache center when the player entered another chunk
     /// (`getChunkSource().move`).
-    fn update_chunk_center(&mut self, settings: &ServerSettings) {
+    pub(super) fn update_chunk_center(&mut self, settings: &ServerSettings) {
         let center = chunk_of(self.pos);
         if center != self.chunks.view().center {
             let view = self.view_for(settings, center);

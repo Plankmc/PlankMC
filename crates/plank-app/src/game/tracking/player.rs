@@ -1119,6 +1119,13 @@ impl Tracking {
             .is_some_and(|t| t.data.values.flags & FLAG_SPRINTING != 0)
     }
 
+    /// Whether a player's shared shift flag is set (`isShiftKeyDown`), flying or not.
+    pub(in crate::game) fn is_shift_key_down(&self, connection: ConnectionId) -> bool {
+        self.tracked
+            .get(&connection)
+            .is_some_and(|t| t.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0)
+    }
+
     /// Whether a player is crouching (its pose), for the eye height of a drop.
     pub(in crate::game) fn is_crouching(&self, connection: ConnectionId) -> bool {
         self.tracked

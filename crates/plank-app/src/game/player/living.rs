@@ -686,7 +686,11 @@ impl ServerState {
         // award path (the players are borrowed by it). TIME_SINCE_REST is awarded one per
         // awake tick; the phantom spawner reads the same timer (`PlayerRest`).
         let mut changes: Vec<(ConnectionId, StatKey, StatScoreChange)> = Vec::new();
+        let mut watchers: Vec<ConnectionId> = Vec::new();
         for (connection, player) in &mut self.players {
+            if player.camera().is_some() {
+                watchers.push(*connection);
+            }
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
             changes.push((
@@ -729,6 +733,7 @@ impl ServerState {
                 StatScoreChange::Set(value) => self.set_stat(connection, key, value),
             }
         }
+        self.tick_spectator_cameras(watchers);
     }
 
     /// Step 6b″ (D33): the living tick of every player in connection order, each followed by

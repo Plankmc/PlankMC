@@ -1278,6 +1278,11 @@ impl ServerState {
                 }
             }
         }
+        let transition =
+            LevelTransition::new(arrival.level, arrival.pos, arrival.yaw, arrival.pitch)
+                .with_relatives(arrival.relatives)
+                .with_after(arrival.after);
+        self.teleport_spectators(from, id, transition);
         Some(new_id)
     }
 
