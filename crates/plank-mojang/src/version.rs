@@ -31,12 +31,12 @@ pub static GAME_VERSIONS: &[GameVersion] = &[
         inner_jar: "META-INF/versions/26.3/server-26.3.jar",
     },
     GameVersion {
-        id: "26.4",
-        // The official 26.4 server jar (64,185,881 bytes).
-        server_sha1: "61082a6d523bb729ae1e775a0c3c74bdee576c27",
-        // The server jar inside it (27,252,795 bytes).
-        inner_sha1: "f6ecedf5466f44c39991fcc0fe254ad7c38c2093",
-        inner_jar: "META-INF/versions/26.4/server-26.4.jar",
+        id: "26.4.1",
+        // The official 26.4.1 server jar (64,187,408 bytes).
+        server_sha1: "20079a472e74225dc17f924ae69eb7710b372f58",
+        // The server jar inside it (27,255,092 bytes).
+        inner_sha1: "02a06e10db9a4f714e4e1ea2d77b68fa41cbc615",
+        inner_jar: "META-INF/versions/26.4.1/server-26.4.1.jar",
     },
 ];
 

@@ -2748,7 +2748,7 @@ mod tests {
     #[test]
     fn an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
-        let version = crate::version::game_version("26.4").unwrap();
+        let version = crate::version::game_version("26.4.1").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains(version.server_sha1), "{message}");
@@ -2780,7 +2780,7 @@ mod tests {
     #[test]
     fn installing_advancements_from_an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
-        let version = crate::version::game_version("26.4").unwrap();
+        let version = crate::version::game_version("26.4.1").unwrap();
         let error = Assets::cached(version, dir.path()).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains(version.server_sha1), "{message}");
