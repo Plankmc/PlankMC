@@ -32,7 +32,7 @@ use plank_items::{ItemSlot, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use crate::block_entity;
-use crate::container::openers;
+use crate::container::{ChestCombine, openers, resolve_chest};
 use crate::entity::ai::AiCx;
 use crate::entity::ai::brain::memory::{
     Memories, MemoryId, MemoryStatus, MemoryValue, PositionTracker, WalkTarget,
@@ -53,8 +53,6 @@ pub const MAX_VISITED_POSITIONS: usize = 10;
 pub const MAX_UNREACHABLE_POSITIONS: usize = 50;
 /// `IDLE_COOLDOWN`.
 pub const IDLE_COOLDOWN: i32 = 140;
-/// The interaction range of a container user (`getContainerInteractionRange`).
-pub const CONTAINER_INTERACTION_RANGE: f64 = 3.0;
 /// `CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_PATH_END_DISTANCE`.
 pub const CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_PATH_END_DISTANCE: f64 = 1.0;
 /// `CLOSE_ENOUGH_TO_START_INTERACTING_WITH_TARGET_DISTANCE`.
@@ -511,12 +509,14 @@ impl TransportItemsBetweenContainers {
             ),
         };
         if ticks == 1 {
-            openers::start_open(
-                cx.mob.world,
-                target.pos,
-                CONTAINER_INTERACTION_RANGE,
-                Some(crate::entity::EntityRef::Stored(cx.mob.id)),
-            );
+            for pos in chest_halves(cx.mob.world.as_dyn(), target.pos) {
+                openers::start_open(
+                    cx.mob.world,
+                    pos,
+                    copper_golem::CONTAINER_INTERACTION_RANGE,
+                    Some(crate::entity::EntityRef::Stored(cx.mob.id)),
+                );
+            }
             copper_golem::set_opened_chest_pos(cx.mob, target.pos);
             copper_golem::set_state(cx.mob, golem_state);
         }
@@ -526,11 +526,13 @@ impl TransportItemsBetweenContainers {
             cx.mob.sound(sound, 1.0, 1.0);
         }
         if ticks == TARGET_INTERACTION_TIME {
-            openers::stop_open(
-                cx.mob.world,
-                target.pos,
-                Some(crate::entity::EntityRef::Stored(cx.mob.id)),
-            );
+            for pos in chest_halves(cx.mob.world.as_dyn(), target.pos) {
+                openers::stop_open(
+                    cx.mob.world,
+                    pos,
+                    Some(crate::entity::EntityRef::Stored(cx.mob.id)),
+                );
+            }
             copper_golem::clear_opened_chest_pos(cx.mob);
         }
     }
@@ -657,6 +659,15 @@ pub fn is_destination(state: u16) -> bool {
         plank_data::blocks::block_of_state(state).map(|block| block.name),
         Some("minecraft:chest" | "minecraft:trapped_chest")
     )
+}
+
+/// The blocks of the container a golem opens at `pos`: both halves of a double chest, the
+/// right one first (`CompoundContainer.startOpen`), else `pos` alone.
+fn chest_halves(world: &dyn BlockWorld, pos: BlockPos) -> Vec<BlockPos> {
+    match resolve_chest(world, pos, world.state(pos), true) {
+        ChestCombine::Double { first, second } => vec![first, second],
+        _ => vec![pos],
+    }
 }
 
 /// Whether the container at `pos` is locked (a `lock` key; vanilla refuses it whatever the

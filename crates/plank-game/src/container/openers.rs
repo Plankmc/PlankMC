@@ -13,12 +13,13 @@
 //! * [`stop_open`] (the menu closes): Paper's delayed close callback. Nothing is counted; a
 //!   block tick (`pos`, the block, [`CLOSE_DELAY`]) is scheduled, which the chunk drops while
 //!   the 5-tick recheck is pending, so the close is noticed by the pending recheck (spike S10).
-//! * [`tick`] (the scheduled block tick): `recheckOpeners` over
-//!   [`BlockWorld::container_viewers`]: the players (not spectators) whose open menu shows the
-//!   container and whose box touches the block grown by the largest opener range + 4 are the
-//!   new count. A change plays the sound (and sets the barrel state); every recheck queues the
-//!   lid event, also when the count did not change (spikes S9, S10); a trapped chest updates
-//!   its neighbours only on a change; a positive count schedules the next recheck.
+//! * [`tick`] (the scheduled block tick): `recheckOpeners` over the container's users: the
+//!   players (not spectators) whose open menu shows it
+//!   ([`BlockWorld::container_viewers`]) and the copper golems that opened it, those whose box
+//!   touches the block grown by the largest opener range + 4 are the new count. A change plays
+//!   the sound (and sets the barrel state); every recheck queues the lid event, also when the
+//!   count did not change (spikes S9, S10); a trapped chest updates its neighbours only on a
+//!   change; a positive count schedules the next recheck.
 //!
 //! The rechecks are scheduled ticks, so they stop with `/tick freeze` and are saved in the
 //! chunk's `block_ticks`; the lid events wait for the block-event phase.
@@ -37,6 +38,7 @@ use plank_types::{BlockPos, Vec3};
 use super::{ContainerKind, connected_direction, facing_step, with_open};
 use crate::block_entity::{self, Live};
 use crate::entity::EntityRef;
+use crate::entity::mob::kinds::copper_golem;
 use crate::interaction::rules::STANDING_EYE_HEIGHT;
 use crate::loot::random::RandomSource;
 use crate::world::block_events::block_event;
@@ -523,8 +525,43 @@ fn touches(eyes: Vec3, area: &[f64; 6]) -> bool {
     (0..3).all(|axis| player[axis] < area[axis + 3] && area[axis] < player[axis + 3])
 }
 
-/// The block tick of chests, trapped chests, barrels and ender chests: `recheckOpeners` over
-/// [`BlockWorld::container_viewers`] (see the module documentation).
+/// `getEntitiesWithContainerOpen`: the interaction ranges of the container users that have
+/// the container at `pos` open and touch the block grown by `reach`: the players whose menu
+/// shows it, then the copper golems that opened it (or the other half of its double chest).
+fn user_ranges(world: &dyn BlockWorld, pos: BlockPos, reach: f64) -> Vec<f64> {
+    let area = search_area(pos, reach);
+    let players = world
+        .container_viewers()
+        .iter()
+        .filter(|viewer| viewer.target == pos || viewer.other_half == Some(pos))
+        .filter(|viewer| touches(viewer.eyes, &area))
+        .map(|viewer| viewer.interaction_range);
+    let golems = world.context_ref().entities.entities_in(&area, |entity| {
+        copper_golem::has_container_open(world, entity, pos)
+    });
+    players
+        .chain(
+            golems
+                .iter()
+                .map(|_| copper_golem::CONTAINER_INTERACTION_RANGE),
+        )
+        .collect()
+}
+
+/// Whether anybody has the container at `pos` open now (`getEntitiesWithContainerOpen`
+/// is not empty).
+pub fn in_use(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let reach = world
+        .context_ref()
+        .block_entities
+        .get(pos)
+        .and_then(Live::openers)
+        .map_or(SEARCH_BUFFER, OpenersCounter::search_range);
+    !user_ranges(world, pos, reach).is_empty()
+}
+
+/// The block tick of chests, trapped chests, barrels and ender chests: `recheckOpeners` (see
+/// the module documentation).
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     // The block entity's own state, as vanilla's `recheckOpen` reads it.
     let _ = state;
@@ -538,14 +575,7 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let Some(reach) = openers_mut(world, pos).map(|counter| counter.search_range()) else {
         return;
     };
-    let area = search_area(pos, reach);
-    let ranges: Vec<f64> = world
-        .container_viewers()
-        .iter()
-        .filter(|viewer| viewer.target == pos || viewer.other_half == Some(pos))
-        .filter(|viewer| touches(viewer.eyes, &area))
-        .map(|viewer| viewer.interaction_range)
-        .collect();
+    let ranges = user_ranges(world.as_dyn(), pos, reach);
     let Some(counter) = openers_mut(world, pos) else {
         return;
     };
@@ -594,6 +624,8 @@ mod tests {
 
     use super::*;
     use crate::blocks::BlockBehaviour;
+    use crate::entity::mob::species::Species;
+    use crate::entity::{EntityKind, RemovalReason};
     use crate::world::ContainerViewer;
     use crate::world::block_events::BlockEventRecord;
     use crate::world::block_id;
@@ -1121,5 +1153,96 @@ mod tests {
         assert!(heard.0.lock().unwrap().is_empty());
         run_due(&mut world, pos, 60);
         assert_eq!(std::mem::take(&mut *heard.0.lock().unwrap()), expected);
+    }
+
+    /// A copper golem stored in `world` next to `pos` that has the chest there open, as the
+    /// sorting behavior leaves it.
+    fn golem_opening(world: &mut MemoryWorld, pos: BlockPos) -> i32 {
+        let id = world.add_mob(
+            "minecraft:copper_golem",
+            Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y),
+                f64::from(pos.z) + 1.5,
+            ),
+        );
+        set_opened(world, id, Some(pos));
+        id
+    }
+
+    fn set_opened(world: &mut MemoryWorld, id: i32, opened: Option<BlockPos>) {
+        let Some(entity) = world.context().entities.get_mut(id) else {
+            panic!("no golem");
+        };
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob");
+        };
+        let Species::CopperGolem(data) = &mut mob.species else {
+            panic!("not a copper golem");
+        };
+        data.opened_chest_pos = opened;
+    }
+
+    #[test]
+    fn a_copper_golem_keeps_its_chest_open() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let pos = BlockPos::new(1, 64, 2);
+        let chest = state("minecraft:copper_chest", &[]);
+        place(&mut world, pos, chest, "minecraft:chest");
+        let golem = golem_opening(&mut world, pos);
+        start_open(&mut world, pos, 3.0, Some(EntityRef::Stored(golem)));
+        take_sounds(&mut world);
+        take_lids(&mut world);
+        run_due(&mut world, pos, 105);
+        assert!(take_sounds(&mut world).is_empty());
+        assert_eq!(take_lids(&mut world), [(pos, 1)]);
+        assert_eq!(world.context().block_entities.opener_count(pos), 1);
+        // The golem stops (the 60th tick, pushed away): the next recheck closes.
+        set_opened(&mut world, golem, None);
+        run_due(&mut world, pos, 110);
+        assert_eq!(world.context().block_entities.opener_count(pos), 0);
+        assert_eq!(take_lids(&mut world), [(pos, 0)]);
+        assert!(saved(&world, pos).is_empty());
+    }
+
+    #[test]
+    fn a_golem_counts_for_both_halves_and_beside_a_player() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        // Facing north, the right half's partner is to the west.
+        let right = BlockPos::new(1, 64, 0);
+        let left = BlockPos::new(0, 64, 0);
+        for (pos, half) in [(right, "right"), (left, "left")] {
+            let chest = state(
+                "minecraft:trapped_chest",
+                &[("facing", "north"), ("type", half)],
+            );
+            place(&mut world, pos, chest, "minecraft:trapped_chest");
+        }
+        let golem = golem_opening(&mut world, left);
+        for pos in [right, left] {
+            start_open(&mut world, pos, 3.0, Some(EntityRef::Stored(golem)));
+        }
+        world.set_container_viewers(vec![ContainerViewer {
+            other_half: Some(left),
+            ..viewer(right)
+        }]);
+        for pos in [right, left] {
+            start_open(&mut world, pos, 4.5, None);
+        }
+        run_due(&mut world, right, 105);
+        for pos in [right, left] {
+            assert_eq!(world.context().block_entities.opener_count(pos), 2);
+        }
+        // The golem leaves the level (unloaded or removed): only the player remains.
+        world
+            .context()
+            .entities
+            .remove(golem, RemovalReason::Discarded);
+        run_due(&mut world, right, 110);
+        for pos in [right, left] {
+            assert_eq!(world.context().block_entities.opener_count(pos), 1);
+        }
     }
 }

@@ -512,6 +512,16 @@ fn offset(pos: BlockPos, (dx, dy, dz): (i32, i32, i32)) -> BlockPos {
     BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
 }
 
+/// `ChestBlock.getConnectedBlockPos`: where the other half of the chest `state` at `pos`
+/// is; `None` for a single chest and for any other block.
+pub fn other_chest_half(pos: BlockPos, state: u16) -> Option<BlockPos> {
+    ContainerKind::of_state(state).filter(|kind| kind.is_chest())?;
+    if plank_data::blocks::property_of(state, "type").unwrap_or("single") == "single" {
+        return None;
+    }
+    connected_direction(state).map(|direction| offset(pos, facing_step(direction)))
+}
+
 /// `ChestBlock.isChestBlockedAt`: [`is_chest_blocked_by_block`] or a sitting cat on top
 /// ([`is_cat_sitting_on_chest`]).
 pub fn is_chest_blocked(world: &dyn BlockWorld, pos: BlockPos) -> bool {

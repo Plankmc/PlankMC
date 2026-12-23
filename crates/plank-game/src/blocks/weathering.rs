@@ -160,15 +160,12 @@ pub fn random_tick(
 }
 
 /// `WeatheringCopperChestBlock.randomTick`'s gate: not the right half of a double chest, a
-/// block entity in place and nobody viewing it (a player whose open menu shows this chest,
-/// alone or as one half of a double chest).
+/// block entity in place and nobody having it open (a player or a copper golem, alone or as
+/// one half of a double chest).
 pub fn chest_may_weather(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     get(state, "type") != Some("right")
         && world.block_entity(pos).is_some()
-        && !world
-            .container_viewers()
-            .iter()
-            .any(|viewer| viewer.target == pos || viewer.other_half == Some(pos))
+        && !crate::container::openers::in_use(world, pos)
 }
 
 /// `ChangeOverTimeBlock.changeOverTime` (see the module documentation).
