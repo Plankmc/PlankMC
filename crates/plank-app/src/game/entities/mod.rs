@@ -2159,6 +2159,12 @@ impl ServerState {
             }
             // M10b (B22): an ender pearl's ticket (PP).
             EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
+            EntityEvent::PetDied {
+                id,
+                owner,
+                credit,
+                combat,
+            } => self.tell_pet_owner(*id, *owner, *credit, combat),
             EntityEvent::ReleasePoi { dimension, claim } => {
                 if let Some(world) =
                     LevelId::from_name(dimension).and_then(|level| self.level_world_mut(level))
@@ -2401,6 +2407,7 @@ fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextCo
         })
 }
 
+mod pet_death;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

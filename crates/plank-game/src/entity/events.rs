@@ -99,6 +99,18 @@ pub enum EntityEvent {
         /// The source.
         source: DamageSource,
     },
+    /// A tamable animal with an owner died (`TamableAnimal.die`): its owner reads the death
+    /// message, when a player of this server.
+    PetDied {
+        /// The animal's entity id.
+        id: i32,
+        /// The owner's UUID.
+        owner: u128,
+        /// The kill credit at the death.
+        credit: Option<super::EntityRef>,
+        /// The animal's combat record at the death.
+        combat: Box<crate::living::combat_tracker::CombatTracker>,
+    },
     /// A sound at a position (`playSound`), heard within `16 × max(volume, 1)` blocks.
     Sound {
         /// `minecraft:sound_event` registry id.

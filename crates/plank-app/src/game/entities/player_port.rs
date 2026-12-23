@@ -1465,6 +1465,7 @@ impl GamePlayers<'_> {
             | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
+            | EntityEvent::PetDied { .. }
             | EntityEvent::PlayerFall { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::CommandBlockRun { .. }
@@ -1536,6 +1537,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PlayerInsideBlock { .. }
         | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. }
+        // The main drain finds the owner, whatever its level.
+        | EntityEvent::PetDied { .. }
         | EntityEvent::PlayerKilledEntity { .. }
         | EntityEvent::PlayerFall { .. }
         // The main drain runs the command (it needs the dispatcher) and refreshes the

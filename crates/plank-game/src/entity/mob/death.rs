@@ -81,10 +81,45 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
+    tell_owner(world, id);
     super::kinds::villager::tell_witnesses(world, id, source);
     super::kinds::villager::release_all_pois(world, id);
     die_as_living(world, id, source, &facts);
     super::kinds::villager::stop_trading_at_death(world, id);
+}
+
+/// `TamableAnimal.die` before `LivingEntity.die`: with `show_death_messages` on, a tamed
+/// animal's owner is told, ahead of the death's sound and drops.
+fn tell_owner(world: &mut dyn BlockWorld, id: i32) {
+    let now = world.game_time();
+    let context = world.context();
+    if !context.rules.show_death_messages {
+        return;
+    }
+    let Some(entity) = context.entities.get(id) else {
+        return;
+    };
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let Some(owner) = mob.tamable_owner() else {
+        return;
+    };
+    let living = &mob.living;
+    let credit = match living.kill_credit_at(now) {
+        Some(player) => Some(crate::entity::EntityRef::Player(player)),
+        None => living
+            .last_hurt_by_mob
+            .filter(|(_, stamp)| now - stamp <= crate::living::state::KILL_CREDIT_TICKS)
+            .map(|(attacker, _)| attacker),
+    };
+    let event = EntityEvent::PetDied {
+        id,
+        owner,
+        credit,
+        combat: Box::new(living.combat.clone()),
+    };
+    context.events.entities.push(event);
 }
 
 /// `LivingEntity.die` (design D7); see the module documentation.
