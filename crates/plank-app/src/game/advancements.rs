@@ -348,6 +348,20 @@ impl PlayerAdvancements {
         out
     }
 
+    /// Whether the criterion `name` of the advancement `a` is obtained.
+    #[cfg(test)]
+    pub(in crate::game) fn has_criterion(&self, a: AdvancementIdx, name: &str) -> bool {
+        let criterion = AdvancementManager::vanilla()
+            .get(a)
+            .and_then(|advancement| advancement.criterion(name));
+        criterion.is_some_and(|c| {
+            self.progress
+                .get(a)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| p.criteria.get(c).is_some_and(Option::is_some))
+        })
+    }
+
     /// Whether advancement `a` is done.
     pub fn is_done(&self, a: AdvancementIdx) -> bool {
         let Some(advancement) = AdvancementManager::vanilla().get(a) else {
