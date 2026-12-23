@@ -115,7 +115,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -356,10 +356,17 @@ pub fn flat_generator_settings(biome: &str) -> String {
     )
 }
 
-/// Creates a new flat world in `world` whose only biome is `biome` (the classic layers and the
+/// Creates a new flat world in `dir` whose only biome is `biome` (the classic layers and the
 /// settings Plank would store for a new world), so the server started on it generates that
-/// biome everywhere.
-fn create_flat_world(world: &TempWorld, biome: &str) -> Result<()> {
+/// biome everywhere. The world is stored in `version`'s format: this process has not yet
+/// installed the version of the server that will open it, and a 26.4 server refuses a world
+/// stored as 26.3.
+pub fn create_flat_world(dir: &Path, biome: &str, version: plank_data::GameVersion) -> Result<()> {
+    plank_data::game_data::with_version(version, || write_flat_world(dir, biome))
+}
+
+/// [`create_flat_world`] in the format of the thread's selected version.
+fn write_flat_world(dir: &Path, biome: &str) -> Result<()> {
     use plank_ports::ChunkGenerator as _;
 
     let overworld = plank_data::dimension::dimension_type("minecraft:overworld")
@@ -377,8 +384,8 @@ fn create_flat_world(world: &TempWorld, biome: &str) -> Result<()> {
         generate_structures: false,
         spawn_y: plank_worldgen::FlatGenerator::classic().spawn_height(overworld),
     };
-    let level_name = reference_world(world.path()).level_name;
-    let options = plank_anvil::AnvilOptions::new(world.path().to_path_buf(), level_name, new_world);
+    let level_name = reference_world(dir).level_name;
+    let options = plank_anvil::AnvilOptions::new(dir.to_path_buf(), level_name, new_world);
     // Opening creates `level.dat`; dropping the opened world releases its lock.
     let opened = plank_anvil::open_world(options)
         .with_context(|| format!("creating a {biome} flat world"))?;
@@ -491,7 +498,7 @@ impl TickServer {
                 if let Some(source) = &setup.world {
                     crate::fixtures::copy_tree(source, world.path())?;
                 } else if let Some(biome) = &setup.biome {
-                    create_flat_world(&world, biome)?;
+                    create_flat_world(world.path(), biome, setup.version)?;
                 }
                 std::fs::write(world.server_dir().join("ops.json"), ops)
                     .context("writing ops.json")?;
@@ -4227,6 +4234,28 @@ mod tests {
                 (BlockPos::new(5, -60, 1), "air".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_flat_world_is_stored_in_the_format_of_the_server_that_opens_it() {
+        use plank_data::GameVersion;
+
+        plank_mojang::testing::install_registries().expect("official server jar");
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let dir = tempfile::tempdir().expect("a temporary folder");
+            create_flat_world(dir.path(), "minecraft:the_void", version).expect("a world");
+            let file = std::fs::File::open(dir.path().join("level.dat")).expect("level.dat");
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(file), &mut bytes)
+                .expect("gzip");
+            let (_, root) = plank_nbt::from_file_bytes(&bytes).expect("NBT");
+            let data = root.compound("Data").expect("a Data compound");
+            assert_eq!(
+                data.get("DataVersion"),
+                Some(&Tag::Int(version.data_version())),
+                "{version:?}"
+            );
+        }
     }
 
     #[test]

@@ -39,9 +39,9 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use plank_data::GameVersion;
-use plank_testkit::harness::{ensure_paper_26_4, reference_settings, reference_world};
+use plank_testkit::harness::ensure_paper_26_4;
 use plank_testkit::inventory_cases::side_by_side;
-use plank_testkit::tick_cases::{Kind, TickSetup};
+use plank_testkit::tick_cases::{Kind, TickSetup, create_flat_world};
 use tempfile::TempDir;
 
 use crate::differential_mobs::{ALPHA, Body, Lab, Style, diff, preamble, run_with_names, setup};
@@ -49,31 +49,12 @@ use crate::differential_mobs::{ALPHA, Body, Lab, Style, diff, preamble, run_with
 /// The one biome of the scenes' worlds.
 const BIOME: &str = "minecraft:the_void";
 
-/// A new flat world of [`BIOME`] holding Alpha's statistics file, for Plank to start from
-/// (Paper creates its world itself and takes the file beforehand).
-fn plank_world(statistics: (&str, &str)) -> Result<TempDir> {
-    use plank_ports::ChunkGenerator as _;
-
+/// A new flat world of [`BIOME`] in `version`'s format holding Alpha's statistics file, for
+/// Plank to start from (Paper creates its world itself and takes the file beforehand).
+fn plank_world(version: GameVersion, statistics: (&str, &str)) -> Result<TempDir> {
     plank_mojang::testing::install_registries()?;
     let dir = tempfile::tempdir().context("creating a temporary world")?;
-    let overworld = plank_data::dimension::dimension_type("minecraft:overworld")
-        .context("the generated data lacks the overworld dimension type")?;
-    let settings = reference_settings();
-    let new_world = plank_anvil::NewWorldOptions {
-        seed: settings.seed,
-        game_mode: settings.game_mode,
-        difficulty: settings.difficulty,
-        hardcore: settings.hardcore,
-        preset: plank_anvil::WorldPreset::Flat(plank_ports::FlatSettings {
-            biome: BIOME.to_owned(),
-            ..plank_ports::FlatSettings::classic()
-        }),
-        generate_structures: false,
-        spawn_y: plank_worldgen::FlatGenerator::classic().spawn_height(overworld),
-    };
-    let level_name = reference_world(dir.path()).level_name;
-    let options = plank_anvil::AnvilOptions::new(dir.path().to_path_buf(), level_name, new_world);
-    drop(plank_anvil::open_world(options).context("creating the flat world")?);
+    create_flat_world(dir.path(), BIOME, version)?;
     let (path, contents) = statistics;
     let path = dir.path().join(path);
     std::fs::create_dir_all(
@@ -109,7 +90,7 @@ fn void_differential(test: &str, version: GameVersion, rest: Option<i32>, body: 
     let mut template = None;
     if let Some(ticks) = rest {
         let (path, contents) = statistics(version, ticks);
-        let world = plank_world((&path, &contents)).expect("Plank's world");
+        let world = plank_world(version, (&path, &contents)).expect("Plank's world");
         paper_setup = paper_setup.with_paper_file(&format!("world/{path}"), contents);
         plank_setup = TickSetup {
             biome: None,
