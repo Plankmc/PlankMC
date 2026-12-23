@@ -3050,7 +3050,7 @@ impl<'a> TickScript<'a> {
     /// that follows each client from record to record ([`EventFilter`]): it sees each
     /// player's lines in the order they arrived, those of the save records included (their
     /// output is not reported).
-    pub fn report_by_player(&self, mut keep: impl FnMut(&str, &[String]) -> Vec<String>) -> Report {
+    pub fn report_by_player(&self, keep: impl FnMut(&str, &[String]) -> Vec<String>) -> Report {
         report_records(&self.records, &self.extra, keep)
     }
 
