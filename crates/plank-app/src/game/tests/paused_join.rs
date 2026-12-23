@@ -382,3 +382,69 @@ fn nothing_moves_while_a_paused_server_prepares_a_join() {
     assert_ne!(block(&state, 325, -50, 325), sand, "the sand fell");
     assert_ne!(block(&state, 323, -60, 322), beside, "the water flowed");
 }
+
+/// The ids of what the stored entity slot of chunk `pos` of `level` holds.
+fn on_disk(storage: &MemoryStorage, level: LevelId, pos: ChunkPos) -> Vec<String> {
+    storage
+        .entities(ChunkKey::new(level, pos))
+        .map_or_else(Vec::new, |save| {
+            save.entities
+                .iter()
+                .filter_map(|e| e.string("id").map(str::to_owned))
+                .collect()
+        })
+}
+
+const STILL_PIG: &str = "summon minecraft:pig 1000 64 1000 {NoGravity:1b,NoAI:1b}";
+const STILL_PIG_CHUNK: ChunkPos = ChunkPos::new(62, 62);
+
+/// A record that appears where nothing loads is written by the paused tick too, also in a
+/// level that is otherwise skipped as idle.
+#[test]
+fn a_paused_server_saves_what_is_summoned_where_nothing_loads() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    Arc::make_mut(&mut state.settings).pause_when_empty_seconds = 1;
+    run(&mut state, &storage, &rx, PAUSE);
+    assert_eq!(state.tick_count, 19);
+    console(&mut state, STILL_PIG);
+    console(
+        &mut state,
+        &format!("execute in minecraft:the_nether run {STILL_PIG}"),
+    );
+    run(&mut state, &storage, &rx, 5);
+    assert_eq!(state.tick_count, 19, "still paused");
+    for level in [LevelId::OVERWORLD, LevelId::NETHER] {
+        assert_eq!(
+            on_disk(&storage, level, STILL_PIG_CHUNK),
+            ["minecraft:pig"],
+            "{level:?}"
+        );
+    }
+}
+
+/// The save at the start of a pause writes the records of chunks nothing loads before any
+/// tick, and leaves them alone while saving is off; a forced save writes them then.
+#[test]
+fn the_pause_save_writes_strays_unless_saving_is_off() {
+    use crate::game::commands::builtin::{save_as_autosave, save_everything};
+
+    for off in [false, true] {
+        let (mut state, storage, rx) = state(2);
+        run(&mut state, &storage, &rx, 3);
+        if off {
+            console(&mut state, "save-off");
+        }
+        console(&mut state, STILL_PIG);
+        save_as_autosave(&mut state);
+        pump(&mut state, &storage, &rx);
+        let written = on_disk(&storage, LevelId::OVERWORLD, STILL_PIG_CHUNK);
+        assert_eq!(written.len(), usize::from(!off), "saving off: {off}");
+        save_everything(&mut state);
+        pump(&mut state, &storage, &rx);
+        assert_eq!(
+            on_disk(&storage, LevelId::OVERWORLD, STILL_PIG_CHUNK),
+            ["minecraft:pig"],
+            "saving off: {off}"
+        );
+    }
+}

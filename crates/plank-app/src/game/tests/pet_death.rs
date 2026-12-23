@@ -280,3 +280,13 @@ fn a_dead_owner_is_told_until_the_body_is_gone() {
     die(&mut state, &storage, &rx, "cat", &nbt, "kill PET");
     assert_eq!(about_rex(&alex).len(), 1, "no body, no message");
 }
+
+/// An owner whose exit from the end waits for chunks is alive and is told.
+#[test]
+fn an_owner_waiting_to_leave_the_end_is_told() {
+    let (mut state, storage, rx, alex, _steve) = two_players();
+    state.players.get_mut(&1).unwrap().await_exit(Vec::new());
+    let nbt = format!("{},NoAI:1b", owner("Alex"));
+    die(&mut state, &storage, &rx, "wolf", &nbt, "kill PET");
+    assert_eq!(deaths(&alex).len(), 1);
+}
