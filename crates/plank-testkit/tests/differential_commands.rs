@@ -1245,6 +1245,10 @@ enum Filter {
     /// As [`Filter::Unordered`], but Plank's order is its own, not random: its line must
     /// still hold this run of lines.
     PlankOrder(&'static str),
+    /// The order of the row's `/say` lines that say this text is random: there must be
+    /// `count` of them on each side, and they are compared as a sorted multiset in the places
+    /// they hold. The other lines keep their order.
+    SayOrder { text: &'static str, count: usize },
     /// The row's waypoint lines depend on when the test client's own movement packets arrive.
     NoWaypoints,
     /// One line per side is a known difference: the line of each side that contains all of
@@ -1309,6 +1313,23 @@ fn take_line(lines: &mut Vec<String>, parts: &[&str]) -> Result<String, String> 
     }
 }
 
+/// Sorts, in the places they hold, the `count` `/say` lines that say `text`.
+fn sort_says(lines: &mut [String], text: &str, count: usize) -> Result<(), String> {
+    let said = format!("content: Text({text:?})");
+    let at: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].starts_with("disguised_chat ") && lines[i].contains(&said))
+        .collect();
+    if at.len() != count {
+        return Err(format!("{} lines say {text:?}, not {count}", at.len()));
+    }
+    let mut says: Vec<String> = at.iter().map(|&i| lines[i].clone()).collect();
+    says.sort();
+    for (i, say) in at.into_iter().zip(says) {
+        lines[i] = say;
+    }
+    Ok(())
+}
+
 /// Applies `filter` to the two sides of a row.
 fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), String> {
     let mut paper = split_lines(paper);
@@ -1324,6 +1345,10 @@ fn apply(filter: Filter, paper: &str, plank: &str) -> Result<(String, String), S
         Filter::Unordered => {
             paper.sort();
             plank.sort();
+        }
+        Filter::SayOrder { text, count } => {
+            sort_says(&mut paper, text, count).map_err(|e| format!("Paper: {e}"))?;
+            sort_says(&mut plank, text, count).map_err(|e| format!("Plank: {e}"))?;
         }
         Filter::NoWaypoints => {
             paper.retain(|line| !line.starts_with("waypoint "));
@@ -4638,6 +4663,16 @@ fn locator_bar_apart(all: Vec<Row>) -> Vec<Row> {
 /// Narrow exceptions of [`scoreboard_differential`].
 const RULES_SB: &[Rule] = &[
     Rule {
+        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Alpha",
+        filter: NOTROOTED,
+        why: NOTROOTED_WHY,
+    },
+    Rule {
+        label: "rcon: execute as @a[advancements={minecraft:story/root=false}] run say notrooted @Bravo",
+        filter: NOTROOTED,
+        why: NOTROOTED_WHY,
+    },
+    Rule {
         label: "rcon: execute as @a[team=red] run say team-red @Alpha",
         filter: TEAMS_ADDED,
         why: TEAM_WHY,
@@ -4677,6 +4712,16 @@ const GROUNDED: Filter = Filter::PaperOnly {
     unordered: true,
 };
 const GROUNDED_WHY: &str = "known-differences: `Players in an OnGround selector`";
+
+/// The two players `execute as @a` runs `/say` as. Paper decorates each message on its chat
+/// threads (`ImprovedChatDecorator.decorate`, `supplyAsync` on `MinecraftServer.chatExecutor`)
+/// and each player's message chain posts it when it is ready
+/// (`MessageArgument.resolveDisguisedMessage`), so either line may come first.
+const NOTROOTED: Filter = Filter::SayOrder {
+    text: "notrooted",
+    count: 2,
+};
+const NOTROOTED_WHY: &str = "Paper posts each decorated `/say` when it is ready: either order";
 
 /// Paper and Plank differences of [`scoreboard_differential`].
 const KNOWN_SB: &[Known] = &[
@@ -5276,6 +5321,32 @@ fn with_rule(filter: Filter, paper: &str, plank: &str) -> Vec<String> {
         why: "",
     }];
     problems(&row(paper, plank), &[], &rules)
+}
+
+#[test]
+fn only_the_order_of_the_said_lines_is_free() {
+    let say = |name: &str| format!("disguised_chat content: Text(\"hi\") name {name}");
+    let (a, b) = (say("a"), say("b"));
+    let rule = Filter::SayOrder {
+        text: "hi",
+        count: 2,
+    };
+    let row = |lines: &[&str]| lines.join(" | ");
+    let paper = row(&["x", &b, &a, "y"]);
+    assert!(with_rule(rule, &paper, &row(&["x", &a, &b, "y"])).is_empty());
+    // The other lines keep their order, the said lines their content and their number.
+    for plank in [
+        row(&["y", &a, &b, "x"]),
+        row(&["x", &a, &say("c"), "y"]),
+        row(&["x", &a, "y"]),
+        row(&["x", &a, &b, &b, "y"]),
+    ] {
+        assert!(!with_rule(rule, &paper, &plank).is_empty(), "{plank}");
+    }
+    assert!(
+        !with_rule(rule, &a, &a).is_empty(),
+        "one line on both sides"
+    );
 }
 
 #[test]
