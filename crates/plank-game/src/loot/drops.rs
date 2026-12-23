@@ -479,6 +479,7 @@ pub fn creative_hive_drop(
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
         owner: None,
+        motion_drawn: false,
     });
 }
 
