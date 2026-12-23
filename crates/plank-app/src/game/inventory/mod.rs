@@ -619,9 +619,17 @@ pub(crate) fn before_quit_save(events: &mut WorldEvents, player: &mut Player) {
     deliver_to(player, events, out);
 }
 
-/// The open menu closes and window 0 is emptied into the inventory, for a player that is
-/// still there: the stacks on the cursor and in the 2x2 grid stay with it.
+/// The open menu closes and window 0 is emptied into the inventory as for a player that is
+/// still there, however it is leaving (a kick or a closed connection marks it disconnected
+/// first): the stacks on the cursor and in the 2x2 grid stay with it.
 pub(in crate::game) fn return_held_stacks(state: &mut ServerState, connection: ConnectionId) {
+    let Some(leaving) = state
+        .players
+        .get_mut(&connection)
+        .map(|player| player.swap_disconnected(false))
+    else {
+        return;
+    };
     let mut out = MenuOutput::default();
     super::containers::close_previous_menu(state, connection, &mut out);
     if let Some(player) = state.players.get_mut(&connection) {
@@ -630,6 +638,11 @@ pub(in crate::game) fn return_held_stacks(state: &mut ServerState, connection: C
         inv.menus.close(&mut inv.items, None, &menu_state, &mut out);
     }
     deliver_now(state, connection, out);
+    if let Some(player) = state.players.get_mut(&connection)
+        && leaving
+    {
+        player.swap_disconnected(true);
+    }
 }
 
 /// After the quit save, vanilla's `Player.remove` closes window 0: the 2x2 grid's items are

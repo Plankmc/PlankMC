@@ -151,6 +151,15 @@ struct Journey {
     route: Route,
 }
 
+/// Why a player whose exit waited is put back into its level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Return {
+    /// It goes on playing there.
+    Staying,
+    /// It is about to quit or the server to stop.
+    Leaving,
+}
+
 /// The journey's route and progress.
 #[derive(Debug, Clone)]
 enum Route {
@@ -1086,7 +1095,7 @@ impl ServerState {
         }
         self.drop_exit_journey(connection);
         if let Some(level) = self.player_level(connection) {
-            self.return_to_level(connection, level);
+            self.return_to_level(connection, level, Return::Staying);
         }
     }
 
@@ -1101,8 +1110,9 @@ impl ServerState {
         {
             return;
         }
-        self.cancel_exit_wait(connection);
+        self.drop_exit_journey(connection);
         if let Some(level) = self.player_level(connection) {
+            self.return_to_level(connection, level, Return::Leaving);
             self.in_level(level, false, |state| {
                 if let Some(player) = state.players.get_mut(&connection) {
                     *player.portal_state().0 = 0;
@@ -1113,16 +1123,21 @@ impl ServerState {
     }
 
     /// Puts a player whose exit waited back into `level`, where it stood.
-    fn return_to_level(&mut self, connection: ConnectionId, level: LevelId) {
+    /// A player that is leaving only gets its chunk tickets back: nobody is paired with it
+    /// and its client is sent nothing.
+    fn return_to_level(&mut self, connection: ConnectionId, level: LevelId, how: Return) {
         let tick = self.tick_count;
         self.in_level(level, true, |state| {
             let Some(mut player) = state.players.remove(&connection) else {
                 return;
             };
-            for id in player.end_exit_wait() {
-                player.send(&plank_protocol::packets::play::RemoveEntities::single(id));
+            let seen = player.end_exit_wait();
+            if how == Return::Staying {
+                for id in seen {
+                    player.send(&plank_protocol::packets::play::RemoveEntities::single(id));
+                }
+                player.resend_after_wait();
             }
-            player.resend_after_wait();
             let center = player.ticket_chunk();
             let ignored = player.is_spectator()
                 && !state
@@ -1135,7 +1150,11 @@ impl ServerState {
                 |s| &mut s.players,
                 connection,
                 player,
-                |s, player| s.tracking.add_player(player, &s.players),
+                |s, player| {
+                    if how == Return::Staying {
+                        s.tracking.add_player(player, &s.players);
+                    }
+                },
             );
             state
                 .world

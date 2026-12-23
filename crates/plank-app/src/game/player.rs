@@ -689,6 +689,12 @@ impl Player {
         self.disconnected
     }
 
+    /// Sets the disconnected mark and returns what it was, for work that has to treat a
+    /// leaving player as present.
+    pub(in crate::game) fn swap_disconnected(&mut self, disconnected: bool) -> bool {
+        std::mem::replace(&mut self.disconnected, disconnected)
+    }
+
     /// Whether the exit from the end waits for chunks.
     pub(in crate::game) fn awaiting_exit(&self) -> bool {
         self.awaiting_exit.is_some()

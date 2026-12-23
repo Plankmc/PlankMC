@@ -664,12 +664,19 @@ fn stack(name: &str, count: i32) -> plank_items::ItemStack {
     plank_items::ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), count)
 }
 
-/// Both held stacks are in the saved inventory and nothing lies in the end.
+/// The held stacks are in the saved inventory, whole, and nothing lies in the end.
 fn assert_saved_with_the_stacks(game: &mut Game) {
     let save = game.1.player(uuid_of("Alex")).unwrap();
-    let saved = format!("{:?}", save.fields.items.unwrap().inventory);
-    assert!(saved.contains("minecraft:diamond"), "{saved}");
-    assert!(saved.contains("minecraft:stone"), "{saved}");
+    let inventory = save.fields.items.unwrap().inventory;
+    let count = |name: &str| -> i32 {
+        inventory
+            .iter()
+            .filter(|entry| entry.string("id") == Some(name))
+            .map(|entry| entry.int("count").unwrap_or(1))
+            .sum()
+    };
+    assert_eq!(count("minecraft:diamond"), 7, "{inventory:?}");
+    assert_eq!(count("minecraft:stone"), 3, "{inventory:?}");
     let lying = game
         .0
         .in_level(LevelId::END, false, |state| state.item_count())
@@ -768,4 +775,195 @@ fn a_waiting_client_s_block_action_is_acknowledged() {
     game.0.tick(Instant::now());
     let acks = super::dimension::all::<BlockChangedAck>(&alex);
     assert!(acks.iter().any(|ack| ack.sequence.0 == 9));
+}
+
+/// A connection that can close under the server.
+struct Closing {
+    client: Recorder,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ClientSink for Closing {
+    fn send(&self, message: Outbound) -> Result<(), SinkClosed> {
+        if self.closed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(SinkClosed);
+        }
+        self.client.send(message)
+    }
+}
+
+/// A kick (a command, a time out, an idle or duplicate login kick all end like it) marks the
+/// player disconnected before it is removed.
+#[test]
+fn a_kick_while_waiting_keeps_the_held_stacks() {
+    let mut game = game();
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    start_waiting(&mut game);
+    hold_stacks(&mut game.0);
+    game.0
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .kick(plank_types::TextComponent::text("bye"));
+    game.0.tick(Instant::now());
+    assert!(game.0.players.is_empty());
+    game.1.complete_all();
+    assert_saved_with_the_stacks(&mut game);
+}
+
+/// A plain leave whose connection is already closed.
+#[test]
+fn a_leave_on_a_closed_connection_keeps_the_held_stacks() {
+    let mut game = game();
+    game.1.script_player(uuid_of("Bea"), saved_in(1));
+    let alex = game.3.clone();
+    game.0
+        .handle(Inbound::Leave { connection: 1 }, Instant::now());
+    game.1.complete_all();
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    game.0.handle(
+        Inbound::Join(JoinRequest {
+            connection: 1,
+            profile: GameProfile::offline("Alex"),
+            client_info: None,
+            latency_ms: 0,
+            address: None,
+            sink: Box::new(Closing {
+                client: alex.clone(),
+                closed: Arc::clone(&closed),
+            }),
+        }),
+        Instant::now(),
+    );
+    run(&mut game.0, &game.1, &game.2, 8);
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    start_waiting(&mut game);
+    hold_stacks(&mut game.0);
+    closed.store(true, std::sync::atomic::Ordering::Relaxed);
+    game.0
+        .handle(Inbound::Leave { connection: 1 }, Instant::now());
+    game.1.complete_all();
+    assert_saved_with_the_stacks(&mut game);
+}
+
+fn pearls(state: &mut ServerState, level: LevelId) -> usize {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::projectile::ProjectileKind;
+
+    state
+        .in_level(level, false, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .iter()
+                .filter(|entity| {
+                    matches!(&entity.kind, EntityKind::Projectile(p)
+                        if matches!(p.kind, ProjectileKind::EnderPearl(_)))
+                })
+                .count()
+        })
+        .unwrap()
+}
+
+fn pearl_pos(state: &mut ServerState, level: LevelId, id: i32) -> Vec3 {
+    state
+        .in_level(level, false, |state| {
+            state
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .unwrap()
+                .base
+                .pos
+        })
+        .unwrap()
+}
+
+/// A rising pearl of Alex's in the end, which stands still while Alex waits and rises again
+/// once `leave` ended the wait.
+fn the_pearl_ticks_again(leave: impl FnOnce(&mut Game)) {
+    let mut game = game();
+    let alex = game.3.clone();
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    let pearl = floating_pearl(&mut game.0, LevelId::END, Vec3::new(100.5, 60.0, 0.5));
+    start_waiting(&mut game);
+    game.0.in_level(LevelId::END, false, |state| {
+        let entity = state.block_changes.context.entities.get_mut(pearl).unwrap();
+        entity.base.motion = Vec3::new(0.0, 0.05, 0.0);
+    });
+    let held = pearl_pos(&mut game.0, LevelId::END, pearl);
+    for _ in 0..5 {
+        game.0.tick(Instant::now());
+    }
+    assert_eq!(pearl_pos(&mut game.0, LevelId::END, pearl), held);
+    leave(&mut game);
+    assert!(!game.0.players[&1].body_removed());
+    let before = pearl_pos(&mut game.0, LevelId::END, pearl);
+    run(&mut game.0, &game.1, &game.2, 5);
+    assert!(pearl_pos(&mut game.0, LevelId::END, pearl).y > before.y);
+}
+
+#[test]
+fn the_pearl_ticks_again_after_the_arrival() {
+    the_pearl_ticks_again(travel);
+}
+
+#[test]
+fn the_pearl_ticks_again_after_a_tp() {
+    the_pearl_ticks_again(|game| game.0.console_command("tp Alex 10.5 -60 10.5"));
+}
+
+#[test]
+fn the_pearl_ticks_again_after_a_return_to_the_level() {
+    the_pearl_ticks_again(|game| {
+        game.0
+            .console_command("execute in minecraft:the_end run tp Alex 110.5 70 10.5");
+    });
+}
+
+/// A wait far longer than a pearl ticket (40 ticks) and the unload delay: the pearl far from
+/// everything is still there, once.
+#[test]
+fn a_long_wait_keeps_the_pearl() {
+    let mut game = game();
+    let alex = game.3.clone();
+    let at = Vec3::new(-3999.5, -50.0, -3999.5);
+    visit(&mut game, 1, &alex, LevelId::OVERWORLD, at);
+    let pearl = floating_pearl(&mut game.0, LevelId::OVERWORLD, at);
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    open_exit(&mut game.0);
+    // The spawn's chunks are slow: nothing answers for 600 ticks.
+    for _ in 0..600 {
+        game.0.tick(Instant::now());
+    }
+    assert!(game.0.players[&1].body_removed());
+    assert!(has_entity(&mut game.0, LevelId::OVERWORLD, pearl));
+    travel(&mut game);
+    run(&mut game.0, &game.1, &game.2, 50);
+    assert!(has_entity(&mut game.0, LevelId::OVERWORLD, pearl));
+    assert_eq!(pearls(&mut game.0, LevelId::OVERWORLD), 1);
+}
+
+/// A quit after such a wait leaves one pearl: in its level or in the player's saved data.
+#[test]
+fn a_quit_after_a_long_wait_keeps_one_pearl() {
+    let mut game = game();
+    let alex = game.3.clone();
+    let at = Vec3::new(-3999.5, -50.0, -3999.5);
+    visit(&mut game, 1, &alex, LevelId::OVERWORLD, at);
+    floating_pearl(&mut game.0, LevelId::OVERWORLD, at);
+    wait_in_the_end(&mut game, &[(1, &alex)]);
+    open_exit(&mut game.0);
+    for _ in 0..600 {
+        game.0.tick(Instant::now());
+    }
+    game.0
+        .handle(Inbound::Leave { connection: 1 }, Instant::now());
+    game.1.complete_all();
+    let raw = game.1.player(uuid_of("Alex")).unwrap().raw.unwrap();
+    let saved = raw.list("ender_pearls").map_or(0, <[_]>::len);
+    assert_eq!(pearls(&mut game.0, LevelId::OVERWORLD) + saved, 1);
 }
