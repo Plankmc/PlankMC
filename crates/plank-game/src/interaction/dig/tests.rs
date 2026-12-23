@@ -1258,3 +1258,88 @@ fn a_new_crack_stage_goes_before_the_tick_particles() {
         ]
     ));
 }
+
+/// A stack Plank cannot decode: an item it does not know.
+fn undecodable(slot: i8) -> plank_nbt::Compound {
+    plank_nbt::Compound::new()
+        .with("id", "mymod:thing")
+        .with("count", 1)
+        .with("Slot", slot)
+}
+
+/// A dig session on a `block` whose block entity holds `stored` under `key`.
+fn holding(block: &str, key: &str, stored: &plank_nbt::Compound) -> Session {
+    use plank_nbt::Tag;
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let mut s = Session::new("minecraft:air");
+    s.world
+        .set_block_default(POS, state(block), crate::world::flags::UpdateFlags::ALL);
+    let value = if key == "Items" {
+        Tag::List(vec![Tag::Compound(stored.clone())])
+    } else {
+        Tag::Compound(stored.clone())
+    };
+    let entity = s.world.block_entity_mut(POS).expect("a block entity");
+    entity.nbt.insert(key, value);
+    events(&mut s.world);
+    s
+}
+
+const HOLDERS: [(&str, &str); 6] = [
+    ("minecraft:chest", "Items"),
+    ("minecraft:red_shulker_box", "Items"),
+    ("minecraft:furnace", "Items"),
+    ("minecraft:decorated_pot", "item"),
+    ("minecraft:lectern", "Book"),
+    ("minecraft:jukebox", "RecordItem"),
+];
+
+/// Breaking a container would destroy a stack Plank cannot decode: the break is refused and
+/// the client gets the block back. A container with ordinary contents breaks.
+#[test]
+fn a_container_with_an_undecodable_stack_cannot_be_broken() {
+    let hand = ItemStack::EMPTY;
+    let creative = digger(GameMode::Creative, &hand);
+    for (block, key) in HOLDERS {
+        let mut s = holding(block, key, &undecodable(0));
+        let before = s.world.block_entity(POS).unwrap().nbt.clone();
+        let out = s.act(&creative, DigAction::Start);
+        assert!(!out.broke, "{block}");
+        assert!(out.replies.contains(&DigReply::BlockUpdate(POS)), "{block}");
+        assert_eq!(s.block(), state(block), "{block}");
+        assert_eq!(s.world.block_entity(POS).unwrap().nbt, before, "{block}");
+        assert!(spawned(&events(&mut s.world)).is_empty(), "{block}");
+
+        let ordinary = plank_nbt::Compound::new()
+            .with("id", "minecraft:stone")
+            .with("count", 1)
+            .with("Slot", 0i8);
+        let mut s = holding(block, key, &ordinary);
+        assert!(s.act(&creative, DigAction::Start).broke, "{block}");
+        assert_eq!(s.block(), 0, "{block}");
+    }
+}
+
+/// The other removals that would drop the contents are refused too: a destroy with drops
+/// (a projectile, a wither) and a plain block change (fire).
+#[test]
+fn no_block_change_removes_an_undecodable_stack() {
+    use crate::world::flags::UpdateFlags;
+    for (block, key) in HOLDERS {
+        let mut s = holding(block, key, &undecodable(0));
+        assert!(
+            !crate::world::destroy_block(&mut s.world, POS, true, None, 512),
+            "{block}"
+        );
+        assert!(events(&mut s.world).iter().all(|event| !matches!(
+            event,
+            WorldEvent::DropResources { .. } | WorldEvent::SpawnItem { .. }
+        )));
+        assert!(
+            !s.world.set_block_default(POS, 0, UpdateFlags::ALL),
+            "{block}"
+        );
+        assert_eq!(s.block(), state(block), "{block}");
+        assert!(s.world.block_entity(POS).is_some(), "{block}");
+    }
+}

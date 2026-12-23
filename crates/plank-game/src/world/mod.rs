@@ -1463,6 +1463,11 @@ fn place_in_chunk(
         if !flags.contains(UpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
             && let Some(entity) = world.block_entity(pos).cloned()
         {
+            // The drops would leave out a locked stack: the block stays.
+            if crate::loot::drops::holds_locked_stack(&entity) {
+                world.write_state(pos, old);
+                return false;
+            }
             behaviour.pre_remove_side_effects(world, pos, old, &entity);
         }
         if let Some(removed) = world.take_block_entity(pos) {
@@ -1590,7 +1595,9 @@ pub fn destroy_block(
     limit: i32,
 ) -> bool {
     let state = world.state(pos);
-    if plank_data::blocks::is_air(state) {
+    if plank_data::blocks::is_air(state)
+        || crate::loot::drops::keeps_locked_stack(world.as_dyn(), pos)
+    {
         return false;
     }
     if crate::fire::place::spawns_destroy_particles(state) {

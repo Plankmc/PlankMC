@@ -196,9 +196,11 @@ impl ServerState {
     /// A chunk became `Ready` (Plank's FULL): its tick containers join the runners and the
     /// block entities it was loaded with that tick get their tickers.
     fn chunk_ready(&mut self, pos: ChunkPos) {
-        let Some(chunk) = self.world.chunks.get(pos) else {
+        let Some(chunk) = self.world.chunks.get_mut(pos) else {
             return;
         };
+        // Before the tickers: Paper's packed block entities tick like the others.
+        plank_game::block_entity::promote_pending(chunk);
         let context = &mut self.block_changes.context;
         let ticks = chunk.scheduled_ticks();
         context.block_ticks.register_chunk(pos, &ticks.blocks);

@@ -5,7 +5,9 @@
 //! `DataVersion` gate, or unreadable (corrupt or unavailable). Only an absent file may be
 //! created and only an accepted one rewritten; refused and unreadable files are left exactly
 //! as they are for the whole session (D9), whatever vanilla would do (it replaces a file it
-//! cannot parse with defaults on its next save).
+//! cannot parse with defaults on its next save). A file refused for its version stops the
+//! start ([`SavedDoc::load`]) instead of standing in for defaults; one without a version is
+//! damage, reported and ignored.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,7 @@ use crate::error::OpenError;
 use crate::gate::{self, DataKind, Gate};
 use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
+use crate::upgrade;
 
 use super::world_gen::WorldPreset;
 
@@ -57,6 +60,8 @@ pub(super) const CUSTOM_BOSS_EVENTS: &str = "minecraft:custom_boss_events";
 pub(super) const STOPWATCHES: &str = "minecraft:stopwatches";
 /// The loot random sequences (`data/minecraft/random_sequences.dat` at the world root).
 pub(super) const RANDOM_SEQUENCES: &str = "minecraft:random_sequences";
+/// One map (`maps/<id>`).
+pub(super) const MAPS: &str = "minecraft:maps";
 /// The map id counter (`MapIndex`): `maps/last_id`.
 pub(super) const MAPS_INDEX: &str = "minecraft:maps/last_id";
 /// Paper's world UUID.
@@ -89,11 +94,51 @@ impl SavedDoc {
                     Gate::Accept if root.compound("data").is_none() => {
                         Self::Unreadable("it has no data compound".to_owned())
                     }
-                    Gate::Accept => Self::Accepted(root),
+                    Gate::Accept => Self::accept(root, id),
                 }
             }
             Err(error) => Self::Unreadable(error.to_string()),
         }
+    }
+
+    /// An accepted document. The texts of some saved data can show an item, the one part of
+    /// them later versions changed: an item in a form older than 26.3's refuses the file, and
+    /// in 26.4 mode the sounds 26.4 requires are added.
+    fn accept(mut root: Compound, id: &'static str) -> Self {
+        if ![SCOREBOARD, CUSTOM_BOSS_EVENTS, MAPS].contains(&id) {
+            return Self::Accepted(root);
+        }
+        let Some(version) = gate::data_version(&root) else {
+            return Self::Accepted(root);
+        };
+        let current = gate::current_data_version();
+        if id == MAPS
+            && root
+                .compound("data")
+                .is_some_and(|data| holds_old_marks(data, version))
+        {
+            return Self::Refused(Some(version));
+        }
+        if version < gate::MIN_DATA_VERSION
+            && root.iter().any(|(_, tag)| shows_old_item(tag, version))
+        {
+            return Self::Refused(Some(version));
+        }
+        if version < current && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            upgrade::fix_items_tree(&mut root);
+        }
+        Self::Accepted(root)
+    }
+
+    /// Reads the saved data for the server start: a file of another version that would need a
+    /// conversion stops it; any other unusable file is reported and kept.
+    pub(super) fn load(path: &Path, id: &'static str) -> Result<Self, OpenError> {
+        let found = Self::read(path, id);
+        if let Self::Refused(Some(version)) = found {
+            return Err(refusal(path, version));
+        }
+        found.warn_if_ignored(path);
+        Ok(found)
     }
 
     /// The `data` compound of an accepted document.
@@ -119,6 +164,98 @@ impl SavedDoc {
             ),
             Self::Absent | Self::Accepted(_) => {}
         }
+    }
+}
+
+/// Why the saved data at `file`, stored at `found`, stops the start.
+pub(super) fn refusal(file: &Path, found: i32) -> OpenError {
+    let file = file.to_path_buf();
+    if found > gate::current_data_version() {
+        OpenError::SavedDataTooNew { file, found }
+    } else {
+        OpenError::SavedDataNeedsConversion { file, found }
+    }
+}
+
+/// The `DataVersion` at which the frames and banners of a map took their current keys.
+const MAP_MARKS_VERSION: i32 = 3813;
+
+/// The `DataVersion` at which the texts that name banners took their current form.
+const TEXT_FORM_VERSION: i32 = 4292;
+
+/// Whether the map `data`, saved at `version`, holds a frame or a banner in an older form: any
+/// of them before the keys changed, then a banner with a name before the texts did.
+fn holds_old_marks(data: &Compound, version: i32) -> bool {
+    let marks = |key| data.list(key).unwrap_or_default();
+    if version < MAP_MARKS_VERSION {
+        !marks("frames").is_empty() || !marks("banners").is_empty()
+    } else {
+        version < TEXT_FORM_VERSION
+            && marks("banners").iter().any(|banner| {
+                banner
+                    .as_compound()
+                    .is_some_and(|banner| banner.contains_key("name"))
+            })
+    }
+}
+
+/// Item components whose stored form changed, each with the `DataVersion` of the change.
+const CHANGED_COMPONENTS: [(&str, i32); 5] = [
+    ("minecraft:pot_decorations", 4996),
+    ("minecraft:block_entity_data", 5002),
+    ("minecraft:swing_animation", 5007),
+    ("minecraft:map_color", 5008),
+    ("minecraft:block_transformer", 5014),
+];
+
+/// Whether a text inside `tag`, saved at `version`, shows a hover item stored in another form
+/// than 26.3's.
+fn shows_old_item(tag: &Tag, version: i32) -> bool {
+    match tag {
+        Tag::Compound(compound) => {
+            compound.compound("hover_event").is_some_and(|hover| {
+                hover.string("action") == Some("show_item") && item_changed_form(hover, version)
+            }) || compound
+                .iter()
+                .any(|(_, value)| shows_old_item(value, version))
+        }
+        Tag::List(items) => items.iter().any(|item| shows_old_item(item, version)),
+        _ => false,
+    }
+}
+
+/// Whether the hover item `item`, saved at `version`, needs a data fix: before the 26.x layout
+/// any component may, after it the ones listed and a few renamed names.
+fn item_changed_form(item: &Compound, version: i32) -> bool {
+    let components = item.compound("components");
+    let changed = components.is_some_and(|components| {
+        version < gate::LAYOUT_DATA_VERSION
+            || CHANGED_COMPONENTS
+                .iter()
+                .any(|&(key, at)| version < at && components.contains_key(key))
+            // Explorer maps became their own items.
+            || version < 5008
+                && components
+                    .compound("minecraft:map_decorations")
+                    .is_some_and(|decorations| decorations.contains_key("+"))
+    });
+    changed || item.iter().any(|(_, value)| holds_renamed(value, version))
+}
+
+/// Whether a string inside `tag` is a name renamed after `version`.
+fn holds_renamed(tag: &Tag, version: i32) -> bool {
+    match tag {
+        Tag::String(name) => {
+            version < 4541 && name == "minecraft:chain"
+                || version < 4888 && name == "minecraft:nameplate_distance"
+                || version < 5012 && name.ends_with("_explorer_map")
+                || version < 5016 && name == "filled_map.buried_treasure"
+        }
+        Tag::Compound(compound) => compound
+            .iter()
+            .any(|(_, value)| holds_renamed(value, version)),
+        Tag::List(items) => items.iter().any(|item| holds_renamed(item, version)),
+        _ => false,
     }
 }
 
@@ -940,12 +1077,12 @@ mod tests {
         assert_eq!(SavedDoc::read(&path, GAME_RULES), SavedDoc::Accepted(doc));
 
         let old = Compound::new()
-            .with("DataVersion", 4903i32)
+            .with("DataVersion", 4671i32)
             .with("data", Compound::new());
         fs::write(&path, nbt_file::encode_gzip_nbt(&old).unwrap()).unwrap();
         assert_eq!(
             SavedDoc::read(&path, GAME_RULES),
-            SavedDoc::Refused(Some(4903))
+            SavedDoc::Refused(Some(4671))
         );
         let unversioned = Compound::new().with("data", Compound::new());
         fs::write(&path, nbt_file::encode_gzip_nbt(&unversioned).unwrap()).unwrap();
