@@ -315,8 +315,12 @@ pub struct TickReport {
     pub hurts: Vec<TickHurt>,
     /// The other players pushed: entity id and the motion added (`Entity.push`).
     pub pushes: Vec<(i32, Vec3)>,
-    /// Item damage asked by enchantment effects (Soul Speed): slot and amount.
+    /// Item damage asked by enchantment effects (Soul Speed): slot and amount. Not that of
+    /// the tick's equipment detection, which is in `detection_damage`.
     pub item_damage: Vec<(EquipmentSlot, i32)>,
+    /// The item damage of the effects the tick's equipment detection started: the worn
+    /// stack is the one that detection records.
+    pub detection_damage: Vec<(EquipmentSlot, i32)>,
     /// The item cooldown groups that expired (`cooldown <group> 0`).
     pub expired_cooldowns: Vec<String>,
     /// The death time reached 20: the body is due for removal (D31).
@@ -357,7 +361,9 @@ pub fn player_tick(
     report.steps.push(TickStep::UseItem);
     crate::inventory::use_state::updating_using_item(state, ctx);
     report.steps.push(TickStep::EquipmentChanges);
+    let worn_before_detection = report.item_damage.len();
     detect_equipment_changes(state, body, ctx, input, &equipment, &mut report);
+    report.detection_damage = report.item_damage.split_off(worn_before_detection);
     // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
     super::arrows::tick(state);
 
@@ -1228,6 +1234,23 @@ fn detect_equipment_changes(
         }
         body.applied_equipment[index] = equipment[index].clone();
     }
+}
+
+/// The location part of a `detectEquipmentUpdates` that runs outside the living tick (after
+/// a player's action, or once another part of the server changed a slot). Returns the item
+/// damage the new stacks' effects asked for. The caller wears the equipment and records the
+/// worn stacks in [`PlayerBody::applied_equipment`]: the official server runs the effects
+/// on the stack it records afterwards, so that wear is no further change.
+pub fn equipment_location_effects(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> Vec<(EquipmentSlot, i32)> {
+    let mut report = TickReport::default();
+    detect_equipment_changes(state, body, ctx, input, equipment, &mut report);
+    report.item_damage
 }
 
 /// `LivingEntity.checkFallDamage`'s `onChangedBlock` for a player landing: the

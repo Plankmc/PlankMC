@@ -500,6 +500,12 @@ impl Entities {
         self.creative_drops.remove(&connection);
     }
 
+    /// What a pickup leaves behind, for a test of the step it makes the player skip.
+    #[cfg(test)]
+    pub(in crate::game) fn mark_collector(&mut self, connection: plank_ports::ConnectionId) {
+        self.collectors.push(connection);
+    }
+
     /// The players who picked an item up this tick (taken: the menu step skips their
     /// equipment check once, so the change goes out at the next one).
     pub fn take_collectors(&mut self) -> Vec<plank_ports::ConnectionId> {

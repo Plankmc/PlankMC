@@ -1602,6 +1602,9 @@ impl ServerState {
     /// (D36, S17; the same item with other components does not), then the equipment changes
     /// go to the trackers and swap the attribute modifiers (`inventory::equipment`).
     pub(in crate::game) fn detect_equipment_updates(&mut self, connection: ConnectionId) {
+        // The location effects first: what they wear off a stack is in what is recorded and
+        // sent below.
+        self.run_equipment_location(connection);
         let Some(player) = self.players.get(&connection) else {
             return;
         };

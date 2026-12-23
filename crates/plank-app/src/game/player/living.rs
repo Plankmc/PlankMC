@@ -28,8 +28,10 @@
 use crate::game::levels::holding_player;
 use std::sync::Arc;
 
+use crate::game::inventory::equipment::current_equipment;
 use bytes::Bytes;
 use plank_data::registry::static_registry;
+use plank_game::attribute::equipment::apply_change;
 use plank_game::enchant::EQUIPMENT_ORDER;
 use plank_game::entity::EntityRef;
 use plank_game::interaction::rules::STANDING_EYE_HEIGHT;
@@ -1120,11 +1122,86 @@ impl ServerState {
                 }
             }
         }
+        let worn = !report.item_damage.is_empty() || !report.detection_damage.is_empty();
         for (slot, amount) in report.item_damage {
             self.damage_equipment(connection, slot, amount);
         }
+        self.wear_in_detection(connection, report.detection_damage);
+        // `baseTick`'s `onChangedBlock` runs before the tick's `detectEquipmentUpdates`,
+        // which therefore sees what it wore off in this tick.
+        if worn {
+            self.detect_equipment_updates(connection);
+        }
         self.drain_living_outbox(mark);
         self.drain_entity_events();
+    }
+
+    /// Wears the items the location effects of a detection asked for and records the worn
+    /// stacks as the ones seen (`collectEquipmentChanges` runs the effects on the stacks
+    /// `handleEquipmentChanges` then copies). A stack that breaks here had its modifiers
+    /// added first and taken off again by `onEquippedItemBroken`, and the detection still
+    /// sends its emptied slot.
+    fn wear_in_detection(&mut self, connection: ConnectionId, damage: Vec<(EquipmentSlot, i32)>) {
+        for (slot, amount) in damage {
+            let Some(index) = EQUIPMENT_ORDER.iter().position(|s| *s == slot) else {
+                continue;
+            };
+            let Some(player) = self.players.get(&connection) else {
+                return;
+            };
+            let before = current_equipment(player)[index].clone();
+            self.damage_equipment(connection, slot, amount);
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            let worn = current_equipment(player)[index].clone();
+            if worn.is_empty() && !before.is_empty() {
+                let seen = player.inventory().last_equipment[index].clone();
+                let attributes = &mut player.living_mut().attributes;
+                apply_change(attributes, slot, &seen, &before);
+                apply_change(attributes, slot, &before, &ItemStack::EMPTY);
+                player.inventory_mut().last_equipment[index] = before;
+            }
+            if let Some(applied) = player.movement.vitals.body.applied_equipment.get_mut(index) {
+                *applied = worn;
+            }
+        }
+    }
+
+    /// The location effects of a changed slot, as `collectEquipmentChanges` runs them in
+    /// the same detection as the items' attribute modifiers: at a player's action too, not
+    /// at its next living tick. The wear they cause (Soul Speed's boots) is part of this
+    /// detection: the stack recorded as seen is the worn one.
+    pub(in crate::game) fn run_equipment_location(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let applied = &player.movement.vitals.body.applied_equipment;
+        let current = current_equipment(player);
+        if player.body_removed() || current.as_slice() == applied.as_slice() {
+            return;
+        }
+        let entity_id = player.entity_id();
+        let facts = self.player_facts();
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let mut input = TickInput::standing(player.pos());
+        if let Some(own) = facts.iter().find(|f| f.entity_id == entity_id) {
+            input.eyes = own.eyes;
+            input.bounding_box = own.bounding_box;
+        }
+        input.game_mode = player.game_mode();
+        input.flying = player.is_flying();
+        input.in_water = player.movement.vitals.body.was_touching_water;
+        let outcome = self.with_player_living(connection, &facts, |state, body, ctx| {
+            tick::equipment_location_effects(state, body, ctx, &input, &current)
+        });
+        let Some((item_damage, events)) = outcome else {
+            return;
+        };
+        self.apply_living_events(connection, events);
+        self.wear_in_detection(connection, item_damage);
     }
 
     /// `change_item_damage` of an enchantment effect (Soul Speed's boots):
@@ -1338,6 +1415,9 @@ impl ServerState {
             if let Some(((), events)) = outcome {
                 self.apply_living_events(connection, events);
                 self.post_player_equip(connection, update.slot, &old, &new);
+                // The detection of this tick: before the living tick, so the location
+                // effects and the items' modifiers go together.
+                self.detect_equipment_updates(connection);
             }
         }
     }

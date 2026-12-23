@@ -1150,6 +1150,146 @@ fn mob_with_soul_speed_boots_gets_the_modifier_and_particles() {
     assert_eq!(bursts, 1, "one soul burst on the periodic tick");
 }
 
+/// The wear Soul Speed puts on a mob's boots by chance while their location effects start
+/// (`collectEquipmentChanges`) is part of that detection: the next one sees no change.
+#[test]
+fn mob_boots_worn_while_equipped_are_no_second_change() {
+    let mut world = MemoryWorld::new();
+    let sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), sand);
+        }
+    }
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.mob.no_ai = true;
+    });
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    let put = |world: &mut MemoryWorld, feet: ItemStack| {
+        let entity = world.context().entities.get_mut(cow).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            unreachable!("a cow is a mob");
+        };
+        mob.mob.equipment.set(EquipmentSlot::Feet, feet);
+    };
+    let step = |world: &mut MemoryWorld| {
+        world.step(1);
+        let entity = world.context().entities.get_mut(cow).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            unreachable!("a cow is a mob");
+        };
+        mob.living.attributes.take_dirty()
+    };
+    // With no player near, the mob does not tick every tick: 40 ticks hold two of its own.
+    let settle =
+        |world: &mut MemoryWorld| -> Vec<String> { (0..40).flat_map(|_| step(world)).collect() };
+    let mut worn = 0;
+    // The wear is a chance, so the rounds go on until worn boots were seen.
+    for round in 0..2000 {
+        if round >= 20 && worn >= 2 {
+            break;
+        }
+        put(&mut world, ItemStack::EMPTY);
+        settle(&mut world);
+        put(&mut world, boots.clone());
+        let equipped = (0..40)
+            .map(|_| step(&mut world))
+            .find(|names| !names.is_empty())
+            .expect("the mob ticked");
+        assert!(equipped.iter().any(|name| name == "minecraft:armor"));
+        let feet = mob(&world, cow).mob.equipment.get(EquipmentSlot::Feet);
+        worn += i32::from(feet.damage() > 0);
+        assert_eq!(settle(&mut world), Vec::<String>::new());
+    }
+    assert!(worn > 0, "the boots never wore, nothing was proven");
+}
+
+/// Boots that break while their effects start on a mob: break event, their modifiers off in
+/// that tick, and the viewers' memory set so the emptied slot is sent.
+#[test]
+fn mob_boots_that_break_as_their_effects_start_leave_nothing_behind() {
+    let mut world = MemoryWorld::new();
+    let sand = plank_data::blocks::default_state("minecraft:soul_sand").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), sand);
+        }
+    }
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 63.875, 0.5), |m| {
+        m.mob.no_ai = true;
+    });
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .on_ground = true;
+    let mut boots = crate::loot::tests::tool("minecraft:diamond_boots", &[("soul_speed", 3)]);
+    boots.set(
+        plank_items::ComponentType::DAMAGE,
+        plank_items::ComponentValue::Int(boots.max_damage().unwrap() - 1),
+    );
+    let change = |world: &mut MemoryWorld, feet: Option<ItemStack>| {
+        let entity = world.context().entities.get_mut(cow).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            unreachable!("a cow is a mob");
+        };
+        if let Some(feet) = feet {
+            mob.mob.equipment.set(EquipmentSlot::Feet, feet);
+            mob.mob
+                .last_sent_equipment
+                .set(EquipmentSlot::Feet, ItemStack::EMPTY);
+        }
+        mob.living.attributes.take_dirty()
+    };
+    for _ in 0..4000 {
+        change(&mut world, Some(ItemStack::EMPTY));
+        world.step(40);
+        change(&mut world, Some(boots.clone()));
+        world.context().events.entities.take();
+        let mut dirty = Vec::new();
+        for _ in 0..40 {
+            world.step(1);
+            dirty = change(&mut world, None);
+            if !dirty.is_empty() {
+                break;
+            }
+        }
+        let state = &mob(&world, cow).mob;
+        if !state.equipment.get(EquipmentSlot::Feet).is_empty() {
+            continue;
+        }
+        assert!(dirty.iter().any(|name| name == "minecraft:armor"));
+        let armor = mob(&world, cow).living.attributes.value("minecraft:armor");
+        assert!(armor.abs() < f64::EPSILON, "the boots' armor left: {armor}");
+        assert_eq!(*state.last_sent_equipment.get(EquipmentSlot::Feet), boots);
+        let breaks = world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    crate::entity::events::EntityEvent::EntityEvent { event: 52, .. }
+                )
+            })
+            .count();
+        assert_eq!(breaks, 1);
+        return;
+    }
+    panic!("the boots never broke, nothing was proven");
+}
+
 /// A mob's Soul Speed modifier follows its boots: picked up (equipped) while standing on
 /// soul sand it activates without a block change, and removed with the boots.
 #[test]
