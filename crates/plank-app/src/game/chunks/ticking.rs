@@ -1070,7 +1070,10 @@ mod tests {
         name: &str,
         seed: i64,
         (day_time, dark): (i64, u8),
-        prepare: impl FnOnce(&mut crate::game::spawning::SpawnScheduler),
+        prepare: impl FnOnce(
+            &mut crate::game::spawning::SpawnScheduler,
+            &mut plank_game::world::WorldContext,
+        ),
         ticks: u32,
     ) -> (usize, crate::game::spawning::SpawnScheduler) {
         use plank_game::loot::random::LegacyRandom;
@@ -1080,7 +1083,6 @@ mod tests {
         plank_mojang::testing::install_registries().expect("official server jar");
         let type_id = plank_game::entity::types::type_id(name).unwrap();
         let mut scheduler = crate::game::spawning::SpawnScheduler::default();
-        prepare(&mut scheduler);
         let mut changes = BlockChanges::default();
         changes.context.random = LegacyRandom::new(seed);
         changes.context.environment.day_time = day_time;
@@ -1088,6 +1090,7 @@ mod tests {
         changes.context.environment.difficulty = 2;
         changes.context.rules.spawn_mobs = true;
         changes.context.rules.spawn_monsters = true;
+        prepare(&mut scheduler, &mut changes.context);
         for game_time in 1..=i64::from(ticks) {
             scheduler.tick(
                 chunks,
@@ -1114,7 +1117,7 @@ mod tests {
             (0..20)
                 .map(|seed| {
                     let mut chunks = village_fixture(homes);
-                    custom_spawns(&mut chunks, "minecraft:cat", seed, (1000, 0), |_| {}, 1).0
+                    custom_spawns(&mut chunks, "minecraft:cat", seed, (1000, 0), |_, _| {}, 1).0
                 })
                 .sum()
         };
@@ -1128,7 +1131,8 @@ mod tests {
     fn the_levels_siege_finds_the_village() {
         use plank_game::village::siege::{Siege, SiegeState};
 
-        let tonight = |scheduler: &mut crate::game::spawning::SpawnScheduler| {
+        let tonight = |scheduler: &mut crate::game::spawning::SpawnScheduler,
+                       _: &mut plank_game::world::WorldContext| {
             scheduler.custom.siege.siege = Siege {
                 state: SiegeState::Tonight,
                 ..Siege::default()
@@ -1177,7 +1181,7 @@ mod tests {
                         seed,
                         // The sixth day at noon.
                         (6 * 24_000 + 6_000, 0),
-                        |scheduler| scheduler.custom.patrol.next_tick = 1,
+                        |scheduler, _| scheduler.custom.patrol.next_tick = 1,
                         1,
                     )
                     .0
@@ -1189,5 +1193,39 @@ mod tests {
             "the control: a patrol comes without a village"
         );
         assert_eq!(pillagers(1), 0, "no patrol next to a claimed bed");
+    }
+
+    /// The spawn phase reads the level's stored monster flag, not the game rules of the
+    /// moment, and the difficulty is no part of it.
+    #[test]
+    fn the_levels_spawn_phase_reads_the_stored_monster_flag() {
+        use plank_game::village::siege::{Siege, SiegeState};
+
+        let siege_after = |flag: bool, rule: bool| {
+            let mut chunks = village_fixture(0);
+            custom_spawns(
+                &mut chunks,
+                "minecraft:zombie",
+                1,
+                (20_000, 11),
+                |scheduler, context| {
+                    scheduler.custom.siege.siege = Siege {
+                        state: SiegeState::Tonight,
+                        ..Siege::default()
+                    };
+                    context.spawning_monsters = flag;
+                    context.rules.spawn_monsters = rule;
+                },
+                1,
+            )
+            .1
+            .custom
+            .siege
+            .siege
+            .state
+        };
+        // A siege without the flag is over at once; with it, it keeps waiting for a village.
+        assert_eq!(siege_after(false, true), SiegeState::Done);
+        assert_eq!(siege_after(true, false), SiegeState::Tonight);
     }
 }

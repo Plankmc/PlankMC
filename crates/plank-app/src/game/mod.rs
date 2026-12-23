@@ -794,6 +794,8 @@ impl ServerState {
         }
         let bar = self.world.level_state.rules().get_bool("locator_bar");
         self.tracking.set_locator_bar(bar, &mut self.players);
+        // Every level is loaded now: the load computes their monster flag.
+        self.update_mob_spawning_flags();
     }
 
     /// Applies the settings the world setup reads at load: the broadcast range

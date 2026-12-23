@@ -101,7 +101,7 @@ impl SpawnScheduler {
                 continue;
             };
             for category in CATEGORIES {
-                if category == MobCategory::Monster && !world.context_ref().rules.spawn_monsters {
+                if category == MobCategory::Monster && !world.context_ref().spawning_monsters {
                     continue;
                 }
                 if category_due(category, game_time) && self.nearby.allowance(chunk, category) > 0 {
@@ -125,8 +125,8 @@ impl SpawnScheduler {
             && !players.is_empty()
             && world.context_ref().environment.dimension == OVERWORLD
         {
-            let spawn_enemies =
-                world.context_ref().environment.difficulty != 0 && rules.spawn_monsters;
+            // The level's stored flag; peaceful is left to each spawner's own rules.
+            let spawn_enemies = world.context_ref().spawning_monsters;
             let _ = self.custom.tick(&mut world, players, spawn_enemies);
         }
     }
