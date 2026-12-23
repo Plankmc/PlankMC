@@ -293,7 +293,8 @@ fn class(path: &str, text: &str) -> String {
             | "fall_distance"
             | "PortalCooldown"
             | "current_impulse_context_reset_grace_time"
-            | "foodExhaustionLevel",
+            | "foodExhaustionLevel"
+            | "AbsorptionAmount",
             Some(v),
         ) => held(v > 0.0),
         ("Air", Some(v)) => if v >= 300.0 { "full" } else { "used" }.to_owned(),
@@ -307,7 +308,6 @@ fn class(path: &str, text: &str) -> String {
                 "hurt".to_owned()
             }
         }
-        ("AbsorptionAmount", Some(v)) => held(v > 0.0),
         // Only the seed written into the player files is compared, not a drawn one.
         ("XpSeed", Some(v)) => if (v - 1234.0).abs() < 0.5 {
             "1234"
