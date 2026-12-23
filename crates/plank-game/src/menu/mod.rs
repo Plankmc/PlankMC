@@ -1333,6 +1333,14 @@ impl PlayerMenus {
         }
     }
 
+    /// `inventoryMenu.sendAllDataToRemote()` with Paper's off-hand slot after it: window 0,
+    /// also while another menu is open.
+    pub fn send_inventory_data(&mut self, inventory: &mut PlayerInventory, out: &mut MenuOutput) {
+        let (core, logic, access) = split!(&mut self.inventory, inventory, None);
+        core.send_all_data(logic.as_ref(), &access, out);
+        self.send_off_hand(inventory, out);
+    }
+
     /// Server-side close (`closeContainer`): `container_close` for the open menu, then
     /// [`PlayerMenus::close`]. Nothing happens while only window 0 is open.
     pub fn close_open(

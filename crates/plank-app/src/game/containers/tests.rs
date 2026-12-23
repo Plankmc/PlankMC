@@ -36,6 +36,7 @@ use crate::game::tests::{Channel, Recorder, pump, state_with};
 use crate::game::{Inbound, ServerState};
 
 mod mount_screen;
+mod window_resend;
 
 const ALEX: ConnectionId = 1;
 const BOB: ConnectionId = 2;

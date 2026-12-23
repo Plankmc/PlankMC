@@ -1285,7 +1285,7 @@ impl Player {
     pub fn send_inventory_menu(&mut self) {
         let mut out = plank_game::menu::MenuOutput::default();
         let inv = &mut self.inventory;
-        inv.menus.send_all_data(&mut inv.items, None, &mut out);
+        inv.menus.send_inventory_data(&mut inv.items, &mut out);
         super::inventory::send_packets(self, out.packets);
     }
 
