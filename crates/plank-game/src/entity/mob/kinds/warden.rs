@@ -380,7 +380,9 @@ fn tick_anger(cx: &mut MobCtx<'_>) {
     }
     let type_id = cx.base().type_id;
     if let Some(slot) = crate::entity::data::index(type_id, "CLIENT_ANGER_LEVEL") {
-        cx.base_mut().data.set(slot, DataValue::Int(active));
+        cx.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Int(active));
     }
 }
 

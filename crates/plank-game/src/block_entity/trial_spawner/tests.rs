@@ -6,6 +6,8 @@ use crate::entity::RemovalReason;
 use crate::world::events::WorldEvent;
 use crate::world::{PlayerFacts, memory::MemoryWorld};
 
+const OMINOUS_CONSUMABLES: &str = "minecraft:spawners/ominous/trial_chamber/consumables";
+const OMINOUS_KEY: &str = "minecraft:spawners/ominous/trial_chamber/key";
 const POS: BlockPos = BlockPos::new(0, 64, 0);
 /// A game time at which [`POS`] runs its player detection: `(asLong + t) % 20 == 0`.
 const SCAN: i64 = 16;
@@ -202,7 +204,13 @@ fn m11b_trial_spawner_registry_configs_resolve() {
         }
     }
     assert_eq!(count, 28);
-    for (id, _) in REWARD_TABLES {
+    for id in [
+        "minecraft:spawners/trial_chamber/consumables",
+        "minecraft:spawners/trial_chamber/key",
+        "minecraft:spawners/ominous/trial_chamber/consumables",
+        "minecraft:spawners/ominous/trial_chamber/key",
+        "minecraft:spawners/trial_chamber/items_to_drop_when_ominous",
+    ] {
         assert!(reward_table(id).is_some(), "{id}");
     }
 }
@@ -1232,5 +1240,28 @@ fn close_fixes_ominous_item_spawner_orders_the_events_after_a_projectile() {
     check_ominous_spawn_order(
         ItemStack::of(ItemId::from_name("minecraft:arrow").unwrap(), 1),
         true,
+    );
+}
+
+/// `getDispensingItems` passes `world seed + low resolution position` as the table seed,
+/// and a zero seed is no seed (`LootContext.Builder.withOptionalRandomSeed`): the roll
+/// then draws from the table's own random sequence.
+#[test]
+fn a_zero_item_seed_draws_from_the_table_sequence() {
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let pos = BlockPos::new(45, 25, -10);
+    let seed = -low_resolution_pos(pos);
+    let mut world = MemoryWorld::new();
+    world.context().loot_sequences = crate::loot::random::RandomSequences::new(seed);
+    let config = TrialConfig::default();
+    assert!(!dispensing_items(&mut world, &config, pos).is_empty());
+    let id = &config.items_to_drop_when_ominous;
+    let after =
+        crate::loot::random::RandomSource::next_long(world.context().loot_sequences.get(id));
+    let mut fresh = crate::loot::random::sequence(seed, id);
+    assert_ne!(
+        after,
+        crate::loot::random::RandomSource::next_long(&mut fresh),
+        "the sequence moved"
     );
 }

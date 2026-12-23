@@ -196,15 +196,12 @@ fn m11d_pr_a_landed_tamed_owned_parrot_toggles_sitting() {
     let result = run_interact(&mut world, &mut players, id, Hand::Main);
     assert_eq!(
         result,
-        InteractionResult::SuccessWithoutItem(SwingSource::Server),
+        InteractionResult::Success(SwingSource::Client),
         "the sitting toggle uses no item"
     );
     assert!(parrot_of(&world, id).tame.sitting);
     let result = run_interact(&mut world, &mut players, id, Hand::Main);
-    assert_eq!(
-        result,
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
-    );
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert!(!parrot_of(&world, id).tame.sitting);
 }
 
@@ -940,4 +937,23 @@ fn mv_b2_imitation_uses_the_level_random_and_26_3_checks_silence_after_the_pick(
             );
         });
     }
+}
+
+/// `Parrot.getAmbient`: one draw in 1,000 picks an imitation (not in peaceful, where it
+/// draws nothing), else the ordinary ambient.
+#[test]
+fn the_free_parrot_ambient_imitates_once_in_a_thousand() {
+    let ambient = sound_id("minecraft:entity.parrot.ambient").unwrap();
+    let seed = (0..100_000)
+        .find(|seed| JavaRandom::new(*seed).next_int(1000) == 0)
+        .unwrap();
+    let mut random = JavaRandom::new(seed);
+    let picked = ambient_sound(&mut random, false).unwrap();
+    assert_ne!(picked, ambient, "the rare pick is an imitation");
+    assert_ne!(random.state(), JavaRandom::new(seed).state());
+    // Peaceful: the condition short-circuits, no draw, the ordinary ambient.
+    let mut random = JavaRandom::new(seed);
+    let before = random.clone();
+    assert_eq!(ambient_sound(&mut random, true), Some(ambient));
+    assert_eq!(random.state(), before.state());
 }

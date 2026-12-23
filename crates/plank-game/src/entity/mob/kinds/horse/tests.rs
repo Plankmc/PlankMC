@@ -499,60 +499,7 @@ fn m11d_ha_random_stand_goal_draws_and_rears() {
 }
 
 #[test]
-fn m11d_ha_ridden_input_halves_sideways_and_quarters_backwards() {
-    use crate::entity::riding::RideInput;
-    let mut world = MemoryWorld::new();
-    let id = world.add_mob("minecraft:horse", AT);
-    {
-        let entity = world.context().entities.get_mut(id).unwrap();
-        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
-            panic!()
-        };
-        mob.mob.equipment.set(
-            EquipmentSlot::Saddle,
-            ItemStack::of(item("minecraft:saddle"), 1),
-        );
-    }
-    let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
-    else {
-        panic!()
-    };
-    let input = RideInput {
-        forward: true,
-        right: true,
-        ..RideInput::default()
-    };
-    assert_eq!(ridden_input(mob.as_ref(), input), Vec3::new(0.5, 0.0, 1.0));
-    let input = RideInput {
-        backward: true,
-        left: true,
-        ..RideInput::default()
-    };
-    assert_eq!(
-        ridden_input(mob.as_ref(), input),
-        Vec3::new(-0.5, 0.0, -0.25)
-    );
-}
-
-#[test]
-fn m11d_ha_unsaddled_horse_is_not_steered() {
-    use crate::entity::riding::RideInput;
-    let mut world = MemoryWorld::new();
-    let id = world.add_mob("minecraft:horse", AT);
-    let crate::entity::EntityKind::Mob(mob) = &world.context_ref().entities.get(id).unwrap().kind
-    else {
-        panic!()
-    };
-    let input = RideInput {
-        forward: true,
-        ..RideInput::default()
-    };
-    assert_eq!(ridden_input(mob.as_ref(), input), Vec3::ZERO);
-    assert_eq!(ridden_speed(mob), 0.0);
-}
-
-#[test]
-fn m11d_ha_jump_bar_hooks_charge_and_launch() {
+fn m11d_ha_jump_bar_start_rears() {
     let mut world = MemoryWorld::new();
     let id = world.add_mob("minecraft:horse", AT);
     edit_horse(&mut world, id, |data| data.tame.tame = true);
@@ -571,13 +518,7 @@ fn m11d_ha_jump_bar_hooks_charge_and_launch() {
         id,
     };
     assert!(can_jump(cx.mob()));
-    on_player_jump(&mut cx, 90);
-    assert_eq!(
-        horse_of(cx.world, id).player_jump_pending_scale,
-        1.0,
-        "a full charge"
-    );
-    handle_start_jump(&mut cx, 1.0);
+    handle_start_jump(&mut cx);
     assert!(horse_of(cx.world, id).is_standing());
 }
 
@@ -629,7 +570,7 @@ fn m11d_ha_ridden_jump_sound_follows_the_kind() {
             players: &mut players,
             id,
         };
-        crate::entity::mob::kinds::handle_start_jump(&mut cx, 1.0);
+        crate::entity::mob::kinds::handle_start_jump(&mut cx);
         let played: Vec<(u32, f32, f32)> = cx
             .world
             .context_ref()
@@ -930,45 +871,6 @@ fn m11d_ha_tame_keys_are_the_abstract_horse_ones() {
         TameKeys::ABSTRACT_HORSE,
     );
     assert!(tame.tame);
-}
-
-#[test]
-fn m11d_ha_jump_impulse_uses_the_jump_strength() {
-    let mut world = MemoryWorld::new();
-    world.add_player(crate::world::PlayerFacts::standing(PLAYER, AT));
-    let id = world.add_mob("minecraft:horse", AT);
-    edit_horse(&mut world, id, |data| {
-        data.tame.tame = true;
-        data.player_jump_pending_scale = 1.0;
-    });
-    {
-        let entity = world.context().entities.get_mut(id).unwrap();
-        entity.base.on_ground = true;
-        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
-            panic!()
-        };
-        mob.mob.equipment.set(
-            EquipmentSlot::Saddle,
-            ItemStack::of(item("minecraft:saddle"), 1),
-        );
-    }
-    let mut players = world.memory_players().clone();
-    let mut cx = MobCtx {
-        world: &mut world,
-        players: &mut players,
-        id,
-    };
-    // The player faces yaw 0, so the forward push is +z.
-    tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, 1.0));
-    let motion = cx.base().motion;
-    assert_eq!(
-        motion.y,
-        f64::from(0.7_f32),
-        "the jump strength in the open air"
-    );
-    assert_eq!(motion.z, f64::from(0.4_f32));
-    assert_eq!(motion.x, 0.0);
-    assert_eq!(horse_of(cx.world, id).player_jump_pending_scale, 0.0);
 }
 
 /// `BreedGolden`'s SplitMix64-style mix of a case seed and a salt.
@@ -2023,7 +1925,7 @@ fn gallop_counter_resets_on_client_input_in_26_4() {
                 players: &mut players,
                 id,
             };
-            tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, 1.0));
+            tick_ridden(&mut cx, PLAYER);
             assert_eq!(
                 horse_of(cx.world, id).gallop_sound_counter,
                 if resets { 0 } else { 7 },
@@ -2059,22 +1961,20 @@ fn sprint_counter_only_advances_in_26_3() {
     }
 }
 
-/// `AbstractHorse.tickRidden`: the ridden input's forward axis never resets the gallop
-/// counter on the server (the authoritative branch is the client's); 26.4 resets from the
-/// rider's last client input only (not forward, or backward).
+/// `AbstractHorse.tickRidden` on a server: 26.3 never resets the gallop counter (that
+/// branch is the client's); 26.4 resets it from the rider's last client input (not
+/// forward, or backward).
 #[test]
 fn gallop_counter_reset_reads_only_the_client_input_in_26_4() {
     use plank_data::{GameVersion, game_data};
 
-    // Version, ridden forward axis, client forward, client backward, resets.
-    for (version, ridden_forward, forward, backward, resets) in [
-        (GameVersion::V26_3, 0.0, true, false, false),
-        (GameVersion::V26_3, -1.0, true, false, false),
-        (GameVersion::V26_3, 1.0, true, false, false),
-        (GameVersion::V26_4, 0.0, true, false, false),
-        (GameVersion::V26_4, 1.0, true, false, false),
-        (GameVersion::V26_4, 1.0, false, false, true),
-        (GameVersion::V26_4, 1.0, true, true, true),
+    // Version, client forward, client backward, resets.
+    for (version, forward, backward, resets) in [
+        (GameVersion::V26_3, true, false, false),
+        (GameVersion::V26_3, false, true, false),
+        (GameVersion::V26_4, true, false, false),
+        (GameVersion::V26_4, false, false, true),
+        (GameVersion::V26_4, true, true, true),
     ] {
         game_data::with_version(version, || {
             let mut world = MemoryWorld::new();
@@ -2095,12 +1995,70 @@ fn gallop_counter_reset_reads_only_the_client_input_in_26_4() {
                 players: &mut players,
                 id,
             };
-            tick_ridden(&mut cx, PLAYER, Vec3::new(0.0, 0.0, ridden_forward));
+            tick_ridden(&mut cx, PLAYER);
             assert_eq!(
                 horse_of(cx.world, id).gallop_sound_counter,
                 if resets { 0 } else { 7 },
-                "{version:?} ridden={ridden_forward} forward={forward} backward={backward}"
+                "{version:?} forward={forward} backward={backward}"
             );
         });
     }
+}
+
+/// `AbstractHorse.handleEating`: a used food is an `eat` event; an unused one posts nothing
+/// and a llama's meal is only the player's click.
+#[test]
+fn feeding_a_horse_by_hand_posts_eat() {
+    use crate::interaction::place_context::Hand;
+    use crate::world::game_event::GameEvent;
+
+    let feed = |kind: &str, food: &str, tame: bool| -> Vec<GameEvent> {
+        let mut world = MemoryWorld::new();
+        let mut facts = crate::world::PlayerFacts::standing(PLAYER, AT);
+        facts.hands[0] = item(food);
+        world.add_player(facts);
+        let id = world.add_mob(kind, AT);
+        if tame {
+            edit_horse(&mut world, id, |data| data.tame.tame = true);
+        }
+        world.listen(plank_types::BlockPos::new(8, 64, 8), 16);
+        world.take_game_events();
+        let mut players = world.memory_players().clone();
+        kinds_interact(
+            &mut MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
+            },
+            Hand::Main,
+        );
+        world
+            .take_game_events()
+            .iter()
+            .map(|post| {
+                assert_eq!(post.origin, AT);
+                // The meal is the horse's, the click the player's.
+                let source = if post.event == GameEvent::ENTITY_INTERACT {
+                    crate::entity::EntityRef::Player(PLAYER)
+                } else {
+                    crate::entity::EntityRef::Stored(id)
+                };
+                assert_eq!(post.context.source, Some(source));
+                post.event
+            })
+            .collect()
+    };
+    assert_eq!(
+        feed("minecraft:horse", "minecraft:wheat", false),
+        [GameEvent::EAT, GameEvent::ENTITY_INTERACT]
+    );
+    assert_eq!(
+        feed("minecraft:horse", "minecraft:wheat", true),
+        [],
+        "tamed, grown and at full health"
+    );
+    assert_eq!(
+        feed("minecraft:llama", "minecraft:hay_block", false),
+        [GameEvent::ENTITY_INTERACT]
+    );
 }

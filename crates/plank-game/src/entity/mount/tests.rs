@@ -10,7 +10,7 @@ use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::{
     carries, controlling_passenger, dismount, dismount_player, force_dismount_player, mount,
-    mount_player, on_removing_with_players, passengers, tick_passengers, vehicle,
+    mount_force, mount_player, on_removing_with_players, passengers, tick_passengers, vehicle,
 };
 use crate::entity::index::Visibility;
 use crate::entity::mob::spawn::{self, SpawnGroupData, ZombieGroup};
@@ -1144,4 +1144,48 @@ fn root_vehicle_walks_a_long_chain_to_the_top() {
         !mount(&mut world, chain[65], chain[0]),
         "a vehicle loop is refused"
     );
+}
+
+/// Every passenger is ticked, whatever it rides: a mob on an armor stand has its fall
+/// distance reset.
+#[test]
+fn a_passenger_of_an_armor_stand_is_ticked() {
+    let mut world = crate::world::memory::MemoryWorld::new();
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    let type_id = crate::entity::types::type_id("minecraft:armor_stand").unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let stand = world.context().entity_ids.next();
+    let base = crate::entity::EntityBase::new(
+        stand,
+        0x7100,
+        type_id,
+        Vec3::new(0.5, 64.0, 0.5),
+        info.width,
+        info.height,
+    );
+    let raw = plank_nbt::Compound::new().with("id", "minecraft:armor_stand");
+    crate::entity::add_fresh_entity(
+        &mut world,
+        crate::entity::Entity {
+            base,
+            kind: crate::entity::EntityKind::Static(crate::entity::static_entity::StaticEntity {
+                raw,
+            }),
+        },
+    );
+    let cow = world.add_mob("minecraft:cow", Vec3::new(0.5, 64.0, 0.5));
+    assert!(mount_force(&mut world, cow, stand));
+    world
+        .context()
+        .entities
+        .get_mut(cow)
+        .unwrap()
+        .base
+        .fall_distance = 5.0;
+    let mut players = std::mem::take(world.memory_players_mut());
+    crate::entity::tick_entities(&mut world, &mut players);
+    *world.memory_players_mut() = players;
+    let base = &world.context_ref().entities.get(cow).unwrap().base;
+    assert_eq!(base.fall_distance, 0.0);
 }

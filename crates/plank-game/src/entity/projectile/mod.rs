@@ -4,8 +4,10 @@
 //! A projectile is an [`EntityKind::Projectile`] record: the shared [`ProjectileCommon`]
 //! (`Projectile`'s owner, left-owner and has-been-shot fields and the stored `can_break`
 //! predicate) and a [`ProjectileKind`] with the kind's own fields. The entity phase routes
-//! every projectile to [`tick`], which dispatches on the kind; projectiles are **never
-//! throttled** by Paper's activation range (X1 S3; the others are always active in Paper).
+//! every projectile to [`tick`], which dispatches on the kind, or, outside Paper's activation
+//! range, to [`inactive_tick`]. Arrows, spectral arrows, llama spit, shulker bullets and
+//! fishing hooks are throttled; the other kinds always tick
+//! ([`super::activation::always_active`]).
 //!
 //! The modules and their owners (design §3):
 //!
@@ -53,7 +55,7 @@ use plank_types::{BlockPos, GameMode};
 
 use super::mount::root_vehicle;
 use super::players::PlayerPort;
-use super::{Entity, EntityKind, EntityRef};
+use super::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::interaction::rules::{SpawnProtection, adventure_matches};
 use crate::world::BlockWorld;
 use crate::world::game_event::{GameEvent, GameEventContext};
@@ -701,8 +703,8 @@ fn stack_touches(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32, area
             .any(|rider| stack_touches(world, players, *rider, area))
 }
 
-/// The start of `Projectile.tick` for projectile `id`: `hasBeenShot` latches (the
-/// `projectile_shoot` game event is not modelled), then [`check_left_owner`]. The kind's tick
+/// The start of `Projectile.tick` for projectile `id`: its first tick posts
+/// `projectile_shoot` and latches `hasBeenShot`, then [`check_left_owner`]. The kind's tick
 /// runs the entity base tick after it, then [`end_tick`].
 pub fn begin_tick(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
     let first = get(world, id).is_some_and(|projectile| !projectile.common.has_been_shot);
@@ -907,6 +909,37 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::WitherSkull => wither_skull::tick(world, players, id),
         Family::FishingHook => fishing_hook::tick(world, players, id),
         Family::EyeOfEnder => eye_of_ender::tick(world, players, id),
+    }
+}
+
+/// The tick of a projectile outside the activation range: a stuck `minecraft:arrow` counts
+/// its despawn `life` without despawning (Paper's `Arrow.inactiveTick`; a spectral arrow does
+/// not), a firework rocket ages and explodes when its life is over (reached only by a rider of
+/// an inactive vehicle), and every other kind does nothing. A shulker bullet still goes in
+/// peaceful: `checkDespawn` runs before the activation check.
+pub fn inactive_tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    let peaceful = world.context_ref().environment.difficulty == 0;
+    if peaceful && shulker_bullet::is_bullet(world.as_dyn(), id) {
+        remove_entity(world, id, RemovalReason::Despawn);
+        return;
+    }
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let EntityKind::Projectile(projectile) = &mut entity.kind else {
+        return;
+    };
+    match &mut projectile.kind {
+        ProjectileKind::Arrow(arrow) if arrow.in_ground => {
+            arrow.life = arrow.life.saturating_add(1);
+        }
+        ProjectileKind::FireworkRocket(rocket) => {
+            rocket.life += 1;
+            if rocket.life > rocket.lifetime {
+                firework::explode(world, players, id);
+            }
+        }
+        _ => {}
     }
 }
 

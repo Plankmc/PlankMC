@@ -985,8 +985,8 @@ fn hold_in_off_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
         super::super::pickup::drop_at_mob(cx, old);
     }
     let currency = is_barter_currency(&stack);
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Offhand, stack);
     let mob = cx.mob_mut();
-    mob.mob.equipment.set(EquipmentSlot::Offhand, stack);
     mob.mob.drop_chances.set(EquipmentSlot::Offhand, 2.0);
     if !currency {
         mob.mob.persistence_required = true;
@@ -995,8 +995,8 @@ fn hold_in_off_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
 
 /// `holdInMainHand`: a guaranteed drop and persistence.
 fn hold_in_main_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Mainhand, stack);
     let mob = cx.mob_mut();
-    mob.mob.equipment.set(EquipmentSlot::Mainhand, stack);
     mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
     mob.mob.persistence_required = true;
 }
@@ -1004,11 +1004,8 @@ fn hold_in_main_hand(cx: &mut MobCtx<'_>, stack: ItemStack) {
 /// `PiglinAi.stopHoldingOffHandItem(body, barteringEnabled)` with Paper's barter hook (see the
 /// module documentation).
 pub fn stop_holding_off_hand_item(cx: &mut MobCtx<'_>, mem: &mut Mem<'_>, bartering: bool) {
-    let stack = cx
-        .mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Offhand, ItemStack::EMPTY);
+    let stack =
+        super::super::pickup::replace_item_slot(cx, EquipmentSlot::Offhand, ItemStack::EMPTY);
     if !cx.mob().is_baby() {
         let currency = is_barter_currency(&stack);
         if bartering && currency {
@@ -1045,10 +1042,7 @@ fn cancel_admiring(cx: &mut MobCtx<'_>, admiring: bool) {
     let off = cx.mob().mob.equipment.get(EquipmentSlot::Offhand).clone();
     if admiring && !off.is_empty() {
         super::super::pickup::drop_at_mob(cx, off);
-        cx.mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Offhand, ItemStack::EMPTY);
+        super::super::pickup::replace_item_slot(cx, EquipmentSlot::Offhand, ItemStack::EMPTY);
     }
 }
 
@@ -1069,6 +1063,7 @@ pub fn barter_response(cx: &mut MobCtx<'_>) -> Vec<ItemStack> {
         direct_attacker: None,
         source: None,
         killed_by_player: false,
+        attacking_player: None,
     };
     let origin = cx.base().block_pos();
     crate::loot::entity::roll(cx.world, BARTERING_TABLE, 0, &params, origin, 0.0)
@@ -1152,7 +1147,7 @@ pub fn throw_item(cx: &mut MobCtx<'_>, stack: ItemStack, target: Vec3) {
 }
 
 /// `Piglin.mobInteract`: an adult not admiring, with admiring not disabled, takes one gold
-/// ingot from the player's hand (the application consumes it), holds it in its off hand,
+/// ingot from the player's hand, holds it in its off hand,
 /// admires it and stops walking.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(facts) = cx
@@ -1175,7 +1170,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         if mem.has(MemoryId::AdmiringDisabled) || mem.has(MemoryId::AdmiringItem) {
             return InteractionResult::Pass;
         }
-        hold_in_off_hand(cx, ItemStack::of(item, 1));
+        let taken = cx.take_held(player, hand);
+        hold_in_off_hand(cx, taken);
         admire(cx, mem);
         stop_walking(cx, mem);
         InteractionResult::Success(SwingSource::Client)
@@ -1567,7 +1563,9 @@ fn set_dancing(cx: &mut MobCtx<'_>, dancing: bool) {
         data.dancing = dancing;
     }
     if let Some(slot) = index(type_id, "DATA_IS_DANCING") {
-        cx.base_mut().data.set(slot, DataValue::Boolean(dancing));
+        cx.base_mut()
+            .data
+            .set_typed(type_id, slot, DataValue::Boolean(dancing));
     }
 }
 
@@ -1645,9 +1643,12 @@ pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
     false
 }
 
-/// The species part of `tick` after the living tick.
+/// The species part of `tick` after the living tick: the using-item flags a spear charge
+/// set.
 pub fn post_tick(cx: &mut MobCtx<'_>) {
-    let _ = cx;
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The species part of `actuallyHurt` after a hurt.

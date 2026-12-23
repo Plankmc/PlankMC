@@ -45,8 +45,9 @@
 //!
 //! M11a (design §4, §5 TK): on a mob, Paper's `PlayerInteractEntityEvent` comes first
 //! (`player.interact_entity`; a cancel resends the mob's data and equipment to the player and
-//! nothing happens); a spawn egg of the mob's own type then spawns a baby
-//! (`spawnOffspringFromSpawnEgg`); otherwise the species' use runs
+//! nothing happens); then a named name tag names the mob and a spawn egg of its own type
+//! spawns a baby (`spawnOffspringFromSpawnEgg`); then the leash rules; otherwise the
+//! species' use runs
 //! (`plank_game::entity::mob::kinds::interact`: milking, brushing, else the breeding core). A
 //! success the server swings for swings the hand for the player and its viewers; its events
 //! go out at once.
@@ -64,6 +65,7 @@ use plank_game::attribute::definitions::names;
 use plank_game::blocks::families::state as block_state;
 use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
+use plank_game::entity::mob::held::{HeldUse, Refused};
 use plank_game::entity::mob::{MobCtx, kinds};
 use plank_game::entity::static_entity::{self, StaticKind};
 use plank_game::entity::store::Visibility;
@@ -75,6 +77,7 @@ use plank_game::interaction::rules::{distance_to_box_squared, within_world_borde
 use plank_game::interaction::use_on::{InteractionResult, SwingSource};
 use plank_game::living::effects::effect_id;
 use plank_game::world::BlockWorld;
+use plank_game::world::game_event::GameEvent;
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::creative::is_item_enabled;
@@ -131,6 +134,51 @@ struct Target {
     bounding_box: Aabb,
     /// `blockPosition()` (the border check).
     block_pos: BlockPos,
+}
+
+/// The stack the interacted-with trigger reads: none for a success without its item
+/// (`wasItemInteraction`).
+fn used_item(result: InteractionResult, stack: ItemStack) -> ItemStack {
+    if matches!(result, InteractionResult::SuccessWithoutItem(_)) {
+        ItemStack::EMPTY
+    } else {
+        stack
+    }
+}
+
+/// Whether the client fills a container itself on this click (`clientPredictsInteraction`).
+fn predicts_filled_result(type_name: &str, item: &str) -> bool {
+    match item {
+        "minecraft:bucket" => matches!(type_name, "minecraft:cow" | "minecraft:mooshroom"),
+        "minecraft:bowl" => type_name == "minecraft:mooshroom",
+        "minecraft:water_bucket" => matches!(
+            type_name,
+            "minecraft:axolotl"
+                | "minecraft:cod"
+                | "minecraft:pufferfish"
+                | "minecraft:salmon"
+                | "minecraft:tadpole"
+                | "minecraft:tropical_fish"
+                | "minecraft:sulfur_cube"
+        ),
+        _ => false,
+    }
+}
+
+/// The types that extend `AbstractHorse`.
+fn is_horse_family(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "minecraft:horse"
+            | "minecraft:donkey"
+            | "minecraft:mule"
+            | "minecraft:llama"
+            | "minecraft:trader_llama"
+            | "minecraft:skeleton_horse"
+            | "minecraft:zombie_horse"
+            | "minecraft:camel"
+            | "minecraft:camel_husk"
+    )
 }
 
 /// The kinds of target the handlers tell apart.
@@ -440,15 +488,25 @@ impl ServerState {
         let sprinting = self.tracking.is_sprinting(connection);
         let on_climbable = self.on_climbable(connection);
         let fall_flying = self.is_fall_flying(connection);
+        let riding = self
+            .players
+            .get(&connection)?
+            .vehicle()
+            .map(|_| self.known_movement_of(connection));
         let player = self.players.get_mut(&connection)?;
         let vitals = player.vitals_mut();
         let in_water = vitals.body.was_touching_water;
         // `knownMovement`: the last accepted move's delta (none since the last living tick
         // counts as standing still).
-        let known_lateral_speed_sqr = vitals.movements.last().map_or(0.0, |(from, to)| {
-            let (dx, dz) = (to.x - from.x, to.z - from.z);
-            dx * dx + dz * dz
-        });
+        let known_lateral_speed_sqr = riding.map_or_else(
+            || {
+                vitals.movements.last().map_or(0.0, |(from, to)| {
+                    let (dx, dz) = (to.x - from.x, to.z - from.z);
+                    dx * dx + dz * dz
+                })
+            },
+            |movement| movement.x * movement.x + movement.z * movement.z,
+        );
         let living = player.living();
         let attributes = &living.attributes;
         Some(AttackerSnapshot {
@@ -464,7 +522,7 @@ impl ServerState {
             on_climbable,
             in_water,
             blind: living.effects.has(effect_id("minecraft:blindness")),
-            passenger: false,
+            passenger: player.vehicle().is_some(),
             sprinting,
             known_lateral_speed_sqr,
             movement_speed: attributes.value(names::MOVEMENT_SPEED),
@@ -570,11 +628,10 @@ impl ServerState {
         let spectator = player.is_spectator();
         if spectator {
             if target.kind == TargetKind::Vehicle {
-                let _ = super::super::containers::open_entity_container(
-                    self,
-                    connection,
-                    target.entity.id(),
-                );
+                let id = target.entity.id();
+                // Each opener passes for the other family of vehicle.
+                super::super::containers::open_chest_boat(self, connection, id);
+                let _ = super::super::containers::open_entity_container(self, connection, id);
             }
             return;
         }
@@ -720,6 +777,8 @@ impl ServerState {
             && names
             && self.name_tag_on(connection, id, place_hand, stack)
         {
+            // The item's own use of the stand (`interactLivingEntity`).
+            self.post_entity_interact(connection, id);
             // `sidedSuccess`: the client already swung its arm.
             return;
         }
@@ -841,7 +900,9 @@ impl ServerState {
             Use::Pass => {}
             Use::Mounted | Use::Clicked => self.swing_for_server(connection, hand),
             Use::OpenContainer => {
-                super::super::containers::open_entity_container(self, connection, id);
+                super::super::containers::open_and_announce(self, connection, id, |state| {
+                    super::super::containers::open_entity_container(state, connection, id);
+                });
                 self.swing_for_server(connection, hand);
             }
             // The command block cart's editor is the client's, opened from the cart's
@@ -894,7 +955,9 @@ impl ServerState {
         if !sneaking && can_board {
             return false;
         }
-        super::super::containers::open_chest_boat(self, connection, id);
+        super::super::containers::open_and_announce(self, connection, id, |state| {
+            super::super::containers::open_chest_boat(state, connection, id);
+        });
         true
     }
 
@@ -935,7 +998,17 @@ impl ServerState {
             })
             .is_cancelled();
         if cancelled {
-            self.resend_mob(connection, id);
+            self.resend_after_cancelled_interact(connection, id, hand, stack);
+            return;
+        }
+        // `Mob.interact` passes for a mob that is not alive, and so does each item's own
+        // use on it (`interactLivingEntity`): nothing happens.
+        if !self.mob_alive(id) {
+            return;
+        }
+        // `Mob.checkAndHandleImportantInteractions`: before the leash rules and the mob's own
+        // interaction.
+        if self.important_mob_interaction(connection, id, hand, stack) {
             return;
         }
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
@@ -946,6 +1019,8 @@ impl ServerState {
         // M11d HA: a sneaking player opens an adult mount's screen (`HasCustomInventoryScreen`)
         // instead of using the item on it.
         if sneaking && self.open_mount_screen_on_use(connection, id) {
+            // Vanilla opens it from `mobInteract`, so the click was consumed.
+            self.post_entity_interact(connection, id);
             self.swing_for_server(connection, hand);
             return;
         }
@@ -957,158 +1032,43 @@ impl ServerState {
             .entities
             .get(id)
             .map(plank_game::entity::mob::tame::fact_of);
-        let mut interact_item = stack.clone();
-        let egg = spawn_egg_type(stack);
-        let result = if egg.is_some() && egg == self.store_type(id) {
-            // `Mob.interact`'s spawn egg branch: a baby of its own type.
-            if self
-                .spawn_egg_offspring(connection, id, place_hand)
-                .is_some()
-            {
-                InteractionResult::Success(SwingSource::Server)
-            } else {
-                InteractionResult::Pass
-            }
-        } else {
-            let before = self.hand_stack_of(connection, place_hand);
-            interact_item = before.clone();
-            let age_locked = self.age_locked(id);
-            let mob_type = self.store_type(id);
-            // M11e ME: vanilla's `mobInteract` generates the offers before deciding to open
-            // the merchant screen.
-            super::super::village::merchant::prepare_interaction(self, id, before.item());
-            // M11d RD: whether a held saddle could equip (the mob was unsaddled before).
-            let saddled_before =
-                self.block_changes
-                    .context
-                    .entities
-                    .get(id)
-                    .is_some_and(|entity| match &entity.kind {
-                        EntityKind::Mob(mob) => plank_game::entity::mob::saddle::is_saddled(mob),
-                        _ => false,
-                    });
-            // The slot a shear would take before the interaction (a binding-cursed
-            // stack only for a creative player): after it, an empty slot there with
-            // shears in hand means the generic path sheared the item off (the shears
-            // take one damage, `hurtAndBreak`).
-            let shearable_before = self
-                .block_changes
-                .context
-                .entities
-                .get(id)
-                .and_then(|entity| match &entity.kind {
-                    EntityKind::Mob(mob) => {
-                        plank_game::entity::mob::equipment_shear::first_shearable_slot(
-                            mob, creative,
-                        )
-                    }
-                    _ => None,
-                });
-            // M11b FI: the bucket a water bucket would catch this fish in, taken before the
-            // fish leaves the level.
-            // M11c1 CU: an empty bucket catches a sulfur cube the same way.
-            let caught = match before.item().name() {
-                "minecraft:water_bucket" => {
-                    self.block_changes
-                        .context
-                        .entities
-                        .get(id)
-                        .and_then(|entity| {
-                            kinds::fish::bucket_stack(entity).or_else(|| {
-                                plank_game::entity::mob::bucket::mob_bucket_stack(entity)
-                            })
-                        })
-                }
-                "minecraft:bucket" => self
-                    .block_changes
-                    .context
-                    .entities
-                    .get(id)
-                    .and_then(kinds::sulfur_cube::bucket_stack),
-                _ => None,
+        // The statistics and triggers read the hand's stack as it was.
+        let interact_item = self.hand_stack_of(connection, place_hand);
+        // M11e ME: vanilla's `mobInteract` generates the offers before deciding to open
+        // the merchant screen.
+        super::super::village::merchant::prepare_interaction(self, id, interact_item.item());
+        let held = HeldUse::new(player_id, place_hand, interact_item.clone(), creative);
+        self.block_changes.context.held_use = Some(held);
+        let result = {
+            let (mut world, mut players) = self.entity_phase_parts();
+            let mut cx = MobCtx {
+                world: &mut world,
+                players: &mut players,
+                id,
             };
-            // The stew a bowl takes from a mooshroom, taken before the interaction
-            // clears its stored effects.
-            let stew = if before.item().name() == "minecraft:bowl" {
-                self.block_changes
-                    .context
-                    .entities
-                    .get(id)
-                    .and_then(plank_game::entity::mob::kinds::mooshroom::stew_stack)
-            } else {
-                None
-            };
-            let result = {
-                let (mut world, mut players) = self.entity_phase_parts();
-                let mut cx = MobCtx {
-                    world: &mut world,
-                    players: &mut players,
-                    id,
-                };
-                kinds::interact(&mut cx, player_id, place_hand)
-            };
-            // `NameTagItem.interactLivingEntity` after the mob's own interaction did
-            // not consume the action (`interactOn` tries the item on the entity after
-            // a `Pass` or a `Fail` alike).
-            let result = if matches!(result, InteractionResult::Pass | InteractionResult::Fail)
-                && self.name_tag_on(connection, id, place_hand, stack)
-            {
-                // `sidedSuccess`: the client already swung, nothing is sent to it.
-                InteractionResult::Success(SwingSource::Client)
-            } else {
-                result
-            };
-            // The game side only answers; the hand's stack changes here (TK).
-            if result.consumes_action()
-                && let Some(mob_type) = mob_type
-            {
-                let toggled = age_locked != self.age_locked(id);
-                let saddle_equipped = before.item().name() == "minecraft:saddle"
-                    && !saddled_before
-                    && result.consumes_action();
-                let sheared_equipment = before.item().name() == "minecraft:shears"
-                    && shearable_before.is_some_and(|slot| {
-                        self.block_changes
-                            .context
-                            .entities
-                            .get(id)
-                            .is_some_and(|entity| match &entity.kind {
-                                EntityKind::Mob(mob) => mob.mob.equipment.get(slot).is_empty(),
-                                _ => false,
-                            })
-                    });
-                self.use_hand_on_mob(
-                    connection,
-                    place_hand,
-                    crate::game::interaction::HandOnMob {
-                        mob_type,
-                        before: &before,
-                        age_lock_toggled: toggled,
-                        caught,
-                        stew,
-                        saddle_equipped,
-                        sheared_equipment,
-                        result,
-                    },
-                );
-            } else if result == InteractionResult::Fail && caught.is_some() {
-                // Paper's refused `PlayerBucketEntityEvent`: the hand and the fish again.
-                self.refuse_bucket_entity(connection, place_hand, &before);
-                self.resend_mob(connection, id);
-            }
-            result
+            kinds::interact(&mut cx, player_id, place_hand)
         };
+        // The mob's rules changed the lent stack; the hand takes it here.
+        if let Some(held) = self.block_changes.context.held_use.take() {
+            let refused = held.refused;
+            self.take_back_hand(connection, &interact_item, held);
+            match refused {
+                // Paper's refused `PlayerBucketEntityEvent`: the hand and the fish again.
+                Some(Refused::BucketEntity) => {
+                    self.refuse_bucket_entity(connection, place_hand, &interact_item);
+                    self.resend_mob(connection, id);
+                }
+                Some(Refused::Milking) => {
+                    self.resync_hand(connection, place_hand == Hand::Off, true);
+                }
+                None => {}
+            }
+        }
         if result.consumes_action() {
-            self.trigger_now(
+            self.trigger_interacted_with(
                 connection,
-                super::super::advancements::TriggerEvent::Facts {
-                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
-                    facts: Box::new(plank_game::award::TriggerFacts {
-                        item: Some(interact_item),
-                        entity: interact_fact,
-                        ..plank_game::award::TriggerFacts::default()
-                    }),
-                },
+                used_item(result, interact_item),
+                interact_fact,
             );
         }
         self.drain_entity_events();
@@ -1126,6 +1086,68 @@ impl ServerState {
             // to the actor too (vanilla's `sendToSelf`).
             self.swing_for_server_and_self(connection, hand);
         }
+    }
+
+    /// A name tag, or a spawn egg of the mob's own type, used on the mob `id`; whether it
+    /// took the click. A tag without a name, and a mob that has no baby, leave the click to
+    /// the rest.
+    fn important_mob_interaction(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: i32,
+        stack: &ItemStack,
+    ) -> bool {
+        let names = stack.item().name() == "minecraft:name_tag";
+        let egg = spawn_egg_type(stack);
+        if !names && (egg.is_none() || egg != self.store_type(id)) {
+            return false;
+        }
+        let fact = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(plank_game::entity::mob::tame::fact_of);
+        let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+        let taken = if names {
+            self.name_tag_on(connection, id, place_hand, stack)
+        } else {
+            self.spawn_egg_offspring(connection, id, place_hand)
+                .is_some()
+        };
+        if !taken {
+            return false;
+        }
+        self.post_entity_interact(connection, id);
+        self.trigger_interacted_with(connection, stack.clone(), fact);
+        self.drain_entity_events();
+        // The client predicts the swing of a name tag, not of an egg.
+        if !names {
+            self.swing_for_server_and_self(connection, hand);
+        }
+        true
+    }
+
+    /// `CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY` with the used stack and the entity as
+    /// it was.
+    fn trigger_interacted_with(
+        &mut self,
+        connection: ConnectionId,
+        item: ItemStack,
+        entity: Option<plank_game::award::EntityFact>,
+    ) {
+        self.trigger_now(
+            connection,
+            super::super::advancements::TriggerEvent::Facts {
+                trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
+                facts: Box::new(plank_game::award::TriggerFacts {
+                    item: Some(item),
+                    entity,
+                    ..plank_game::award::TriggerFacts::default()
+                }),
+            },
+        );
     }
 
     /// M11d LD: the leash branches of `Entity.interact` (attach, detach, shears) and the hand's
@@ -1172,23 +1194,80 @@ impl ServerState {
                 .entities
                 .get(id)
                 .map(plank_game::entity::mob::tame::fact_of);
-            self.trigger_now(
+            self.trigger_interacted_with(
                 connection,
-                super::super::advancements::TriggerEvent::Facts {
-                    trigger: plank_game::award::trigger::PLAYER_INTERACTED_WITH_ENTITY,
-                    facts: Box::new(plank_game::award::TriggerFacts {
-                        item: Some(stack.clone()),
-                        entity: fact,
-                        ..plank_game::award::TriggerFacts::default()
-                    }),
-                },
+                used_item(outcome.result, stack.clone()),
+                fact,
             );
         }
         self.drain_entity_events();
-        if let InteractionResult::Success(SwingSource::Server) = outcome.result {
+        if let InteractionResult::Success(SwingSource::Server)
+        | InteractionResult::SuccessWithoutItem(SwingSource::Server) = outcome.result
+        {
             self.swing_for_server(connection, hand);
         }
         true
+    }
+
+    /// `isAlive` of the stored mob `id`.
+    fn mob_alive(&self, id: i32) -> bool {
+        self.block_changes
+            .context
+            .entities
+            .get(id)
+            .is_some_and(|entity| {
+                entity.base.is_alive()
+                    && matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.health > 0.0)
+            })
+    }
+
+    /// Paper's cancelled `PlayerInteractEntityEvent`: the player's slot again (the whole
+    /// inventory when the client predicted a filled container), the mob's data, and for an
+    /// allay or a horse its equipment and the whole inventory.
+    fn resend_after_cancelled_interact(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: i32,
+        stack: &ItemStack,
+    ) {
+        let off_hand = hand == 1;
+        let type_name = self
+            .store_type(id)
+            .and_then(plank_game::entity::types::type_name)
+            .unwrap_or_default();
+        let creative = self
+            .players
+            .get(&connection)
+            .is_some_and(|player| player.game_mode() == GameMode::Creative);
+        let predicted = (stack.count() > 1 || creative)
+            && predicts_filled_result(type_name, stack.item().name());
+        self.resync_hand(connection, off_hand, predicted);
+        self.resend_mob(connection, id);
+        let whole = type_name == "minecraft:allay" || is_horse_family(type_name);
+        if whole
+            && let Some(packet) =
+                super::super::entities::mob_all_equipment_packet(&self.block_changes.context, id)
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.send_bytes(&packet);
+        }
+        self.resync_hand(connection, off_hand, whole);
+    }
+
+    /// `entity_interact` at the entity `id`, for a click that consumed outside the species'
+    /// use: a name tag or spawn egg, a mount screen.
+    fn post_entity_interact(&mut self, connection: ConnectionId, id: i32) {
+        let Some(at) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(|entity| entity.base.pos)
+        else {
+            return;
+        };
+        self.post_player_game_event(connection, GameEvent::ENTITY_INTERACT, at, None);
     }
 
     /// The stack in `hand` of the player on `connection`.
@@ -1198,18 +1277,6 @@ impl ServerState {
             .map_or_else(ItemStack::default, |player| match hand {
                 Hand::Main => player.main_hand_stack(),
                 Hand::Off => player.off_hand_stack(),
-            })
-    }
-
-    /// Whether the store's mob `id` is age locked.
-    fn age_locked(&self, id: i32) -> bool {
-        self.block_changes
-            .context
-            .entities
-            .get(id)
-            .is_some_and(|e| match &e.kind {
-                EntityKind::Mob(mob) => mob.mob.ageable.is_some_and(|a| a.age_locked),
-                _ => false,
             })
     }
 
@@ -1366,6 +1433,7 @@ impl ServerState {
             &mut self.players,
             connection,
             self.settings.broadcast_range_percentage(),
+            i32::from(self.settings.view_distance),
         );
     }
 

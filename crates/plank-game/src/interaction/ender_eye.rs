@@ -29,6 +29,15 @@ pub const ITEM: &str = "minecraft:ender_eye";
 /// The launch sound (`SoundEvents.ENDER_EYE_LAUNCH`, at the thrower, `NEUTRAL`).
 pub const LAUNCH_SOUND: &str = "minecraft:entity.ender_eye.launch";
 
+/// Whether the user's ray ends on an end portal frame, where `EnderEyeItem.use` passes
+/// (`useOn` takes the click). Every other use starts using the eye, whatever is found.
+pub fn aims_at_frame(world: &dyn BlockWorld, placer: &Placer, range: f64) -> bool {
+    let (from, to) = clip::hand_ray(placer, range);
+    clip::clip(world, from, to, ClipFluid::None).is_some_and(|hit| {
+        crate::blocks::families::state::name(world.state(hit.pos)) == "minecraft:end_portal_frame"
+    })
+}
+
 /// `EnderEyeItem.use` (see the module documentation); `None` for another item, or aimed
 /// at an end portal frame (`PASS`).
 pub(crate) fn use_in_air(
@@ -42,11 +51,7 @@ pub(crate) fn use_in_air(
     if stack.item().name() != ITEM || stack.is_empty() {
         return None;
     }
-    let (from, to) = clip::hand_ray(context.placer, range);
-    if let Some(hit) = clip::clip(world.as_dyn(), from, to, ClipFluid::None)
-        && crate::blocks::families::state::name(world.state(hit.pos))
-            == "minecraft:end_portal_frame"
-    {
+    if aims_at_frame(world.as_dyn(), context.placer, range) {
         return None;
     }
     let player_pos = block_pos_of(archer.feet);

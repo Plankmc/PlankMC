@@ -136,33 +136,16 @@ impl super::d1::Hooks for Hooks {
         abstract_nautilus::can_jump(mob)
     }
 
-    fn on_player_jump(&self, cx: &mut MobCtx<'_>, power: i32) {
-        abstract_nautilus::on_player_jump(cx, power);
-    }
-
-    fn handle_start_jump(&self, cx: &mut MobCtx<'_>, scale: f32) {
-        abstract_nautilus::handle_start_jump(cx, scale);
+    fn handle_start_jump(&self, cx: &mut MobCtx<'_>) {
+        abstract_nautilus::handle_start_jump(cx);
     }
 
     fn handle_stop_jump(&self, cx: &mut MobCtx<'_>) {
         abstract_nautilus::handle_stop_jump(cx);
     }
 
-    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-        abstract_nautilus::tick_ridden(cx, rider, input);
-    }
-
-    fn ridden_input(
-        &self,
-        mob: &Mob,
-        input: crate::entity::riding::RideInput,
-        game_time: i64,
-    ) -> Vec3 {
-        abstract_nautilus::ridden_input(mob, input, game_time)
-    }
-
-    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
-        abstract_nautilus::ridden_speed(mob)
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32) {
+        abstract_nautilus::tick_ridden(cx, rider);
     }
 
     fn get_breed_offspring(

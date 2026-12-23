@@ -56,7 +56,7 @@ mod sleep;
 mod using;
 
 use movement::Movement;
-pub(in crate::game) use sleep::wake_up_player;
+pub(in crate::game) use sleep::{StandUp, finish_wake, stand_up};
 
 pub(in crate::game) use dimension::QueuedLevelWork;
 #[allow(
@@ -64,6 +64,7 @@ pub(in crate::game) use dimension::QueuedLevelWork;
     reason = "M12: the API cross-level `/tp` and the portals call"
 )]
 pub(in crate::game) use dimension::{AfterTransition, LevelChange, LevelTransition};
+pub(in crate::game) use respawn_hold::RespawnReadiness;
 
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -74,6 +75,12 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const WIN_GAME: u8 = 4;
 /// Smallest view distance vanilla uses for chunk tracking.
 const MIN_VIEW_DISTANCE: u8 = 2;
+
+/// What a player waiting for its exit from the end keeps for later.
+struct ExitWait {
+    cooldown: i32,
+    seen: Vec<i32>,
+}
 
 /// One player in the game.
 #[allow(clippy::struct_excessive_bools)] // independent connection and stored flags
@@ -139,6 +146,8 @@ pub(crate) struct Player {
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
     /// until the client asks to respawn.
     won_game: bool,
+    /// Set while the exit from the end waits for chunks (`respawn_hold`).
+    awaiting_exit: Option<ExitWait>,
     /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
     /// player itself. Not saved.
     camera: Option<i32>,
@@ -272,9 +281,17 @@ impl Player {
             plank_game::blocks::sculk::warden::WardenTracker::default,
             plank_game::blocks::sculk::warden::WardenTracker::load,
         );
-        // `Player.readAdditionalSaveData`: SleepingX/Y/Z put the player back in its bed (the
-        // pose follows); the sleep counter itself is not saved and starts at 0.
-        let sleeping = sleep_info(spawn.raw.as_deref());
+        // `LivingEntity.readAdditionalSaveData`: the saved bed, believed near the saved
+        // position only (Paper). The join wakes the player at once
+        // ([`ServerState::wake_loaded_player`]).
+        let sleeping = sleep_info(spawn.raw.as_deref()).filter(|sleep| {
+            let (x, y, z) = (
+                spawn.pos.x - f64::from(sleep.pos.x),
+                spawn.pos.y - f64::from(sleep.pos.y),
+                spawn.pos.z - f64::from(sleep.pos.z),
+            );
+            x * x + y * y + z * z < plank_game::entity::mob::nbt::MAX_SLEEPING_DISTANCE_SQR
+        });
         // A player from disk went through `Entity.load`: `needsSync` is set and the stored
         // motion becomes the body's (a fresh one is not loaded).
         let loaded = spawn.raw.is_some();
@@ -322,6 +339,7 @@ impl Player {
                 .and_then(|raw| raw.boolean("seenCredits"))
                 .unwrap_or(false),
             won_game: false,
+            awaiting_exit: None,
             camera: None,
             saved_dead: spawn.saved_dead,
             persistence: spawn.persistence,
@@ -370,10 +388,6 @@ impl Player {
             recent_packets: super::join_guard::PacketRing::default(),
             book_tick: tick,
         };
-        if player.sleeping.is_some() {
-            // The pose the restored sleep has (`setSleepingPos` also sets the pose data).
-            player.set_sleeping_pose();
-        }
         if loaded {
             player.movement.vitals.body.needs_sync = true;
             player.movement.vitals.body.motion =
@@ -600,18 +614,18 @@ impl Player {
         self.sleep_counter = counter;
     }
 
-    /// Writes `SleepingX/Y/Z` into a saved document (`Player.addAdditionalSaveData`): the
-    /// bed while sleeping, nothing otherwise (a stale key from an earlier save goes; the
-    /// sleep counter itself is never saved).
+    /// Writes `sleeping_pos` into a saved document (`LivingEntity.addAdditionalSaveData`):
+    /// the bed while sleeping, nothing otherwise (a stale key from an earlier save goes;
+    /// the sleep counter itself is never saved).
     pub(crate) fn write_sleeping(&self, doc: &mut Compound) {
+        for legacy in ["SleepingX", "SleepingY", "SleepingZ"] {
+            doc.remove(legacy);
+        }
         if let Some(sleep) = self.sleeping {
-            doc.insert("SleepingX", sleep.pos.x);
-            doc.insert("SleepingY", sleep.pos.y);
-            doc.insert("SleepingZ", sleep.pos.z);
+            let pos = vec![sleep.pos.x, sleep.pos.y, sleep.pos.z];
+            doc.insert("sleeping_pos", plank_nbt::Tag::IntArray(pos));
         } else {
-            doc.remove("SleepingX");
-            doc.remove("SleepingY");
-            doc.remove("SleepingZ");
+            doc.remove("sleeping_pos");
         }
     }
 
@@ -673,6 +687,49 @@ impl Player {
 
     pub fn is_disconnected(&self) -> bool {
         self.disconnected
+    }
+
+    /// Sets the disconnected mark and returns what it was, for work that has to treat a
+    /// leaving player as present.
+    pub(in crate::game) fn swap_disconnected(&mut self, disconnected: bool) -> bool {
+        std::mem::replace(&mut self.disconnected, disconnected)
+    }
+
+    /// Whether the exit from the end waits for chunks.
+    pub(in crate::game) fn awaiting_exit(&self) -> bool {
+        self.awaiting_exit.is_some()
+    }
+
+    /// The exit from the end starts to wait: the player floats no longer, and its portal
+    /// cooldown is put aside, so a quit or a stop now saves a player that the portal takes
+    /// again at once. `seen` are the entities its client still shows.
+    pub(in crate::game) fn await_exit(&mut self, seen: Vec<i32>) {
+        if self.awaiting_exit.is_none() {
+            self.awaiting_exit = Some(ExitWait {
+                cooldown: std::mem::take(&mut self.portal_cooldown),
+                seen,
+            });
+            self.movement.stop_floating();
+        }
+    }
+
+    /// The wait is over; the portal cooldown is back. Returns the entities the client still
+    /// shows, which it has to be told to remove.
+    pub(in crate::game) fn end_exit_wait(&mut self) -> Vec<i32> {
+        self.awaiting_exit.take().map_or_else(Vec::new, |wait| {
+            self.portal_cooldown = wait.cooldown;
+            wait.seen
+        })
+    }
+
+    /// What the client of a player back in its level may have changed on its own while its
+    /// packets were dropped: the inventory, the held slot and the abilities.
+    pub(in crate::game) fn resend_after_wait(&mut self) {
+        self.send_inventory_menu();
+        self.send(&plank_protocol::packets::play::SetHeldSlot {
+            slot: VarInt(i32::from(self.inventory.items.selected())),
+        });
+        self.send_abilities();
     }
 
     /// The portal cooldown and process (M12 Q2, `game::portal`).
@@ -1059,6 +1116,27 @@ impl Player {
     /// The player's chunk view (center and effective view distance).
     pub fn view(&self) -> ViewArea {
         self.chunks.view()
+    }
+
+    /// The send view distance its entity visibility is capped by, Moonrise's
+    /// `getPlayerViewDistance`: `getSendViewDistance(load, client,
+    /// playerSend, worldSend)` with the per-player and per-world send
+    /// distances unset (Plank has no such settings) and auto-config on is
+    /// `min(load - 1, client + 1)`; with the load distance from the server
+    /// settings (`max(tick + 1, view + 1)` where the tick distance never
+    /// exceeds the view distance) that is
+    /// `min(server view distance clamped to [3, 32], client + 1)`, and a
+    /// client that sent no distance (stored 255) gets the server distance.
+    /// The server clamp's floor is 3 because Paper's per-world view
+    /// distance is itself clamped to at least 3 (`SpigotWorldConfig`
+    /// `Math.max(Math.min(viewDistance, 32), 3)`) and the chunk source runs
+    /// at that value, so a server configured with 2 still caps visibility
+    /// at send 3 here. Chunk sending keeps its own radius (`view_for`: one
+    /// more than asked, capped at the configured server distance), so the two
+    /// differ only on a server configured below 3.
+    pub fn send_view_distance(&self, server_view_distance: i32) -> i32 {
+        let server = server_view_distance.clamp(3, 32);
+        server.min(i32::from(self.client_view_distance) + 1)
     }
 
     /// Whether the chunk was sent to this player (entity tracking's chunk condition).
@@ -1596,15 +1674,18 @@ fn id(text: &str) -> Identifier {
 }
 
 /// The shoulder entities of a stored player document (M11d PR).
-/// The sleep a stored document restores: `SleepingX/Y/Z` (all three, as `Player`'s save codec
-/// reads them), with a zero timer. `None` when any is absent.
+/// The sleep a stored document restores: `sleeping_pos`, or the three `SleepingX/Y/Z` keys
+/// of an older save (the official data fix turns them into it), with a zero timer.
 fn sleep_info(raw: Option<&Compound>) -> Option<plank_game::entity::players::SleepInfo> {
     let raw = raw?;
-    let pos = BlockPos::new(
-        raw.int("SleepingX")?,
-        raw.int("SleepingY")?,
-        raw.int("SleepingZ")?,
-    );
+    let pos = match raw.int_array("sleeping_pos") {
+        Some([x, y, z]) => BlockPos::new(*x, *y, *z),
+        _ => BlockPos::new(
+            raw.int("SleepingX")?,
+            raw.int("SleepingY")?,
+            raw.int("SleepingZ")?,
+        ),
+    };
     Some(plank_game::entity::players::SleepInfo { pos, timer: 0 })
 }
 

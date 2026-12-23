@@ -320,6 +320,28 @@ fn finishing_a_cure_awards_the_cured_trigger_to_the_starter() {
     );
 }
 
+/// `ConversionType.convertCommon`: curing a baby zombie villager gives a baby villager
+/// (the baby flag is set on the target even when only one side is ageable).
+#[test]
+fn curing_a_baby_zombie_villager_gives_a_baby_villager() {
+    let mut c = cure_world();
+    zombie_mut(&mut c).zombie.baby = true;
+    add_effect(&mut c, "minecraft:weakness", 200, 0);
+    with_cx(&mut c, |cx| interact(cx, PLAYER, Hand::Main));
+    zombie_mut(&mut c).cure.conversion_time = 1;
+    assert!(!tick(&mut c), "the zombie converted");
+    let (id, _) = only_villager(&c);
+    let EntityKind::Mob(mob) = &c.world.context_ref().entities.get(id).unwrap().kind else {
+        panic!("not a mob")
+    };
+    assert!(mob.is_baby(), "the cured villager is a baby");
+    assert_eq!(
+        mob.mob.ageable.map(|ageable| ageable.age),
+        Some(crate::entity::mob::breeding::BABY_START_AGE),
+        "a fresh baby's age"
+    );
+}
+
 #[test]
 fn m11e_zc_other_items_pass_to_the_zombie() {
     let mut c = cure_world();

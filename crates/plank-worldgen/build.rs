@@ -1,9 +1,10 @@
 //! Fingerprints the sources the stronghold ring search runs, for the stored ring positions
 //! (`structure::ring_cache`): a build whose version number did not change between two commits
 //! must not reuse positions found by older search code. The hash covers what
-//! `build_sources.rs` lists: this crate, the data tables, the shared types, the noise and
-//! random sources of `plank-game`, the manifests and the lock file. Any change to one of them
-//! gives new keys, and the positions are searched again.
+//! `build_sources.rs` lists: this crate, the data crate, the shared types, the noise and random
+//! sources of `plank-game`, the manifests and the lock file. Any change to one of them gives
+//! new keys, and the positions are searched again. The worldgen tables are not sources: they
+//! are read from the server jar at start-up and are in the key by value.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};

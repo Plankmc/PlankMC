@@ -273,10 +273,8 @@ fn guardian_beam_winds_up_then_hits() {
     assert_eq!(mob(&mut h.world, h.id).mob.target, None);
     assert!(!h.run(|cx| goal.can_continue(cx)));
     h.run(|cx| goal.stop(cx));
-    assert_eq!(
-        synched(&mut h.world, h.id, "DATA_ID_ATTACK_TARGET"),
-        Some(DataValue::Int(0))
-    );
+    // No target is the default: the slot holds nothing.
+    assert_eq!(synched(&mut h.world, h.id, "DATA_ID_ATTACK_TARGET"), None);
     // Stopping triggers the stroll.
     assert!(
         guardian::data(&mob(&mut h.world, h.id).species)
@@ -733,7 +731,11 @@ fn elder_takes_a_home_and_drops_a_wet_sponge() {
         mob(&mut h.world, h.id).mob.home,
         Some((BlockPos::new(0, 64, 0), 16))
     );
-    // Its death drops a wet sponge when a player killed it.
+    // Its death drops a wet sponge when a player killed it: one the server still has
+    // (`getLastHurtByPlayer`).
+    let mut killer = crate::world::PlayerFacts::standing(900, AT);
+    killer.uuid = 1;
+    h.world.add_player(killer);
     mob(&mut h.world, h.id).mob.last_hurt_by_player = Some((1, 900, 100));
     let drops = crate::entity::mob::drops::capture_death_drops(
         &mut h.world,

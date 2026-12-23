@@ -58,10 +58,10 @@ use crate::blocks::reactor::{AnalogKind, GrowingKind, Reactor, reactor};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::blocks::{composter, shelf};
 use crate::entity::EntityRef;
-use crate::loot::random::{RandomSequences, RandomSource};
+use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
-use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+use crate::world::game_event::{GameEvent, GameEventContext, SourceFlags, block_center};
 use crate::world::{BlockWorld, Direction, relative, remove_block};
 use crate::{fire, redstone};
 
@@ -193,6 +193,12 @@ pub enum UseReply {
         /// The hand that holds the item.
         hand: Hand,
     },
+    /// A block item that is also food placed nothing: `BlockItem.useOn` starts `Item.use`.
+    /// The application starts eating when the player can, and the click is then consumed.
+    EatHeld {
+        /// The hand that holds the item.
+        hand: Hand,
+    },
 }
 
 /// What a use did.
@@ -222,7 +228,7 @@ pub type ContainerUse<'h> =
     dyn FnMut(&mut dyn BlockWorld, &Placer, BlockPos, u16) -> Option<InteractionResult> + 'h;
 
 /// The user's side of one use: their hands, the sign editors, the level random (sound
-/// pitches), the container hook, the loot random sequences, the hotbar and their luck.
+/// pitches), the container hook, the hotbar and their luck.
 pub struct UseContext<'a, 'h> {
     /// The player.
     pub placer: &'a Placer,
@@ -232,10 +238,6 @@ pub struct UseContext<'a, 'h> {
     pub random: &'a mut dyn RandomSource,
     /// Containers (package M).
     pub containers: &'a mut ContainerUse<'h>,
-    /// The level's loot random sequences (block-interaction loot tables such as the sweet
-    /// berry harvest draw from theirs); `None` when the caller has none, the draws then come
-    /// from [`UseContext::random`].
-    pub sequences: Option<&'a mut RandomSequences>,
     /// The player's hotbar (inventory slots 0–8), which a powered shelf swaps with
     /// ([`crate::blocks::shelf::swap_hotbar`]); `None` when the caller cannot lend it, the
     /// powered shelf then only consumes the click.
@@ -247,15 +249,14 @@ pub struct UseContext<'a, 'h> {
     pub luck: f32,
 }
 
-impl UseContext<'_, '_> {
-    /// The random of the loot random sequence `id` (`RandomSequences.get`), or the level
-    /// random when the context carries no sequences.
-    pub fn sequence(&mut self, id: &str) -> &mut dyn RandomSource {
-        match self.sequences.as_deref_mut() {
-            Some(sequences) => sequences.get(id),
-            None => &mut *self.random,
-        }
-    }
+/// The game event context of the player using an item: the source with the spectator and
+/// sneaking facts listeners filter on.
+pub(super) fn player_event_context(placer: &Placer) -> GameEventContext {
+    GameEventContext::of(EntityRef::Player(placer.entity_id)).with_flags(SourceFlags {
+        spectator: placer.mode == GameMode::Spectator,
+        stepping_carefully: placer.secondary_use,
+        dampens_vibrations: false,
+    })
 }
 
 /// `ServerPlayerGameMode.useItemOn` (see the module documentation). `stack` is the stack in
@@ -317,7 +318,13 @@ pub fn use_item_on_with(
     let original = stack.clone();
     let suppress_block = placer.secondary_use && something_in_hands;
     if !suppress_block {
-        let outcome = block_use_item_on(world, context, hand, stack, state, hit);
+        let outcome = if hand == Hand::Main
+            && crate::blocks::respawn_anchor::leaves_to_off_hand(state, other_hand)
+        {
+            UseOutcome::of(InteractionResult::Pass)
+        } else {
+            block_use_item_on(world, context, hand, stack, state, hit)
+        };
         let result = outcome.result;
         if result.consumes_action() {
             world
@@ -379,6 +386,12 @@ fn item_use_on(
     if let Some(outcome) = m9b_item_use_on(world, context, hand, stack, hit) {
         return outcome;
     }
+    // `HoneycombItem.useOn`: waxes a copper block.
+    if stack.item().name() == "minecraft:honeycomb"
+        && let Some(outcome) = tier2_tools::wax_block(world, placer, stack, hit.pos)
+    {
+        return outcome;
+    }
     // M11d LD: a lead on a fence ties the player's mobs to a knot there.
     if super::lead::is_lead(stack)
         && let Some(outcome) = super::lead::use_on(world, placer, hit.pos)
@@ -391,8 +404,11 @@ fn item_use_on(
     }
     let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
     let events_before = world.context_ref().events.events().len();
-    let Placed { result, replies } =
-        place_block_item(world, placer, hand, stack, hit, context.signs, true);
+    let Placed {
+        result,
+        replies,
+        refused,
+    } = place_block_item(world, placer, hand, stack, hit, context.signs, true);
     if result.consumes_action() {
         if powder_snow_bucket {
             solid_bucket_placed(world, placer, stack, events_before);
@@ -403,6 +419,15 @@ fn item_use_on(
         tier2_tools::transform_block(world, placer, context.random, hand, stack, other_hand, hit)
     {
         return transformed;
+    }
+    // `BlockItem.useOn`: nothing placed by the block rules and nothing else done, a
+    // consumable is used. A placement `block.place` refused had succeeded there.
+    let mut replies = replies;
+    if !refused
+        && super::place::block_of_item(stack).is_some()
+        && super::consume::consumable(stack).is_some()
+    {
+        replies.push(UseReply::EatHeld { hand });
     }
     UseOutcome { result, replies }
 }
@@ -498,21 +523,22 @@ fn m9b_item_use_on(
         _ if crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
             .is_some() =>
         {
-            minecart_item_use_on(world, stack, hit)
+            minecart_item_use_on(world, context.placer, stack, hit)
         }
         _ => None,
     }
 }
 
 /// `MinecartItem.useOn`: a minecart item clicked on a rail spawns its cart at the rail's
-/// centre (0.0625 above it, half a block more on a slope) and is used; on anything else the
-/// use fails. In creative the count is restored by [`use_item_on`].
+/// centre (0.0625 above it, half a block more on a slope), posts `entity_place` at the rail
+/// with the state under it, and is used; on anything else the use fails. In creative the count is restored by [`use_item_on`].
 #[allow(
     clippy::unnecessary_wraps,
     reason = "the caller's dispatch is by item name; the outcome is always produced here"
 )]
 fn minecart_item_use_on(
     world: &mut dyn BlockWorld,
+    placer: &Placer,
     stack: &mut ItemStack,
     hit: Hit,
 ) -> Option<UseOutcome> {
@@ -534,13 +560,18 @@ fn minecart_item_use_on(
         f64::from(hit.pos.y) + 0.0625 + offset,
         f64::from(hit.pos.z) + 0.5,
     );
-    crate::entity::vehicle::minecart::spawn_from_stack(
+    let added = crate::entity::vehicle::minecart::spawn_from_stack(
         world,
         kind,
         pos,
         plank_types::Vec3::ZERO,
         stack,
     );
+    if added.is_some() {
+        let below = world.state(relative(hit.pos, Direction::Down));
+        let context = player_event_context(placer).with_state(below);
+        world.post_game_event(GameEvent::ENTITY_PLACE, block_center(hit.pos), &context);
+    }
     stack.shrink(1);
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
@@ -807,6 +838,23 @@ fn sign_use_item_on(
     if !sign::apply(world, pos, front, applicator) {
         return InteractionResult::TryWithEmptyHand;
     }
+    // `SignBlock.useItemOn` after a successful apply: the item-used statistic, then
+    // `block_change` at the sign with the player and the sign's state (this handler
+    // returns before the shared award below, so it awards here, once).
+    world.context().award.award(
+        placer.entity_id,
+        crate::stat::StatKind::Used,
+        stack.item().name(),
+        1,
+    );
+    world.post_game_event(
+        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+        crate::world::game_event::block_center(pos),
+        &crate::world::game_event::GameEventContext::of_entity_and_state(
+            crate::entity::EntityRef::Player(placer.entity_id),
+            state,
+        ),
+    );
     if !placer.infinite_materials() {
         stack.shrink(1);
     }
@@ -834,6 +882,11 @@ fn block_use_without_item(
         }
         Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
         _ => {
+            // `FenceBlock.useWithoutItem`: the player's leashed mobs are tied to the fence,
+            // whatever the hand holds.
+            if let Some(outcome) = super::lead::use_on(world, placer, pos) {
+                return outcome;
+            }
             if let Some(outcome) =
                 crate::blocks::flower_pot::use_without_item(world, context, state, hit)
             {
@@ -1140,6 +1193,18 @@ fn place_on_water(
             replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
         };
     }
+    // 26.4 `PlaceOnFluidBlockItem.use`: a successful item interaction counts the use
+    // (26.3's `PlaceOnWaterBlockItem.use` has no award).
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && matches!(placed.result, InteractionResult::Success(_))
+    {
+        world.context().award.award(
+            placer.entity_id,
+            crate::stat::StatKind::Used,
+            held.item().name(),
+            1,
+        );
+    }
     UseOutcome {
         result: placed.result,
         replies: placed.replies,
@@ -1255,7 +1320,6 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
-            sequences: None,
             hotbar: None,
         };
         f(&mut context)
@@ -1688,6 +1752,41 @@ mod tests {
         );
         assert_eq!(world.state(p(1, 0, 0)), 0);
         assert_eq!(stack.count(), 1);
+    }
+
+    /// `PlaceOnFluidBlockItem.use` (26.4) counts the item's use after a successful
+    /// placement; 26.3's `PlaceOnWaterBlockItem.use` has no such award.
+    #[test]
+    fn lily_pad_placement_counts_the_use_only_in_26_4() {
+        use crate::award::RecordingAwards;
+
+        let mut world = MemoryWorld::new();
+        for x in -3..=3 {
+            world.put(p(x, -2, 0), s("stone"));
+        }
+        world.put(p(0, -1, 0), s("water"));
+        let awards = RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+        let count = || {
+            awards
+                .log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.as_str() == "award:7:Used:minecraft:lily_pad:1")
+                .count()
+        };
+        let mut stack = item("lily_pad", 2);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(count(), 0, "26.3 has no award");
+        world.put(p(0, 0, 0), 0);
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+            assert_eq!(outcome.result, SUCCESS);
+        });
+        assert_eq!(count(), 1, "26.4 counts it");
     }
 
     /// M11d BT: a boat item places a boat where the ray hits (water included), facing the
@@ -2237,7 +2336,9 @@ mod tests {
             (at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.1).abs() < 1e-9 && (at[2] + 0.15).abs() < 1e-9,
             "{at:?}"
         );
-        assert_eq!(drops[0].3, 10);
+        // `PumpkinBlock.useItemOn` adds a plain item entity: `setDefaultPickUpDelay` is never
+        // called.
+        assert_eq!(drops[0].3, 0);
         let motion = drops[0].2.expect("a thrown item");
         assert_eq!(motion[1], 0.05);
         assert!((0.0..0.02).contains(&motion[0]), "{motion:?}");
@@ -2535,5 +2636,115 @@ mod tests {
             assert_eq!(heard.len(), 1);
             assert_eq!((heard[0].name.as_str(), heard[0].except), (sound, Some(ME)));
         }
+    }
+
+    /// `SignBlock.useItemOn`: a dye that changes the text colour awards the item-used
+    /// statistic and posts `block_change` at the sign with the player and the sign's
+    /// state, before the dye is consumed.
+    #[test]
+    fn sign_dye_posts_block_change_and_awards_the_use() {
+        use plank_nbt::Tag;
+
+        use crate::award::RecordingAwards;
+        use crate::entity::EntityRef;
+        use crate::world::game_event::{GameEvent, block_center};
+
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        let sign_state = sw("oak_sign", &[("rotation", "0")]);
+        world.put(pos, sign_state);
+        let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of("minecraft:sign"))
+            .unwrap();
+        let mut entity =
+            crate::blocks::families::block_entity::new_with_defaults(kind, pos.x, pos.y, pos.z)
+                .unwrap();
+        let mut front = crate::blocks::sign::text(&entity.nbt, true);
+        front.insert("messages", Tag::List(vec![Tag::String("Hello".to_owned())]));
+        entity.nbt.insert("front_text", Tag::Compound(front));
+        world.put_block_entity(pos, entity);
+        world.listen(pos, 16);
+        let awards = RecordingAwards::default();
+        world.context().award = Box::new(awards.clone());
+
+        let who = looking_down(GameMode::Survival, 0.5, 3.5);
+        let mut dye = item("minecraft:red_dye", 2);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut dye,
+                &ItemStack::EMPTY,
+                top(pos),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(dye.count(), 1, "the dye is consumed");
+        let posts = world.take_game_events();
+        assert_eq!(
+            posts.iter().map(|post| post.event).collect::<Vec<_>>(),
+            [GameEvent::BLOCK_CHANGE]
+        );
+        assert_eq!(posts[0].origin, block_center(pos));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        assert_eq!(posts[0].context.affected_state, Some(sign_state));
+        let log = awards.log.lock().unwrap().clone();
+        assert!(
+            log.contains(&"award:7:Used:minecraft:red_dye:1".to_owned()),
+            "the item-used statistic is awarded once: {log:?}"
+        );
+        assert_eq!(
+            log.iter().filter(|line| line.contains(":Used:")).count(),
+            1,
+            "exactly one item-used award: {log:?}"
+        );
+    }
+
+    /// `BoatItem.use` and `MinecartItem.useOn` post `entity_place`: the boat at the ray's
+    /// hit with no state, the cart at the rail's block centre with the state under the rail.
+    #[test]
+    fn boats_and_minecarts_post_entity_place() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        world.listen(p(0, 4, 0), 16);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("oak_boat", 1);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::ENTITY_PLACE);
+        assert!(posts[0].origin.distance_squared(Vec3::new(0.5, 0.0, 0.5)) < 1.0e-8);
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        assert_eq!(posts[0].context.affected_state, None);
+
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("white_wool"));
+        world.put(p(0, 0, 0), s("rail"));
+        world.listen(p(0, 4, 0), 16);
+        let who = Placer {
+            secondary_use: true,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let mut stack = item("minecart", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, 0, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        let posts = world.take_game_events();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].event, GameEvent::ENTITY_PLACE);
+        assert_eq!(posts[0].origin, block_center(p(0, 0, 0)));
+        assert_eq!(posts[0].context.source, Some(EntityRef::Player(ME)));
+        assert_eq!(posts[0].context.affected_state, Some(s("white_wool")));
+        assert!(posts[0].context.source_flags.stepping_carefully);
     }
 }

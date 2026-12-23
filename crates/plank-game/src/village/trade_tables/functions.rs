@@ -50,6 +50,8 @@ const INSTANTANEOUS_EFFECTS: [&str; 3] = [
 
 /// Applies `modifier` to `stack`, drawing from `random` exactly as vanilla does. `maps` makes
 /// the exploration maps (the app's seam) at `origin`, the loot context's position.
+/// `cost_allowed` is the context's `additional_cost_component_allowed` parameter, which only a
+/// trade offer has: without it `include_additional_cost_component` adds and draws nothing.
 #[allow(
     clippy::too_many_lines,
     reason = "one arm per modifier type, as the vanilla registry"
@@ -60,6 +62,7 @@ pub fn apply(
     random: &mut dyn RandomSource,
     maps: &dyn ExplorationMaps,
     origin: BlockPos,
+    cost_allowed: bool,
 ) -> Outcome {
     match modifier {
         ItemModifier::EnchantRandomly {
@@ -104,7 +107,7 @@ pub fn apply(
             }
             let ty = enchantment_type(stack);
             crate::village::offers::merge_enchantments(stack, ty, &[(chosen, level)]);
-            if *include_additional_cost_component {
+            if *include_additional_cost_component && cost_allowed {
                 let extra = 2 + random.next_int_bounded(5 + level * 10) + 3 * level;
                 stack.set(
                     ComponentType::ADDITIONAL_TRADE_COST,
@@ -135,7 +138,7 @@ pub fn apply(
             }
             let ty = enchantment_type(stack);
             crate::village::offers::merge_enchantments(stack, ty, &entries);
-            if *include_additional_cost_component && cost > 0 && !stack.is_empty() {
+            if *include_additional_cost_component && cost_allowed && cost > 0 && !stack.is_empty() {
                 stack.set(
                     ComponentType::ADDITIONAL_TRADE_COST,
                     ComponentValue::Int(cost),
@@ -177,7 +180,7 @@ pub fn apply(
                 on_fail
             };
             if let Some(chosen) = chosen {
-                return apply(chosen, stack, random, maps, origin);
+                return apply(chosen, stack, random, maps, origin, cost_allowed);
             }
         }
         ItemModifier::SetPotion { potion } => set_potion(stack, potion),

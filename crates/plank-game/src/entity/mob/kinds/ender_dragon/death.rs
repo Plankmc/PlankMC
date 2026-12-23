@@ -163,5 +163,17 @@ fn finish_climb(world: &mut dyn BlockWorld, id: i32, facts: &ClimbFacts) {
         .context()
         .end_fight_events
         .push(crate::world::EndFightEvent::DragonKilled { id, uuid });
+    // `tickDeath`'s finish, after the removal: `entity_die` at the dragon (read after
+    // the climb's last step, itself the source).
+    let pos = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or(facts.dragon_at, |entity| entity.base.pos);
     mob::remove_mob(world, id, RemovalReason::Killed);
+    world.post_game_event(
+        crate::world::game_event::GameEvent::ENTITY_DIE,
+        pos,
+        &crate::world::game_event::GameEventContext::of(crate::entity::EntityRef::Stored(id)),
+    );
 }

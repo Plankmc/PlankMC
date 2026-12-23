@@ -30,6 +30,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::super::breeding::{self, BreedOffspring};
+use super::super::pickup::replace_item_slot;
 use super::super::sounds::MobSoundSet;
 use super::super::spawn::{AgeableGroup, Finalize, SpawnGroupData};
 use super::super::species::Species;
@@ -48,6 +49,7 @@ use crate::interaction::use_on::InteractionResult;
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use crate::world::game_event::GameEvent;
 
 pub mod genes;
 pub mod goals;
@@ -357,11 +359,11 @@ pub(crate) fn pick_up_item(cx: &mut MobCtx<'_>, stack: &ItemStack) -> bool {
     if !can_pick_up_and_eat_item(cx, stack) {
         return false;
     }
-    let mob = cx.mob_mut();
-    mob.mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, stack.clone());
-    mob.mob.drop_chances.set(EquipmentSlot::Mainhand, 2.0);
+    replace_item_slot(cx, EquipmentSlot::Mainhand, stack.clone());
+    cx.mob_mut()
+        .mob
+        .drop_chances
+        .set(EquipmentSlot::Mainhand, 2.0);
     true
 }
 
@@ -406,8 +408,8 @@ fn offer_hand_item(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionR
     }
     if panda_data(cx).is_some_and(|posture| posture.is_on_back()) {
         update(cx, |posture| posture.set_on_back(false));
-        // Waking up uses no item officially, whatever the hand holds.
-        return InteractionResult::SuccessWithoutItem(SwingSource::Client);
+        // Waking up uses no item up.
+        return InteractionResult::Success(SwingSource::Client);
     }
     if is_food(offered_item) {
         return offer_food_snack(cx, player, offered_item);
@@ -434,6 +436,7 @@ fn grow_youngster_with_snack(cx: &mut MobCtx<'_>) -> Option<InteractionResult> {
         reason = "the aging amount goes int to float to int"
     )]
     let grown_seconds = ((-age_now / 20) as f32 * 0.1) as i32;
+    cx.use_player_item();
     breeding::age_up(cx, grown_seconds, true);
     Some(InteractionResult::Success(SwingSource::Client))
 }
@@ -455,12 +458,10 @@ fn settle_for_snack(
     }
     try_to_sit(cx);
     update(cx, |posture| posture.eat(true));
-    let displaced_stack = cx
-        .mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Mainhand, ItemStack::of(offered_item, 1));
+    let snack = ItemStack::of(offered_item, 1);
+    let displaced_stack = replace_item_slot(cx, EquipmentSlot::Mainhand, snack);
     drop_displaced_snack(cx, player, displaced_stack);
+    cx.use_player_item();
     InteractionResult::Success(SwingSource::Server)
 }
 
@@ -502,6 +503,7 @@ fn offer_food_snack(
     }
     let adult_age = breeding::age(cx.mob());
     if adult_age == 0 && breeding::can_fall_in_love(cx.mob()) {
+        cx.use_player_item();
         breeding::set_in_love(cx, Some(player));
         return InteractionResult::Success(SwingSource::Server);
     }
@@ -887,10 +889,8 @@ fn attempt_meal_finish(cx: &mut MobCtx<'_>, posture: &mut PandaData, snack: &Ite
     if posture.eat_counter > 100 && item_tagged(snack.item(), "minecraft:panda_eats_from_ground") {
         // A from-ground snack is finished with: out of the hand, and the panda
         // stands up with it.
-        cx.mob_mut()
-            .mob
-            .equipment
-            .set(EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        replace_item_slot(cx, EquipmentSlot::Mainhand, ItemStack::EMPTY);
+        cx.game_event(GameEvent::EAT);
         posture.sit(false);
     }
     posture.eat(false);
@@ -970,7 +970,7 @@ pub fn after_sneeze(cx: &mut MobCtx<'_>) {
         }
     }
     if cx.rules().mob_drops {
-        super::chicken::drop_gift(cx, "minecraft:gameplay/panda_sneeze", None);
+        super::chicken::drop_gift(cx, "minecraft:gameplay/panda_sneeze");
     }
 }
 

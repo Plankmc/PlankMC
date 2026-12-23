@@ -66,7 +66,7 @@ pub mod tnt;
 pub mod types;
 pub mod vehicle;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -256,6 +256,8 @@ pub struct EntityBase {
     pub swing_ticks: i32,
     /// `portalProcess` (not saved; M12 Q2).
     pub portal: Option<crate::fire::portal::process::PortalProcess>,
+    /// `lastKnownSpeed` and `lastKnownPosition` (not saved; [`Self::compute_speed`]).
+    pub known_speed: KnownSpeed,
     /// `tickCount` (not saved).
     pub tick_count: i32,
     /// Set once the entity left the level.
@@ -301,7 +303,77 @@ pub struct EntityBase {
     pub last_attributes: Option<crate::attribute::map::AttributeMap>,
 }
 
+/// The synched data index of `Entity.DATA_POSE`, the same for every entity type.
+const DATA_POSE_INDEX: u8 = 6;
+
+/// `Entity.lastKnownSpeed` with what `computeSpeed` needs for it (56 bytes per entity).
+#[derive(Debug, Clone, Copy)]
+pub struct KnownSpeed {
+    /// `lastKnownPosition`; a NaN x stands for none.
+    position: Vec3,
+    /// `lastKnownSpeed`: the position change between the last two base ticks.
+    speed: Vec3,
+    /// The box and pose seen at the last base tick: a change of either stands for a
+    /// `refreshDimensions` call, which forgets the position.
+    shape: u64,
+}
+
+impl Default for KnownSpeed {
+    fn default() -> Self {
+        Self {
+            position: Vec3::new(f64::NAN, 0.0, 0.0),
+            speed: Vec3::default(),
+            shape: 0,
+        }
+    }
+}
+
+/// Runtime state only: equality of entity records does not read it.
+impl PartialEq for KnownSpeed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl EntityBase {
+    /// `Entity.computeSpeed`, the first step of `baseTick`: an entity that does not run its
+    /// base tick (inactive, static, falling block, primed TNT) keeps what it had.
+    pub fn compute_speed(&mut self) {
+        let pose = match self.data.get(DATA_POSE_INDEX) {
+            Some(data::DataValue::Int(pose)) => pose.cast_unsigned(),
+            _ => 0,
+        };
+        let shape = (u64::from(self.width.to_bits()) << 32 | u64::from(self.height.to_bits()))
+            .wrapping_add(u64::from(pose).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let known = &mut self.known_speed;
+        if shape != known.shape {
+            known.shape = shape;
+            known.position.x = f64::NAN;
+        }
+        let last = if known.position.x.is_nan() {
+            self.pos
+        } else {
+            known.position
+        };
+        known.speed = Vec3::new(
+            self.pos.x - last.x,
+            self.pos.y - last.y,
+            self.pos.z - last.z,
+        );
+        known.position = self.pos;
+    }
+
+    /// `lastKnownSpeed`, in blocks per tick.
+    pub const fn last_known_speed(&self) -> Vec3 {
+        self.known_speed.speed
+    }
+
+    /// `lastKnownPosition = null` of `reapplyPosition`, which every server teleport runs: the
+    /// next base tick's speed is zero. The current speed stays.
+    pub const fn forget_known_position(&mut self) {
+        self.known_speed.position.x = f64::NAN;
+    }
+
     /// A fresh entity of type `type_id` at `pos` with a `width` × `height` box: vanilla's
     /// field defaults (300 air, 0 fire ticks: `-getFireImmuneTicks()` is 0 for every entity but
     /// a player).
@@ -346,6 +418,7 @@ impl EntityBase {
             swing_current: None,
             swing_ticks: 0,
             portal: None,
+            known_speed: KnownSpeed::default(),
             tick_count: 0,
             removal: None,
             needs_sync: false,
@@ -481,7 +554,8 @@ impl Entity {
 /// application runs first): (b) lifecycle (arrivals, unloads, visibility), (c) activation,
 /// (d) the tick list in order, each kind's tick with its block effects. Its side effects go to
 /// the entity outbox ([`events::EntityEvents`]), drained by the application afterwards (drain
-/// 2b). `/tick freeze` skips it (the application does not call it while frozen).
+/// 2b). While `/tick freeze` holds the game the application calls [`tick_ridden_entities`]
+/// instead.
 ///
 /// (b) refreshes the level's height in the index and, while the application does not push
 /// chunk levels, pulls the levels of the occupied chunks from the world (not loaded: hidden;
@@ -489,14 +563,69 @@ impl Entity {
 /// started (entities appended during the pass tick next tick; entities removed or no longer
 /// ticking are skipped): for a mob `checkDespawn` ([`mob::despawn::check_despawn`]), `commonTick` (old position and rotation, `tickCount + 1`,
 /// `invulnerableTime − 1`), then, when [`activation::is_active`], the kind's tick, otherwise its
-/// inactive tick. Primed TNT and falling blocks are never throttled. Static entities do
-/// nothing. Items run [`item::tick`], or Paper's inactive item tick ([`item::inactive_tick`]:
+/// inactive tick. Primed TNT, falling blocks and lightning bolts are never throttled. Items run [`item::tick`], or Paper's inactive item tick ([`item::inactive_tick`]:
 /// pickup delay, age, despawn) when inactive.
 ///
 /// M10b (B8, B9): `players` is the port to the players the projectile and cloud ticks hurt
-/// and change at once. Projectiles are never throttled ([`projectile::tick`]); clouds tick
-/// only when active ([`cloud::tick`]).
+/// and change at once. An inactive projectile runs [`projectile::inactive_tick`]; an inactive
+/// cloud only ends ([`cloud::inactive_tick`]).
 pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
+    tick_list(world, players, |_| true);
+}
+
+/// [`tick_entities`] while the game does not run normally (`/tick freeze`):
+/// `TickRateManager.isEntityFrozen` holds every entity that is no player and carries none,
+/// directly or through its passengers. `riders` are the level's riding players with the
+/// vehicle each rides. Every entity under such a player goes through the pass as usual
+/// (`checkDespawn` included), and its vehicle chain's root ticks all its passengers, the
+/// ones that carry no player too (`tickPassenger` does not ask). Without a rider no entity
+/// ticks, but the activation boxes are still refreshed: Paper does that on every server tick,
+/// marking the entities in range and refilling the wake-up budgets. Returns the ids of the
+/// ticking trees.
+pub fn tick_ridden_entities(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    riders: &[(i32, i32)],
+) -> BTreeSet<i32> {
+    let mut carriers = BTreeSet::new();
+    for &(player, vehicle) in riders {
+        let (mut passenger, mut below) = (player, Some(vehicle));
+        while let Some(id) = below {
+            if !mount::carries(world.as_dyn(), id, passenger) || !carriers.insert(id) {
+                break;
+            }
+            passenger = id;
+            below = world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(|e| e.base.vehicle);
+        }
+    }
+    let store = &world.context_ref().entities;
+    let mut trees: Vec<i32> = carriers
+        .iter()
+        .copied()
+        .filter(|&id| store.get(id).is_some_and(|e| e.base.vehicle.is_none()))
+        .collect();
+    let mut ticking = BTreeSet::new();
+    while let Some(id) = trees.pop() {
+        if let Some(entity) = store.get(id)
+            && ticking.insert(id)
+        {
+            trees.extend_from_slice(&entity.base.passenger_ids);
+        }
+    }
+    if carriers.is_empty() {
+        activation::update_activation(world);
+    } else {
+        tick_list(world, players, |id| carriers.contains(&id));
+    }
+    ticking
+}
+
+/// The pass of [`tick_entities`] over the listed entities that `runs` allows.
+fn tick_list(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, runs: impl Fn(i32) -> bool) {
     // (b) Lifecycle.
     let (min_y, height) = (world.min_y(), world.height());
     world.context().entities.set_height(min_y, height);
@@ -519,7 +648,8 @@ pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
     let list = world.context_ref().entities.tick_list().to_vec();
     for id in list {
         // A held entity (a portal traveller waiting in this level) does not tick.
-        if world.context_ref().entities.is_ticking(id)
+        if runs(id)
+            && world.context_ref().entities.is_ticking(id)
             && !world.context_ref().entities.is_frozen(id)
         {
             tick_entity(world, players, id);
@@ -587,7 +717,110 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         return;
     };
     common_tick(&mut entity.base);
-    let kind = match entity.kind {
+    let kind = kind_of(&entity.kind);
+    // Paper's activation check, made once (falling blocks, TNT and lightning bolts are never
+    // throttled).
+    let active = match kind {
+        Kind::Falling | Kind::Tnt | Kind::Lightning => true,
+        Kind::Static
+        | Kind::Cloud
+        | Kind::Item
+        | Kind::Orb
+        | Kind::Mob
+        | Kind::Fangs
+        | Kind::OminousItemSpawner
+        | Kind::Projectile
+        | Kind::Vehicle => activation::is_active(world, id),
+    };
+    // `baseTick`'s first step, which falling blocks and primed TNT never run.
+    if active
+        && !matches!(kind, Kind::Falling | Kind::Tnt)
+        && let Some(entity) = world.context().entities.get_mut(id)
+    {
+        entity.base.compute_speed();
+    }
+    run_kind(world, players, id, kind, active);
+    // M11b (design D11): `tickPassenger` for each passenger (`/ride` seats on any entity).
+    mount::tick_passengers(world, players, id, active);
+}
+
+/// The kind's tick, or its inactive tick when not `active`, then what follows a tick: the
+/// portal and a multipart mob's child hitboxes.
+fn run_kind(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    kind: Kind,
+    active: bool,
+) {
+    match kind {
+        Kind::Falling if active => falling_block::tick(world, id),
+        Kind::Tnt if active => tnt::tick(world, id),
+        Kind::Projectile if active => projectile::tick(world, players, id),
+        Kind::Projectile => projectile::inactive_tick(world, players, id),
+        Kind::Cloud if active => cloud::tick(world, players, id),
+        Kind::Item if active => item::tick(world, id),
+        Kind::Item => item::inactive_tick(world, id),
+        Kind::Orb if active => orb::tick(world, id),
+        // M11a: the mob tick, or Paper's inactive mob tick (design D12).
+        Kind::Mob if active => mob::tick::tick(world, players, id),
+        Kind::Mob => mob::tick::inactive_tick(world, players, id),
+        // M11c1: the bolt (LT) and the fangs (IS).
+        Kind::Lightning if active => lightning::tick(world, players, id),
+        Kind::Fangs if active => fangs::tick(world, players, id),
+        Kind::OminousItemSpawner if active => ominous_item_spawner::tick(world, id),
+        // M11d SK-V: the boat or minecart (never throttled by Paper's activation range; a
+        // rider of an inactive vehicle is).
+        Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
+        // v1.0: a frame or painting checks that it survives every 101 ticks, an armor stand
+        // falls and burns; the other static entities never tick.
+        Kind::Static if active => static_entity::tick(world, id),
+        Kind::Cloud => cloud::inactive_tick(world, id),
+        // Every other inactive kind does nothing (`Entity.inactiveTick`, S4).
+        Kind::Falling
+        | Kind::Tnt
+        | Kind::Orb
+        | Kind::Static
+        | Kind::Lightning
+        | Kind::Fangs
+        | Kind::OminousItemSpawner
+        | Kind::Vehicle => {}
+    }
+    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
+    // simulated and keep their stored portal state.
+    if active && !matches!(kind, Kind::Static) {
+        post_tick_portal(world, id);
+    }
+    // M11c2 MP: a multipart mob's child hitboxes follow its final position this tick (the
+    // parent's tick placed them; the index sees them for collisions and damage routing).
+    if matches!(kind, Kind::Mob) {
+        sync_parts(world, id);
+    }
+}
+
+/// `rideTick` (or the inactive tick) of a passenger that is no mob, its motion already zeroed
+/// by the caller, which also places it on its vehicle afterwards.
+fn ride_tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, active: bool) {
+    let Some(kind) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map(|e| kind_of(&e.kind))
+    else {
+        return;
+    };
+    run_kind(world, players, id, kind, active);
+    // `LivingEntity.rideTick` resets the fall distance; the armor stand is the only living
+    // entity that is no mob.
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && matches!(entity.kind, EntityKind::Static(_))
+    {
+        entity.base.fall_distance = 0.0;
+    }
+}
+
+fn kind_of(kind: &EntityKind) -> Kind {
+    match kind {
         EntityKind::Item(_) => Kind::Item,
         EntityKind::ExperienceOrb(_) => Kind::Orb,
         EntityKind::FallingBlock(_) => Kind::Falling,
@@ -600,58 +833,6 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::Lightning(_) => Kind::Lightning,
         EntityKind::Fangs(_) => Kind::Fangs,
         EntityKind::OminousItemSpawner(_) => Kind::OminousItemSpawner,
-    };
-    // Paper's activation check, made once (falling blocks, TNT and projectiles are never
-    // throttled; static entities never tick).
-    let active = match kind {
-        Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static | Kind::Lightning => true,
-        Kind::Cloud
-        | Kind::Item
-        | Kind::Orb
-        | Kind::Mob
-        | Kind::Fangs
-        | Kind::OminousItemSpawner
-        | Kind::Vehicle => activation::is_active(world, id),
-    };
-    match kind {
-        // Never throttled (D7, S4).
-        Kind::Falling => falling_block::tick(world, id),
-        Kind::Tnt => tnt::tick(world, id),
-        // Never throttled (M10b B8, X1 S3).
-        Kind::Projectile => projectile::tick(world, players, id),
-        Kind::Cloud if active => cloud::tick(world, players, id),
-        Kind::Item if active => item::tick(world, id),
-        Kind::Item => item::inactive_tick(world, id),
-        Kind::Orb if active => orb::tick(world, id),
-        // M11a: the mob tick, or Paper's inactive mob tick (design D12).
-        Kind::Mob if active => mob::tick::tick(world, players, id),
-        Kind::Mob => mob::tick::inactive_tick(world, id),
-        // M11c1: the bolt (LT) and the fangs (IS).
-        Kind::Lightning => lightning::tick(world, players, id),
-        Kind::Fangs if active => fangs::tick(world, players, id),
-        Kind::OminousItemSpawner if active => ominous_item_spawner::tick(world, id),
-        // M11d SK-V: the boat or minecart (never throttled by Paper's activation range, so
-        // `active` is always true; the arm stays the rule).
-        Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
-        // v1.0: a frame or painting checks that it survives every 101 ticks, an armor stand
-        // falls and burns; the other static entities never tick.
-        Kind::Static => static_entity::tick(world, id),
-        // An inactive orb, cloud, vehicle or fangs does nothing (`Entity.inactiveTick`, S4).
-        Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::OminousItemSpawner | Kind::Vehicle => {}
-    }
-    // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
-    // simulated and keep their stored portal state.
-    if !matches!(kind, Kind::Static) {
-        post_tick_portal(world, id);
-    }
-    // M11c2 MP: a multipart mob's child hitboxes follow its final position this tick (the
-    // parent's tick placed them; the index sees them for collisions and damage routing).
-    if matches!(kind, Kind::Mob) {
-        sync_parts(world, id);
-    }
-    // M11b (design D11): `tickPassenger` for each passenger; a vehicle carries riders too.
-    if matches!(kind, Kind::Mob | Kind::Vehicle) {
-        mount::tick_passengers(world, players, id, active);
     }
 }
 

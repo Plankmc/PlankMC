@@ -25,8 +25,8 @@
 //! **Ignition** ([`interact`]): an item of `#creeper_igniters` (flint and steel, fire charges)
 //! plays its use sound for everyone but the player with the pitch `E.nextFloat() × 0.4 + 0.8`,
 //! sets the ignited flag through Paper's `CreeperIgniteEvent`
-//! ([`crate::hooks::GameHooks::creeper_ignite`]) and succeeds; the item's damage or use is the
-//! application's (the player port cannot change a hand). A loaded `ignited` flag is set without
+//! ([`crate::hooks::GameHooks::creeper_ignite`]) and succeeds; an item without durability is
+//! used up, one with it takes 1 damage. A loaded `ignited` flag is set without
 //! the event.
 //!
 //! **Falls** ([`on_fall`]): a landing adds `⌊fall distance × 1.5⌋` to the swell, capped at the
@@ -37,7 +37,7 @@
 //! [`hurts_target`]); goats are never targeted ([`refuses_target`]).
 //!
 //! **Lightning** (M11c1 LT, [`thunder_hit`]): the base hit, then the charge through Paper's
-//! `CreeperPowerEvent`; a charged creeper's kill drops one head per creeper ([`charged_skull`]).
+//! `CreeperPowerEvent`; a charged creeper's kill drops one head per creeper ([`charged_skulls`]).
 //!
 //! Known gaps: `gameEvent(PRIME_FUSE)` is not emitted (no game events in the domain).
 
@@ -447,6 +447,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         });
     }
     ignite(cx);
+    // Paper: an item without durability is used up, one with it takes damage.
+    if cx.held_stack(player, hand).max_damage().unwrap_or(0) == 0 {
+        cx.shrink_held();
+    } else {
+        cx.wear_held(1);
+    }
     InteractionResult::Success(SwingSource::Client)
 }
 
@@ -610,46 +616,42 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> crate::entity::lightning::
 }
 
 /// `Creeper.killedEntity` with the creeper as the killer: the base answer (the drops go on).
-/// The charged creeper's head is Paper's `killedEntityPreEvent` ([`charged_skull`]).
+/// The charged creeper's head is Paper's `killedEntityPreEvent` ([`charged_skulls`]).
 pub fn killed_entity(cx: &mut MobCtx<'_>, victim: i32, source: &DamageSource) -> bool {
     let _ = (cx, victim, source);
     true
 }
 
-/// The head `charged_creeper/root` gives for a victim of type `victim_type`: its entries are
-/// single items behind exact type conditions (piglin, creeper, skeleton, wither skeleton,
-/// zombie), so the table draws nothing.
-fn charged_creeper_head(victim_type: &str) -> Option<&'static str> {
-    match victim_type {
-        "minecraft:piglin" => Some("minecraft:piglin_head"),
-        "minecraft:creeper" => Some("minecraft:creeper_head"),
-        "minecraft:skeleton" => Some("minecraft:skeleton_skull"),
-        "minecraft:wither_skeleton" => Some("minecraft:wither_skeleton_skull"),
-        "minecraft:zombie" => Some("minecraft:zombie_head"),
-        _ => None,
+/// Paper's `Creeper.killedEntityPreEvent` of the stored mob `killer` killing `victim` with
+/// `source` (run before the victim's drops are captured, M11c1 LT): a charged creeper that
+/// has not dropped a head yet and may drop loot (`mob_drops`) rolls `charged_creeper/root`
+/// for the victim, as the victim's death roll does but without a last damage player; the
+/// stacks join the victim's captured drops first. `droppedSkulls` is set after the death
+/// event ([`mark_dropped_skulls`]). Nothing for any other killer.
+pub fn charged_skulls(
+    world: &mut dyn BlockWorld,
+    killer: i32,
+    victim: i32,
+    source: &DamageSource,
+) -> Vec<ItemStack> {
+    let context = world.context_ref();
+    let charged = context.rules.mob_drops
+        && matches!(
+            context.entities.get(killer).map(|creeper| &creeper.kind),
+            Some(EntityKind::Mob(mob)) if matches!(
+                &mob.species,
+                Species::Creeper(data) if data.powered && !data.dropped_skulls
+            )
+        );
+    if !charged {
+        return Vec::new();
     }
-}
-
-/// Paper's `Creeper.killedEntityPreEvent` of the stored mob `killer` killing `victim` (run
-/// before the victim's drops are captured, M11c1 LT): a charged creeper that has not dropped
-/// a head yet and may drop loot (`mob_drops`) rolls `charged_creeper/root` for the victim; the
-/// head joins the victim's captured drops first. `droppedSkulls` is set after the death event
-/// ([`mark_dropped_skulls`]). `None` for any other killer.
-pub fn charged_skull(world: &dyn BlockWorld, killer: i32, victim: i32) -> Option<ItemStack> {
-    let entities = &world.context_ref().entities;
-    let creeper = entities.get(killer)?;
-    let EntityKind::Mob(mob) = &creeper.kind else {
-        return None;
-    };
-    let Species::Creeper(data) = &mob.species else {
-        return None;
-    };
-    if !data.powered || data.dropped_skulls || !world.context_ref().rules.mob_drops {
-        return None;
-    }
-    let victim_type = crate::entity::types::type_name(entities.get(victim)?.base.type_id)?;
-    let head = charged_creeper_head(victim_type)?;
-    Some(ItemStack::of(ItemId::from_name(head)?, 1))
+    crate::entity::mob::drops::roll_for_victim(
+        world,
+        "minecraft:charged_creeper/root",
+        victim,
+        source,
+    )
 }
 
 /// `droppedSkulls = true` of the stored creeper `killer` (Paper's post-death-event task).

@@ -138,14 +138,24 @@ pub fn set_age_of(entity: &mut Entity, age: i32) -> bool {
 /// [`set_age_of`] on the stored mob `id`, running the gift-loot boundary drops (the
 /// turtle's scute) of a crossing.
 pub(crate) fn set_age(world: &mut dyn BlockWorld, id: i32, age: i32) {
+    let size = cube_size(world, id);
     let crossed = world
         .context()
         .entities
         .get_mut(id)
         .is_some_and(|entity| set_age_of(entity, age));
+    if size != cube_size(world, id) {
+        crate::entity::physics::fluid::splash_after_resize(world, id);
+    }
     if crossed {
         super::kinds::turtle::age_boundary_reached(world, id);
     }
+}
+
+/// The size of the stored cube `id`; `None` for another mob.
+fn cube_size(world: &dyn BlockWorld, id: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(id)?;
+    super::kinds::slime::size_in(entity)
 }
 
 /// The ageable fields of the stored mob `id`, mutable.
@@ -343,11 +353,13 @@ fn feeding_outcome(
     current_age: i32,
 ) -> Option<InteractionResult> {
     if current_age == 0 && super::kinds::can_fall_in_love(cx.mob()) {
+        cx.use_player_item();
         set_in_love(cx, Some(player_id));
         super::kinds::play_eating_sound(cx);
         return Some(InteractionResult::Success(SwingSource::Server));
     }
     if can_age_up(cx.mob()) {
+        cx.use_player_item();
         age_up(cx, speed_up_seconds_when_feeding(-current_age), true);
         super::kinds::play_eating_sound(cx);
         return Some(InteractionResult::Success(SwingSource::Client));
@@ -406,6 +418,7 @@ fn toggle_age_lock(cx: &mut MobCtx<'_>, player: i32) -> InteractionResult {
     if let Some(ageable) = ageable_mut(cx.world, cx.id) {
         ageable.age_locked = !locked;
     }
+    cx.consume_held();
     set_age(cx.world, cx.id, BABY_START_AGE);
     if let Some(ageable) = ageable_mut(cx.world, cx.id) {
         ageable.age_lock_cooldown = AGE_LOCK_COOLDOWN;

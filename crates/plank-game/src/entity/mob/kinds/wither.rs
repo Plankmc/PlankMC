@@ -182,7 +182,10 @@ pub fn set_invulnerable_ticks(world: &mut dyn BlockWorld, id: i32, ticks: i32) {
         data.invulnerable_ticks = ticks;
     }
     if let Some(slot) = index(type_id, "DATA_ID_INV") {
-        entity.base.data.set(slot, DataValue::Int(ticks));
+        entity
+            .base
+            .data
+            .set_typed(type_id, slot, DataValue::Int(ticks));
     }
 }
 
@@ -201,7 +204,10 @@ pub fn set_alternative_target(world: &mut dyn BlockWorld, id: i32, head: usize, 
         data.head_targets[head] = entity_id;
     }
     if let Some(slot) = index(type_id, HEAD_TARGET_KEYS[head]) {
-        entity.base.data.set(slot, DataValue::Int(entity_id));
+        entity
+            .base
+            .data
+            .set_typed(type_id, slot, DataValue::Int(entity_id));
     }
 }
 

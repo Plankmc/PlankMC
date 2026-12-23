@@ -326,19 +326,12 @@ fn gates_only_a_jumping_mob_climbs_out_of_water_in_26_4() {
                     ..Drive::default()
                 },
             ),
-            climbs(
-                version,
-                Drive {
-                    player_ridden: true,
-                    ..Drive::default()
-                },
-            ),
         ]
     });
     assert_eq!(
         seen,
-        [[true; 5], [false, true, true, true, true]],
-        "climbs (plain, jumping, swimming, mob-ridden, player-ridden) in 26.3 and 26.4"
+        [[true; 4], [false, true, true, true]],
+        "climbs (plain, jumping, swimming, mob-ridden) in 26.3 and 26.4"
     );
 }
 

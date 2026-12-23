@@ -237,13 +237,13 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     )]);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        InteractionResult::Success(SwingSource::Client)
     );
     assert!(cat_data(&mut h).tame.sitting);
     assert!(cat_data(&mut h).in_sitting_pose);
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server)
+        InteractionResult::Success(SwingSource::Client)
     );
     assert!(!cat_data(&mut h).tame.sitting);
 
@@ -259,7 +259,7 @@ fn m11d_ct_cat_collar_and_sitting_of_an_owned_cat() {
     give(&mut h, "minecraft:cod");
     assert_eq!(
         h.mob(|cx| interact(cx, PLAYER, Hand::Main)),
-        InteractionResult::SuccessWithoutItem(SwingSource::Server),
+        InteractionResult::Success(SwingSource::Client),
         "the toggle does not use the cod"
     );
     assert!(cat_data(&mut h).tame.sitting, "the sit toggle ran");
@@ -550,11 +550,13 @@ fn m11d_ct_cat_pose_and_sprint_follow_the_move_speed() {
     assert!(!sprinting(&mut h));
     h.moves.set_wanted_position(0.0, 0.0, 0.0, 1.33);
     h.run(custom_server_ai_step);
-    assert_eq!(pose(&mut h), Some(DataValue::Int(POSE_STANDING)));
+    // Standing is the default: the slot holds nothing.
+    assert_eq!(pose(&mut h), None);
     assert!(sprinting(&mut h));
     h.moves.set_wanted_position(0.0, 0.0, 0.0, 1.0);
     h.run(custom_server_ai_step);
-    assert_eq!(pose(&mut h), Some(DataValue::Int(POSE_STANDING)));
+    // Standing is the default: the slot holds nothing.
+    assert_eq!(pose(&mut h), None);
     assert!(!sprinting(&mut h));
 }
 
@@ -566,7 +568,8 @@ fn m11d_ct_cat_without_a_wanted_position_stands_and_stops_sprinting() {
     assert!(sprinting(&mut h), "the sprint case first");
     h.moves.set_wait();
     h.run(custom_server_ai_step);
-    assert_eq!(pose(&mut h), Some(DataValue::Int(POSE_STANDING)));
+    // Standing is the default: the slot holds nothing.
+    assert_eq!(pose(&mut h), None);
     assert!(
         !sprinting(&mut h),
         "no wanted position: the standing default"

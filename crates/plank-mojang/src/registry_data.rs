@@ -8,14 +8,28 @@
 //! with the biome entries reduced to the fields the network codec sends. The dimension
 //! types' kept fields are read from the same files. The same pass reads the context
 //! number providers, the enchantment providers and the predicates the context providers
-//! name by id. It also reads the tag files under `data/minecraft/tags/` and resolves them
+//! name by id. The same pass reads the villager trades and trade sets, whose pools name
+//! trades by the resolved `minecraft:villager_trade` tags. It also reads the tag files under
+//! `data/minecraft/tags/` and resolves them
 //! here, because resolution needs the entry lists collected in this pass: nested tags are
 //! expanded in file order, entries are de-duplicated, an unknown entry or tag that is not
 //! required is skipped, a required one fails, and a tag cycle fails. The resolved tags of
 //! the synchronized and built-in registries become the network tags (entry names turned
 //! into network ids), the structure tags become indices into the structure table, and the
-//! remaining registries keep their resolved entry names. Everything else (recipes, loot,
-//! world generation, ...) is another loader's concern.
+//! remaining registries keep their resolved entry names. The same pass reads the
+//! thirteen worldgen registries the noise generation consumes (values unchanged) and
+//! derives the biome generation settings from the biome files: the carvers, written as
+//! one string by the nether biomes, become a list, and the features are kept as they
+//! stand. The same pass reads every recipe of the built-in data pack
+//! (`data/minecraft/recipe/**`, subfolders included), keeps each entry's JSON whole,
+//! verifies it the way the extraction step used to (a known serializer carrying
+//! exactly its fields, each field of the shape its serializer reads, a well-formed
+//! shaped pattern, and items, item tags, potions, trim patterns and component types
+//! that exist), and sorts the entries in registry order. The same pass reads every
+//! advancement (`data/minecraft/advancement/**`, the hidden `recipes/` tree included),
+//! verifies it (see [`advancement`]) and sorts the entries by plain identifier.
+//! The same pass reads the loot tables, the predicates they name and the trial spawner
+//! configs, verifies them (see [`loot`]) and packs them.
 //!
 //! Vanilla orders the files of a registry by identifier with the `.json` suffix included
 //! (path first, then namespace), and assigns network ids in that order; the loader sorts
@@ -30,6 +44,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
 use crate::cache::Assets;
+
+mod advancement;
+mod loot;
+
+pub use loot::LoadedLoot;
 
 /// The folder of the built-in data pack in the inner server jar.
 const DATA_DIR: &str = "data/minecraft/";
@@ -76,6 +95,31 @@ pub struct LoadedRegistries {
     /// The resolved tags of the release: network tags, structure tags and the remaining
     /// registries' resolved tags by entry name.
     pub tags: plank_data::tags::TagsData,
+    /// The villager trades and trade sets of the release, each `(id, minified JSON)`
+    /// sorted by id.
+    pub trades: LoadedTrades,
+    /// The worldgen registries of the release and the derived biome generation
+    /// settings, each `(id, minified JSON)` sorted by id.
+    pub worldgen: plank_data::worldgen::WorldgenData,
+    /// Every recipe of the release, `(id, minified JSON)` in registry order:
+    /// identifier order of the recipe files, `.json` suffix included.
+    pub recipes: Vec<(String, String)>,
+    /// Every advancement of the release, `(id, minified JSON)` sorted by plain
+    /// identifier (without the `.json` suffix: not the recipe order).
+    pub advancements: Vec<(String, String)>,
+    /// The loot tables and trial spawner configs, packed; `None` when the pass was
+    /// asked for no game tables.
+    pub loot: Option<LoadedLoot>,
+}
+
+/// The villager trade registries read from one release's server jar in the same pass as
+/// the registry data.
+#[derive(Debug)]
+pub struct LoadedTrades {
+    /// `minecraft:villager_trade` entries.
+    pub trades: Vec<(String, String)>,
+    /// `minecraft:trade_set` entries.
+    pub trade_sets: Vec<(String, String)>,
 }
 
 /// The provider registries read from one release's server jar in the same pass as the
@@ -101,8 +145,19 @@ enum ProviderRow {
 }
 
 impl Assets {
-    /// Reads the registry data of this release from the inner server jar in one pass.
+    /// Reads the registry data of this release from the inner server jar in one pass,
+    /// recipes and advancements included.
     pub fn registry_data(&self) -> Result<LoadedRegistries> {
+        self.registry_data_with_game_tables(true)
+    }
+
+    /// Reads the registry data of this release from the inner server jar in one pass.
+    /// With `game_tables` false the recipe, advancement, loot and trial spawner
+    /// entries are not read at all: a server that runs another release reads this
+    /// release's jar only for its canonical registry lists, and nobody decodes its
+    /// recipes, advancements or loot.
+    #[allow(clippy::too_many_lines)] // one pass over the jar, one branch per kind of entry
+    pub fn registry_data_with_game_tables(&self, game_tables: bool) -> Result<LoadedRegistries> {
         let version = plank_data::GameVersion::parse(self.version().id)
             .with_context(|| format!("{} is not a supported release", self.version().id))?;
         let synced_names: Vec<&'static str> =
@@ -116,12 +171,13 @@ impl Assets {
             .with_context(|| format!("reading {}", self.server_jar().display()))?;
 
         let mut dynamic: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut synced: HashMap<String, Vec<(String, String)>> = HashMap::new();
-        let mut dimension_types: Vec<plank_data::dimension::DimensionTypeData> = Vec::new();
-        let mut int_values: Vec<(String, Value)> = Vec::new();
-        let mut float_values: Vec<(String, Value)> = Vec::new();
-        let mut enchantment_providers: Vec<(String, String)> = Vec::new();
+        let mut collections = CollectedEntries::default();
         let mut all_predicates: Vec<(String, String)> = Vec::new();
+        let mut recipe_texts: Vec<(String, String)> = Vec::new();
+        let mut advancement_texts: Vec<(String, String)> = Vec::new();
+        let mut loot = game_tables
+            .then(|| loot::Collector::new(version))
+            .transpose()?;
         let mut tag_files: Vec<(String, Value)> = Vec::new();
 
         for index in 0..archive.len() {
@@ -141,6 +197,44 @@ impl Assets {
                 all_predicates.push((id, minified(&value, &name)?));
                 continue;
             }
+            if game_tables && let Some(id) = recipe_id(&name) {
+                // Only the compact text is kept, one parsed entry at a time; the
+                // verification below parses each text again on its own. (Without
+                // recipes the entries fall through: `classify` ignores the recipe
+                // folder unread.)
+                let value = read_value(&mut entry, &name)?;
+                let text = minified(&value, &name)?;
+                drop(entry);
+                recipe_texts.push((id, text));
+                continue;
+            }
+            if game_tables && let Some(id) = advancement::advancement_id(&name) {
+                // As the recipes: only the compact text is kept, one parsed entry at
+                // a time (`classify` ignores the advancement folder unread).
+                let value = read_value(&mut entry, &name)?;
+                let text = minified(&value, &name)?;
+                drop(entry);
+                advancement_texts.push((id, text));
+                continue;
+            }
+            if let Some(loot) = &mut loot {
+                // Checked and packed one at a time (`classify` ignores the loot
+                // folder unread).
+                if let Some(path) = loot::table_path(&name) {
+                    let value = read_value(&mut entry, &name)?;
+                    loot.table(path, &value)?;
+                    continue;
+                }
+                if let Some(id) = loot::trial_spawner_id(&name) {
+                    let value = read_value(&mut entry, &name)?;
+                    loot.trial_spawner(id.clone(), minified(&value, &name)?);
+                    dynamic
+                        .entry("minecraft:trial_spawner".to_owned())
+                        .or_default()
+                        .push(id);
+                    continue;
+                }
+            }
             let Some((registry, id)) = classify(&name) else {
                 continue;
             };
@@ -148,42 +242,42 @@ impl Assets {
                 .entry(registry.clone())
                 .or_default()
                 .push(id.clone());
-            let provider_row = match registry.as_str() {
-                "minecraft:context_int_provider" => Some(ProviderRow::Int),
-                "minecraft:context_float_provider" => Some(ProviderRow::Float),
-                "minecraft:enchantment_provider" => Some(ProviderRow::Enchantment),
-                _ => None,
-            };
-            if !synced_set.contains(registry.as_str()) && provider_row.is_none() {
-                continue;
-            }
-            let mut value = read_value(&mut entry, &name)?;
-            drop(entry);
-            if let Some(row) = provider_row {
-                match row {
-                    ProviderRow::Int => int_values.push((id, value)),
-                    ProviderRow::Float => float_values.push((id, value)),
-                    ProviderRow::Enchantment => {
-                        enchantment_providers.push((id, minified(&value, &name)?));
-                    }
-                }
-                continue;
-            }
-            if registry == "minecraft:worldgen/biome" {
-                retain_biome_fields(&mut value);
-            }
-            if registry == "minecraft:dimension_type" {
-                dimension_types.push(dimension_fields(&id, &value)?);
-            }
-            let json = minified(&value, &name)?;
-            synced.entry(registry).or_default().push((id, json));
+            read_registry_entry(
+                &mut entry,
+                &name,
+                &registry,
+                id,
+                &synced_set,
+                &mut collections,
+            )?;
         }
+        let CollectedEntries {
+            mut synced,
+            mut dimension_types,
+            int_values,
+            float_values,
+            enchantment_providers,
+            trades: raw_trades,
+            trade_sets,
+            mut worldgen,
+            generation_settings,
+        } = collections;
+        let loot = loot
+            .map(|loot| {
+                loot.check_complete()?;
+                let checks = RecipeChecks::collect(version, &dynamic, &tag_files)?;
+                loot.finish(&checks.items, &checks.item_tags, &all_predicates)
+            })
+            .transpose()?;
         let providers = finish_providers(
             int_values,
             float_values,
             enchantment_providers,
             all_predicates,
         )?;
+        let trades = finish_trades(raw_trades, trade_sets, &dynamic)?;
+        worldgen.biome_generation_settings = generation_settings;
+        let worldgen = finish_worldgen(worldgen, &dynamic)?;
 
         for entries in dynamic.values_mut() {
             entries.sort_by(|a, b| vanilla_order(&format!("{a}.json"), &format!("{b}.json")));
@@ -191,6 +285,22 @@ impl Assets {
         dimension_types.sort_by_key(|data| format!("{}.json", data.name));
 
         let synced_out = finish_synced(synced_names, &mut synced, &dynamic)?;
+        let recipes = if game_tables {
+            finish_recipes(recipe_texts, version, &dynamic, &tag_files)?
+        } else {
+            Vec::new()
+        };
+        let advancements = if game_tables {
+            advancement::finish_advancements(
+                advancement_texts,
+                &recipes,
+                version,
+                &dynamic,
+                &tag_files,
+            )?
+        } else {
+            Vec::new()
+        };
         let tags = finish_tags(version, &dynamic, &synced_out, tag_files)?;
 
         Ok(LoadedRegistries {
@@ -199,8 +309,99 @@ impl Assets {
             dimension_types,
             providers,
             tags,
+            trades,
+            worldgen,
+            recipes,
+            advancements,
+            loot,
         })
     }
+}
+
+/// Everything one pass over the jar collects besides the registry listing, the tag
+/// files and the predicates: the entries to keep whole or synchronized, the provider
+/// values still to be minified, the dimension types and the derived biome generation
+/// settings.
+#[derive(Default)]
+struct CollectedEntries {
+    synced: HashMap<String, Vec<(String, String)>>,
+    dimension_types: Vec<plank_data::dimension::DimensionTypeData>,
+    int_values: Vec<(String, Value)>,
+    float_values: Vec<(String, Value)>,
+    enchantment_providers: Vec<(String, String)>,
+    trades: Vec<(String, String)>,
+    trade_sets: Vec<(String, String)>,
+    worldgen: plank_data::worldgen::WorldgenData,
+    generation_settings: Vec<(String, String)>,
+}
+
+/// Reads one registry entry into the collections: the villager trades and the
+/// worldgen registries keep their whole JSON (the experimental packs never reach
+/// this function: `classify` skips them); a provider entry keeps its parsed value;
+/// a synchronized entry keeps its minified JSON, the biome entries reduced to their
+/// network fields after their generation settings are derived from the full entry.
+/// An entry of no kept registry is not read at all.
+fn read_registry_entry(
+    entry: &mut impl Read,
+    name: &str,
+    registry: &str,
+    id: String,
+    synced_set: &HashSet<&'static str>,
+    collections: &mut CollectedEntries,
+) -> Result<()> {
+    let provider_row = match registry {
+        "minecraft:context_int_provider" => Some(ProviderRow::Int),
+        "minecraft:context_float_provider" => Some(ProviderRow::Float),
+        "minecraft:enchantment_provider" => Some(ProviderRow::Enchantment),
+        _ => None,
+    };
+    if let Some(values) = trade_values_for(
+        registry,
+        &mut collections.trades,
+        &mut collections.trade_sets,
+    ) {
+        read_entry_json(entry, name, id, values)?;
+        return Ok(());
+    }
+    if let Some(values) = worldgen_values_for(registry, &mut collections.worldgen) {
+        read_entry_json(entry, name, id, values)?;
+        return Ok(());
+    }
+    if !synced_set.contains(registry) && provider_row.is_none() {
+        return Ok(());
+    }
+    let mut value = read_value(entry, name)?;
+    if let Some(row) = provider_row {
+        match row {
+            ProviderRow::Int => collections.int_values.push((id, value)),
+            ProviderRow::Float => collections.float_values.push((id, value)),
+            ProviderRow::Enchantment => {
+                collections
+                    .enchantment_providers
+                    .push((id, minified(&value, name)?));
+            }
+        }
+        return Ok(());
+    }
+    if registry == "minecraft:worldgen/biome" {
+        let settings = biome_generation_settings(&id, &value)?;
+        collections
+            .generation_settings
+            .push((id.clone(), minified(&settings, name)?));
+        retain_biome_fields(&mut value);
+    }
+    if registry == "minecraft:dimension_type" {
+        collections
+            .dimension_types
+            .push(dimension_fields(&id, &value)?);
+    }
+    let json = minified(&value, name)?;
+    collections
+        .synced
+        .entry(registry.to_owned())
+        .or_default()
+        .push((id, json));
+    Ok(())
 }
 
 /// The registry and entry identifier of one jar entry of the built-in data pack, or `None`
@@ -222,6 +423,147 @@ fn classify(entry_name: &str) -> Option<(String, String)> {
     Some((registry, format!("minecraft:{id_path}")))
 }
 
+/// The collected entries of one villager trade registry, when `registry` is one.
+fn trade_values_for<'a>(
+    registry: &str,
+    trades: &'a mut Vec<(String, String)>,
+    trade_sets: &'a mut Vec<(String, String)>,
+) -> Option<&'a mut Vec<(String, String)>> {
+    match registry {
+        "minecraft:villager_trade" => Some(trades),
+        "minecraft:trade_set" => Some(trade_sets),
+        _ => None,
+    }
+}
+
+/// The thirteen worldgen registries whose entries the jar pass keeps whole, in the
+/// order the tables expose them. The biome registry is not among them: its entries
+/// are synchronized, and its generation settings are derived from them instead. The
+/// remaining worldgen registries (the block state providers that are synchronized,
+/// the flat level generator presets and the world presets) keep their listing only.
+const WORLDGEN_REGISTRIES: &[&str] = &[
+    "minecraft:worldgen/noise_settings",
+    "minecraft:worldgen/density_function",
+    "minecraft:worldgen/noise",
+    "minecraft:worldgen/multi_noise_biome_source_parameter_list",
+    "minecraft:worldgen/material_rule",
+    "minecraft:worldgen/material_condition",
+    "minecraft:worldgen/carver",
+    "minecraft:worldgen/feature",
+    "minecraft:worldgen/placed_feature",
+    "minecraft:worldgen/processor_list",
+    "minecraft:worldgen/structure",
+    "minecraft:worldgen/structure_set",
+    "minecraft:worldgen/template_pool",
+];
+
+/// The collected entries of one worldgen registry, when `registry` is one of the
+/// thirteen the noise generation consumes.
+fn worldgen_values_for<'a>(
+    registry: &str,
+    worldgen: &'a mut plank_data::worldgen::WorldgenData,
+) -> Option<&'a mut Vec<(String, String)>> {
+    match registry {
+        "minecraft:worldgen/noise_settings" => Some(&mut worldgen.noise_settings),
+        "minecraft:worldgen/density_function" => Some(&mut worldgen.density_functions),
+        "minecraft:worldgen/noise" => Some(&mut worldgen.noises),
+        "minecraft:worldgen/multi_noise_biome_source_parameter_list" => {
+            Some(&mut worldgen.multi_noise_biome_source_parameter_lists)
+        }
+        "minecraft:worldgen/material_rule" => Some(&mut worldgen.material_rules),
+        "minecraft:worldgen/material_condition" => Some(&mut worldgen.material_conditions),
+        "minecraft:worldgen/carver" => Some(&mut worldgen.carvers),
+        "minecraft:worldgen/feature" => Some(&mut worldgen.features),
+        "minecraft:worldgen/placed_feature" => Some(&mut worldgen.placed_features),
+        "minecraft:worldgen/processor_list" => Some(&mut worldgen.processor_lists),
+        "minecraft:worldgen/structure" => Some(&mut worldgen.structures),
+        "minecraft:worldgen/structure_set" => Some(&mut worldgen.structure_sets),
+        "minecraft:worldgen/template_pool" => Some(&mut worldgen.template_pools),
+        _ => None,
+    }
+}
+
+/// Sorts the worldgen tables by id and fails loudly when a registry is empty or its
+/// read entries differ from the registry listing collected in the same pass: an empty
+/// table must never look like the jar's data. The biome generation settings are
+/// checked against the biome listing the same way. Sorting is by id in byte order,
+/// the order the generated tables used and the lookups binary-search.
+fn finish_worldgen(
+    mut worldgen: plank_data::worldgen::WorldgenData,
+    dynamic: &BTreeMap<String, Vec<String>>,
+) -> Result<plank_data::worldgen::WorldgenData> {
+    for registry in WORLDGEN_REGISTRIES {
+        let values = worldgen_values_for(registry, &mut worldgen)
+            .with_context(|| format!("{registry} is not a kept worldgen registry"))?;
+        ensure!(
+            !values.is_empty(),
+            "{registry}: no entries in the server jar"
+        );
+        ensure!(
+            dynamic
+                .get(*registry)
+                .is_some_and(|ids| ids.len() == values.len()),
+            "{registry}: the worldgen entries differ from the registry listing"
+        );
+        values.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let settings = &mut worldgen.biome_generation_settings;
+    ensure!(
+        !settings.is_empty(),
+        "worldgen/biome: no biome generation settings in the server jar"
+    );
+    ensure!(
+        dynamic
+            .get("minecraft:worldgen/biome")
+            .is_some_and(|ids| ids.len() == settings.len()),
+        "worldgen/biome: the biome generation settings differ from the registry listing"
+    );
+    settings.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(worldgen)
+}
+
+/// The bootstrap-only generation settings of one biome, derived from its jar entry:
+/// the carvers (a single carver may be written as a plain string, as the nether
+/// biomes write it; it becomes a one-element list) and the ordered feature steps.
+/// A biome without carvers or features, or with malformed ones, fails loudly.
+fn biome_generation_settings(id: &str, value: &Value) -> Result<Value> {
+    let biome = value
+        .as_object()
+        .with_context(|| format!("biome {id} must be an object"))?;
+    let carvers = match biome.get("carvers") {
+        Some(Value::String(carver)) => Value::Array(vec![Value::String(carver.clone())]),
+        Some(list) => list.clone(),
+        None => bail!("biome {id} has no carvers"),
+    };
+    ensure!(carvers.is_array(), "biome {id} carvers must be an array");
+    let features = biome
+        .get("features")
+        .with_context(|| format!("biome {id} has no features"))?;
+    ensure!(
+        features
+            .as_array()
+            .is_some_and(|steps| steps.iter().all(Value::is_array)),
+        "biome {id} features must be an array of arrays"
+    );
+    Ok(serde_json::json!({
+        "carvers": carvers,
+        "features": features,
+    }))
+}
+
+/// Reads one entry whose whole JSON is kept (a villager trade or a worldgen entry)
+/// and keeps its minified JSON.
+fn read_entry_json(
+    entry: &mut impl Read,
+    name: &str,
+    id: String,
+    values: &mut Vec<(String, String)>,
+) -> Result<()> {
+    let value = read_value(entry, name)?;
+    values.push((id, minified(&value, name)?));
+    Ok(())
+}
+
 /// Vanilla's identifier order: path first, then namespace.
 fn vanilla_order(a: &str, b: &str) -> Ordering {
     let (ns_a, path_a) = a.split_once(':').unwrap_or(("minecraft", a));
@@ -234,6 +576,16 @@ fn vanilla_order(a: &str, b: &str) -> Ordering {
 /// included, whose paths do not start with that folder).
 fn predicate_id(entry_name: &str) -> Option<String> {
     let rest = entry_name.strip_prefix("data/minecraft/predicate/")?;
+    let id_path = rest.strip_suffix(".json")?;
+    Some(format!("minecraft:{id_path}"))
+}
+
+/// The recipe identifier of one jar entry of the built-in data pack's `recipe`
+/// folder (subfolders such as `brewing/` included), or `None` for every other entry
+/// (the experimental packs under `datapacks/` included, whose paths do not start
+/// with that folder).
+fn recipe_id(entry_name: &str) -> Option<String> {
+    let rest = entry_name.strip_prefix("data/minecraft/recipe/")?;
     let id_path = rest.strip_suffix(".json")?;
     Some(format!("minecraft:{id_path}"))
 }
@@ -429,18 +781,16 @@ fn tag_id_maps(
 }
 
 /// The structure table's entry ids: positions in the table's registry order (vanilla
-/// identifier order, `.json` suffix included).
-fn structure_id_map(version: plank_data::GameVersion) -> HashMap<String, u32> {
-    let mut names: Vec<&str> = plank_data::worldgen::tables(version)
-        .structures
-        .iter()
-        .map(|(id, _)| *id)
-        .collect();
-    names.sort_by(|a, b| vanilla_order(&format!("{a}.json"), &format!("{b}.json")));
-    names
+/// identifier order, `.json` suffix included). The listing collected in this pass is
+/// already in that order, so the structure tags are numbered from it directly and
+/// never from tables that are installed only after this pass returns.
+fn structure_id_map(dynamic: &BTreeMap<String, Vec<String>>) -> HashMap<String, u32> {
+    dynamic
+        .get("minecraft:worldgen/structure")
         .into_iter()
+        .flatten()
         .enumerate()
-        .filter_map(|(index, entry)| Some((entry.to_owned(), u32::try_from(index).ok()?)))
+        .filter_map(|(index, entry)| Some((entry.clone(), u32::try_from(index).ok()?)))
         .collect()
 }
 
@@ -457,7 +807,7 @@ fn finish_tags(
     let raw = tag_files_by_registry(&entries, tag_files);
     let resolved = resolve_all_tags(&raw, &entries)?;
     let ids = tag_id_maps(version, synced);
-    let structures = structure_id_map(version);
+    let structures = structure_id_map(dynamic);
     let mut tags = plank_data::tags::TagsData {
         network: Vec::new(),
         structure: Vec::new(),
@@ -612,6 +962,582 @@ fn finish_providers(
         predicates,
         enchantment_providers,
     })
+}
+
+/// Sorts the villager trades and trade sets by id and fails loudly when a registry is
+/// empty or its read entries differ from the registry listing collected in the same
+/// pass: an empty table must never look like the jar's data. The entries keep the order
+/// of their own JSON (a trade set's pool order is offer order); the listing order of the
+/// files themselves is not visible to the game, which looks trades up by id.
+fn finish_trades(
+    mut trades: Vec<(String, String)>,
+    mut trade_sets: Vec<(String, String)>,
+    dynamic: &BTreeMap<String, Vec<String>>,
+) -> Result<LoadedTrades> {
+    ensure!(
+        !trades.is_empty(),
+        "villager_trade: no entries in the server jar"
+    );
+    ensure!(
+        !trade_sets.is_empty(),
+        "trade_set: no entries in the server jar"
+    );
+    for (name, entries) in [
+        ("minecraft:villager_trade", &trades),
+        ("minecraft:trade_set", &trade_sets),
+    ] {
+        ensure!(
+            dynamic
+                .get(name)
+                .is_some_and(|ids| ids.len() == entries.len()),
+            "{name}: the trade entries differ from the registry listing"
+        );
+    }
+    trades.sort_by(|a, b| a.0.cmp(&b.0));
+    trade_sets.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(LoadedTrades { trades, trade_sets })
+}
+
+/// How a recipe field is verified.
+#[derive(Clone, Copy)]
+enum RecipeField {
+    /// An item id, an item `#tag` or a non-empty list of item ids; never air.
+    Ingredient,
+    /// An object of names (or pattern keys) to ingredients.
+    IngredientMap,
+    /// A non-empty list of ingredients, at most nine.
+    IngredientList,
+    /// Shaped pattern rows (verified together with `key`).
+    Pattern,
+    /// `ItemStackTemplate`: `{id, count?, components?}`.
+    Template,
+    /// `TransmuteResult`: like a template, but `id` may be absent ("same item").
+    TransmuteResult,
+    /// An item and an optional potion: `{item, potion_contents?}` (brewing).
+    PotionItem,
+    /// A trim pattern id.
+    TrimPattern,
+    /// An integer in `1..=8` or `{min, max}` within it.
+    MaterialCount,
+    /// A recipe book category.
+    Category,
+    /// A string.
+    Str,
+    /// A boolean.
+    Bool,
+    /// A number.
+    Number,
+    /// A positive integer.
+    PositiveInt,
+}
+
+/// `(field, kind, required)` of one recipe serializer.
+type RecipeFieldSpec = (&'static str, RecipeField, bool);
+
+/// Fields every recipe may carry.
+const RECIPE_COMMON_FIELDS: &[RecipeFieldSpec] = &[
+    ("category", RecipeField::Category, false),
+    ("group", RecipeField::Str, false),
+    ("show_notification", RecipeField::Bool, false),
+];
+
+/// The fields of every recipe serializer, with the required ones marked. A recipe
+/// whose `type` is not `minecraft:` followed by one of these names, or that carries
+/// a field outside its serializer's list and the common fields, fails loudly.
+const RECIPE_SERIALIZERS: &[(&str, &[RecipeFieldSpec])] = &[
+    (
+        "crafting_shaped",
+        &[
+            ("key", RecipeField::IngredientMap, true),
+            ("pattern", RecipeField::Pattern, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_shapeless",
+        &[
+            ("ingredients", RecipeField::IngredientList, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_transmute",
+        &[
+            ("input", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("material_count", RecipeField::MaterialCount, false),
+            ("add_material_count_to_result", RecipeField::Bool, false),
+            ("result", RecipeField::TransmuteResult, true),
+        ],
+    ),
+    (
+        "crafting_dye",
+        &[
+            ("target", RecipeField::Ingredient, true),
+            ("dye", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_imbue",
+        &[
+            ("source", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_decorated_pot",
+        &[
+            ("back", RecipeField::Ingredient, true),
+            ("left", RecipeField::Ingredient, true),
+            ("right", RecipeField::Ingredient, true),
+            ("front", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_bookcloning",
+        &[
+            ("source", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_mapextending",
+        &[
+            ("map", RecipeField::Ingredient, true),
+            ("material", RecipeField::Ingredient, true),
+            ("result", RecipeField::TransmuteResult, true),
+        ],
+    ),
+    (
+        "crafting_special_firework_rocket",
+        &[
+            ("shell", RecipeField::Ingredient, true),
+            ("fuel", RecipeField::Ingredient, true),
+            ("star", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_firework_star",
+        &[
+            ("trail", RecipeField::Ingredient, true),
+            ("twinkle", RecipeField::Ingredient, true),
+            ("fuel", RecipeField::Ingredient, true),
+            ("dye", RecipeField::Ingredient, true),
+            ("shapes", RecipeField::IngredientMap, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_firework_star_fade",
+        &[
+            ("target", RecipeField::Ingredient, true),
+            ("dye", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_bannerduplicate",
+        &[
+            ("banner", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "crafting_special_shielddecoration",
+        &[
+            ("banner", RecipeField::Ingredient, true),
+            ("target", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    ("crafting_special_repairitem", &[]),
+    (
+        "smelting",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "blasting",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "smoking",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "campfire_cooking",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+            ("experience", RecipeField::Number, false),
+            ("cookingtime", RecipeField::PositiveInt, true),
+        ],
+    ),
+    (
+        "stonecutting",
+        &[
+            ("ingredient", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "smithing_transform",
+        &[
+            ("template", RecipeField::Ingredient, true),
+            ("base", RecipeField::Ingredient, true),
+            ("addition", RecipeField::Ingredient, true),
+            ("result", RecipeField::Template, true),
+        ],
+    ),
+    (
+        "smithing_trim",
+        &[
+            ("template", RecipeField::Ingredient, true),
+            ("base", RecipeField::Ingredient, true),
+            ("addition", RecipeField::Ingredient, true),
+            ("pattern", RecipeField::TrimPattern, true),
+        ],
+    ),
+    (
+        "brewing",
+        &[
+            ("input", RecipeField::PotionItem, true),
+            ("reagent", RecipeField::PotionItem, true),
+            ("output", RecipeField::Template, true),
+        ],
+    ),
+];
+
+/// The recipe book categories a `category` field may name.
+const RECIPE_CATEGORIES: &[&str] = &[
+    "building",
+    "redstone",
+    "equipment",
+    "misc",
+    "food",
+    "blocks",
+];
+
+/// The entry sets the recipe verification checks existence against: the items,
+/// potions and component types of the static registries (the jar ships no potion
+/// files), the item tags whose files this pass collected, and the trim pattern ids
+/// the jar listing holds.
+struct RecipeChecks {
+    items: HashSet<String>,
+    item_tags: HashSet<String>,
+    potions: HashSet<String>,
+    trim_patterns: HashSet<String>,
+    component_types: HashSet<String>,
+}
+
+impl RecipeChecks {
+    /// The sets of `version`, from its static registries, the tag files collected in
+    /// this pass and its dynamic listing.
+    fn collect(
+        version: plank_data::GameVersion,
+        dynamic: &BTreeMap<String, Vec<String>>,
+        tag_files: &[(String, Value)],
+    ) -> Result<Self> {
+        let static_set = |name: &str| -> Result<HashSet<String>> {
+            let registry = plank_data::registry::static_registry_for(version, name)
+                .with_context(|| format!("registry {name} missing from the static registries"))?;
+            Ok(registry
+                .entries
+                .iter()
+                .map(|entry| (*entry).to_owned())
+                .collect())
+        };
+        let dynamic_set = |name: &str| -> Result<HashSet<String>> {
+            let entries = dynamic
+                .get(name)
+                .with_context(|| format!("registry {name} missing from the server jar"))?;
+            Ok(entries.iter().cloned().collect())
+        };
+        Ok(Self {
+            items: static_set("minecraft:item")?,
+            item_tags: tag_files
+                .iter()
+                .filter_map(|(path, _)| path.strip_prefix("item/"))
+                .map(|tag| format!("minecraft:{tag}"))
+                .collect(),
+            potions: static_set("minecraft:potion")?,
+            trim_patterns: dynamic_set("minecraft:trim_pattern")?,
+            component_types: static_set("minecraft:data_component_type")?,
+        })
+    }
+}
+
+/// Verifies and finishes the recipe texts collected in this pass: each text is
+/// parsed on its own, checked, and dropped again as a value, so at most one recipe
+/// is ever held parsed; the texts are then sorted in registry order (identifier
+/// order of the recipe files, `.json` suffix included, so `brewing/x` precedes
+/// `brewing_stand`). An empty read or a duplicated id fails loudly: an empty table
+/// must never look like the jar's data.
+fn finish_recipes(
+    mut recipes: Vec<(String, String)>,
+    version: plank_data::GameVersion,
+    dynamic: &BTreeMap<String, Vec<String>>,
+    tag_files: &[(String, Value)],
+) -> Result<Vec<(String, String)>> {
+    ensure!(!recipes.is_empty(), "recipe: no entries in the server jar");
+    let checks = RecipeChecks::collect(version, dynamic, tag_files)?;
+    for (id, text) in &recipes {
+        let value: Value =
+            serde_json::from_str(text).with_context(|| format!("parsing recipe {id}"))?;
+        check_recipe(&checks, &value).with_context(|| format!("recipe {id}"))?;
+    }
+    recipes.sort_by(|a, b| vanilla_order(&format!("{}.json", a.0), &format!("{}.json", b.0)));
+    ensure!(
+        recipes.windows(2).all(|w| w[0].0 != w[1].0),
+        "recipe: a recipe id appears twice in the server jar"
+    );
+    Ok(recipes)
+}
+
+/// Verifies one recipe against its serializer's fields: a known serializer, no
+/// field outside the serializer's list and the common fields, every required field
+/// present, each field of the shape its kind is read as, and (for shaped recipes)
+/// a pattern that matches its key.
+fn check_recipe(checks: &RecipeChecks, recipe: &Value) -> Result<()> {
+    let object = recipe.as_object().context("not an object")?;
+    let ty = object
+        .get("type")
+        .and_then(Value::as_str)
+        .context("no type")?;
+    let name = ty
+        .strip_prefix("minecraft:")
+        .with_context(|| format!("type {ty} is not a minecraft serializer"))?;
+    let fields = RECIPE_SERIALIZERS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, f)| *f)
+        .with_context(|| format!("unknown serializer {ty}"))?;
+    for (key, value) in object {
+        if key == "type" {
+            continue;
+        }
+        let (_, kind, _) = fields
+            .iter()
+            .chain(RECIPE_COMMON_FIELDS)
+            .find(|(f, _, _)| f == key)
+            .with_context(|| format!("unexpected field `{key}`"))?;
+        check_recipe_field(checks, *kind, value).with_context(|| format!("field `{key}`"))?;
+    }
+    for (key, _, required) in fields {
+        ensure!(
+            !required || object.contains_key(*key),
+            "missing field `{key}`"
+        );
+    }
+    if name == "crafting_shaped" {
+        check_recipe_pattern(&object["pattern"], &object["key"])?;
+    }
+    Ok(())
+}
+
+/// Verifies one recipe field of the given kind.
+#[allow(clippy::too_many_lines)] // one arm per field kind
+fn check_recipe_field(checks: &RecipeChecks, kind: RecipeField, value: &Value) -> Result<()> {
+    match kind {
+        RecipeField::Ingredient => check_recipe_ingredient(checks, value),
+        RecipeField::IngredientMap => {
+            let map = value.as_object().context("expected an object")?;
+            ensure!(!map.is_empty(), "empty");
+            map.values()
+                .try_for_each(|v| check_recipe_ingredient(checks, v))
+        }
+        RecipeField::IngredientList => {
+            let list = value.as_array().context("expected a list")?;
+            ensure!((1..=9).contains(&list.len()), "{} ingredients", list.len());
+            list.iter()
+                .try_for_each(|v| check_recipe_ingredient(checks, v))
+        }
+        RecipeField::Pattern => Ok(()), // checked with `key`
+        RecipeField::Template => check_recipe_template(checks, value, true),
+        RecipeField::TransmuteResult => check_recipe_template(checks, value, false),
+        RecipeField::PotionItem => check_recipe_potion_item(checks, value),
+        RecipeField::TrimPattern => {
+            let id = value.as_str().context("expected a string")?;
+            ensure!(
+                checks.trim_patterns.contains(id),
+                "unknown trim pattern {id}"
+            );
+            Ok(())
+        }
+        RecipeField::MaterialCount => {
+            let in_range = |v: &Value| v.as_u64().is_some_and(|n| (1..=8).contains(&n));
+            match value {
+                Value::Object(range) => ensure!(
+                    range.keys().all(|k| k == "min" || k == "max") && range.values().all(in_range),
+                    "bad range {value}"
+                ),
+                _ => ensure!(in_range(value), "bad count {value}"),
+            }
+            Ok(())
+        }
+        RecipeField::Category => {
+            let category = value.as_str().context("expected a string")?;
+            ensure!(
+                RECIPE_CATEGORIES.contains(&category),
+                "unknown category {category}"
+            );
+            Ok(())
+        }
+        RecipeField::Str => value.as_str().map(|_| ()).context("expected a string"),
+        RecipeField::Bool => value.as_bool().map(|_| ()).context("expected a boolean"),
+        RecipeField::Number => value.as_f64().map(|_| ()).context("expected a number"),
+        RecipeField::PositiveInt => {
+            ensure!(
+                value.as_u64().is_some_and(|n| n > 0),
+                "expected a positive integer"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Verifies an item id: a known item, never air.
+fn check_recipe_item(checks: &RecipeChecks, value: &Value) -> Result<()> {
+    let id = value.as_str().context("expected an item id")?;
+    ensure!(id != "minecraft:air", "air is not allowed");
+    ensure!(checks.items.contains(id), "unknown item {id}");
+    Ok(())
+}
+
+/// Verifies an ingredient: an item id, a known item `#tag`, or a non-empty list of
+/// item ids.
+fn check_recipe_ingredient(checks: &RecipeChecks, value: &Value) -> Result<()> {
+    match value {
+        Value::String(text) => match text.strip_prefix('#') {
+            Some(tag) => {
+                ensure!(checks.item_tags.contains(tag), "unknown item tag #{tag}");
+                Ok(())
+            }
+            None => check_recipe_item(checks, value),
+        },
+        Value::Array(list) => {
+            ensure!(!list.is_empty(), "empty ingredient");
+            list.iter().try_for_each(|v| check_recipe_item(checks, v))
+        }
+        _ => bail!("malformed ingredient {value}"),
+    }
+}
+
+/// Verifies a result template: `{id, count?, components?}` with a known item, a
+/// count in `1..=99` and known component types; the id is required unless the
+/// result may stand for the input item itself.
+fn check_recipe_template(checks: &RecipeChecks, value: &Value, id_required: bool) -> Result<()> {
+    let object = value.as_object().context("expected an object")?;
+    for (key, v) in object {
+        match key.as_str() {
+            "id" => check_recipe_item(checks, v)?,
+            "count" => ensure!(
+                v.as_u64().is_some_and(|n| (1..=99).contains(&n)),
+                "bad count {v}"
+            ),
+            "components" => {
+                let components = v.as_object().context("components object")?;
+                for ty in components.keys() {
+                    let ty = ty.strip_prefix('!').unwrap_or(ty);
+                    ensure!(
+                        checks.component_types.contains(ty),
+                        "unknown component type {ty}"
+                    );
+                }
+            }
+            _ => bail!("unexpected result field `{key}`"),
+        }
+    }
+    ensure!(
+        !id_required || object.contains_key("id"),
+        "result without id"
+    );
+    Ok(())
+}
+
+/// Verifies a brewing potion ingredient: an item and an optional potion contents
+/// holding exactly one known potion.
+fn check_recipe_potion_item(checks: &RecipeChecks, value: &Value) -> Result<()> {
+    let object = value.as_object().context("expected an object")?;
+    for (key, v) in object {
+        match key.as_str() {
+            "item" => check_recipe_item(checks, v)?,
+            "potion_contents" => {
+                let potion = v
+                    .as_object()
+                    .and_then(|o| o.get("potions"))
+                    .and_then(Value::as_str)
+                    .context("potion_contents without `potions`")?;
+                ensure!(
+                    v.as_object().is_some_and(|o| o.len() == 1),
+                    "unexpected potion_contents fields"
+                );
+                ensure!(checks.potions.contains(potion), "unknown potion {potion}");
+            }
+            _ => bail!("unexpected field `{key}`"),
+        }
+    }
+    ensure!(object.contains_key("item"), "no item");
+    Ok(())
+}
+
+/// The shaped pattern rules: 1-3 rows of equal width 1-3; keys are single
+/// characters other than space; every key is used and every non-space pattern
+/// character is keyed.
+fn check_recipe_pattern(pattern: &Value, key: &Value) -> Result<()> {
+    let rows: Vec<&str> = pattern
+        .as_array()
+        .context("pattern must be a list")?
+        .iter()
+        .map(|r| r.as_str().context("pattern row must be a string"))
+        .collect::<Result<_>>()?;
+    ensure!((1..=3).contains(&rows.len()), "{} pattern rows", rows.len());
+    let width = rows[0].chars().count();
+    ensure!(
+        (1..=3).contains(&width) && rows.iter().all(|r| r.chars().count() == width),
+        "pattern rows must have equal width 1..=3"
+    );
+    let keys: BTreeSet<char> = key
+        .as_object()
+        .context("key must be an object")?
+        .keys()
+        .map(|k| {
+            let mut chars = k.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c != ' ' => Ok(c),
+                _ => bail!("bad key symbol {k:?}"),
+            }
+        })
+        .collect::<Result<_>>()?;
+    let used: BTreeSet<char> = rows
+        .iter()
+        .flat_map(|r| r.chars())
+        .filter(|c| *c != ' ')
+        .collect();
+    ensure!(
+        keys == used,
+        "pattern symbols {used:?} do not match keys {keys:?}"
+    );
+    Ok(())
 }
 
 /// Collects the predicate ids one context provider names in its conditions. A string
@@ -823,6 +1749,145 @@ mod tests {
                 "temperature_modifier": "frozen",
                 "attributes": {},
             })
+        );
+    }
+
+    #[test]
+    fn biome_generation_settings_normalize_a_single_carver_to_a_list() {
+        // The nether biomes write one carver as a plain string.
+        let value = serde_json::json!({
+            "carvers": "minecraft:nether_cave",
+            "features": [[], ["minecraft:ore_gravel"]],
+            "temperature": 2.0,
+        });
+        assert_eq!(
+            biome_generation_settings("minecraft:nether_wastes", &value).unwrap(),
+            serde_json::json!({
+                "carvers": ["minecraft:nether_cave"],
+                "features": [[], ["minecraft:ore_gravel"]],
+            })
+        );
+        // A carver list passes through unchanged, and nothing else is kept.
+        let value = serde_json::json!({
+            "carvers": ["minecraft:cave", "minecraft:canyon"],
+            "features": [["minecraft:trees_plains"]],
+            "spawners": {},
+        });
+        assert_eq!(
+            biome_generation_settings("minecraft:plains", &value).unwrap(),
+            serde_json::json!({
+                "carvers": ["minecraft:cave", "minecraft:canyon"],
+                "features": [["minecraft:trees_plains"]],
+            })
+        );
+        // Missing or malformed carvers and features fail loudly.
+        for bad in [
+            serde_json::json!({"features": []}),
+            serde_json::json!({"carvers": 7, "features": []}),
+            serde_json::json!({"carvers": []}),
+            serde_json::json!({"carvers": [], "features": ["minecraft:oak"]}),
+            serde_json::json!(["minecraft:plains"]),
+        ] {
+            assert!(
+                biome_generation_settings("minecraft:bad", &bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn worldgen_registries_route_to_their_tables() {
+        let mut data = plank_data::worldgen::WorldgenData::default();
+        for registry in WORLDGEN_REGISTRIES {
+            let values = worldgen_values_for(registry, &mut data).unwrap();
+            values.push(((*registry).to_owned(), "{}".to_owned()));
+        }
+        for table in [
+            &data.noise_settings,
+            &data.density_functions,
+            &data.noises,
+            &data.multi_noise_biome_source_parameter_lists,
+            &data.material_rules,
+            &data.material_conditions,
+            &data.carvers,
+            &data.features,
+            &data.placed_features,
+            &data.processor_lists,
+            &data.structures,
+            &data.structure_sets,
+            &data.template_pools,
+        ] {
+            assert_eq!(table.len(), 1);
+        }
+        assert_eq!(data.carvers[0].0, "minecraft:worldgen/carver");
+        assert_eq!(data.structures[0].0, "minecraft:worldgen/structure");
+        // The synchronized biome and block state provider registries and the
+        // presets are not kept whole here.
+        for registry in [
+            "minecraft:worldgen/biome",
+            "minecraft:worldgen/block_state_provider",
+            "minecraft:worldgen/world_preset",
+            "minecraft:worldgen/flat_level_generator_preset",
+            "minecraft:damage_type",
+        ] {
+            assert!(
+                worldgen_values_for(registry, &mut data).is_none(),
+                "{registry}"
+            );
+        }
+    }
+
+    #[test]
+    fn finishing_worldgen_sorts_by_id_and_fails_on_a_listing_mismatch() {
+        let listing = || -> BTreeMap<String, Vec<String>> {
+            let mut dynamic: BTreeMap<String, Vec<String>> = WORLDGEN_REGISTRIES
+                .iter()
+                .map(|registry| ((*registry).to_owned(), vec!["minecraft:a".to_owned()]))
+                .collect();
+            dynamic.insert(
+                "minecraft:worldgen/biome".to_owned(),
+                vec!["minecraft:a".to_owned()],
+            );
+            dynamic
+        };
+        let one_each = |data: &mut plank_data::worldgen::WorldgenData| {
+            for registry in WORLDGEN_REGISTRIES {
+                worldgen_values_for(registry, data)
+                    .unwrap()
+                    .push(("minecraft:a".to_owned(), "{}".to_owned()));
+            }
+            data.biome_generation_settings
+                .push(("minecraft:a".to_owned(), "{}".to_owned()));
+        };
+        // An empty read fails instead of looking like an empty registry.
+        assert!(
+            finish_worldgen(plank_data::worldgen::WorldgenData::default(), &listing()).is_err()
+        );
+        // Entries beyond the listing fail.
+        let mut data = plank_data::worldgen::WorldgenData::default();
+        one_each(&mut data);
+        data.noises
+            .push(("minecraft:b".to_owned(), "{}".to_owned()));
+        assert!(finish_worldgen(data, &listing()).is_err());
+        // A matching read is sorted by id.
+        let mut data = plank_data::worldgen::WorldgenData::default();
+        one_each(&mut data);
+        data.carvers[0].0 = "minecraft:z".to_owned();
+        data.carvers
+            .push(("minecraft:a".to_owned(), "{}".to_owned()));
+        let mut listing = listing();
+        listing.insert(
+            "minecraft:worldgen/carver".to_owned(),
+            vec!["minecraft:a".to_owned(), "minecraft:z".to_owned()],
+        );
+        let finished = finish_worldgen(data, &listing).unwrap();
+        assert_eq!(
+            finished
+                .carvers
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["minecraft:a", "minecraft:z"]
         );
     }
 
@@ -1156,6 +2221,276 @@ mod tests {
         }
     }
 
+    /// The loader reads both releases' villager trades and trade sets from their jars:
+    /// the counts, the ids against the registry listing of the same pass, spot values
+    /// (the farmer's cake, the weaponsmith's iron sword, one trade set whole, and the
+    /// 26.4-only icicle), and the installed slots hold the same tables.
+    #[test]
+    fn the_loader_reads_the_trades_from_the_jar() {
+        crate::testing::install_registries().expect("official server jars");
+        for version in plank_data::game_version::ALL {
+            let release = crate::version::game_version(version.name()).unwrap();
+            let loaded = crate::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            let trades = &loaded.trades;
+            let expected = match version {
+                plank_data::GameVersion::V26_3 => 391,
+                plank_data::GameVersion::V26_4 => 393,
+            };
+            assert_eq!(trades.trades.len(), expected, "{version} trades");
+            assert_eq!(trades.trade_sets.len(), 68, "{version} trade sets");
+            for (registry, table) in [
+                ("minecraft:villager_trade", &trades.trades),
+                ("minecraft:trade_set", &trades.trade_sets),
+            ] {
+                let mut listed: Vec<String> = loaded
+                    .dynamic
+                    .iter()
+                    .find(|(name, _)| name == registry)
+                    .map(|(_, ids)| ids.clone())
+                    .unwrap();
+                listed.sort();
+                let read: Vec<String> = table.iter().map(|(id, _)| id.clone()).collect();
+                assert_eq!(read, listed, "{version} {registry} ids");
+                assert!(
+                    table.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} {registry} sorted by id"
+                );
+            }
+            let cake = provider_entry(&trades.trades, "minecraft:farmer/4/emerald_cake").unwrap();
+            let sword = provider_entry(
+                &trades.trades,
+                "minecraft:weaponsmith/1/emerald_enchanted_iron_sword",
+            )
+            .unwrap();
+            match version {
+                plank_data::GameVersion::V26_3 => {
+                    assert!(cake.contains(r#""count":3"#), "{cake}");
+                    assert!(sword.contains(r#""max_uses":12"#), "{sword}");
+                    assert!(
+                        provider_entry(&trades.trades, "minecraft:wandering_trader/emerald_icicle")
+                            .is_none()
+                    );
+                }
+                plank_data::GameVersion::V26_4 => {
+                    assert!(!cake.contains(r#""count":3"#), "{cake}");
+                    assert!(sword.contains(r#""max_uses":3"#), "{sword}");
+                    assert_eq!(
+                        provider_entry(&trades.trades, "minecraft:wandering_trader/emerald_icicle"),
+                        Some(
+                            r#"{"gives":{"count":2,"id":"minecraft:icicle"},"max_uses":5,"reputation_discount":0.05,"wants":{"id":"minecraft:emerald"}}"#
+                        )
+                    );
+                }
+            }
+            assert_eq!(
+                provider_entry(&trades.trade_sets, "minecraft:farmer/level_4"),
+                Some(
+                    r##"{"amount":2,"random_sequence":"minecraft:trade_set/farmer/level_4","trades":"#minecraft:farmer/level_4"}"##
+                )
+            );
+            let installed = plank_data::trades::tables(version);
+            assert_eq!(owned(installed.trades), trades.trades, "{version} trades");
+            assert_eq!(
+                owned(installed.trade_sets),
+                trades.trade_sets,
+                "{version} trade sets"
+            );
+        }
+    }
+
+    /// The loader reads both releases' worldgen tables from their jars: the counts
+    /// per registry, the id order, spot values (one noise setting, one biome's
+    /// generation settings with its single written carver normalized, one template
+    /// pool), the installed tables holding the read entries, and the template
+    /// collection over the installed tables yielding 1,505 templates.
+    #[test]
+    fn the_loader_reads_the_worldgen_from_the_jar() {
+        crate::testing::install_registries().expect("official server jars");
+        for version in plank_data::game_version::ALL {
+            let release = crate::version::game_version(version.name()).unwrap();
+            let assets = crate::testing::assets_for(release).expect("official server jar");
+            let loaded = assets.registry_data().expect("registry data");
+            let installed =
+                plank_data::worldgen::installed_worldgen(version).expect("worldgen installed");
+            assert_worldgen_counts(version, &loaded.worldgen);
+            assert_worldgen_spot_values(version, &loaded.worldgen);
+            for name in WORLDGEN_TABLE_NAMES {
+                let read = loaded_worldgen_table(&loaded.worldgen, name);
+                assert!(
+                    read.windows(2).all(|w| w[0].0 < w[1].0),
+                    "{version} {name} sorted by id"
+                );
+                assert_eq!(
+                    tables_worldgen_table(installed, name),
+                    read,
+                    "{version} {name} installed"
+                );
+            }
+            let templates = assets
+                .templates(&crate::templates::TemplateSelection {
+                    features: installed.features,
+                    template_pools: installed.template_pools,
+                    structures: installed.structures,
+                })
+                .expect("structure templates");
+            assert_eq!(templates.len(), 1505, "{version} templates");
+        }
+    }
+
+    fn assert_worldgen_counts(
+        version: plank_data::GameVersion,
+        worldgen: &plank_data::worldgen::WorldgenData,
+    ) {
+        let expected: [usize; 14] = match version {
+            plank_data::GameVersion::V26_3 => {
+                [7, 55, 64, 2, 42, 8, 4, 240, 273, 40, 52, 21, 245, 67]
+            }
+            plank_data::GameVersion::V26_4 => {
+                [7, 55, 65, 2, 44, 8, 4, 261, 299, 40, 52, 21, 245, 68]
+            }
+        };
+        for (name, count) in WORLDGEN_TABLE_NAMES.iter().zip(expected) {
+            assert_eq!(
+                loaded_worldgen_table(worldgen, name).len(),
+                count,
+                "{version} {name}"
+            );
+        }
+    }
+
+    fn assert_worldgen_spot_values(
+        version: plank_data::GameVersion,
+        worldgen: &plank_data::worldgen::WorldgenData,
+    ) {
+        let overworld = provider_entry(&worldgen.noise_settings, "minecraft:overworld").unwrap();
+        assert!(
+            overworld.contains(r#""sea_level":63"#),
+            "{version} noise settings"
+        );
+        assert!(overworld.contains(r#""height":384"#) && overworld.contains(r#""min_y":-64"#));
+        // 26.4 no longer writes the default block (stone by the codec's default).
+        if version == plank_data::GameVersion::V26_3 {
+            assert!(overworld.contains(r#""default_block":"minecraft:stone""#));
+        }
+        // The nether biomes write their one carver as a plain string; the derived
+        // settings hold it as a one-element list.
+        let nether_wastes: Value = serde_json::from_str(
+            provider_entry(
+                &worldgen.biome_generation_settings,
+                "minecraft:nether_wastes",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            nether_wastes["carvers"],
+            serde_json::json!(["minecraft:nether_cave"]),
+            "{version}"
+        );
+        assert!(
+            nether_wastes["features"]
+                .as_array()
+                .is_some_and(|steps| steps.len() > 1 && steps.iter().all(Value::is_array)),
+            "{version}"
+        );
+        let plains: Value = serde_json::from_str(
+            provider_entry(&worldgen.biome_generation_settings, "minecraft:plains").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            plains["carvers"],
+            serde_json::json!([
+                "minecraft:cave",
+                "minecraft:cave_extra_underground",
+                "minecraft:canyon"
+            ]),
+            "{version}"
+        );
+        let empty: Value = serde_json::from_str(
+            provider_entry(&worldgen.template_pools, "minecraft:empty").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            empty,
+            serde_json::json!({"elements": [], "fallback": "minecraft:empty"}),
+            "{version}"
+        );
+    }
+
+    /// The fourteen worldgen tables by their file stem: the thirteen registries in
+    /// table order and the derived biome generation settings last.
+    const WORLDGEN_TABLE_NAMES: [&str; 14] = [
+        "noise_settings",
+        "density_function",
+        "noise",
+        "multi_noise_biome_source_parameter_list",
+        "material_rule",
+        "material_condition",
+        "carver",
+        "feature",
+        "placed_feature",
+        "processor_list",
+        "structure",
+        "structure_set",
+        "template_pool",
+        "biome_generation_settings",
+    ];
+
+    /// The table `name` of a read worldgen data set, as owned entries.
+    fn loaded_worldgen_table(
+        data: &plank_data::worldgen::WorldgenData,
+        name: &str,
+    ) -> Vec<(String, String)> {
+        match name {
+            "noise_settings" => data.noise_settings.clone(),
+            "density_function" => data.density_functions.clone(),
+            "noise" => data.noises.clone(),
+            "multi_noise_biome_source_parameter_list" => {
+                data.multi_noise_biome_source_parameter_lists.clone()
+            }
+            "material_rule" => data.material_rules.clone(),
+            "material_condition" => data.material_conditions.clone(),
+            "carver" => data.carvers.clone(),
+            "feature" => data.features.clone(),
+            "placed_feature" => data.placed_features.clone(),
+            "processor_list" => data.processor_lists.clone(),
+            "structure" => data.structures.clone(),
+            "structure_set" => data.structure_sets.clone(),
+            "template_pool" => data.template_pools.clone(),
+            "biome_generation_settings" => data.biome_generation_settings.clone(),
+            other => panic!("no worldgen table {other}"),
+        }
+    }
+
+    /// The table `name` of installed worldgen tables, as owned entries.
+    fn tables_worldgen_table(
+        tables: &plank_data::worldgen::Tables,
+        name: &str,
+    ) -> Vec<(String, String)> {
+        match name {
+            "noise_settings" => owned(tables.noise_settings),
+            "density_function" => owned(tables.density_functions),
+            "noise" => owned(tables.noises),
+            "multi_noise_biome_source_parameter_list" => {
+                owned(tables.multi_noise_biome_source_parameter_lists)
+            }
+            "material_rule" => owned(tables.material_rules),
+            "material_condition" => owned(tables.material_conditions),
+            "carver" => owned(tables.carvers),
+            "feature" => owned(tables.features),
+            "placed_feature" => owned(tables.placed_features),
+            "processor_list" => owned(tables.processor_lists),
+            "structure" => owned(tables.structures),
+            "structure_set" => owned(tables.structure_sets),
+            "template_pool" => owned(tables.template_pools),
+            "biome_generation_settings" => owned(tables.biome_generation_settings),
+            other => panic!("no worldgen table {other}"),
+        }
+    }
+
     fn provider_entry<'a>(table: &'a [(String, String)], id: &str) -> Option<&'a str> {
         table
             .iter()
@@ -1378,6 +2713,38 @@ mod tests {
         );
     }
 
+    /// The trades are read through the same cached jar as the registry data, in the
+    /// same pass: without a verified jar installing from an empty cache fails with the
+    /// expected SHA-1 and jar path, never with empty trade tables.
+    #[test]
+    fn installing_trades_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    /// The worldgen tables are read through the same cached jar as the registry data,
+    /// in the same pass: without a verified jar installing from an empty cache fails
+    /// with the expected SHA-1 and jar path, never with empty worldgen tables.
+    #[test]
+    fn installing_worldgen_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
     #[test]
     fn an_empty_cache_fails_naming_the_expected_jar() {
         let dir = tempfile::tempdir().unwrap();
@@ -1389,5 +2756,348 @@ mod tests {
             message.contains(&format!("mojang_{}.jar", version.id)),
             "{message}"
         );
+    }
+
+    /// The recipes are read through the same cached jar as the registry data, in the
+    /// same pass: without a verified jar installing from an empty cache fails with the
+    /// expected SHA-1 and jar path, never with empty recipe tables.
+    #[test]
+    fn installing_recipes_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.3").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    /// The advancements are read through the same cached jar as the registry data, in
+    /// the same pass: without a verified jar installing from an empty cache fails with
+    /// the expected SHA-1 and jar path, never with empty advancement tables.
+    #[test]
+    fn installing_advancements_from_an_empty_cache_fails_naming_the_expected_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = crate::version::game_version("26.4").unwrap();
+        let error = Assets::cached(version, dir.path()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(version.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", version.id)),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn recipe_ids_come_from_the_recipe_folder() {
+        assert_eq!(
+            recipe_id("data/minecraft/recipe/stick.json"),
+            Some("minecraft:stick".to_owned())
+        );
+        assert_eq!(
+            recipe_id("data/minecraft/recipe/brewing/potion.json"),
+            Some("minecraft:brewing/potion".to_owned())
+        );
+        // The built-in pack only: the shipped experimental packs are not recipes here.
+        assert_eq!(
+            recipe_id("data/minecraft/datapacks/trade_rebalance/data/minecraft/recipe/stick.json"),
+            None
+        );
+        assert_eq!(recipe_id("data/minecraft/recipe/stick.txt"), None);
+        assert_eq!(recipe_id("data/minecraft/loot_table/stick.json"), None);
+        assert_eq!(recipe_id("data/other/recipe/stick.json"), None);
+    }
+
+    /// The existence sets of the synthetic checks below.
+    fn recipe_checks() -> RecipeChecks {
+        let set = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect();
+        RecipeChecks {
+            items: set(&["minecraft:stick", "minecraft:blaze_rod", "minecraft:paper"]),
+            item_tags: set(&["minecraft:planks"]),
+            potions: set(&["minecraft:water"]),
+            trim_patterns: set(&["minecraft:sentry"]),
+            component_types: set(&["minecraft:enchantments"]),
+        }
+    }
+
+    #[test]
+    fn recipe_checks_accept_a_well_formed_shaped_recipe() {
+        let checks = recipe_checks();
+        let recipe = serde_json::json!({
+            "type": "minecraft:crafting_shaped",
+            "group": "example",
+            "key": {"a": "#minecraft:planks", "b": "minecraft:blaze_rod"},
+            "pattern": ["ab", "ba"],
+            "result": {"id": "minecraft:paper", "count": 7},
+        });
+        check_recipe(&checks, &recipe).unwrap();
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // one rejected recipe per line of the table
+    fn recipe_checks_reject_what_the_extraction_step_rejected() {
+        let checks = recipe_checks();
+        let shaped = |extra: serde_json::Map<String, Value>| {
+            let mut recipe = serde_json::json!({
+                "type": "minecraft:crafting_shaped",
+                "key": {"#": "#minecraft:planks"},
+                "pattern": ["#"],
+                "result": {"id": "minecraft:stick"},
+            });
+            recipe.as_object_mut().unwrap().extend(extra);
+            recipe
+        };
+        let with = |key: &str, value: Value| {
+            let mut map = serde_json::Map::new();
+            map.insert(key.to_owned(), value);
+            shaped(map)
+        };
+        let bad: Vec<(&str, Value)> = vec![
+            (
+                "unknown serializer",
+                serde_json::json!({"type": "minecraft:nope"}),
+            ),
+            (
+                "serializer without the minecraft namespace",
+                serde_json::json!({
+                    "type": "crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            ("unexpected field", with("bogus", serde_json::json!(1))),
+            (
+                "missing result",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                }),
+            ),
+            (
+                "unused pattern key",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks", "X": "minecraft:stick"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unkeyed pattern symbol",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#S"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "ragged pattern",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["##", "#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unknown ingredient item",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "minecraft:nope"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unknown ingredient tag",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:nope"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "air ingredient",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "minecraft:air"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "result count out of range",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick", "count": 100},
+                }),
+            ),
+            (
+                "unknown result component type",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick",
+                               "components": {"minecraft:nope": {}}},
+                }),
+            ),
+            (
+                "unexpected result field",
+                serde_json::json!({
+                    "type": "minecraft:crafting_shaped",
+                    "key": {"#": "#minecraft:planks"},
+                    "pattern": ["#"],
+                    "result": {"id": "minecraft:stick", "bogus": 1},
+                }),
+            ),
+            (
+                "unknown category",
+                with("category", serde_json::json!("nope")),
+            ),
+            (
+                "group of the wrong type",
+                with("group", serde_json::json!(7)),
+            ),
+            (
+                "show_notification of the wrong type",
+                with("show_notification", serde_json::json!("yes")),
+            ),
+            (
+                "zero cooking time",
+                serde_json::json!({
+                    "type": "minecraft:smelting",
+                    "ingredient": "minecraft:stick",
+                    "result": {"id": "minecraft:stick"},
+                    "cookingtime": 0,
+                }),
+            ),
+            (
+                "material count below one",
+                serde_json::json!({
+                    "type": "minecraft:crafting_transmute",
+                    "input": "minecraft:stick",
+                    "material": "minecraft:paper",
+                    "material_count": {"min": 0, "max": 2},
+                    "result": {},
+                }),
+            ),
+            (
+                "material count with an unknown bound",
+                serde_json::json!({
+                    "type": "minecraft:crafting_transmute",
+                    "input": "minecraft:stick",
+                    "material": "minecraft:paper",
+                    "material_count": {"min": 1, "bogus": 2},
+                    "result": {},
+                }),
+            ),
+            (
+                "unknown trim pattern",
+                serde_json::json!({
+                    "type": "minecraft:smithing_trim",
+                    "template": "minecraft:paper",
+                    "base": "minecraft:stick",
+                    "addition": "minecraft:blaze_rod",
+                    "pattern": "minecraft:nope",
+                }),
+            ),
+            (
+                "smithing transform without a template",
+                serde_json::json!({
+                    "type": "minecraft:smithing_transform",
+                    "base": "minecraft:stick",
+                    "addition": "minecraft:blaze_rod",
+                    "result": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "unknown brewing potion",
+                serde_json::json!({
+                    "type": "minecraft:brewing",
+                    "input": {"item": "minecraft:paper",
+                              "potion_contents": {"potions": "minecraft:nope"}},
+                    "reagent": {"item": "minecraft:blaze_rod"},
+                    "output": {"id": "minecraft:stick"},
+                }),
+            ),
+            (
+                "brewing potion contents with an extra field",
+                serde_json::json!({
+                    "type": "minecraft:brewing",
+                    "input": {"item": "minecraft:paper",
+                              "potion_contents": {"potions": "minecraft:water",
+                                                    "effects": []}},
+                    "reagent": {"item": "minecraft:blaze_rod"},
+                    "output": {"id": "minecraft:stick"},
+                }),
+            ),
+        ];
+        for (why, recipe) in bad {
+            assert!(
+                check_recipe(&checks, &recipe).is_err(),
+                "{why}: {recipe} must fail"
+            );
+        }
+    }
+
+    #[test]
+    fn finishing_recipes_sorts_in_registry_order_and_fails_on_duplicates() {
+        let dynamic: BTreeMap<String, Vec<String>> = [
+            (
+                "minecraft:potion".to_owned(),
+                vec!["minecraft:water".to_owned()],
+            ),
+            (
+                "minecraft:trim_pattern".to_owned(),
+                vec!["minecraft:sentry".to_owned()],
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let repair = || {
+            serde_json::to_string(
+                &serde_json::json!({"type": "minecraft:crafting_special_repairitem"}),
+            )
+            .unwrap()
+        };
+        let recipes: Vec<(String, String)> = [
+            "minecraft:brewing_stand",
+            "minecraft:a",
+            "minecraft:brewing/x",
+            "minecraft:a-b",
+        ]
+        .iter()
+        .map(|id| ((*id).to_owned(), repair()))
+        .collect();
+        let finished =
+            finish_recipes(recipes, plank_data::GameVersion::V26_3, &dynamic, &[]).unwrap();
+        let ids: Vec<&str> = finished.iter().map(|(id, _)| id.as_str()).collect();
+        // Identifier order of the files, `.json` included: `a-b.json` precedes
+        // `a.json`, and the brewing folder precedes `brewing_stand`.
+        assert_eq!(
+            ids,
+            [
+                "minecraft:a-b",
+                "minecraft:a",
+                "minecraft:brewing/x",
+                "minecraft:brewing_stand"
+            ]
+        );
+        // An empty read and a duplicated id fail instead of looking like jar data.
+        assert!(finish_recipes(Vec::new(), plank_data::GameVersion::V26_3, &dynamic, &[]).is_err());
+        let duplicated = vec![
+            ("minecraft:a".to_owned(), repair()),
+            ("minecraft:a".to_owned(), repair()),
+        ];
+        assert!(finish_recipes(duplicated, plank_data::GameVersion::V26_3, &dynamic, &[]).is_err());
     }
 }

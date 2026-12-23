@@ -209,7 +209,7 @@ fn m11d_rd_saddle_equips_by_use() {
     facts.hands[0] = ItemId::from_name("minecraft:saddle").unwrap();
     h.world.set_players(vec![facts]);
     let result = h.mob(|cx| crate::entity::mob::kinds::interact(cx, PLAYER, Hand::Main));
-    assert_eq!(result, InteractionResult::Success(SwingSource::Server));
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert!(crate::entity::mob::saddle::is_saddled(mob(&mut h)));
     let saddle = ItemId::from_name("minecraft:saddle").unwrap();
     assert_eq!(

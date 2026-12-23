@@ -7,6 +7,7 @@
 //! (`Mob.swingForAttack`: the held item's attack animation, sent by the tracker as
 //! `swing_animation`), then hurts, as vanilla's `checkAndPerformAttack` does.
 
+use crate::entity::ai::brain::behaviors::spear::charge_speed_modifier;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::{ItemId, ItemStack};
@@ -135,6 +136,8 @@ pub enum MeleeKind {
     Spider,
     /// M11d GT: `PolarBear.PolarBearMeleeAttackGoal`, with the standing windup.
     PolarBear,
+    /// M11d FO: `Fox.FoxMeleeAttackGoal`, whose attack plays the fox bite.
+    Fox,
 }
 
 /// `MeleeAttackGoal`: chases the target and hits it in reach.
@@ -206,6 +209,7 @@ impl MeleeAttackGoal {
             MeleeKind::Skeleton => "",
             MeleeKind::Spider => "SpiderAttackGoal",
             MeleeKind::PolarBear => "PolarBearMeleeAttackGoal",
+            MeleeKind::Fox => "FoxMeleeAttackGoal",
         }
     }
 
@@ -281,7 +285,7 @@ impl MeleeAttackGoal {
         match self.kind {
             MeleeKind::Zombie => self.raise_arm_ticks = 0,
             MeleeKind::Skeleton => set_aggressive(cx.mob, true),
-            MeleeKind::Plain | MeleeKind::Spider | MeleeKind::PolarBear => {}
+            MeleeKind::Plain | MeleeKind::Spider | MeleeKind::PolarBear | MeleeKind::Fox => {}
         }
     }
 
@@ -303,7 +307,7 @@ impl MeleeAttackGoal {
             MeleeKind::PolarBear => {
                 crate::entity::mob::kinds::polar_bear::set_standing(cx.mob, false);
             }
-            MeleeKind::Plain | MeleeKind::Spider => {}
+            MeleeKind::Plain | MeleeKind::Spider | MeleeKind::Fox => {}
         }
     }
 
@@ -407,6 +411,11 @@ impl MeleeAttackGoal {
             self.ticks_until_attack = adjusted_tick_delay(true, self.attack_interval);
             crate::entity::mob::attack::swing_for_attack(cx.mob);
             crate::entity::mob::attack::do_hurt_target(cx.mob, quarry);
+            // `Fox.FoxMeleeAttackGoal.checkAndPerformAttack`: the bite after the hurt,
+            // whatever it returned.
+            if self.kind == MeleeKind::Fox {
+                crate::entity::mob::kinds::fox::play_bite(cx.mob);
+            }
         }
     }
 
@@ -892,6 +901,15 @@ enum ApproachOutcome {
     Engaging,
 }
 
+/// How much farther a passenger repositions: 2 blocks.
+fn mounted_reach(cx: &AiCx<'_, '_>) -> f64 {
+    if cx.mob.base().vehicle.is_some() {
+        2.0
+    } else {
+        0.0
+    }
+}
+
 /// `SpearUseGoal`: charges the target with a kinetic weapon, then backs off.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpearUseGoal {
@@ -1037,8 +1055,8 @@ impl SpearUseGoal {
             return ApproachOutcome::Engaging;
         }
         if gap_sqr > f64::from(self.approach_distance_sqr) {
-            cx.nav
-                .move_to_entity(cx.mob, quarry, 1.0 * self.repositioning_speed);
+            let speed = charge_speed_modifier(cx.mob) * self.repositioning_speed;
+            cx.nav.move_to_entity(cx.mob, quarry, speed);
             return ApproachOutcome::StillClosing;
         }
         state.engage_time = Self::use_duration(cx);
@@ -1059,7 +1077,7 @@ impl SpearUseGoal {
         }
         stop_using(cx.mob);
         let gap_len = gap_sqr.sqrt();
-        let mounted_reach = 0.0;
+        let mounted_reach = mounted_reach(cx);
         state.away_pos = land_pos_away(
             cx,
             (9.0 + mounted_reach - gap_len).max(0.0),
@@ -1082,14 +1100,15 @@ impl SpearUseGoal {
         quarry_ground: Vec3,
         gap_sqr: f64,
     ) {
-        let mounted_reach = 0.0;
+        let mounted_reach = mounted_reach(cx);
+        let modifier = charge_speed_modifier(cx.mob);
         if let Some(escape_spot) = state.away_pos {
             cx.nav.move_to_pos(
                 cx.mob,
                 escape_spot.x,
                 escape_spot.y,
                 escape_spot.z,
-                1.0 * self.repositioning_speed,
+                modifier * self.repositioning_speed,
             );
             if cx.nav.is_done() {
                 if state.fleeing_time > 0 {
@@ -1100,7 +1119,7 @@ impl SpearUseGoal {
             }
         } else {
             cx.nav
-                .move_to_entity(cx.mob, quarry, 1.0 * self.charging_speed);
+                .move_to_entity(cx.mob, quarry, modifier * self.charging_speed);
             if gap_sqr < f64::from(self.target_in_range_sqr) || cx.nav.is_done() {
                 let gap_len = gap_sqr.sqrt();
                 state.away_pos = land_pos_away(

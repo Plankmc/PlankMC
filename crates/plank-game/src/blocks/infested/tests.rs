@@ -103,7 +103,7 @@ fn resolved_drops_spawn_the_silverfish() {
     let infested = state("minecraft:infested_stone_bricks");
     world.put(POS, infested);
     crate::world::destroy_block(&mut world, POS, true, None, 512);
-    let mut random = crate::loot::drops::DropRandom::new(1, 2);
+    let mut random = crate::loot::drops::DropRandom::new(2);
     crate::loot::drops::resolve_drop_resources(&mut world, &mut random, true);
     assert_eq!(silverfish(&world).len(), 1);
     assert!(plank_data::blocks::is_air(world.state(POS)));

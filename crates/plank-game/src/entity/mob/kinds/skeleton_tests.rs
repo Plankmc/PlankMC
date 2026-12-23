@@ -199,6 +199,57 @@ fn skeleton_never_freezes_in_powder_snow() {
     assert!(frozen(zombie) > 0);
 }
 
+/// `ConversionType.convertCommon`: a converted mob keeps its scoreboard team (the new
+/// UUID joins the captured team, the old UUID leaves it).
+#[test]
+fn a_converted_skeleton_keeps_its_team_as_a_stray() {
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:skeleton", AT);
+    let holder =
+        crate::lockstep::java_uuid(world.context_ref().entities.get(id).unwrap().base.uuid);
+    let mut board = crate::scoreboard::Scoreboard::new();
+    board.add_team(crate::scoreboard::Team::new("red"));
+    board.join_team(&holder, "red");
+    world.context().teams = crate::scoreboard::TeamRules::from_scoreboard(&board);
+    let team_id = world
+        .context_ref()
+        .teams
+        .member_id(&holder)
+        .expect("the skeleton is on red");
+    let stray_type = crate::entity::types::type_id("minecraft:stray").unwrap();
+    let stray = with_cx(&mut world, id, |cx| {
+        crate::entity::mob::convert::convert_to_with(
+            cx,
+            stray_type,
+            crate::hooks::TransformReason::Frozen,
+            crate::entity::mob::convert::ConversionParams::single(true, true),
+            |_, _| {},
+        )
+    })
+    .expect("the stray");
+    let stray_holder =
+        crate::lockstep::java_uuid(world.context_ref().entities.get(stray).unwrap().base.uuid);
+    assert_eq!(
+        world.context_ref().teams.member_id(&stray_holder),
+        Some(team_id),
+        "the stray is on red"
+    );
+    assert_eq!(
+        world.context_ref().teams.member_id(&holder),
+        None,
+        "the skeleton left the team"
+    );
+    assert_eq!(
+        world.context_ref().pending_team_transfers,
+        vec![crate::scoreboard::TeamTransfer {
+            from: holder,
+            to: stray_holder,
+            team: "red".to_owned(),
+        }],
+        "the move is queued for the board"
+    );
+}
+
 /// The bow's draw pose: the living flags follow the use state into the synched data.
 #[test]
 fn living_flags_follow_the_bow_draw() {

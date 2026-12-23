@@ -274,33 +274,16 @@ impl super::d1::Hooks for Hooks {
         can_jump(mob)
     }
 
-    fn on_player_jump(&self, cx: &mut MobCtx<'_>, power: i32) {
-        on_player_jump(cx, power);
-    }
-
-    fn handle_start_jump(&self, cx: &mut MobCtx<'_>, scale: f32) {
-        handle_start_jump(cx, scale);
+    fn handle_start_jump(&self, cx: &mut MobCtx<'_>) {
+        handle_start_jump(cx);
     }
 
     fn handle_stop_jump(&self, cx: &mut MobCtx<'_>) {
         handle_stop_jump(cx);
     }
 
-    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-        tick_ridden(cx, rider, input);
-    }
-
-    fn ridden_input(
-        &self,
-        mob: &Mob,
-        input: crate::entity::riding::RideInput,
-        _game_time: i64,
-    ) -> Vec3 {
-        ridden_input(mob, input)
-    }
-
-    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
-        ridden_speed(mob)
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32) {
+        tick_ridden(cx, rider);
     }
 
     fn before_remove(&self, world: &mut dyn crate::world::BlockWorld, id: i32) {
@@ -525,6 +508,7 @@ pub fn interact_with(
         if !llama_of(cx.mob()).is_some_and(|data| data.chested) && item.name() == "minecraft:chest"
         {
             equip_chest(cx);
+            cx.consume_held();
             return InteractionResult::Success(SwingSource::Server);
         }
     }
@@ -534,10 +518,15 @@ pub fn interact_with(
         && item != ItemId::AIR
         && !baby
         && cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty()
-        && equippable_in_body(item)
+        && crate::menu::slot::is_equippable_on(
+            &cx.held_stack(player, hand),
+            EquipmentSlot::Body,
+            cx.type_id(),
+        )
         && tamed
     {
-        equip_carpet(cx, item);
+        let carpet = cx.take_held(player, hand);
+        equip_carpet(cx, &carpet);
         return InteractionResult::Success(SwingSource::Client);
     }
     if can_ride {
@@ -546,24 +535,16 @@ pub fn interact_with(
     InteractionResult::Success(SwingSource::Client)
 }
 
-/// Whether `item` equips in the body slot of a mount (a carpet on a llama).
-fn equippable_in_body(item: ItemId) -> bool {
-    crate::menu::slot::is_equippable_in_mount(&ItemStack::of(item, 1), EquipmentSlot::Body)
-}
-
 /// `equipBodyArmor`: the carpet (its dye colour is the stack's own) into the body slot, then
 /// `onEquipItem`'s sound: the equippable's (`entity.llama.swag`) at 1.0/1.0, its seeded sound
 /// drawing one `E.nextLong` when the llama is not silent.
-fn equip_carpet(cx: &mut MobCtx<'_>, item: ItemId) {
-    let stack = ItemStack::of(item, 1);
-    cx.mob_mut()
-        .mob
-        .equipment
-        .set(EquipmentSlot::Body, stack.clone());
+fn equip_carpet(cx: &mut MobCtx<'_>, stack: &ItemStack) {
+    super::super::pickup::replace_item_slot(cx, EquipmentSlot::Body, stack.clone());
+    cx.mob_mut().mob.drop_chances.set(EquipmentSlot::Body, 2.0);
     if cx.base().silent {
         return;
     }
-    if let Some(equippable) = crate::menu::slot::equippable(&stack)
+    if let Some(equippable) = crate::menu::slot::equippable(stack)
         && let Some(holder) = equippable.equip_sound.as_ref()
     {
         let _seed = cx.e().next_long();
@@ -633,13 +614,14 @@ fn equip_chest(cx: &mut MobCtx<'_>) {
     refresh(cx);
 }
 
-/// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
+/// `fedFood`: eats the item.
 /// An uneaten item answers the no-super `Pass` vanilla's server side returns: the
 /// official chain returns `fedFood`'s result directly, so the shared `Animal` path
 /// never runs (wheat does not breed the llama), but the caller still sees a plain
 /// `Pass` and the item's own use goes on.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
+        cx.consume_held();
         InteractionResult::Success(SwingSource::Server)
     } else {
         InteractionResult::PassNoSuper
@@ -744,26 +726,8 @@ pub fn can_jump(mob: &Mob) -> bool {
     super::horse::can_jump(mob)
 }
 
-/// `AbstractHorse.onPlayerJump`: charge the jump bar when saddled. A llama cannot rear
-/// (`canPerformRearing` is false), so a charge never stands it.
-pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    if !super::super::saddle::is_saddled(cx.mob()) {
-        return;
-    }
-    if let Some(data) = llama_of_mut(cx.mob_mut()) {
-        data.horse.allow_stand_sliding = power >= 0;
-        data.horse.player_jump_pending_scale =
-            crate::entity::riding::jump_pending_scale(power.max(0));
-    }
-}
-
-/// `AbstractHorse.handleStartJump` with `Llama`'s inherited `playJumpSound`: allow stand
-/// sliding, no rearing (a llama cannot rear), and the horse jump sound at 0.4/1.0.
-pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
-    let _ = scale;
-    if let Some(data) = llama_of_mut(cx.mob_mut()) {
-        data.horse.allow_stand_sliding = true;
-    }
+/// `AbstractHorse.handleStartJump` with `Llama`'s inherited `playJumpSound`: no rearing (a llama cannot rear), and the horse jump sound at 0.4/1.0.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.horse.jump") {
         cx.sound(sound, 0.4, 1.0);
     }
@@ -774,21 +738,9 @@ pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
     super::horse::handle_stop_jump(cx);
 }
 
-/// `AbstractHorse.tickRidden`: the rider's look turns the llama, and a charged jump
-/// launches on a grounded tick.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-    super::horse::tick_ridden(cx, rider, input);
-}
-
-/// `AbstractHorse.getRiddenInput`: halved sideways, quartered backwards (and nothing
-/// without a saddle).
-pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
-    super::horse::ridden_input(mob, input)
-}
-
-/// `AbstractHorse.getRiddenSpeed`: the movement-speed attribute.
-pub fn ridden_speed(mob: &Mob) -> f32 {
-    super::horse::ridden_speed(mob)
+/// `AbstractHorse.tickRidden`: the rider's look turns the llama.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
+    super::horse::tick_ridden(cx, rider);
 }
 
 /// `Llama.performRangedAttack`: spit at the target.

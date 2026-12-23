@@ -28,10 +28,12 @@ fn resting(id: i32, type_id: i32, tick_count: i32) -> ActivationFacts {
         tick_count,
         alive: true,
         portal_cooldown: 0,
+        in_portal: false,
         remaining_fire_ticks: -1,
         on_ground: true,
         in_water: false,
         motion: Vec3::default(),
+        arrow_in_ground: None,
     }
 }
 
@@ -395,6 +397,11 @@ fn resting_mob(id: i32, name: &str) -> MobActivationFacts {
         animal_baby_or_in_love: false,
         target_goal_running: false,
         ignited_creeper: false,
+        angry_bee: false,
+        panicking_villager: false,
+        working_villager: false,
+        llama_in_caravan: false,
+        sheared_sheep: false,
     }
 }
 

@@ -158,8 +158,8 @@ struct KeyInputs<'a> {
     plank_version: &'a str,
     /// The game version selects the biome distance rule and the data tables.
     game_version: &'a str,
-    /// The search code and embedded data of this build, for builds whose version number
-    /// stays the same.
+    /// The search code of this build, for builds whose version number stays the same. The
+    /// data it reads is in the key by value.
     build: &'a str,
     /// The seed of the ring random and of the noise router.
     rings_seed: i64,

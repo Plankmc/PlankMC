@@ -1284,3 +1284,138 @@ fn mask_pitch(line: &str) -> String {
         &line[end..]
     )
 }
+
+/// An adult or baby fox holding an emerald, ticked once.
+fn fox_with_emerald(world: &mut MemoryWorld, baby: bool) -> (i32, ItemId) {
+    let id = world.add_mob("minecraft:fox", Vec3::new(0.5, 64.0, 0.5));
+    plank_mojang::testing::install_registries().expect("official server jar");
+    let emerald = ItemId::from_name("minecraft:emerald").unwrap();
+    let entity = world.context().entities.get_mut(id).unwrap();
+    entity.base.tick_count = 1;
+    let EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("not a mob");
+    };
+    mob.mob
+        .equipment
+        .set(EquipmentSlot::Mainhand, ItemStack::of(emerald, 1));
+    if baby && let Some(ageable) = &mut mob.mob.ageable {
+        ageable.age = -24_000;
+    }
+    assert_eq!(mob.is_baby(), baby);
+    (id, emerald)
+}
+
+fn emerald_drops(world: &MemoryWorld, emerald: ItemId) -> usize {
+    world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(&entity.kind, EntityKind::Item(item) if item.stack().item() == emerald)
+        })
+        .count()
+}
+
+fn kill(world: &mut MemoryWorld, id: i32) {
+    let source = crate::living::damage::DamageSource::of("minecraft:generic");
+    crate::entity::mob::living::hurt_stored(world, id, &source, 100.0);
+}
+
+/// The mouth item's `unequip` follows `entity_die`.
+#[test]
+fn a_killed_fox_unequips_after_entity_die() {
+    use crate::world::game_event::GameEvent;
+
+    let mut world = MemoryWorld::new();
+    let (fox, emerald) = fox_with_emerald(&mut world, false);
+    world.listen(BlockPos::new(0, 64, 0), 16);
+    world.take_game_events();
+    kill(&mut world, fox);
+    let order: Vec<GameEvent> = world
+        .take_game_events()
+        .iter()
+        .map(|post| post.event)
+        .filter(|event| [GameEvent::ENTITY_DIE, GameEvent::UNEQUIP].contains(event))
+        .collect();
+    assert_eq!(order, [GameEvent::ENTITY_DIE, GameEvent::UNEQUIP]);
+    assert_eq!(emerald_drops(&world, emerald), 1);
+}
+
+/// A cancelled death leaves the item in the mouth; a baby drops no loot, the mouth included.
+#[test]
+fn a_fox_mouth_item_drops_only_with_the_death_loot() {
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+
+    let mut world = MemoryWorld::new();
+    let hooks = std::sync::Arc::new(RecordingHooks::new());
+    hooks.answer(HookId::EntityDeath, Answer::Cancel);
+    world.context().hooks = hooks;
+    let (fox, emerald) = fox_with_emerald(&mut world, false);
+    kill(&mut world, fox);
+    assert_eq!(emerald_drops(&world, emerald), 0);
+    let EntityKind::Mob(mob) = &world.context_ref().entities.get(fox).unwrap().kind else {
+        panic!("not a mob");
+    };
+    assert_eq!(
+        mob.mob.equipment.get(EquipmentSlot::Mainhand).item(),
+        emerald
+    );
+
+    let mut world = MemoryWorld::new();
+    let (kit, emerald) = fox_with_emerald(&mut world, true);
+    kill(&mut world, kit);
+    assert_eq!(emerald_drops(&world, emerald), 0);
+}
+
+/// `Fox.FoxMeleeAttackGoal.checkAndPerformAttack`: the bite plays after the hurt, even when
+/// the victim refuses it; a pounce hit plays none (`FoxPounceGoal.tick` only hurts).
+#[test]
+fn the_melee_bite_plays_and_the_pounce_is_silent() {
+    use crate::entity::events::EntityEvent;
+    use crate::entity::mob::kinds::fox::goals::{FoxMeleeAttackGoal, PounceGoal};
+    use crate::hooks::TargetReason;
+
+    let bite = crate::entity::mob::sounds::sound_id("minecraft:entity.fox.bite").unwrap();
+    let health = |h: &Harness, id: i32| match &h.world.context_ref().entities.get(id).unwrap().kind
+    {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => unreachable!(),
+    };
+    let bites = |h: &mut Harness| {
+        h.world
+            .context()
+            .events
+            .entities
+            .take()
+            .iter()
+            .filter(|event| matches!(event, EntityEvent::Sound { sound, .. } if *sound == bite))
+            .count()
+    };
+
+    // The melee goal bites a hurt that goes through.
+    let mut h = harness();
+    // The goal's canUse runs at most once per 20 game ticks.
+    h.world.set_game_time(20);
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 0.5));
+    h.mob(|cx| cx.set_target(Some(EntityRef::Stored(cow)), TargetReason::Unknown));
+    let mut goal = FoxMeleeAttackGoal::new(1.0, true);
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.start(cx));
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(bites(&mut h), 1, "the melee bite");
+    // The victim is still in its hurt window: the hurt is refused, the bite is not.
+    goal.inner.ticks_until_attack = 0;
+    let before = health(&h, cow);
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(health(&h, cow), before, "the hurt was refused");
+    assert_eq!(bites(&mut h), 1, "the bite plays on a refused hurt too");
+
+    // A pounce hit plays no bite.
+    let mut h = harness();
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 0.5));
+    h.mob(|cx| cx.set_target(Some(EntityRef::Stored(cow)), TargetReason::Unknown));
+    let mut pounce = PounceGoal::default();
+    h.run(|cx| pounce.tick(cx));
+    assert_eq!(bites(&mut h), 0, "the pounce is silent");
+}

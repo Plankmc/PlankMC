@@ -805,3 +805,43 @@ fn m11e_ra_wave_digest_replays_the_group_lines() {
         }
     }
 }
+
+/// Refuses the chunk footprint of the first `refused` positions asked about.
+struct LateChunks {
+    refused: std::cell::Cell<usize>,
+}
+
+impl SpawnChecks for LateChunks {
+    fn has_chunks_at(&self, _min_x: i32, _min_z: i32, _max_x: i32, _max_z: i32) -> bool {
+        let left = self.refused.get();
+        self.refused.set(left.saturating_sub(1));
+        left == 0
+    }
+}
+
+/// Each attempt turns the ring angle and draws x before z; the first accepted one is returned.
+#[test]
+fn spawn_search_returns_the_ring_position_of_the_accepted_attempt() {
+    let world = FakeRaidWorld::default();
+    let checks = LateChunks {
+        refused: std::cell::Cell::new(2),
+    };
+    let mut replay = LegacyRandom::new(7);
+    let start = replay.next_float() * (std::f32::consts::PI * 2.0);
+    // 300 ticks are 15 seconds: the radius factor is 3.06, its floor 3.
+    let how_far = 0.22_f32 * 15.0 - 0.24_f32;
+    let mut expected = CENTER;
+    for attempt in [0.0_f32, 1.0, 2.0] {
+        let angle = start + std::f32::consts::PI * attempt / 8.0;
+        #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
+        let ring = |unit: f32| (unit * 32.0 * how_far).floor() as i32;
+        let x = CENTER.x + ring(crate::util::mth::cos(angle)) + replay.next_int_bounded(3) * 3;
+        let z = CENTER.z + ring(crate::util::mth::sin(angle)) + replay.next_int_bounded(3) * 3;
+        expected = BlockPos::new(x, 64, z);
+    }
+    let mut random = LegacyRandom::new(7);
+    assert_eq!(
+        find_random_spawn_pos(&world, &checks, &mut random, CENTER, 300, 8),
+        Some(expected)
+    );
+}

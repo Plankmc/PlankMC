@@ -959,6 +959,54 @@ fn a_ritual_crystal_destroyed_aborts_the_respawn() {
     assert!(features.contains(&"minecraft:end_podium_active".to_owned()));
 }
 
+/// A crystal that is not one of the four ritual crystals leaves the respawn running.
+#[test]
+fn a_bystander_crystal_destroyed_keeps_the_respawn() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    let bystander = state
+        .in_level(LevelId::END, true, |state| {
+            for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+                state
+                    .summon_entity(
+                        "minecraft:end_crystal",
+                        Vec3::new(
+                            f64::from(center.x + dx) + 0.5,
+                            f64::from(center.y),
+                            f64::from(center.z + dz) + 0.5,
+                        ),
+                        None,
+                    )
+                    .expect("the ritual crystal");
+            }
+            let bystander =
+                state.summon_entity("minecraft:end_crystal", Vec3::new(20.5, 90.0, 20.5), None);
+            state.try_respawn_end_dragon();
+            bystander
+        })
+        .expect("the end")
+        .expect("the bystander crystal");
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+    let destroyed = state
+        .in_level(LevelId::END, true, |state| {
+            state.hurt_end_crystal(bystander, None)
+        })
+        .unwrap();
+    assert!(destroyed);
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+}
+
 #[test]
 fn a_hit_crystal_explodes_and_an_invulnerable_one_refuses() {
     let (mut state, storage, rx, _recording) = end_state(end_world(None), false);

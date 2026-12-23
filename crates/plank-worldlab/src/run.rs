@@ -33,7 +33,7 @@
 use std::any::Any;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -46,7 +46,7 @@ use crate::report::{RunReport, StageInfo};
 use crate::settings::{
     CompareDiskOptions, CompareNetOptions, OVERWORLD, PaperGenOptions, PlankSource, RunOptions,
 };
-use crate::{disk, net};
+use crate::{disk, net, spread};
 
 /// Runs every stage and returns the combined report (not yet written).
 pub fn run(options: &RunOptions, known: &KnownDifferences) -> Result<RunReport> {
@@ -118,6 +118,21 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
         );
         Ok((outcome, detail))
     });
+    let second_world = if options.paper_twice {
+        stage(report, "paper-gen-2", || {
+            let outcome = paper::paper_gen(&PaperGenOptions {
+                world: world.clone(),
+                dimension: options.dimension.clone(),
+                paper: options.paper.clone(),
+                pregen: options.pregen,
+                out: out.join("paper2"),
+            })?;
+            let detail = format!("{} chunks full", outcome.info.chunks_full);
+            Ok((outcome.world_dir, detail))
+        })
+    } else {
+        None
+    };
     let paper_world = paper.map(|outcome| {
         let world_dir = outcome.world_dir.clone();
         report.paper = Some(outcome.info);
@@ -181,8 +196,45 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
                 report.disk = Some(comparison.diff);
                 report.stats = comparison.stats;
             }
+            if let Some(second_world) = second_world {
+                spread_stage(options, known, second_world, plank_side.clone(), report);
+            }
         }
         _ => skipped(report, "compare-disk", "paper-gen or plank-gen failed"),
+    }
+}
+
+/// The table of the two Paper worlds' spread ([`spread::spread_lines`]): printed and added to
+/// the statistics' notes. The verdict stays the first Paper world's.
+fn spread_stage(
+    options: &RunOptions,
+    known: &KnownDifferences,
+    second_world: PathBuf,
+    plank: PlankSource,
+    report: &mut RunReport,
+) {
+    let second = stage(report, "compare-spread", || {
+        let comparison = disk::compare_disk_with_stats(
+            &CompareDiskOptions {
+                paper_world: second_world,
+                plank,
+                dimension: options.dimension.clone(),
+                filter: Some(options.world.clone()),
+                diff: options.diff.clone(),
+            },
+            known,
+            true,
+        )?;
+        let stats = comparison.stats.context("no statistics")?;
+        let detail = stats.summary_line();
+        Ok((stats, detail))
+    });
+    if let (Some(second), Some(first)) = (second, report.stats.as_mut()) {
+        let lines = spread::spread_lines(first, &second);
+        for line in &lines {
+            println!("{line}");
+        }
+        first.notes.extend(lines);
     }
 }
 
@@ -312,6 +364,7 @@ mod tests {
             pregen: PregenStrategy::Auto,
             diff: DiffOptions::default(),
             skip_disk: true,
+            paper_twice: false,
             plank_anvil: false,
             write_trusted: false,
             skip_net: true,

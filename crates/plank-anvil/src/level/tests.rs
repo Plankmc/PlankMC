@@ -2611,6 +2611,36 @@ fn the_overrides_decide_the_flag_and_a_world_without_it_is_initialized() {
 }
 
 #[test]
+fn random_sequences_are_written_as_root_saved_data() {
+    let world = World::copy_of("flat");
+    let (mut documents, info) = world.read();
+    assert_eq!(info.random_sequences, None);
+
+    let mut source = Compound::new();
+    source.insert("source", Tag::LongArray(vec![1, -2]));
+    let data = Compound::new()
+        .with("salt", 7i32)
+        .with("sequences", Compound::new().with("plank:a", source));
+    documents.apply_save(
+        &LevelSave {
+            random_sequences: Some(Box::new(data.clone())),
+            ..LevelSave::new(1, Vec::new(), GameMode::Survival)
+        },
+        FLAT_TIME * 1000,
+    );
+    documents.write().unwrap();
+    let path = world.root_copy("minecraft:random_sequences");
+    assert!(
+        path.ends_with("data/minecraft/random_sequences.dat"),
+        "{path:?}"
+    );
+    assert_eq!(doc(&path).compound("data"), Some(&data));
+
+    let (_, info) = world.read();
+    assert_eq!(info.random_sequences, Some(data));
+}
+
+#[test]
 fn a_save_repairs_a_level_dat_left_uninitialized_by_a_death_between_the_files() {
     plank_mojang::testing::install_registries().expect("official server jar");
     let world = World::empty();

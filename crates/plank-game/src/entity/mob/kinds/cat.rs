@@ -226,11 +226,13 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                         },
                     );
                 }
+                cx.consume_held();
                 update(cx, |data| data.collar_color = color);
                 cx.mob_mut().mob.persistence_required = true;
                 return InteractionResult::Success(SwingSource::Client);
             }
         } else if is_food(item) && cx.mob().living.health < cx.mob().living.max_health() {
+            cx.use_player_item();
             heal_with_food(cx, item);
             return InteractionResult::Success(SwingSource::Client);
         }
@@ -243,14 +245,15 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 data.tame.sitting = !sitting;
                 data.in_sitting_pose = !sitting;
             });
-            // The toggle path uses no item officially, whatever the hand holds.
-            return InteractionResult::SuccessWithoutItem(SwingSource::Server);
+            // The toggle uses no item up.
+            return InteractionResult::Success(SwingSource::Client);
         }
         return parent;
     }
     if !tame && is_food(item) {
         // `usePlayerItem`, `tryToTame`, `setPersistenceRequired`, the eat sound, all on the
-        // server; the caller uses up the item.
+        // server.
+        cx.use_player_item();
         let success = cx.e().next_int(3) == 0;
         if success {
             update(cx, |data| {
@@ -321,7 +324,7 @@ pub fn give_morning_gift(cx: &mut MobCtx<'_>) {
     random_teleport(cx, x, y, z);
     // The loot first (its table draws), then each stack at the vanilla spot in front of the
     // cat: x − sin(yBodyRot), y, z + cos(yBodyRot), with the body yaw in degrees.
-    let stacks = super::chicken::gift_stacks(cx, "minecraft:gameplay/cat_morning_gift", None);
+    let stacks = super::chicken::gift_stacks(cx, "minecraft:gameplay/cat_morning_gift");
     let pos = cx.base().block_pos();
     let rot = cx.mob().mob.body.body_yaw;
     let rad = rot * DEG_TO_RAD;
@@ -412,6 +415,7 @@ fn check_position_and_teleport(cx: &mut MobCtx<'_>, x: f64, y: f64, z: f64, floo
     if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
         entity.base.pos = plank_types::Vec3::new(x, y, z);
         entity.base.sync_position = true;
+        entity.base.forget_known_position();
     }
     cx.world.context().entities.moved(cx.id);
     true
@@ -677,7 +681,9 @@ fn set_pose(cx: &mut MobCtx<'_>, pose: i32) {
     let Some(slot) = index(type_id, "DATA_POSE") else {
         return;
     };
-    cx.base_mut().data.set(slot, DataValue::Int(pose));
+    cx.base_mut()
+        .data
+        .set_typed(type_id, slot, DataValue::Int(pose));
 }
 
 /// `setSprinting(sprinting)`: bit 3 of the shared flags, the other bits kept.

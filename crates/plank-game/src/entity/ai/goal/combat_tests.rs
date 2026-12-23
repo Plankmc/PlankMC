@@ -768,3 +768,102 @@ fn gates_ranged_zombie_goal_ends_without_a_target() {
         assert!(!h.run(|cx| goal.can_continue(cx)), "without a target");
     });
 }
+
+/// A zombie with an iron spear riding a mob of type `mount`, its target a villager `gap`
+/// blocks east.
+fn spear_rider(mount: &str, gap: f64) -> (Harness, EntityRef) {
+    let (mut h, target) = with_target("zombie", Vec3::new(0.5 + gap, 64.0, 0.5));
+    let id = h.id;
+    mob_mut(&mut h, id).mob.equipment.set(
+        EquipmentSlot::Mainhand,
+        plank_items::ItemStack::of(item("iron_spear"), 1),
+    );
+    let vehicle = add_mob(&mut h, mount, Vec3::new(0.5, 64.0, 0.5));
+    assert!(crate::entity::mount::mount(&mut h.world, id, vehicle));
+    h.nav = RecordingNavigator::new();
+    (h, target)
+}
+
+/// Every speed of the goal is times the mount's `chargeSpeedModifier`: repositioning,
+/// charging and fleeing.
+#[test]
+fn a_mounted_spear_goal_moves_at_the_mounts_speed() {
+    let modifier = f64::from(1.4_f32);
+    let goal = || SpearUseGoal::new(1.0, 0.5, 10.0, 2.0);
+    let (mut h, target) = spear_rider("zombie_horse", 20.0);
+    let mut far = goal();
+    h.run(|cx| far.start(cx));
+    h.run(|cx| far.tick(cx));
+    assert_eq!(
+        h.nav.requests,
+        [NavRequest::MoveToEntity {
+            target,
+            speed: modifier * 0.5
+        }]
+    );
+
+    let (mut h, target) = spear_rider("zombie_horse", 6.0);
+    let mut near = goal();
+    h.run(|cx| near.start(cx));
+    h.run(|cx| near.tick(cx));
+    assert_eq!(
+        h.nav.requests,
+        [NavRequest::MoveToEntity {
+            target,
+            speed: modifier
+        }]
+    );
+    h.nav.requests.clear();
+    near.state.as_mut().expect("a state").away_pos = Some(Vec3::new(-4.5, 64.0, 0.5));
+    h.run(|cx| near.tick(cx));
+    assert_eq!(
+        h.nav.requests,
+        [NavRequest::MoveToPos {
+            x: -4.5,
+            y: 64.0,
+            z: 0.5,
+            speed: modifier * 0.5
+        }]
+    );
+}
+
+/// The farthest the goal picks its flee point from the mob, over many draws, in blocks on
+/// either axis.
+fn farthest_flee(mounted: bool) -> f64 {
+    let (mut h, _) = spear_rider("pig", 1.0);
+    h.nav.stable = true;
+    let id = h.id;
+    if !mounted {
+        crate::entity::mount::dismount(&mut h.world, id);
+    }
+    let stone = plank_data::blocks::default_state("minecraft:stone").expect("stone");
+    for x in -16..=16 {
+        for z in -16..=16 {
+            h.world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let mut farthest: f64 = 0.0;
+    for seed in 0..200 {
+        seed_e(&mut h, seed);
+        let mut goal = SpearUseGoal::new(1.0, 1.0, 10.0, 2.0);
+        h.run(|cx| goal.start(cx));
+        goal.state.as_mut().expect("a state").engage_time = 1;
+        h.run(|cx| goal.tick(cx));
+        let from = h.mob(|mob| mob.base().pos);
+        if let Some(away) = goal.state.as_ref().and_then(|state| state.away_pos) {
+            farthest = farthest
+                .max((away.x - from.x).abs())
+                .max((away.z - from.z).abs());
+        }
+    }
+    farthest
+}
+
+/// A passenger flees 2 blocks farther: 11 to 13 blocks from the quarry's side, not 9 to 11.
+#[test]
+fn a_mounted_spear_goal_flees_two_blocks_farther() {
+    let on_foot = farthest_flee(false);
+    let mounted = farthest_flee(true);
+    assert!(on_foot <= 11.0, "{on_foot}");
+    assert!(mounted > 11.0, "{mounted}");
+}

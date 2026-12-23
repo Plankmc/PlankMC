@@ -131,8 +131,8 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
 
 /// The species part of `actuallyHurt` after a hurt: the camel stands up at once.
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
-    let _ = (source, outcome);
-    super::camel::on_hurt(cx);
+    let _ = source;
+    super::camel::on_hurt(cx, outcome);
 }
 
 /// The species part of `hurtServer` after the living one: none.
@@ -168,19 +168,9 @@ pub fn player_controls(mob: &Mob) -> bool {
     super::camel::player_controls(mob)
 }
 
-/// `getRiddenInput`: the camel base's.
-pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput, game_time: i64) -> Vec3 {
-    super::camel::ridden_input(mob, input, game_time)
-}
-
-/// `getRiddenSpeed`: the camel base's.
-pub fn ridden_speed(mob: &Mob, rider_sprinting: bool) -> f32 {
-    super::camel::ridden_speed(mob, rider_sprinting)
-}
-
 /// `tickRidden`: the camel base's.
-pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
-    super::camel::tick_ridden(cx, rider, input);
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32) {
+    super::camel::tick_ridden(cx, rider);
 }
 
 /// `PlayerRideableJumping.canJump`: the camel base's.
@@ -188,14 +178,9 @@ pub fn can_jump(mob: &Mob) -> bool {
     super::camel::can_jump(mob)
 }
 
-/// `PlayerRideableJumping.onPlayerJump(jumpAmount)`: the camel base's.
-pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
-    super::camel::on_player_jump(cx, power);
-}
-
 /// `PlayerRideableJumping.handleStartJump(jumpScale)`: the camel base's.
-pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
-    super::camel::handle_start_jump(cx, scale);
+pub fn handle_start_jump(cx: &mut MobCtx<'_>) {
+    super::camel::handle_start_jump(cx);
 }
 
 /// `PlayerRideableJumping.handleStopJump()`: the camel base's.
