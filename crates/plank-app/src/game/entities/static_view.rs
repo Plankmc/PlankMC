@@ -72,6 +72,11 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         .block_pos()
         .filter(|_| kind != StaticKind::Cushion)
         .map(|block| Vec3::new(f64::from(block.x), f64::from(block.y), f64::from(block.z)));
+    // A stand is the one living static: Paper's `snapTo` and `load` set its head yaw with
+    // its yaw.
+    if kind == StaticKind::ArmorStand {
+        view.pairing.head_yaw = Some(yaw);
+    }
     view.pairing.dirty_on_add = true;
     view.pairing.data_before_move = kind.is_item_frame();
     // v1.0: a frame's item and rotation, a painting's variant and a stand's flags and poses
